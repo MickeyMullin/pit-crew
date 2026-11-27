@@ -2727,6 +2727,8 @@ export type LauncherOptions<T extends Session = Run> = {
   line: ReviewLine
   // rows the cache pruned, called as soon as they are gone from the table and before their folders are removed, so what holds the rows in memory can drop them too
   onPruned?: (gone: T[]) => void
+  // a run that settled from its own folder, once its ending is recorded and its slot handed on: where report storage ingests its result.json (section 10 of DESIGN.md, Report storage). Awaited, and a failure is logged and never changes how the run ended
+  onSettled?: (run: T) => Promise<void>
   // the posts in flight, shared with the post path; the sweep launcher is given none, since a sweep is not a run of any PR
   posts?: PostGuard
   log?: (line: string) => void
@@ -3332,6 +3334,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     log(`${noun} ${run.id} (${run.command} ${run.args.join(' ')}) ${run.status}${run.note === null ? '' : `: ${run.note}`}`)
     // a review or a sweep that ended, however it ended, frees its slot for the next in line
     if (entry.slot !== null) line.admit()
+    if (options.onSettled !== undefined) await options.onSettled(run).catch((error: unknown) => log(`${noun} ${run.id}: cannot hand its ending on: ${messageOf(error)}`))
     return run
   }
 

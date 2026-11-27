@@ -81,11 +81,12 @@ test('a version 22 cache gains the notifications table in place: its PRs and run
     old.exec('INSERT INTO prs (repo, number, state, updated_at, head_oid, fetched_at, cycle, last_seen_at, data) VALUES (\'octo-example/orbit\', 106, \'open\', \'2026-10-26T12:00:00Z\', \'abc\', \'2026-10-26T12:00:00Z\', 1, \'2026-10-26T12:00:00Z\', \'{"number":106}\')')
     old.exec('UPDATE meta SET value = \'22\' WHERE key = \'schemaVersion\'')
     old.close()
-    assert.equal(schemaVersion, 23)
+    // version 23 added the table; any later version keeps it
+    assert.ok(schemaVersion >= 23)
     assert.equal(githubTablesVersion, 21)
     const cache = openCache({ path, clock: time.clock })
     assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM prs').get()?.n), 1)
-    assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, '23')
+    assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, String(schemaVersion))
     openNotifications({ db: cache.db, clock: time.clock }).record(event())
     // an older cache still has its GitHub tables rebuilt, and the notifications are not one of them
     cache.db.exec('UPDATE meta SET value = \'2\' WHERE key = \'schemaVersion\'')

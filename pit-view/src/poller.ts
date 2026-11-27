@@ -149,6 +149,8 @@ export type PollerOptions = {
   log?: (line: string) => void
   // runs before a cycle fetches anything; a throw fails the cycle
   beforeCycle?: () => Promise<void>
+  // runs once a cycle has finished without error, with what it removed from the open list; a throw is logged and changes nothing about the cycle
+  afterCycle?: (cycle: Cycle, removed: readonly number[]) => void
   pageSize?: number
   // the active trigger's floor: no cycle when the last one started this recently
   activeFloorMs?: number
@@ -520,6 +522,13 @@ export const createPoller = (options: PollerOptions): Poller => {
     const finished = cache.finishCycle(cycle.id, failure, failureKind)
     log(`cycle ${cycle.id} (${cycle.trigger}) ${failure === null ? `finished: ${finished.cycle.prsUpdated} PRs, ${finished.removed.length} removed` : `failed: ${failure}`}`)
     if (shown()) applyFinish(finished, sent, carried)
+    if (failure === null) {
+      try {
+        options.afterCycle?.(finished.cycle, finished.removed)
+      } catch (error) {
+        log(`cycle ${cycle.id}: after it finished: ${messageOf(error)}`)
+      }
+    }
     // only a finished cycle compares; after a failed one the next success compares against the same baseline, so a transition is neither lost nor fired from stale rows, and a failed one the generation has left installs nothing, so the next cycle or refresh rebuilds from the cache
     if (failure === null && shown()) {
       const current = config()

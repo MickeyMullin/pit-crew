@@ -1,0 +1,566 @@
+// test/reportstore.test.ts
+// report storage (section 10 of DESIGN.md, Report storage): the reports table and its migration, the ingest of a run's result and of the files in the reports folder, the supersede rule, the PR's closing time, the weekly sweep on a fake clock, and the posted columns. Every fixture is invented (test/fixtures/reports.ts)
+import assert from 'node:assert/strict'
+import { lstat, mkdir, readdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { test } from 'node:test'
+import { githubTablesVersion, openCache, schemaVersion } from '../src/cache.ts'
+import type { Cache, Run } from '../src/cache.ts'
+import { createReportSweeper, lastScheduledSweep, maxStoredReportBytes, modelAccessOf, nextScheduledSweep, openReportStore, reportRetentionDays, reportSweepHour, sweepDue } from '../src/reportstore.ts'
+import type { IngestContext, PrFacts, ReportStore, StoredReport } from '../src/reportstore.ts'
+import { reportHash } from '../src/reports.ts'
+import { fixBody, heads, reportCases, reportsRepo, reviewBody } from './fixtures/reports.ts'
+import type { ReportCase } from './fixtures/reports.ts'
+import { fakeTime, reviewResult, tempDir } from './helpers.ts'
+import type { FakeTime } from './helpers.ts'
+
+const day = 24 * 60 * 60_000
+const repo = reportsRepo
+// a Monday afternoon in New York
+const monday = '2026-11-02T20:00:00.000Z'
+const zone = 'America/New_York'
+
+const isoOf = (ms: number): string => new Date(ms).toISOString()
+
+type World = {
+  home: string
+  reportsDir: string
+  time: FakeTime
+  cache: Cache
+  store: ReportStore
+  logs: string[]
+  facts: Map<number, PrFacts>
+  context: () => IngestContext
+  // writes files into the reports folder, each with the modification time given
+  put: (files: Record<string, string>, at?: number) => Promise<void>
+  // a finished run of a case, its report files written first
+  finish: (found: ReportCase, patch?: Partial<Run>) => Promise<Run>
+  cleanup: () => Promise<void>
+}
+
+const openFacts = (own = false, headRef: string | null = null): PrFacts => ({ state: 'open', closedAt: null, own, headRef })
+
+const world = async (start = monday): Promise<World> => {
+  const { dir: home, cleanup } = await tempDir()
+  const reportsDir = join(home, 'agents', 'output')
+  await mkdir(reportsDir, { recursive: true })
+  const time = fakeTime(start)
+  const cache = openCache({ path: ':memory:', clock: time.clock })
+  const logs: string[] = []
+  const store = openReportStore({ db: cache.db, clock: time.clock, home, log: (line) => logs.push(line) })
+  const facts = new Map<number, PrFacts>([
+    [106, openFacts(false, reportCases.tandem.branch)],
+    [107, openFacts(false, reportCases.degraded.branch)],
+    [103, openFacts(true, reportCases.builtTandem.branch)],
+    [113, openFacts(false, reportCases.byHand.branch)],
+    [101, openFacts(true, reportCases.fix.branch)],
+  ])
+  const context = (): IngestContext => ({ repo, reportsDir, facts: (number) => facts.get(number) ?? { state: 'unknown', closedAt: null, own: false, headRef: null } })
+  const put = async (files: Record<string, string>, at = time.clock.now()): Promise<void> => {
+    for (const [name, text] of Object.entries(files)) {
+      await writeFile(join(reportsDir, name), text, 'utf8')
+      await utimes(join(reportsDir, name), new Date(at), new Date(at))
+    }
+  }
+  const finish = async (found: ReportCase, patch: Partial<Run> = {}): Promise<Run> => {
+    assert.ok(found.run)
+    const startedAt = isoOf(time.clock.now())
+    time.advance(60_000)
+    await put(found.files)
+    const created = cache.createRun({
+      repo, number: found.number, command: found.run.command, args: found.run.args, label: found.run.label, runner: 'claude', cwd: '~/dev/orbit', sessionId: null, pid: null, pidStartedAt: null,
+      startedAt, lastStepAt: null, step: null, stepState: null, finishedAt: null, status: 'running', result: null, note: null, costUsd: null, resume: null, models: found.run.models,
+    }, (id) => `~/.local/state/pit-view/runs/${id}`)
+    time.advance(60_000)
+    return cache.updateRun(created.id, { status: 'done', result: found.result as never, finishedAt: isoOf(time.clock.now()), ...patch })
+  }
+  return { home, reportsDir, time, cache, store, logs, facts, context, put, finish, cleanup }
+}
+
+const finals = (rows: readonly StoredReport[]): StoredReport[] => rows.filter((row) => row.role === 'consolidator')
+const drafts = (rows: readonly StoredReport[]): StoredReport[] => rows.filter((row) => row.role === 'reviewer')
+const count = (cache: Cache): number => Number(cache.db.prepare('SELECT count(*) AS n FROM reports').get()?.n)
+
+// the cache
+
+test('the cache schema is version 24, which added the reports and report_sweeps tables and changed no GitHub table', () => {
+  assert.equal(schemaVersion, 24)
+  assert.equal(githubTablesVersion, 21)
+  const cache = openCache({ path: ':memory:', clock: fakeTime().clock })
+  const columns = cache.db.prepare('PRAGMA table_info(reports)').all().map((column) => String(column.name))
+  assert.deepEqual(columns, [
+    'id', 'repo', 'pr_number', 'run_id', 'group_id', 'kind', 'command', 'role', 'slot', 'attempt', 'tandem', 'degraded', 'reviewed_oid', 'head_ref',
+    'model', 'model_id', 'runner', 'provider', 'model_access', 'model_choice', 'fallback', 'outcome', 'models', 'verdict', 'findings', 'fix_attempts', 'ci',
+    'posted_form', 'posted_url', 'posted_at', 'not_posted_reason', 'ingest', 'file_name', 'file_mtime', 'body_hash', 'pr_closed_at', 'superseded_at', 'body', 'created_at', 'ingested_at',
+  ])
+  assert.ok(cache.db.prepare('PRAGMA table_info(report_sweeps)').all().length > 0)
+})
+
+test('a version 23 cache gains the reports tables in place, keeping its PRs and runs, and a stored report survives a restart and a rebuild', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'cache.sqlite')
+    const time = fakeTime(monday)
+    openCache({ path, clock: time.clock }).close()
+    const old = new DatabaseSync(path)
+    old.exec('DROP TABLE reports')
+    old.exec('DROP TABLE report_sweeps')
+    old.exec('INSERT INTO prs (repo, number, state, updated_at, head_oid, fetched_at, cycle, last_seen_at, data) VALUES (\'octo-example/orbit\', 106, \'open\', \'2026-11-02T12:00:00Z\', \'abc\', \'2026-11-02T12:00:00Z\', 1, \'2026-11-02T12:00:00Z\', \'{"number":106}\')')
+    old.exec('UPDATE meta SET value = \'23\' WHERE key = \'schemaVersion\'')
+    old.close()
+    const cache = openCache({ path, clock: time.clock })
+    assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM prs').get()?.n), 1)
+    assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, '24')
+    assert.equal(count(cache), 0)
+    cache.db.prepare('INSERT INTO reports (repo, pr_number, group_id, kind, command, role, outcome, ingest, body_hash, body, created_at, ingested_at) VALUES ($repo, 113, \'pr-113@none\', \'review\', \'review-pr\', \'consolidator\', \'done\', \'file\', \'h\', \'text\', $at, $at)').run({ repo, at: monday })
+    cache.close()
+    const again = openCache({ path, clock: time.clock })
+    assert.equal(count(again), 1)
+    // an older cache still has its GitHub tables rebuilt, and the reports are not one of them
+    again.db.exec('UPDATE meta SET value = \'2\' WHERE key = \'schemaVersion\'')
+    again.close()
+    const rebuilt = openCache({ path, clock: time.clock })
+    assert.equal(Number(rebuilt.db.prepare('SELECT count(*) AS n FROM prs').get()?.n), 0)
+    assert.equal(count(rebuilt), 1)
+    rebuilt.close()
+  } finally {
+    await cleanup()
+  }
+})
+
+test('model access is derived from the runner and, for hermes, the provider', () => {
+  assert.equal(modelAccessOf('claude', 'anthropic'), 'claudeSubscription')
+  assert.equal(modelAccessOf('codex', 'openai'), 'codexSubscription')
+  assert.equal(modelAccessOf('codex', null), 'codexSubscription')
+  assert.equal(modelAccessOf('hermes', 'openrouter'), 'openrouter')
+  assert.equal(modelAccessOf('hermes', 'deepinfra'), 'api')
+  assert.equal(modelAccessOf('hermes', null), null)
+  assert.equal(modelAccessOf(null, null), null)
+})
+
+// ingest from a run
+
+test('a tandem whose two reviewers ran on two models stores its final report and one row per draft, each with its own model and slot', async () => {
+  const w = await world()
+  try {
+    const run = await w.finish(reportCases.tandem)
+    const stored = await w.store.ingestRun(run, w.context())
+    assert.equal(stored.length, 3)
+    const [final] = finals(stored)
+    assert.ok(final)
+    const body = reportCases.tandem.files['PR-106.md']
+    assert.deepEqual({ ...final, id: 0 }, {
+      id: 0, repo, prNumber: 106, runId: run.id, groupId: `run-${run.id}`, kind: 'review', command: 'review-pr', role: 'consolidator', slot: null, attempt: 1, tandem: true, degraded: false,
+      reviewedOid: heads[106], headRef: reportCases.tandem.branch, model: 'opus', modelId: 'opus', runner: 'claude', provider: 'anthropic', modelAccess: 'claudeSubscription', modelChoice: null, fallback: false,
+      outcome: 'done', models: reportCases.tandem.run.models, verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'] }], fixAttempts: 1, ci: 'green',
+      postedForm: 'requestChanges', postedUrl: 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-1', postedAt: run.finishedAt, notPostedReason: null,
+      ingest: 'result', fileName: 'PR-106.md', fileMtime: isoOf(Date.parse(monday) + 60_000), bodyHash: reportHash(body), prClosedAt: null, supersededAt: null, body,
+      createdAt: isoOf(Date.parse(monday) + 60_000), ingestedAt: isoOf(w.time.clock.now()),
+    })
+    assert.deepEqual(drafts(stored).map((row) => [row.slot, row.fileName, row.model, row.modelId, row.runner, row.provider, row.modelAccess, row.outcome, row.groupId, row.tandem, row.verdict, row.reviewedOid, row.runId]), [
+      [1, 'PR-106-gpt-6.1-terra.md', 'gpt-6.1-terra', 'gpt-6.1-terra', 'codex', 'openai', 'codexSubscription', 'done', `run-${run.id}`, true, 'changesRequested', heads[106].slice(0, 7), run.id],
+      [2, 'PR-106-sonnet.md', 'sonnet', 'sonnet', 'claude', 'anthropic', 'claudeSubscription', 'done', `run-${run.id}`, true, 'changesRequested', heads[106].slice(0, 7), run.id],
+    ])
+    assert.deepEqual(w.store.list(repo, 106).map((row) => row.id), stored.map((row) => row.id))
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('the built tandem puts its one recorded model on the final row, and its drafts\' models stay null', async () => {
+  const w = await world()
+  try {
+    const run = await w.finish(reportCases.builtTandem)
+    const stored = await w.store.ingestRun(run, w.context())
+    const [final] = finals(stored)
+    assert.deepEqual([final?.kind, final?.model, final?.modelId, final?.runner, final?.provider, final?.modelAccess, final?.tandem, final?.notPostedReason, final?.postedForm], ['self', 'sonnet', 'sonnet', 'claude', 'anthropic', 'claudeSubscription', true, 'ownPr', null])
+    assert.deepEqual(drafts(stored).map((row) => [row.slot, row.fileName, row.kind, row.model, row.modelId, row.runner, row.provider, row.modelAccess, row.fallback]), [
+      [1, 'PR-103-gpt-6.1-terra.md', 'self', null, null, null, null, null, false],
+      [2, 'PR-103-sonnet.md', 'self', null, null, null, null, null, false],
+    ])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a degraded tandem stores its one surviving draft, and both rows say it was degraded', async () => {
+  const w = await world()
+  try {
+    const run = await w.finish(reportCases.degraded)
+    const stored = await w.store.ingestRun(run, w.context())
+    assert.deepEqual(stored.map((row) => [row.role, row.slot, row.fileName, row.degraded, row.tandem, row.model, row.outcome, row.verdict]), [
+      ['consolidator', null, 'PR-107.md', true, true, 'sonnet', 'done', 'clean'],
+      ['reviewer', 1, 'PR-107-sonnet.md', true, true, 'sonnet', 'done', 'clean'],
+    ])
+    assert.equal(finals(stored)[0]?.notPostedReason, 'noPost')
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a fix run\'s report is stored as kind fix, at the head the fix read, on the branch it names', async () => {
+  const w = await world()
+  try {
+    const run = await w.finish(reportCases.fix)
+    const stored = await w.store.ingestRun(run, w.context())
+    assert.deepEqual(stored.map((row) => [row.kind, row.command, row.role, row.reviewedOid, row.headRef, row.verdict, row.findings, row.fixAttempts, row.ci, row.postedForm, row.notPostedReason, row.model, row.tandem, row.fileName]), [
+      ['fix', 'fix-pr', 'consolidator', heads[101], 'fix/webhook-retry', null, null, null, null, null, null, 'sonnet', false, 'FIX-101.md'],
+    ])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a run whose command writes no report, whose result names none, or whose report is outside the reports folder stores nothing', async () => {
+  const w = await world()
+  try {
+    const none = await w.finish(reportCases.tandem, { result: reviewResult({ report: null }) as never })
+    assert.deepEqual(await w.store.ingestRun(none, w.context()), [])
+    const outside = await w.finish(reportCases.tandem, { result: reviewResult({ report: '~/elsewhere/PR-106.md' }) as never })
+    assert.deepEqual(await w.store.ingestRun(outside, w.context()), [])
+    const update = await w.finish(reportCases.tandem, { command: 'update-pr' })
+    assert.deepEqual(await w.store.ingestRun(update, w.context()), [])
+    assert.equal(count(w.cache), 0)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('ingesting the same run twice, or importing the same files twice, stores one row each', async () => {
+  const w = await world()
+  try {
+    const run = await w.finish(reportCases.tandem)
+    assert.equal((await w.store.ingestRun(run, w.context())).length, 3)
+    assert.deepEqual(await w.store.ingestRun(run, w.context()), [])
+    await w.put(reportCases.byHand.files)
+    assert.equal((await w.store.importFiles(w.context())).length, 1)
+    assert.deepEqual(await w.store.importFiles(w.context()), [])
+    assert.equal(count(w.cache), 4)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+// import from a file
+
+test('a review run by hand is imported from its file with no run, model, or access, its tandem flag read from sibling drafts', async () => {
+  const w = await world()
+  try {
+    const at = w.time.clock.now() - 3_600_000
+    await w.put(reportCases.byHand.files, at)
+    const [row, ...rest] = await w.store.importFiles(w.context())
+    assert.deepEqual(rest, [])
+    const body = reportCases.byHand.files['PR-113.md']
+    assert.deepEqual({ ...row, id: 0 }, {
+      id: 0, repo, prNumber: 113, runId: null, groupId: `pr-113@${heads[113].slice(0, 7)}`, kind: 'review', command: 'review-pr', role: 'consolidator', slot: null, attempt: 1, tandem: false, degraded: false,
+      reviewedOid: heads[113].slice(0, 7), headRef: 'fix/sticky-header', model: null, modelId: null, runner: null, provider: null, modelAccess: null, modelChoice: null, fallback: false,
+      outcome: 'done', models: null, verdict: 'clean', findings: null, fixAttempts: null, ci: null, postedForm: null, postedUrl: null, postedAt: null, notPostedReason: null,
+      ingest: 'file', fileName: 'PR-113.md', fileMtime: isoOf(at), bodyHash: reportHash(body), prClosedAt: null, supersededAt: null, body, createdAt: isoOf(at), ingestedAt: isoOf(w.time.clock.now()),
+    })
+    // a hand-run tandem: the final report's flag comes from its siblings, and each draft is a reviewer row of its own
+    await w.put(reportCases.tandem.files, at)
+    const tandem = await w.store.importFiles(w.context())
+    assert.deepEqual(tandem.map((found) => [found.role, found.slot, found.fileName, found.tandem, found.runId, found.model]), [
+      ['consolidator', null, 'PR-106.md', true, null, null],
+      ['reviewer', 1, 'PR-106-gpt-6.1-terra.md', true, null, null],
+      ['reviewer', 2, 'PR-106-sonnet.md', true, null, null],
+    ])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a fix report in the folder is imported as kind fix, and an own PR\'s review as a self-review', async () => {
+  const w = await world()
+  try {
+    await w.put({ ...reportCases.fix.files, 'PR-103.md': reportCases.builtTandem.files['PR-103.md'] })
+    const stored = await w.store.importFiles(w.context())
+    assert.deepEqual(stored.map((row) => [row.prNumber, row.kind, row.command, row.reviewedOid, row.verdict]).sort(), [
+      [101, 'fix', 'fix-pr', heads[101].slice(0, 7), null],
+      [103, 'self', 'review-pr', heads[103].slice(0, 7), 'changesRequested'],
+    ])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a file the run already stored is not imported again, and a file imported before its run settled is taken over by the run', async () => {
+  const w = await world()
+  try {
+    const run = await w.finish(reportCases.tandem)
+    await w.store.ingestRun(run, w.context())
+    assert.deepEqual(await w.store.importFiles(w.context()), [])
+    assert.equal(count(w.cache), 3)
+    // the files of #107 arrive while its run is still going, and a cycle imports them first
+    await w.put(reportCases.degraded.files)
+    const imported = await w.store.importFiles(w.context())
+    assert.deepEqual(imported.map((row) => [row.fileName, row.runId, row.ingest]), [['PR-107.md', null, 'file'], ['PR-107-sonnet.md', null, 'file']])
+    const later = await w.finish(reportCases.degraded)
+    const taken = await w.store.ingestRun(later, w.context())
+    assert.deepEqual(taken.map((row) => [row.id, row.fileName, row.runId, row.ingest, row.groupId, row.model, row.degraded]), [
+      [imported[0]?.id, 'PR-107.md', later.id, 'result', `run-${later.id}`, 'sonnet', true],
+      [imported[1]?.id, 'PR-107-sonnet.md', later.id, 'result', `run-${later.id}`, 'sonnet', true],
+    ])
+    assert.equal(count(w.cache), 5)
+    assert.deepEqual(await w.store.importFiles(w.context()), [])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a file is imported only when it is newer than the stored report for the same PR and commit', async () => {
+  const w = await world()
+  try {
+    const at = w.time.clock.now()
+    await w.put(reportCases.byHand.files, at)
+    assert.equal((await w.store.importFiles(w.context())).length, 1)
+    // rewritten at the same commit with older time: not newer, so not imported
+    await w.put({ 'PR-113.md': `${reportCases.byHand.files['PR-113.md']}\nAn edit.` }, at - 60_000)
+    assert.deepEqual(await w.store.importFiles(w.context()), [])
+    // newer at the same commit: imported
+    await w.put({ 'PR-113.md': `${reportCases.byHand.files['PR-113.md']}\nA newer edit.` }, at + 60_000)
+    assert.equal((await w.store.importFiles(w.context())).length, 1)
+    // at another commit: imported
+    await w.put({ 'PR-113.md': reviewBody(113, 'fix/sticky-header', '113ffff0000000000000000000000000000000f9', ['P1']) }, at + 120_000)
+    const [moved] = await w.store.importFiles(w.context())
+    assert.deepEqual([moved?.reviewedOid, moved?.verdict], ['113ffff', 'changesRequested'])
+    assert.equal(count(w.cache), 3)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('only an open PR, or one closed less than 14 days ago, has its files imported, so a sweep is never undone; a PR the cache does not know is left alone', async () => {
+  const w = await world()
+  try {
+    await w.put({ ...reportCases.byHand.files, ...reportCases.degraded.files, 'PR-120.md': reviewBody(120, 'feat/unknown', '1200000000000000000000000000000000000120', []) })
+    const now = w.time.clock.now()
+    w.facts.set(113, { state: 'closed', closedAt: isoOf(now - 14 * day), own: false, headRef: 'fix/sticky-header' })
+    w.facts.set(107, { state: 'closed', closedAt: isoOf(now - 14 * day + 1000), own: false, headRef: 'perf/batch-inserts' })
+    const stored = await w.store.importFiles(w.context())
+    assert.deepEqual([...new Set(stored.map((row) => row.prNumber))], [107])
+    // a PR inside its window takes its closing time
+    assert.deepEqual(stored.map((row) => row.prClosedAt), [isoOf(now - 14 * day + 1000), isoOf(now - 14 * day + 1000)])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a symbolic link and a name that is no report\'s are skipped, and a body over 2 MiB is not stored and a log line says why', async () => {
+  const w = await world()
+  try {
+    const outside = join(w.home, 'outside.md')
+    await writeFile(outside, reportCases.byHand.files['PR-113.md'], 'utf8')
+    await symlink(outside, join(w.reportsDir, 'PR-113.md'))
+    await w.put({ 'notes.md': 'nothing', 'PR-abc.md': 'nothing', 'dependabot-sweep-orbit-2026-11-02.md': 'a sweep summary' })
+    assert.deepEqual(await w.store.importFiles(w.context()), [])
+    assert.equal(maxStoredReportBytes, 2 * 1024 * 1024)
+    await w.put({ 'PR-107.md': `${reviewBody(107, 'perf/batch-inserts', heads[107], [])}\n${'x'.repeat(maxStoredReportBytes)}` })
+    assert.deepEqual(await w.store.importFiles(w.context()), [])
+    assert.ok(w.logs.some((line) => line.includes('PR-107.md') && line.includes('2 MiB')), w.logs.join('\n'))
+    // the same limit at a run's end
+    const run = await w.finish(reportCases.fix, {})
+    await w.put({ 'FIX-101.md': 'y'.repeat(maxStoredReportBytes + 1) })
+    assert.deepEqual(await w.store.ingestRun(run, w.context()), [])
+    assert.ok(w.logs.some((line) => line.includes('FIX-101.md') && line.includes('2 MiB')))
+    assert.equal(count(w.cache), 0)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('Pit View never writes to the reports folder: every file there is as it was after every ingest', async () => {
+  const w = await world()
+  try {
+    const cases = [reportCases.tandem, reportCases.degraded, reportCases.builtTandem, reportCases.fix]
+    const runs: Run[] = []
+    for (const found of cases) runs.push(await w.finish(found))
+    await w.put(reportCases.byHand.files)
+    const before = async (): Promise<string[]> => Promise.all((await readdir(w.reportsDir)).sort().map(async (name) => {
+      const info = await lstat(join(w.reportsDir, name))
+      return `${name} ${info.mtimeMs} ${info.size} ${reportHash(await readFile(join(w.reportsDir, name), 'utf8'))}`
+    }))
+    const listed = await before()
+    for (const run of runs) await w.store.ingestRun(run, w.context())
+    await w.store.importFiles(w.context())
+    w.store.syncPrStates(repo, { open: [], closed: [{ number: 106, closedAt: isoOf(w.time.clock.now() - 20 * day) }], gone: [] })
+    w.cache.sweepReports(w.time.clock.now())
+    assert.deepEqual(await before(), listed)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+// supersede and retention
+
+test('a newer final report supersedes the earlier final reports of the same PR and kind and their drafts, deleting nothing', async () => {
+  const w = await world()
+  try {
+    const first = await w.finish(reportCases.tandem)
+    await w.store.ingestRun(first, w.context())
+    // a fix report of the same PR is another kind, and stays current
+    await w.put({ 'FIX-106.md': fixBody(106, reportCases.tandem.branch, heads[106]) })
+    await w.store.importFiles(w.context())
+    w.time.advance(3_600_000)
+    const second = await w.finish(reportCases.tandem, { result: reviewResult({ target: { repo, pr: 106 }, reviewed: { kind: 'commit', sha: heads[106] }, report: '~/agents/output/PR-106.md', verdict: 'clean', findings: [] }) as never })
+    await w.put({ 'PR-106.md': reviewBody(106, reportCases.tandem.branch, heads[106], []) })
+    const newer = await w.store.ingestRun({ ...second, startedAt: isoOf(w.time.clock.now()) }, w.context())
+    assert.deepEqual(newer.map((row) => row.fileName), ['PR-106.md'])
+    const rows = w.store.list(repo, 106)
+    assert.equal(rows.length, 5)
+    const at = isoOf(w.time.clock.now())
+    assert.deepEqual(rows.map((row) => [row.runId, row.kind, row.role, row.supersededAt]), [
+      [first.id, 'review', 'consolidator', at],
+      [first.id, 'review', 'reviewer', at],
+      [first.id, 'review', 'reviewer', at],
+      [null, 'fix', 'consolidator', null],
+      [second.id, 'review', 'consolidator', null],
+    ])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a PR\'s closing time is set when a cycle sees it closed or merged, kept once set, and cleared when it reopens', async () => {
+  const w = await world()
+  try {
+    await w.store.ingestRun(await w.finish(reportCases.tandem), w.context())
+    await w.store.ingestRun(await w.finish(reportCases.degraded), w.context())
+    const now = w.time.clock.now()
+    // the closed search gives #106 its time, and #107 left the open list with no time of its own, so it takes the cycle's
+    w.store.syncPrStates(repo, { open: [], closed: [{ number: 106, closedAt: '2026-11-01T10:00:00Z' }], gone: [107] })
+    const closedAt = (number: number): (string | null)[] => w.store.list(repo, number).map((row) => row.prClosedAt)
+    assert.deepEqual(closedAt(106), ['2026-11-01T10:00:00.000Z', '2026-11-01T10:00:00.000Z', '2026-11-01T10:00:00.000Z'])
+    assert.deepEqual(closedAt(107), [isoOf(now), isoOf(now)])
+    w.time.advance(day)
+    w.store.syncPrStates(repo, { open: [], closed: [], gone: [107] })
+    assert.deepEqual(closedAt(107), [isoOf(now), isoOf(now)])
+    // reopened: the open list wins over a closed search that still lists it
+    w.store.syncPrStates(repo, { open: [106], closed: [{ number: 106, closedAt: '2026-11-01T10:00:00Z' }], gone: [] })
+    assert.deepEqual(closedAt(106), [null, null, null])
+    // a report stored for a PR the cache knows is closed takes its closing time
+    w.facts.set(101, { state: 'closed', closedAt: '2026-10-31T09:00:00Z', own: true, headRef: 'fix/webhook-retry' })
+    const [fix] = await w.store.ingestRun(await w.finish(reportCases.fix), w.context())
+    assert.equal(fix?.prClosedAt, '2026-10-31T09:00:00.000Z')
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('the sweep deletes the reports, drafts included, of PRs closed 14 or more days before it, never an open PR\'s, in one indexed query, and records when it ran', async () => {
+  const w = await world()
+  try {
+    await w.store.ingestRun(await w.finish(reportCases.tandem), w.context())
+    await w.store.ingestRun(await w.finish(reportCases.degraded), w.context())
+    await w.store.ingestRun(await w.finish(reportCases.builtTandem), w.context())
+    const sweepAt = w.time.clock.now()
+    w.store.syncPrStates(repo, { open: [103], closed: [{ number: 106, closedAt: isoOf(sweepAt - reportRetentionDays * day) }, { number: 107, closedAt: isoOf(sweepAt - reportRetentionDays * day + 1) }], gone: [] })
+    assert.equal(w.cache.lastReportSweep(), null)
+    assert.equal(w.cache.sweepReports(sweepAt), 3)
+    assert.deepEqual([...new Set(w.store.list(repo).map((row) => row.prNumber))].sort(), [103, 107])
+    assert.equal(w.cache.lastReportSweep(), isoOf(sweepAt))
+    const plan = w.cache.db.prepare('EXPLAIN QUERY PLAN DELETE FROM reports WHERE pr_closed_at <= $cutoff').all({ cutoff: isoOf(sweepAt) }).map((row) => String(row.detail)).join(' ')
+    assert.match(plan, /USING (COVERING )?INDEX reports_by_closed/)
+    // a day later #107 has passed its 14 days; the open PR #103 is never touched
+    w.time.advance(day)
+    assert.equal(w.cache.sweepReports(w.time.clock.now()), 2)
+    assert.deepEqual([...new Set(w.store.list(repo).map((row) => row.prNumber))], [103])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a post the post button makes later is recorded on the stored report: a run\'s by its run, a sweep row\'s by its report\'s hash', async () => {
+  const w = await world()
+  try {
+    const run = await w.finish(reportCases.degraded)
+    await w.store.ingestRun(run, w.context())
+    w.store.recordRunPost(run.id, { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/107#pullrequestreview-7' })
+    const [final] = finals(w.store.list(repo, 107))
+    assert.deepEqual([final?.postedForm, final?.postedUrl, final?.postedAt, final?.notPostedReason], ['approve', 'https://github.com/octo-example/orbit/pull/107#pullrequestreview-7', isoOf(w.time.clock.now()), null])
+    assert.equal(drafts(w.store.list(repo, 107))[0]?.postedForm, null)
+    await w.put(reportCases.byHand.files)
+    await w.store.importFiles(w.context())
+    w.store.recordRowPost(repo, 113, 'not-the-hash', { form: 'comment', url: 'https://github.com/octo-example/orbit/pull/113#issuecomment-1' })
+    assert.equal(w.store.list(repo, 113)[0]?.postedForm, null)
+    w.store.recordRowPost(repo, 113, reportHash(reportCases.byHand.files['PR-113.md']), { form: 'comment', url: 'https://github.com/octo-example/orbit/pull/113#issuecomment-1' })
+    assert.equal(w.store.list(repo, 113)[0]?.postedForm, 'comment')
+  } finally {
+    await w.cleanup()
+  }
+})
+
+// the weekly sweep's clock
+
+test('the scheduled sweep is Monday at 6:00 a.m. local time, across a change of the clocks', () => {
+  assert.equal(reportSweepHour, 6)
+  // Monday 2 November 2026, 15:00 in New York (EST, UTC-5)
+  const afternoon = Date.parse('2026-11-02T20:00:00Z')
+  assert.equal(isoOf(lastScheduledSweep(afternoon, zone)), '2026-11-02T11:00:00.000Z')
+  assert.equal(isoOf(nextScheduledSweep(afternoon, zone)), '2026-11-09T11:00:00.000Z')
+  // exactly at the time: that is the last one, and the next is a week on
+  assert.equal(isoOf(lastScheduledSweep(Date.parse('2026-11-02T11:00:00Z'), zone)), '2026-11-02T11:00:00.000Z')
+  assert.equal(isoOf(nextScheduledSweep(Date.parse('2026-11-02T11:00:00Z'), zone)), '2026-11-09T11:00:00.000Z')
+  // Sunday 1 November, after the clocks went back: the last was in EDT (UTC-4)
+  assert.equal(isoOf(lastScheduledSweep(Date.parse('2026-11-01T18:00:00Z'), zone)), '2026-10-26T10:00:00.000Z')
+  assert.equal(isoOf(nextScheduledSweep(Date.parse('2026-11-01T18:00:00Z'), zone)), '2026-11-02T11:00:00.000Z')
+  // a minute before Monday's time
+  assert.equal(isoOf(lastScheduledSweep(Date.parse('2026-11-02T10:59:00Z'), zone)), '2026-10-26T10:00:00.000Z')
+  assert.equal(isoOf(lastScheduledSweep(Date.parse('2026-11-02T10:59:00Z'), 'UTC')), '2026-11-02T06:00:00.000Z')
+  assert.equal(isoOf(lastScheduledSweep(Date.parse('2026-11-02T05:59:00Z'), 'UTC')), '2026-10-26T06:00:00.000Z')
+})
+
+test('a sweep is due when none ran, when the last was more than 7 days ago, or when a scheduled time passed since it', () => {
+  const now = Date.parse('2026-11-04T15:00:00Z')
+  assert.equal(sweepDue(null, now, zone), true)
+  // the last ran Monday at its time: not due
+  assert.equal(sweepDue(Date.parse('2026-11-02T11:00:00Z'), now, zone), false)
+  // the last ran Sunday: Monday's time passed since, so it was missed
+  assert.equal(sweepDue(Date.parse('2026-11-01T15:00:00Z'), now, zone), true)
+  // more than 7 days ago
+  assert.equal(sweepDue(Date.parse('2026-10-28T14:59:00Z'), now, zone), true)
+})
+
+test('the sweeper on a fake clock: a check at start runs a missed sweep, and then the first check on or after each Monday at 6:00 runs one, each recorded, with no timer of its own', () => {
+  // Wednesday 4 November 2026, with the last sweep on Sunday 1 November
+  const time = fakeTime('2026-11-04T15:00:00Z')
+  const cache = openCache({ path: ':memory:', clock: time.clock })
+  const logs: string[] = []
+  const sweeps: string[] = []
+  const recording: Cache = { ...cache, sweepReports: (at) => { sweeps.push(isoOf(at)); return cache.sweepReports(at) } }
+  cache.db.prepare('INSERT INTO report_sweeps (at, cutoff, deleted) VALUES ($at, $cutoff, 0)').run({ at: '2026-11-01T15:00:00.000Z', cutoff: '2026-10-18T15:00:00.000Z' })
+  const sweeper = createReportSweeper({ cache: recording, clock: time.clock, timeZone: zone, log: (line) => logs.push(line) })
+  assert.equal(sweeper.check(), true)
+  assert.deepEqual(sweeps, ['2026-11-04T15:00:00.000Z'])
+  assert.equal(cache.lastReportSweep(), '2026-11-04T15:00:00.000Z')
+  assert.equal(time.pending(), 0)
+  // checks through the week run nothing, up to a second before Monday at 6:00 in New York
+  for (const at of ['2026-11-05T15:00:00Z', '2026-11-08T23:00:00Z', '2026-11-09T10:59:59Z']) {
+    time.advance(Date.parse(at) - time.clock.now())
+    assert.equal(sweeper.check(), false)
+  }
+  assert.equal(sweeps.length, 1)
+  time.advance(1000)
+  assert.equal(sweeper.check(), true)
+  assert.equal(sweeper.check(), false)
+  // a Monday the server was not running: the first check after it, on Wednesday, catches up
+  time.advance(Date.parse('2026-11-18T09:00:00Z') - time.clock.now())
+  assert.equal(sweeper.check(), true)
+  assert.deepEqual(sweeps, ['2026-11-04T15:00:00.000Z', '2026-11-09T11:00:00.000Z', '2026-11-18T09:00:00.000Z'])
+  assert.equal(time.pending(), 0)
+  assert.ok(logs.some((line) => line.includes('weekly sweep removed 0 reports')))
+})
+
+test('a sweep that fails is logged, and the next check tries again', () => {
+  const time = fakeTime('2026-11-04T15:00:00Z')
+  const cache = openCache({ path: ':memory:', clock: time.clock })
+  const logs: string[] = []
+  let broken = true
+  const flaky: Cache = { ...cache, sweepReports: (at) => { if (broken) throw new Error('disk full'); return cache.sweepReports(at) } }
+  const sweeper = createReportSweeper({ cache: flaky, clock: time.clock, timeZone: zone, log: (line) => logs.push(line) })
+  assert.equal(sweeper.check(), false)
+  assert.ok(logs.some((line) => line.includes('disk full')))
+  broken = false
+  assert.equal(sweeper.check(), true)
+})
