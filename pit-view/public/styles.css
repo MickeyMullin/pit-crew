@@ -365,22 +365,91 @@ button {
   }
 }
 
-.viewing-as {
+/* the header's Refresh and Pause, a pair: closer to each other than to anything else in the header */
+.refresh-pause {
   display: flex;
   align-items: center;
-  gap: 8px;
-  color: var(--muted);
+  gap: 4px;
 }
 
-.viewer {
+/* the portrait at the far right, a round button holding the header avatar, and the menu it opens: the handle, Settings, and Sign out where the page is signed in */
+.account {
+  position: relative;
+}
+
+.account-button {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
 }
 
-.viewer-login {
+.account-button:hover,
+.account-button[aria-expanded='true'] {
+  border-color: var(--line-control);
+}
+
+.account-portrait {
+  display: inline-flex;
+}
+
+.account-portrait .avatar-header {
+  width: 26px;
+  height: 26px;
+  font-size: 11px;
+}
+
+.account-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px var(--shadow);
   color: var(--ink);
-  font-weight: 500;
+  font-size: 13px;
+}
+
+.account-menu[hidden] {
+  display: none;
+}
+
+.account-handle {
+  margin: 0;
+  padding: 6px 10px 8px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.account-item {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ink);
+  font: 500 13px var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.account-item:hover {
+  background: var(--ground);
+  text-decoration: none;
 }
 
 /* the header's page search: one field over all three tables; the browser's own clear button is hidden for ours, which works in every browser */
@@ -460,12 +529,18 @@ button {
   font-size: 12px;
 }
 
+/* the clock stands where the word "updated" stood */
+.sync-clock {
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+
 .sync-status[data-tone='warn'] {
   color: var(--amber-fg);
   font-weight: 600;
 }
 
-/* the header's auto-review button and its popover: text only, in the sync status's colors; the popover opens under the button, like the hover card */
+/* the header's auto-review button and its popover: a robot icon, animated while the scheduler is on, still and gray while it is off or outside its hours, and still with an amber dot after a skipped tick; the popover opens under the button, like the hover card */
 
 .auto-review {
   position: relative;
@@ -477,22 +552,51 @@ button {
 }
 
 .auto-review-button {
-  padding: 4px 8px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
+  position: relative;
+}
+
+.auto-review-button[data-robot='resting'] {
   color: var(--muted);
-  font-size: 12px;
-  cursor: pointer;
 }
 
-.auto-review-button:hover {
-  border-color: var(--line-control);
+.robot-working {
+  display: none;
 }
 
-.auto-review-button[data-tone='warn'] {
-  color: var(--amber-fg);
-  font-weight: 600;
+.auto-review-button[data-robot='working'] .robot-working {
+  display: block;
+}
+
+.auto-review-button[data-robot='working'] .robot-still {
+  display: none;
+}
+
+/* a skipped tick: the amber the words used to carry, as a dot on the robot's corner, ringed in the header's own surface */
+.auto-review-dot {
+  display: none;
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--amber-fg);
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+.auto-review-button[data-robot='skipped'] .auto-review-dot {
+  display: block;
+}
+
+/* reduced motion: the still robot in place of the animation */
+@media (prefers-reduced-motion: reduce) {
+  .auto-review-button[data-robot='working'] .robot-working {
+    display: none;
+  }
+
+  .auto-review-button[data-robot='working'] .robot-still {
+    display: block;
+  }
 }
 
 .auto-review-popover {
@@ -511,6 +615,17 @@ button {
   box-shadow: 0 8px 24px var(--shadow);
   color: var(--ink);
   font-size: 13px;
+}
+
+.auto-state {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.auto-state.auto-warn {
+  color: var(--amber-fg);
+  font-weight: 600;
 }
 
 .auto-title,

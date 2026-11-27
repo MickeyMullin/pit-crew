@@ -5,7 +5,7 @@ import type { ClosedRange, ClosedRow, MineRow, OtherRow } from '../src/derive.ts
 import type { View } from '../src/poller.ts'
 import { fixStart } from './agent.ts'
 import { changesRequestedHref } from './anchors.ts'
-import { avatar, icons } from './cells.ts'
+import { icons } from './cells.ts'
 import { closedSummary, mondayNote, rangeButtons } from './closed.ts'
 import { byId, h, newTab, setText, svg, sync } from './dom.ts'
 import type { Part } from './dom.ts'
@@ -22,6 +22,7 @@ import { safeHref } from './safeurl.ts'
 import { countRunning, openRows } from './state.ts'
 import { sweepHeaderModel } from './sweepview.ts'
 import { offlineBadge, offlineBanner, sectionMarker, syncStatus, tableState } from './status.ts'
+import type { SyncStatus } from './status.ts'
 import { closedColumns, countText, mineColumns, openFreshness, othersColumns, renderTable } from './tables.ts'
 import type { CellContext, Column, TableKey } from './tables.ts'
 
@@ -50,18 +51,28 @@ export type Actions = FilterBarActions & {
 
 export type Frame = { view: View, ui: UiState, settings: Settings, nowMs: number }
 
+// the sync status as the header shows it: the clock icon and the short words, hidden from screen readers, then the full words for them, which are its tooltip too; rebuilt only when either changes
+const syncSigs = new WeakMap<HTMLElement, string>()
+
+export const drawSyncStatus = (element: HTMLElement, status: SyncStatus): void => {
+  const sig = JSON.stringify([status.shown, status.text])
+  if (syncSigs.get(element) === sig) return
+  syncSigs.set(element, sig)
+  const { before, clock, after } = status.shown
+  element.replaceChildren(
+    h('span', { class: 'sync-shown', 'aria-hidden': 'true' }, before === '' ? null : before, clock ? svg(icons.clock, { size: 12, className: 'sync-clock' }) : null, after === '' ? null : after),
+    h('span', { class: 'sr-only' }, status.text),
+  )
+  element.title = status.text
+}
+
 const header = (frame: Frame): void => {
   const { view, ui, nowMs } = frame
   const repo = byId('repo-name')
   setText(repo, view.repo)
-  const viewer = byId('viewer')
-  sync(viewer, [
-    { key: 'avatar', sig: JSON.stringify(view.viewer), build: () => avatar(view.viewer, 'header') },
-    { key: 'login', sig: view.viewer.login, build: () => h('span', { class: 'viewer-login' }, `@${view.viewer.login}`) },
-  ])
   const status = syncStatus(view.sync, { paused: ui.paused, idle: ui.idle, nowMs })
   const text = byId('sync-status')
-  setText(text, status.text)
+  drawSyncStatus(text, status)
   text.dataset.tone = status.tone
   byId('offline-badge').hidden = !offlineBadge(view.sync)
   const running = view.sync.cycle?.state === 'running'

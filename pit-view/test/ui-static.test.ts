@@ -10,7 +10,7 @@ import { test } from 'node:test'
 const publicDir = join(import.meta.dirname, '..', 'public')
 
 // pictures and the manifest are data: the checks below on colors and path comments read text files, and the icon test reads the rest
-const dataExtensions = ['.png', '.ico', '.webmanifest']
+const dataExtensions = ['.png', '.ico', '.webp', '.webmanifest']
 
 const publicFiles = async (): Promise<string[]> => (await readdir(publicDir)).filter((name) => !name.startsWith('.') && !dataExtensions.some((extension) => name.endsWith(extension))).sort()
 
@@ -95,8 +95,8 @@ const textPairs: [string, string][] = [
   ['ink', 'gray-bg'], ['red-fg', 'surface'], ['green-fg', 'green-bg'], ['blue-fg', 'blue-bg'],
   // the sweep drawer's card a PR's link opened it at (ink, muted, and the chips' own pairs on blue-bg) and the bot group header's sweep status in each tone on ground
   ['ink', 'blue-bg'], ['muted', 'blue-bg'], ['amber-fg', 'ground'],
-  // the header's auto-review button (muted, or amber for a skipped tick) and its popover on surface, with the Settings link
-  ['muted', 'surface'], ['amber-fg', 'surface'], ['ink', 'surface'], ['blue-fg', 'surface'],
+  // the header's auto-review popover on surface: its state line (muted, or amber for a skipped tick), its text, and the Settings link; and the account menu's handle and entries on surface, and an entry under the pointer on ground
+  ['muted', 'surface'], ['amber-fg', 'surface'], ['ink', 'surface'], ['blue-fg', 'surface'], ['ink', 'ground'],
   // the Settings Auto-review card: the Now line's label, meta, and text on ground, its amber skip on amber-bg, a checked day chip, and the amber notes on surface
   ['muted', 'ground'], ['ink', 'ground'], ['amber-fg', 'amber-bg'], ['ink', 'amber-bg'], ['blue-fg', 'blue-bg'], ['amber-fg', 'surface'],
 ]

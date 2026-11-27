@@ -77,7 +77,7 @@ test('a cycle that cannot reach GitHub reads offline, with the banner, stale row
   const now = time.clock.now()
   assert.equal(down.sync.cycle?.state, 'failed')
   assert.equal(oldestFetch(down.sync), scenario.now)
-  assert.deepEqual(syncStatus(down.sync, live(now)), { text: 'offline · cached 10:05 AM', tone: 'warn', key: `${down.sync.cycle?.id}:failed:live` })
+  assert.deepEqual(syncStatus(down.sync, live(now)), { text: 'offline · cached 10:05 AM', shown: { before: 'offline · cached 10:05 AM', clock: false, after: '' }, tone: 'warn', key: `${down.sync.cycle?.id}:failed:live` })
   assert.deepEqual(offlineBanner(down.sync, live(now)), {
     lead: 'Can\'t reach GitHub. Showing cached data from 10:05 AM (3m old).',
     detail: 'Ages, CI and merge states may be out of date. Retrying every 5m.',

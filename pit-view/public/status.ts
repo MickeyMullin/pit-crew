@@ -12,8 +12,13 @@ export type Reading = { paused: boolean, idle?: boolean, nowMs: number, timeZone
 
 export type SyncTone = 'normal' | 'warn'
 
+// what the header shows: the clock icon stands where the word "updated" stood, and "/ 5m" where "· every 5m" stood; before and after are the words either side of it, and with no clock before holds them all
+export type SyncShown = { before: string, clock: boolean, after: string }
+
 export type SyncStatus = {
+  // the full words: the live region's, the screen readers' copy in the header, and its tooltip
   text: string
+  shown: SyncShown
   tone: SyncTone
   // changes only when a cycle starts or ends, the page pauses or resumes, or it enters or leaves
   // idle: the live region
@@ -29,6 +34,12 @@ const progress = (sync: Sync): string => {
 
 const updated = (sync: Sync, nowMs: number): string =>
   sync.lastSuccessAt === null ? 'not updated yet' : `updated ${formatSince(sync.lastSuccessAt, nowMs)}`
+
+const words = (before: string): SyncShown => ({ before, clock: false, after: '' })
+
+// after a lead such as "paused · ": the clock and the age, or "not updated yet" in words
+const updatedShown = (lead: string, sync: Sync, nowMs: number, tail: string): SyncShown =>
+  sync.lastSuccessAt === null ? words(`${lead}not updated yet${tail}`) : { before: lead, clock: true, after: `${formatSince(sync.lastSuccessAt, nowMs)}${tail}` }
 
 const failed = (sync: Pick<Sync, 'cycle'>): boolean => sync.cycle?.state === 'failed'
 
@@ -71,16 +82,18 @@ export const syncStatus = (sync: Sync, { paused, idle = false, nowMs, timeZone }
   const cycle = sync.cycle
   const mode = paused ? 'paused' : idle ? 'idle' : 'live'
   const key = `${cycle?.id ?? 0}:${cycle?.state ?? 'none'}:${mode}`
-  if (cycle !== null && cycle.state === 'running') return { text: progress(sync), tone: 'normal', key }
+  if (cycle !== null && cycle.state === 'running') return { text: progress(sync), shown: words(progress(sync)), tone: 'normal', key }
   const lead = mode === 'live' ? '' : `${mode} · `
   if (cycle !== null && failed(sync)) {
     const oldest = oldestFetch(sync)
     const cached = oldest === null ? 'nothing cached yet' : `cached ${formatCached(oldest, nowMs, timeZone)}`
-    return { text: `${lead}${failureCause(cycle).word} · ${cached}`, tone: 'warn', key }
+    const text = `${lead}${failureCause(cycle).word} · ${cached}`
+    return { text, shown: words(text), tone: 'warn', key }
   }
-  if (paused) return { text: `paused · ${updated(sync, nowMs)}`, tone: 'warn', key }
-  if (idle) return { text: `idle · ${updated(sync, nowMs)}`, tone: 'normal', key }
-  return { text: `${updated(sync, nowMs)} · every ${formatInterval(sync.refreshSeconds)}`, tone: 'normal', key }
+  if (paused) return { text: `paused · ${updated(sync, nowMs)}`, shown: updatedShown('paused · ', sync, nowMs, ''), tone: 'warn', key }
+  if (idle) return { text: `idle · ${updated(sync, nowMs)}`, shown: updatedShown('idle · ', sync, nowMs, ''), tone: 'normal', key }
+  const every = formatInterval(sync.refreshSeconds)
+  return { text: `${updated(sync, nowMs)} · every ${every}`, shown: updatedShown('', sync, nowMs, ` / ${every}`), tone: 'normal', key }
 }
 
 export type Banner = { lead: string, detail: string }

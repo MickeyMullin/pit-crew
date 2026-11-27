@@ -1310,6 +1310,23 @@ test('every icon file is served by the static path with its type, byte for byte,
   }
 })
 
+test('the header\'s auto-review animation is served by the static path as image/webp, byte for byte, and is an animated WebP', async () => {
+  const bytes = await readFile(join(import.meta.dirname, '..', 'public', 'robot-working.webp'))
+  // RIFF, then WEBP, then the extended header whose flags byte has the animation bit
+  assert.equal(bytes.subarray(0, 4).toString('latin1'), 'RIFF')
+  assert.equal(bytes.subarray(8, 16).toString('latin1'), 'WEBPVP8X')
+  assert.equal(bytes[20]! & 0x02, 0x02, 'the animation flag is set')
+  const h = await setup({ files: { 'public/robot-working.webp': bytes } })
+  try {
+    const response = await fetch(`${h.base}/robot-working.webp`)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('content-type'), 'image/webp')
+    assert.ok(Buffer.from(await response.arrayBuffer()).equals(bytes), 'served byte for byte')
+  } finally {
+    await h.cleanup()
+  }
+})
+
 const token = (h: Harness): Record<string, string> => ({ 'X-Pit-View-Token': h.server.token })
 
 test('starting and stopping a run need the token as well as the Host and Origin checks; one run per PR', async () => {

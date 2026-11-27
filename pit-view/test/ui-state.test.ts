@@ -241,7 +241,7 @@ test('the sync status reads updated, refreshing or paused, and its key changes o
   const { poller, patches } = harness()
   const nowMs = Date.parse(scenario.now)
   const idle = (await poller.view()).sync
-  assert.deepEqual(syncStatus(idle, { paused: false, nowMs }), { text: 'not updated yet · every 5m', tone: 'normal', key: '0:none:live' })
+  assert.deepEqual(syncStatus(idle, { paused: false, nowMs }), { text: 'not updated yet · every 5m', shown: { before: 'not updated yet / 5m', clock: false, after: '' }, tone: 'normal', key: '0:none:live' })
   poller.setActive(1, true)
   await poller.idle()
   const syncs = patches.flatMap((patch) => patch.sync === undefined ? [] : [patch.sync])

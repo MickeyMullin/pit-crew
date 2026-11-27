@@ -1,10 +1,10 @@
 // public/autoreviewmenu.ts
-// the header's auto-review button and its popover (autoreviewbar.ts says what each reads): hidden until the config has autoReview, a button rather than a live region so a tick never announces itself, the last ticks fetched when it opens, and Run now with the per-start token
+// the header's auto-review button and its popover (autoreviewbar.ts says what each reads): hidden until the config has autoReview, a robot icon whose words are its name, its tooltip, and the popover's first line, a button rather than a live region so a tick never announces itself, the last ticks fetched when it opens, and Run now with the per-start token
 import type { Tick } from '../src/cache.ts'
 import type { View } from '../src/poller.ts'
-import { indicator, popoverFocus, popoverModel, runLinkKey, runNowRequest, runNowResult } from './autoreviewbar.ts'
+import { indicator, popoverFocus, popoverModel, robotState, runLinkKey, runNowRequest, runNowResult } from './autoreviewbar.ts'
 import type { PopoverModel } from './autoreviewbar.ts'
-import { append, h, newTab, setText } from './dom.ts'
+import { append, h, newTab } from './dom.ts'
 import { getJson, sendRun } from './runapi.ts'
 import { safeHref } from './safeurl.ts'
 import { openRows } from './state.ts'
@@ -51,7 +51,7 @@ export const createAutoReviewMenu = ({ root, button, popover, token, nowMs, view
   const section = (title: string, ...children: Node[]): HTMLElement => h('section', { class: 'auto-section' }, h('h3', { class: 'auto-heading' }, title), ...children)
 
   const content = (model: PopoverModel): Node[] => {
-    const parts: Node[] = []
+    const parts: Node[] = [h('p', { class: model.now.tone === 'warn' ? 'auto-state auto-warn' : 'auto-state' }, model.now.text)]
     const runs = model.runs.map((run) => {
       const href = safeHref(run.url)
       return href === null ? run.text : h('a', { href, ...newTab, title: run.title, 'data-focus-key': runLinkKey(run) }, run.text)
@@ -107,14 +107,20 @@ export const createAutoReviewMenu = ({ root, button, popover, token, nowMs, view
   const update = (): void => {
     const current = view()
     const auto = current?.autoReview ?? null
-    const shown = auto === null ? null : indicator(auto, { nowMs: nowMs() })
-    root.hidden = shown === null
-    if (shown === null) {
+    const reading = { nowMs: nowMs() }
+    const shown = auto === null ? null : indicator(auto, reading)
+    const robot = robotState(auto, reading)
+    root.hidden = shown === null || robot === null
+    if (shown === null || robot === null) {
       close()
       return
     }
-    setText(button, shown.text)
-    button.dataset.tone = shown.tone
+    // the button holds the robot alone; the words are its name and its tooltip
+    if (button.getAttribute('aria-label') !== shown.text) {
+      button.setAttribute('aria-label', shown.text)
+      button.title = shown.text
+    }
+    if (button.dataset.robot !== robot) button.dataset.robot = robot
     draw()
   }
 

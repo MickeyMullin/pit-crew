@@ -3,6 +3,7 @@
 // reports visibility, pause and idle; keeps focus, the hover card and scroll across every update
 import type { Config } from '../src/config.ts'
 import type { Patch, View } from '../src/poller.ts'
+import { createAccountMenu } from './accountmenu.ts'
 import { announcements } from './agent.ts'
 import { tickTimers, updateAgentCells } from './agentcell.ts'
 import { createAutoReviewLogPanel } from './autoreviewlog.ts'
@@ -190,6 +191,7 @@ const draw = (): void => {
   updateSweepAges(document, nowMs())
   // one part failing must not stop the rest of the page drawing
   try {
+    accountMenu.update()
     autoReviewMenu.update()
     notices.update()
     drawer.update()
@@ -405,6 +407,16 @@ const drawer = createDrawer({
     drawer.close()
     sweepDrawer.open({ key: `sweep-link:${link.number}` }, { sweepId: link.sweepId, pr: link.number })
   },
+})
+
+// the header's portrait at the far right: its menu holds the handle, Settings, and the Sign out form that showSignOut reveals on a signed-in page
+const accountMenu = createAccountMenu({
+  root: byId('account'),
+  button: byId<HTMLButtonElement>('account-button'),
+  portrait: byId('account-portrait'),
+  menu: byId('account-menu'),
+  handle: byId('account-handle'),
+  viewer: () => feed.view?.viewer ?? null,
 })
 
 // the header's auto-review button: hidden until the config has autoReview; its popover lists the last ticks and offers Run now

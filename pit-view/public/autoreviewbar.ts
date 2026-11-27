@@ -50,6 +50,16 @@ export const indicator = (auto: AutoReviewView | null, reading: Reading): Indica
   return words === null ? null : { text: `Auto-review · ${words.body}`, tone: words.tone }
 }
 
+// the header's robot: working (the animation) while the scheduler is on, waiting or working; resting (still, in gray) while it is off or outside its hours; skipped (still, with the amber dot) after a skipped tick, where the words turn amber; null until the config has the autoReview key
+export type Robot = 'working' | 'resting' | 'skipped'
+
+export const robotState = (auto: AutoReviewView | null, reading: Reading): Robot | null => {
+  const words = indicatorWords(auto, reading)
+  if (words === null) return null
+  if (words.tone === 'warn') return 'skipped'
+  return words.on ? 'working' : 'resting'
+}
+
 export type TickLine = { id: number, text: string, tone: 'normal' | 'warn' }
 
 // one tick: when it started, then what it queued or why it skipped; a tick without a state is still running
@@ -68,6 +78,8 @@ export type RunLink = { number: number, state: 'running' | 'queued', title: stri
 export const runLinkKey = (run: { number: number }): string => `auto-pr:${run.number}`
 
 export type PopoverModel = {
+  // the indicator's words, which the robot button shows only as its name and tooltip
+  now: { text: string, tone: 'normal' | 'warn' }
   ticks: TickLine[]
   runs: RunLink[]
   sweeps: string[]
@@ -91,7 +103,9 @@ export const popoverModel = (auto: AutoReviewView, ticks: readonly Tick[], rows:
     .sort((a, b) => a.number - b.number)
     .map((row) => ({ number: row.number, state, title: row.title, url: row.url, text: `#${row.number} · ${state}` }))
   const sweepLine = (status: 'running' | 'queued'): string[] => sweeps.filter((sweep) => sweep.origin === 'auto' && sweep.status === status).map(() => `Dependabot sweep · ${status}`)
+  const words = indicatorWords(auto, reading)
   return {
+    now: words === null ? { text: '', tone: 'normal' } : { text: words.body, tone: words.tone },
     ticks: ticks.slice(0, 10).map((tick) => tickLine(tick, reading)),
     runs: [...live('running'), ...live('queued')],
     sweeps: [...sweepLine('running'), ...sweepLine('queued')],
