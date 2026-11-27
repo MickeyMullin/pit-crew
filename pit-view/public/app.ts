@@ -498,7 +498,7 @@ document.addEventListener('click', (event) => {
   else if (fix !== null) drawer.open(Number(fix.dataset.fixSession), { key: `banner-fix:${fix.dataset.fixSession}`, number: Number(fix.dataset.fixSession) }, 'fix')
 })
 
-// a click anywhere else in a PR's row opens the same drawer, a Closed row's read-only
+// a click anywhere else in a PR's row opens the same drawer, a Closed row's read-only, or closes the one that already shows that PR
 mountRowClicks({ drawer, sweepDrawer, logPanel, seedRuns })
 
 // Escape closes what is topmost: the report panel, a confirmation in the drawer, then the drawer

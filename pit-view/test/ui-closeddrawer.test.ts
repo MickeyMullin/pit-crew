@@ -247,7 +247,7 @@ test('a last reading that could not be loaded says so, and Try again reads it ag
   })
 })
 
-test('the click rules are the open rows\' rules: links keep theirs, a selection opens nothing, a second click leaves the drawer, and another row switches it', async () => {
+test('the click rules are the open rows\' rules: links keep theirs, a selection opens nothing, a second click closes the drawer, and another row switches it', async () => {
   await withPage('yesterday', {}, async ({ row, drawer, sweepDrawer, document, asked }) => {
     for (const link of row(97).querySelectorAll('a[href]')) press(link)
     assert.equal(drawer.isOpen(), false)
@@ -258,19 +258,39 @@ test('the click rules are the open rows\' rules: links keep theirs, a selection 
     press(row(97))
     await settle()
     const reads = asked.length
-    press(row(97))
-    await settle()
-    assert.deepEqual([drawer.number(), asked.length], [97, reads])
     // opening the PR it already shows read-only, by any caller, reads nothing again
     drawer.open(97, { key: 'closed-row:97', number: 97 })
     await settle()
-    assert.equal(asked.length, reads)
+    assert.deepEqual([drawer.number(), asked.length], [97, reads])
+    // neither a link in the open drawer's own row nor a selection there closes it
+    for (const link of row(97).querySelectorAll('a[href]')) press(link)
+    document.getSelection = () => ({ isCollapsed: false, containsNode: () => true })
+    press(row(97))
+    assert.equal(drawer.number(), 97)
+    document.getSelection = () => null
     assert.equal(closeOnOutsidePress([drawer, sweepDrawer], row(95) as unknown as Element), false)
     press(row(95))
     assert.equal(drawer.number(), 95)
     assert.equal(closeOnOutsidePress([drawer, sweepDrawer], row(95).querySelector('a[href]') as unknown as Element), true)
   })
 })
+
+for (const [range, number] of [['today', 100], ['yesterday', 97]] as const) {
+  test(`a second click on a Closed row (${range}) closes its read-only drawer and returns focus to the row, asking nothing more`, async () => {
+    await withPage(range, {}, async ({ row, root, drawer, sweepDrawer, document, asked }) => {
+      press(row(number))
+      await settle()
+      const reads = asked.length
+      assert.equal(closeOnOutsidePress([drawer, sweepDrawer], row(number) as unknown as Element), false)
+      press(row(number))
+      await settle()
+      assert.deepEqual([drawer.number(), root.hidden, asked.length], [null, true, reads])
+      assert.equal(document.activeElement, row(number))
+      press(row(number))
+      assert.deepEqual([drawer.number(), drawer.form()], [number, 'closed'])
+    })
+  })
+}
 
 for (const key of ['Enter', ' ']) {
   test(`${key === ' ' ? 'Space' : key} on a focused Closed row opens its drawer, and closing it returns focus to the row`, async () => {
@@ -279,6 +299,9 @@ for (const key of ['Enter', ' ']) {
       assert.equal(row(100).getAttribute('aria-label'), '#100: open details')
       row(100).focus()
       assert.equal(row(100).dispatch('keydown', { key }), true, 'the key does not scroll the page')
+      assert.equal(drawer.number(), 100)
+      // the key opens only: on the open drawer's row it leaves the drawer as it is
+      row(100).dispatch('keydown', { key })
       assert.equal(drawer.number(), 100)
       drawer.close()
       assert.equal(document.activeElement, row(100))
@@ -324,6 +347,9 @@ test('a reopened PR shows the open drawer on the next update, with its starts', 
     assert.equal(drawer.form(), 'closed')
     assert.match(root.textContent, /read-only/)
     assert.doesNotMatch(root.textContent, /no longer open/)
+    // the drawer now shows what the row opens, so the next click closes it
+    press(row(97))
+    assert.equal(drawer.isOpen(), false)
   })
 })
 
@@ -336,6 +362,12 @@ test('the auto-review log\'s run link still opens a closed PR on that run in its
     assert.equal(drawer.form(), 'gone')
     assert.match(root.textContent, /#97 is no longer open/)
     assert.match(root.textContent, /a title the log kept/)
+    // the Closed row opens the read-only form, which this drawer does not show yet; the click after that closes it
+    press(row(97))
+    await settle()
+    assert.equal(drawer.form(), 'closed')
+    press(row(97))
+    assert.equal(drawer.isOpen(), false)
   })
 })
 

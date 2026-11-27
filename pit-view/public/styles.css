@@ -1085,7 +1085,7 @@ button {
   }
 }
 
-/* a click on a row opens its PR's drawer (public/rowclick.ts) */
+/* a click on a row opens its PR's drawer, or closes it (public/rowclick.ts) */
 .prs tr[data-pr] {
   cursor: pointer;
 }
