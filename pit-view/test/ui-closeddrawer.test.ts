@@ -247,7 +247,7 @@ test('a last reading that could not be loaded says so, and Try again reads it ag
   })
 })
 
-test('the click rules are the open rows\' rules: links keep theirs, a selection opens nothing, a second click closes the drawer, and another row switches it', async () => {
+test('the click rules are the open rows\' rules: links keep theirs, a selection opens and closes nothing, and another row switches it', async () => {
   await withPage('yesterday', {}, async ({ row, drawer, sweepDrawer, document, asked }) => {
     for (const link of row(97).querySelectorAll('a[href]')) press(link)
     assert.equal(drawer.isOpen(), false)
