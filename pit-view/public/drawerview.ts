@@ -1384,7 +1384,7 @@ export type OutsideDrawer = { isOpen: () => boolean, outside: (where: { inPanel:
 export const prRowSelector = 'tr[data-pr][data-table]'
 export const rowControlSelector = 'a[href], button, input, select, textarea, label, summary, [role="button"], [contenteditable]'
 
-// the PR row a press or click landed on, when it landed on the row itself rather than on a link or control in it: such a click opens that PR's drawer, so such a press closes none
+// the PR row a press or click landed on, when it landed on the row itself rather than on a link or control in it: such a click opens that PR's drawer or closes it, so the press itself closes none
 export const plainRowOf = <E = unknown>(target: PressTarget): E | null =>
   target.closest(rowControlSelector) === null ? target.closest(prRowSelector) as E | null : null
 

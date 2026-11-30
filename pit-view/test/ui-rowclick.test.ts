@@ -1,5 +1,5 @@
 // test/ui-rowclick.test.ts
-// a click on a PR's row opens its drawer (section 6 of DESIGN.md, Columns, Row click): real rows, derived from the fixture PRs and drawn by the real table renderer, clicked on the fake document in test/fake-dom.ts with the real drawer, sweep drawer, and handler
+// a click on a PR's row opens its drawer, or closes the one that already shows that PR (section 6 of DESIGN.md, Columns, Row click): real rows, derived from the fixture PRs and drawn by the real table renderer, clicked on the fake document in test/fake-dom.ts with the real drawer, sweep drawer, and handler
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -177,20 +177,100 @@ test('a drag that selects text in the row does not open it; a selection elsewher
   })
 })
 
-test('a second click on the open drawer\'s row leaves it open with its confirmation, and another row\'s click switches to that PR', async () => {
-  await withPage(async ({ row, drawer, drawerRoot, did }) => {
+for (const [number, section] of [[101, 'Mine'], [106, 'Others\'']] as const) {
+  test(`a second click on the open drawer's ${section} row closes it with the close control's focus return, and a third opens it again`, async () => {
+    await withPage(async ({ row, drawer, drawerRoot, sweepDrawer, did, sent, document }) => {
+      const area = row(number).querySelector('td.col-activity') ?? row(number)
+      press(area)
+      await settle()
+      did.length = 0
+      // as in a browser, the press comes first, and it must leave the drawer for the click to close
+      assert.equal(closeOnOutsidePress([drawer, sweepDrawer], area as unknown as Element), false)
+      assert.equal(drawer.number(), number)
+      press(area)
+      assert.deepEqual([drawer.number(), drawer.isOpen(), drawerRoot.hidden], [null, false, true])
+      assert.equal(document.activeElement?.getAttribute('data-focus-key'), `agent-open:${number}`)
+      // closing notes no runs, closes no log, and sends nothing
+      assert.deepEqual([did, sent], [[], []])
+      press(area)
+      assert.deepEqual([drawer.number(), drawerRoot.hidden, did], [number, false, ['seed', 'log']])
+    })
+  })
+}
+
+test('a second click closes the drawer with its confirmation, which sends nothing and is gone when the drawer opens again', async () => {
+  await withPage(async ({ row, drawer, drawerRoot, sent }) => {
     press(row(101))
     await settle()
     press(drawerRoot.querySelector('[data-focus-key="start:tandem"]')!)
     assert.ok(drawerRoot.querySelector('[data-confirm="command"]'))
-    did.length = 0
     press(row(101))
+    assert.equal(drawer.isOpen(), false)
+    press(row(101))
+    await settle()
     assert.equal(drawer.number(), 101)
-    assert.ok(drawerRoot.querySelector('[data-confirm="command"]'), 'the confirmation stays')
-    assert.deepEqual(did, [])
+    assert.equal(drawerRoot.querySelector('[data-confirm="command"]'), null)
+    assert.deepEqual(sent, [])
+  })
+})
+
+test('a click on another row switches the drawer to that PR, and a second click there closes it', async () => {
+  await withPage(async ({ row, drawer, drawerRoot }) => {
+    press(row(101))
+    await settle()
+    press(drawerRoot.querySelector('[data-focus-key="start:tandem"]')!)
     press(row(106))
     assert.equal(drawer.number(), 106)
     assert.equal(drawerRoot.querySelector('[data-confirm="command"]'), null)
+    press(row(106))
+    assert.equal(drawer.isOpen(), false)
+  })
+})
+
+test('a row click closes a drawer on that PR however it was opened, a run the log named included', async () => {
+  const shows = [undefined, { runId: 41, title: 'a title the log kept' }]
+  for (const show of shows) {
+    await withPage(async ({ row, drawer, document }) => {
+      drawer.open(106, { key: 'auto-review-button', number: 106 }, undefined, show)
+      press(row(106))
+      assert.equal(drawer.isOpen(), false)
+      // the opener is not on this page, so focus returns to the PR link, as from the close control
+      assert.equal(document.activeElement?.getAttribute('data-focus'), 'pr')
+    })
+  }
+})
+
+test('on the open drawer\'s own row, no link or control, selecting drag, taken click, or other button closes it', async () => {
+  await withPage(async ({ row, drawer, document }) => {
+    press(row(106))
+    const controls = row(106).querySelectorAll('a[href], button')
+    assert.ok(controls.length >= 3)
+    for (const tag of ['input', 'select', 'textarea', 'label', 'summary']) {
+      const control = document.createElement(tag)
+      row(106).querySelector('td.col-merge')!.appendChild(control)
+      controls.push(control)
+    }
+    for (const [name, value] of [['role', 'button'], ['contenteditable', '']] as const) {
+      const control = document.createElement('span')
+      control.setAttribute(name, value)
+      row(106).querySelector('td.col-merge')!.appendChild(control)
+      controls.push(control)
+    }
+    for (const control of controls) {
+      press(control)
+      const inner = control.children[0]
+      if (inner !== undefined) press(inner)
+      assert.equal(drawer.number(), 106, `${control.tag} ${control.textContent}`)
+    }
+    document.getSelection = () => ({ isCollapsed: false, containsNode: (node: FakeElement) => node === row(106) })
+    press(row(106))
+    assert.equal(drawer.number(), 106, 'a selecting drag')
+    document.getSelection = () => null
+    row(106).dispatch('click', { button: 1 })
+    assert.equal(drawer.number(), 106, 'another button')
+    row(106).addEventListener('click', (event) => event.preventDefault())
+    press(row(106))
+    assert.equal(drawer.number(), 106, 'a taken click')
   })
 })
 
@@ -203,6 +283,9 @@ test('a click on a row while the drawer\'s request is on its way changes nothing
     press(drawerRoot.querySelector('[data-focus-key="confirm-go"]')!)
     assert.deepEqual(sent, ['/api/prs/101/runs'])
     press(row(106))
+    assert.equal(drawer.number(), 101)
+    // nor does the open drawer's own row close it
+    press(row(101))
     assert.equal(drawer.number(), 101)
     release()
     await settle()
