@@ -246,20 +246,117 @@ for (const [name, signedIn, entries] of [
 // the header's elements in document order, each by the id or class that marks it
 const headerOrder = (html: string): string[] => {
   const header = html.slice(html.indexOf('<header id="site-header"'), html.indexOf('</header>'))
-  const marks = ['class="brand"', 'class="control repo"', 'class="spacer"', 'id="sync-status"', 'id="sync-live"', 'class="page-search"', 'id="auto-review"', 'id="notifications"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"', 'id="theme"', 'id="account"']
+  const marks = ['class="brand"', 'class="control repo"', 'class="spacer"', 'class="sync-group"', 'id="sync-status"', 'id="sync-live"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"', 'class="page-search"', 'id="auto-review"', 'id="notifications"', 'id="theme"', 'id="account"']
   for (const mark of marks) assert.ok(header.includes(mark), `the header holds ${mark}`)
   return [...marks].sort((a, b) => header.indexOf(a) - header.indexOf(b))
 }
 
-test('the header reads brand, repository, sync status, search, robot, bell, the Refresh and Pause pair, theme, and the portrait last', async () => {
+test('the header reads brand, repository, sync status with the Refresh and Pause pair right after it, search, robot, bell, theme, and the portrait last, so the tab order follows what is seen', async () => {
   const html = await read('index.html')
-  assert.deepEqual(headerOrder(html), ['class="brand"', 'class="control repo"', 'class="spacer"', 'id="sync-status"', 'id="sync-live"', 'class="page-search"', 'id="auto-review"', 'id="notifications"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"', 'id="theme"', 'id="account"'])
+  assert.deepEqual(headerOrder(html), ['class="brand"', 'class="control repo"', 'class="spacer"', 'class="sync-group"', 'id="sync-status"', 'id="sync-live"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"', 'class="page-search"', 'id="auto-review"', 'id="notifications"', 'id="theme"', 'id="account"'])
   const header = html.slice(html.indexOf('<header id="site-header"'), html.indexOf('</header>'))
   // the portrait's block closes the header
   assert.match(header, /<div id="account" class="account">[\s\S]*<\/div>\n\s*<\/div>\n$/)
-  // Refresh and Pause share one wrapper and nothing else does
-  const pair = header.slice(header.indexOf('<div class="refresh-pause">'), header.indexOf('id="theme"'))
-  assert.match(pair, /^<div class="refresh-pause">\n\s*<button id="refresh" type="button" class="icon-button" aria-label="Refresh now" title="Refresh now">[\s\S]*<button id="pause" type="button" class="icon-button pause" aria-pressed="false" aria-label="Pause updates" title="Pause updates">[\s\S]*<\/button>\n\s*<\/div>\n\s*<button $/)
+  // Refresh and Pause share one wrapper and nothing else does, and it closes the sync status's group
+  const pair = header.slice(header.indexOf('<div class="refresh-pause">'), header.indexOf('<div class="page-search"'))
+  assert.match(pair, /^<div class="refresh-pause">\n\s*<button id="refresh" type="button" class="icon-button" aria-label="Refresh now" title="Refresh now">[\s\S]*<button id="pause" type="button" class="icon-button pause" aria-pressed="false" aria-label="Pause updates" title="Pause updates">[\s\S]*<\/button>\n\s*<\/div>\n\s*<\/div>\n\s*$/)
+})
+
+test('the sync status, its live region, and the Refresh and Pause pair are one group after the spacer, the live region unchanged and the status first', async () => {
+  const html = await read('index.html')
+  const header = html.slice(html.indexOf('<header id="site-header"'), html.indexOf('</header>'))
+  const group = header.slice(header.indexOf('<div class="sync-group">'), header.indexOf('<div class="refresh-pause">'))
+  assert.match(group, /^<div class="sync-group">\n\s*<span id="sync-status" class="sync-status mono" data-tone="normal">connecting…<\/span>\n\s*<span id="sync-live" class="sr-only" aria-live="polite"><\/span>\n\s*$/)
+  assert.match(header, /<div class="spacer"><\/div>\n\s*<div class="sync-group">/)
+  // one of each, so nothing else in the page answers to them
+  for (const mark of ['class="sync-group"', 'id="sync-status"', 'id="sync-live"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"']) assert.equal(html.split(mark).length, 2, `one ${mark}`)
+})
+
+test('the stylesheet sets the group\'s gap below the header\'s at every width and above the pair\'s own, and the phone rules still name the spacer, the search, and the header', async () => {
+  const css = await read('styles.css')
+  const rule = (selector: string, from = 0): string => {
+    const at = css.indexOf(`${selector} {`, from)
+    assert.ok(at >= 0, `styles.css has ${selector}`)
+    return css.slice(at, css.indexOf('}', at))
+  }
+  const gap = (body: string): number[] => (body.match(/gap: ([^;]+);/)?.[1] ?? '').split(' ').map((part) => Number.parseInt(part, 10))
+  const header = gap(rule('.site-header'))
+  assert.deepEqual(header, [12, 16])
+  const group = rule('.sync-group')
+  assert.match(group, /display: flex;/)
+  assert.match(group, /align-items: center;/)
+  const [groupGap] = gap(group)
+  assert.equal(groupGap, 6)
+  const [pairGap] = gap(rule('.refresh-pause'))
+  assert.equal(pairGap, 4)
+  // the phone block: the header's gap tightens to 8px, which the group's gap stays under
+  const phone = css.indexOf('/* phone width: the header and tiles wrap, the tables scroll in their boxes */')
+  assert.ok(phone >= 0)
+  const phoneGap = gap(rule('.site-header', phone))
+  assert.deepEqual(phoneGap, [8])
+  assert.ok(groupGap! < phoneGap[0]! && groupGap! < header[1]! && groupGap! > pairGap!)
+  assert.match(rule('.site-header .spacer', phone), /display: none;/)
+  assert.match(rule('.page-search', phone), /flex: 1 1 100%;/)
+  // nothing positions the header's parts by their place in it
+  assert.doesNotMatch(css, /\.site-header > [^{]*:(nth-child|first-child|last-child|nth-of-type)/)
+  assert.doesNotMatch(css, /[\s;{]order:/)
+})
+
+// the RIFF chunks of a WebP file, in order; each frame (ANMF) with the chunks inside it
+const webpChunks = (bytes: Buffer): { fourcc: string, inner: string[] }[] => {
+  const chunks: { fourcc: string, inner: string[] }[] = []
+  const list = (from: number, to: number): { fourcc: string, at: number, size: number }[] => {
+    const found: { fourcc: string, at: number, size: number }[] = []
+    for (let at = from; at + 8 <= to;) {
+      const size = bytes.readUInt32LE(at + 4)
+      found.push({ fourcc: bytes.subarray(at, at + 4).toString('latin1'), at, size })
+      at += 8 + size + (size & 1)
+    }
+    return found
+  }
+  for (const chunk of list(12, bytes.length)) {
+    // a frame's own 16 bytes of placement come before its chunks
+    const inner = chunk.fourcc === 'ANMF' ? list(chunk.at + 24, chunk.at + 8 + chunk.size).map((each) => each.fourcc) : []
+    chunks.push({ fourcc: chunk.fourcc, inner })
+  }
+  return chunks
+}
+
+test('the robot animation is 64 by 64 and 144 frames, every frame carrying its own alpha on a transparent canvas, so it sits on dark and light alike', async () => {
+  const bytes = await readFile(join(publicDir, 'robot-working.webp'))
+  assert.equal(bytes.subarray(0, 4).toString('latin1'), 'RIFF')
+  assert.equal(bytes.readUInt32LE(4), bytes.length - 8, 'the RIFF size covers the file')
+  assert.equal(bytes.subarray(8, 16).toString('latin1'), 'WEBPVP8X')
+  // the extended header's flags: alpha and animation
+  assert.equal(bytes[20]! & 0x10, 0x10, 'the alpha flag is set')
+  assert.equal(bytes[20]! & 0x02, 0x02, 'the animation flag is set')
+  assert.deepEqual([1 + bytes.readUIntLE(24, 3), 1 + bytes.readUIntLE(27, 3)], [64, 64])
+  const chunks = webpChunks(bytes)
+  const anim = bytes.indexOf('ANIM', 12, 'latin1')
+  assert.ok(anim > 0)
+  // the canvas behind the frames is transparent (its color's alpha byte is 0), and the loop never ends (0)
+  assert.equal(bytes[anim + 8 + 3], 0, 'the canvas background is transparent')
+  assert.equal(bytes.readUInt16LE(anim + 12), 0, 'it loops forever')
+  const frames = chunks.filter((chunk) => chunk.fourcc === 'ANMF')
+  assert.equal(frames.length, 144)
+  // a lossy frame (VP8) with no ALPH chunk beside it is opaque, a filled square behind the robot
+  const opaque = frames.filter((frame) => !frame.inner.includes('ALPH') && !frame.inner.includes('VP8L')).length
+  assert.equal(opaque, 0, 'no frame is opaque')
+})
+
+test('nothing in the stylesheet paints behind the robot or blends it into the header, and the skipped dot is ringed in the header\'s own surface token', async () => {
+  const css = await read('styles.css')
+  // every innermost rule, media queries included, whose selector names the robot
+  const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((match) => /robot/.test(match[1]!))
+  assert.equal(rules.length, 7)
+  for (const [, selector, body] of rules) assert.doesNotMatch(body!, /background|border-radius|mix-blend-mode|filter|isolation|opacity/, (selector ?? '').trim())
+  const dot = css.slice(css.indexOf('.auto-review-dot {'), css.indexOf('}', css.indexOf('.auto-review-dot {')))
+  assert.match(dot, /box-shadow: 0 0 0 2px var\(--surface\);/)
+  // the token the ring uses is the one the header and its buttons sit on, defined for both themes
+  assert.match(css, /--surface: light-dark\([^,]+, [^)]+\);/)
+  assert.match(css.slice(css.indexOf('.site-header {'), css.indexOf('}', css.indexOf('.site-header {'))), /background: var\(--surface\);/)
+  // the still robot draws in the text color: gray at rest, ink otherwise, both tokens
+  assert.match(css.slice(css.indexOf('.auto-review-button[data-robot=\'resting\'] {')), /^[^}]*color: var\(--muted\);/)
 })
 
 test('the repository link has no chevron, and still goes to the Repository field with its tooltip', async () => {

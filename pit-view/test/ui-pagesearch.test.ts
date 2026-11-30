@@ -226,7 +226,9 @@ test('the header holds a labeled search field and a clear button, hidden until t
   const svg = html.slice(html.indexOf('id="page-search-clear"')).match(/<svg[^>]*>/)?.[0] ?? ''
   assert.match(svg, /aria-hidden="true"/)
   assert.ok(html.indexOf('id="page-search"') > html.indexOf('id="sync-live"'))
-  assert.ok(html.indexOf('id="page-search"') < html.indexOf('id="refresh"'))
+  // after the sync status's Refresh and Pause pair, and before the robot
+  assert.ok(html.indexOf('id="page-search"') > html.indexOf('id="pause"'))
+  assert.ok(html.indexOf('id="page-search"') < html.indexOf('id="auto-review"'))
 })
 
 test('an author the row does not show is named by an author hit, and a login hit survives another term matching the alias', () => {

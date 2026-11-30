@@ -47,8 +47,18 @@
     <span id="repo-name">…</span>
   </a>
   <div class="spacer"></div>
-  <span id="sync-status" class="sync-status mono" data-tone="normal">connecting…</span>
-  <span id="sync-live" class="sr-only" aria-live="polite"></span>
+  <div class="sync-group">
+    <span id="sync-status" class="sync-status mono" data-tone="normal">connecting…</span>
+    <span id="sync-live" class="sr-only" aria-live="polite"></span>
+    <div class="refresh-pause">
+      <button id="refresh" type="button" class="icon-button" aria-label="Refresh now" title="Refresh now">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M20 12a8 8 0 1 1-2.3-5.6"></path><path d="M20 4v5h-5"></path></svg>
+      </button>
+      <button id="pause" type="button" class="icon-button pause" aria-pressed="false" aria-label="Pause updates" title="Pause updates">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><rect x="6" y="4.5" width="4" height="15" rx="1"></rect><rect x="14" y="4.5" width="4" height="15" rx="1"></rect></svg>
+      </button>
+    </div>
+  </div>
   <div class="page-search" role="search">
     <input id="page-search" type="search" class="page-search-input" placeholder="Search all PRs" aria-label="Search all PRs by number, title, author, branch, or ticket" aria-keyshortcuts="/" autocomplete="off" spellcheck="false">
     <button id="page-search-clear" type="button" class="page-search-clear" aria-label="Clear page search" title="Clear page search" hidden>
@@ -69,14 +79,6 @@
       <span id="notifications-count" class="notifications-count" aria-hidden="true" hidden></span>
     </button>
     <div id="notifications-panel" class="notifications-panel" role="dialog" aria-label="Notifications" hidden></div>
-  </div>
-  <div class="refresh-pause">
-    <button id="refresh" type="button" class="icon-button" aria-label="Refresh now" title="Refresh now">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M20 12a8 8 0 1 1-2.3-5.6"></path><path d="M20 4v5h-5"></path></svg>
-    </button>
-    <button id="pause" type="button" class="icon-button pause" aria-pressed="false" aria-label="Pause updates" title="Pause updates">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><rect x="6" y="4.5" width="4" height="15" rx="1"></rect><rect x="14" y="4.5" width="4" height="15" rx="1"></rect></svg>
-    </button>
   </div>
   <button id="theme" type="button" class="icon-button theme-toggle" aria-label="Theme: System. Switch to light" title="Theme: System. Switch to light">
     <svg class="theme-icon theme-icon-system" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"></circle><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"></path></svg>

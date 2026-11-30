@@ -365,6 +365,13 @@ button {
   }
 }
 
+/* the sync status and the Refresh and Pause pair that act on what it reports, one group: 6px apart, under the header's gap at every width (16px, and 8px at phone width) and over the pair's own 4px, so they wrap together and the pair still reads as a pair */
+.sync-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* the header's Refresh and Pause, a pair: closer to each other than to anything else in the header */
 .refresh-pause {
   display: flex;
