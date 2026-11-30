@@ -2,9 +2,10 @@
 // the Dependabot sweep's words and shapes, as pure functions of the sweeps the view carries: the bot group header's control, the confirmation, the group-level sweep drawer, the broom link on a PR's row, the link in that PR's own drawer, and the post button on a PR's card with its confirmation. Sweeps are their own concept (section 8 of DESIGN.md, Sweeps), so nothing here reads a row's Agent cell, and the post button's offers come with the sweeps (section 10, Posting); sweepdrawer.ts turns the models into elements. Nothing here reads the DOM or the clock: every time is passed in
 import type { SweepRow, SweepStart, SweepView, SweepsView } from '../src/sweeps.ts'
 import { runnerLabels, sentence, tokenHeader } from './agent.ts'
-import type { DoneTone, PostAllow, PostForm, RunnerName, RunRequest, SweepOffer } from './agent.ts'
-import { ciWords, noteText, formatCost, newestNote, postedWords, reportName, stepModels, stepsName, storedButtonText } from './drawerview.ts'
-import type { StepModel } from './drawerview.ts'
+import type { DoneTone, PostAllow, PostForm, RunRequest, SweepOffer } from './agent.ts'
+import type { RunRunner } from '../src/config.ts'
+import { ciWords, noteText, formatCost, newestNote, pickChoices, postedWords, reportName, stepModels, stepsName, storedButtonText } from './drawerview.ts'
+import type { PickChoice, StepModel } from './drawerview.ts'
 import { formatClock, formatDay, formatDuration, formatSince, shortSha } from './format.ts'
 
 export type { SweepRow, SweepStart, SweepView, SweepsView }
@@ -12,12 +13,13 @@ export type { SweepRow, SweepStart, SweepView, SweepsView }
 export type Tone = DoneTone | 'blue'
 
 // the requests carry the per-start token, like a run's. A start also names the repository and the viewer the confirmation showed, so the server refuses it when either is no longer the one in effect
-export const sweepStartRequest = (runner: RunnerName, repo: string, viewer: string, token: string): RunRequest => ({
+// a model is named only when the confirmation's picker names one
+export const sweepStartRequest = (runner: RunRunner, repo: string, viewer: string, token: string, model?: string): RunRequest => ({
   url: '/api/sweeps',
   init: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [tokenHeader]: token },
-    body: JSON.stringify({ runner, repo, viewer }),
+    body: JSON.stringify({ runner, ...(model === undefined ? {} : { model }), repo, viewer }),
   },
 })
 
@@ -109,41 +111,53 @@ export type SweepConfirmModel = {
   command: string
   serial: string
   effect: string
-  runners: { name: RunnerName, label: string }[]
-  runner: RunnerName
+  runners: { name: RunRunner, label: string }[]
+  runner: RunRunner
   runnerLabel: string
-  // the model the chosen runner will start with
+  // the model the chosen runner will start with, where it comes from, and why the sweep slot is not used when it names nothing usable
   model: string
+  modelNotice: string | null
+  // the model picker, as a review start's, and the value it shows (empty for no pick)
+  picks: PickChoice[]
+  pick: string
   confirm: string
   busy: string
 }
 
-export const defaultSweepRunner = (start: Pick<SweepStart, 'runners'>, configured: RunnerName): RunnerName =>
+export const defaultSweepRunner = (start: Pick<SweepStart, 'runners'>, configured: RunRunner): RunRunner =>
   start.runners.includes(configured) ? configured : start.runners[0] ?? 'claude'
 
-// the command as the runner receives it (Pit View adds --emit-json): a slash for Claude, a dollar sign for Codex
-export const sweepConfirmModel = (start: SweepStart, runner: RunnerName): SweepConfirmModel => ({
-  heading: start.heading,
-  repo: start.repo,
-  viewer: start.viewer,
-  command: `${runner === 'codex' ? '$' : '/'}${start.command}`,
-  serial: start.serial,
-  effect: start.posts,
-  runners: start.runners.map((name) => ({ name, label: runnerLabels[name] })),
-  runner,
-  runnerLabel: runnerLabels[runner],
-  model: start.models[runner],
-  confirm: 'Start sweep',
-  busy: 'Starting sweep…',
-})
-
-// everything the confirmation displays, as one string: the confirmation is rebuilt whenever it changes, so a change of repository, viewer, effect text, command, or availability never leaves the old text on screen
-export const sweepConfirmSignature = (start: SweepStart, runner: RunnerName): string => {
-  const model = sweepConfirmModel(start, runner)
-  return JSON.stringify([model.heading, model.repo, model.viewer, model.command, model.serial, model.effect, model.runners.map((choice) => choice.name), start.models, start.unavailable])
+// the command as the runner receives it (Pit View adds --emit-json): a slash for Claude and Hermes, a dollar sign for Codex. A model picked for this sweep sets its runner, and a Hermes sweep is review only, so its command and post line are the server's for that runner
+export const sweepConfirmModel = (start: SweepStart, runner: RunRunner, model?: string): SweepConfirmModel => {
+  const pick = model === undefined ? undefined : start.choice.picks.find((candidate) => candidate.id === model && candidate.disabled === null)
+  const chosen = pick?.runner ?? runner
+  const run = start.choice.byRunner[chosen]
+  const runners = start.runners.includes(chosen) ? start.runners : [...start.runners, chosen]
+  return {
+    heading: start.heading,
+    repo: start.repo,
+    viewer: start.viewer,
+    command: `${chosen === 'codex' ? '$' : '/'}${[start.command.split(' ')[0], ...(run?.args ?? start.command.split(' ').slice(1))].join(' ')}`,
+    serial: start.serial,
+    effect: chosen === 'hermes' && run !== undefined ? run.posts.text : start.posts,
+    runners: runners.map((name) => ({ name, label: runnerLabels[name] })),
+    runner: chosen,
+    runnerLabel: runnerLabels[chosen],
+    model: pick?.text ?? run?.text ?? (chosen === 'hermes' ? runnerLabels.hermes : start.models[chosen]),
+    modelNotice: start.choice.notice,
+    picks: pickChoices(start.choice, chosen),
+    pick: pick?.id ?? '',
+    confirm: 'Start sweep',
+    busy: 'Starting sweep…',
+  }
 }
 
-// a queued sweep leaves the queue instead of stopping: nothing has run, so nothing stays behind
+// everything the confirmation displays, as one string: the confirmation is rebuilt whenever it changes, so a change of repository, viewer, effect text, command, availability, or the models offered never leaves the old text on screen. The model picked is in it, so a pick rebuilds the confirmation with its runner
+export const sweepConfirmSignature = (start: SweepStart, runner: RunRunner, model?: string): string => {
+  const shown = sweepConfirmModel(start, runner, model)
+  return JSON.stringify([shown.heading, shown.repo, shown.viewer, shown.command, shown.serial, shown.effect, shown.runners.map((choice) => choice.name), start.models, start.choice, shown.pick, start.unavailable])
+}
+
 export const sweepStopModel = (sweep: Pick<SweepView, 'repo' | 'runner' | 'status'>) => sweep.status === 'queued'
   ? {
       heading: `Remove the sweep of ${sweep.repo} from the queue?`,

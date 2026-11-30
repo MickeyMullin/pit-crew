@@ -1,10 +1,12 @@
 // src/sweeps.ts
 import type { Cache, PostRecord, Run, Sweep } from './cache.ts'
-import type { Config, RunnerName, RunRunner } from './config.ts'
+import type { Config, RunRunner } from './config.ts'
 import { ciStateOf, isMine, viewerReview } from './derive.ts'
 import type { RawOpenPr } from './github.ts'
-import { doneText, isFullSha, modelLabels, noPosts, postArgs, postWithheld, recommendedFormOf, stepsOf } from './launcher.ts'
-import type { CiState, PostForm, Priority, Queueing, Recommendation, RunnerModels, StartRequest, StepSlot, SweepOffer, SweepResult } from './launcher.ts'
+import { doneText, isFullSha, modelLabels, noPosts, postArgs, postWithheld, recommendedFormOf, startChoicesFor, stepsOf } from './launcher.ts'
+import type { CiState, PostForm, Priority, Queueing, Recommendation, RunnerModels, StartChoices, StartRequest, StepSlot, SweepOffer, SweepResult } from './launcher.ts'
+import { hermesUnread } from './openrouter.ts'
+import type { HermesState } from './openrouter.ts'
 import { prReportName } from './reports.ts'
 
 // the Dependabot sweep as a concept of its own (section 8 of DESIGN.md, Sweeps): the command line it launches, what the confirmation says, the view the page draws from a sweep record, and the sweeps held in memory beside the runs. The launcher launches it (createSweepLauncher in launcher.ts).
@@ -35,11 +37,14 @@ export type SweepStart = {
   command: string
   serial: string
   posts: string
-  runners: RunnerName[]
-  // the model each runner will start with, named from the same configuration as the command line
+  // Hermes among them only while the sweep slot names a Hermes model that can run
+  runners: RunRunner[]
+  // the model each runner will start with when no slot is read, named from the same configuration as the command line
   models: RunnerModels
-  // the configured default, which the confirmation offers first
-  runner: RunnerName
+  // the runner the confirmation opens with: the sweep slot's, or the configured default while it names nothing usable
+  runner: RunRunner
+  // what each runner would start with and where that comes from, and the registry models a per-run pick can name, as a review start's (StartChoices)
+  choice: StartChoices
   // why it cannot start right now; null otherwise
   unavailable: string | null
   // the button's text and its accessible name, which say queue while a sweep would wait; the page re-derives no part of the rule
@@ -47,23 +52,28 @@ export type SweepStart = {
   name: string
 }
 
-// busy is whether a sweep of the repository is in flight or queued; waits is the launcher's one answer, the review flag of its queueing()
-export const sweepStartOf = (config: Config, busy: boolean, waits = false): SweepStart => ({
-  heading: `Sweep the open Dependabot PRs in ${config.repo}?`,
-  repo: config.repo,
-  viewer: config.viewer,
-  command: [sweepCommand, ...sweepArgs(config.repo)].join(' '),
-  serial: 'It reviews one PR at a time (--parallel 1), then writes one summary with a merge order.',
-  posts: `Its reviewers post on GitHub as @${config.viewer}: each may approve a clean bump, request changes, or comment, one post per PR. It never merges or pushes.`,
-  runners: ['claude', 'codex'],
-  models: modelLabels(config.agent),
-  runner: config.agent.runner,
-  unavailable: busy
-    ? `a sweep for ${config.repo} is already in flight`
-    : config.cloneDir === undefined ? `set cloneDir in the config to your local clone of ${config.repo} before starting a sweep` : null,
-  button: waits ? 'Queue sweep' : 'Run sweep',
-  name: `${waits ? 'Queue' : 'Run'} a Dependabot sweep of ${config.repo}`,
-})
+// busy is whether a sweep of the repository is in flight or queued; waits is the launcher's one answer, the review flag of its queueing(); hermes is whether a Hermes model can be chosen now, as the server last read it
+export const sweepStartOf = (config: Config, busy: boolean, waits = false, hermes: HermesState = hermesUnread): SweepStart => {
+  // the sweep command always reads its slot, so there is always a choice
+  const chosen = startChoicesFor(config, sweepCommand, sweepArgs(config.repo), ['claude', 'codex'], hermes) as { choice: StartChoices, runners: RunRunner[] }
+  return {
+    heading: `Sweep the open Dependabot PRs in ${config.repo}?`,
+    repo: config.repo,
+    viewer: config.viewer,
+    command: [sweepCommand, ...sweepArgs(config.repo)].join(' '),
+    serial: 'It reviews one PR at a time (--parallel 1), then writes one summary with a merge order.',
+    posts: `Its reviewers post on GitHub as @${config.viewer}: each may approve a clean bump, request changes, or comment, one post per PR. It never merges or pushes.`,
+    runners: chosen.runners,
+    models: modelLabels(config.agent),
+    runner: chosen.choice.runner,
+    choice: chosen.choice,
+    unavailable: busy
+      ? `a sweep for ${config.repo} is already in flight`
+      : config.cloneDir === undefined ? `set cloneDir in the config to your local clone of ${config.repo} before starting a sweep` : null,
+    button: waits ? 'Queue sweep' : 'Run sweep',
+    name: `${waits ? 'Queue' : 'Run'} a Dependabot sweep of ${config.repo}`,
+  }
+}
 
 // the parsed sweep-result@1, as far as the page draws it. Rows come through the launcher's check only as a list, so each field is read defensively here; notPostedReason is read only by sweepOfferOf, which decides whether a row offers its stored report
 export type SweepFinding = { priority: Priority, summary: string }
@@ -288,9 +298,9 @@ export const createSweepMemory = (cache: Cache, keep = 20): SweepMemory => {
 export type SweepsView = { start: SweepStart, items: SweepView[], offers?: SweepOffer[] }
 
 // queueing is the launcher's answer now, which the button says; left out, nothing waits
-export const sweepsView = (config: Config, memory: SweepMemory, queueing: Queueing | null = null, offers: SweepOffer[] = []): SweepsView => {
+export const sweepsView = (config: Config, memory: SweepMemory, queueing: Queueing | null = null, offers: SweepOffer[] = [], hermes: HermesState = hermesUnread): SweepsView => {
   const items = memory.list(config.repo)
-  return { start: sweepStartOf(config, items.some((sweep) => sweep.status === 'running' || sweep.status === 'queued'), queueing?.review ?? false), items, offers }
+  return { start: sweepStartOf(config, items.some((sweep) => sweep.status === 'running' || sweep.status === 'queued'), queueing?.review ?? false, hermes), items, offers }
 }
 
 // the offer of every open PR of the repository that one of its sweeps has a row for, by sweepOfferOf, in PR number order: prs holds every open PR the cache has, hidden ones included, runs each PR's runs newest first, and posts what Pit View knows of each PR's posts

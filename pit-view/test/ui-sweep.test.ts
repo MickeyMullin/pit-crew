@@ -300,8 +300,8 @@ test('the confirmation\'s heading, repository, and effect text follow the config
 
 test('the drawer\'s start part keys its rebuild on that signature, and the request carries the repository and viewer on screen', async () => {
   const source = await readFile(join(import.meta.dirname, '..', 'public', 'sweepdrawer.ts'), 'utf8')
-  assert.match(source, /sweepConfirmSignature\(view\.start, confirm\.runner\)/)
-  assert.match(source, /sweepStartRequest\(asked\.runner, confirmedRepo, confirmedViewer, options\.token\)/)
+  assert.match(source, /sweepConfirmSignature\(view\.start, confirm\.runner, confirm\.model\)/)
+  assert.match(source, /sweepStartRequest\(asked\.runner, confirmedRepo, confirmedViewer, options\.token, asked\.model\)/)
 })
 
 test('a confirmation built before a viewer change keeps naming the old viewer, and its request carries that viewer, not the new one', () => {

@@ -96,12 +96,13 @@ test('a row without an Agent cell shows no model rather than a guessed one', () 
 })
 
 test('the sweep confirmation shows the model of the chosen runner, and the line follows the runner and the configured model', () => {
+  // with the sweep slot unset, the configured runner's model is the fallback and the other runner's is a per-run override
   const start = sweepStartOf(config(), false)
-  assert.equal(sweepConfirmModel(start, 'claude').model, 'Sonnet')
-  assert.equal(sweepConfirmModel(start, 'codex').model, 'Codex default')
+  assert.equal(sweepConfirmModel(start, 'claude').model, 'Sonnet (Claude Code), the fallback in the agent settings')
+  assert.equal(sweepConfirmModel(start, 'codex').model, 'Codex default (Codex), a per-run override')
   const configured = sweepStartOf(config({ runner: 'codex', claudeModel: 'opus', codexModel: 'gpt-6.1-terra' }), false)
-  assert.equal(sweepConfirmModel(configured, 'claude').model, 'Opus')
-  assert.equal(sweepConfirmModel(configured, 'codex').model, 'gpt-6.1-terra')
+  assert.equal(sweepConfirmModel(configured, 'claude').model, 'Opus (Claude Code), a per-run override')
+  assert.equal(sweepConfirmModel(configured, 'codex').model, 'gpt-6.1-terra (Codex), the fallback in the agent settings')
   // the confirmation is rebuilt when the configured model changes
   assert.notEqual(sweepConfirmSignature(start, 'claude'), sweepConfirmSignature(configured, 'claude'))
 })
@@ -109,7 +110,9 @@ test('the sweep confirmation shows the model of the chosen runner, and the line 
 // the DOM files cannot run here, so the wiring is pinned in the source
 test('drawer.ts draws a Model fact in the start and the action confirmations, and repaints it when the runner choice changes', async () => {
   const source = await publicFile('drawer.ts')
-  assert.match(source, /\['Runner', runner\], \['Model', h\('span', \{ 'data-confirm': 'model' \}, ask\.model\)\]/)
+  // a review in tandem adds its secondary under the primary in the same fact
+  assert.match(source, /const modelFact: Node = ask\.secondary === null \? h\('span', \{ 'data-confirm': 'model' \}, ask\.model\) : h\('span', \{\}, h\('span', \{ 'data-confirm': 'model' \}, ask\.model\), h\('br'\), h\('span', \{ 'data-confirm': 'secondary' \}, ask\.secondary\)\)/)
+  assert.match(source, /\['Runner', runner\], \['Model', modelFact\]/)
   assert.match(source, /\.\.\.\(ask\.session === null \? \[\] : \[\['Runner', ask\.session\.runner\] as \[string, string\], \['Model', ask\.session\.model\] as \[string, string\]\]\)/)
   assert.match(source, /querySelector<HTMLElement>\('\[data-confirm="model"\]'\)/)
   assert.match(source, /setText\(modelLine, model\.confirm\.model\)/)
@@ -120,5 +123,5 @@ test('drawer.ts draws a Model fact in the start and the action confirmations, an
 test('sweepdrawer.ts draws a Model fact in the sweep confirmation, and repaints it when the runner choice changes', async () => {
   const source = await publicFile('sweepdrawer.ts')
   assert.match(source, /\['Runner', runner\], \['Model', h\('span', \{ 'data-confirm': 'model' \}, model\.model\)\]/)
-  assert.match(source, /setText\(modelLine, sweepConfirmModel\(view\.start, confirm\.runner\)\.model\)/)
+  assert.match(source, /setText\(modelLine, sweepConfirmModel\(view\.start, confirm\.runner, confirm\.model\)\.model\)/)
 })

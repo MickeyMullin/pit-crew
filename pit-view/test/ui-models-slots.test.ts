@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { addCustomRow, editRow, fallbackChoices, fallbackLines, hermesLine, modelsSetting, setSlot, slotChoices, slotControls, slotNotes, slotOf, toModelsForm, unsetLabel } from '../public/models-form.ts'
+import { addCustomRow, asReadLine, editRow, fallbackChoices, fallbackLines, hermesLine, modelsSetting, removeRow, setFallback, setSlot, slotChoices, slotControls, slotNotes, slotOf, toModelsForm, unsetLabel } from '../public/models-form.ts'
 import type { ModelsRead } from '../public/models-form.ts'
 import { choiceField } from '../public/modelsview.ts'
 import { installFakeBrowser } from './fake-dom.ts'
@@ -19,6 +19,7 @@ const ids = (): (() => string) => {
 const control = (field: string) => slotControls.find((candidate) => candidate.field === field) as (typeof slotControls)[number]
 const unavailable = { available: false, reason: 'the Hermes profile\'s .env, ~/.hermes/profiles/pitview/.env, does not set the OpenRouter credential' }
 const available = { available: true, reason: null }
+const primaryNote = 'What a review, re-review, or self-review uses, on one runner or as the primary of a review in tandem, which runs it on Claude only. A tandem\'s secondary runs on the tandem launcher\'s default, not on the secondary below.'
 
 test('while Hermes is unavailable a slot cannot be set to a Hermes model: each is offered disabled and marked, except one the slot already holds, which stays chosen so a save keeps it', () => {
   const form = toModelsForm(undefined, ids())
@@ -65,18 +66,20 @@ test('the review pair\'s primary says it is what a single-runner start uses, the
   const stack = control('models.slots.stack')
   assert.equal(unsetLabel(form, primary), 'Not set: a start uses the fallbacks')
   assert.equal(unsetLabel(form, stack), 'Not set: a start uses the fallbacks')
+  assert.equal(unsetLabel(form, control('models.slots.sweep')), 'Not set: a start uses the fallbacks')
   assert.equal(slotChoices(form, '', 'sonnet', null, unsetLabel(form, stack))[0]?.label, 'Not set: a start uses the fallbacks')
-  // the secondary, the auto-review slots, and the sweep keep the built-in default they stand for
-  for (const field of ['models.slots.review.1', 'models.slots.autoReviewHuman.0', 'models.slots.sweep', 'models.slots.autoReviewBot']) assert.equal(unsetLabel(form, control(field)), `Built-in default (${control(field).defaultId})`, field)
+  // the secondary and the auto-review slots keep the built-in default they stand for
+  for (const field of ['models.slots.review.1', 'models.slots.autoReviewHuman.0', 'models.slots.autoReviewBot']) assert.equal(unsetLabel(form, control(field)), `Built-in default (${control(field).defaultId})`, field)
   // a pair is saved as two ids, so with the secondary set an unset primary is saved as its built-in default and is labeled so
   const withSecondary = setSlot(form, control('models.slots.review.1'), 'opus')
   assert.equal(unsetLabel(withSecondary, primary), 'Built-in default (sonnet)')
   assert.deepEqual(modelsSetting(withSecondary), { slots: { review: ['sonnet', 'opus'] } })
   assert.equal(slotOf(withSecondary, primary), '')
   const notes = slotNotes(primary, null)
-  assert.equal(notes.note, 'What a single-runner review, re-review, or self-review uses. A review in tandem does not read this slot yet.')
+  assert.equal(notes.note, primaryNote)
   assert.equal(slotNotes(stack, null).note, 'What a stack review uses.')
-  assert.deepEqual(slotNotes(control('models.slots.review.1'), null), { note: null, uses: null, notice: null })
+  assert.equal(slotNotes(control('models.slots.sweep'), null).note, 'What a Dependabot sweep you start uses. A sweep the scheduler starts does not read this slot.')
+  assert.deepEqual(slotNotes(control('models.slots.review.1'), null), { note: null, uses: null, tandem: null, notice: null })
 })
 
 test('beside the review primary and the stack slot is what a start would use now and where it comes from, with the reason a slot is not used', () => {
@@ -84,14 +87,18 @@ test('beside the review primary and the stack slot is what a start would use now
     starts: {
       review: { text: 'Haiku (Claude Code), the fallback in the agent settings', source: 'fallback', notice: 'The review slot names ghost, which is not in the model registry, so a start does not use it.' },
       stack: { text: 'Opus (Claude Code), from the stack review slot', source: 'slot', notice: null },
+      sweep: { text: 'gpt-6.1-sol (Codex), from the Dependabot sweep slot', source: 'slot', notice: null },
+      tandem: { text: 'Primary: Haiku (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), the tandem launcher\'s default', source: 'fallback', notice: 'The review slot names ghost, which is not in the model registry, so a start does not use it.' },
     },
   } as unknown as ModelsRead
   assert.deepEqual(slotNotes(control('models.slots.review.0'), view), {
-    note: 'What a single-runner review, re-review, or self-review uses. A review in tandem does not read this slot yet.',
+    note: primaryNote,
     uses: 'A start uses: Haiku (Claude Code), the fallback in the agent settings',
+    tandem: 'A tandem start uses: Primary: Haiku (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), the tandem launcher\'s default',
     notice: 'The review slot names ghost, which is not in the model registry, so a start does not use it.',
   })
-  assert.deepEqual(slotNotes(control('models.slots.stack'), view), { note: 'What a stack review uses.', uses: 'A start uses: Opus (Claude Code), from the stack review slot', notice: null })
+  assert.deepEqual(slotNotes(control('models.slots.stack'), view), { note: 'What a stack review uses.', uses: 'A start uses: Opus (Claude Code), from the stack review slot', tandem: null, notice: null })
+  assert.deepEqual(slotNotes(control('models.slots.sweep'), view), { note: 'What a Dependabot sweep you start uses. A sweep the scheduler starts does not read this slot.', uses: 'A start uses: gpt-6.1-sol (Codex), from the Dependabot sweep slot', tandem: null, notice: null })
 })
 
 test('the fallbacks in the agent settings are shown, labeled as fallbacks, as the config holds them', () => {
@@ -108,12 +115,57 @@ test('the page draws the Hermes line, the fallbacks, and each slot\'s notes, and
   assert.match(card, /<legend class="group-title">Fallbacks<\/legend>/)
   assert.match(card, /<ul id="models-agent-fallbacks" class="hint mono"><\/ul>/)
   const hint = html.slice(html.indexOf('id="models-hint"'), html.indexOf('</p>', html.indexOf('id="models-hint"'))).replace(/<[^>]+>/g, '')
-  assert.match(hint, /A single-runner review, re-review, or self-review takes the review pair's primary, and a stack review takes the stack slot/)
-  assert.match(hint, /another runner chosen on its confirmation is a per-run override/)
-  assert.match(hint, /an unset slot, or one that names nothing usable, leaves it on the fallbacks below/)
+  assert.match(hint, /A review, re-review, or self-review, single-runner or in tandem, takes the review pair's primary; a stack review takes the stack slot, and a sweep you start the sweep slot\./)
+  assert.match(hint, /A pick on the confirmation overrides it for that run/)
+  assert.match(hint, /an unset or unusable slot leaves it on the fallbacks below/)
   const source = await publicFile('settings.ts')
   assert.match(source, /choices: slotChoices\(form\.models, slotOf\(form\.models, control\), control\.defaultId, modelsView\?\.hermes \?\? null, unsetLabel\(form\.models, control\)\)/)
   assert.match(source, /extra: slotNoteElements\(slotNotes\(control, modelsView\)\)/)
   assert.match(source, /hermesLine\(modelsView\)/)
   assert.match(source, /fallbackLines\(page\.saved\.agent\)/)
+})
+
+test('the As read line follows the form as it is edited: the picked registry entry\'s runner, provider, and model, each side of a pair alone, and for an unset control what it falls back on', () => {
+  const agent = { runner: 'claude' as const, claudeModel: 'haiku' }
+  const form = toModelsForm(undefined, ids())
+  // unset: a slot a start reads uses the fallbacks; any other control its built-in default
+  assert.equal(asReadLine(form, 'models.slots.review.0', agent), 'not set, so a start uses the fallbacks (Claude Code, model haiku)')
+  assert.equal(asReadLine(form, 'models.slots.sweep', { runner: 'codex', claudeModel: 'haiku' }), 'not set, so a start uses the fallbacks (Codex, model Codex default)')
+  assert.equal(asReadLine(form, 'models.slots.review.1', agent), 'not set, so the built-in default is used: gpt-6.1-terra (runner codex, provider openai, model gpt-6.1-terra)')
+  assert.equal(asReadLine(form, 'models.fallback', agent), 'not set, so the built-in default is used: kimi-code (runner hermes, provider openrouter, model moonshotai/kimi-k2.7-code)')
+  // a choice changed before saving shows the entry it now names, at once, and each side of a pair is its own
+  const picked = setSlot(setSlot(form, control('models.slots.review.0'), 'opus'), control('models.slots.review.1'), 'gpt-6.1-sol')
+  assert.equal(asReadLine(picked, 'models.slots.review.0', agent), 'opus (runner claude, provider anthropic, model opus)')
+  assert.equal(asReadLine(picked, 'models.slots.review.1', agent), 'gpt-6.1-sol (runner codex, provider openai, model gpt-6.1-sol)')
+  assert.equal(asReadLine(setFallback(form, 'deepseek-flash'), 'models.fallback', agent), 'deepseek-flash (runner hermes, provider openrouter, model ~deepseek/deepseek-flash-latest)')
+  // with the secondary set, an unset primary is saved as its built-in default, and says so
+  assert.equal(asReadLine(setSlot(form, control('models.slots.review.1'), 'opus'), 'models.slots.review.0', agent), 'not set, so the built-in default is used: sonnet (runner claude, provider anthropic, model sonnet)')
+  // a row the owner is editing: its new model shows as it is typed, and once its id no longer matches the id a slot names, that slot says so
+  const own = addCustomRow(form, 'mine-row')
+  const typed = editRow(editRow(editRow(editRow(own, 'mine-row', 'entryId', 'mine'), 'mine-row', 'runner', 'codex'), 'mine-row', 'provider', 'openai'), 'mine-row', 'model', 'gpt-6.1-sol')
+  const chosen = setSlot(typed, control('models.slots.stack'), 'mine')
+  assert.equal(asReadLine(chosen, 'models.slots.stack', agent), 'mine (runner codex, provider openai, model gpt-6.1-sol)')
+  assert.equal(asReadLine(editRow(chosen, 'mine-row', 'model', 'gpt-6.1-terra'), 'models.slots.stack', agent), 'mine (runner codex, provider openai, model gpt-6.1-terra)')
+  assert.equal(asReadLine(editRow(chosen, 'mine-row', 'entryId', 'mine2'), 'models.slots.stack', agent), 'mine is not in the registry as edited, so a start uses the fallbacks (Claude Code, model haiku)')
+  assert.equal(asReadLine(editRow(chosen, 'mine-row', 'model', ''), 'models.slots.stack', agent), 'mine is not in the registry as edited, so a start uses the fallbacks (Claude Code, model haiku)')
+  assert.equal(asReadLine(removeRow(setSlot(chosen, control('models.slots.autoReviewBot'), 'mine'), 'mine-row'), 'models.slots.autoReviewBot', agent), 'mine is not in the registry as edited, so the built-in default is used: sonnet (runner claude, provider anthropic, model sonnet)')
+  // with no agent settings served, an unset start slot names no fallback model rather than a guess
+  assert.equal(asReadLine(form, 'models.slots.stack', undefined), 'not set, so a start uses the fallbacks')
+})
+
+test('the page draws the As read line from the form, and draws it again after every choice and every edit of a registry row', async () => {
+  const source = await publicFile('settings.ts')
+  assert.match(source, /asRead: asReadLine\(form\.models, control\.field, saved\.agent\)/)
+  assert.match(source, /asRead: asReadLine\(form\.models, 'models\.fallback', saved\.agent\)/)
+  assert.match(source, /page\.form\.models = setSlot\(page\.form\.models, control, value\)\n\s+refreshAsRead\(\)/)
+  assert.match(source, /page\.form\.models = setFallback\(page\.form\.models, value\)\n\s+refreshAsRead\(\)/)
+  assert.match(source, /page\.form\.models = editRow\(before, rowId, field, value\)[\s\S]{0,900}refreshAsRead\(\)/)
+})
+
+test('the Models card says beside the registry what a Built-in row is', async () => {
+  const html = await publicFile('settings.html')
+  const card = html.slice(html.indexOf('<section id="models"'), html.indexOf('</section>', html.indexOf('<section id="models"')))
+  const note = /<p id="models-builtin-note" class="hint">([^<]+)<\/p>/.exec(card)?.[1] ?? ''
+  assert.equal(note, 'Built-in: ships with Pit View and cannot be edited or removed, because the pinned fallback and the slot defaults depend on it; a custom row may restate it exactly.')
+  assert.ok(card.indexOf('id="models-builtin-note"') < card.indexOf('id="models-registry"'))
 })

@@ -9,7 +9,7 @@ import { builtInFallbackId, builtInRegistry, modelsSaveProblem, projectModels, r
 import { isDirty, serverError, toConfig, toForm, validateForm } from '../public/settings-form.ts'
 import {
   addCustomRow, builtInEntries, builtInSlotDefaults, choicesNeedRedraw, editRow, fallbackChoices, modelsErrors, modelsServerError, modelsSetting, readOnlyChanged, readOnlyRows, registryIds, removeRow, routeWarnings, runnerChoices, setFallback, setSlot,
-  slotAsRead, slotChoices, slotControls, toModelsForm,
+  slotChoices, slotControls, toModelsForm,
 } from '../public/models-form.ts'
 import type { ModelsForm } from '../public/models-form.ts'
 
@@ -261,20 +261,6 @@ test('warnings go beside the control they describe, and the rest stay at the top
   assert.deepEqual(routed.general, ['models.slots must be an object, so every slot takes its built-in default', 'models must be an object with registry, fallback, and slots, so the built-in models are used'])
 })
 
-test('each control shows what the server reads from the saved setting, and the pinned fallback does too', () => {
-  const view = {
-    registry: [...builtInRegistry],
-    fallback: builtInRegistry[5] as (typeof builtInRegistry)[number],
-    slots: { review: ['opus', 'gpt-6.1-sol'] as [string, string], stack: 'sonnet', sweep: 'opus', autoReviewHuman: ['sonnet', 'gpt-6.1-terra'] as [string, string], autoReviewBot: 'opus' },
-    warnings: [],
-  }
-  assert.equal(slotAsRead(view, control('models.slots.review.0')), 'opus')
-  assert.equal(slotAsRead(view, control('models.slots.review.1')), 'gpt-6.1-sol')
-  assert.equal(slotAsRead(view, control('models.slots.autoReviewHuman.1')), 'gpt-6.1-terra')
-  assert.equal(slotAsRead(view, control('models.slots.sweep')), 'opus')
-  assert.equal(slotAsRead(null, control('models.slots.sweep')), null)
-})
-
 test('the card has labeled controls for the pinned fallback and every slot, in the words the page already uses', () => {
   assert.deepEqual(slotControls.map((one) => one.label), [
     'Review, primary', 'Review, secondary', 'Auto-review of people, primary', 'Auto-review of people, secondary', 'Stack review', 'Dependabot sweep', 'Auto-review of bots',
@@ -303,7 +289,8 @@ test('the hint says which starts read a slot and which read none yet, the auto-r
   const html = await publicFile('settings.html')
   const hint = html.slice(html.indexOf('id="models-hint"'), html.indexOf('</p>', html.indexOf('id="models-hint"'))).replace(/<[^>]+>/g, '')
   assert.doesNotMatch(hint, /no start passes these models yet/i)
-  assert.match(hint, /A review in tandem, a fix, an update, and a sweep read no slot yet/)
+  assert.match(hint, /every other start takes no model from a slot\./)
+  assert.doesNotMatch(hint, /read no slot yet/)
   assert.match(hint, /names any model here, in the built-in table, or in the fallbacks/)
   assert.match(hint, /auto-review of people pair, which must have a primary on Claude and two different models/)
   assert.match(hint, /the Post it offer and the post of a stored report/)

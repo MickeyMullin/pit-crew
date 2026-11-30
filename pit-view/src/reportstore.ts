@@ -336,9 +336,9 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
       const reviewed = fix ? result.head?.sha ?? parseFixHead(head) : result.reviewed?.sha ?? parseReviewedCommit(head)
       const headRef = fix ? result.target?.branch ?? facts.headRef : facts.headRef
       const prClosedAt = closedAtOf(repo, number, facts)
-      // the one recorded role goes on the final report, as the built tandem records only the model it was started with; once a run records several (#1109), the consolidator's goes there and each reviewer's on the draft its registry id names
+      // the one recorded role goes on the final report, as a scheduled tandem records only the model it was started with. A tandem the owner starts records its primary and its secondary, and the primary consolidates, so the primary's goes there. Once a run records a consolidator (#1109), the consolidator's goes there and each reviewer's on the draft its registry id names
       const roles = run.models?.roles ?? []
-      const finalRole: RecordedRole | null = roles.length <= 1 ? roles[0] ?? null : roles.find((role) => role.role === 'consolidator') ?? null
+      const finalRole: RecordedRole | null = roles.length <= 1 ? roles[0] ?? null : roles.find((role) => role.role === 'consolidator') ?? roles.find((role) => role.role === 'primary') ?? null
       const reviewerRoles = roles.length <= 1 ? [] : roles.filter((role) => role.role === 'reviewer')
       const ingestedAt = now()
       const shared = { repo, prNumber: number, runId: run.id, groupId: `run-${run.id}`, kind, command: run.command, attempt: 1, tandem, degraded, headRef, models: run.models, ingest: 'result' as const, prClosedAt, ingestedAt }

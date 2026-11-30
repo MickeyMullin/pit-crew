@@ -417,7 +417,8 @@ export const scanRegistry = (resolved: Pick<ResolvedModels, 'registry'>, agent: 
 // where a manual start's model came from (section 8 of DESIGN.md, Launching runs, Model): a per-run override, the command's slot, or the fallback in the agent settings. A start that reads no slot records none
 export type ModelSource = 'override' | 'slot' | 'fallback'
 // choice and notice are recorded only by a start that read a slot: where its model came from, and why its slot was not used when it named nothing usable (null when it was used or unset). A run recorded before them, and a start that reads no slot, has neither
-export type ModelRole = { role: string, id: string | null, runner: ModelRunner, provider: string, model: string | null, fallback: boolean, choice?: ModelSource, notice?: string | null }
+// a manual tandem's secondary records launcher: its primary starts it with the tandem launcher's default, which no slot or override chooses
+export type ModelRole = { role: string, id: string | null, runner: ModelRunner, provider: string, model: string | null, fallback: boolean, choice?: ModelSource | 'launcher', notice?: string | null }
 export type RecordedRole = ModelRole & { outcome: string | null }
 
 // request.json carries the roles as they started; the row adds each role's outcome. degraded is whether the review ended on one surviving draft, which never posts

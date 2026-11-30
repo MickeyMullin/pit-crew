@@ -16,7 +16,7 @@ import { copyPromptButton } from './copyreport.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import {
-  askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, refetchKeys,
+  askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, refetchKeys,
   rereadBound, resumeReadyText, returnSelector,
 } from './drawerview.ts'
 import type { PostAllow } from './agent.ts'
@@ -255,15 +255,30 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       ? ask.runnerLabel
       : h('span', { class: 'confirm-runners', role: 'radiogroup', 'aria-labelledby': 'drawer-runner-term' },
         ask.runners.map((choice) => {
-          const input = h('input', { type: 'radio', name: 'drawer-runner', value: choice.name, checked: choice.name === ask.runner })
+          const input = h('input', { type: 'radio', name: 'drawer-runner', value: choice.name, checked: choice.name === ask.runner, 'data-focus-key': `confirm-runner:${choice.name}` })
           input.addEventListener('change', () => {
             if (!input.checked || confirm?.type !== 'start') return
-            confirm = { ...confirm, runner: choice.name }
-            paintConfirm()
+            // another runner drops a model picked for this run; with none picked only the lines change, and with one the confirmation is drawn again for the runner
+            const { model: picked, ...rest } = confirm
+            confirm = { ...rest, runner: choice.name }
+            if (picked === undefined) paintConfirm()
+            else render()
           })
           return h('label', { class: 'confirm-runner' }, input, choice.label)
         }))
-    const list = facts([['Command', command], ['Runner', runner], ['Model', h('span', { 'data-confirm': 'model' }, ask.model)], ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
+    // a slot start's model picker: a pick sets its runner and draws the confirmation again for it, and the picker keeps its focus through that by its focus key
+    const picker = ask.picks === null ? null : h('select', { id: 'drawer-model', class: 'confirm-select', 'data-focus-key': 'confirm-model', 'aria-label': 'Model for this run' },
+      ask.picks.map((choice) => h('option', { value: choice.value, disabled: choice.disabled, selected: choice.value === ask.pick }, choice.label)))
+    picker?.addEventListener('change', () => {
+      const cell = latest()
+      const option = cell === null || confirm?.type !== 'start' ? undefined : optionOf(cell, confirm.kind)
+      if (confirm?.type !== 'start' || option === undefined) return
+      const { model: _, ...rest } = confirm
+      confirm = { ...rest, ...pickModel(option, confirm.runner, picker.value) }
+      render()
+    })
+    const modelFact: Node = ask.secondary === null ? h('span', { 'data-confirm': 'model' }, ask.model) : h('span', {}, h('span', { 'data-confirm': 'model' }, ask.model), h('br'), h('span', { 'data-confirm': 'secondary' }, ask.secondary))
+    const list = facts([['Command', command], ['Runner', runner], ['Model', modelFact], ...(picker === null ? [] : [['Pick a model', picker] as [string, Node]]), ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
     list.querySelector('dt:nth-of-type(2)')?.setAttribute('id', 'drawer-runner-term')
     // a start that pushes is told apart from a review's by its caution treatment, a plain line
     // about the push, and a Start that names the session
@@ -280,6 +295,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       h('p', { class: 'confirm-title' }, ask.title),
       list,
       ask.modelNotice === null ? null : h('p', { class: 'confirm-sources warn-text', 'data-confirm': 'model-notice' }, ask.modelNotice),
+      ask.secondaryNotice === null ? null : h('p', { class: 'confirm-sources warn-text', 'data-confirm': 'secondary-notice' }, ask.secondaryNotice),
       ask.sources === null ? null : h('p', { class: 'confirm-sources' }, ask.sources),
       ask.prompt === null ? null : h('pre', { class: 'drawer-prompt mono', 'data-confirm': 'prompt' }, ask.prompt),
       caution ? h('p', { id: 'drawer-confirm-caution', class: 'confirm-caution-line' }, ask.caution) : null,
@@ -566,7 +582,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     busy = true
     error = ''
     paintConfirm()
-    const answer = await sendRun(startRequest(n, asked.kind, asked.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt))
+    const answer = await sendRun(startRequest(n, asked.kind, asked.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt, asked.model))
     busy = false
     if (n !== number) return
     if (answer.ok) {

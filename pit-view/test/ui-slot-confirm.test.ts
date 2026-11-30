@@ -11,9 +11,11 @@ import { agentCell } from '../src/launcher.ts'
 import type { RawOpenPr } from '../src/github.ts'
 import type { RunModels } from '../src/models.ts'
 import type { HermesState } from '../src/openrouter.ts'
+import { sweepStartOf } from '../src/sweeps.ts'
 import { startRequest } from '../public/agent.ts'
 import type { AgentCell } from '../public/agent.ts'
-import { defaultRunner, drawerModel, modelsLine } from '../public/drawerview.ts'
+import { defaultRunner, drawerModel, modelsLine, pickModel } from '../public/drawerview.ts'
+import { sweepConfirmModel, sweepStartRequest } from '../public/sweepview.ts'
 import type { DrawerInput } from '../public/drawerview.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { openPage1, openPage2 } from './helpers.ts'
@@ -38,8 +40,8 @@ const rowOf = (agent: AgentCell): OpenRow => ({
   headRef: 'feat/x', baseRef: 'main', primaryBase: true, headOid: '755b78b', headSha: '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7', merge: { state: 'needsReview', label: 'Needs review' }, issues: [], agent,
 } as unknown as OpenRow)
 
-const confirmOf = (cell: AgentCell, kind: 'default' | 'tandem', runner: 'claude' | 'codex' | 'hermes') =>
-  drawerModel({ row: rowOf(cell), open: true, runs: { state: 'loading' }, reports: { state: 'loading' }, confirm: { type: 'start', kind, runner }, people: [] } as DrawerInput).confirm
+const confirmOf = (cell: AgentCell, kind: 'default' | 'tandem', runner: 'claude' | 'codex' | 'hermes', model?: string) =>
+  drawerModel({ row: rowOf(cell), open: true, runs: { state: 'loading' }, reports: { state: 'loading' }, confirm: { type: 'start', kind, runner, ...(model === undefined ? {} : { model }) }, people: [] } as DrawerInput).confirm
 
 test('a review start\'s confirmation opens on the review slot\'s runner and names its model, its runner, and that it comes from the slot; another runner chosen there is named as a per-run override', async () => {
   const cell = await cellOf(config({ models: { slots: { review: ['gpt-6.1-sol', 'opus'] } } }))
@@ -84,13 +86,6 @@ test('a Hermes slot that can run opens the confirmation on Hermes, review only: 
   assert.equal(claude?.effectKind, 'review')
 })
 
-test('a review in tandem reads no slot: its confirmation keeps the agent settings\' model as before, with no source and no notice', async () => {
-  const cell = await cellOf(config({ models: { slots: { review: ['ghost', 'opus'] } } }))
-  const ask = confirmOf(cell, 'tandem', 'claude')
-  assert.equal(ask?.model, 'Haiku')
-  assert.equal(ask?.modelNotice, null)
-})
-
 test('the Models line of a run names where its model came from, and says why its slot was not used; a run recorded before that names no source', () => {
   const role = { role: 'reviewer', id: 'opus', runner: 'claude' as const, provider: 'anthropic', model: 'opus', fallback: false, outcome: null }
   const line = (models: RunModels) => modelsLine(models)
@@ -108,4 +103,100 @@ test('drawer.ts draws the slot\'s notice under the facts and repaints the post l
   assert.match(source, /\['On GitHub', h\('span', \{ 'data-confirm': 'start-effect' \}, ask\.effect\)\]/)
   assert.match(source, /setText\(startEffect, model\.confirm\.effect\)/)
   assert.match(source, /ask\.modelNotice === null \? null : h\('p', \{ class: 'confirm-sources warn-text', 'data-confirm': 'model-notice' \}, ask\.modelNotice\)/)
+})
+
+test('the confirmation\'s model picker lists every registry model, each disabled with the reason when the start cannot run it; picking one sets its runner, and the line, the command, and the post line follow', async () => {
+  const cell = await cellOf(config({ models: { slots: { review: ['opus', 'gpt-6.1-terra'] } } }))
+  const option = cell.starts.find((start) => start.kind === 'default')!
+  const opened = confirmOf(cell, 'default', 'claude')
+  assert.deepEqual(opened?.picks?.map((pick) => [pick.value, pick.label, pick.disabled]), [
+    ['', 'Opus (Claude Code), from the review slot', false],
+    ['sonnet', 'sonnet (Claude Code, sonnet)', false],
+    ['opus', 'opus (Claude Code, opus)', false],
+    ['gpt-6.1-terra', 'gpt-6.1-terra (Codex, gpt-6.1-terra)', false],
+    ['gpt-6.1-sol', 'gpt-6.1-sol (Codex, gpt-6.1-sol)', false],
+    ['deepseek-flash', 'deepseek-flash (Hermes, ~deepseek/deepseek-flash-latest): Hermes is unavailable', true],
+    ['kimi-code', 'kimi-code (Hermes, moonshotai/kimi-k2.7-code): Hermes is unavailable', true],
+    ['qwen-coder-flash', 'qwen-coder-flash (Hermes, qwen/qwen3-coder-flash): Hermes is unavailable', true],
+  ])
+  assert.equal(opened?.pick, '')
+  // picking a model sets its runner; picking the first entry again goes back to the runner's own model; a disabled model is no pick
+  assert.deepEqual(pickModel(option, 'claude', 'gpt-6.1-sol'), { runner: 'codex', model: 'gpt-6.1-sol' })
+  assert.deepEqual(pickModel(option, 'codex', ''), { runner: 'codex' })
+  assert.deepEqual(pickModel(option, 'claude', 'kimi-code'), { runner: 'claude' })
+  const picked = confirmOf(cell, 'default', 'codex', 'gpt-6.1-sol')
+  assert.deepEqual([picked?.runner, picked?.pick, picked?.model, picked?.command], ['codex', 'gpt-6.1-sol', 'gpt-6.1-sol (Codex), a per-run override', '$review-pr 113'])
+  // a picked model the server no longer offers, or one disabled, is shown as no pick
+  assert.deepEqual([confirmOf(cell, 'default', 'claude', 'kimi-code')?.pick, confirmOf(cell, 'default', 'claude', 'gone')?.model], ['', 'Opus (Claude Code), from the review slot'])
+  // what Start sends: the model only when one is picked
+  const body = (model?: string) => JSON.parse(startRequest(113, 'default', 'codex', scenario.repo, scenario.viewer, 't', false, undefined, false, undefined, model).init.body ?? '{}') as Record<string, unknown>
+  assert.equal(body('gpt-6.1-sol').model, 'gpt-6.1-sol')
+  assert.equal('model' in body(), false)
+})
+
+test('with Hermes available a picked Hermes model runs review only: the confirmation shows Hermes, its --no-post command, and its post line', async () => {
+  const cell = await cellOf(config({ models: { slots: { review: ['opus', 'gpt-6.1-terra'] } } }), ready)
+  const ask = confirmOf(cell, 'default', 'hermes', 'kimi-code')
+  assert.deepEqual([ask?.runner, ask?.model, ask?.command, ask?.effectKind], ['hermes', 'kimi-code (Hermes), a per-run override', '/review-pr 113 --no-post', 'nothing'])
+  assert.deepEqual(ask?.runners.map((runner) => runner.name), ['claude', 'codex', 'hermes'])
+  // with no pick, Hermes is no runner of its own for this slot
+  assert.deepEqual(confirmOf(cell, 'default', 'claude')?.runners.map((runner) => runner.name), ['claude', 'codex'])
+})
+
+test('a review in tandem names its primary, read from the review pair, and its secondary as the tandem launcher runs it, with a notice when the pair names another secondary; its picker offers Claude models alone', async () => {
+  const cell = await cellOf(config({ models: { slots: { review: ['opus', 'gpt-6.1-sol'] } } }))
+  const ask = confirmOf(cell, 'tandem', 'claude')
+  assert.equal(ask?.model, 'Primary: Opus (Claude Code), from the review slot')
+  assert.equal(ask?.secondary, 'Secondary: gpt-6.1-terra (Codex), the tandem launcher\'s default')
+  assert.equal(ask?.secondaryNotice, 'The review slot\'s secondary, gpt-6.1-sol, is not what the secondary runs on: the primary starts it through the tandem launcher, which runs its own default, gpt-6.1-terra on Codex.')
+  assert.equal(ask?.modelNotice, null)
+  assert.deepEqual(ask?.picks?.filter((pick) => !pick.disabled).map((pick) => pick.value), ['', 'sonnet', 'opus'])
+  assert.equal(ask?.picks?.find((pick) => pick.value === 'gpt-6.1-sol')?.label, 'gpt-6.1-sol (Codex, gpt-6.1-sol): a review in tandem runs its primary on Claude only')
+  assert.equal(confirmOf(cell, 'tandem', 'claude', 'sonnet')?.model, 'Primary: Sonnet (Claude Code), a per-run override')
+  // a primary on another runner cannot lead a tandem, so it falls back one step and says why
+  const fell = confirmOf(await cellOf(config({ models: { slots: { review: ['gpt-6.1-sol', 'gpt-6.1-terra'] } } })), 'tandem', 'claude')
+  assert.equal(fell?.model, 'Primary: Haiku (Claude Code), the fallback in the agent settings')
+  assert.equal(fell?.modelNotice, 'The review slot\'s primary, gpt-6.1-sol, runs on Codex, and a review in tandem runs its primary on Claude only, so a tandem start does not use it.')
+  assert.equal(fell?.secondaryNotice, null)
+  // a single-runner start has no secondary
+  assert.equal(confirmOf(cell, 'default', 'claude')?.secondary, null)
+})
+
+test('the Models line of a tandem names the primary and the secondary, each with where its model came from, and the secondary\'s notice', () => {
+  const line = modelsLine({
+    roles: [
+      { role: 'primary', id: 'opus', runner: 'claude', provider: 'anthropic', model: 'opus', fallback: false, choice: 'slot', notice: null, outcome: null },
+      { role: 'secondary', id: 'gpt-6.1-terra', runner: 'codex', provider: 'openai', model: 'gpt-6.1-terra', fallback: false, choice: 'launcher', notice: 'The review slot\'s secondary, gpt-6.1-sol, is not what the secondary runs on.', outcome: null },
+    ],
+    degraded: false,
+  })
+  assert.equal(line.text, 'Primary: opus (Claude Code, from its slot) · Secondary: gpt-6.1-terra (Codex, the tandem launcher\'s default)')
+  assert.deepEqual(line.flags, ['The review slot\'s secondary, gpt-6.1-sol, is not what the secondary runs on.'])
+})
+
+test('a sweep\'s confirmation reads the sweep slot, offers the same picker, and sends the picked model', () => {
+  const start = sweepStartOf(config({ models: { slots: { sweep: 'opus' } } }), false)
+  assert.equal(start.runner, 'claude')
+  assert.equal(sweepConfirmModel(start, 'claude').model, 'Opus (Claude Code), from the Dependabot sweep slot')
+  assert.equal(sweepConfirmModel(start, 'codex').model, 'Codex default (Codex), a per-run override')
+  const picked = sweepConfirmModel(start, 'claude', 'gpt-6.1-sol')
+  assert.deepEqual([picked.runner, picked.pick, picked.model, picked.command], ['codex', 'gpt-6.1-sol', 'gpt-6.1-sol (Codex), a per-run override', `$review-dependabot-sweep ${scenario.repo} --parallel 1`])
+  assert.deepEqual(picked.picks?.slice(0, 2).map((pick) => pick.value), ['', 'sonnet'])
+  const unset = sweepStartOf(config({}), false)
+  assert.equal(sweepConfirmModel(unset, 'claude').model, 'Haiku (Claude Code), the fallback in the agent settings')
+  assert.equal(sweepConfirmModel(sweepStartOf(config({ models: { slots: { sweep: 'ghost' } } }), false), 'claude').modelNotice, 'The Dependabot sweep slot names ghost, which is not in the model registry, so a start does not use it.')
+  assert.equal(JSON.parse(sweepStartRequest('codex', scenario.repo, scenario.viewer, 't', 'gpt-6.1-sol').init.body ?? '{}').model, 'gpt-6.1-sol')
+  assert.equal('model' in JSON.parse(sweepStartRequest('claude', scenario.repo, scenario.viewer, 't').init.body ?? '{}'), false)
+})
+
+test('drawer.ts and sweepdrawer.ts draw the model picker as a select that keeps its focus across the rebuild a pick makes, and send the picked model', async () => {
+  const drawer = await publicFile('drawer.ts')
+  assert.match(drawer, /h\('select', \{ id: 'drawer-model', class: 'confirm-select', 'data-focus-key': 'confirm-model'/)
+  assert.match(drawer, /confirm = \{ \.\.\.rest, \.\.\.pickModel\(option, confirm\.runner, picker\.value\) \}/)
+  assert.match(drawer, /asked\.fixPrompt, asked\.model\)/)
+  assert.match(drawer, /ask\.secondaryNotice === null \? null : h\('p', \{ class: 'confirm-sources warn-text', 'data-confirm': 'secondary-notice' \}, ask\.secondaryNotice\)/)
+  const sweep = await publicFile('sweepdrawer.ts')
+  assert.match(sweep, /h\('select', \{ id: 'sweep-model', class: 'confirm-select', 'data-focus-key': 'sweep-model'/)
+  assert.match(sweep, /confirm = \{ type: 'start', \.\.\.pickModel\(view\.start, confirm\.runner, picker\.value\) \}/)
+  assert.match(sweep, /sweepStartRequest\(asked\.runner, confirmedRepo, confirmedViewer, options\.token, asked\.model\)/)
 })

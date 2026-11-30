@@ -1845,6 +1845,16 @@ test('the view\'s Agent cell lists the starts a row offers, and the run list car
           codex: { text: 'Codex default (Codex), a per-run override', source: 'override', args: ['111'], posts: { kind: 'review', text: 'Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings.' } },
         },
         notice: null,
+        // every registry model can be picked for this run, a Hermes model only while Hermes is available, which it is not here
+        picks: [
+          { id: 'sonnet', runner: 'claude', label: 'sonnet (Claude Code, sonnet)', text: 'Sonnet (Claude Code), a per-run override', source: 'override', disabled: null },
+          { id: 'opus', runner: 'claude', label: 'opus (Claude Code, opus)', text: 'Opus (Claude Code), a per-run override', source: 'override', disabled: null },
+          { id: 'gpt-6.1-terra', runner: 'codex', label: 'gpt-6.1-terra (Codex, gpt-6.1-terra)', text: 'gpt-6.1-terra (Codex), a per-run override', source: 'override', disabled: null },
+          { id: 'gpt-6.1-sol', runner: 'codex', label: 'gpt-6.1-sol (Codex, gpt-6.1-sol)', text: 'gpt-6.1-sol (Codex), a per-run override', source: 'override', disabled: null },
+          { id: 'deepseek-flash', runner: 'hermes', label: 'deepseek-flash (Hermes, ~deepseek/deepseek-flash-latest)', text: 'deepseek-flash (Hermes), a per-run override', source: 'override', disabled: 'Hermes is unavailable' },
+          { id: 'kimi-code', runner: 'hermes', label: 'kimi-code (Hermes, moonshotai/kimi-k2.7-code)', text: 'kimi-code (Hermes), a per-run override', source: 'override', disabled: 'Hermes is unavailable' },
+          { id: 'qwen-coder-flash', runner: 'hermes', label: 'qwen-coder-flash (Hermes, qwen/qwen3-coder-flash)', text: 'qwen-coder-flash (Hermes), a per-run override', source: 'override', disabled: 'Hermes is unavailable' },
+        ],
       },
     })
     assert.equal(rowIn(view, 113)?.agent?.tandem, false)

@@ -6,8 +6,9 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Config } from '../src/config.ts'
 import type { OpenRow } from '../src/derive.ts'
+import { tandemSecondaryModel } from '../src/launcher.ts'
 import type { StartOption } from '../src/launcher.ts'
-import type { ModelRole } from '../src/models.ts'
+import type { ModelRole, RecordedRole } from '../src/models.ts'
 import type { View } from '../src/poller.ts'
 import { startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
@@ -197,10 +198,10 @@ test('a Hermes slot starts a review-only hermes run while the profile holds a ke
   }
 })
 
-test('a review in tandem, a Dependabot review, a relevancy check, and a fix session read no slot: they keep the agent settings and record no source', async () => {
-  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['gpt-6.1-terra', 'opus'], stack: 'opus' } } })
+test('a Dependabot review, a relevancy check, and a fix session read no slot: they keep the agent settings and record no source', async () => {
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-sol'], stack: 'opus', sweep: 'opus' } } })
   try {
-    for (const [number, kind] of [[116, 'tandem'], [114, 'default'], [104, 'relevancy'], [101, 'fix']] as const) {
+    for (const [number, kind] of [[114, 'default'], [104, 'relevancy'], [101, 'fix']] as const) {
       const run = await started(h, await start(h, number, { kind }))
       assert.deepEqual([run.command, run.model], ['claude', 'haiku'], kind)
       assert.equal(run.role.choice, undefined, kind)
@@ -224,7 +225,6 @@ test('each slot start\'s option names, for every runner the confirmation offers,
     const stack = await optionOf(h, 111, 'stack')
     assert.equal(stack?.choice?.byRunner.claude?.text, 'Haiku (Claude Code), the fallback in the agent settings')
     assert.equal(stack?.choice?.byRunner.claude?.source, 'fallback')
-    assert.equal((await optionOf(h, 116, 'tandem'))?.choice, undefined)
   } finally {
     await h.cleanup()
   }
@@ -251,4 +251,209 @@ test('GET /api/models says whether Hermes models can be chosen and why not, and 
   } finally {
     await ready.cleanup()
   }
+})
+
+// every role a start recorded on its row and in request.json
+const rolesOf = async (h: Harness, answer: { status: number, body: Record<string, unknown> }): Promise<{ row: RecordedRole[], file: ModelRole[] }> => {
+  assert.equal(answer.status, 200, String(answer.body.error))
+  const id = Number(answer.body.id)
+  return { row: h.server.cache.getRun(id)?.models?.roles ?? [], file: (await requestModels(h, id)).roles }
+}
+
+const launcherSecondary = { role: 'secondary', id: 'gpt-6.1-terra', runner: 'codex', provider: 'openai', model: 'gpt-6.1-terra', fallback: false, choice: 'launcher' }
+
+test('a review, re-review, and self-review in tandem start their primary on the review pair\'s primary, and record the primary and the secondary the tandem launcher runs, each with where it came from', async () => {
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-sol'] } } })
+  try {
+    const secondaryNotice = 'The review slot\'s secondary, gpt-6.1-sol, is not what the secondary runs on: the primary starts it through the tandem launcher, which runs its own default, gpt-6.1-terra on Codex.'
+    for (const [number, label] of [[113, 'Review'], [106, 'Re-review'], [101, 'Self-review']] as const) {
+      const answer = await start(h, number, { kind: 'tandem' })
+      const run = await started(h, answer)
+      assert.deepEqual([run.command, run.model, run.args.includes('--tandem')], ['claude', 'opus', true], label)
+      const { row, file } = await rolesOf(h, answer)
+      for (const roles of [row.map(({ outcome: _, ...role }) => role), file]) {
+        assert.deepEqual(roles, [
+          { role: 'primary', id: 'opus', runner: 'claude', provider: 'anthropic', model: 'opus', fallback: false, choice: 'slot', notice: null },
+          { ...launcherSecondary, notice: secondaryNotice },
+        ], label)
+      }
+    }
+    // the confirmation said the same before the click
+    const option = await optionOf(h, 116, 'tandem')
+    assert.equal(option?.choice?.byRunner.claude?.text, 'Opus (Claude Code), from the review slot')
+    assert.deepEqual(option?.choice?.secondary, { text: 'gpt-6.1-terra (Codex), the tandem launcher\'s default', notice: secondaryNotice })
+    assert.deepEqual(option?.runners, ['claude'])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a tandem whose review pair names nothing a tandem primary can run on falls back to the agent settings\' Claude model and says why, and an unset pair falls back with no notice', async () => {
+  const cases: [Config['models'], RegExp | null][] = [
+    [{ slots: { review: ['gpt-6.1-sol', 'gpt-6.1-terra'] } }, /^The review slot's primary, gpt-6\.1-sol, runs on Codex, and a review in tandem runs its primary on Claude only, so a tandem start does not use it\.$/],
+    [{ slots: { review: ['ghost', 'gpt-6.1-terra'] } }, /^The review slot names ghost, which is not in the model registry, so a start does not use it\.$/],
+    [undefined, null],
+  ]
+  for (const [models, notice] of cases) {
+    const h = await setup({ agent: { runner: 'codex', claudeModel: 'haiku' }, ...(models === undefined ? {} : { models }) })
+    try {
+      const answer = await start(h, 113, { kind: 'tandem' })
+      const run = await started(h, answer)
+      assert.deepEqual([run.command, run.model, run.role.role, run.role.choice], ['claude', 'haiku', 'primary', 'fallback'], String(notice))
+      if (notice === null) assert.equal(run.role.notice, null)
+      else assert.match(run.role.notice ?? '', notice)
+      // the pair's secondary agrees with what the launcher runs, or is unset, so it carries no notice
+      assert.deepEqual((await rolesOf(h, answer)).file[1], { ...launcherSecondary, notice: null })
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
+test('a model picked on a tandem\'s confirmation is a per-run override of its primary, which must be a Claude model; picking the slot\'s own model is still the slot', async () => {
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-terra'] } } })
+  try {
+    const picked = await started(h, await start(h, 113, { kind: 'tandem', runner: 'claude', model: 'sonnet' }))
+    assert.deepEqual([picked.model, picked.role.id, picked.role.choice], ['sonnet', 'sonnet', 'override'])
+    const same = await started(h, await start(h, 106, { kind: 'tandem', runner: 'claude', model: 'opus' }))
+    assert.deepEqual([same.model, same.role.choice], ['opus', 'slot'])
+    const before = h.launch.children.length
+    for (const body of [{ runner: 'claude', model: 'gpt-6.1-sol' }, { runner: 'codex', model: 'gpt-6.1-sol' }, { model: 'kimi-code' }]) {
+      const refused = await start(h, 116, { kind: 'tandem', ...body })
+      assert.equal(refused.status, 400, JSON.stringify(body))
+    }
+    assert.equal(h.launch.children.length, before)
+    // the confirmation offers every registry model, and disables each a tandem primary cannot run on, with the reason
+    const picks = (await optionOf(h, 116, 'tandem'))?.choice?.picks ?? []
+    assert.deepEqual(picks.map((pick) => [pick.id, pick.disabled]), [
+      ['sonnet', null], ['opus', null],
+      ['gpt-6.1-terra', 'a review in tandem runs its primary on Claude only'], ['gpt-6.1-sol', 'a review in tandem runs its primary on Claude only'],
+      ['deepseek-flash', 'a review in tandem runs its primary on Claude only'], ['kimi-code', 'a review in tandem runs its primary on Claude only'], ['qwen-coder-flash', 'a review in tandem runs its primary on Claude only'],
+    ])
+    assert.equal(picks.find((pick) => pick.id === 'sonnet')?.text, 'Sonnet (Claude Code), a per-run override')
+    assert.equal(picks.find((pick) => pick.id === 'opus')?.text, 'Opus (Claude Code), from the review slot')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a single-runner start offers every registry model as a per-run override, disables a Hermes model while Hermes is unavailable, and refuses one sent anyway; with Hermes available a picked Hermes model starts a review-only hermes run', async () => {
+  const gone = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-terra'] } } })
+  try {
+    const picks = (await optionOf(gone, 113, 'default'))?.choice?.picks ?? []
+    assert.deepEqual(picks.map((pick) => [pick.id, pick.runner, pick.disabled]), [
+      ['sonnet', 'claude', null], ['opus', 'claude', null], ['gpt-6.1-terra', 'codex', null], ['gpt-6.1-sol', 'codex', null],
+      ['deepseek-flash', 'hermes', 'Hermes is unavailable'], ['kimi-code', 'hermes', 'Hermes is unavailable'], ['qwen-coder-flash', 'hermes', 'Hermes is unavailable'],
+    ])
+    assert.equal(picks.find((pick) => pick.id === 'gpt-6.1-sol')?.label, 'gpt-6.1-sol (Codex, gpt-6.1-sol)')
+    const codex = await started(gone, await start(gone, 113, { kind: 'default', runner: 'codex', model: 'gpt-6.1-sol' }))
+    assert.deepEqual([codex.command, codex.model, codex.role.choice], ['codex', 'gpt-6.1-sol', 'override'])
+    const refused = await start(gone, 106, { kind: 'default', runner: 'hermes', model: 'kimi-code' })
+    assert.equal(refused.status, 400)
+    assert.match(String(refused.body.error), /^Hermes is unavailable: the Hermes profile's \.env/)
+    assert.equal(gone.launch.children.length, 1)
+  } finally {
+    await gone.cleanup()
+  }
+  const ready = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-terra'] } } }, { hermesKey: true })
+  try {
+    const option = await optionOf(ready, 113, 'default')
+    assert.ok(option?.choice?.picks.every((pick) => pick.disabled === null))
+    // the slot is Claude's, so Hermes is no runner of its own here, but its command and post line are there for a picked Hermes model
+    assert.deepEqual(option?.runners, ['claude', 'codex'])
+    assert.deepEqual([option?.choice?.byRunner.hermes?.text, option?.choice?.byRunner.hermes?.args, option?.choice?.byRunner.hermes?.posts.kind], [null, ['113', '--no-post'], 'nothing'])
+    const run = await started(ready, await start(ready, 113, { kind: 'default', runner: 'hermes', model: 'deepseek-flash' }))
+    assert.deepEqual([run.runner, run.command, run.model, run.role.id, run.role.choice], ['hermes', 'hermes', '~deepseek/deepseek-flash-latest', 'deepseek-flash', 'override'])
+    assert.ok(run.args.includes('--no-post'))
+  } finally {
+    await ready.cleanup()
+  }
+})
+
+const startSweep = async (h: Harness, body: Record<string, unknown>): Promise<{ status: number, body: Record<string, unknown> }> => {
+  const response = await fetch(`${h.base}/api/sweeps`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Pit-View-Token': h.server.token, Origin: h.base },
+    body: JSON.stringify({ repo: scenario.repo, ...body }),
+  })
+  return { status: response.status, body: await response.json() as Record<string, unknown> }
+}
+
+const sweepRole = async (h: Harness, answer: { status: number, body: Record<string, unknown> }): Promise<{ command: string, model: string | null, role: ModelRole }> => {
+  assert.equal(answer.status, 200, String(answer.body.error))
+  const child = h.launch.children.at(-1) as FakeChild
+  const file = JSON.parse(await readFile(join(h.home, '.local', 'state', 'pit-view', 'sweeps', String(answer.body.id), 'request.json'), 'utf8')) as { models: { roles: ModelRole[] } }
+  return { command: child.request.command, model: modelArg(child), role: file.models.roles[0] as ModelRole }
+}
+
+const stopSweep = async (h: Harness, id: unknown): Promise<void> => {
+  const response = await fetch(`${h.base}/api/sweeps/${String(id)}/stop`, { method: 'POST', headers: { 'X-Pit-View-Token': h.server.token, Origin: h.base } })
+  assert.equal(response.status, 200)
+  h.launch.children.at(-1)?.exit(143)
+  for (let tries = 0; tries < 400 && h.server.sweeps.list(scenario.repo).some((sweep) => sweep.status === 'running' || sweep.status === 'queued'); tries += 1) await new Promise((resolve) => setTimeout(resolve, 5))
+}
+
+test('a sweep the owner starts reads the sweep slot, with a per-run override and the fallback, records where its model came from, and its confirmation says so', async () => {
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku', codexModel: 'gpt-6.1-terra' }, models: { slots: { sweep: 'opus' } } })
+  try {
+    const start = (await (await fetch(`${h.base}/api/view`)).json() as View).sweeps.start
+    assert.equal(start.choice?.runner, 'claude')
+    assert.equal(start.choice?.byRunner.claude?.text, 'Opus (Claude Code), from the Dependabot sweep slot')
+    assert.equal(start.choice?.byRunner.codex?.text, 'gpt-6.1-terra (Codex), a per-run override')
+    assert.equal(start.choice?.picks.length, 7)
+    const slot = await startSweep(h, { runner: 'claude' })
+    assert.deepEqual(Object.values(await sweepRole(h, slot)).slice(0, 2), ['claude', 'opus'])
+    assert.deepEqual([(await sweepRole(h, slot)).role.choice, (await sweepRole(h, slot)).role.notice], ['slot', null])
+    await stopSweep(h, slot.body.id)
+    const byRunner = await startSweep(h, { runner: 'codex' })
+    const runner = await sweepRole(h, byRunner)
+    assert.deepEqual([runner.command, runner.model, runner.role.choice], ['codex', 'gpt-6.1-terra', 'override'])
+    await stopSweep(h, byRunner.body.id)
+    const byModel = await startSweep(h, { runner: 'codex', model: 'gpt-6.1-sol' })
+    const picked = await sweepRole(h, byModel)
+    assert.deepEqual([picked.command, picked.model, picked.role.id, picked.role.choice], ['codex', 'gpt-6.1-sol', 'gpt-6.1-sol', 'override'])
+    await stopSweep(h, byModel.body.id)
+    const refused = await startSweep(h, { runner: 'claude', model: 'gpt-6.1-sol' })
+    assert.equal(refused.status, 400)
+  } finally {
+    await h.cleanup()
+  }
+  const ghost = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { sweep: 'ghost' } } })
+  try {
+    const fell = await sweepRole(ghost, await startSweep(ghost, {}))
+    assert.deepEqual([fell.command, fell.model, fell.role.choice, fell.role.notice], ['claude', 'haiku', 'fallback', 'The Dependabot sweep slot names ghost, which is not in the model registry, so a start does not use it.'])
+  } finally {
+    await ghost.cleanup()
+  }
+})
+
+test('GET /api/models also says what a tandem start and a sweep start would use', async () => {
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-terra'], sweep: 'gpt-6.1-sol' } } })
+  try {
+    const starts = (await (await fetch(`${h.base}/api/models`)).json() as { starts: Record<string, { text: string, source: string, notice: string | null }> }).starts
+    assert.deepEqual(starts.tandem, { text: 'Primary: Opus (Claude Code), from the review slot · Secondary: gpt-6.1-terra (Codex), the tandem launcher\'s default', source: 'slot', notice: null })
+    assert.deepEqual(starts.sweep, { text: 'gpt-6.1-sol (Codex), from the Dependabot sweep slot', source: 'slot', notice: null })
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a start that comes to the launcher without a slot choice, as every start the scheduler makes does, keeps the agent settings and records one reviewer with no source, whatever the slots say', async () => {
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-sol'], sweep: 'opus' } } })
+  try {
+    const run = await h.server.launcher.start({ repo: scenario.repo, number: 113, command: 'review-pr', args: ['113', '--tandem', '--no-post'], label: 'Tandem review', runner: 'claude' })
+    const child = h.launch.children.at(-1) as FakeChild
+    assert.deepEqual([child.request.command, modelArg(child)], ['claude', 'haiku'])
+    const roles = (await requestModels(h, run.id)).roles
+    assert.deepEqual(roles.map((role) => [role.role, role.model, role.choice]), [['reviewer', 'haiku', undefined]])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('the secondary a tandem records is the tandem launcher\'s default entry, as bin/tandem-secondary ships it', async () => {
+  const script = await readFile(join(import.meta.dirname, '..', '..', 'bin', 'tandem-secondary'), 'utf8')
+  const first = /^entries="\\\n([^|\n]+)\|([^|\n]+)\|([^|\n]*)\|/m.exec(script)
+  assert.ok(first !== null, 'the launcher lists its entries')
+  assert.deepEqual({ runner: first[2], model: first[3] }, tandemSecondaryModel)
 })

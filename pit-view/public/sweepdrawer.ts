@@ -4,7 +4,7 @@
 import { copyText, tickTimers, timerLine } from './agentcell.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
-import { focusKeySelector, mayMoveFocus, escapeTarget, outsidePressCloses } from './drawerview.ts'
+import { focusKeySelector, mayMoveFocus, escapeTarget, outsidePressCloses, pickModel } from './drawerview.ts'
 import { formatDuration, formatSince } from './format.ts'
 import type { ReportPanel } from './reportpanel.ts'
 import { sendRun } from './runapi.ts'
@@ -16,7 +16,7 @@ import {
   sweepPostAskOf, sweepPostButtons, sweepPostHolds, sweepPostModel, sweepPostRequest, sweepStopModel, sweepStopRefusal, sweepStopRequest, sweepWaitingModel,
 } from './sweepview.ts'
 import type { SweepPostAsk, SweepRowModel, SweepsView, SweepView, Tone } from './sweepview.ts'
-import type { RunnerName } from './agent.ts'
+import type { RunRunner } from '../src/config.ts'
 
 export type SweepOpener = { key: string }
 
@@ -24,7 +24,8 @@ export type SweepOpener = { key: string }
 export type SweepBack = { anchor: string, go: () => void }
 
 // what the drawer is asking about: a start waiting for its Start, a stop waiting for its Stop, or a PR's stored report waiting for its Post
-type Confirm = { type: 'start', runner: RunnerName } | { type: 'stop', id: number } | SweepPostAsk
+// a start's model is the registry id its picker names for this sweep alone, undefined while none is picked
+type Confirm = { type: 'start', runner: RunRunner, model?: string } | { type: 'stop', id: number } | SweepPostAsk
 
 export type SweepDrawerOptions = {
   root: HTMLElement
@@ -144,25 +145,35 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
   }
 
   const startConfirmBlock = (view: SweepsView, asked: Extract<Confirm, { type: 'start' }>): HTMLElement => {
-    const model = sweepConfirmModel(view.start, asked.runner)
+    const model = sweepConfirmModel(view.start, asked.runner, asked.model)
     confirmedRepo = model.repo
     confirmedViewer = model.viewer
     const runner: Node | string = model.runners.length === 1
       ? model.runnerLabel
       : h('span', { class: 'confirm-runners', role: 'radiogroup', 'aria-labelledby': 'sweep-runner-term' },
         model.runners.map((choice) => {
-          const input = h('input', { type: 'radio', name: 'sweep-runner', value: choice.name, checked: choice.name === model.runner })
+          const input = h('input', { type: 'radio', name: 'sweep-runner', value: choice.name, checked: choice.name === model.runner, 'data-focus-key': `sweep-runner:${choice.name}` })
           input.addEventListener('change', () => {
             if (!input.checked || confirm?.type !== 'start') return
+            // another runner drops the picked model, and the confirmation is drawn again for that runner
             confirm = { type: 'start', runner: choice.name }
-            paintConfirm()
+            render()
           })
           return h('label', { class: 'confirm-runner' }, input, choice.label)
         }))
+    // a pick sets its runner and draws the confirmation again for it, and the picker keeps its focus through that by its focus key
+    const picker = h('select', { id: 'sweep-model', class: 'confirm-select', 'data-focus-key': 'sweep-model', 'aria-label': 'Model for this sweep' },
+      model.picks.map((choice) => h('option', { value: choice.value, disabled: choice.disabled, selected: choice.value === model.pick }, choice.label)))
+    picker.addEventListener('change', () => {
+      if (confirm?.type !== 'start') return
+      confirm = { type: 'start', ...pickModel(view.start, confirm.runner, picker.value) }
+      render()
+    })
     const list = facts([
       ['Repository', model.repo],
       ['Command', h('code', { class: 'confirm-command mono', 'data-confirm': 'command' }, model.command)],
       ['Runner', runner], ['Model', h('span', { 'data-confirm': 'model' }, model.model)],
+      ['Pick a model', picker],
       ['Runs', model.serial],
       ['On GitHub', model.effect],
     ])
@@ -170,6 +181,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     return h('div', { class: 'confirm', role: 'group', 'aria-labelledby': 'sweep-confirm-heading' },
       h('h4', { id: 'sweep-confirm-heading', class: 'confirm-heading' }, model.heading),
       list,
+      model.modelNotice === null ? null : h('p', { class: 'confirm-sources warn-text', 'data-confirm': 'model-notice' }, model.modelNotice),
       errorLine(),
       confirmActions(model.confirm, 'primary', () => void doStart()))
   }
@@ -190,9 +202,9 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
   const paintConfirm = (): void => {
     const view = sweeps()
     const command = root.querySelector<HTMLElement>('[data-confirm="command"]')
-    if (command !== null && view !== null && confirm?.type === 'start') setText(command, sweepConfirmModel(view.start, confirm.runner).command)
+    if (command !== null && view !== null && confirm?.type === 'start') setText(command, sweepConfirmModel(view.start, confirm.runner, confirm.model).command)
     const modelLine = root.querySelector<HTMLElement>('[data-confirm="model"]')
-    if (modelLine !== null && view !== null && confirm?.type === 'start') setText(modelLine, sweepConfirmModel(view.start, confirm.runner).model)
+    if (modelLine !== null && view !== null && confirm?.type === 'start') setText(modelLine, sweepConfirmModel(view.start, confirm.runner, confirm.model).model)
     for (const input of root.querySelectorAll<HTMLInputElement>('input[name="sweep-runner"]')) {
       const wanted = confirm?.type === 'start' && confirm.runner === input.value
       if (input.checked !== wanted) input.checked = wanted
@@ -296,7 +308,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     busy = true
     error = ''
     paintConfirm()
-    const answer = await sendRun(sweepStartRequest(asked.runner, confirmedRepo, confirmedViewer, options.token))
+    const answer = await sendRun(sweepStartRequest(asked.runner, confirmedRepo, confirmedViewer, options.token, asked.model))
     busy = false
     if (answer.ok) {
       confirm = null
@@ -379,7 +391,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     key: 'start',
     // a start confirmation is rebuilt whenever anything it displays changes, so it never shows a repository, viewer, or command that is not the one a start would use
     // the button's text only while the button shows, so a change of the queue answer never rebuilds a confirmation under the keyboard: a confirmation reads the same whether the sweep would wait or not
-    sig: JSON.stringify([view.start.unavailable, confirm === null ? view.start.button : confirm.type, confirm?.type === 'start' ? sweepConfirmSignature(view.start, confirm.runner) : null, inFlight(latest)]),
+    sig: JSON.stringify([view.start.unavailable, confirm === null ? view.start.button : confirm.type, confirm?.type === 'start' ? sweepConfirmSignature(view.start, confirm.runner, confirm.model) : null, inFlight(latest)]),
     build: () => {
       if (confirm?.type === 'start') return section('start', 'Start', startConfirmBlock(view, confirm))
       if (inFlight(latest)) return h('section', { hidden: true })

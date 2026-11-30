@@ -6,7 +6,7 @@ import type { Config } from '../src/config.ts'
 import type { View } from '../src/poller.ts'
 import { defaultLogDays, logRetentionLine } from './autoreviewlogview.ts'
 import { avatar } from './cells.ts'
-import { addCustomRow, choicesNeedRedraw, editRow, fallbackChoices, fallbackLines, hermesLine, readOnlyChanged, readOnlyRows, removeRow, routeWarnings, setFallback, setSlot, slotAsRead, slotChoices, slotControls, slotNotes, slotOf, unsetLabel } from './models-form.ts'
+import { addCustomRow, asReadLine, choicesNeedRedraw, editRow, fallbackChoices, fallbackLines, hermesLine, readOnlyChanged, readOnlyRows, removeRow, routeWarnings, setFallback, setSlot, slotChoices, slotControls, slotNotes, slotOf, unsetLabel } from './models-form.ts'
 import type { ModelsRead, RowField } from './models-form.ts'
 import { choiceField, registryRow, slotNoteElements } from './modelsview.ts'
 import type { RegistryHandlers } from './modelsview.ts'
@@ -883,6 +883,8 @@ const modelsHandlers: RegistryHandlers = {
     redrawRows(readOnlyChanged(before, page.form.models))
     // the choices offer the ids of the rows the server keeps, which any field of a row can change
     if (choicesNeedRedraw(before, page.form.models)) renderModelChoices()
+    // the line beside each choice names the entry as the row now reads, so any field of it changes the line
+    refreshAsRead()
     changed()
   },
   remove: (rowId: string): void => {
@@ -896,6 +898,7 @@ const modelsHandlers: RegistryHandlers = {
     page.form.models = removeRow(before, rowId)
     renderRegistry()
     if (choicesNeedRedraw(before, page.form.models)) renderModelChoices()
+    refreshAsRead()
     changed()
     // focus moves to the row that took its place, or to Add model when none did
     const removes = byId('models-registry').querySelectorAll<HTMLButtonElement>('.remove')
@@ -922,10 +925,10 @@ const redrawRows = (positions: readonly number[]): void => {
   }
 }
 
-// the fallback and the slots, with what the server reads for each and the warnings about it beside it
+// the fallback and the slots, each with the entry it names as the form now reads it and the server's warnings about it beside it
 const renderModelChoices = (): void => {
   if (page === null) return
-  const { form, modelsView } = page
+  const { form, modelsView, saved } = page
   const warnings = routeWarnings(modelsView?.warnings ?? [])
   byId('models-fallback').replaceChildren(choiceField({
     field: 'models.fallback',
@@ -935,9 +938,10 @@ const renderModelChoices = (): void => {
     onChange: (value) => {
       if (page === null) return
       page.form.models = setFallback(page.form.models, value)
+      refreshAsRead()
       changed()
     },
-    asRead: modelsView?.fallback.id ?? null,
+    asRead: asReadLine(form.models, 'models.fallback', saved.agent),
     warnings: warnings.fallback,
   }))
   byId('models-slots').replaceChildren(...slotControls.map((control) => choiceField({
@@ -948,9 +952,10 @@ const renderModelChoices = (): void => {
     onChange: (value) => {
       if (page === null) return
       page.form.models = setSlot(page.form.models, control, value)
+      refreshAsRead()
       changed()
     },
-    asRead: slotAsRead(modelsView, control),
+    asRead: asReadLine(form.models, control.field, saved.agent),
     warnings: warnings.slots[control.slot],
     extra: slotNoteElements(slotNotes(control, modelsView)),
   })))
@@ -962,6 +967,15 @@ const renderModelChoices = (): void => {
   const list = (id: string, items: readonly string[]): void => byId(id).replaceChildren(...items.map((warning) => h('li', { class: 'warn-text' }, warning)))
   list('models-warnings', warnings.general)
   list('models-registry-warnings', warnings.registry)
+}
+
+// the As read line beside the fallback and each slot, from the form as it is now: drawn again after every choice and every edit, add, or remove of a registry row, without rebuilding a control
+const refreshAsRead = (): void => {
+  if (page === null) return
+  for (const field of ['models.fallback', ...slotControls.map((control) => control.field)]) {
+    const line = document.getElementById(`${fieldId(field)}-read`)
+    if (line !== null) setText(line, `As read: ${asReadLine(page.form.models, field, page.saved.agent)}`)
+  }
 }
 
 const renderModels = (): void => {
@@ -1062,6 +1076,7 @@ byId('add-model').addEventListener('click', () => {
   page.form.models = addCustomRow(before, rowId)
   renderRegistry()
   if (choicesNeedRedraw(before, page.form.models)) renderModelChoices()
+  refreshAsRead()
   changed()
   focusField(`models.registry.${page.form.models.registry.length - 1}.id`)
 })

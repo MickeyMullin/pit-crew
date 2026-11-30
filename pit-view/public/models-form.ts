@@ -1,7 +1,7 @@
 // public/models-form.ts
 // the Models card's pure logic: the models setting (section 1 of DESIGN.md, Configuration, the models key) as form state, one control per part, and back to exactly the stored shape; the page's copy of the server's entry checks; the server's refusals and warnings placed on the control they name. Nothing here can hold a key, a key reference, a token, or a secret: a row has the four entry fields and nothing else
 import type { AgentSettings } from '../src/config.ts'
-import type { SlotStartView } from '../src/launcher.ts'
+import type { StartsView } from '../src/launcher.ts'
 import type { ModelEntry, ModelsView, SlotName } from '../src/models.ts'
 import type { HermesState } from '../src/openrouter.ts'
 import type { Choice, FieldError } from './settings-form.ts'
@@ -236,8 +236,8 @@ const idChoices = (form: ModelsForm, current: string, defaultId: string): Choice
   ]
 }
 
-// what GET /api/models serves: the setting as the server reads it, whether a Hermes model can be chosen and why not, and what a review start and a stack review start would use now. A server from before the last two serves neither
-export type ModelsRead = ModelsView & { hermes?: HermesState, starts?: Record<'review' | 'stack', SlotStartView> }
+// what GET /api/models serves: the setting as the server reads it, whether a Hermes model can be chosen and why not, and what a review start, a tandem start, a stack review start, and a sweep start would use now. A server from before the last two serves neither
+export type ModelsRead = ModelsView & { hermes?: HermesState, starts?: Partial<StartsView> }
 
 // the runner of the registry row an id names, as the server would keep it, or null when no kept row names it
 const runnerOfId = (form: ModelsForm, id: string): string | null => {
@@ -255,9 +255,9 @@ export const slotChoices = (form: ModelsForm, current: string, defaultId: string
     return choice.value === current ? marked : { ...marked, disabled: true }
   })
 
-// the slots a manual start reads (section 8 of DESIGN.md, Launching runs, Model): the review pair's primary and the stack slot. Unset, either leaves its start on the fallbacks in the agent settings, except that a pair is saved as two ids, so an unset primary beside a set secondary is saved as its built-in default
-const readByStart = (control: SlotControl): 'review' | 'stack' | null =>
-  control.field === 'models.slots.review.0' ? 'review' : control.field === 'models.slots.stack' ? 'stack' : null
+// the slots a manual start reads (section 8 of DESIGN.md, Launching runs, Model): the review pair's primary, the stack slot, and the sweep slot. Unset, each leaves its start on the fallbacks in the agent settings, except that a pair is saved as two ids, so an unset primary beside a set secondary is saved as its built-in default
+const readByStart = (control: SlotControl): 'review' | 'stack' | 'sweep' | null =>
+  control.field === 'models.slots.review.0' ? 'review' : control.field === 'models.slots.stack' ? 'stack' : control.field === 'models.slots.sweep' ? 'sweep' : null
 
 export const unsetLabel = (form: ModelsForm, control: SlotControl): string => {
   const read = readByStart(control)
@@ -265,18 +265,50 @@ export const unsetLabel = (form: ModelsForm, control: SlotControl): string => {
   return 'Not set: a start uses the fallbacks'
 }
 
-// what the review primary and the stack slot say beside their control: which starts read them, what a start would use now (from the server, so null until it is read), and why the slot is not used when it names nothing usable. Every other slot says nothing more
-export type SlotNotes = { note: string | null, uses: string | null, notice: string | null }
+// what the review primary, the stack slot, and the sweep slot say beside their control: which starts read them, what a start would use now (from the server, so null until it is read), for the review primary also what a tandem start would use, and why the slot is not used when it names nothing usable. Every other slot says nothing more
+export type SlotNotes = { note: string | null, uses: string | null, tandem: string | null, notice: string | null }
+
+const slotNoteTexts: Readonly<Record<'review' | 'stack' | 'sweep', string>> = {
+  review: 'What a review, re-review, or self-review uses, on one runner or as the primary of a review in tandem, which runs it on Claude only. A tandem\'s secondary runs on the tandem launcher\'s default, not on the secondary below.',
+  stack: 'What a stack review uses.',
+  sweep: 'What a Dependabot sweep you start uses. A sweep the scheduler starts does not read this slot.',
+}
 
 export const slotNotes = (control: SlotControl, view: ModelsRead | null): SlotNotes => {
   const read = readByStart(control)
-  if (read === null) return { note: null, uses: null, notice: null }
+  if (read === null) return { note: null, uses: null, tandem: null, notice: null }
   const start = view?.starts?.[read]
+  const tandem = read === 'review' ? view?.starts?.tandem : undefined
   return {
-    note: read === 'review' ? 'What a single-runner review, re-review, or self-review uses. A review in tandem does not read this slot yet.' : 'What a stack review uses.',
+    note: slotNoteTexts[read],
     uses: start === undefined ? null : `A start uses: ${start.text}`,
+    tandem: tandem === undefined ? null : `A tandem start uses: ${tandem.text}`,
     notice: start?.notice ?? null,
   }
+}
+
+// what the As read line beside a control says, from the form as it is now, so a choice changed before saving shows at once what it names: the registry entry's id, runner, provider, and model, as the rows are while being edited; and for an unset control, or one whose id no row the server would keep holds any longer, what it falls back on (the fallbacks in the agent settings for a slot a start reads, otherwise the built-in default). Each side of a pair is a control of its own
+const describedEntry = (entry: { id: string, runner: string, provider: string, model: string }): string => `${entry.id} (runner ${entry.runner}, provider ${entry.provider}, model ${entry.model})`
+
+const keptEntry = (form: ModelsForm, id: string): { id: string, runner: string, provider: string, model: string } | null => {
+  const readOnly = readOnlyRows(form)
+  const at = form.registry.findIndex((row, index) => fieldsOf(form, row).id === id && rowProblems(form, row, readOnly[index] === true).length === 0)
+  return at < 0 ? null : fieldsOf(form, form.registry[at] as RegistryRow)
+}
+
+const agentFallback = (agent: Pick<AgentSettings, 'runner' | 'claudeModel' | 'codexModel'> | undefined): string =>
+  agent === undefined ? 'a start uses the fallbacks' : `a start uses the fallbacks (${runnerWords[agent.runner] ?? agent.runner}, model ${agent.runner === 'codex' ? agent.codexModel ?? 'Codex default' : agent.claudeModel})`
+
+export const asReadLine = (form: ModelsForm, field: string, agent: Pick<AgentSettings, 'runner' | 'claudeModel' | 'codexModel'> | undefined): string => {
+  const control = slotControls.find((candidate) => candidate.field === field)
+  const value = control === undefined ? form.fallback : slotOf(form, control)
+  const defaultId = control?.defaultId ?? builtInFallbackId
+  const builtIn = builtInEntries.find((entry) => entry.id === defaultId) as ModelEntry
+  const byDefault = `the built-in default is used: ${describedEntry(builtIn)}`
+  const startReads = control !== undefined && readByStart(control) !== null
+  if (value === '') return `not set, so ${startReads && unsetLabel(form, control) !== `Built-in default (${control.defaultId})` ? agentFallback(agent) : byDefault}`
+  const entry = keptEntry(form, value)
+  return entry === null ? `${value} is not in the registry as edited, so ${startReads ? agentFallback(agent) : byDefault}` : describedEntry(entry)
 }
 
 // the line that says why no Hermes model can be chosen for a slot; null while one can, and before the server has said
@@ -406,11 +438,4 @@ export const routeWarnings = (warnings: readonly string[]): RoutedWarnings => {
     else routed.general.push(warning)
   }
   return routed
-}
-
-// the id the server reads for a control from the saved setting, or null while the view could not be read
-export const slotAsRead = (view: ModelsView | null, control: SlotControl): string | null => {
-  if (view === null) return null
-  const value = view.slots[control.slot]
-  return Array.isArray(value) ? value[control.index ?? 0] ?? null : value
 }

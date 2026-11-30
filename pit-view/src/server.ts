@@ -24,7 +24,7 @@ import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
 import { commandRunner, createGh, fetchViewerLogin } from './github.ts'
 import type { Runner, WriteLimits } from './github.ts'
 import { deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
-import { chooseExtraInstructions, chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, LaunchError, notOffered, procsFrom, relevancyPromptOf, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, updateRequest, withExtraInstructions } from './launcher.ts'
+import { chooseExtraInstructions, chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
 import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, Spawn, StartChoice, StartKind } from './launcher.ts'
 import { modelsSaveProblem, modelsView } from './models.ts'
 import { hermesUnread, keyStatus, openRouterFileName, profileEnvPath, readHermesState, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
@@ -772,7 +772,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const startRun = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
     requireToken(req)
     const number = prNumber(raw)
-    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes", "model": "registry id, with hermes only", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "extraInstructions": "text", "jump": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" } }'
+    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "extraInstructions": "text", "jump": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" } }'
     const length = Number(req.headers['content-length'] ?? 0)
     const body = length > 0 || req.headers['transfer-encoding'] !== undefined ? await readJson(req) : {}
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, usage)
@@ -829,13 +829,14 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const extra = current !== null
       ? { text: current.text, source: 'relevancy' as const }
       : option.extraInstructions === undefined ? null : chooseExtraInstructions(box as string | undefined, config.extraReviewInstructions)
-    // a start that reads a slot takes its model from a per-run override, the slot, or the fallback in the agent settings, decided now against the profile's .env as it is now; every other start keeps the agent settings and names a model only for hermes, as before
-    const slot = slotOfStart(option.command, args)
+    // a start that reads a slot takes its model from a per-run override, the slot, or the fallback in the agent settings, decided now against the profile's .env as it is now; a review in tandem chooses its primary that way, on Claude, and records the secondary its primary will start. Every other start keeps the agent settings and names a model only for hermes, as before
+    const slot = slotOfStart(option.command)
+    const tandem = isTandemRun(args)
     let choice: StartChoice | null = null
     if (slot !== null) {
       const hermes = await readHermes()
       try {
-        choice = chooseStartModel(config, slot, { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, hermes)
+        choice = chooseStartModel(config, slot, { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, hermes, tandem)
       } catch (error) {
         launchFailure(error)
       }
@@ -853,7 +854,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         label: option.label,
         ...(runner === undefined ? {} : { runner }),
         ...(model === undefined ? {} : { model }),
-        ...(choice === null ? {} : { choice: { source: choice.source, notice: choice.notice, model: choice.model } }),
+        ...(choice === null ? {} : { choice: { source: choice.source, notice: choice.notice, model: choice.model, ...(tandem ? { secondary: tandemSecondaryOf(config) } : {}) } }),
         // the launcher reads its own answer again as it decides the start, so a jump whose start would no longer wait is the ordinary start, and one on a Fix session is refused
         ...(jump === true ? { jump: true } : {}),
       }, extra))
@@ -952,7 +953,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // the Dependabot sweep (section 8 of DESIGN.md, Sweeps): the repository's sweep, started with the same token, Host, Origin, and content-type rules as a run; the body may name the runner, the repository, and the viewer, the last two as the confirmation showed them, and nothing else
   const startSweep = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     requireToken(req)
-    const usage = 'send { "runner": "claude" | "codex" | "hermes", "model": "registry id, with hermes only", "repo": "owner/name", "viewer": "login" } or no body'
+    const usage = 'send { "runner": "claude" | "codex" | "hermes", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login" } or no body'
     const length = Number(req.headers['content-length'] ?? 0)
     const body = length > 0 || req.headers['transfer-encoding'] !== undefined ? await readJson(req) : {}
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, usage)
@@ -966,8 +967,14 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // the repository the viewer confirmed must still be the one in effect: a sweep posts on GitHub, so it never starts for another
     if (confirmed !== undefined && confirmed !== repo) throw new HttpError(409, `the repository is now ${repo}, not ${confirmed}; the confirmation was for ${confirmed}, so nothing was started`)
     staleViewer(confirmedViewer, viewer)
+    // a sweep the owner starts reads the sweep slot as a review start reads its own: a per-run override, the slot, or the fallback in the agent settings, decided against the profile's .env as it is now. A sweep the scheduler starts never comes through here and reads none
     try {
-      json(res, 200, sweepView(await sweepLauncher.start({ ...sweepRequest(repo, asked as RunRunner | undefined), ...(askedModel === undefined ? {} : { model: askedModel as string }) })))
+      const choice = chooseStartModel(effective(), 'sweep', { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, await readHermes())
+      json(res, 200, sweepView(await sweepLauncher.start({
+        ...sweepRequest(repo, choice.runner),
+        ...(choice.runner === 'hermes' && choice.id !== null ? { model: choice.id } : {}),
+        choice: { source: choice.source, notice: choice.notice, model: choice.model },
+      })))
     } catch (error) {
       launchFailure(error)
     }

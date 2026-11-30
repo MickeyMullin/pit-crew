@@ -62,10 +62,11 @@ export const registryRow = (row: RegistryRow, index: number, readOnly: boolean, 
     h('legend', { class: 'sr-only' }, readOnly ? `Built-in model ${row.entryId}` : `Model ${index + 1}${row.entryId.trim() === '' ? '' : `: ${row.entryId.trim()}`}`),
     ...(readOnly ? builtInCells(row) : customCells(row, index, handlers)))
 
-// what the review primary and the stack slot put beside their control (slotNotes): which starts read the slot, what a start would use now, and, in amber, why the slot is not used
+// what the review primary, the stack slot, and the sweep slot put beside their control (slotNotes): which starts read the slot, what a start would use now (and for the review primary, what a tandem start would use), and, in amber, why the slot is not used
 export const slotNoteElements = (notes: SlotNotes): HTMLElement[] => [
   ...(notes.note === null ? [] : [h('p', { class: 'hint' }, notes.note)]),
   ...(notes.uses === null ? [] : [h('p', { class: 'hint mono' }, notes.uses)]),
+  ...(notes.tandem === null ? [] : [h('p', { class: 'hint mono' }, notes.tandem)]),
   ...(notes.notice === null ? [] : [h('p', { class: 'hint warn-text' }, notes.notice)]),
 ]
 
@@ -76,7 +77,7 @@ export type ChoiceProps = {
   value: string
   choices: readonly Choice<string>[]
   onChange: (value: string) => void
-  // what the server reads from the saved setting for this control, or null while it could not be read
+  // the entry this control names as the form now reads it, or what it falls back on (asReadLine), or null for none
   asRead: string | null
   // the server's warnings about this control
   warnings: readonly string[]

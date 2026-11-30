@@ -288,7 +288,7 @@ export const createPoller = (options: PollerOptions): Poller => {
   // the sweeps as the page holds them, with the post button's offer of every open PR in the cache, rendered or not
   const sweepsNow = (settings: Config, queueing: Queueing): SweepsView => {
     const offers = sweepOffersOf(settings, cache.readView(settings.repo).open.map((row) => row.pr), cache.sweepsFor(settings.repo), cache.runsByPr(settings.repo), cache.postRecords(settings.repo))
-    return sweepsView(settings, sweeps, queueing, offers)
+    return sweepsView(settings, sweeps, queueing, offers, options.hermes?.() ?? hermesUnread)
   }
 
   const snapshot = (settings: Config, reportMap: ReadonlyMap<number, ReportInfo>, queueing: Queueing = queueingNow()): Snapshot => {
