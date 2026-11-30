@@ -84,8 +84,8 @@ const count = (cache: Cache): number => Number(cache.db.prepare('SELECT count(*)
 
 // the cache
 
-test('the cache schema is version 24, which added the reports and report_sweeps tables and changed no GitHub table', () => {
-  assert.equal(schemaVersion, 24)
+test('the cache schema is version 25: version 24 added the reports and report_sweeps tables, version 25 the repository of each sweep, and neither changed a GitHub table', () => {
+  assert.equal(schemaVersion, 25)
   assert.equal(githubTablesVersion, 21)
   const cache = openCache({ path: ':memory:', clock: fakeTime().clock })
   const columns = cache.db.prepare('PRAGMA table_info(reports)').all().map((column) => String(column.name))
@@ -94,7 +94,35 @@ test('the cache schema is version 24, which added the reports and report_sweeps 
     'model', 'model_id', 'runner', 'provider', 'model_access', 'model_choice', 'fallback', 'outcome', 'models', 'verdict', 'findings', 'fix_attempts', 'ci',
     'posted_form', 'posted_url', 'posted_at', 'not_posted_reason', 'ingest', 'file_name', 'file_mtime', 'body_hash', 'pr_closed_at', 'superseded_at', 'body', 'created_at', 'ingested_at',
   ])
-  assert.ok(cache.db.prepare('PRAGMA table_info(report_sweeps)').all().length > 0)
+  assert.deepEqual(cache.db.prepare('PRAGMA table_info(report_sweeps)').all().map((column) => String(column.name)), ['id', 'repo', 'at', 'cutoff', 'deleted'])
+})
+
+test('a version 24 cache whose report_sweeps has no repo column opens without error and gains it, its sweeps on record reading as no repository\'s, so each repository\'s first finished cycle sweeps', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'cache.sqlite')
+    const time = fakeTime(monday)
+    openCache({ path, clock: time.clock }).close()
+    // the shape a build of version 24 made before the sweep was recorded per repository
+    const old = new DatabaseSync(path)
+    old.exec('DROP TABLE report_sweeps')
+    old.exec('CREATE TABLE report_sweeps (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, cutoff TEXT NOT NULL, deleted INTEGER NOT NULL)')
+    old.exec('INSERT INTO report_sweeps (at, cutoff, deleted) VALUES (\'2026-11-02T11:00:00.000Z\', \'2026-10-19T11:00:00.000Z\', 0)')
+    old.exec('INSERT INTO reports (repo, pr_number, group_id, kind, command, role, outcome, ingest, body_hash, body, created_at, ingested_at) VALUES (\'octo-example/orbit\', 113, \'pr-113@none\', \'review\', \'review-pr\', \'consolidator\', \'done\', \'file\', \'h\', \'text\', \'2026-11-02T12:00:00.000Z\', \'2026-11-02T12:00:00.000Z\')')
+    old.exec('UPDATE meta SET value = \'24\' WHERE key = \'schemaVersion\'')
+    old.close()
+    const cache = openCache({ path, clock: time.clock })
+    assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, String(schemaVersion))
+    assert.ok(cache.db.prepare('PRAGMA table_info(report_sweeps)').all().some((column) => column.name === 'repo'))
+    assert.deepEqual(cache.db.prepare('SELECT repo, at FROM report_sweeps').all().map((row) => ({ ...row })), [{ repo: '', at: '2026-11-02T11:00:00.000Z' }])
+    assert.equal(count(cache), 1)
+    assert.equal(cache.lastReportSweep(repo), null)
+    assert.equal(cache.sweepReports(time.clock.now(), repo), 0)
+    assert.equal(cache.lastReportSweep(repo), monday)
+    cache.close()
+  } finally {
+    await cleanup()
+  }
 })
 
 test('a version 23 cache gains the reports tables in place, keeping its PRs, runs, sweeps, and ticks, and a stored report survives a restart and a rebuild', async () => {
@@ -117,7 +145,7 @@ test('a version 23 cache gains the reports tables in place, keeping its PRs, run
     assert.deepEqual(cache.db.prepare('SELECT number, command, status FROM runs').all().map((row) => ({ ...row })), [{ number: 106, command: 'review-pr', status: 'done' }])
     assert.deepEqual(cache.db.prepare('SELECT command, status FROM sweeps').all().map((row) => ({ ...row })), [{ command: 'review-dependabot-sweep', status: 'done' }])
     assert.deepEqual(cache.db.prepare('SELECT repo, state FROM ticks').all().map((row) => ({ ...row })), [{ repo: 'octo-example/orbit', state: 'done' }])
-    assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, '24')
+    assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, String(schemaVersion))
     assert.equal(count(cache), 0)
     cache.db.prepare('INSERT INTO reports (repo, pr_number, group_id, kind, command, role, outcome, ingest, body_hash, body, created_at, ingested_at) VALUES ($repo, 113, \'pr-113@none\', \'review\', \'review-pr\', \'consolidator\', \'done\', \'file\', \'h\', \'text\', $at, $at)').run({ repo, at: monday })
     cache.close()
@@ -543,11 +571,14 @@ test('the sweep deletes the reports, drafts included, of the repository\'s PRs c
     const other = 'octo-example/comet'
     w.cache.db.prepare('INSERT INTO reports (repo, pr_number, group_id, kind, command, role, outcome, ingest, body_hash, pr_closed_at, body, created_at, ingested_at) VALUES ($other, 106, \'pr-106@none\', \'review\', \'review-pr\', \'consolidator\', \'done\', \'file\', \'h\', $closed, \'text\', $closed, $closed)')
       .run({ other, closed: isoOf(sweepAt - 30 * day) })
-    assert.equal(w.cache.lastReportSweep(), null)
+    assert.equal(w.cache.lastReportSweep(repo), null)
     assert.equal(w.cache.sweepReports(sweepAt, repo), 3)
     assert.deepEqual([...new Set(w.store.list(repo).map((row) => row.prNumber))].sort(), [103, 107])
     assert.equal(w.store.list(other).length, 1)
-    assert.equal(w.cache.lastReportSweep(), isoOf(sweepAt))
+    assert.equal(w.cache.lastReportSweep(repo), isoOf(sweepAt))
+    // the sweep is recorded as the repository's own, so the other has none on record
+    assert.equal(w.cache.lastReportSweep(other), null)
+    assert.deepEqual(w.cache.db.prepare('SELECT repo, deleted FROM report_sweeps').all().map((row) => ({ ...row })), [{ repo, deleted: 3 }])
     // the plan of the statement the sweep itself runs
     assert.match(reportSweepQuery, /^DELETE FROM reports WHERE /)
     const plan = w.cache.db.prepare(`EXPLAIN QUERY PLAN ${reportSweepQuery}`).all({ repo, cutoff: isoOf(sweepAt) }).map((row) => String(row.detail)).join(' ')
@@ -561,6 +592,27 @@ test('the sweep deletes the reports, drafts included, of the repository\'s PRs c
   } finally {
     await w.cleanup()
   }
+})
+
+test('the last 52 sweeps of each repository are kept, so one repository\'s sweeps never push another\'s out of the record', () => {
+  const time = fakeTime(monday)
+  const cache = openCache({ path: ':memory:', clock: time.clock })
+  const other = 'octo-example/comet'
+  const sweepsOf = (which: string): string[] => cache.db.prepare('SELECT at FROM report_sweeps WHERE repo = $which ORDER BY id').all({ which }).map((row) => String(row.at))
+  cache.sweepReports(time.clock.now(), other)
+  const otherAt = isoOf(time.clock.now())
+  const ours: string[] = []
+  for (let week = 0; week < 53; week += 1) {
+    time.advance(7 * day)
+    ours.push(isoOf(time.clock.now()))
+    cache.sweepReports(time.clock.now(), repo)
+  }
+  // this repository keeps its newest 52, and the other's one sweep, older than all of them, is still its last
+  assert.deepEqual(sweepsOf(repo), ours.slice(1))
+  assert.deepEqual(sweepsOf(other), [otherAt])
+  assert.equal(cache.lastReportSweep(other), otherAt)
+  assert.equal(cache.lastReportSweep(repo), ours.at(-1))
+  cache.close()
 })
 
 test('a post the post button makes later is recorded on the stored report: a run\'s by its run, a sweep row\'s by its report\'s hash', async () => {
@@ -621,11 +673,11 @@ test('the sweeper on a fake clock: the first check runs a missed sweep, and then
   const logs: string[] = []
   const sweeps: string[] = []
   const recording: Cache = { ...cache, sweepReports: (at, swept) => { sweeps.push(`${swept} ${isoOf(at)}`); return cache.sweepReports(at, swept) } }
-  cache.db.prepare('INSERT INTO report_sweeps (at, cutoff, deleted) VALUES ($at, $cutoff, 0)').run({ at: '2026-11-01T15:00:00.000Z', cutoff: '2026-10-18T15:00:00.000Z' })
+  cache.db.prepare('INSERT INTO report_sweeps (repo, at, cutoff, deleted) VALUES ($repo, $at, $cutoff, 0)').run({ repo, at: '2026-11-01T15:00:00.000Z', cutoff: '2026-10-18T15:00:00.000Z' })
   const sweeper = createReportSweeper({ cache: recording, clock: time.clock, timeZone: zone, log: (line) => logs.push(line) })
   assert.equal(sweeper.check(repo), true)
   assert.deepEqual(sweeps, [`${repo} 2026-11-04T15:00:00.000Z`])
-  assert.equal(cache.lastReportSweep(), '2026-11-04T15:00:00.000Z')
+  assert.equal(cache.lastReportSweep(repo), '2026-11-04T15:00:00.000Z')
   assert.equal(time.pending(), 0)
   // checks through the week run nothing, up to a second before Monday at 6:00 in New York
   for (const at of ['2026-11-05T15:00:00Z', '2026-11-08T23:00:00Z', '2026-11-09T10:59:59Z']) {
@@ -642,6 +694,37 @@ test('the sweeper on a fake clock: the first check runs a missed sweep, and then
   assert.deepEqual(sweeps, [`${repo} 2026-11-04T15:00:00.000Z`, `${repo} 2026-11-09T11:00:00.000Z`, `${repo} 2026-11-18T09:00:00.000Z`])
   assert.equal(time.pending(), 0)
   assert.ok(logs.some((line) => line.includes('weekly sweep removed 0 reports')))
+})
+
+test('each repository\'s sweep is due on its own last sweep: after one repository\'s Monday sweep, the other\'s first cycle that Monday still sweeps it once, a second cycle of the first sweeps nothing, and neither deletes the other\'s reports', () => {
+  // Monday 2 November 2026, 9:00 in New York, with both repositories last swept the Monday before
+  const time = fakeTime('2026-11-02T14:00:00Z')
+  const cache = openCache({ path: ':memory:', clock: time.clock })
+  const other = 'octo-example/comet'
+  for (const which of [repo, other]) cache.db.prepare('INSERT INTO report_sweeps (repo, at, cutoff, deleted) VALUES ($which, $at, $cutoff, 0)').run({ which, at: '2026-10-26T14:00:00.000Z', cutoff: '2026-10-12T14:00:00.000Z' })
+  const closed = isoOf(time.clock.now() - 20 * day)
+  for (const which of [repo, other]) {
+    cache.db.prepare('INSERT INTO reports (repo, pr_number, group_id, kind, command, role, outcome, ingest, body_hash, pr_closed_at, body, created_at, ingested_at) VALUES ($which, 90, \'pr-90@none\', \'review\', \'review-pr\', \'consolidator\', \'done\', \'file\', \'h\', $closed, \'text\', $closed, $closed)').run({ which, closed })
+  }
+  const reportsOf = (which: string): number => Number(cache.db.prepare('SELECT count(*) AS n FROM reports WHERE repo = $which').get({ which })?.n)
+  const sweeps: string[] = []
+  const recording: Cache = { ...cache, sweepReports: (at, swept) => { sweeps.push(`${swept} ${isoOf(at)}`); return cache.sweepReports(at, swept) } }
+  const sweeper = createReportSweeper({ cache: recording, clock: time.clock, timeZone: zone, log: () => {} })
+  // the first repository's cycle sweeps it, and only its reports
+  assert.equal(sweeper.check(repo), true)
+  assert.deepEqual([reportsOf(repo), reportsOf(other)], [0, 1])
+  // an hour later the other's cycle still finds its own sweep due, and sweeps it once
+  time.advance(60 * 60_000)
+  assert.equal(sweeper.check(other), true)
+  assert.deepEqual([reportsOf(repo), reportsOf(other)], [0, 0])
+  assert.equal(sweeper.check(other), false)
+  // a second cycle of the first repository that day sweeps nothing
+  time.advance(60 * 60_000)
+  assert.equal(sweeper.check(repo), false)
+  assert.deepEqual(sweeps, [`${repo} 2026-11-02T14:00:00.000Z`, `${other} 2026-11-02T15:00:00.000Z`])
+  assert.equal(cache.lastReportSweep(repo), '2026-11-02T14:00:00.000Z')
+  assert.equal(cache.lastReportSweep(other), '2026-11-02T15:00:00.000Z')
+  cache.close()
 })
 
 test('a sweep that fails is logged, and the next check tries again', () => {

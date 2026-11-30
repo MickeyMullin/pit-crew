@@ -523,11 +523,11 @@ export const sweepDue = (last: number | null, now: number, timeZone: string): bo
 
 export type ReportSweeper = { check: (repo: string) => boolean }
 
-// runs the sweep of one repository's reports when it is due, checked only once a refresh cycle of that repository has finished and set the closing times from what GitHub said, never at server start on the cached states, so a PR that reopened while the server was stopped is never swept on a stale closing time. It holds no timer of its own and the server still idles with nobody looking: the sweep runs at the first finished cycle on or after Monday at its hour. A sweep that fails is logged, and the next check tries again
+// runs the sweep of one repository's reports when that repository's own last sweep makes it due, so a sweep of one repository never makes another wait, checked only once a refresh cycle of that repository has finished and set the closing times from what GitHub said, never at server start on the cached states, so a PR that reopened while the server was stopped is never swept on a stale closing time. It holds no timer of its own and the server still idles with nobody looking: the sweep runs at the first finished cycle on or after Monday at its hour. A sweep that fails is logged, and the next check tries again
 export const createReportSweeper = ({ cache, clock, timeZone, log }: { cache: Pick<Cache, 'sweepReports' | 'lastReportSweep'>, clock: Clock, timeZone: string, log: (line: string) => void }): ReportSweeper => {
   const check = (repo: string): boolean => {
     try {
-      const last = cache.lastReportSweep()
+      const last = cache.lastReportSweep(repo)
       if (!sweepDue(last === null ? null : Date.parse(last), clock.now(), timeZone)) return false
       const deleted = cache.sweepReports(clock.now(), repo)
       log(`reports: the weekly sweep removed ${deleted} ${deleted === 1 ? 'report' : 'reports'} of ${repo}'s PRs closed ${reportRetentionDays} or more days ago`)
