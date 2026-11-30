@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { ConfigError, defaultConfig, validateConfig } from '../src/config.ts'
-import { builtInFallbackId, builtInRegistry, projectModels, modelsSaveProblem, modelsView, nameInText, namesInText, postedTextTerms, resolveModels, resolveSlot, slotNames, slugProblem } from '../src/models.ts'
+import { builtInFallbackId, builtInRegistry, projectModels, modelsSaveProblem, modelsView, nameInText, namesInText, postedTextTerms, resolveModels, resolveSlot, slotNames, slotShapeProblem, slugProblem } from '../src/models.ts'
 
 const ids = (entries: readonly { id: string }[]): string[] => entries.map((entry) => entry.id)
 
@@ -443,4 +443,43 @@ test('projectModels returns the empty projection for a models value that is not 
     assert.match(modelsSaveProblem(value) ?? '', /^models must be an object/)
   }
   assert.doesNotMatch(JSON.stringify(validateConfig({ ...base, models: [{ apiKey: 'sk-array' }] })), /sk-array|apiKey/)
+})
+
+test('a slot of the wrong shape is dropped from the projection as before, so what is served and saved back does not change, but the projection still says the slot cannot be read, never with its value', () => {
+  const base = defaultConfig()
+  const long = `x${'y'.repeat(200)}`
+  const cases: [unknown, 'review' | 'stack' | 'sweep', RegExp][] = [
+    [{ slots: { sweep: 5 } }, 'sweep', /^it holds a number where it takes one model id$/],
+    [{ slots: { stack: true } }, 'stack', /^it holds true or false where it takes one model id$/],
+    [{ slots: { stack: null } }, 'stack', /^it holds null where it takes one model id$/],
+    [{ slots: { stack: { apiKey: 'example-secret' } } }, 'stack', /^it holds an object where it takes one model id$/],
+    [{ slots: { sweep: ['opus'] } }, 'sweep', /^it holds a list where it takes one model id$/],
+    [{ slots: { sweep: long } }, 'sweep', /^it holds a name longer than 200 characters$/],
+    [{ slots: { review: ['opus'] } }, 'review', /^it holds a list of 1 where it takes a pair, primary and secondary$/],
+    [{ slots: { review: ['opus', 'sonnet', 'gpt-6.1-terra'] } }, 'review', /^it holds a list of 3 where it takes a pair, primary and secondary$/],
+    [{ slots: { review: [] } }, 'review', /^it holds a list of 0 where it takes a pair, primary and secondary$/],
+    [{ slots: { review: ['opus', 7] } }, 'review', /^it holds a pair that is not two model ids of at most 200 characters$/],
+    [{ slots: { review: [long, 'sonnet'] } }, 'review', /^it holds a pair that is not two model ids of at most 200 characters$/],
+    [{ slots: { review: 7 } }, 'review', /^it holds a number where it takes a pair, primary and secondary$/],
+    [{ slots: { review: { token: 'x' } } }, 'review', /^it holds an object where it takes a pair, primary and secondary$/],
+    [{ slots: 'opus' }, 'stack', /^the slots setting holds a string where it takes an object$/],
+    [{ slots: ['opus'] }, 'review', /^the slots setting holds a list where it takes an object$/],
+    ['opus', 'sweep', /^the models setting holds a string where it takes an object$/],
+    [[{ apiKey: 'x' }], 'review', /^the models setting holds a list where it takes an object$/],
+  ]
+  for (const [raw, slot, why] of cases) {
+    const before = JSON.stringify(projectModels(raw))
+    const read = validateConfig({ ...base, models: raw }).models
+    // what is served and written back is exactly what it was
+    assert.equal(JSON.stringify(read), before, JSON.stringify(raw))
+    assert.match(slotShapeProblem(read, slot) ?? '', why, JSON.stringify(raw))
+    assert.doesNotMatch(slotShapeProblem(read, slot) ?? '', /example-secret|apiKey|token|yyyy/)
+    // projecting again keeps what it knew
+    assert.match(slotShapeProblem(projectModels(read), slot) ?? '', why, JSON.stringify(raw))
+  }
+  // an unset slot, and a slot of a usable shape, are not problems
+  for (const raw of [undefined, {}, { slots: {} }, { slots: { review: ['opus', 'sonnet'], stack: 'opus', sweep: 'ghost' } }, { slots: { review: 'opus' } }]) {
+    const read = validateConfig({ ...base, ...(raw === undefined ? {} : { models: raw }) }).models
+    for (const slot of ['review', 'stack', 'sweep'] as const) assert.equal(slotShapeProblem(read, slot), null, `${JSON.stringify(raw)} ${slot}`)
+  }
 })

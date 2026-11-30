@@ -4,7 +4,7 @@ import type { SweepRow, SweepStart, SweepView, SweepsView } from '../src/sweeps.
 import { runnerLabels, sentence, tokenHeader } from './agent.ts'
 import type { DoneTone, PostAllow, PostForm, RunRequest, SweepOffer } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
-import { ciWords, noteText, formatCost, newestNote, pickChoices, postedWords, reportName, stepModels, stepsName, storedButtonText } from './drawerview.ts'
+import { ciWords, noteText, formatCost, newestNote, pickChoices, pickModel, postedWords, reportName, stepModels, stepsName, storedButtonText } from './drawerview.ts'
 import type { PickChoice, StepModel } from './drawerview.ts'
 import { formatClock, formatDay, formatDuration, formatSince, shortSha } from './format.ts'
 
@@ -128,9 +128,17 @@ export const defaultSweepRunner = (start: Pick<SweepStart, 'runners'>, configure
   start.runners.includes(configured) ? configured : start.runners[0] ?? 'claude'
 
 // the command as the runner receives it (Pit View adds --emit-json): a slash for Claude and Hermes, a dollar sign for Codex. A model picked for this sweep sets its runner, and a Hermes sweep is review only, so its command and post line are the server's for that runner
-export const sweepConfirmModel = (start: SweepStart, runner: RunRunner, model?: string): SweepConfirmModel => {
+// what a sweep's confirmation shows and its Start sends, settled as a review's start is (settledStart): a pick no longer offered, or now disabled, is dropped, with a runner only it gave that has no model of its own
+export const settledSweepStart = (start: Pick<SweepStart, 'choice'>, runner: RunRunner, model?: string): { runner: RunRunner, model?: string } => {
   const pick = model === undefined ? undefined : start.choice.picks.find((candidate) => candidate.id === model && candidate.disabled === null)
-  const chosen = pick?.runner ?? runner
+  if (pick !== undefined) return { runner: pick.runner, model: pick.id }
+  return { runner: model === undefined ? runner : pickModel(start, runner, '').runner }
+}
+
+export const sweepConfirmModel = (start: SweepStart, runner: RunRunner, model?: string): SweepConfirmModel => {
+  const settled = settledSweepStart(start, runner, model)
+  const pick = settled.model === undefined ? undefined : start.choice.picks.find((candidate) => candidate.id === settled.model)
+  const chosen = settled.runner
   const run = start.choice.byRunner[chosen]
   const runners = start.runners.includes(chosen) ? start.runners : [...start.runners, chosen]
   return {
@@ -152,10 +160,10 @@ export const sweepConfirmModel = (start: SweepStart, runner: RunRunner, model?: 
   }
 }
 
-// everything the confirmation displays, as one string: the confirmation is rebuilt whenever it changes, so a change of repository, viewer, effect text, command, availability, or the models offered never leaves the old text on screen. The model picked is in it, so a pick rebuilds the confirmation with its runner
+// everything the confirmation displays, as one string: the confirmation is rebuilt whenever it changes, so a change of repository, viewer, effect text, command, availability, or the models offered never leaves the old text on screen. The runner, the picker's entries, and the model picked are in it, so a runner chosen or a pick rebuilds the confirmation, and the picker's first entry always names the runner's own model
 export const sweepConfirmSignature = (start: SweepStart, runner: RunRunner, model?: string): string => {
   const shown = sweepConfirmModel(start, runner, model)
-  return JSON.stringify([shown.heading, shown.repo, shown.viewer, shown.command, shown.serial, shown.effect, shown.runners.map((choice) => choice.name), start.models, start.choice, shown.pick, start.unavailable])
+  return JSON.stringify([shown.heading, shown.repo, shown.viewer, shown.command, shown.serial, shown.effect, shown.runners.map((choice) => choice.name), shown.runner, start.models, start.choice, shown.picks, shown.pick, start.unavailable])
 }
 
 export const sweepStopModel = (sweep: Pick<SweepView, 'repo' | 'runner' | 'status'>) => sweep.status === 'queued'

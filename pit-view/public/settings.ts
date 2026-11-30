@@ -881,8 +881,8 @@ const modelsHandlers: RegistryHandlers = {
     page.form.models = editRow(before, rowId, field, value)
     // an edit can take an id from a later row, or give one back, which changes which row is read-only; only those rows are drawn again, so the field being typed in keeps its focus and text
     redrawRows(readOnlyChanged(before, page.form.models))
-    // the choices offer the ids of the rows the server keeps, which any field of a row can change
-    if (choicesNeedRedraw(before, page.form.models)) renderModelChoices()
+    // the choices offer the ids of the rows the server keeps, which any field of a row can change, and gate a Hermes model by its row's runner
+    if (choicesNeedRedraw(before, page.form.models, page.modelsView?.hermes ?? null)) renderModelChoices()
     // the line beside each choice names the entry as the row now reads, so any field of it changes the line
     refreshAsRead()
     changed()
@@ -897,7 +897,7 @@ const modelsHandlers: RegistryHandlers = {
     const before = page.form.models
     page.form.models = removeRow(before, rowId)
     renderRegistry()
-    if (choicesNeedRedraw(before, page.form.models)) renderModelChoices()
+    if (choicesNeedRedraw(before, page.form.models, page.modelsView?.hermes ?? null)) renderModelChoices()
     refreshAsRead()
     changed()
     // focus moves to the row that took its place, or to Add model when none did
@@ -937,7 +937,12 @@ const renderModelChoices = (): void => {
     choices: fallbackChoices(form.models, form.models.fallback),
     onChange: (value) => {
       if (page === null) return
-      page.form.models = setFallback(page.form.models, value)
+      const before = page.form.models
+      page.form.models = setFallback(before, value)
+      if (choicesNeedRedraw(before, page.form.models, page.modelsView?.hermes ?? null)) {
+        renderModelChoices()
+        focusField('models.fallback')
+      }
       refreshAsRead()
       changed()
     },
@@ -951,7 +956,13 @@ const renderModelChoices = (): void => {
     choices: slotChoices(form.models, slotOf(form.models, control), control.defaultId, modelsView?.hermes ?? null, unsetLabel(form.models, control)),
     onChange: (value) => {
       if (page === null) return
-      page.form.models = setSlot(page.form.models, control, value)
+      const before = page.form.models
+      page.form.models = setSlot(before, control, value)
+      // a slot that moves off a Hermes model it held while Hermes is unavailable disables it again, and a pair's secondary changes what its unset primary means, so the choices are drawn again when what they offer changed, with focus kept on this control
+      if (choicesNeedRedraw(before, page.form.models, page.modelsView?.hermes ?? null)) {
+        renderModelChoices()
+        focusField(control.field)
+      }
       refreshAsRead()
       changed()
     },
@@ -1075,7 +1086,7 @@ byId('add-model').addEventListener('click', () => {
   const before = page.form.models
   page.form.models = addCustomRow(before, rowId)
   renderRegistry()
-  if (choicesNeedRedraw(before, page.form.models)) renderModelChoices()
+  if (choicesNeedRedraw(before, page.form.models, page.modelsView?.hermes ?? null)) renderModelChoices()
   refreshAsRead()
   changed()
   focusField(`models.registry.${page.form.models.registry.length - 1}.id`)

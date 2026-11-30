@@ -83,10 +83,45 @@ const entryProblem = (value: unknown): string | null => {
   return null
 }
 
+// what a value is, as a slot's problem names it: never the value itself, which may be anything a hand-edited file holds
+const shapeWords = (value: unknown): string =>
+  value === null ? 'null' : Array.isArray(value) ? 'a list' : typeof value === 'number' ? 'a number' : typeof value === 'boolean' ? 'true or false' : typeof value === 'string' ? 'a string' : 'an object'
+
+// why each slot as stored cannot be read, by slot: the value is of the wrong shape, or the slots or the models setting around it is not an object. projectModels drops such a value, so what is served and saved back is unchanged, and keeps this beside the projection, out of its JSON, so a start can tell a slot that cannot be read from an unset one and say so (section 8 of DESIGN.md, Launching runs, Model)
+export type SlotShapes = Partial<Record<SlotName, string>>
+const slotShapesKey = Symbol('slotShapes')
+
+const shapesOf = (raw: unknown): SlotShapes => {
+  const every = (why: string): SlotShapes => Object.fromEntries(slotNames.map((slot) => [slot, why]))
+  if (raw === undefined) return {}
+  if (!isObject(raw)) return every(`the models setting holds ${shapeWords(raw)} where it takes an object`)
+  const carried = (raw as { [slotShapesKey]?: SlotShapes })[slotShapesKey]
+  if (carried !== undefined) return carried
+  const slots = Object.hasOwn(raw, 'slots') ? raw.slots : undefined
+  if (slots === undefined) return {}
+  if (!isObject(slots)) return every(`the slots setting holds ${shapeWords(slots)} where it takes an object`)
+  const shapes: SlotShapes = {}
+  for (const slot of slotNames) {
+    const value = Object.hasOwn(slots, slot) ? slots[slot] : undefined
+    if (value === undefined || isText(value)) continue
+    if (typeof value === 'string') shapes[slot] = 'it holds a name longer than 200 characters'
+    else if (!isPairSlot(slot)) shapes[slot] = `it holds ${shapeWords(value)} where it takes one model id`
+    else if (!Array.isArray(value)) shapes[slot] = `it holds ${shapeWords(value)} where it takes a pair, primary and secondary`
+    else if (value.length !== 2) shapes[slot] = `it holds a list of ${value.length} where it takes a pair, primary and secondary`
+    else if (!value.every(isText)) shapes[slot] = 'it holds a pair that is not two model ids of at most 200 characters'
+  }
+  return shapes
+}
+
+// why the slot as stored cannot be read, or null when it is unset or of a shape a start reads (whether the id it names is in the registry is the start's own question). Reads what projectModels kept beside a projection, or the raw setting itself
+export const slotShapeProblem = (models: unknown, slot: SlotName): string | null => shapesOf(models)[slot] ?? null
+
 // the setting reduced to the shapes it holds, a strict allowlist that builds a new value and copies nothing it was not told to: `registry` is a list of entries that are objects, each with only the four entry fields, each a string of at most 200 characters; `fallback` is a string; `slots` is an object with only the five slot names, each a string id or, for a pair slot, a pair of two string ids. A value of any other shape is dropped, and a setting that is not a plain object at all (a list, a string, a number, a boolean, null, or a function) projects to the empty setting, which means the built-in models. Applied on every read and every save, so nothing else the file or a request carries is ever stored or served
 export const projectModels = (raw: unknown): Record<string, unknown> => {
-  if (!isObject(raw)) return {}
   const projected: Record<string, unknown> = {}
+  // not enumerable, so no JSON, spread, or comparison of the projection carries it
+  Object.defineProperty(projected, slotShapesKey, { value: shapesOf(raw), enumerable: false })
+  if (!isObject(raw)) return projected
   const own = (value: Record<string, unknown>, key: string): unknown => Object.hasOwn(value, key) ? value[key] : undefined
   const registry = own(raw, 'registry')
   if (Array.isArray(registry)) {
@@ -402,8 +437,8 @@ const startsWith = (source: string, haystack: string, index: number): boolean =>
   return pattern.test(haystack)
 }
 
-// what the post's scan reads as names besides the registry in effect (section 8 of DESIGN.md, Launching runs, Posted reports carry no names): every model the run recorded, so a model chosen through a slot or a per-run override still stops the first click after the owner takes its entry out of the registry, and the fallback models in the agent settings, which no registry entry need list. A fallback name shorter than three characters, or a generic word, is left out, as a provider is
-export const scanRegistry = (resolved: Pick<ResolvedModels, 'registry'>, agent: { claudeModel: string, codexModel?: string }, recorded: RunModels | null = null): ModelEntry[] => {
+// what the post's scan reads as names besides the registry in effect (section 8 of DESIGN.md, Launching runs, Posted reports carry no names): every model the run or the sweep recorded, so a model chosen through a slot or a per-run override still stops the first click after the owner takes its entry out of the registry, and the fallback models in the agent settings, which no registry entry need list. A fallback name shorter than three characters, or a generic word, is left out, as a provider is
+export const scanRegistry = (resolved: Pick<ResolvedModels, 'registry'>, agent: { claudeModel: string, codexModel?: string }, recorded: { roles: readonly ModelRole[] } | null = null): ModelEntry[] => {
   const usable = (name: string): boolean => name.length >= 3 && !genericProviders.has(name.toLowerCase())
   const fallbacks: ModelEntry[] = [
     ...(usable(agent.claudeModel) ? [{ id: agent.claudeModel, runner: 'claude' as const, provider: 'anthropic', model: agent.claudeModel }] : []),
@@ -425,8 +460,9 @@ export type RecordedRole = ModelRole & { outcome: string | null }
 export type RequestModels = { roles: ModelRole[], degraded: boolean }
 export type RunModels = { roles: RecordedRole[], degraded: boolean }
 
-// the role a launch records for the model it was started with. A Claude or Codex launch passes one model on its command line (Codex's own default when none is given, which is no model), and the registry id is the entry that lists that runner and model, or null when none does. The launcher passes the models it built the command line from, so the record cannot disagree with the run
-export const roleFor = (resolved: Pick<ResolvedModels, 'registry'>, role: string, runner: ModelRunner, model: string | null): ModelRole => {
+// the role a launch records for the model it was started with. A Claude or Codex launch passes one model on its command line (Codex's own default when none is given, which is no model), and the registry id is the entry that lists that runner and model, or null when none does. The launcher passes the models it built the command line from, so the record cannot disagree with the run. A slot start passes the entry it was confirmed with (chosen), whose id and provider are recorded as given, since two entries may list the same runner and model and the registry may have changed since the confirmation
+export const roleFor = (resolved: Pick<ResolvedModels, 'registry'>, role: string, runner: ModelRunner, model: string | null, chosen?: { id: string | null, provider: string }): ModelRole => {
+  if (chosen !== undefined) return { role, id: chosen.id, runner, provider: chosen.provider, model, fallback: false }
   const entry = model === null ? undefined : [...resolved.registry, ...builtInRegistry].find((candidate) => candidate.runner === runner && candidate.model === model)
   return { role, id: entry?.id ?? null, runner, provider: entry?.provider ?? (runner === 'claude' ? 'anthropic' : runner === 'codex' ? 'openai' : 'openrouter'), model, fallback: false }
 }

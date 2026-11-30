@@ -6,7 +6,8 @@ import { chmod, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { configDir } from '../src/config.ts'
-import { keyStatus, openRouterFileName, openRouterKeyPath, profileEnvPath, readOpenRouterKey, readProfileEnvKey } from '../src/openrouter.ts'
+import { keyStatus, openRouterFileName, openRouterKeyPath, profileEnvPath, readHermesState, readOpenRouterKey, readProfileEnvKey } from '../src/openrouter.ts'
+import type { GuardedOpen } from '../src/signin.ts'
 import { tempDir } from './helpers.ts'
 
 const fake = 'sk-or-v1-fakefakefakefakefakefakefakefake0001'
@@ -104,4 +105,29 @@ test('the status compares the two keys by SHA-256 held in memory: in sync when e
   assert.deepEqual(keyStatus({ key: fake }, { missing: true }).sync, 'unknown')
   const broken = keyStatus({ problem: '~/.config/pit-view/openrouter.json has mode 0644; it must be 0600' }, { key: fake })
   assert.deepEqual(broken, { keyFile: 'problem', profileEnv: 'set', sync: 'unknown', prefixes: null, problems: { keyFile: '~/.config/pit-view/openrouter.json has mode 0644; it must be 0600', profileEnv: null } })
+})
+
+test('a stat, read, or close that fails on the Hermes profile\'s .env makes Hermes unavailable with a reason naming the file with ~, never a throw, and never the file\'s text or the key', async () => {
+  const shown = '~/.hermes/profiles/pitview/.env'
+  const text = `OPENROUTER_API_KEY=${fake}\n`
+  const failure = (step: string) => Object.assign(new Error(`${step} failed reading /home/t/.hermes/profiles/pitview/.env holding ${fake}`), { code: 'EIO' })
+  const plain = { isFile: () => true, uid: process.getuid?.() ?? 0, mode: 0o100600 }
+  for (const step of ['stat', 'read', 'close'] as const) {
+    let closed = 0
+    const open: GuardedOpen = async () => ({
+      stat: async () => { if (step === 'stat') throw failure(step); return plain },
+      readFile: async () => { if (step === 'read') throw failure(step); return text },
+      close: async () => { closed += 1; if (step === 'close') throw failure(step) },
+    })
+    const state = await readHermesState('/home/t/.hermes/profiles/pitview/.env', shown, open)
+    assert.equal(state.available, false, step)
+    assert.ok(state.reason !== null && state.reason.includes(shown) && /EIO/.test(state.reason), `${step}: ${state.reason}`)
+    assert.doesNotMatch(state.reason, new RegExp(fake), step)
+    assert.doesNotMatch(state.reason, /\/home\/t/, step)
+    assert.doesNotMatch(state.reason, /OPENROUTER_API_KEY/, step)
+    assert.equal(closed, 1, `${step}: the handle is closed once`)
+  }
+  // the same reader, with every step working, still finds the key
+  const working: GuardedOpen = async () => ({ stat: async () => plain, readFile: async () => text, close: async () => {} })
+  assert.deepEqual(await readHermesState('/home/t/.hermes/profiles/pitview/.env', shown, working), { available: true, reason: null })
 })

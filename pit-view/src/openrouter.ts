@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { configDir } from './config.ts'
 import { readGuarded } from './signin.ts'
+import type { GuardedOpen } from './signin.ts'
 
 export const openRouterFileName = 'openrouter.json'
 
@@ -51,8 +52,8 @@ const profileEnvValue = (text: string): string => {
   return value
 }
 
-export const readProfileEnvKey = async (path: string, shown = path): Promise<KeyRead> => {
-  const read = await readGuarded(path, shown)
+export const readProfileEnvKey = async (path: string, shown = path, opener?: GuardedOpen): Promise<KeyRead> => {
+  const read = await readGuarded(path, shown, opener)
   if ('missing' in read || 'problem' in read) return read
   const value = profileEnvValue(read.text)
   return value === '' ? { missing: true } : { key: value }
@@ -66,7 +67,8 @@ export const hermesStateOf = (env: KeyRead, shown: string): HermesState => {
   return { available: false, reason: 'problem' in env ? env.problem : `the Hermes profile's .env, ${shown}, does not set the OpenRouter credential` }
 }
 
-export const readHermesState = async (path: string, shown: string): Promise<HermesState> => hermesStateOf(await readProfileEnvKey(path, shown), shown)
+// never throws: a profile .env that cannot be opened, checked, read, or closed is a reason, so a server starting up is never stopped by it
+export const readHermesState = async (path: string, shown: string, opener?: GuardedOpen): Promise<HermesState> => hermesStateOf(await readProfileEnvKey(path, shown, opener), shown)
 
 // before the profile's .env has been read, nothing says a Hermes model can run
 export const hermesUnread: HermesState = { available: false, reason: 'Pit View has not read the Hermes profile yet' }

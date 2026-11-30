@@ -219,11 +219,14 @@ export const registryIds = (form: ModelsForm): string[] => {
   return seen
 }
 
-// whether the fallback and slot choices must be drawn again after an edit, an add, or a remove: exactly when the ids they offer changed, whichever field or operation changed them, since a row turns valid or invalid by any of its four fields
-export const choicesNeedRedraw = (before: ModelsForm, after: ModelsForm): boolean => {
-  const was = registryIds(before)
-  const now = registryIds(after)
-  return was.length !== now.length || was.some((id, at) => id !== now[at])
+// whether the fallback and slot choices must be drawn again after an edit, an add, or a remove of a row, or a change of a slot or the fallback: when the ids they offer changed, whichever field or operation changed them, since a row turns valid or invalid by any of its four fields; when the runner of a row that offers one changed, since a Hermes model is disabled while Hermes is unavailable; and when any control's choices as drawn changed, as when a slot moves off a Hermes model it held while Hermes is unavailable, which is disabled again, or a pair's secondary changes what its unset primary means
+export const choicesNeedRedraw = (before: ModelsForm, after: ModelsForm, hermes: HermesState | null = null): boolean => {
+  const offered = (form: ModelsForm): string => JSON.stringify([
+    registryIds(form).map((id) => [id, runnerOfId(form, id)]),
+    fallbackChoices(form, form.fallback),
+    slotControls.map((control) => slotChoices(form, slotOf(form, control), control.defaultId, hermes, unsetLabel(form, control))),
+  ])
+  return offered(before) !== offered(after)
 }
 
 // unset first, showing the built-in default it stands for, then the registry's ids; an id the setting names that the registry lacks stays as a choice, marked, so a save keeps it and the owner can see it
@@ -255,13 +258,14 @@ export const slotChoices = (form: ModelsForm, current: string, defaultId: string
     return choice.value === current ? marked : { ...marked, disabled: true }
   })
 
-// the slots a manual start reads (section 8 of DESIGN.md, Launching runs, Model): the review pair's primary, the stack slot, and the sweep slot. Unset, each leaves its start on the fallbacks in the agent settings, except that a pair is saved as two ids, so an unset primary beside a set secondary is saved as its built-in default
+// the slots a manual start reads (section 8 of DESIGN.md, Launching runs, Model): the review pair's primary, the stack slot, and the sweep slot. Unset, each leaves its start on the fallbacks in the agent settings, except that a pair is saved as two ids, so an unset primary beside a set secondary is saved as its built-in default. A stored pair the owner has not touched is saved back as it was, so one stored with an empty primary beside a set secondary still leaves the start on the fallbacks, as the server reads it
 const readByStart = (control: SlotControl): 'review' | 'stack' | 'sweep' | null =>
   control.field === 'models.slots.review.0' ? 'review' : control.field === 'models.slots.stack' ? 'stack' : control.field === 'models.slots.sweep' ? 'sweep' : null
 
 export const unsetLabel = (form: ModelsForm, control: SlotControl): string => {
   const read = readByStart(control)
-  if (read === null || (read === 'review' && form.slots.review[1] !== '')) return `Built-in default (${control.defaultId})`
+  const keptEmpty = form.original.slots.review !== undefined && form.slots.review[0] === ''
+  if (read === null || (read === 'review' && form.slots.review[1] !== '' && !keptEmpty)) return `Built-in default (${control.defaultId})`
   return 'Not set: a start uses the fallbacks'
 }
 

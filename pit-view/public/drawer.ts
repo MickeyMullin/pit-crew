@@ -16,7 +16,7 @@ import { copyPromptButton } from './copyreport.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import {
-  askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, refetchKeys,
+  askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, refetchKeys, settledStart,
   rereadBound, resumeReadyText, returnSelector,
 } from './drawerview.ts'
 import type { PostAllow } from './agent.ts'
@@ -258,11 +258,10 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           const input = h('input', { type: 'radio', name: 'drawer-runner', value: choice.name, checked: choice.name === ask.runner, 'data-focus-key': `confirm-runner:${choice.name}` })
           input.addEventListener('change', () => {
             if (!input.checked || confirm?.type !== 'start') return
-            // another runner drops a model picked for this run; with none picked only the lines change, and with one the confirmation is drawn again for the runner
-            const { model: picked, ...rest } = confirm
+            // another runner drops a model picked for this run, and the confirmation is drawn again for the runner, picked model or not, since the picker's first entry names that runner's own model
+            const { model: _, ...rest } = confirm
             confirm = { ...rest, runner: choice.name }
-            if (picked === undefined) paintConfirm()
-            else render()
+            render()
           })
           return h('label', { class: 'confirm-runner' }, input, choice.label)
         }))
@@ -578,11 +577,13 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     // the repository and viewer of the option the confirmation shows, read before anything is awaited
     const cell = latest()
     const option = cell === null ? undefined : optionOf(cell, asked.kind)
-    if (option === undefined) return
+    if (cell === null || option === undefined) return
     busy = true
     error = ''
     paintConfirm()
-    const answer = await sendRun(startRequest(n, asked.kind, asked.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt, asked.model))
+    // a pick the options no longer offer is dropped here as the confirmation drops it, so what is sent is what was shown
+    const sent = settledStart(option, cell.action.runner, asked.runner, asked.model)
+    const answer = await sendRun(startRequest(n, asked.kind, sent.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt, sent.model))
     busy = false
     if (n !== number) return
     if (answer.ok) {

@@ -44,28 +44,46 @@ export const openLoopback = (headers: IncomingHttpHeaders, port: number): boolea
 export type SignInFiles = { clientId: string, clientSecret: string, key: Buffer }
 export type SignInState = { open: true, files: SignInFiles } | { open: false, reason: string }
 
-// reads one of the two files only when it is the owner's own plain file of mode 0600 or stricter, read through the descriptor that was checked, so the check and the read are of the same file
-export const readGuarded = async (path: string, shown: string): Promise<{ text: string } | { missing: true } | { problem: string }> => {
-  let handle
+// the part of an open file handle a guarded read uses, so a test can make any one step fail
+export type GuardedHandle = {
+  stat: () => Promise<{ isFile: () => boolean, uid: number, mode: number }>
+  readFile: (encoding: 'utf8') => Promise<string>
+  close: () => Promise<void>
+}
+export type GuardedOpen = (path: string, flags: number) => Promise<GuardedHandle>
+
+const failed = (shown: string, error: unknown): { problem: string } => ({ problem: `${shown} cannot be read (${(error as NodeJS.ErrnoException).code ?? 'error'})` })
+
+// reads one of the two files only when it is the owner's own plain file of mode 0600 or stricter, read through the descriptor that was checked, so the check and the read are of the same file. It never throws: a failure to open, stat, read, or close is a problem naming the file as shown and the error's code, never the error's message, which may hold the full path
+export const readGuarded = async (path: string, shown: string, opener: GuardedOpen = open): Promise<{ text: string } | { missing: true } | { problem: string }> => {
+  let handle: GuardedHandle
   try {
-    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    handle = await opener(path, constants.O_RDONLY | constants.O_NOFOLLOW)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT') return { missing: true }
     if (code === 'ELOOP') return { problem: `${shown} is a symbolic link; it must be the file itself` }
-    return { problem: `${shown} cannot be read (${code ?? 'error'})` }
+    return failed(shown, error)
   }
+  let read: { text: string } | { problem: string }
   try {
     const info = await handle.stat()
-    if (!info.isFile()) return { problem: `${shown} is not a plain file` }
     const uid = process.getuid?.()
-    if (uid !== undefined && info.uid !== uid) return { problem: `${shown} belongs to another user` }
     const mode = info.mode & 0o777
-    if ((mode & ~0o600) !== 0) return { problem: `${shown} has mode ${mode.toString(8).padStart(4, '0')}; it must be 0600 (chmod 600 ${shown})` }
-    return { text: await handle.readFile('utf8') }
-  } finally {
-    await handle.close()
+    if (!info.isFile()) read = { problem: `${shown} is not a plain file` }
+    else if (uid !== undefined && info.uid !== uid) read = { problem: `${shown} belongs to another user` }
+    else if ((mode & ~0o600) !== 0) read = { problem: `${shown} has mode ${mode.toString(8).padStart(4, '0')}; it must be 0600 (chmod 600 ${shown})` }
+    else read = { text: await handle.readFile('utf8') }
+  } catch (error) {
+    read = failed(shown, error)
   }
+  try {
+    await handle.close()
+  } catch (error) {
+    // a file that could not be closed is not trusted, even when its text was read
+    if (!('problem' in read)) read = failed(shown, error)
+  }
+  return read
 }
 
 const parseOAuth = (text: string, shown: string): { clientId: string, clientSecret: string } | string => {

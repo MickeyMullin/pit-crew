@@ -173,6 +173,34 @@ test('a slot whose model is unavailable falls back to the agent settings and the
   }
 })
 
+test('a slot of the wrong shape in a hand-edited config falls back to the agent settings and says the slot cannot be read, on the run, on its option, and in GET /api/models, as for an id the registry lacks', async () => {
+  const cases: [unknown, number, 'default' | 'stack' | 'tandem', 'review' | 'stack' | 'sweep', RegExp][] = [
+    [{ slots: { stack: 5 } }, 111, 'stack', 'stack', /^The stack review slot cannot be read: it holds a number where it takes one model id, so a start does not use it\.$/],
+    [{ slots: { stack: { apiKey: 'example-secret' } } }, 111, 'stack', 'stack', /^The stack review slot cannot be read: it holds an object where it takes one model id, so a start does not use it\.$/],
+    [{ slots: { review: ['opus'] } }, 113, 'default', 'review', /^The review slot cannot be read: it holds a list of 1 where it takes a pair, primary and secondary, so a start does not use it\.$/],
+    [{ slots: { review: ['opus', 7] } }, 113, 'tandem', 'review', /^The review slot cannot be read: it holds a pair that is not two model ids of at most 200 characters, so a start does not use it\.$/],
+    [{ slots: ['opus'] }, 113, 'default', 'review', /^The review slot cannot be read: the slots setting holds a list where it takes an object, so a start does not use it\.$/],
+    [{ slots: { sweep: null } }, 0, 'default', 'sweep', /^The Dependabot sweep slot cannot be read: it holds null where it takes one model id, so a start does not use it\.$/],
+  ]
+  for (const [models, number, kind, slot, notice] of cases) {
+    const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: models as Config['models'] })
+    try {
+      const view = await (await fetch(`${h.base}/api/models`)).json() as { starts: Record<string, { source: string, notice: string | null }> }
+      assert.match(view.starts[slot]?.notice ?? '', notice, String(notice))
+      assert.equal(view.starts[slot]?.source, 'fallback', String(notice))
+      assert.doesNotMatch(JSON.stringify(view), /example-secret/)
+      if (slot === 'sweep') continue
+      const run = await started(h, await start(h, number, { kind, runner: 'claude' }))
+      assert.deepEqual([run.command, run.model, run.role.choice], ['claude', 'haiku', 'fallback'], String(notice))
+      assert.match(run.role.notice ?? '', notice)
+      assert.match(run.file.notice ?? '', notice)
+      assert.match((await optionOf(h, number === 113 ? 106 : 110, kind))?.choice?.notice ?? '', notice)
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
 test('a Hermes slot starts a review-only hermes run while the profile holds a key, and a start that still asks for hermes once the key is gone is refused rather than switched to another runner', async () => {
   const ready = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { stack: 'kimi-code' } } }, { hermesKey: true })
   try {
@@ -310,11 +338,12 @@ test('a tandem whose review pair names nothing a tandem primary can run on falls
   }
 })
 
-test('a model picked on a tandem\'s confirmation is a per-run override of its primary, which must be a Claude model; picking the slot\'s own model is still the slot', async () => {
+test('a model picked on a tandem\'s confirmation is a per-run override of its primary, which must be a Claude model; an explicit pick of the slot\'s own model is recorded as from the slot, as intended, since the run did use the slot\'s model', async () => {
   const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-terra'] } } })
   try {
     const picked = await started(h, await start(h, 113, { kind: 'tandem', runner: 'claude', model: 'sonnet' }))
     assert.deepEqual([picked.model, picked.role.id, picked.role.choice], ['sonnet', 'sonnet', 'override'])
+    // intended: the owner picked the slot's own model, so the run used the slot's model and records it as from the slot, not as a per-run override
     const same = await started(h, await start(h, 106, { kind: 'tandem', runner: 'claude', model: 'opus' }))
     assert.deepEqual([same.model, same.role.choice], ['opus', 'slot'])
     const before = h.launch.children.length
@@ -460,6 +489,73 @@ test('a start that comes to the launcher without a slot choice, as every start t
     assert.deepEqual(roles.map((role) => [role.role, role.model, role.choice]), [['reviewer', 'haiku', undefined]])
   } finally {
     await h.cleanup()
+  }
+})
+
+// the settings as Settings saves them, changed by patch
+const saveConfig = async (h: Harness, patch: (stored: Config) => Config): Promise<void> => {
+  const stored = await (await fetch(`${h.base}/api/config`)).json() as Config
+  const saved = await fetch(`${h.base}/api/config`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: h.base, 'X-Pit-View-Token': h.server.token }, body: JSON.stringify(patch(stored)) })
+  assert.equal(saved.status, 200, await saved.text())
+}
+
+const waitFor = async (ready: () => boolean): Promise<void> => {
+  for (let tries = 0; tries < 400 && !ready(); tries += 1) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.ok(ready(), 'timed out')
+}
+
+test('a start records the registry id it was confirmed with, not the first entry with the same runner and model, in request.json and on the run row', async () => {
+  const registry = [
+    { id: 'tern-a', runner: 'claude', provider: 'anthropic', model: 'tern-x' },
+    { id: 'tern-b', runner: 'claude', provider: 'acme', model: 'tern-x' },
+    { id: 'gpt-6.1-terra', runner: 'codex', provider: 'openai', model: 'gpt-6.1-terra' },
+  ]
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { registry, slots: { review: ['tern-b', 'gpt-6.1-terra'], stack: 'tern-b' } } })
+  try {
+    // the slot names the second of the two entries
+    for (const [number, kind] of [[113, 'default'], [111, 'stack'], [106, 'tandem']] as const) {
+      const run = await started(h, await start(h, number, { kind, runner: 'claude' }))
+      assert.equal(run.model, 'tern-x', kind)
+      assert.deepEqual([run.role.id, run.role.provider, run.role.choice], ['tern-b', 'acme', 'slot'], kind)
+      assert.deepEqual([run.file.id, run.file.provider], ['tern-b', 'acme'], kind)
+    }
+    // and a per-run pick of the second entry over a slot that names the first
+    await saveConfig(h, (stored) => ({ ...stored, models: { registry, slots: { review: ['tern-a', 'gpt-6.1-terra'] } } }))
+    const picked = await started(h, await start(h, 116, { kind: 'default', runner: 'claude', model: 'tern-b' }))
+    assert.deepEqual([picked.model, picked.role.id, picked.role.provider, picked.role.choice, picked.file.id], ['tern-x', 'tern-b', 'acme', 'override', 'tern-b'])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a Hermes slot start that waits in the review queue runs on the provider and model it was confirmed with, and records them, after the owner edits or removes its registry entry while it waits', async () => {
+  const entry = { id: 'loon-custom', runner: 'hermes', provider: 'openrouter', model: 'acme/loon-7' }
+  const edits: [string, (stored: Config) => Config][] = [
+    ['edited', (stored) => ({ ...stored, models: { registry: [{ ...entry, model: 'acme/loon-8' }], slots: { stack: 'loon-custom' } } })],
+    ['removed', ({ models: _, ...rest }) => rest as Config],
+  ]
+  for (const [label, edit] of edits) {
+    const h = await setup({ maxConcurrentReviews: 1, agent: { runner: 'claude', claudeModel: 'haiku' }, models: { registry: [entry], slots: { stack: 'loon-custom' } } }, { hermesKey: true })
+    try {
+      assert.equal((await start(h, 113, { kind: 'default', runner: 'claude' })).body.status, 'running', label)
+      const waiting = await start(h, 111, { kind: 'stack', runner: 'hermes' })
+      assert.equal(waiting.body.status, 'queued', label)
+      await saveConfig(h, edit)
+      // the first run ends with no result, which frees its place under the cap
+      h.launch.children[0]!.exit(1)
+      await waitFor(() => h.launch.children.length >= 2)
+      const child = h.launch.children[1] as FakeChild
+      assert.deepEqual([child.request.command, modelArg(child)], ['hermes', 'acme/loon-7'], label)
+      const id = Number(waiting.body.id)
+      await waitFor(() => h.server.cache.getRun(id)?.models != null)
+      const role = h.server.cache.getRun(id)?.models?.roles[0]
+      assert.deepEqual([role?.id, role?.provider, role?.model, role?.choice], ['loon-custom', 'openrouter', 'acme/loon-7', 'slot'], label)
+      const file = (await requestModels(h, id)).roles[0]
+      assert.deepEqual([file?.id, file?.provider, file?.model], ['loon-custom', 'openrouter', 'acme/loon-7'], label)
+      assert.notEqual(h.server.cache.getRun(id)?.status, 'failed', label)
+    } finally {
+      await h.cleanup()
+    }
   }
 })
 

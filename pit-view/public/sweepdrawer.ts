@@ -12,7 +12,7 @@ import { postAllowOf, refusalText } from './agent.ts'
 import type { PostAllow, PostForm } from './agent.ts'
 import { safeHref } from './safeurl.ts'
 import {
-  defaultSweepRunner, shownSweep, sweepCards, sweepConfirmModel, sweepConfirmSignature, sweepList, sweepListSignature, sweepQueuedModel, sweepRefusal, sweepResultModel, sweepRunningModel, sweepStartRequest,
+  defaultSweepRunner, settledSweepStart, shownSweep, sweepCards, sweepConfirmModel, sweepConfirmSignature, sweepList, sweepListSignature, sweepQueuedModel, sweepRefusal, sweepResultModel, sweepRunningModel, sweepStartRequest,
   sweepPostAskOf, sweepPostButtons, sweepPostHolds, sweepPostModel, sweepPostRequest, sweepStopModel, sweepStopRefusal, sweepStopRequest, sweepWaitingModel,
 } from './sweepview.ts'
 import type { SweepPostAsk, SweepRowModel, SweepsView, SweepView, Tone } from './sweepview.ts'
@@ -304,11 +304,14 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
   const doStart = async (): Promise<void> => {
     if (busy || confirm?.type !== 'start') return
     const asked = confirm
-    if (confirmedRepo === null || confirmedViewer === null) return
+    const view = sweeps()
+    if (confirmedRepo === null || confirmedViewer === null || view === null) return
+    // a pick the sweep's start no longer offers is dropped here as the confirmation drops it, so what is sent is what was shown
+    const sent = settledSweepStart(view.start, asked.runner, asked.model)
     busy = true
     error = ''
     paintConfirm()
-    const answer = await sendRun(sweepStartRequest(asked.runner, confirmedRepo, confirmedViewer, options.token, asked.model))
+    const answer = await sendRun(sweepStartRequest(sent.runner, confirmedRepo, confirmedViewer, options.token, sent.model))
     busy = false
     if (answer.ok) {
       confirm = null

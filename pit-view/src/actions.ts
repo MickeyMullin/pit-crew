@@ -10,7 +10,7 @@ import type { Gh, GhErrorKind, RawOpenPr, WriteLimits } from './github.ts'
 import { currentOffers, isHttpUrl, offersFix, postArgs, relevancyCheckOf, stackRunCover } from './launcher.ts'
 import type { Posted, PostForm, PostGuard, RunView, SweepOffer, UpdateAction } from './launcher.ts'
 import { namesInText, resolveModels, scanRegistry } from './models.ts'
-import type { RunModels } from './models.ts'
+import type { ModelRole } from './models.ts'
 import type { PostedTextHit } from './models.ts'
 import { parseReviewedCommit, readReport, reportHash, ReportReadError } from './reports.ts'
 import { sweepOfferOf } from './sweeps.ts'
@@ -472,8 +472,8 @@ export const createActions = (options: ActionsOptions): Actions => {
     // what the log and the refusals call the post's source ("run 5", "sweep 3"), and the button a post that may have landed withdraws
     source: string
     noun: 'run' | 'sweep'
-    // the models the run recorded, which the scan reads besides the registry; a sweep records none on a row
-    models: RunModels | null
+    // the models the run recorded, or the sweep that ran the row's reviewer recorded with the row's report, which the scan reads besides the registry
+    models: { roles: readonly ModelRole[] } | null
     button: string
     offer: { report: string, reportPath: string }
     reviewedAt: string
@@ -722,7 +722,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     if (onRecord !== null) throw new ActionError('notAllowed', postedText(number, onRecord))
     const { offer, reviewedAt } = offeredBy(derived)
     return deliver({
-      config, request, source: `sweep ${id}`, noun: 'sweep', models: null, button: 'the post button', offer, reviewedAt, hash: sweep.rowReports?.[number]?.hash ?? null,
+      config, request, source: `sweep ${id}`, noun: 'sweep', models: sweep.rowReports?.[number]?.models ?? null, button: 'the post button', offer, reviewedAt, hash: sweep.rowReports?.[number]?.hash ?? null,
       again: () => offeredBy(current()),
       mark: (posting) => options.markSweepPost(id, number, posting),
       record: (posted) => options.recordSweepPost(id, number, posted),

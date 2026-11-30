@@ -12,7 +12,7 @@ import type { CiReading } from './derive.ts'
 import type { Stack } from './derive.ts'
 import { fetchViewerLogin } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
-import { projectModels, resolveModels, roleFor, tandemPairProblem } from './models.ts'
+import { projectModels, resolveModels, roleFor, slotShapeProblem, tandemPairProblem } from './models.ts'
 import type { ModelEntry, ModelSource, RequestModels, RunModels } from './models.ts'
 import { hermesUnread, keyStatus, profileEnvPath, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
 import type { HermesState, KeyRead } from './openrouter.ts'
@@ -572,9 +572,12 @@ export const sourceText = (source: ModelSource, slot: StartSlot): string =>
 
 // what a slot gives a start: the entry it names, nothing when it is unset, or why what it names cannot be used. The setting is read as stored (projectModels), so an unset slot is told apart from one the registry cannot resolve, which resolveModels would quietly give its built-in default. A review in tandem runs its primary on Claude only, so for it a primary on another runner cannot be used either
 const slotEntryOf = (config: Pick<Config, 'models'>, slot: StartSlot, hermes: HermesState, tandem = false): { entry: ModelEntry } | { notice: string } | null => {
+  const noun = slotNouns[slot]
+  // a value of the wrong shape, which the read set aside, is not an unset slot: the start falls back and says so
+  const shape = slotShapeProblem(config.models, slot)
+  if (shape !== null) return { notice: `The ${noun} cannot be read: ${shape}, so a start does not use it.` }
   const stored = (projectModels(config.models).slots as Record<string, unknown> | undefined)?.[slot]
   if (stored === undefined) return null
-  const noun = slotNouns[slot]
   const id = slot === 'review' ? Array.isArray(stored) ? stored[0] as string : null : stored as string
   if (id === null) return { notice: `The ${noun} holds one model where it takes a pair, primary and secondary, so a start does not use it.` }
   const entry = resolveModels(config.models).registry.find((candidate) => candidate.id === id)
@@ -585,7 +588,8 @@ const slotEntryOf = (config: Pick<Config, 'models'>, slot: StartSlot, hermes: He
 }
 
 // the model a manual start of a slot runs on: a per-run override (a model the start names, or a runner other than the slot's), then the slot, then the fallback in the agent settings. A named model must be a registry entry of the runner the start names, so a registry id never picks a runner, and naming the slot's own model is the slot. A start that asks for hermes with no usable Hermes model is refused rather than run under another runner, since a hermes run is review only and the others may post. A review in tandem (tandem) chooses its primary this way, always on Claude: its fallback is the agent settings' Claude model, and a model it names must be a Claude model
-export type StartChoice = { runner: RunRunner, id: string | null, model: string | null, source: ModelSource, notice: string | null }
+// id and provider are the entry chosen, carried to the launch so the run records that entry even when another lists the same runner and model, or the registry changes while the start waits in the queue
+export type StartChoice = { runner: RunRunner, id: string | null, provider: string, model: string | null, source: ModelSource, notice: string | null }
 
 export const chooseStartModel = (config: Pick<Config, 'models' | 'agent'>, slot: StartSlot, asked: { runner?: RunRunner, model?: string }, hermes: HermesState, tandem = false): StartChoice => {
   const registry = resolveModels(config.models).registry
@@ -600,9 +604,9 @@ export const chooseStartModel = (config: Pick<Config, 'models' | 'agent'>, slot:
     }
     if (tandem && picked.runner !== 'claude') throw new LaunchError('tandemRunner', `Review in tandem runs its primary on Claude only, and ${picked.id} runs on ${runnerWords[picked.runner]}`)
     if (picked.runner === 'hermes' && !hermes.available) throw new LaunchError('hermesModel', `Hermes is unavailable: ${hermes.reason ?? 'unknown'}. Nothing was started`)
-    return { runner, id: picked.id, model: picked.model, source: entry?.id === picked.id ? 'slot' : 'override', notice: null }
+    return { runner, id: picked.id, provider: picked.provider, model: picked.model, source: entry?.id === picked.id ? 'slot' : 'override', notice: null }
   }
-  if (entry !== null && (asked.runner === undefined || asked.runner === entry.runner)) return { runner: entry.runner, id: entry.id, model: entry.model, source: 'slot', notice: null }
+  if (entry !== null && (asked.runner === undefined || asked.runner === entry.runner)) return { runner: entry.runner, id: entry.id, provider: entry.provider, model: entry.model, source: 'slot', notice: null }
   const runner = tandem ? 'claude' : asked.runner ?? config.agent.runner
   if (runner === 'hermes') {
     const why = found !== null && 'notice' in found ? found.notice : `the ${slotNouns[slot]} names no Hermes model`
@@ -610,9 +614,11 @@ export const chooseStartModel = (config: Pick<Config, 'models' | 'agent'>, slot:
   }
   const model = runner === 'claude' ? config.agent.claudeModel : config.agent.codexModel ?? null
   const overridden = !tandem && (entry !== null || (asked.runner !== undefined && asked.runner !== config.agent.runner))
+  const role = roleFor({ registry }, 'reviewer', runner, model)
   return {
     runner,
-    id: roleFor({ registry }, 'reviewer', runner, model).id,
+    id: role.id,
+    provider: role.provider,
     model,
     source: overridden ? 'override' : 'fallback',
     notice: !overridden && found !== null && 'notice' in found ? found.notice : null,
@@ -2761,7 +2767,7 @@ export type StartRequest = {
   // the owner's Start immediately (jump queue), on a review started by hand: when the start would wait, it starts at once instead, ahead of the queue and past the cap. A start that would not wait ignores it, and a sweep, a Fix session, or an Update session that carries it is refused
   jump?: boolean
   // set by the server's manual start of a slot (chooseStartModel) alone: where the model came from, why the slot was not used when it named nothing usable, and, for Claude or Codex, the model the command line passes in place of the agent settings' (null is Codex's own default). A hermes start names its model by registry id in model instead, as every hermes start does. A review in tandem also carries the secondary its primary will start (tandemSecondaryOf), which Pit View records but does not pass
-  choice?: { source: ModelSource, notice: string | null, model: string | null, secondary?: SecondaryChoice }
+  choice?: { source: ModelSource, notice: string | null, id: string | null, provider: string, model: string | null, secondary?: SecondaryChoice }
 }
 
 // the actions that start the Update session, and the label each run carries: Resolve conflicts is the same session, asked for on a conflicting PR
@@ -2964,6 +2970,8 @@ type Live = {
   steps: StepSlot[]
   // a scheduled --no-post sweep's reports as they stood when this server first saw its review step end, by PR number: what ties each row's report to the reviewer that returned it (section 8 of DESIGN.md, Sweeps, Settling). Null until then, and for good on a run, on any other sweep, and on a sweep recovery watches again
   reviewed: Map<number, ReportSnapshot> | null
+  // the models it was launched with, as request.json records them, which a scheduled --no-post sweep records with each row's report; null on a run recovery watches again
+  models: RequestModels | null
   stream: StreamState
   stdinOpen: boolean
   watcher: { close: () => void } | null
@@ -3392,8 +3400,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return undefined
   }
 
-  // the report each row of a scheduled --no-post sweep left unposted, recorded by its hash and verdict, so the row's post button can tell it from what anyone writes to the same name later (section 8, Sweeps, Settling, which says what this cannot prove). A report is recorded only when this server saw the sweep's review step end, held the report as it stood then, and finds it unchanged, by modification time, size, and hash, when the sweep settles; a reused row's report counts only when it is also the one an earlier sweep recorded for the same head. A sweep settled in recovery, or watched again after a restart, was not watched all along, so it records none. Only a row whose report is the PR's own file in the reports folder is read, and every other sweep records none: one started by hand or allowed to post has no post button, and a hermes sweep's reports are never cleared of keys
-  const sweepRowReports = async (value: SweepResult, id: number, row: Partial<Session> | null, reviewed: Map<number, ReportSnapshot> | null): Promise<Record<string, SweepRowReport> | null> => {
+  // the report each row of a scheduled --no-post sweep left unposted, recorded by its hash and verdict, and with the models the sweep was launched with, which the post's scan reads besides the registry, so the row's post button can tell it from what anyone writes to the same name later (section 8, Sweeps, Settling, which says what this cannot prove). A report is recorded only when this server saw the sweep's review step end, held the report as it stood then, and finds it unchanged, by modification time, size, and hash, when the sweep settles; a reused row's report counts only when it is also the one an earlier sweep recorded for the same head. A sweep settled in recovery, or watched again after a restart, was not watched all along, so it records none. Only a row whose report is the PR's own file in the reports folder is read, and every other sweep records none: one started by hand or allowed to post has no post button, and a hermes sweep's reports are never cleared of keys
+  const sweepRowReports = async (value: SweepResult, id: number, row: Partial<Session> | null, reviewed: Map<number, ReportSnapshot> | null, models: RequestModels | null): Promise<Record<string, SweepRowReport> | null> => {
     if (row === null || !recordsRowReports(row) || value.notPostedReason !== 'noPost') return null
     const folder = options.config().reportsDir.replace(/\/$/, '')
     const reports: Record<string, SweepRowReport> = {}
@@ -3406,23 +3414,24 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const now = await steadyRead(expandHome(report, home))
       if (seen === undefined || now === null || now.hash !== seen.hash || now.mtimeMs !== seen.mtimeMs || now.size !== seen.size) continue
       if (reused !== true) {
-        reports[String(number)] = { hash: now.hash, verdict: parseVerdict(now.text) }
+        reports[String(number)] = { hash: now.hash, verdict: parseVerdict(now.text), ...(models === null ? {} : { models }) }
         continue
       }
       const kept = typeof head === 'string' && typeof row.repo === 'string' ? earlierRowReport(id, row.repo, number as number, head) : undefined
+      // a reused row keeps the earlier sweep's record whole, its models included, since its reviewer ran in that sweep
       if (kept !== undefined && kept.hash === now.hash) reports[String(number)] = kept
     }
     return reports
   }
 
   // the report a review finished with, recorded by its hash, so Post it can tell it from what a later run wrote to the same name. Only a run has the column, and only a review posts; a sweep records its rows' reports instead. A hermes child has no sandbox and may write a key into the report its result names, so for a hermes run that report is cleared of every key first and the hash is that of the cleared text
-  const finishedReport = async (value: RunResultJson, id: number, secrets: readonly string[] = [], hermes = false, named: string | null = reportPath(value), row: Partial<Session> | null = null, reviewed: Map<number, ReportSnapshot> | null = null): Promise<SweepChanges> => {
+  const finishedReport = async (value: RunResultJson, id: number, secrets: readonly string[] = [], hermes = false, named: string | null = reportPath(value), row: Partial<Session> | null = null, reviewed: Map<number, ReportSnapshot> | null = null, models: RequestModels | null = null): Promise<SweepChanges> => {
     // the stored path is the redacted one; `named` is the path as the child wrote it, kept in memory for the guarded clearing and never stored, shown, or logged
     const path = hermes ? named : reportPath(value)
     const inside = path !== null && hermes && await inReports(expandHome(path, home))
     // a sweep's summary file is cleared like a review's report, but a sweep has no hash column
     if (hermes) await clearReport(value, id, secrets, named)
-    if (store.schema !== null) return value.schema === 'pit-crew/sweep-result@1' ? { rowReports: await sweepRowReports(value, id, row, reviewed) } : {}
+    if (store.schema !== null) return value.schema === 'pit-crew/sweep-result@1' ? { rowReports: await sweepRowReports(value, id, row, reviewed, models) } : {}
     if (value.schema !== 'pit-crew/review-result@1') return {}
     // a hermes child has no sandbox and may name any file, so a path outside the reports folder is never opened: it has no hash. A name that held a key is stored as [key], which names no file, so such a report has no hash either
     const text = path === null || (hermes && (!inside || path !== reportPath(value))) ? null : hermes ? await ownText(expandHome(path, home)) : await fs.readFile(expandHome(path, home)).catch(() => null)
@@ -3469,7 +3478,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const named = hermes ? written ?? path : path
       if (named !== null) reportExists = await fs.exists(expandHome(named, home)).catch(() => false)
       // a sweep this server did not watch from its launch to its end has no snapshot to go by
-      finished = await finishedReport(parsed.value, entry.id, secrets, hermes, named, started as Partial<Session> | null, restarted || entry.child === null ? null : entry.reviewed)
+      finished = await finishedReport(parsed.value, entry.id, secrets, hermes, named, started as Partial<Session> | null, restarted || entry.child === null ? null : entry.reviewed, entry.models)
     }
     const lastEvent = await hermesTail(entry, parsed, secrets)
     await clearLogs(entry, secrets)
@@ -3597,7 +3606,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
 
   // a launched review holds the slot it was admitted with; a recovered one's is read from the cache
-  const watchRun = (run: T, dir: string, child: SpawnedProcess | null, stdinOpen: boolean, spec: LaunchSpec | null, slot: ReviewSlot | null): Live => {
+  const watchRun = (run: T, dir: string, child: SpawnedProcess | null, stdinOpen: boolean, spec: LaunchSpec | null, slot: ReviewSlot | null, models: RequestModels | null = null): Live => {
     const entry: Live = {
       id: run.id,
       row: run,
@@ -3611,6 +3620,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       offsets: { events: 0, stream: 0 },
       steps: emptySteps(),
       reviewed: null,
+      models,
       stream: emptyStream(),
       stdinOpen,
       watcher: null,
@@ -3759,7 +3769,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         spec = request.choice.model === null ? rest : { ...rest, codexModel: request.choice.model }
       }
       if (runner === 'hermes') {
-        const entry = hermesEntry(config, request.model)
+        // a slot start runs on the provider and model it was confirmed with, as a Claude or Codex start does, so an edit of the registry while it waits in the queue changes nothing it runs; any other hermes start reads its entry now
+        const entry = request.choice !== undefined && request.choice.model !== null ? { provider: request.choice.provider, model: request.choice.model } : hermesEntry(config, request.model)
         spec = { ...spec, hermes: { provider: entry.provider, model: entry.model } }
         const read = await readKeys()
         launchKeys = [read.file, read.env].flatMap((one) => 'key' in one ? [one.key] : [])
@@ -3787,7 +3798,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         models = {
           roles: [
             {
-              ...roleFor(resolveModels(options.config().models), request.choice?.secondary !== undefined ? 'primary' : run.command.startsWith('review-') ? 'reviewer' : 'session', runner, runner === 'claude' ? spec.claudeModel : runner === 'hermes' ? spec.hermes?.model ?? null : spec.codexModel ?? null),
+              ...roleFor(resolveModels(options.config().models), request.choice?.secondary !== undefined ? 'primary' : run.command.startsWith('review-') ? 'reviewer' : 'session', runner, runner === 'claude' ? spec.claudeModel : runner === 'hermes' ? spec.hermes?.model ?? null : spec.codexModel ?? null, request.choice === undefined ? undefined : { id: request.choice.id, provider: request.choice.provider }),
               ...(request.choice === undefined ? {} : { choice: request.choice.source, notice: request.choice.notice }),
             },
             // a manual tandem's secondary, which its primary starts with the tandem launcher's default: recorded as what it runs on, never passed
@@ -3882,7 +3893,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       log(`${noun} ${run.id}: cannot record its pid ${pid ?? 'unknown'}: ${messageOf(error)}`)
       run = { ...run, pid, resume } as T
     }
-    const entry = watchRun(run, dir, child, stdin !== null && child.stdin !== null, spec, admitted?.slot ?? null)
+    const entry = watchRun(run, dir, child, stdin !== null && child.stdin !== null, spec, admitted?.slot ?? null, models)
     // the watched run holds its slot from here, so the attempt's is released at once and the slot never counts twice
     if (admitted !== null) line.release(admitted.attempt)
     const stopAsked = launching.get(run.id) === true

@@ -14,8 +14,8 @@ import type { HermesState } from '../src/openrouter.ts'
 import { sweepStartOf } from '../src/sweeps.ts'
 import { startRequest } from '../public/agent.ts'
 import type { AgentCell } from '../public/agent.ts'
-import { defaultRunner, drawerModel, modelsLine, pickModel } from '../public/drawerview.ts'
-import { sweepConfirmModel, sweepStartRequest } from '../public/sweepview.ts'
+import { defaultRunner, drawerModel, modelsLine, pickModel, settledStart } from '../public/drawerview.ts'
+import { settledSweepStart, sweepConfirmModel, sweepConfirmSignature, sweepStartRequest } from '../public/sweepview.ts'
 import type { DrawerInput } from '../public/drawerview.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { openPage1, openPage2 } from './helpers.ts'
@@ -193,10 +193,75 @@ test('drawer.ts and sweepdrawer.ts draw the model picker as a select that keeps 
   const drawer = await publicFile('drawer.ts')
   assert.match(drawer, /h\('select', \{ id: 'drawer-model', class: 'confirm-select', 'data-focus-key': 'confirm-model'/)
   assert.match(drawer, /confirm = \{ \.\.\.rest, \.\.\.pickModel\(option, confirm\.runner, picker\.value\) \}/)
-  assert.match(drawer, /asked\.fixPrompt, asked\.model\)/)
+  assert.match(drawer, /asked\.fixPrompt, sent\.model\)/)
   assert.match(drawer, /ask\.secondaryNotice === null \? null : h\('p', \{ class: 'confirm-sources warn-text', 'data-confirm': 'secondary-notice' \}, ask\.secondaryNotice\)/)
   const sweep = await publicFile('sweepdrawer.ts')
   assert.match(sweep, /h\('select', \{ id: 'sweep-model', class: 'confirm-select', 'data-focus-key': 'sweep-model'/)
   assert.match(sweep, /confirm = \{ type: 'start', \.\.\.pickModel\(view\.start, confirm\.runner, picker\.value\) \}/)
-  assert.match(sweep, /sweepStartRequest\(asked\.runner, confirmedRepo, confirmedViewer, options\.token, asked\.model\)/)
+  assert.match(sweep, /sweepStartRequest\(sent\.runner, confirmedRepo, confirmedViewer, options\.token, sent\.model\)/)
+})
+
+test('a runner chosen with no model picked draws the picker again, so its first entry names the new runner\'s own model and where it comes from', async () => {
+  const cell = await cellOf(config({ agent: { runner: 'claude', claudeModel: 'haiku', codexModel: 'gpt-6.1-sol' }, models: { slots: { review: ['opus', 'gpt-6.1-terra'] } } }))
+  const claude = confirmOf(cell, 'default', 'claude')
+  const codex = confirmOf(cell, 'default', 'codex')
+  assert.deepEqual([claude?.picks?.[0]?.label, claude?.pick], ['Opus (Claude Code), from the review slot', ''])
+  assert.deepEqual([codex?.picks?.[0]?.label, codex?.pick], ['gpt-6.1-sol (Codex), a per-run override', ''])
+  // the drawer draws the confirmation again on a runner change, picked model or not, so the select never keeps the old runner's first entry
+  const drawer = await publicFile('drawer.ts')
+  const handler = /input\.addEventListener\('change', \(\) => \{\n\s+if \(!input\.checked \|\| confirm\?\.type !== 'start'\) return\n([\s\S]*?)\n\s+\}\)/.exec(drawer)?.[1] ?? ''
+  assert.match(handler, /render\(\)/)
+  assert.doesNotMatch(handler, /paintConfirm\(\)/)
+  // the sweep's confirmation is drawn again whenever its signature changes, and the signature changes with the runner and with the picker's entries, even where the command and the post line are the same
+  const start = sweepStartOf(config({ models: { slots: { sweep: 'opus' } } }), false)
+  const claudeRun = start.choice.byRunner.claude!
+  const alike = { ...start, choice: { ...start.choice, byRunner: { ...start.choice.byRunner, hermes: { ...claudeRun, text: 'kimi-code (Hermes), a per-run override', source: 'override' as const, posts: { ...claudeRun.posts, text: start.posts } } } } }
+  assert.equal(sweepConfirmModel(alike, 'claude').command, sweepConfirmModel(alike, 'hermes').command)
+  assert.equal(sweepConfirmModel(alike, 'claude').effect, sweepConfirmModel(alike, 'hermes').effect)
+  assert.notEqual(sweepConfirmModel(alike, 'claude').picks[0]?.label, sweepConfirmModel(alike, 'hermes').picks[0]?.label)
+  assert.notEqual(sweepConfirmSignature(alike, 'claude'), sweepConfirmSignature(alike, 'hermes'))
+})
+
+test('a model picked for this run that is no longer offered, or is now disabled, is dropped before Start sends it, and the confirmation shows what will run instead', async () => {
+  const loon = { id: 'loon', runner: 'codex', provider: 'openai', model: 'loon-x' }
+  const base = [{ id: 'opus', runner: 'claude', provider: 'anthropic', model: 'opus' }, { id: 'gpt-6.1-terra', runner: 'codex', provider: 'openai', model: 'gpt-6.1-terra' }, { id: 'kimi-code', runner: 'hermes', provider: 'openrouter', model: 'moonshotai/kimi-k2.7-code' }]
+  const slots = { review: ['opus', 'gpt-6.1-terra'] as [string, string], sweep: 'opus' }
+  const before = await cellOf(config({ agent: { runner: 'claude', claudeModel: 'haiku', codexModel: 'gpt-6.1-sol' }, models: { registry: [...base, loon], slots } }), ready)
+  const option = (cell: AgentCell) => cell.starts.find((start) => start.kind === 'default')!
+  // the owner picked loon, then kimi-code, while each could run
+  assert.deepEqual(pickModel(option(before), 'claude', 'loon'), { runner: 'codex', model: 'loon' })
+  assert.deepEqual(pickModel(option(before), 'claude', 'kimi-code'), { runner: 'hermes', model: 'kimi-code' })
+  assert.deepEqual(settledStart(option(before), 'claude', 'codex', 'loon'), { runner: 'codex', model: 'loon' })
+  // then loon left the registry, and Hermes became unavailable, while the confirmation was open
+  const after = await cellOf(config({ agent: { runner: 'claude', claudeModel: 'haiku', codexModel: 'gpt-6.1-sol' }, models: { registry: base, slots } }), missing)
+  const gone = settledStart(option(after), 'claude', 'codex', 'loon')
+  assert.deepEqual(gone, { runner: 'codex' })
+  const goneAsk = confirmOf(after, 'default', 'codex', 'loon')
+  assert.deepEqual([goneAsk?.runner, goneAsk?.pick, goneAsk?.model, goneAsk?.command], ['codex', '', 'gpt-6.1-sol (Codex), a per-run override', '$review-pr 113'])
+  // a runner that only the dropped pick gave, with no model of its own, gives way to the slot's
+  const disabled = settledStart(option(after), 'claude', 'hermes', 'kimi-code')
+  assert.deepEqual(disabled, { runner: 'claude' })
+  const disabledAsk = confirmOf(after, 'default', 'hermes', 'kimi-code')
+  assert.deepEqual([disabledAsk?.runner, disabledAsk?.pick, disabledAsk?.model, disabledAsk?.effectKind], ['claude', '', 'Opus (Claude Code), from the review slot', 'review'])
+  // what the confirmation shows is what Start sends, for every runner and pick
+  for (const [runner, model] of [['claude', undefined], ['codex', undefined], ['codex', 'loon'], ['hermes', 'kimi-code'], ['claude', 'gpt-6.1-terra'], ['hermes', undefined]] as const) {
+    const sent = settledStart(option(after), 'claude', runner, model)
+    const shown = confirmOf(after, 'default', runner, model)
+    assert.deepEqual([shown?.runner, shown?.pick], [sent.runner, sent.model ?? ''], `${runner} ${model}`)
+  }
+  // the drawer sends the settled start, never the pick as it was kept
+  const drawer = await publicFile('drawer.ts')
+  assert.match(drawer, /const sent = settledStart\(option, cell\.action\.runner, asked\.runner, asked\.model\)/)
+  assert.match(drawer, /startRequest\(n, asked\.kind, sent\.runner, [^\n]*, asked\.fixPrompt, sent\.model\)/)
+  // the sweep's start does the same
+  const sweepBefore = sweepStartOf(config({ models: { registry: [...base, loon], slots } }), false, false, ready)
+  assert.deepEqual(settledSweepStart(sweepBefore, 'codex', 'loon'), { runner: 'codex', model: 'loon' })
+  const sweepAfter = sweepStartOf(config({ models: { registry: base, slots } }), false)
+  assert.deepEqual(settledSweepStart(sweepAfter, 'codex', 'loon'), { runner: 'codex' })
+  assert.deepEqual(settledSweepStart(sweepAfter, 'hermes', 'kimi-code'), { runner: 'claude' })
+  const sweepAsk = sweepConfirmModel(sweepAfter, 'hermes', 'kimi-code')
+  assert.deepEqual([sweepAsk.runner, sweepAsk.pick, sweepAsk.model], ['claude', '', 'Opus (Claude Code), from the Dependabot sweep slot'])
+  const sweep = await publicFile('sweepdrawer.ts')
+  assert.match(sweep, /const sent = settledSweepStart\(view\.start, asked\.runner, asked\.model\)/)
+  assert.match(sweep, /sweepStartRequest\(sent\.runner, confirmedRepo, confirmedViewer, options\.token, sent\.model\)/)
 })

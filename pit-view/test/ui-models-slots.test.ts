@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { addCustomRow, asReadLine, editRow, fallbackChoices, fallbackLines, hermesLine, modelsSetting, removeRow, setFallback, setSlot, slotChoices, slotControls, slotNotes, slotOf, toModelsForm, unsetLabel } from '../public/models-form.ts'
+import { addCustomRow, asReadLine, choicesNeedRedraw, editRow, fallbackChoices, fallbackLines, hermesLine, modelsSetting, removeRow, setFallback, setSlot, slotChoices, slotControls, slotNotes, slotOf, toModelsForm, unsetLabel } from '../public/models-form.ts'
 import type { ModelsRead } from '../public/models-form.ts'
 import { choiceField, slotNoteElements } from '../public/modelsview.ts'
 import { installFakeBrowser } from './fake-dom.ts'
@@ -157,8 +157,8 @@ test('the page draws the As read line from the form, and draws it again after ev
   const source = await publicFile('settings.ts')
   assert.match(source, /asRead: asReadLine\(form\.models, control\.field, saved\.agent\)/)
   assert.match(source, /asRead: asReadLine\(form\.models, 'models\.fallback', saved\.agent\)/)
-  assert.match(source, /page\.form\.models = setSlot\(page\.form\.models, control, value\)\n\s+refreshAsRead\(\)/)
-  assert.match(source, /page\.form\.models = setFallback\(page\.form\.models, value\)\n\s+refreshAsRead\(\)/)
+  assert.match(source, /page\.form\.models = setSlot\(before, control, value\)\n[\s\S]{0,900}?\n\s+refreshAsRead\(\)/)
+  assert.match(source, /page\.form\.models = setFallback\(before, value\)\n[\s\S]{0,300}?\n\s+refreshAsRead\(\)/)
   assert.match(source, /page\.form\.models = editRow\(before, rowId, field, value\)[\s\S]{0,900}refreshAsRead\(\)/)
 })
 
@@ -182,4 +182,55 @@ test('the review primary\'s notes put what a tandem start would use on a line of
   } finally {
     fake.restore()
   }
+})
+
+test('the slot choices are drawn again when a row\'s runner changes, when a slot moves off a Hermes model it held while Hermes is unavailable, and when a pair\'s secondary changes the primary\'s unset label', async () => {
+  const loon = { id: 'loon', runner: 'codex', provider: 'acme', model: 'loon-x' }
+  const custom = toModelsForm({ registry: [{ id: 'opus', runner: 'claude', provider: 'anthropic', model: 'opus' }, loon] }, ids())
+  const loonRow = custom.registry.find((row) => row.entryId === 'loon')?.rowId as string
+  // a runner changed on a valid row keeps its id, but a Hermes model is disabled while Hermes is unavailable, so the gating changes with the runner
+  const hermesRow = editRow(custom, loonRow, 'runner', 'hermes')
+  assert.equal(choicesNeedRedraw(custom, hermesRow), true)
+  assert.equal(choicesNeedRedraw(custom, hermesRow, unavailable), true)
+  assert.equal(slotChoices(hermesRow, '', 'sonnet', unavailable).find((choice) => choice.value === 'loon')?.disabled, true)
+  // a slot that held kimi-code while Hermes is unavailable keeps it offered; once it moves away, kimi-code is disabled again
+  const stack = control('models.slots.stack')
+  const held = toModelsForm({ slots: { stack: 'kimi-code' } }, ids())
+  assert.equal(slotChoices(held, 'kimi-code', 'sonnet', unavailable).find((choice) => choice.value === 'kimi-code')?.disabled, undefined)
+  const moved = setSlot(held, stack, 'opus')
+  assert.equal(choicesNeedRedraw(held, moved, unavailable), true)
+  assert.equal(slotChoices(moved, 'opus', 'sonnet', unavailable).find((choice) => choice.value === 'kimi-code')?.disabled, true)
+  // with Hermes available nothing is gated, and a move between two models redraws nothing
+  assert.equal(choicesNeedRedraw(held, moved, available), false)
+  assert.equal(choicesNeedRedraw(moved, setSlot(moved, stack, 'sonnet'), unavailable), false)
+  // a secondary set beside an unset primary saves the primary as its built-in default, so the primary's unset choice is drawn again with that label
+  const primary = control('models.slots.review.0')
+  const secondary = control('models.slots.review.1')
+  const fresh = toModelsForm(undefined, ids())
+  const paired = setSlot(fresh, secondary, 'opus')
+  assert.equal(choicesNeedRedraw(fresh, paired), true)
+  assert.equal(slotChoices(paired, '', 'sonnet', null, unsetLabel(paired, primary))[0]?.label, 'Built-in default (sonnet)')
+  assert.equal(choicesNeedRedraw(paired, setSlot(paired, secondary, ''), null), true)
+  // the page draws the choices again from a slot or the fallback when they changed, and keeps focus on the control
+  const page = await publicFile('settings.ts')
+  assert.match(page, /page\.form\.models = setSlot\(before, control, value\)\n\s+[^\n]*\n\s+if \(choicesNeedRedraw\(before, page\.form\.models, page\.modelsView\?\.hermes \?\? null\)\) \{\n\s+renderModelChoices\(\)\n\s+focusField\(control\.field\)/)
+  assert.match(page, /page\.form\.models = setFallback\(before, value\)\n\s+if \(choicesNeedRedraw\(before, page\.form\.models, page\.modelsView\?\.hermes \?\? null\)\) \{\n\s+renderModelChoices\(\)\n\s+focusField\('models\.fallback'\)/)
+})
+
+test('an untouched stored pair with an empty primary and a set secondary reads the primary as a start does, the fallbacks in the agent settings, and saves it back unchanged; once the pair is changed, an unset primary is its built-in default', () => {
+  const agent = { runner: 'claude' as const, claudeModel: 'haiku' }
+  const primary = control('models.slots.review.0')
+  const stored = toModelsForm({ slots: { review: ['', 'gpt-6.1-sol'] } }, ids())
+  assert.equal(slotOf(stored, primary), '')
+  assert.equal(unsetLabel(stored, primary), 'Not set: a start uses the fallbacks')
+  assert.equal(asReadLine(stored, 'models.slots.review.0', agent), 'not set, so a start uses the fallbacks (Claude Code, model haiku)')
+  assert.deepEqual(modelsSetting(stored), { slots: { review: ['', 'gpt-6.1-sol'] } })
+  const changed = setSlot(stored, control('models.slots.review.1'), 'opus')
+  assert.equal(unsetLabel(changed, primary), 'Built-in default (sonnet)')
+  assert.equal(asReadLine(changed, 'models.slots.review.0', agent), 'not set, so the built-in default is used: sonnet (runner claude, provider anthropic, model sonnet)')
+  assert.deepEqual(modelsSetting(changed), { slots: { review: ['sonnet', 'opus'] } })
+  assert.equal(choicesNeedRedraw(stored, changed), true)
+  // a stored pair with a set primary is unchanged by this: choosing unset for it, beside a set secondary, is the built-in default
+  const set = toModelsForm({ slots: { review: ['opus', 'gpt-6.1-sol'] } }, ids())
+  assert.equal(unsetLabel(set, primary), 'Built-in default (sonnet)')
 })

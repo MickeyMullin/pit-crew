@@ -16,7 +16,7 @@ import { startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
 import { sweepOfferOf, sweepRequest } from '../src/sweeps.ts'
 import type { View } from '../src/poller.ts'
-import type { SweepOffer } from '../src/launcher.ts'
+import type { StartRequest, SweepOffer } from '../src/launcher.ts'
 import type { SweepsView } from '../src/sweeps.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { fakeLaunch, fakeRunner, fakeTime, fixtureRunner, ok, failed, openPage1, openPage2, sweepResult, sweepRow, tempDir } from './helpers.ts'
@@ -220,11 +220,11 @@ const ghWorld = (behavior: Behavior = {}): FakeRunner => {
   })
 }
 
-const setup = async (behavior: Behavior = {}): Promise<Harness> => {
+const setup = async (behavior: Behavior = {}, extra: Record<string, unknown> = {}): Promise<Harness> => {
   const { dir: home, cleanup: removeHome } = await tempDir()
   const configPath = join(home, '.config', 'pit-view', 'config.json')
   await mkdir(join(configPath, '..'), { recursive: true })
-  await writeFile(configPath, JSON.stringify({ repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit' }), 'utf8')
+  await writeFile(configPath, JSON.stringify({ repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit', ...extra }), 'utf8')
   const time = fakeTime()
   const launch = fakeLaunch()
   const runner = ghWorld(behavior)
@@ -254,13 +254,13 @@ const offerOf = async (h: Harness, number: number): Promise<SweepOffer | null> =
 }
 
 // a sweep the scheduler started, with --no-post, still running: its reviewers have written each row's report and its review step has ended, which Pit View has seen. reviewEnd false leaves the step's end unwritten
-const reviewedSweep = async (h: Harness, reports: Record<number, string> = { 114: reportText(head114) }, reviewEnd = true): Promise<{ id: number, child: FakeLaunch['children'][number] }> => {
+const reviewedSweep = async (h: Harness, reports: Record<number, string> = { 114: reportText(head114) }, reviewEnd = true, start: Partial<StartRequest> = {}): Promise<{ id: number, child: FakeLaunch['children'][number] }> => {
   const folder = join(h.home, 'agents', 'output')
   await mkdir(folder, { recursive: true })
   await writeFile(join(folder, 'dependabot-sweep-orbit-2026-10-26.md'), '# Sweep\n')
   const tick = h.server.cache.createTick(repo)
   const cwd = join(h.home, 'dev', 'orbit')
-  const request = sweepRequest(repo)
+  const request = { ...sweepRequest(repo), ...start }
   const args = [...request.args, '--no-post']
   const queued = h.server.sweepLauncher.queueScheduled({ ...request, args }, cwd, { tick: tick.id, reason: 'dependabot', headOid: null, posting: false })
   await h.server.sweepLauncher.startScheduled(queued.id, { ...request, args }, { args, posting: false }, async () => cwd)
@@ -302,7 +302,11 @@ test('a scheduled --no-post sweep records each row\'s report by its hash and ver
   try {
     const sweep = await scheduledSweep(h, [row114()])
     assert.equal(sweep.status, 'done')
-    assert.deepEqual(h.server.cache.getSweep(sweep.id)?.rowReports, { 114: { hash: reportHash(reportText(head114)), verdict: 'clean' } })
+    const { models, ...recorded } = h.server.cache.getSweep(sweep.id)?.rowReports?.[114] ?? {}
+    assert.deepEqual(Object.keys(h.server.cache.getSweep(sweep.id)?.rowReports ?? {}), ['114'])
+    assert.deepEqual(recorded, { hash: reportHash(reportText(head114)), verdict: 'clean' })
+    // with the models the sweep was launched with: a scheduled sweep reads no slot, so the agent settings' model, with no source
+    assert.deepEqual(models?.roles.map(({ runner, model, choice }) => ({ runner, model, choice })), [{ runner: 'claude', model: defaultConfig().agent.claudeModel, choice: undefined }])
     assert.deepEqual(h.server.cache.getSweep(sweep.id)?.postAttempts, {})
     const offer = (await offerOf(h, 114))
     assert.equal(offer?.sweepId, sweep.id)
@@ -1184,6 +1188,49 @@ test('a post refused over the scan names the term, and the second click with tha
     assert.equal(postsOf(h.runner).length, 1)
   } finally {
     await h.cleanup()
+  }
+})
+
+// the settings as Settings saves them, changed by patch
+const saveConfig = async (h: Harness, patch: (stored: Config) => Config): Promise<void> => {
+  const stored = await (await fetch(`${h.base}/api/config`)).json() as Config
+  const saved = await fetch(`${h.base}/api/config`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: h.base, 'X-Pit-View-Token': h.server.token }, body: JSON.stringify(patch(stored)) })
+  assert.equal(saved.status, 200, await saved.text())
+}
+
+test('a sweep records the models it ran on with each row\'s report, so the scan still refuses a report naming a slot model after its entry leaves the registry, and the agent settings\' model after that setting changes', async () => {
+  const report = reportText(head114, 'No actionable findings. A second look by tern-nightly-7 agreed.')
+  const models = { registry: [{ id: 'tern-custom', runner: 'claude', provider: 'anthropic', model: 'tern-nightly-7' }], slots: { sweep: 'tern-custom' } }
+  const slotted = await setup({}, { models })
+  try {
+    // the sweep runs on the sweep slot's model, as a sweep the owner starts does
+    const { id, child } = await reviewedSweep(slotted, { 114: report }, true, { choice: { source: 'slot', notice: null, id: 'tern-custom', provider: 'anthropic', model: 'tern-nightly-7' } })
+    assert.ok(child.request.args.includes('tern-nightly-7'), JSON.stringify(child.request.args))
+    await child.result(noPostResult([row114()]))
+    child.exit(0)
+    await slotted.server.sweepLauncher.settled(id)
+    const recorded = slotted.server.cache.getSweep(id)?.rowReports?.[114]?.models?.roles[0]
+    assert.equal(recorded?.id, 'tern-custom')
+    assert.equal(recorded?.model, 'tern-nightly-7')
+    // the owner then takes the entry out of the registry and the slot with it; the sweep still ran on it
+    await saveConfig(slotted, ({ models: _, ...rest }) => rest as Config)
+    const answer = await post(slotted, id, bodyOf())
+    assert.equal(answer.status, 422, JSON.stringify(answer.body))
+    assert.match(String(answer.body.error), /"tern-nightly-7"/)
+    assert.deepEqual(postsOf(slotted.runner), [])
+  } finally {
+    await slotted.cleanup()
+  }
+  const fallback = await setup({}, { agent: { runner: 'claude', claudeModel: 'tern-nightly-7' } })
+  try {
+    const sweep = await scheduledSweep(fallback, [row114()], { 114: report })
+    await saveConfig(fallback, (stored) => ({ ...stored, agent: { ...stored.agent, claudeModel: 'sonnet' } }))
+    const answer = await post(fallback, sweep.id, bodyOf())
+    assert.equal(answer.status, 422, JSON.stringify(answer.body))
+    assert.match(String(answer.body.error), /"tern-nightly-7"/)
+    assert.deepEqual(postsOf(fallback.runner), [])
+  } finally {
+    await fallback.cleanup()
   }
 })
 

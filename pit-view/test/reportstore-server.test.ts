@@ -205,14 +205,18 @@ test('a slot start\'s report is stored with where its model came from, and a sta
         child.exit(0)
         await server.launcher.settled(run.id)
       }
-      await settle({ repo, number: 113, command: 'review-pr', args: ['113'], label: 'Review', runner: 'claude', choice: { source: 'slot', notice: null, model: 'opus' } })
+      await settle({ repo, number: 113, command: 'review-pr', args: ['113'], label: 'Review', runner: 'claude', choice: { source: 'slot', notice: null, id: 'opus', provider: 'anthropic', model: 'opus' } })
       await waitFor(() => server.reports.list(repo, 113).length > 0)
       assert.deepEqual(server.reports.list(repo, 113).map((row) => [row.model, row.modelId, row.modelChoice]), [['opus', 'opus', 'slot']])
+      // a start confirmed on an entry that lists the same runner and model as an earlier one stores the entry it was confirmed with, not the first that matches
+      await settle({ repo, number: 111, command: 'review-pr', args: ['111'], label: 'Review', runner: 'claude', choice: { source: 'override', notice: null, id: 'opus-review', provider: 'acme', model: 'opus' } })
+      await waitFor(() => server.reports.list(repo, 111).length > 0)
+      assert.deepEqual(server.reports.list(repo, 111).map((row) => [row.model, row.modelId, row.provider, row.modelChoice]), [['opus', 'opus-review', 'acme', 'override']])
       await settle({ repo, number: 106, command: 'review-pr', args: ['106', '--tandem'], label: 'Tandem review', runner: 'claude' })
       await waitFor(() => server.reports.list(repo, 106).length > 0)
       assert.deepEqual(server.reports.list(repo, 106).map((row) => [row.model, row.modelChoice]), [['sonnet', null]])
       // a manual tandem records its primary and its secondary; the primary consolidates, so the final report carries the primary's model and where it came from
-      await settle({ repo, number: 116, command: 'review-pr', args: ['116', '--tandem'], label: 'Tandem review', runner: 'claude', choice: { source: 'slot', notice: null, model: 'opus', secondary: { id: 'gpt-6.1-terra', runner: 'codex', provider: 'openai', model: 'gpt-6.1-terra', notice: null } } })
+      await settle({ repo, number: 116, command: 'review-pr', args: ['116', '--tandem'], label: 'Tandem review', runner: 'claude', choice: { source: 'slot', notice: null, id: 'opus', provider: 'anthropic', model: 'opus', secondary: { id: 'gpt-6.1-terra', runner: 'codex', provider: 'openai', model: 'gpt-6.1-terra', notice: null } } })
       await waitFor(() => server.reports.list(repo, 116).length > 0)
       assert.deepEqual(server.reports.list(repo, 116).map((row) => [row.role, row.model, row.modelId, row.runner, row.modelChoice]), [['consolidator', 'opus', 'opus', 'claude', 'slot']])
     } finally {

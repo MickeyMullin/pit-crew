@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { SQLInputValue, SQLOutputValue } from 'node:sqlite'
 import type { Clock, ExtraInstructions, RunRunner } from './config.ts'
-import type { RunModels } from './models.ts'
+import type { RequestModels, RunModels } from './models.ts'
 import type { ClosedResult, GhErrorKind, OpenPage, RawOpenPr } from './github.ts'
 import type { RunResultJson, StepSlot } from './launcher.ts'
 import type { ReportVerdict } from './reports.ts'
@@ -154,7 +154,8 @@ export type Session = {
 export type Run = Session & { number: number, jumped: boolean, resolvedByHand: boolean, firstNote: string | null, reportHash: string | null, postAttemptedAt: string | null, headOid: string | null, extraInstructions: ExtraInstructions | null, models: RunModels | null }
 
 // what a --no-post sweep's settle recorded of one row's report, keyed by the row's PR number: the SHA-256 of the report as it stood then, so the post button can tell it from what a later review wrote to the same name, and its verdict, read from the same text (section 10 of DESIGN.md, Posting)
-export type SweepRowReport = { hash: string, verdict: ReportVerdict | null }
+// models are the roles the sweep that ran the row's reviewer recorded at its launch, which the post's scan reads besides the registry (section 8 of DESIGN.md, Launching runs, Posted reports carry no names); a row report recorded before them has none
+export type SweepRowReport = { hash: string, verdict: ReportVerdict | null, models?: RequestModels }
 
 // one Dependabot sweep Pit View started (section 8, Sweeps): a record of its own with no PR number. rowReports is null for a sweep whose rows nobody can post (one allowed to post, a hermes sweep, or one from before version 18); postAttempts holds, by PR number, when the post button began a post of that row, written before gh runs and taken off only when GitHub refused it
 export type Sweep = Session & { rowReports: Record<string, SweepRowReport> | null, postAttempts: Record<string, string> }

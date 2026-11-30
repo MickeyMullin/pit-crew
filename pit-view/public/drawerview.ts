@@ -128,6 +128,14 @@ export const pickModel = (option: Pick<StartOption, 'choice'>, runner: RunRunner
   return { runner: choice === undefined || choice.byRunner[runner]?.text != null ? runner : choice.runner }
 }
 
+// what a start's confirmation shows and what its Start sends, settled against the start's options as they are now: a model picked for this run while it is still offered and enabled, with its runner. A pick no longer offered, or now disabled (its entry left the registry, or Hermes became unavailable, while the confirmation was open), is dropped, and so is a runner that only that pick gave and that has no model of its own; a runner the start does not offer gives way to the start's default. The confirmation and the request are both built from this, so what is shown is what runs
+export const settledStart = (option: Pick<StartOption, 'kind' | 'runners' | 'choice'>, configured: RunRunner, runner: RunRunner, model?: string): { runner: RunRunner, model?: string } => {
+  const pick = model === undefined ? undefined : option.choice?.picks.find((candidate) => candidate.id === model && candidate.disabled === null)
+  if (pick !== undefined) return { runner: pick.runner, model: pick.id }
+  const kept = model === undefined ? runner : pickModel(option, runner, '').runner
+  return { runner: option.runners.includes(kept) ? kept : defaultRunner(option, configured) }
+}
+
 // the picker's entries: the chosen runner's own model first, then every registry model, one this start cannot run disabled with its reason
 export type PickChoice = { value: string, label: string, disabled: boolean }
 export const pickChoices = (choice: StartChoices, runner: RunRunner): PickChoice[] => [
@@ -216,9 +224,10 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
   if (option === undefined) return null
   // the prompt rides on a Fix session alone, as the file the flag names; the command shows the flag, never the text
   const handed = kind === 'fix' ? fixPrompt ?? null : null
-  // a model picked for this run sets the runner, which may be one the slot offers no runner choice for, as Hermes
-  const pick = model === undefined ? undefined : option.choice?.picks.find((candidate) => candidate.id === model && candidate.disabled === null)
-  const chosen = pick?.runner ?? (option.runners.includes(runner) ? runner : defaultRunner(option, cell.action.runner))
+  // a model picked for this run sets the runner, which may be one the slot offers no runner choice for, as Hermes; a pick the start no longer offers is dropped, as Start drops it
+  const settled = settledStart(option, cell.action.runner, runner, model)
+  const pick = settled.model === undefined ? undefined : option.choice?.picks.find((candidate) => candidate.id === settled.model)
+  const chosen = settled.runner
   const runners = option.runners.includes(chosen) ? option.runners : [...option.runners, chosen]
   // what the chosen runner starts with, from the server's choice for a start that reads a slot: the model and its source, and for Hermes the review-only command and post line
   const picked = option.choice?.byRunner[chosen]

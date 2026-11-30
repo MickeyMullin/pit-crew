@@ -191,7 +191,7 @@ test('drawer.ts draws the block from the model and wires its controls to the rea
   assert.match(copy, /await copyText\(text\)/)
   // the Fix session button asks the Fix confirmation with the prompt the block shows, and only its own Start sends anything
   assert.match(source, /askStart\('fix', \{ runId: cell\.runId, text: relevancy\.prompt\.text \}\)/)
-  assert.match(source, /startRequest\(n, asked\.kind, asked\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, asked\.model\)/)
+  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model\)/)
   // Close PR's box holds the comment, and what it holds is what is sent
   assert.match(source, /h\('textarea', \{ id: 'drawer-close-comment', name: 'drawer-close-comment'/)
   assert.match(source, /confirm = \{ \.\.\.confirm, comment: input\.value \}/)

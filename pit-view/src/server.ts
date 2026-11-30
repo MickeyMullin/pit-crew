@@ -854,7 +854,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         label: option.label,
         ...(runner === undefined ? {} : { runner }),
         ...(model === undefined ? {} : { model }),
-        ...(choice === null ? {} : { choice: { source: choice.source, notice: choice.notice, model: choice.model, ...(tandem ? { secondary: tandemSecondaryOf(config) } : {}) } }),
+        ...(choice === null ? {} : { choice: { source: choice.source, notice: choice.notice, id: choice.id, provider: choice.provider, model: choice.model, ...(tandem ? { secondary: tandemSecondaryOf(config) } : {}) } }),
         // the launcher reads its own answer again as it decides the start, so a jump whose start would no longer wait is the ordinary start, and one on a Fix session is refused
         ...(jump === true ? { jump: true } : {}),
       }, extra))
@@ -973,7 +973,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       json(res, 200, sweepView(await sweepLauncher.start({
         ...sweepRequest(repo, choice.runner),
         ...(choice.runner === 'hermes' && choice.id !== null ? { model: choice.id } : {}),
-        choice: { source: choice.source, notice: choice.notice, model: choice.model },
+        choice: { source: choice.source, notice: choice.notice, id: choice.id, provider: choice.provider, model: choice.model },
       })))
     } catch (error) {
       launchFailure(error)

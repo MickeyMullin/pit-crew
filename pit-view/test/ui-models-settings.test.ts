@@ -469,7 +469,7 @@ const registryEdits: { name: string, form: ModelsForm, apply: (form: ModelsForm)
     { name: 'a model emptied makes the row invalid', form: withRow({}), apply: edit('model', ''), redraw: true },
     { name: 'a model changed on a valid row changes no id', form: withRow({}), apply: edit('model', 'opus'), redraw: false },
     { name: 'a provider changed on a valid row changes no id', form: withRow({}), apply: edit('provider', 'openai'), redraw: false },
-    { name: 'a runner changed on a valid row changes no id', form: withRow({}), apply: edit('runner', 'hermes'), redraw: false },
+    { name: 'a runner changed on a valid row changes no id but changes what gates its model', form: withRow({}), apply: edit('runner', 'hermes'), redraw: true },
     { name: 'a model changed on an invalid row changes no id', form: withRow({ provider: '' }), apply: edit('model', 'opus'), redraw: false },
     { name: 'a valid row becoming a repeat of an earlier id stops naming anything new', form: withRow({ entryId: 'other' }), apply: (form) => editRow(addCustomRow(form, 'second'), 'second', 'entryId', 'x'), redraw: false },
     { name: 'removing a valid row', form: withRow({}), apply: (form) => removeRow(form, 'row'), redraw: true },
@@ -478,11 +478,12 @@ const registryEdits: { name: string, form: ModelsForm, apply: (form: ModelsForm)
   ]
 })()
 
-test('the choices are redrawn exactly when the ids they offer changed, for an edit of each field, an add, a remove, and a row turning valid or invalid', () => {
+test('the choices are redrawn exactly when the ids they offer, or the runners of the rows that offer them, changed, for an edit of each field, an add, a remove, and a row turning valid or invalid', () => {
+  const offered = (form: ModelsForm): string => JSON.stringify(registryIds(form).map((id) => [id, form.registry.find((row) => row.entryId === id)?.runner]))
   for (const { name, form, apply, redraw } of registryEdits) {
     const after = apply(form)
     assert.equal(choicesNeedRedraw(form, after), redraw, name)
-    assert.equal(redraw, JSON.stringify(registryIds(form)) !== JSON.stringify(registryIds(after)), name)
+    assert.equal(redraw, offered(form) !== offered(after), name)
   }
 })
 
@@ -501,7 +502,8 @@ test('typing an id first and then the provider and model makes the new id appear
 
 test('the page asks choicesNeedRedraw after every registry edit, add, and remove, and never decides from the field alone', async () => {
   const page = await publicFile('settings.ts')
-  assert.equal((page.match(/choicesNeedRedraw\(/g) ?? []).length, 3)
+  assert.equal((page.match(/choicesNeedRedraw\(before, page\.form\.models, page\.modelsView\?\.hermes \?\? null\)/g) ?? []).length, 5)
+  assert.equal((page.match(/choicesNeedRedraw\(/g) ?? []).length, 5)
   assert.doesNotMatch(page, /field === 'entryId'/)
 })
 
