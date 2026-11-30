@@ -1909,6 +1909,38 @@ test('the scan reads the owner\'s registry too, and a model the owner removed fr
   }
 })
 
+test('the scan covers the model a run started with through its slot after the registry no longer lists it, and the fallback models in the agent settings', async () => {
+  const models = { registry: [{ id: 'house-model', runner: 'claude', provider: 'anthropic', model: 'house-x1' }], slots: { review: ['house-model', 'gpt-6.1-terra'] } }
+  const slotted = await setup({ config: { ...withClone, models }, runner: ghWorld() })
+  try {
+    const { sha } = await listed(106)
+    const { id } = await blockedRun(slotted, {}, reportAt(sha, 'Second pass by house-x1.'))
+    assert.equal(slotted.server.cache.getRun(id)?.models?.roles[0]?.model, 'house-x1')
+    // the owner then takes the entry out of the registry; the run still started on it
+    const stored = await (await fetch(`${slotted.base}/api/config`)).json() as Config
+    const { models: _, ...without } = stored
+    const saved = await fetch(`${slotted.base}/api/config`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: slotted.base, 'X-Pit-View-Token': slotted.server.token }, body: JSON.stringify(without) })
+    assert.equal(saved.status, 200)
+    const answer = await postIt(slotted, id, postBody(sha))
+    assert.equal(answer.status, 422)
+    assert.match(String(answer.body.error), /"house-x1"/)
+    assert.deepEqual(postsOf(slotted.runner), [])
+  } finally {
+    await slotted.cleanup()
+  }
+  const fallback = await setup({ config: { ...withClone, agent: { runner: 'claude', claudeModel: 'haiku', codexModel: 'gpt-zz-fable' } }, runner: ghWorld() })
+  try {
+    const { sha } = await listed(106)
+    const { id } = await blockedRun(fallback, {}, reportAt(sha, 'A quick haiku pass found nothing.'))
+    const answer = await postIt(fallback, id, postBody(sha))
+    assert.equal(answer.status, 422)
+    assert.match(String(answer.body.error), /"haiku"/)
+    assert.deepEqual(postsOf(fallback.runner), [])
+  } finally {
+    await fallback.cleanup()
+  }
+})
+
 test('Post it takes the same token and Origin as a direct action and what its confirmation showed', async () => {
   const h = await blockedHarness()
   try {

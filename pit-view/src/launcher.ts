@@ -12,10 +12,10 @@ import type { CiReading } from './derive.ts'
 import type { Stack } from './derive.ts'
 import { fetchViewerLogin } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
-import { resolveModels, roleFor, tandemPairProblem } from './models.ts'
-import type { ModelEntry, RequestModels, RunModels } from './models.ts'
-import { keyStatus, profileEnvPath, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
-import type { KeyRead } from './openrouter.ts'
+import { projectModels, resolveModels, roleFor, tandemPairProblem } from './models.ts'
+import type { ModelEntry, ModelSource, RequestModels, RunModels } from './models.ts'
+import { hermesUnread, keyStatus, profileEnvPath, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
+import type { HermesState, KeyRead } from './openrouter.ts'
 import type { Timers } from './poller.ts'
 import { parseVerdict, prReportName, reportHash } from './reports.ts'
 import type { ReportInfo } from './reports.ts'
@@ -554,6 +554,84 @@ export const modelLabels = (agent: Pick<AgentSettings, 'claudeModel' | 'codexMod
   return { claude: claudeAliases[claudeModel] ?? claudeModel, codex: codexModel ?? 'Codex default' }
 }
 
+// the slots manual starts read (section 8 of DESIGN.md, Launching runs, Model): a single-runner review, re-review, or self-review (review-pr without --tandem) takes the review pair's primary, and a stack review the stack slot. A review in tandem, a Dependabot review, a relevancy check, a fix session, an update session, and a sweep read none and keep the agent settings
+export type StartSlot = 'review' | 'stack'
+export const slotOfStart = (command: string, args: readonly string[]): StartSlot | null =>
+  command === 'review-stack' ? 'stack' : command === 'review-pr' && !isTandemRun(args) ? 'review' : null
+
+const slotNouns: Readonly<Record<StartSlot, string>> = { review: 'review slot', stack: 'stack review slot' }
+const runnerWords: Readonly<Record<RunRunner, string>> = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes' }
+
+// a model as a confirmation names it: Claude's aliases capitalized as modelLabels does, otherwise the registry id that lists it, the model as passed, or Codex's own default
+export const modelText = (runner: RunRunner, id: string | null, model: string | null): string =>
+  (runner === 'claude' && model !== null ? claudeAliases[model] : undefined) ?? id ?? model ?? 'Codex default'
+
+// how a confirmation, the Settings page, and a run name where a start's model came from
+export const sourceText = (source: ModelSource, slot: StartSlot): string =>
+  source === 'slot' ? `from the ${slotNouns[slot]}` : source === 'override' ? 'a per-run override' : 'the fallback in the agent settings'
+
+// what a slot gives a start: the entry it names, nothing when it is unset, or why what it names cannot be used. The setting is read as stored (projectModels), so an unset slot is told apart from one the registry cannot resolve, which resolveModels would quietly give its built-in default
+const slotEntryOf = (config: Pick<Config, 'models'>, slot: StartSlot, hermes: HermesState): { entry: ModelEntry } | { notice: string } | null => {
+  const stored = (projectModels(config.models).slots as Record<string, unknown> | undefined)?.[slot]
+  if (stored === undefined) return null
+  const noun = slotNouns[slot]
+  const id = slot === 'review' ? Array.isArray(stored) ? stored[0] as string : null : stored as string
+  if (id === null) return { notice: `The ${noun} holds one model where it takes a pair, primary and secondary, so a start does not use it.` }
+  const entry = resolveModels(config.models).registry.find((candidate) => candidate.id === id)
+  if (entry === undefined) return { notice: `The ${noun} names ${clip(id, 60)}, which is not in the model registry, so a start does not use it.` }
+  if (entry.runner === 'hermes' && !hermes.available) return { notice: `The ${noun} names ${entry.id}, a Hermes model, while Hermes is unavailable (${hermes.reason ?? 'unknown'}), so a start does not use it.` }
+  return { entry }
+}
+
+// the model a manual start of a slot runs on: a per-run override (a model the start names, or a runner other than the slot's), then the slot, then the fallback in the agent settings. A named model must be a registry entry of the runner the start names, so a registry id never picks a runner; a start that asks for hermes with no usable Hermes model is refused rather than run under another runner, since a hermes run is review only and the others may post
+export type StartChoice = { runner: RunRunner, id: string | null, model: string | null, source: ModelSource, notice: string | null }
+
+export const chooseStartModel = (config: Pick<Config, 'models' | 'agent'>, slot: StartSlot, asked: { runner?: RunRunner, model?: string }, hermes: HermesState): StartChoice => {
+  const registry = resolveModels(config.models).registry
+  if (asked.model !== undefined) {
+    const entry = registry.find((candidate) => candidate.id === asked.model)
+    const runner = asked.runner
+    if (entry === undefined || runner === undefined || entry.runner !== runner) {
+      const why = entry === undefined ? `${clip(asked.model, 60)} is not in the model registry` : runner === undefined ? 'no runner was named with it' : `${entry.id} runs on ${entry.runner}, not ${runner}`
+      throw new LaunchError(entry?.runner === 'hermes' || runner === 'hermes' ? 'hermesModel' : 'modelRunner', `A model named on a start must be a registry entry of the runner the start names; ${why}`)
+    }
+    return { runner, id: entry.id, model: entry.model, source: 'override', notice: null }
+  }
+  const found = slotEntryOf(config, slot, hermes)
+  const entry = found !== null && 'entry' in found ? found.entry : null
+  if (entry !== null && (asked.runner === undefined || asked.runner === entry.runner)) return { runner: entry.runner, id: entry.id, model: entry.model, source: 'slot', notice: null }
+  const runner = asked.runner ?? config.agent.runner
+  if (runner === 'hermes') {
+    const why = found !== null && 'notice' in found ? found.notice : `the ${slotNouns[slot]} names no Hermes model`
+    throw new LaunchError('hermesModel', hermes.available ? `Hermes starts only for a Hermes model in the model registry; ${why}` : `Hermes is unavailable: ${hermes.reason ?? 'unknown'}. Nothing was started; ${why}`)
+  }
+  const model = runner === 'claude' ? config.agent.claudeModel : config.agent.codexModel ?? null
+  const overridden = entry !== null || (asked.runner !== undefined && asked.runner !== config.agent.runner)
+  return {
+    runner,
+    id: roleFor({ registry }, 'reviewer', runner, model).id,
+    model,
+    source: overridden ? 'override' : 'fallback',
+    notice: !overridden && found !== null && 'notice' in found ? found.notice : null,
+  }
+}
+
+// what a slot start's confirmation offers: the runner it opens with, and for each runner it offers, the model that runner would start with, where it comes from, and the command and post line it would run with, since a hermes run is review only
+export type ChoiceByRunner = { text: string, source: ModelSource, args: string[], posts: StartPosts }
+export type StartChoices = { slot: StartSlot, runner: RunRunner, byRunner: Partial<Record<RunRunner, ChoiceByRunner>>, notice: string | null }
+
+const choiceText = (choice: StartChoice, slot: StartSlot): string => `${modelText(choice.runner, choice.id, choice.model)} (${runnerWords[choice.runner]}), ${sourceText(choice.source, slot)}`
+
+// what the Settings page shows beside the review pair's primary and the stack slot: what a start that names no runner would run, where that comes from, and why its slot is not used when it names nothing usable
+export type SlotStartView = { text: string, source: ModelSource, notice: string | null }
+export const slotStartsView = (config: Pick<Config, 'models' | 'agent'>, hermes: HermesState): Record<StartSlot, SlotStartView> => {
+  const view = (slot: StartSlot): SlotStartView => {
+    const choice = chooseStartModel(config, slot, {}, hermes)
+    return { text: choiceText(choice, slot), source: choice.source, notice: choice.notice }
+  }
+  return { review: view('review'), stack: view('stack') }
+}
+
 export type LaunchSpec = {
   command: string
   args: readonly string[]
@@ -788,8 +866,8 @@ export type StartOption = {
   command: string
   // without --emit-json, which the launcher adds
   args: string[]
-  // the runners this start works with; tandem and fix are Claude only
-  runners: RunnerName[]
+  // the runners this start works with; tandem and fix are Claude only, and hermes is offered only by a slot start whose slot names a Hermes model that can run
+  runners: RunRunner[]
   posts: StartPosts
   // the repository and viewer the confirmation names, which the start request carries back so the server refuses it when either is no longer the one in effect
   repo: string
@@ -806,6 +884,8 @@ export type StartOption = {
   jump?: { button: string, text: string }
   // only a start on a PR whose latest run is an auto-review run still waiting in the scheduler's queue has this: the line the confirmation shows, which says the start replaces that run
   replaces?: string
+  // only a start that reads a slot has this (a single-runner review, re-review, or self-review, and a stack review): the runner its confirmation opens with, and what each runner it offers would start with and where that comes from
+  choice?: StartChoices
 }
 
 export const isTandemRun = (args: readonly string[]): boolean => args.includes('--tandem')
@@ -893,6 +973,33 @@ export const fixNeedsPrompt = (pr: RawOpenPr, runs: readonly Run[]): string | nu
   return !offer.remote && offer.selfReview === null ? `Fix requested changes is not offered for #${pr.number}: GitHub shows no request to act on and no finished self-review of its current head has findings, so a Fix session here starts only with the relevancy check's prompt` : null
 }
 
+// a hermes start of a review command is review only: --no-post is added before the extra-instructions flag, which stays last. Every start passes through hermesRequest, which applies this, and a slot start's confirmation shows it
+export const reviewOnlyArgs = (command: string, args: readonly string[]): string[] => {
+  if (!hermesReviews.includes(command) || args.includes('--no-post')) return [...args]
+  const flagged = args.includes(extraInstructionsFlag)
+  return [...args.filter((arg) => arg !== extraInstructionsFlag), '--no-post', ...(flagged ? [extraInstructionsFlag] : [])]
+}
+
+// what a slot start's confirmation offers for each runner (StartChoices): the runner it opens with is what a start that names no runner would run, and every other runner offered is a per-run override. Null for a start that reads no slot
+export const startChoicesFor = (config: Config, command: string, args: readonly string[], runners: readonly RunRunner[], hermes: HermesState): { choice: StartChoices, runners: RunRunner[] } | null => {
+  const slot = slotOfStart(command, args)
+  if (slot === null) return null
+  const opening = chooseStartModel(config, slot, {}, hermes)
+  const offered: RunRunner[] = runners.includes(opening.runner) ? [...runners] : [...runners, opening.runner]
+  const byRunner: Partial<Record<RunRunner, ChoiceByRunner>> = {}
+  for (const runner of offered) {
+    const choice = runner === opening.runner ? opening : chooseStartModel(config, slot, { runner }, hermes)
+    const runArgs = runner === 'hermes' ? reviewOnlyArgs(command, args) : [...args]
+    byRunner[runner] = {
+      text: choiceText(choice, slot),
+      source: choice.source,
+      args: runArgs,
+      posts: runner === 'hermes' ? { kind: 'nothing', text: 'Posts nothing; writes the report only, since a Hermes run is review only.' } : postsFor(command, args, config.viewer),
+    }
+  }
+  return { choice: { slot, runner: opening.runner, byRunner, notice: opening.notice }, runners: offered }
+}
+
 const postsFor = (command: string, args: readonly string[], viewer: string): StartPosts => {
   if (command === 'review-stack') {
     return { kind: 'offer', text: 'Posts nothing; writes the report only. It stops to offer posting it on the top PR, and you answer in the session.' }
@@ -928,7 +1035,12 @@ export const replacesText = 'This PR has an auto-review waiting in the queue. St
 const buttons: Readonly<Record<RunKind, string>> = { review: 'Review PR', reReview: 'Re-review PR', selfReview: 'Self-review' }
 
 // the starts a PR offers now; busy is whether a run for it is in flight, and replaces whether the only run in flight is an auto-review run still queued, which a start takes the place of (so the PR is not busy and each start says it replaces that run)
-export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null, busy: boolean, queueing: Queueing | null = null, runs: readonly Run[] = [], replaces = false): StartOption[] => {
+export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null, busy: boolean, queueing: Queueing | null = null, runs: readonly Run[] = [], replaces = false, hermes: HermesState = hermesUnread): StartOption[] => {
+  // a slot start carries what each of its runners would start with, and offers hermes when its slot names a Hermes model that can run
+  const chosen = (command: string, args: readonly string[], runners: RunRunner[]): Pick<StartOption, 'runners' | 'choice'> => {
+    const found = startChoicesFor(config, command, args, runners, hermes)
+    return found === null ? { runners } : { runners: found.runners, choice: found.choice }
+  }
   const single = singleRun(pr, config)
   // a review's button says queue when a review of this PR would wait; a fix session is not a review and keeps its text
   const waits = queueing !== null && queueing[slotOf(pr, config)]
@@ -953,7 +1065,7 @@ export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null,
   }
   options.push({
     kind: 'default', label: single.label, button: reviewButton(buttons[single.kind]), command: single.command, args: single.args,
-    runners: ['claude', 'codex'], posts: postsFor(single.command, single.args, viewer), repo, viewer, unavailable,
+    ...chosen(single.command, single.args, ['claude', 'codex']), posts: postsFor(single.command, single.args, viewer), repo, viewer, unavailable,
     ...(single.kind === 'selfReview' ? { checkCommentsArgs: [...single.args, '--check-comments'] } : {}),
     ...extraBox(single.command),
     ...jump,
@@ -962,7 +1074,7 @@ export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null,
   if (notOffered('stack', pr, config, stack) === null) {
     options.push({
       kind: 'stack', label: 'Review stack', button: reviewButton('Review stack'), command: 'review-stack', args: [String(pr.number)],
-      runners: ['claude', 'codex'], posts: postsFor('review-stack', [], viewer), repo, viewer, unavailable, ...extraBox('review-stack'), ...jump, ...replacing,
+      ...chosen('review-stack', [String(pr.number)], ['claude', 'codex']), posts: postsFor('review-stack', [], viewer), repo, viewer, unavailable, ...extraBox('review-stack'), ...jump, ...replacing,
     })
   }
   // read-only and never the default: it takes no box, jumps no queue, and stands in no line, as a Fix session does not
@@ -1483,7 +1595,7 @@ export const currentOffers = (pr: RawOpenPr, config: Config, ownRun: Run | undef
   }
 }
 
-export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: ReportInfo | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts): AgentCell => {
+export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: ReportInfo | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread): AgentCell => {
   const mine = isMine(pr, config)
   const plan = defaultRun(pr, config)
   // the button's text; the run's own label is unchanged
@@ -1494,7 +1606,7 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
   const queuedAuto = ownRun?.status === 'queued' && ownRun.origin === 'auto'
   const ownInFlight = (ownRun?.status === 'running' || ownRun?.status === 'queued') && !queuedAuto
   const idle: AgentCell = {
-    state: 'idle', label: plan.label, action, models: modelLabels(config.agent), starts: startOptions(pr, config, stack, ownInFlight, queueing, ownRun === undefined || history.some((entry) => entry.id === ownRun.id) ? history : [ownRun, ...history], queuedAuto), lastReviewAt,
+    state: 'idle', label: plan.label, action, models: modelLabels(config.agent), starts: startOptions(pr, config, stack, ownInFlight, queueing, ownRun === undefined || history.some((entry) => entry.id === ownRun.id) ? history : [ownRun, ...history], queuedAuto, hermes), lastReviewAt,
     runId: null, runner: null, command: null, args: null, status: null, startedAt: null, lastStepAt: null, step: null,
     steps: emptySteps(), tandem: false, commit: null,
     finishedAt: null, text: null, result: null, question: null, note: null, jumped: false, resolvedByHand: false, firstNote: null, resume: null, costUsd: null, extraInstructions: null, recorded: null, origin: null, queuedAt: null, posted: null, postOffer: null, storedOffer: null, stackRun: null,
@@ -2567,7 +2679,7 @@ export const createPostGuard = (onRelease: () => void = () => {}): PostGuard => 
 // the launcher
 
 export type LaunchErrorCode =
-  | 'noClone' | 'notAClone' | 'identityMismatch' | 'identityUnknown' | 'busy' | 'unknownRun' | 'notRunning' | 'tandemRunner' | 'fixRunner' | 'updateRunner' | 'hermesModel' | 'notRereadable' | 'rereadRefused' | 'tandemPair' | 'notJumpable'
+  | 'noClone' | 'notAClone' | 'identityMismatch' | 'identityUnknown' | 'busy' | 'unknownRun' | 'notRunning' | 'tandemRunner' | 'fixRunner' | 'updateRunner' | 'hermesModel' | 'modelRunner' | 'notRereadable' | 'rereadRefused' | 'tandemPair' | 'notJumpable'
 
 export class LaunchError extends Error {
   override name = 'LaunchError'
@@ -2595,6 +2707,8 @@ export type StartRequest = {
   extraInstructions?: ExtraInstructions
   // the owner's Start immediately (jump queue), on a review started by hand: when the start would wait, it starts at once instead, ahead of the queue and past the cap. A start that would not wait ignores it, and a sweep, a Fix session, or an Update session that carries it is refused
   jump?: boolean
+  // set by the server's manual start of a slot (chooseStartModel) alone: where the model came from, why the slot was not used when it named nothing usable, and, for Claude or Codex, the model the command line passes in place of the agent settings' (null is Codex's own default). A hermes start names its model by registry id in model instead, as every hermes start does
+  choice?: { source: ModelSource, notice: string | null, model: string | null }
 }
 
 // the actions that start the Update session, and the label each run carries: Resolve conflicts is the same session, asked for on a conflicting PR
@@ -3585,6 +3699,12 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         throw new UnwritableRunDir(dir, reason)
       })
       spec = await specFor(run, dir)
+      // a slot start's Claude or Codex model, chosen when it was asked for, replaces the agent settings' on the command line; a queued start keeps the choice it was confirmed with
+      if (request.choice !== undefined && runner === 'claude' && request.choice.model !== null) spec = { ...spec, claudeModel: request.choice.model }
+      if (request.choice !== undefined && runner === 'codex') {
+        const { codexModel: _, ...rest } = spec
+        spec = request.choice.model === null ? rest : { ...rest, codexModel: request.choice.model }
+      }
       if (runner === 'hermes') {
         const entry = hermesEntry(config, request.model)
         spec = { ...spec, hermes: { provider: entry.provider, model: entry.model } }
@@ -3612,7 +3732,10 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         stdin = invocation.stdin
         // the models the command line above was built from, read from the same spec, so the record cannot disagree with the run
         models = {
-          roles: [roleFor(resolveModels(options.config().models), run.command.startsWith('review-') ? 'reviewer' : 'session', runner, runner === 'claude' ? spec.claudeModel : runner === 'hermes' ? spec.hermes?.model ?? null : spec.codexModel ?? null)],
+          roles: [{
+            ...roleFor(resolveModels(options.config().models), run.command.startsWith('review-') ? 'reviewer' : 'session', runner, runner === 'claude' ? spec.claudeModel : runner === 'hermes' ? spec.hermes?.model ?? null : spec.codexModel ?? null),
+            ...(request.choice === undefined ? {} : { choice: request.choice.source, notice: request.choice.notice }),
+          }],
           degraded: false,
         }
         record = {
@@ -3741,8 +3864,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (claudeOnly(asked.command, asked.args)) return asked
     hermesEntry(config, asked.model)
     if (!hermesReviews.includes(asked.command) || asked.args.includes('--no-post')) return asked
-    const flagged = asked.args.includes(extraInstructionsFlag)
-    return { ...asked, args: [...asked.args.filter((arg) => arg !== extraInstructionsFlag), '--no-post', ...(flagged ? [extraInstructionsFlag] : [])] }
+    return { ...asked, args: reviewOnlyArgs(asked.command, asked.args) }
   }
 
   const start = async (asked: StartRequest): Promise<T> => {

@@ -263,7 +263,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           })
           return h('label', { class: 'confirm-runner' }, input, choice.label)
         }))
-    const list = facts([['Command', command], ['Runner', runner], ['Model', h('span', { 'data-confirm': 'model' }, ask.model)], ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', ask.effect]])
+    const list = facts([['Command', command], ['Runner', runner], ['Model', h('span', { 'data-confirm': 'model' }, ask.model)], ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
     list.querySelector('dt:nth-of-type(2)')?.setAttribute('id', 'drawer-runner-term')
     // a start that pushes is told apart from a review's by its caution treatment, a plain line
     // about the push, and a Start that names the session
@@ -279,6 +279,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         ask.heading),
       h('p', { class: 'confirm-title' }, ask.title),
       list,
+      ask.modelNotice === null ? null : h('p', { class: 'confirm-sources warn-text', 'data-confirm': 'model-notice' }, ask.modelNotice),
       ask.sources === null ? null : h('p', { class: 'confirm-sources' }, ask.sources),
       ask.prompt === null ? null : h('pre', { class: 'drawer-prompt mono', 'data-confirm': 'prompt' }, ask.prompt),
       caution ? h('p', { id: 'drawer-confirm-caution', class: 'confirm-caution-line' }, ask.caution) : null,
@@ -356,6 +357,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (command !== null && model?.confirm != null) setText(command, model.confirm.command)
     const modelLine = root.querySelector<HTMLElement>('[data-confirm="model"]')
     if (modelLine !== null && model?.confirm != null) setText(modelLine, model.confirm.model)
+    // a Hermes run is review only, so its post line differs from a review's; the line follows the runner without a rebuild, as the command and the model do
+    const startEffect = root.querySelector<HTMLElement>('[data-confirm="start-effect"]')
+    if (startEffect !== null && model?.confirm != null) setText(startEffect, model.confirm.effect)
     const effect = root.querySelector<HTMLElement>('[data-confirm="effect"]')
     if (effect !== null && model?.actionAsk != null) setText(effect, model.actionAsk.effect)
     const picker = root.querySelector<HTMLSelectElement>('#drawer-reviewer')
@@ -725,7 +729,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   const startPart = (model: DrawerModel): Part => ({
     key: 'start',
-    sig: JSON.stringify([model.starts, model.confirm === null ? null : { ...model.confirm, runner: '', command: '', model: '', commentsCheck: model.confirm.commentsCheck === null ? null : '', extraBox: model.confirm.extraBox === null ? null : model.confirm.extraBox.checked }]),
+    sig: JSON.stringify([model.starts, model.confirm === null ? null : { ...model.confirm, runner: '', command: '', model: '', commentsCheck: model.confirm.commentsCheck === null ? null : '', extraBox: model.confirm.extraBox === null ? null : model.confirm.extraBox.checked, effect: '', effectKind: '' }]),
     build: () => {
       if (model.confirm !== null) return section('start', 'Start', startConfirmBlock(model.confirm))
       return section('start', 'Start',

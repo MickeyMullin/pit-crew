@@ -348,7 +348,8 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
         runner: role?.runner ?? null,
         provider: role?.provider ?? null,
         modelAccess: role === null ? null : modelAccessOf(role.runner, role.provider),
-        modelChoice: null,
+        // where a slot start's model came from; a start that read no slot, and a run recorded before the source was, has none
+        modelChoice: role?.choice ?? null,
         fallback: role?.fallback ?? false,
       })
       const review = fix ? null : result as ReviewResult

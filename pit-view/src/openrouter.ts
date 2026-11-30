@@ -58,6 +58,19 @@ export const readProfileEnvKey = async (path: string, shown = path): Promise<Key
   return value === '' ? { missing: true } : { key: value }
 }
 
+// whether a Hermes model can be chosen (section 8 of DESIGN.md, Launching runs, Model): the hermes runner reads its key from the profile's .env, so it is available exactly while that file holds one. reason names the file, written with ~, and never a key
+export type HermesState = { available: boolean, reason: string | null }
+
+export const hermesStateOf = (env: KeyRead, shown: string): HermesState => {
+  if ('key' in env) return { available: true, reason: null }
+  return { available: false, reason: 'problem' in env ? env.problem : `the Hermes profile's .env, ${shown}, does not set the OpenRouter credential` }
+}
+
+export const readHermesState = async (path: string, shown: string): Promise<HermesState> => hermesStateOf(await readProfileEnvKey(path, shown), shown)
+
+// before the profile's .env has been read, nothing says a Hermes model can run
+export const hermesUnread: HermesState = { available: false, reason: 'Pit View has not read the Hermes profile yet' }
+
 export type Presence = 'set' | 'missing' | 'problem'
 export type KeySync = 'in sync' | 'differs' | 'unknown'
 

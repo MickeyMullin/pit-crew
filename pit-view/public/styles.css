@@ -3096,6 +3096,12 @@ select.input {
   display: none;
 }
 
+/* the fallbacks in the agent settings, one per line, on the Models card */
+#models-agent-fallbacks {
+  padding: 0;
+  list-style: none;
+}
+
 .field-error {
   margin: 0;
   color: var(--red-fg);

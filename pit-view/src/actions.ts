@@ -9,7 +9,8 @@ import { GhError, GhTimeoutError, WriteIdentityError } from './github.ts'
 import type { Gh, GhErrorKind, RawOpenPr, WriteLimits } from './github.ts'
 import { currentOffers, isHttpUrl, offersFix, postArgs, relevancyCheckOf, stackRunCover } from './launcher.ts'
 import type { Posted, PostForm, PostGuard, RunView, SweepOffer, UpdateAction } from './launcher.ts'
-import { namesInText, resolveModels } from './models.ts'
+import { namesInText, resolveModels, scanRegistry } from './models.ts'
+import type { RunModels } from './models.ts'
 import type { PostedTextHit } from './models.ts'
 import { parseReviewedCommit, readReport, reportHash, ReportReadError } from './reports.ts'
 import { sweepOfferOf } from './sweeps.ts'
@@ -471,6 +472,8 @@ export const createActions = (options: ActionsOptions): Actions => {
     // what the log and the refusals call the post's source ("run 5", "sweep 3"), and the button a post that may have landed withdraws
     source: string
     noun: 'run' | 'sweep'
+    // the models the run recorded, which the scan reads besides the registry; a sweep records none on a row
+    models: RunModels | null
     button: string
     offer: { report: string, reportPath: string }
     reviewedAt: string
@@ -503,7 +506,7 @@ export const createActions = (options: ActionsOptions): Actions => {
       }
       if (reportHash(report) !== posting.hash) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} has changed since ${source} finished, so it is no longer that ${posting.noun}'s review; nothing was posted. Start a new review to post the report as it is now`)
       // a posted report does not mention AI involvement: every registry id and full slug, every vendor, runner, and provider name, every term for AI, every phrase that credits a tool, and the review-mode words (postedTextTerms) are looked for in the very text that gets posted, and any found refuses the post before gh is asked anything, with the whole hit set and the report's hash in the refusal. The owner's second click sends exactly that back, and the post goes on only while the scan still finds the same set in a report of the same hash. The Post it path and both post buttons come through here, and nothing that posts unattended sends an override
-      const hits = namesInText(resolveModels(config.models), report)
+      const hits = namesInText({ registry: scanRegistry(resolveModels(config.models), config.agent, posting.models) }, report)
       if (hits.length > 0 && !overrides(request.allow, hits.map((hit) => hit.term), reportHash(report))) throw scanRefusal(offer.reportPath, hits, reportHash(report))
       const named = parseReviewedCommit(report.split('\n').slice(0, 20))
       if (named === null) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} does not say which commit it reviewed; nothing was posted`)
@@ -673,7 +676,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     if (onRecord !== null) throw new ActionError('notAllowed', postedText(number, onRecord))
     const { offer, reviewedAt } = offeredBy(offers)
     return deliver({
-      config, request, source: `run ${id}`, noun: 'run', button: 'Post it', offer, reviewedAt, hash: run.reportHash,
+      config, request, source: `run ${id}`, noun: 'run', models: run.models, button: 'Post it', offer, reviewedAt, hash: run.reportHash,
       again: () => offeredBy(current()),
       mark: (posting) => options.markPost(id, posting),
       record: (posted) => options.recordPost(id, posted),
@@ -719,7 +722,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     if (onRecord !== null) throw new ActionError('notAllowed', postedText(number, onRecord))
     const { offer, reviewedAt } = offeredBy(derived)
     return deliver({
-      config, request, source: `sweep ${id}`, noun: 'sweep', button: 'the post button', offer, reviewedAt, hash: sweep.rowReports?.[number]?.hash ?? null,
+      config, request, source: `sweep ${id}`, noun: 'sweep', models: null, button: 'the post button', offer, reviewedAt, hash: sweep.rowReports?.[number]?.hash ?? null,
       again: () => offeredBy(current()),
       mark: (posting) => options.markSweepPost(id, number, posting),
       record: (posted) => options.recordSweepPost(id, number, posted),

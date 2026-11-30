@@ -10,6 +10,8 @@ import type { Gh, RawOpenPr } from './github.ts'
 import { agentCell, stackRunCover } from './launcher.ts'
 import type { Queueing } from './launcher.ts'
 import { runDetail } from './notifications.ts'
+import { hermesUnread } from './openrouter.ts'
+import type { HermesState } from './openrouter.ts'
 import type { PushedNotification } from './notifications.ts'
 import { baselineOf, compareRows, runEvent } from './notify.ts'
 import type { NotifyEvent, RowBaseline } from './notify.ts'
@@ -160,6 +162,8 @@ export type PollerOptions = {
   notify?: (events: NotifyEvent[]) => void
   // whether a new review of each kind would wait in the queue now, read from the launcher that decides it; the review buttons in the Agent cells say so. None when left out
   queueing?: () => Queueing
+  // whether a Hermes model can be chosen now, as the server last read it; a slot start's confirmation offers a Hermes slot's model only while it can. Unread when left out
+  hermes?: () => HermesState
   // the scheduler's state for the view and its patches; null when left out
   autoReview?: () => AutoReviewView | null
   // reads the reports folder; the real scan when left out, and a test holds it open to pin the order of events around a config save
@@ -307,7 +311,7 @@ export const createPoller = (options: PollerOptions): Poller => {
       reports: reportMap,
       freshness: (number) => freshness.get(number) ?? { state: 'current', fetchedAt: iso(clock.now()) },
       refresh: (number) => rowRefreshes.get(prKey(settings.repo, number)) ?? null,
-      agent: (pr, stack) => agentCell(pr, settings, runs.get(pr.number), reportMap.get(pr.number), stack, queueing, cover.get(pr.number), history.get(pr.number), posts.get(pr.number)),
+      agent: (pr, stack) => agentCell(pr, settings, runs.get(pr.number), reportMap.get(pr.number), stack, queueing, cover.get(pr.number), history.get(pr.number), posts.get(pr.number), options.hermes?.() ?? hermesUnread),
     })
     const rows = new Map<number, OpenRow>()
     for (const group of [...view.mine.groups, ...view.others.groups]) {

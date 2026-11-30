@@ -402,8 +402,22 @@ const startsWith = (source: string, haystack: string, index: number): boolean =>
   return pattern.test(haystack)
 }
 
+// what the post's scan reads as names besides the registry in effect (section 8 of DESIGN.md, Launching runs, Posted reports carry no names): every model the run recorded, so a model chosen through a slot or a per-run override still stops the first click after the owner takes its entry out of the registry, and the fallback models in the agent settings, which no registry entry need list. A fallback name shorter than three characters, or a generic word, is left out, as a provider is
+export const scanRegistry = (resolved: Pick<ResolvedModels, 'registry'>, agent: { claudeModel: string, codexModel?: string }, recorded: RunModels | null = null): ModelEntry[] => {
+  const usable = (name: string): boolean => name.length >= 3 && !genericProviders.has(name.toLowerCase())
+  const fallbacks: ModelEntry[] = [
+    ...(usable(agent.claudeModel) ? [{ id: agent.claudeModel, runner: 'claude' as const, provider: 'anthropic', model: agent.claudeModel }] : []),
+    ...(agent.codexModel !== undefined && usable(agent.codexModel) ? [{ id: agent.codexModel, runner: 'codex' as const, provider: 'openai', model: agent.codexModel }] : []),
+  ]
+  const roles: ModelEntry[] = (recorded?.roles ?? []).map((role) => ({ id: role.id ?? '', runner: role.runner, provider: role.provider, model: role.model ?? '' }))
+  return [...resolved.registry, ...fallbacks, ...roles]
+}
+
 // what a run records for each model it used (request.json and the run row's models column, section 8 of DESIGN.md, Launching runs, Recording the models). id is the registry id, null when the model passed to the runner is in no registry entry or the runner's own default was used; model is what the runner was told, null for Codex's own default; fallback is whether the pinned fallback replaced the role's model; outcome is how the role ended, null when none is recorded. Never a key, a key reference, or a spend figure
-export type ModelRole = { role: string, id: string | null, runner: ModelRunner, provider: string, model: string | null, fallback: boolean }
+// where a manual start's model came from (section 8 of DESIGN.md, Launching runs, Model): a per-run override, the command's slot, or the fallback in the agent settings. A start that reads no slot records none
+export type ModelSource = 'override' | 'slot' | 'fallback'
+// choice and notice are recorded only by a start that read a slot: where its model came from, and why its slot was not used when it named nothing usable (null when it was used or unset). A run recorded before them, and a start that reads no slot, has neither
+export type ModelRole = { role: string, id: string | null, runner: ModelRunner, provider: string, model: string | null, fallback: boolean, choice?: ModelSource, notice?: string | null }
 export type RecordedRole = ModelRole & { outcome: string | null }
 
 // request.json carries the roles as they started; the row adds each role's outcome. degraded is whether the review ended on one surviving draft, which never posts

@@ -190,6 +190,35 @@ test('a run that ends stores its report through the real launcher, with the mode
   }
 })
 
+test('a slot start\'s report is stored with where its model came from, and a start that read no slot stores none', async () => {
+  const r = await rig()
+  try {
+    const server = await r.start()
+    try {
+      await cycle(server)
+      const head = server.cache.readView(repo).open.find((row) => row.number === 113)?.headOid ?? ''
+      const settle = async (request: Parameters<typeof server.launcher.start>[0]): Promise<void> => {
+        const run = await server.launcher.start(request)
+        const child = r.launch.children.at(-1)!
+        await writeFile(join(r.reportsDir, `PR-${request.number}.md`), reviewBody(request.number, 'fix/sticky-header', head, ['P1']), 'utf8')
+        await child.result(reviewResult({ target: { repo, pr: request.number }, reviewed: { kind: 'commit', sha: head }, report: `~/agents/output/PR-${request.number}.md`, posted: null, notPostedReason: 'ciPending', ci: 'pending' }))
+        child.exit(0)
+        await server.launcher.settled(run.id)
+      }
+      await settle({ repo, number: 113, command: 'review-pr', args: ['113'], label: 'Review', runner: 'claude', choice: { source: 'slot', notice: null, model: 'opus' } })
+      await waitFor(() => server.reports.list(repo, 113).length > 0)
+      assert.deepEqual(server.reports.list(repo, 113).map((row) => [row.model, row.modelId, row.modelChoice]), [['opus', 'opus', 'slot']])
+      await settle({ repo, number: 106, command: 'review-pr', args: ['106', '--tandem'], label: 'Tandem review', runner: 'claude' })
+      await waitFor(() => server.reports.list(repo, 106).length > 0)
+      assert.deepEqual(server.reports.list(repo, 106).map((row) => [row.model, row.modelChoice]), [['sonnet', null]])
+    } finally {
+      await server.close()
+    }
+  } finally {
+    await r.cleanup()
+  }
+})
+
 test('a refresh cycle on or after Monday at 6:00 runs the weekly sweep the server is due, and one before it runs none, with no timer of its own', async () => {
   const r = await rig()
   try {

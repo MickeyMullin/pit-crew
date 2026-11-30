@@ -3,13 +3,12 @@
 // PUT /api/config, which patches open dashboards and starts the refresh a change needs
 import type { AutoReviewView } from '../src/autoreview.ts'
 import type { Config } from '../src/config.ts'
-import type { ModelsView } from '../src/models.ts'
 import type { View } from '../src/poller.ts'
 import { defaultLogDays, logRetentionLine } from './autoreviewlogview.ts'
 import { avatar } from './cells.ts'
-import { addCustomRow, choicesNeedRedraw, editRow, fallbackChoices, readOnlyChanged, readOnlyRows, removeRow, routeWarnings, setFallback, setSlot, slotAsRead, slotChoices, slotControls, slotOf } from './models-form.ts'
-import type { RowField } from './models-form.ts'
-import { choiceField, registryRow } from './modelsview.ts'
+import { addCustomRow, choicesNeedRedraw, editRow, fallbackChoices, fallbackLines, hermesLine, readOnlyChanged, readOnlyRows, removeRow, routeWarnings, setFallback, setSlot, slotAsRead, slotChoices, slotControls, slotNotes, slotOf, unsetLabel } from './models-form.ts'
+import type { ModelsRead, RowField } from './models-form.ts'
+import { choiceField, registryRow, slotNoteElements } from './modelsview.ts'
 import type { RegistryHandlers } from './modelsview.ts'
 import { tokenHeader } from './agent.ts'
 import { byId, h, setText, svg } from './dom.ts'
@@ -60,7 +59,7 @@ type PageState = {
   // the Limits disclosure; not stored, and held open while an error stands in its fields
   limitsOpen: boolean
   // what the server reads from the saved models setting; null until it is read, and when it could not be
-  modelsView: ModelsView | null
+  modelsView: ModelsRead | null
 }
 
 let page: PageState | null = null
@@ -945,7 +944,7 @@ const renderModelChoices = (): void => {
     field: control.field,
     label: control.label,
     value: slotOf(form.models, control),
-    choices: slotChoices(form.models, slotOf(form.models, control), control.defaultId),
+    choices: slotChoices(form.models, slotOf(form.models, control), control.defaultId, modelsView?.hermes ?? null, unsetLabel(form.models, control)),
     onChange: (value) => {
       if (page === null) return
       page.form.models = setSlot(page.form.models, control, value)
@@ -953,7 +952,13 @@ const renderModelChoices = (): void => {
     },
     asRead: slotAsRead(modelsView, control),
     warnings: warnings.slots[control.slot],
+    extra: slotNoteElements(slotNotes(control, modelsView)),
   })))
+  const hermes = byId('models-hermes')
+  const why = hermesLine(modelsView)
+  setText(hermes, why ?? '')
+  hermes.hidden = why === null
+  byId('models-agent-fallbacks').replaceChildren(...fallbackLines(page.saved.agent).map((line) => h('li', {}, line)))
   const list = (id: string, items: readonly string[]): void => byId(id).replaceChildren(...items.map((warning) => h('li', { class: 'warn-text' }, warning)))
   list('models-warnings', warnings.general)
   list('models-registry-warnings', warnings.registry)
@@ -969,7 +974,7 @@ const loadExtras = async (): Promise<void> => {
   const [view, suggestions, models] = await Promise.all([
     getJson<View>('/api/view').catch(() => null),
     getJson<Suggestion[]>('/api/people/suggestions').catch(() => []),
-    getJson<ModelsView>('/api/models').catch(() => null),
+    getJson<ModelsRead>('/api/models').catch(() => null),
   ])
   if (page === null) return
   page.modelsView = models

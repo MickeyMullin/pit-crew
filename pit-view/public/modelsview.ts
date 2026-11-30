@@ -3,7 +3,7 @@
 import { h, svg } from './dom.ts'
 import type { Shape } from './dom.ts'
 import { runnerChoices } from './models-form.ts'
-import type { RegistryRow, RowField } from './models-form.ts'
+import type { RegistryRow, RowField, SlotNotes } from './models-form.ts'
 import { errorId, fieldId } from './settings-form.ts'
 import type { Choice } from './settings-form.ts'
 
@@ -62,6 +62,13 @@ export const registryRow = (row: RegistryRow, index: number, readOnly: boolean, 
     h('legend', { class: 'sr-only' }, readOnly ? `Built-in model ${row.entryId}` : `Model ${index + 1}${row.entryId.trim() === '' ? '' : `: ${row.entryId.trim()}`}`),
     ...(readOnly ? builtInCells(row) : customCells(row, index, handlers)))
 
+// what the review primary and the stack slot put beside their control (slotNotes): which starts read the slot, what a start would use now, and, in amber, why the slot is not used
+export const slotNoteElements = (notes: SlotNotes): HTMLElement[] => [
+  ...(notes.note === null ? [] : [h('p', { class: 'hint' }, notes.note)]),
+  ...(notes.uses === null ? [] : [h('p', { class: 'hint mono' }, notes.uses)]),
+  ...(notes.notice === null ? [] : [h('p', { class: 'hint warn-text' }, notes.notice)]),
+]
+
 export type ChoiceProps = {
   // the field key, which names the control, its error, and its notes
   field: string
@@ -81,7 +88,7 @@ export type ChoiceProps = {
 export const choiceField = ({ field, label, value, choices, onChange, asRead, warnings, extra = [] }: ChoiceProps): HTMLDivElement => {
   const id = fieldId(field)
   const select = h('select', { id, class: 'input mono', 'aria-describedby': `${id}-read` })
-  select.replaceChildren(...choices.map((choice) => h('option', { value: choice.value }, choice.label)))
+  select.replaceChildren(...choices.map((choice) => h('option', { value: choice.value, disabled: choice.disabled === true }, choice.label)))
   select.value = value
   select.addEventListener('change', () => onChange(select.value))
   return h('div', { class: 'field' },

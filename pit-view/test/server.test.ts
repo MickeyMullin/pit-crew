@@ -1836,6 +1836,16 @@ test('the view\'s Agent cell lists the starts a row offers, and the run list car
       viewer: 'vera-quill',
       unavailable: null,
       extraInstructions: { standing: '', flag: '--extra-instructions' },
+      // a single-runner review reads the review slot, which is unset here, so it opens on the agent settings' runner as the fallback
+      choice: {
+        slot: 'review',
+        runner: 'claude',
+        byRunner: {
+          claude: { text: 'Sonnet (Claude Code), the fallback in the agent settings', source: 'fallback', args: ['111'], posts: { kind: 'review', text: 'Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings.' } },
+          codex: { text: 'Codex default (Codex), a per-run override', source: 'override', args: ['111'], posts: { kind: 'review', text: 'Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings.' } },
+        },
+        notice: null,
+      },
     })
     assert.equal(rowIn(view, 113)?.agent?.tandem, false)
     assert.equal(rowIn(view, 113)?.agent?.steps.length, 5)

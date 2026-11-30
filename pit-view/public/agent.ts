@@ -184,9 +184,9 @@ export const cellModel = (cell: AgentCell, number: number, nowMs: number, merge 
   }
 }
 
-// the command as the runner receives it (Pit View adds --emit-json): a slash for Claude, a
+// the command as the runner receives it (Pit View adds --emit-json): a slash for Claude and Hermes, a
 // dollar sign for Codex
-export const commandLine = (option: Pick<StartOption, 'command' | 'args'>, runner: RunnerName): string =>
+export const commandLine = (option: Pick<StartOption, 'command' | 'args'>, runner: RunRunner): string =>
   `${runner === 'codex' ? '$' : '/'}${[option.command, ...option.args].join(' ')}`
 
 // the start the changes-requested banner offers beside Open agent: the Fix session, while the row
@@ -202,7 +202,7 @@ export type RunRequest = { url: string, init: { method: 'POST', headers: Record<
 // a Fix session names no runner: it runs with Claude only, which the server picks. A start also names the repository and viewer the confirmation showed, so the server refuses it when either is no longer the one in effect. The comments check and the jump are named only when they are on, and a Fix session's relevancy prompt only when it was started from the prompt, so every other start's body stays as it was
 export type FixPromptAsk = { runId: number, text: string }
 
-export const startRequest = (number: number, kind: StartKind, runner: RunnerName, repo: string, viewer: string, token: string, checkComments = false, extraInstructions?: string, jump = false, fixPrompt?: FixPromptAsk): RunRequest => ({
+export const startRequest = (number: number, kind: StartKind, runner: RunRunner, repo: string, viewer: string, token: string, checkComments = false, extraInstructions?: string, jump = false, fixPrompt?: FixPromptAsk): RunRequest => ({
   url: `/api/prs/${number}/runs`,
   init: {
     method: 'POST',

@@ -299,10 +299,12 @@ test('the page has the Models card with a registry table, a fallback choice, and
   assert.doesNotMatch(source, /fieldId\('models'\)|parseModels|JSON\.parse/)
 })
 
-test('the hint is reduced to the posted-text name check, and says only the auto-review pair check reads a slot, with no launch model chosen from one', async () => {
+test('the hint says which starts read a slot and which read none yet, the auto-review pair check, and the posted-text name check, briefly', async () => {
   const html = await publicFile('settings.html')
   const hint = html.slice(html.indexOf('id="models-hint"'), html.indexOf('</p>', html.indexOf('id="models-hint"'))).replace(/<[^>]+>/g, '')
-  assert.match(hint, /no start passes these models yet/i)
+  assert.doesNotMatch(hint, /no start passes these models yet/i)
+  assert.match(hint, /A review in tandem, a fix, an update, and a sweep read no slot yet/)
+  assert.match(hint, /names any model here, in the built-in table, or in the fallbacks/)
   assert.match(hint, /auto-review of people pair, which must have a primary on Claude and two different models/)
   assert.match(hint, /the Post it offer and the post of a stored report/)
   assert.match(hint, /governed by the review prompt/)
@@ -310,7 +312,7 @@ test('the hint is reduced to the posted-text name check, and says only the auto-
   assert.match(hint, /a second click on that same refusal posts it/)
   assert.doesNotMatch(hint, /is refused when it names/)
   assert.doesNotMatch(hint, /four fields|JSON|restate/)
-  assert.ok(hint.length < 700, `the hint is ${hint.length} characters`)
+  assert.ok(hint.length < 900, `the hint is ${hint.length} characters`)
 })
 
 const sonnet = { id: 'sonnet', runner: 'claude', provider: 'anthropic', model: 'sonnet' }

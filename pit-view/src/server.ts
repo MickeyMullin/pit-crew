@@ -24,10 +24,11 @@ import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
 import { commandRunner, createGh, fetchViewerLogin } from './github.ts'
 import type { Runner, WriteLimits } from './github.ts'
 import { deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
-import { chooseExtraInstructions, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, LaunchError, notOffered, procsFrom, relevancyPromptOf, runView, startKinds, startOptions, systemFs, systemSpawn, updateRequest, withExtraInstructions } from './launcher.ts'
-import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, Spawn, StartKind } from './launcher.ts'
+import { chooseExtraInstructions, chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, LaunchError, notOffered, procsFrom, relevancyPromptOf, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, updateRequest, withExtraInstructions } from './launcher.ts'
+import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, Spawn, StartChoice, StartKind } from './launcher.ts'
 import { modelsSaveProblem, modelsView } from './models.ts'
-import { keyStatus, openRouterFileName, profileEnvPath, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
+import { hermesUnread, keyStatus, openRouterFileName, profileEnvPath, readHermesState, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
+import type { HermesState } from './openrouter.ts'
 import type { OpenRouterStatus } from './openrouter.ts'
 import { renderMarkdown } from './markdown.ts'
 import { notificationDays, openNotifications } from './notifications.ts'
@@ -282,6 +283,7 @@ const launchStatus: Readonly<Record<LaunchErrorCode, number>> = {
   fixRunner: 400,
   updateRunner: 400,
   hermesModel: 400,
+  modelRunner: 400,
   notRunning: 409,
   notRereadable: 409,
   rereadRefused: 422,
@@ -387,6 +389,14 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let stored = await readConfig(options.configPath)
   let ghLogin = stored.viewer === '' ? await localLogin(runner) : ''
   const effective = (): Config => ({ ...stored, viewer: stored.viewer === '' ? ghLogin : stored.viewer })
+  // whether a Hermes model can be chosen now: read at startup, at every start of a slot, at every read of the models and the key routes, and after every save, and held for the Agent cells, which are built without waiting on a file (section 8 of DESIGN.md, Launching runs, Model)
+  let hermesNow: HermesState = hermesUnread
+  const readHermes = async (): Promise<HermesState> => {
+    const envFile = profileEnvPath(home, effective().agent.hermesProfile ?? defaultHermesProfile)
+    hermesNow = await readHermesState(envFile, tildePath(envFile, home))
+    return hermesNow
+  }
+  await readHermes()
   // sign-in through the proxy reads its two files from the config file's own folder, at every use
   const signIn = createSignIn({ dir: dirname(options.configPath), stateDir: options.stateDir, ...(options.writeSigningKey === undefined ? {} : { writeKey: options.writeSigningKey }), ...(options.removeRevocationMarker === undefined ? {} : { removeMarker: options.removeRevocationMarker }), home, clock, endpoints: options.oauthEndpoints ?? githubEndpoints, log })
 
@@ -487,6 +497,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     sweeps,
     autoReview: () => schedulerRef?.view() ?? null,
     queueing: () => queueing?.() ?? { review: false, selfReview: false },
+    hermes: () => hermesNow,
     notify: notifier.send,
     gh,
     clock,
@@ -818,8 +829,21 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const extra = current !== null
       ? { text: current.text, source: 'relevancy' as const }
       : option.extraInstructions === undefined ? null : chooseExtraInstructions(box as string | undefined, config.extraReviewInstructions)
+    // a start that reads a slot takes its model from a per-run override, the slot, or the fallback in the agent settings, decided now against the profile's .env as it is now; every other start keeps the agent settings and names a model only for hermes, as before
+    const slot = slotOfStart(option.command, args)
+    let choice: StartChoice | null = null
+    if (slot !== null) {
+      const hermes = await readHermes()
+      try {
+        choice = chooseStartModel(config, slot, { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, hermes)
+      } catch (error) {
+        launchFailure(error)
+      }
+    }
     // a tandem or fix start without a runner is Claude's, whatever the configured default is
-    const runner = asked as RunRunner | undefined ?? (kind === 'tandem' || kind === 'fix' ? 'claude' : undefined)
+    const runner = choice?.runner ?? asked as RunRunner | undefined ?? (kind === 'tandem' || kind === 'fix' ? 'claude' : undefined)
+    // a slot start names its hermes model by registry id, as every hermes start does, and passes a Claude or Codex model through its choice
+    const model = choice === null ? askedModel as string | undefined : choice.runner === 'hermes' ? choice.id ?? undefined : undefined
     try {
       const run = await launcher.start(withExtraInstructions({
         repo: config.repo,
@@ -828,7 +852,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         args,
         label: option.label,
         ...(runner === undefined ? {} : { runner }),
-        ...(askedModel === undefined ? {} : { model: askedModel as string }),
+        ...(model === undefined ? {} : { model }),
+        ...(choice === null ? {} : { choice: { source: choice.source, notice: choice.notice, model: choice.model } }),
         // the launcher reads its own answer again as it decides the start, so a jump whose start would no longer wait is the ordinary start, and one on a Fix session is refused
         ...(jump === true ? { jump: true } : {}),
       }, extra))
@@ -1057,6 +1082,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     }
     const before = effective()
     stored = saved
+    // a save may name another Hermes profile; the cells follow once its .env is read
+    void readHermes().catch((error: unknown) => log(`hermes: cannot read the profile: ${messageOf(error)}`))
     // the lookup below can leave the viewer unresolved for as long as it takes, and can end on the login the viewer had before, so the change is noted before it
     poller.identityChanged()
     if (stored.viewer === '' && ghLogin === '') ghLogin = await localLogin(runner)
@@ -1221,9 +1248,15 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     { method: 'GET', pattern: /^\/api\/notifications$/, handle: (_req, res) => json(res, 200, { repo: effective().repo, days: notificationDays, lastId: notifications.lastId(), entries: notifications.list(effective().repo) }) },
     { method: 'POST', pattern: /^\/api\/auto-review\/run$/, handle: (req, res) => runNow(req, res) },
     // the effective model registry and slots, read-only, for the Settings page (section 1 of DESIGN.md, Configuration)
-    { method: 'GET', pattern: /^\/api\/models$/, handle: (_req, res) => json(res, 200, modelsView(effective().models)) },
+    { method: 'GET', pattern: /^\/api\/models$/, handle: async (_req, res) => {
+      const hermes = await readHermes()
+      json(res, 200, { ...modelsView(effective().models), hermes, starts: slotStartsView(effective(), hermes) })
+    } },
     { method: 'GET', pattern: /^\/api\/instance$/, handle: async (_req, res) => json(res, 200, { name: options.instance ?? '', configPath: tildePath(options.configPath, home), pid: process.pid, loginAgent: { installed: await options.launch.fs.exists(loginAgentFile(home)) } }) },
-    { method: 'GET', pattern: /^\/api\/openrouter-key$/, handle: async (_req, res) => json(res, 200, await keyView()) },
+    { method: 'GET', pattern: /^\/api\/openrouter-key$/, handle: async (_req, res) => {
+      await readHermes()
+      json(res, 200, await keyView())
+    } },
     { method: 'GET', pattern: /^\/api\/config$/, handle: (_req, res) => json(res, 200, stored) },
     { method: 'PUT', pattern: /^\/api\/config$/, handle: (req, res) => putConfig(req, res) },
     { method: 'GET', pattern: /^\/api\/people\/suggestions$/, handle: (_req, res) => json(res, 200, suggestions()) },

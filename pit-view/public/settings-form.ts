@@ -695,7 +695,8 @@ export const ticketSample = (system: TicketForm, repo: string, texts: readonly S
 
 // options shown in the selects, in the order section 6 gives
 
-export type Choice<T extends string | number> = { value: T, label: string }
+// disabled marks a choice that is shown but cannot be picked, such as a Hermes model while Hermes is unavailable
+export type Choice<T extends string | number> = { value: T, label: string, disabled?: boolean }
 
 export const refreshChoices: Choice<Config['refreshSeconds']>[] = [
   { value: 60, label: '60 seconds' },

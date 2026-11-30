@@ -1,6 +1,9 @@
 // public/models-form.ts
 // the Models card's pure logic: the models setting (section 1 of DESIGN.md, Configuration, the models key) as form state, one control per part, and back to exactly the stored shape; the page's copy of the server's entry checks; the server's refusals and warnings placed on the control they name. Nothing here can hold a key, a key reference, a token, or a secret: a row has the four entry fields and nothing else
+import type { AgentSettings } from '../src/config.ts'
+import type { SlotStartView } from '../src/launcher.ts'
 import type { ModelEntry, ModelsView, SlotName } from '../src/models.ts'
+import type { HermesState } from '../src/openrouter.ts'
 import type { Choice, FieldError } from './settings-form.ts'
 
 // a copy of builtInRegistry, builtInFallbackId, and the slot defaults in src/models.ts, which a test keeps in step (the page cannot import that module's code)
@@ -233,7 +236,63 @@ const idChoices = (form: ModelsForm, current: string, defaultId: string): Choice
   ]
 }
 
-export const slotChoices = (form: ModelsForm, current: string, defaultId: string): Choice<string>[] => idChoices(form, current, defaultId)
+// what GET /api/models serves: the setting as the server reads it, whether a Hermes model can be chosen and why not, and what a review start and a stack review start would use now. A server from before the last two serves neither
+export type ModelsRead = ModelsView & { hermes?: HermesState, starts?: Record<'review' | 'stack', SlotStartView> }
+
+// the runner of the registry row an id names, as the server would keep it, or null when no kept row names it
+const runnerOfId = (form: ModelsForm, id: string): string | null => {
+  const readOnly = readOnlyRows(form)
+  const at = form.registry.findIndex((row, index) => fieldsOf(form, row).id === id && rowProblems(form, row, readOnly[index] === true).length === 0)
+  return at < 0 ? null : fieldsOf(form, form.registry[at] as RegistryRow).runner
+}
+
+// a slot's choices: as idChoices offers them, with the unset choice's own words when a start reads it as the fallbacks, and, while Hermes is unavailable, every Hermes model marked and disabled except one the slot already holds, which stays chosen so a save keeps it. With hermes null (not read yet) nothing is disabled, and the server decides at the start
+export const slotChoices = (form: ModelsForm, current: string, defaultId: string, hermes: HermesState | null = null, unset?: string): Choice<string>[] =>
+  idChoices(form, current, defaultId).map((choice, at): Choice<string> => {
+    if (at === 0 && unset !== undefined) return { ...choice, label: unset }
+    if (hermes === null || hermes.available || choice.value === '' || runnerOfId(form, choice.value) !== 'hermes') return choice
+    const marked = { ...choice, label: `${choice.value} (Hermes unavailable)` }
+    return choice.value === current ? marked : { ...marked, disabled: true }
+  })
+
+// the slots a manual start reads (section 8 of DESIGN.md, Launching runs, Model): the review pair's primary and the stack slot. Unset, either leaves its start on the fallbacks in the agent settings, except that a pair is saved as two ids, so an unset primary beside a set secondary is saved as its built-in default
+const readByStart = (control: SlotControl): 'review' | 'stack' | null =>
+  control.field === 'models.slots.review.0' ? 'review' : control.field === 'models.slots.stack' ? 'stack' : null
+
+export const unsetLabel = (form: ModelsForm, control: SlotControl): string => {
+  const read = readByStart(control)
+  if (read === null || (read === 'review' && form.slots.review[1] !== '')) return `Built-in default (${control.defaultId})`
+  return 'Not set: a start uses the fallbacks'
+}
+
+// what the review primary and the stack slot say beside their control: which starts read them, what a start would use now (from the server, so null until it is read), and why the slot is not used when it names nothing usable. Every other slot says nothing more
+export type SlotNotes = { note: string | null, uses: string | null, notice: string | null }
+
+export const slotNotes = (control: SlotControl, view: ModelsRead | null): SlotNotes => {
+  const read = readByStart(control)
+  if (read === null) return { note: null, uses: null, notice: null }
+  const start = view?.starts?.[read]
+  return {
+    note: read === 'review' ? 'What a single-runner review, re-review, or self-review uses. A review in tandem does not read this slot yet.' : 'What a stack review uses.',
+    uses: start === undefined ? null : `A start uses: ${start.text}`,
+    notice: start?.notice ?? null,
+  }
+}
+
+// the line that says why no Hermes model can be chosen for a slot; null while one can, and before the server has said
+export const hermesLine = (view: ModelsRead | null): string | null => {
+  const hermes = view?.hermes
+  if (hermes === undefined || hermes.available) return null
+  return `Hermes models cannot be chosen for a slot now: ${hermes.reason ?? 'Pit View could not tell why'}.`
+}
+
+// the fallbacks a start uses when it reads no slot, or its slot names nothing usable: the agent settings as the config holds them, which the page shows and carries over on save. The server always serves them; a config served without them shows no line rather than a guess
+const runnerWords: Readonly<Record<string, string>> = { claude: 'Claude Code', codex: 'Codex' }
+export const fallbackLines = (agent: Pick<AgentSettings, 'runner' | 'claudeModel' | 'codexModel'> | undefined): string[] => agent === undefined ? [] : [
+  `Runner: ${runnerWords[agent.runner] ?? agent.runner}`,
+  `Claude Code model: ${agent.claudeModel}`,
+  `Codex model: ${agent.codexModel ?? 'Codex default'}`,
+]
 
 export const fallbackChoices = (form: ModelsForm, current: string): Choice<string>[] => idChoices(form, current, builtInFallbackId)
 

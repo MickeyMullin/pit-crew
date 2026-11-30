@@ -9,6 +9,7 @@ import { actionConfirmModel, actionOffers } from './actionsview.ts'
 import type { ActionConfirm, ActionConfirmModel, ActionOffer, PersonChoice } from './actionsview.ts'
 import { commandLine, doneTone, runnerLabels, sentence, stepTitle } from './agent.ts'
 import type { AgentCell, AgentResult, DoneTone, FixPromptAsk, PostForm, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer } from './agent.ts'
+import type { RunRunner } from '../src/config.ts'
 import { formatCached, shortSha } from './format.ts'
 import { safeHref } from './safeurl.ts'
 
@@ -17,7 +18,7 @@ export type Loadable<T> = { state: 'loading' } | { state: 'error', message: stri
 // what the drawer is asking about: a start waiting for its Start, a stop waiting for its Stop, or a direct action on the PR waiting for its confirmation
 export type Confirm =
   // checkComments is the Self-review's box, extraOn the checkbox of a review's Special instructions box (unchecked until clicked), and extraText what was typed in that box, undefined until then: all three live here, so they last as long as this confirmation and no longer. fixPrompt is set only on a Fix session asked for from the relevancy check's prompt, which it hands over
-  | { type: 'start', kind: StartKind, runner: RunnerName, checkComments?: boolean, extraOn?: boolean, extraText?: string, fixPrompt?: FixPromptAsk }
+  | { type: 'start', kind: StartKind, runner: RunRunner, checkComments?: boolean, extraOn?: boolean, extraText?: string, fixPrompt?: FixPromptAsk }
   | { type: 'stop', andOpen: boolean, runId: number }
   // a re-read of the latest run's result, with everything its confirmation showed
   | { type: 'reread', runId: number, repo: string, viewer: string, headSha: string, baseRef: string }
@@ -118,9 +119,9 @@ export const cellPrompt = (cell: AgentCell): FixPromptAsk | null => {
 export const optionOf = (cell: AgentCell, kind: StartKind): StartOption | undefined =>
   cell.starts.find((option) => option.kind === kind)
 
-// the runner a start opens with: the configured one, but Claude for tandem, and never one the
-// start does not work with
-export const defaultRunner = (option: Pick<StartOption, 'kind' | 'runners'>, configured: RunnerName): RunnerName => {
+// the runner a start opens with: for a start that reads a slot, the runner its slot resolves to (the server's choice); otherwise the configured one, but Claude for tandem, and never one the start does not work with
+export const defaultRunner = (option: Pick<StartOption, 'kind' | 'runners' | 'choice'>, configured: RunRunner): RunRunner => {
+  if (option.choice !== undefined && option.runners.includes(option.choice.runner)) return option.choice.runner
   if (option.kind === 'tandem') return 'claude'
   return option.runners.includes(configured) ? configured : option.runners[0] ?? 'claude'
 }
@@ -142,12 +143,14 @@ export type StartConfirmModel = {
   // the command as the runner receives it
   command: string
   // the runners to choose between; one means no choice is shown
-  runners: { name: RunnerName, label: string }[]
-  runner: RunnerName
+  runners: { name: RunRunner, label: string }[]
+  runner: RunRunner
   runnerLabel: string
-  // the model the chosen runner will start with, and every runner's, which the launcher named from the configuration the command is built from
+  // the model the chosen runner will start with, and every runner's, which the launcher named from the configuration the command is built from. A start that reads a slot names the runner and where the model comes from too (the server's choice), as in "Opus (Claude Code), from the review slot"
   model: string
   models: RunnerModels
+  // a start that reads a slot whose model cannot be used says why, whichever runner is chosen; null otherwise
+  modelNotice: string | null
   // the Self-review's box; null for a start that does not offer it
   commentsCheck: { label: string, detail: string, checked: boolean } | null
   // a review's Special instructions box, behind a checkbox; null for a start that does not offer it. The text is kept while the box is unchecked and hidden
@@ -186,15 +189,18 @@ export const fixSourcesLine = (fix: StartOption['fix']): string | null => {
   return fix.remote ? `${named}.` : `${named}; GitHub shows no request, so it addresses that report.`
 }
 
-export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headRef'>, cell: AgentCell, kind: StartKind, runner: RunnerName, checkComments = false, extraText?: string, extraOn = false, fixPrompt?: FixPromptAsk): StartConfirmModel | null => {
+export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headRef'>, cell: AgentCell, kind: StartKind, runner: RunRunner, checkComments = false, extraText?: string, extraOn = false, fixPrompt?: FixPromptAsk): StartConfirmModel | null => {
   const option = optionOf(cell, kind)
   if (option === undefined) return null
   // the prompt rides on a Fix session alone, as the file the flag names; the command shows the flag, never the text
   const handed = kind === 'fix' ? fixPrompt ?? null : null
   const chosen = option.runners.includes(runner) ? runner : defaultRunner(option, cell.action.runner)
-  const push = option.posts.kind === 'push'
+  // what the chosen runner starts with, from the server's choice for a start that reads a slot: the model and its source, and for Hermes the review-only command and post line
+  const picked = option.choice?.byRunner[chosen]
+  const posts = picked?.posts ?? option.posts
+  const push = posts.kind === 'push'
   const checked = commentsCheckOn({ checkComments }, option)
-  const args = checked ? option.checkCommentsArgs ?? option.args : option.args
+  const args = checked ? option.checkCommentsArgs ?? option.args : picked?.args ?? option.args
   const sent = specialInstructionsSent({ extraOn, ...(extraText === undefined ? {} : { extraText }) }, option)
   // the command shows the flag, and never the text, when special instructions are sent or, with none sent, a standing default is set, which a start without the field runs under
   const flagged = handed !== null
@@ -208,8 +214,9 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
     runners: option.runners.map((name) => ({ name, label: runnerLabels[name] })),
     runner: chosen,
     runnerLabel: runnerLabels[chosen],
-    model: cell.models[chosen],
+    model: picked?.text ?? (chosen === 'hermes' ? runnerLabels.hermes : cell.models[chosen]),
     models: cell.models,
+    modelNotice: option.choice?.notice ?? null,
     commentsCheck: option.checkCommentsArgs === undefined ? null : {
       label: 'Also check the latest comments',
       detail: 'Reads the PR\'s latest comments from anyone and reports which points the branch has not addressed. It changes nothing.',
@@ -222,8 +229,8 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
       checked: extraOn,
       text: extraText ?? '',
     },
-    effect: option.posts.text,
-    effectKind: option.posts.kind,
+    effect: posts.text,
+    effectKind: posts.kind,
     sources: option.kind !== 'fix' ? null : handed === null ? fixSourcesLine(option.fix) : fixPromptSourcesLine(option.fix),
     prompt: handed?.text ?? null,
     caution: push ? `It pushes new commits to ${row.headRef} on GitHub under your account, and never force-pushes.` : null,
@@ -254,14 +261,19 @@ const modelRunnerLabels: Readonly<Record<string, string>> = { ...runnerLabels, h
 
 const capitalized = (word: string): string => `${word.slice(0, 1).toUpperCase()}${word.slice(1)}`
 
+// where a role's model came from, for a run whose start read a slot; a run recorded before the source was, and a start that reads no slot, has none
+const choiceWords: Readonly<Record<string, string>> = { slot: 'from its slot', override: 'a per-run override', fallback: 'the fallback in the agent settings' }
+
 // a response from before the field existed lacks it entirely, which reads the same as null
 export const modelsLine = (models: RunModels | null | undefined): ModelsLine => {
   if (models == null) return { term: 'Models', text: 'not recorded', flags: [] }
   const text = models.roles.map((role) => {
     const name = role.id ?? role.model ?? 'Codex default'
-    return `${capitalized(role.role)}: ${name} (${modelRunnerLabels[role.runner] ?? role.runner})${role.outcome === null ? '' : `, ${role.outcome}`}`
+    const from = role.choice === undefined ? undefined : choiceWords[role.choice]
+    return `${capitalized(role.role)}: ${name} (${modelRunnerLabels[role.runner] ?? role.runner}${from === undefined ? '' : `, ${from}`})${role.outcome === null ? '' : `, ${role.outcome}`}`
   }).join(' · ')
   const flags = [
+    ...models.roles.flatMap((role) => typeof role.notice === 'string' && role.notice !== '' ? [role.notice] : []),
     ...models.roles.filter((role) => role.fallback).map((role) => `The pinned fallback replaced the ${role.role}.`),
     ...(models.degraded ? ['Degraded: the review ended on one surviving draft, so it was not posted.'] : []),
   ]
