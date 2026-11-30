@@ -47,6 +47,12 @@
     <span id="repo-name">…</span>
   </a>
   <div class="spacer"></div>
+  <div class="page-search" role="search">
+    <input id="page-search" type="search" class="page-search-input" placeholder="Search all PRs" aria-label="Search all PRs by number, title, author, branch, or ticket" aria-keyshortcuts="/" autocomplete="off" spellcheck="false">
+    <button id="page-search-clear" type="button" class="page-search-clear" aria-label="Clear page search" title="Clear page search" hidden>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12"></path><path d="M18 6L6 18"></path></svg>
+    </button>
+  </div>
   <div class="sync-group">
     <span id="sync-status" class="sync-status mono" data-tone="normal">connecting…</span>
     <span id="sync-live" class="sr-only" aria-live="polite"></span>
@@ -58,12 +64,6 @@
         <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><rect x="6" y="4.5" width="4" height="15" rx="1"></rect><rect x="14" y="4.5" width="4" height="15" rx="1"></rect></svg>
       </button>
     </div>
-  </div>
-  <div class="page-search" role="search">
-    <input id="page-search" type="search" class="page-search-input" placeholder="Search all PRs" aria-label="Search all PRs by number, title, author, branch, or ticket" aria-keyshortcuts="/" autocomplete="off" spellcheck="false">
-    <button id="page-search-clear" type="button" class="page-search-clear" aria-label="Clear page search" title="Clear page search" hidden>
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12"></path><path d="M18 6L6 18"></path></svg>
-    </button>
   </div>
   <div id="auto-review" class="auto-review" hidden>
     <button id="auto-review-button" type="button" class="icon-button auto-review-button" data-robot="resting" aria-label="Auto-review" title="Auto-review" aria-expanded="false" aria-haspopup="dialog" aria-controls="auto-review-popover" data-focus-key="auto-review-button">

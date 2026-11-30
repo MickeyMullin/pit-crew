@@ -251,23 +251,26 @@ const headerOrder = (html: string): string[] => {
   return [...marks].sort((a, b) => header.indexOf(a) - header.indexOf(b))
 }
 
-test('the header reads brand, repository, sync status with the Refresh and Pause pair right after it, search, robot, bell, theme, and the portrait last, so the tab order follows what is seen', async () => {
+test('the header reads brand, repository, then, from the spacer on, search, sync status with the Refresh and Pause pair right after it, robot, bell, theme, and the portrait last, so the tab order follows what is seen', async () => {
   const html = await read('index.html')
-  assert.deepEqual(headerOrder(html), ['class="brand"', 'class="control repo"', 'class="spacer"', 'class="sync-group"', 'id="sync-status"', 'id="sync-live"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"', 'class="page-search"', 'id="auto-review"', 'id="notifications"', 'id="theme"', 'id="account"'])
+  assert.deepEqual(headerOrder(html), ['class="brand"', 'class="control repo"', 'class="spacer"', 'class="page-search"', 'class="sync-group"', 'id="sync-status"', 'id="sync-live"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"', 'id="auto-review"', 'id="notifications"', 'id="theme"', 'id="account"'])
   const header = html.slice(html.indexOf('<header id="site-header"'), html.indexOf('</header>'))
   // the portrait's block closes the header
   assert.match(header, /<div id="account" class="account">[\s\S]*<\/div>\n\s*<\/div>\n$/)
-  // Refresh and Pause share one wrapper and nothing else does, and it closes the sync status's group
-  const pair = header.slice(header.indexOf('<div class="refresh-pause">'), header.indexOf('<div class="page-search"'))
+  // Refresh and Pause share one wrapper and nothing else does, and it closes the sync status's group, which the robot follows
+  const pair = header.slice(header.indexOf('<div class="refresh-pause">'), header.indexOf('<div id="auto-review"'))
   assert.match(pair, /^<div class="refresh-pause">\n\s*<button id="refresh" type="button" class="icon-button" aria-label="Refresh now" title="Refresh now">[\s\S]*<button id="pause" type="button" class="icon-button pause" aria-pressed="false" aria-label="Pause updates" title="Pause updates">[\s\S]*<\/button>\n\s*<\/div>\n\s*<\/div>\n\s*$/)
 })
 
-test('the sync status, its live region, and the Refresh and Pause pair are one group after the spacer, the live region unchanged and the status first', async () => {
+test('the page search comes straight after the spacer, the left-most of the right-hand items, and the sync status, its live region, and the Refresh and Pause pair are one group straight after it, the live region unchanged and the status first', async () => {
   const html = await read('index.html')
   const header = html.slice(html.indexOf('<header id="site-header"'), html.indexOf('</header>'))
   const group = header.slice(header.indexOf('<div class="sync-group">'), header.indexOf('<div class="refresh-pause">'))
   assert.match(group, /^<div class="sync-group">\n\s*<span id="sync-status" class="sync-status mono" data-tone="normal">connecting…<\/span>\n\s*<span id="sync-live" class="sr-only" aria-live="polite"><\/span>\n\s*$/)
-  assert.match(header, /<div class="spacer"><\/div>\n\s*<div class="sync-group">/)
+  assert.match(header, /<div class="spacer"><\/div>\n\s*<div class="page-search" role="search">/)
+  // the search's block closes, and the sync group opens, with nothing between them
+  const search = header.slice(header.indexOf('<div class="page-search"'), header.indexOf('<div class="sync-group">'))
+  assert.match(search, /^<div class="page-search" role="search">\n\s*<input id="page-search" [^>]*>\n\s*<button id="page-search-clear" [^>]*>\n\s*<svg [\s\S]*<\/svg>\n\s*<\/button>\n\s*<\/div>\n\s*$/)
   // one of each, so nothing else in the page answers to them
   for (const mark of ['class="sync-group"', 'id="sync-status"', 'id="sync-live"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"']) assert.equal(html.split(mark).length, 2, `one ${mark}`)
 })

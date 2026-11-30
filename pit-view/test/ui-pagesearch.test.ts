@@ -225,10 +225,11 @@ test('the header holds a labeled search field and a clear button, hidden until t
   assert.match(clear, /\shidden[\s>]/)
   const svg = html.slice(html.indexOf('id="page-search-clear"')).match(/<svg[^>]*>/)?.[0] ?? ''
   assert.match(svg, /aria-hidden="true"/)
-  assert.ok(html.indexOf('id="page-search"') > html.indexOf('id="sync-live"'))
-  // after the sync status's Refresh and Pause pair, and before the robot
-  assert.ok(html.indexOf('id="page-search"') > html.indexOf('id="pause"'))
-  assert.ok(html.indexOf('id="page-search"') < html.indexOf('id="auto-review"'))
+  // the left-most of the header's right-hand items: after the spacer, and before the sync status, its Refresh and Pause pair, and the robot
+  assert.ok(html.indexOf('id="page-search"') > html.indexOf('class="spacer"'))
+  assert.ok(html.indexOf('id="page-search-clear"') < html.indexOf('id="sync-status"'))
+  assert.ok(html.indexOf('id="page-search-clear"') < html.indexOf('id="pause"'))
+  assert.ok(html.indexOf('id="page-search-clear"') < html.indexOf('id="auto-review"'))
 })
 
 test('an author the row does not show is named by an author hit, and a login hit survives another term matching the alias', () => {

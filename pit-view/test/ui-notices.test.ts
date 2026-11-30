@@ -784,8 +784,8 @@ test('the header has one bell, after the page search and the robot and before th
   const html = read('index.html')
   const at = html.indexOf('<div id="notifications"')
   assert.ok(at > html.indexOf('id="page-search-clear"') && at > html.indexOf('id="auto-review"') && at < html.indexOf('id="theme"'))
-  // Refresh and Pause sit with the sync status, before the search, so the bell comes after them
-  assert.ok(at > html.indexOf('id="pause"'))
+  // the search, then the sync status with Refresh and Pause, then the robot, so the bell comes after all of them
+  assert.ok(at > html.indexOf('id="sync-status"') && at > html.indexOf('id="pause"'))
   assert.match(html, /<button id="notifications-button" type="button" class="icon-button notifications-button" aria-label="Notifications" title="Notifications" aria-expanded="false" aria-haspopup="dialog" aria-controls="notifications-panel" data-focus-key="notifications-button">/)
   assert.match(html, /<span id="notifications-count" class="notifications-count" aria-hidden="true" hidden><\/span>/)
   assert.match(html, /<div id="notifications-panel" class="notifications-panel" role="dialog" aria-label="Notifications" hidden><\/div>/)
