@@ -504,10 +504,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       ghLogin = await fetchViewerLogin(gh)
       poller.identityChanged()
     },
-    // a finished cycle has read which PRs are open and which closed, so the stored reports' closing times follow it; only then does a weekly sweep that is due run, so a PR that reopened is never swept on a stale closing time
+    // a finished cycle has read which PRs are open and which closed, so the stored reports' closing times follow it; only then does a weekly sweep that is due run, and only on the repository the cycle refreshed, so a PR that reopened is never swept on a stale closing time. This is the one place the sweep runs
     afterCycle: (finished, removed) => {
       syncReportStates(finished.repo, removed)
-      reportSweeper.check()
+      reportSweeper.check(finished.repo)
     },
   })
 
@@ -607,14 +607,13 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     log(`sweeps: recovery failed: ${messageOf(error)}`)
   }
 
-  // at server start, before anything reads the stored reports: the folder is imported, the closing times follow the cache, and a sweep the server was not running for is caught up; local only, no GitHub call
+  // at server start, before anything reads the stored reports: the folder is imported and the closing times follow the cache; local only, no GitHub call. No sweep runs here: the cached states may be stale, so a sweep the server was not running for waits for the first finished cycle
   await importReports()
   try {
     syncReportStates(effective().repo, [])
   } catch (error) {
     log(`reports: cannot read the PRs' states: ${messageOf(error)}`)
   }
-  reportSweeper.check()
 
   const scheduler = createScheduler({
     cache,

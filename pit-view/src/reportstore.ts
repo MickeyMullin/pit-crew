@@ -105,7 +105,7 @@ export type ReportStore = {
 export const modelAccessOf = (runner: string | null, provider: string | null): ModelAccess | null => {
   if (runner === 'claude') return 'claudeSubscription'
   if (runner === 'codex') return 'codexSubscription'
-  if (runner === 'hermes' && provider !== null) return provider === 'openrouter' ? 'openrouter' : 'api'
+  if (runner === 'hermes') return provider === 'openrouter' ? 'openrouter' : 'api'
   return null
 }
 
@@ -296,9 +296,9 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
     else exec(`UPDATE reports SET superseded_at = $at WHERE superseded_at IS NULL AND id IN (${ids})`, { at: now() })
   }
 
-  // an earlier import of the same text for the PR, with no run, which a run that wrote it takes over
-  const importedTwin = (repo: string, number: number, role: ReportRole, hash: string): number | null => {
-    const row = get('SELECT id FROM reports WHERE repo = $repo AND pr_number = $number AND role = $role AND body_hash = $hash AND run_id IS NULL AND ingest = \'file\' ORDER BY id DESC LIMIT 1', { repo, number, role, hash })
+  // an earlier import of the same text for the PR and role, with no run, which a run that wrote it takes over; a draft's must also be the same file, so two drafts with the same text are each taken over by their own
+  const importedTwin = (repo: string, number: number, role: ReportRole, hash: string, name: string): number | null => {
+    const row = get('SELECT id FROM reports WHERE repo = $repo AND pr_number = $number AND role = $role AND body_hash = $hash AND run_id IS NULL AND ingest = \'file\' AND ($role = \'consolidator\' OR file_name = $name) ORDER BY id DESC LIMIT 1', { repo, number, role, hash, name })
     return row === undefined ? null : Number(row.id)
   }
 
@@ -359,7 +359,7 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
         fileName: final.name, fileMtime: final.mtime, bodyHash: reportHash(final.text), body: final.text, createdAt: final.mtime,
       }
       const ids: number[] = []
-      const twin = importedTwin(repo, number, 'consolidator', finalReport.bodyHash)
+      const twin = importedTwin(repo, number, 'consolidator', finalReport.bodyHash, final.name)
       if (twin === null) ids.push(insert(finalReport))
       else {
         takeOver(twin, finalReport)
@@ -374,14 +374,15 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
           reviewedOid: parseReviewedCommit(draftHead) ?? reviewed, verdict: parseVerdict(read.text.slice(0, verdictBytes)), findings: null, fixAttempts: null, ci: null,
           postedForm: null, postedUrl: null, postedAt: null, notPostedReason: null, fileName: read.name, fileMtime: read.mtime, bodyHash: reportHash(read.text), body: read.text, createdAt: read.mtime,
         }
-        const draftTwin = importedTwin(repo, number, 'reviewer', draft.bodyHash)
+        const draftTwin = importedTwin(repo, number, 'reviewer', draft.bodyHash, read.name)
         if (draftTwin === null) ids.push(insert(draft))
         else {
           takeOver(draftTwin, draft)
           ids.push(draftTwin)
         }
       })
-      if (twin === null) supersede(repo, number, kind, ids)
+      // a row taken over keeps the supersede state it has, and a row this ingest inserted follows the rule, whether or not the final report was taken over: when a newer final report came in between, the drafts stored now are superseded with the final report they belong to
+      supersede(repo, number, kind, ids)
       return byIds(ids)
     })
   }
@@ -419,8 +420,8 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
           if (read === null) continue
           const kind: ReportKind = named.kind === 'fix' ? 'fix' : facts.own ? 'self' : 'review'
           const hash = reportHash(read.text)
-          // the import key: the file's name and modification time, and the same text stored for the PR by any path
-          if (get('SELECT 1 AS found FROM reports WHERE repo = $repo AND pr_number = $number AND ((file_name = $name AND file_mtime = $mtime) OR body_hash = $hash)', { repo, number, name, mtime: read.mtime, hash }) !== undefined) continue
+          // the import key: the file's name and modification time; and the same text already stored, by any path, for the PR in the same kind and role, and for a draft in the same file, so two drafts with the same text, or a draft and a final report, are each stored
+          if (get('SELECT 1 AS found FROM reports WHERE repo = $repo AND pr_number = $number AND ((file_name = $name AND file_mtime = $mtime) OR (body_hash = $hash AND kind = $kind AND role = $role AND ($role = \'consolidator\' OR file_name = $name)))', { repo, number, name, mtime: read.mtime, hash, kind, role: named.role }) !== undefined) continue
           const head = read.text.split('\n').slice(0, headLines)
           const reviewed = named.kind === 'fix' ? parseFixHead(head) : parseReviewedCommit(head)
           // newer than the stored report for the same PR and commit, or not imported
@@ -520,16 +521,16 @@ export const nextScheduledSweep = (ms: number, timeZone: string): number => {
 export const sweepDue = (last: number | null, now: number, timeZone: string): boolean =>
   last === null || now - last > 7 * day || last < lastScheduledSweep(now, timeZone)
 
-export type ReportSweeper = { check: () => boolean }
+export type ReportSweeper = { check: (repo: string) => boolean }
 
-// runs the sweep when it is due, read at server start and once each refresh cycle has finished, so it holds no timer of its own and the server still idles with nobody looking: the sweep runs at the first of those on or after Monday at its hour. A sweep that fails is logged, and the next check tries again
+// runs the sweep of one repository's reports when it is due, checked only once a refresh cycle of that repository has finished and set the closing times from what GitHub said, never at server start on the cached states, so a PR that reopened while the server was stopped is never swept on a stale closing time. It holds no timer of its own and the server still idles with nobody looking: the sweep runs at the first finished cycle on or after Monday at its hour. A sweep that fails is logged, and the next check tries again
 export const createReportSweeper = ({ cache, clock, timeZone, log }: { cache: Pick<Cache, 'sweepReports' | 'lastReportSweep'>, clock: Clock, timeZone: string, log: (line: string) => void }): ReportSweeper => {
-  const check = (): boolean => {
+  const check = (repo: string): boolean => {
     try {
       const last = cache.lastReportSweep()
       if (!sweepDue(last === null ? null : Date.parse(last), clock.now(), timeZone)) return false
-      const deleted = cache.sweepReports(clock.now())
-      log(`reports: the weekly sweep removed ${deleted} ${deleted === 1 ? 'report' : 'reports'} of PRs closed ${reportRetentionDays} or more days ago`)
+      const deleted = cache.sweepReports(clock.now(), repo)
+      log(`reports: the weekly sweep removed ${deleted} ${deleted === 1 ? 'report' : 'reports'} of ${repo}'s PRs closed ${reportRetentionDays} or more days ago`)
       return true
     } catch (error) {
       log(`reports: the weekly sweep failed: ${messageOf(error)}`)

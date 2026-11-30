@@ -1,5 +1,5 @@
 // test/reportstore-server.test.ts
-// report storage through the real server (section 10 of DESIGN.md, Report storage): the import and the missed sweep at server start, the import at the start of each refresh cycle before any GitHub call and the PRs' closing times after it, and a run's end storing its report through the real launcher. Every fixture is invented
+// report storage through the real server (section 10 of DESIGN.md, Report storage): the import at server start, which sweeps nothing, the import at the start of each refresh cycle before any GitHub call, the PRs' closing times and the sweep of the cycle's repository after it, and a run's end storing its report through the real launcher. Every fixture is invented
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -51,7 +51,7 @@ const cycle = async (server: PitServer): Promise<void> => {
 
 const handRun = reviewBody(113, 'fix/sticky-header', '02a2a602cd0000000000000000000000000000aa', ['P3'])
 
-test('at server start, before any cycle or GitHub call, a hand-run report in the folder is imported and a missed weekly sweep runs', async () => {
+test('at server start, before any cycle or GitHub call, a hand-run report in the folder is imported, and no sweep runs until a refresh cycle has finished', async () => {
   const r = await rig()
   try {
     // a first start fills the cache with the open PRs, and leaves a report of a PR that closed 20 days ago
@@ -59,7 +59,7 @@ test('at server start, before any cycle or GitHub call, a hand-run report in the
     await cycle(first)
     first.cache.db.prepare('INSERT INTO reports (repo, pr_number, group_id, kind, command, role, outcome, ingest, body_hash, pr_closed_at, body, created_at, ingested_at) VALUES ($repo, 90, \'pr-90@none\', \'review\', \'review-pr\', \'consolidator\', \'done\', \'file\', \'h\', $closed, \'text\', $closed, $closed)')
       .run({ repo, closed: new Date(Date.parse(scenario.now) - 20 * day).toISOString() })
-    // as if the last sweep had never run, so this start has one to catch up on
+    // as if the last sweep had never run, so one is due
     first.cache.db.exec('DELETE FROM report_sweeps')
     await first.close()
     await writeFile(join(r.reportsDir, 'PR-113.md'), handRun, 'utf8')
@@ -67,9 +67,65 @@ test('at server start, before any cycle or GitHub call, a hand-run report in the
     const server = await r.start()
     try {
       assert.deepEqual(server.reports.list(repo, 113).map((row) => [row.fileName, row.ingest, row.runId, row.verdict]), [['PR-113.md', 'file', null, 'clean']])
+      assert.equal(r.calls.slice(before).filter((args) => args[0] === 'api').length, 0)
+      // the start swept nothing: the sweep waits for a cycle to have read the PRs' states from GitHub
+      assert.equal(server.reports.list(repo, 90).length, 1)
+      assert.equal(server.cache.lastReportSweep(), null)
+      await cycle(server)
       assert.deepEqual(server.reports.list(repo, 90), [])
       assert.equal(server.cache.lastReportSweep(), new Date(Date.parse(scenario.now)).toISOString())
-      assert.equal(r.calls.slice(before).filter((args) => args[0] === 'api').length, 0)
+    } finally {
+      await server.close()
+    }
+  } finally {
+    await r.cleanup()
+  }
+})
+
+test('a PR that closed more than 14 days ago and reopened while Pit View was stopped keeps its reports: the start sweeps nothing on the cached states, and the first cycle sees it open before it sweeps', async () => {
+  const r = await rig()
+  try {
+    const first = await r.start()
+    await cycle(first)
+    // the cache last saw #113 closed, and its report carries a closing time 20 days old
+    first.cache.db.prepare('UPDATE prs SET state = \'closed\' WHERE repo = $repo AND number = 113').run({ repo })
+    first.cache.db.prepare('INSERT INTO reports (repo, pr_number, group_id, kind, command, role, outcome, ingest, body_hash, pr_closed_at, body, created_at, ingested_at) VALUES ($repo, 113, \'pr-113@none\', \'review\', \'review-pr\', \'consolidator\', \'done\', \'file\', \'h113\', $closed, \'text\', $closed, $closed)')
+      .run({ repo, closed: new Date(Date.parse(scenario.now) - 20 * day).toISOString() })
+    first.cache.db.exec('DELETE FROM report_sweeps')
+    await first.close()
+    const server = await r.start()
+    try {
+      assert.equal(server.reports.list(repo, 113).length, 1)
+      assert.equal(server.cache.lastReportSweep(), null)
+      // GitHub lists #113 open again: the cycle clears its closing time, then sweeps
+      await cycle(server)
+      assert.notEqual(server.cache.lastReportSweep(), null)
+      assert.deepEqual(server.reports.list(repo, 113).map((row) => [row.body, row.prClosedAt]), [['text', null]])
+    } finally {
+      await server.close()
+    }
+  } finally {
+    await r.cleanup()
+  }
+})
+
+test('a refresh cycle sweeps only the repository it refreshed', async () => {
+  const r = await rig()
+  try {
+    const server = await r.start()
+    try {
+      const other = 'octo-example/comet'
+      const closed = new Date(Date.parse(scenario.now) - 20 * day).toISOString()
+      for (const [which, number] of [[repo, 90], [other, 90]] as const) {
+        server.cache.db.prepare('INSERT INTO reports (repo, pr_number, group_id, kind, command, role, outcome, ingest, body_hash, pr_closed_at, body, created_at, ingested_at) VALUES ($which, $number, \'pr-90@none\', \'review\', \'review-pr\', \'consolidator\', \'done\', \'file\', \'h\', $closed, \'text\', $closed, $closed)')
+          .run({ which, number, closed })
+      }
+      // a sweep is due, however the start went
+      server.cache.db.exec('DELETE FROM report_sweeps')
+      await cycle(server)
+      assert.notEqual(server.cache.lastReportSweep(), null)
+      assert.deepEqual(server.reports.list(repo, 90), [])
+      assert.equal(server.reports.list(other, 90).length, 1)
     } finally {
       await server.close()
     }
@@ -137,10 +193,11 @@ test('a refresh cycle on or after Monday at 6:00 runs the weekly sweep the serve
   try {
     const server = await r.start()
     try {
-      // the scenario's clock is Monday 26 October 2026, after 6:00 in New York, so the start swept
+      // the scenario's clock is Monday 26 October 2026, after 6:00 in New York: the start sweeps nothing, and the first cycle sweeps
       const started = new Date(Date.parse(scenario.now)).toISOString()
-      assert.equal(server.cache.lastReportSweep(), started)
+      assert.equal(server.cache.lastReportSweep(), null)
       await cycle(server)
+      assert.equal(server.cache.lastReportSweep(), started)
       server.cache.db.prepare('INSERT INTO reports (repo, pr_number, group_id, kind, command, role, outcome, ingest, body_hash, pr_closed_at, body, created_at, ingested_at) VALUES ($repo, 91, \'pr-91@none\', \'review\', \'review-pr\', \'consolidator\', \'done\', \'file\', \'h\', $closed, \'text\', $closed, $closed)')
         .run({ repo, closed: new Date(Date.parse(scenario.now) - 10 * day).toISOString() })
       // Sunday 1 November: no sweep yet

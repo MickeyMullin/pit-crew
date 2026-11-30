@@ -258,8 +258,8 @@ export type Cache = {
   postRecords: (repo: string) => Map<number, PostRecord>
   // GitHub refused the post that source began, so nothing it wrote landed: only a mark that source began is taken off, and a mark another record made since, such as a post on record without its head, stays as it is
   clearPostMark: (repo: string, number: number, source: string) => void
-  // the weekly sweep of the stored reports (section 10 of DESIGN.md, Report storage): one indexed query deletes every report, drafts included, whose PR closed or merged reportRetentionDays or more before at, and the sweep is recorded; answers how many went. A report on an open PR has no closing time and is never touched
-  sweepReports: (at: number) => number
+  // the weekly sweep of the stored reports (section 10 of DESIGN.md, Report storage): one indexed query deletes every report of repo, drafts included, whose PR closed or merged reportRetentionDays or more before at, and the sweep is recorded; answers how many went. A report on an open PR has no closing time and is never touched, and neither is another repository's
+  sweepReports: (at: number, repo: string) => number
   // when the last sweep ran, null when none has
   lastReportSweep: () => string | null
   close: () => void
@@ -320,11 +320,11 @@ const notificationsSchema = [
   'CREATE INDEX IF NOT EXISTS notifications_by_repo ON notifications (repo, id)',
 ]
 
-// kept across rebuilds like runs (version 24): one row per stored report and per reviewer draft of a tandem (section 10 of DESIGN.md, Report storage), written by src/reportstore.ts, and the weekly sweeps that deleted the reports of PRs closed long enough ago. Times are stored with their milliseconds, so they sort as text; the sweep's one query reads reports_by_closed. AUTOINCREMENT so a deleted report's id is never given again
+// kept across rebuilds like runs (version 24): one row per stored report and per reviewer draft of a tandem (section 10 of DESIGN.md, Report storage), written by src/reportstore.ts, and the weekly sweeps that deleted the reports of PRs closed long enough ago. Times are stored with their milliseconds, so they sort as text; the sweep's one query, reportSweepQuery, reads reports_by_closed. AUTOINCREMENT so a deleted report's id is never given again
 const reportsSchema = [
   'CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, pr_number INTEGER NOT NULL, run_id INTEGER, group_id TEXT NOT NULL, kind TEXT NOT NULL, command TEXT NOT NULL, role TEXT NOT NULL, slot INTEGER, attempt INTEGER NOT NULL DEFAULT 1, tandem INTEGER NOT NULL DEFAULT 0, degraded INTEGER NOT NULL DEFAULT 0, reviewed_oid TEXT, head_ref TEXT, model TEXT, model_id TEXT, runner TEXT, provider TEXT, model_access TEXT, model_choice TEXT, fallback INTEGER NOT NULL DEFAULT 0, outcome TEXT NOT NULL, models TEXT, verdict TEXT, findings TEXT, fix_attempts INTEGER, ci TEXT, posted_form TEXT, posted_url TEXT, posted_at TEXT, not_posted_reason TEXT, ingest TEXT NOT NULL, file_name TEXT, file_mtime TEXT, body_hash TEXT NOT NULL, pr_closed_at TEXT, superseded_at TEXT, body TEXT NOT NULL, created_at TEXT NOT NULL, ingested_at TEXT NOT NULL)',
   'CREATE INDEX IF NOT EXISTS reports_by_pr ON reports (repo, pr_number, kind, role)',
-  'CREATE INDEX IF NOT EXISTS reports_by_closed ON reports (pr_closed_at)',
+  'CREATE INDEX IF NOT EXISTS reports_by_closed ON reports (repo, pr_closed_at)',
   'CREATE INDEX IF NOT EXISTS reports_by_run ON reports (run_id)',
   'CREATE TABLE IF NOT EXISTS report_sweeps (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, cutoff TEXT NOT NULL, deleted INTEGER NOT NULL)',
 ]
@@ -333,6 +333,8 @@ const reportsSchema = [
 export const reportRetentionDays = 14
 // how many sweeps are remembered; one a week, so a year of them
 const keepReportSweeps = 52
+// the sweep's one query: the reports of one repository whose PR closed at or before the cutoff, read through reports_by_closed
+export const reportSweepQuery = 'DELETE FROM reports WHERE repo = $repo AND pr_closed_at <= $cutoff'
 
 const fullSha = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{40}$/i.test(value)
 
@@ -1201,9 +1203,9 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     run('DELETE FROM post_marks WHERE repo = $repo AND number = $number AND source = $source', { repo, number, source })
   }
 
-  const sweepReports = (at: number): number => transaction(() => {
+  const sweepReports = (at: number, repo: string): number => transaction(() => {
     const cutoff = new Date(at - reportRetentionDays * 24 * 60 * 60_000).toISOString()
-    const deleted = run('DELETE FROM reports WHERE pr_closed_at <= $cutoff', { cutoff })
+    const deleted = run(reportSweepQuery, { repo, cutoff })
     run('INSERT INTO report_sweeps (at, cutoff, deleted) VALUES ($at, $cutoff, $deleted)', { at: new Date(at).toISOString(), cutoff, deleted })
     run('DELETE FROM report_sweeps WHERE id NOT IN (SELECT id FROM report_sweeps ORDER BY id DESC LIMIT $keep)', { keep: keepReportSweeps })
     return deleted
