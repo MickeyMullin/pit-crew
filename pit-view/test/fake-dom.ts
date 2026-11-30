@@ -2,7 +2,7 @@
 // a small stand-in for the browser's document, enough for the real public/drawer.ts and public/settings.ts to run under Node: elements with attributes, children, text, form values, events, focus, and the few selectors those files use. It is strict on purpose: a selector or call it does not know throws, so a test cannot pass by the fake quietly ignoring something the page does
 
 type Listener = (event: FakeEvent) => void
-export type FakeEvent = { type: string, target: FakeElement, preventDefault: () => void, stopPropagation: () => void, defaultPrevented: boolean, key?: string, button?: number }
+export type FakeEvent = { type: string, target: FakeElement, preventDefault: () => void, stopPropagation: () => void, defaultPrevented: boolean, key?: string, button?: number, repeat: boolean }
 export type FakeText = { textNode: true, data: string, textContent: string, parentNode: FakeElement | null }
 type Child = FakeElement | FakeText
 type Compound = { tag: string | null, id: string | null, classes: string[], attrs: [string, string | null][], nth: number | null }
@@ -43,8 +43,8 @@ export type FakeElement = {
   replaceWith: (node: FakeElement) => void
   contains: (other: FakeElement | null) => boolean
   addEventListener: (type: string, listener: Listener) => void
-  // the event's key, for a keydown; the event reaches the element's own listeners, then those of every element above it and the document's, as a browser's bubbling does, until one stops it. It answers whether the default was prevented
-  dispatch: (type: string, init?: { key?: string, button?: number }) => boolean
+  // the event's key, for a keydown, and whether the key is being held, false unless given; the event reaches the element's own listeners, then those of every element above it and the document's, as a browser's bubbling does, until one stops it. It answers whether the default was prevented
+  dispatch: (type: string, init?: { key?: string, button?: number, repeat?: boolean }) => boolean
   // the nearest element, this one included, that the selector matches
   closest: (selector: string) => FakeElement | null
   focus: () => void
@@ -314,7 +314,7 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
     },
     dispatch: (type, init = {}) => {
       let stopped = false
-      const event: FakeEvent = { type, target: element, defaultPrevented: false, ...init, stopPropagation: () => {
+      const event: FakeEvent = { type, target: element, defaultPrevented: false, repeat: false, ...init, stopPropagation: () => {
         stopped = true
       }, preventDefault: () => {
         event.defaultPrevented = true

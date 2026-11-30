@@ -1,5 +1,5 @@
 // public/rowclick.ts
-// a click on a PR's row opens its drawer, a Closed row's read-only, and closes the drawer that already shows that PR (section 6 of DESIGN.md, Columns, Row click). Enter and Space on a focused Closed row, which has no Agent button, open and close it as a click does. The links and controls in a row keep their own clicks and keys, and a drag that selects text in the row opens and closes nothing. One listener on the document serves every row, so a redraw never loses it
+// a click on a PR's row opens its drawer, a Closed row's read-only, and closes the drawer that already shows that PR (section 6 of DESIGN.md, Columns, Row click). Enter and Space on a focused Closed row, which has no Agent button, open and close it as a click does, once for each press: the repeats of a held key are ignored. The links and controls in a row keep their own clicks and keys, and a drag that selects text in the row opens and closes nothing. One listener on the document serves every row, so a redraw never loses it
 import type { Drawer } from './drawer.ts'
 import { plainRowOf } from './drawerview.ts'
 import type { SweepDrawer } from './sweepdrawer.ts'
@@ -51,6 +51,8 @@ export const mountRowClicks = ({ drawer, sweepDrawer, logPanel, seedRuns }: RowC
     if (row === null || row !== event.target || row.dataset.table !== 'closed') return
     // Space would scroll the page
     event.preventDefault()
+    // a held key acts once, on its first keydown
+    if (event.repeat) return
     toggleRow(row)
   })
 }

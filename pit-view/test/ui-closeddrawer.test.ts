@@ -301,6 +301,15 @@ for (const [range, number] of [['today', 100], ['yesterday', 97]] as const) {
   })
 }
 
+// #97 as an open PR again, so the drawer on it has a start to confirm and send
+const reopenedRow = async (): Promise<OpenRow> => {
+  const pr = (await openPage1()).data.repository?.pullRequests.nodes.find((each) => each.number === 106)
+  assert.ok(pr)
+  const reopened = deriveOpenRows([{ ...pr, number: 97 }], scenario.defaultBranch, { ...context, agent: (raw, stack) => agentCell(raw, config, undefined, undefined, stack) })[0]
+  assert.ok(reopened)
+  return reopened
+}
+
 for (const key of ['Enter', ' ']) {
   const name = key === ' ' ? 'Space' : key
 
@@ -376,10 +385,7 @@ for (const key of ['Enter', ' ']) {
   })
 
   test(`${name} on a Closed row while the drawer's request is on its way changes nothing, and still does not scroll the page`, async () => {
-    const pr = (await openPage1()).data.repository?.pullRequests.nodes.find((each) => each.number === 106)
-    assert.ok(pr)
-    const reopened = deriveOpenRows([{ ...pr, number: 97 }], scenario.defaultBranch, { ...context, agent: (raw, stack) => agentCell(raw, config, undefined, undefined, stack) })[0]
-    assert.ok(reopened)
+    const reopened = await reopenedRow()
     await withPage('yesterday', {}, async ({ row, root, drawer, reopen, hold, asked }) => {
       reopen(reopened)
       drawer.open(97, { key: 'closed-row:97', number: 97 })
@@ -401,7 +407,84 @@ for (const key of ['Enter', ' ']) {
       assert.equal(drawer.number(), 95)
     })
   })
+
+  test(`a held ${name} on a Closed row toggles the drawer once, ignores every repeat without scrolling the page, and toggles again on a new press`, async () => {
+    await withPage('today', {}, async ({ row, root, drawer, document, asked }) => {
+      row(100).focus()
+      row(100).dispatch('keydown', { key })
+      await settle()
+      const reads = asked.length
+      row(100).focus()
+      // the first keydown of the held key closes the drawer, with focus back on the row, where the repeats then land
+      row(100).dispatch('keydown', { key })
+      for (let repeats = 0; repeats < 5; repeats += 1) {
+        assert.equal(row(100).dispatch('keydown', { key, repeat: true }), true, 'a repeat does not scroll the page')
+        assert.deepEqual([drawer.number(), root.hidden], [null, true])
+        assert.equal(document.activeElement, row(100))
+      }
+      await settle()
+      assert.equal(asked.length, reads)
+      // the key came up and went down again
+      row(100).dispatch('keydown', { key })
+      assert.deepEqual([drawer.number(), root.hidden], [100, false])
+      // nor does a repeat close an open drawer
+      row(100).focus()
+      assert.equal(row(100).dispatch('keydown', { key, repeat: true }), true, 'a repeat does not scroll the page')
+      assert.deepEqual([drawer.number(), root.hidden], [100, false])
+      row(100).dispatch('keydown', { key })
+      assert.equal(drawer.isOpen(), false)
+    })
+  })
+
+  test(`a held ${name} on a Closed row changes nothing while the drawer's request is on its way, nor after the answer arrives, until a new press`, async () => {
+    const reopened = await reopenedRow()
+    await withPage('yesterday', {}, async ({ row, root, drawer, reopen, hold }) => {
+      reopen(reopened)
+      drawer.open(97, { key: 'closed-row:97', number: 97 })
+      await settle()
+      press(root.querySelector('[data-focus-key="start:tandem"]')!)
+      const release = hold()
+      press(root.querySelector('[data-focus-key="confirm-go"]')!)
+      assert.equal(drawer.busy(), true)
+      const repeated = (): void => {
+        for (const number of [97, 95]) {
+          row(number).focus()
+          assert.equal(row(number).dispatch('keydown', { key, repeat: true }), true, 'a repeat does not scroll the page')
+          assert.deepEqual([drawer.number(), drawer.form()], [97, 'open'])
+        }
+      }
+      repeated()
+      release()
+      await settle()
+      assert.equal(drawer.busy(), false)
+      repeated()
+      row(95).dispatch('keydown', { key })
+      assert.equal(drawer.number(), 95)
+    })
+  })
 }
+
+test('a repeat of any other key, with a modifier, or on a link inside a Closed row does nothing and keeps its default', async () => {
+  await withPage('today', {}, async ({ row, drawer }) => {
+    const link = row(100).querySelector('a[href]')
+    assert.ok(link)
+    const ignored = (): void => {
+      for (const key of ['a', 'Tab', 'ArrowDown']) assert.equal(row(100).dispatch('keydown', { key, repeat: true }), false, key)
+      for (const key of ['Enter', ' ']) {
+        assert.equal(link.dispatch('keydown', { key, repeat: true }), false)
+        for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) {
+          const init = { key, repeat: true, [modifier]: true }
+          assert.equal(row(100).dispatch('keydown', init), false, modifier)
+        }
+      }
+    }
+    ignored()
+    assert.equal(drawer.isOpen(), false)
+    press(row(100))
+    ignored()
+    assert.equal(drawer.number(), 100)
+  })
+})
 
 test('a key on a link or cell inside a Closed row, and any other key on the row, open nothing and close nothing', async () => {
   await withPage('today', {}, async ({ row, drawer }) => {
