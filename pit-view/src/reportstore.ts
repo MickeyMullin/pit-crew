@@ -286,7 +286,7 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
     return text(get('SELECT max(pr_closed_at) AS at FROM reports WHERE repo = $repo AND pr_number = $number', { repo, number }) ?? {}, 'at')
   }
 
-  // storing a final report supersedes the PR's earlier final reports of the same kind and their drafts: every row of that PR and kind outside the rows just stored, when the newest final report is one of them; when an older report arrived late, it is the one superseded. Nothing is deleted
+  // storing a final report supersedes the PR's earlier final reports of the same kind and their drafts: every row of that PR and kind outside the rows just stored, when the newest final report is one of them; when an older report arrived late, it is the one superseded. Only a row whose superseded_at is null is ever set, so a row keeps the time it was first superseded. Nothing is deleted
   const supersede = (repo: string, number: number, kind: ReportKind, batch: readonly number[]): void => {
     if (batch.length === 0) return
     const newest = get('SELECT id FROM reports WHERE repo = $repo AND pr_number = $number AND kind = $kind AND role = \'consolidator\' ORDER BY created_at DESC, id DESC LIMIT 1', { repo, number, kind })
@@ -296,13 +296,13 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
     else exec(`UPDATE reports SET superseded_at = $at WHERE superseded_at IS NULL AND id IN (${ids})`, { at: now() })
   }
 
-  // an earlier import of the same text for the PR and role, with no run, which a run that wrote it takes over; a draft's must also be the same file, so two drafts with the same text are each taken over by their own
-  const importedTwin = (repo: string, number: number, role: ReportRole, hash: string, name: string): number | null => {
-    const row = get('SELECT id FROM reports WHERE repo = $repo AND pr_number = $number AND role = $role AND body_hash = $hash AND run_id IS NULL AND ingest = \'file\' AND ($role = \'consolidator\' OR file_name = $name) ORDER BY id DESC LIMIT 1', { repo, number, role, hash, name })
+  // an earlier import of the same text for the PR, in the run's kind and the same role, with no run, which a run that wrote it takes over; a draft's must also be the same file, so two drafts with the same text are each taken over by their own, and a review and a fix with the same text never take over each other's rows
+  const importedTwin = (repo: string, number: number, kind: ReportKind, role: ReportRole, hash: string, name: string): number | null => {
+    const row = get('SELECT id FROM reports WHERE repo = $repo AND pr_number = $number AND kind = $kind AND role = $role AND body_hash = $hash AND run_id IS NULL AND ingest = \'file\' AND ($role = \'consolidator\' OR file_name = $name) ORDER BY id DESC LIMIT 1', { repo, number, kind, role, hash, name })
     return row === undefined ? null : Number(row.id)
   }
 
-  // a row taken over by its run keeps its id and its supersede state, and becomes the run's
+  // a row taken over by its run keeps its id, and becomes the run's; this never writes superseded_at, which the supersede rule then sets or leaves as it does for any row of the batch
   const takeOver = (id: number, report: NewReport): void => {
     const keys = (Object.keys(columnOf) as (keyof NewReport)[]).filter((key) => key !== 'ingestedAt' && key !== 'prClosedAt')
     db.prepare(`UPDATE reports SET ${keys.map((key) => `${columnOf[key]} = $${key}`).join(', ')} WHERE id = $id`).run({ id, ...Object.fromEntries(keys.map((key) => [key, valueOf(report[key])])) })
@@ -359,7 +359,7 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
         fileName: final.name, fileMtime: final.mtime, bodyHash: reportHash(final.text), body: final.text, createdAt: final.mtime,
       }
       const ids: number[] = []
-      const twin = importedTwin(repo, number, 'consolidator', finalReport.bodyHash, final.name)
+      const twin = importedTwin(repo, number, kind, 'consolidator', finalReport.bodyHash, final.name)
       if (twin === null) ids.push(insert(finalReport))
       else {
         takeOver(twin, finalReport)
@@ -374,14 +374,14 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
           reviewedOid: parseReviewedCommit(draftHead) ?? reviewed, verdict: parseVerdict(read.text.slice(0, verdictBytes)), findings: null, fixAttempts: null, ci: null,
           postedForm: null, postedUrl: null, postedAt: null, notPostedReason: null, fileName: read.name, fileMtime: read.mtime, bodyHash: reportHash(read.text), body: read.text, createdAt: read.mtime,
         }
-        const draftTwin = importedTwin(repo, number, 'reviewer', draft.bodyHash, read.name)
+        const draftTwin = importedTwin(repo, number, kind, 'reviewer', draft.bodyHash, read.name)
         if (draftTwin === null) ids.push(insert(draft))
         else {
           takeOver(draftTwin, draft)
           ids.push(draftTwin)
         }
       })
-      // a row taken over keeps the supersede state it has, and a row this ingest inserted follows the rule, whether or not the final report was taken over: when a newer final report came in between, the drafts stored now are superseded with the final report they belong to
+      // every row of this batch, taken over or inserted, follows the supersede rule, which only ever sets superseded_at on a row where it is null: a taken-over row keeps a superseded_at it already has, and when a newer final report of the PR came in between, every row of the batch still without one, a taken-over draft included, is superseded with the final report it belongs to
       supersede(repo, number, kind, ids)
       return byIds(ids)
     })

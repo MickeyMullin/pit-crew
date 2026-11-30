@@ -10,9 +10,9 @@ import type { Cache, Run } from '../src/cache.ts'
 import { createReportSweeper, lastScheduledSweep, maxStoredReportBytes, modelAccessOf, nextScheduledSweep, openReportStore, reportRetentionDays, reportSweepHour, sweepDue } from '../src/reportstore.ts'
 import type { IngestContext, PrFacts, ReportStore, StoredReport } from '../src/reportstore.ts'
 import { reportHash } from '../src/reports.ts'
-import { fixBody, heads, reportCases, reportsRepo, reviewBody } from './fixtures/reports.ts'
+import { fixBody, fixModels, heads, reportCases, reportsRepo, reviewBody } from './fixtures/reports.ts'
 import type { ReportCase } from './fixtures/reports.ts'
-import { fakeTime, reviewResult, tempDir } from './helpers.ts'
+import { fakeTime, fixResult, reviewResult, tempDir } from './helpers.ts'
 import type { FakeTime } from './helpers.ts'
 
 const day = 24 * 60 * 60_000
@@ -120,6 +120,43 @@ test('a version 24 cache whose report_sweeps has no repo column opens without er
     assert.equal(cache.sweepReports(time.clock.now(), repo), 0)
     assert.equal(cache.lastReportSweep(repo), monday)
     cache.close()
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a version 24 cache with the single-column reports_by_closed an earlier build made has it rebuilt on (repo, pr_closed_at), which the sweep query reads; a version 24 cache with the new index and a version 25 cache open with it unchanged; each keeps its reports, and a second open changes nothing', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const time = fakeTime(monday)
+    const indexColumns = (db: DatabaseSync): string[] => db.prepare('PRAGMA index_info(reports_by_closed)').all().map((column) => String(column.name))
+    const plan = (db: DatabaseSync): string => db.prepare(`EXPLAIN QUERY PLAN ${reportSweepQuery}`).all({ repo, cutoff: monday }).map((row) => String(row.detail)).join(' ')
+    const cases: { name: string, version: string, oldIndex: boolean }[] = [
+      { name: 'old-24.sqlite', version: '24', oldIndex: true },
+      { name: 'new-24.sqlite', version: '24', oldIndex: false },
+      { name: 'at-25.sqlite', version: '25', oldIndex: false },
+    ]
+    for (const { name, version, oldIndex } of cases) {
+      const path = join(dir, name)
+      openCache({ path, clock: time.clock }).close()
+      const old = new DatabaseSync(path)
+      if (oldIndex) {
+        old.exec('DROP INDEX reports_by_closed')
+        old.exec('CREATE INDEX reports_by_closed ON reports (pr_closed_at)')
+        assert.deepEqual(indexColumns(old), ['pr_closed_at'])
+      }
+      old.exec('INSERT INTO reports (repo, pr_number, group_id, kind, command, role, outcome, ingest, body_hash, body, created_at, ingested_at) VALUES (\'octo-example/orbit\', 113, \'pr-113@none\', \'review\', \'review-pr\', \'consolidator\', \'done\', \'file\', \'h\', \'text\', \'2026-11-02T12:00:00.000Z\', \'2026-11-02T12:00:00.000Z\')')
+      old.prepare('UPDATE meta SET value = $version WHERE key = \'schemaVersion\'').run({ version })
+      old.close()
+      for (let open = 0; open < 2; open += 1) {
+        const cache = openCache({ path, clock: time.clock })
+        assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, String(schemaVersion), name)
+        assert.deepEqual(indexColumns(cache.db), ['repo', 'pr_closed_at'], name)
+        assert.match(plan(cache.db), /USING (COVERING )?INDEX reports_by_closed \(repo=\? AND pr_closed_at<\?\)/, name)
+        assert.equal(count(cache), 1, name)
+        cache.close()
+      }
+    }
   } finally {
     await cleanup()
   }
@@ -389,6 +426,83 @@ test('two reviewer drafts with the same text are two rows, and so are a draft an
     await w.put({ 'PR-113.md': text, 'PR-113-sonnet.md': text })
     assert.deepEqual((await w.store.importFiles(w.context())).map((row) => [row.role, row.fileName]), [['consolidator', 'PR-113.md'], ['reviewer', 'PR-113-sonnet.md']])
     assert.equal(count(w.cache), 5)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+// a review and a fix of #106 that say the same thing, word for word; the folder's names give a fix no drafts (FIX-<n>-<suffix>.md is no report's name), so the fix's draft is the row an import of another kind with the same file and text would leave, written straight into the table
+const sameText = fixBody(106, reportCases.tandem.branch, heads[106])
+const fixOf106: ReportCase = {
+  number: 106,
+  branch: reportCases.tandem.branch,
+  run: { command: 'fix-pr', args: ['106'], label: 'Fix session', models: fixModels },
+  result: fixResult({ target: { repo, pr: 106, branch: reportCases.tandem.branch }, head: { sha: heads[106] }, report: '~/agents/output/FIX-106.md' }),
+  files: {},
+}
+const putFixDraft = (w: World, at: number): void => {
+  w.cache.db.prepare('INSERT INTO reports (repo, pr_number, group_id, kind, command, role, slot, outcome, ingest, file_name, file_mtime, body_hash, body, created_at, ingested_at) VALUES ($repo, 106, \'pr-106@none\', \'fix\', \'fix-pr\', \'reviewer\', 1, \'done\', \'file\', \'PR-106-sonnet.md\', $at, $hash, $body, $at, $at)')
+    .run({ repo, at: isoOf(at), hash: reportHash(sameText), body: sameText })
+}
+const shapes = (w: World): unknown[][] => w.store.list(repo, 106).map((row) => [row.id, row.kind, row.role, row.fileName, row.runId, row.command])
+
+test('a review run takes over only the review\'s imported rows, never a fix\'s final report or draft with the same text', async () => {
+  const w = await world()
+  try {
+    const at = w.time.clock.now()
+    await w.put({ 'PR-106.md': sameText, 'PR-106-sonnet.md': sameText, 'FIX-106.md': sameText }, at)
+    const imported = await w.store.importFiles(w.context())
+    assert.deepEqual(imported.map((row) => [row.kind, row.role, row.fileName]), [['review', 'consolidator', 'PR-106.md'], ['review', 'reviewer', 'PR-106-sonnet.md'], ['fix', 'consolidator', 'FIX-106.md']])
+    putFixDraft(w, at)
+    const before = shapes(w)
+    const [reviewFinal, reviewDraft, fixFinal, fixDraft] = before.map((row) => row[0])
+    const run = await w.finish({ ...reportCases.tandem, files: {} })
+    const taken = await w.store.ingestRun(run, w.context())
+    assert.deepEqual(taken.map((row) => [row.id, row.kind, row.role, row.fileName, row.runId]), [[reviewFinal, 'review', 'consolidator', 'PR-106.md', run.id], [reviewDraft, 'review', 'reviewer', 'PR-106-sonnet.md', run.id]])
+    assert.deepEqual(shapes(w), [
+      [reviewFinal, 'review', 'consolidator', 'PR-106.md', run.id, 'review-pr'],
+      [reviewDraft, 'review', 'reviewer', 'PR-106-sonnet.md', run.id, 'review-pr'],
+      [fixFinal, 'fix', 'consolidator', 'FIX-106.md', null, 'fix-pr'],
+      [fixDraft, 'fix', 'reviewer', 'PR-106-sonnet.md', null, 'fix-pr'],
+    ])
+    // the fix run then takes over its own final report, and nothing of the review's
+    const fix = await w.finish(fixOf106)
+    const fixTaken = await w.store.ingestRun(fix, w.context())
+    assert.deepEqual(fixTaken.map((row) => [row.id, row.kind, row.fileName, row.runId]), [[fixFinal, 'fix', 'FIX-106.md', fix.id]])
+    assert.equal(count(w.cache), 4)
+    // storing the fix's final report supersedes the fix's draft, which its run did not store, and nothing of the review's
+    assert.deepEqual(w.store.list(repo, 106).map((row) => row.supersededAt), [null, null, null, isoOf(w.time.clock.now())])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a fix run takes over only the fix\'s imported final report, never a review\'s final report or draft with the same text', async () => {
+  const w = await world()
+  try {
+    // the fix's report is imported first, so the review's rows, imported later, are the newer ones
+    const at = w.time.clock.now()
+    await w.put({ 'FIX-106.md': sameText }, at)
+    assert.deepEqual((await w.store.importFiles(w.context())).map((row) => [row.kind, row.fileName]), [['fix', 'FIX-106.md']])
+    putFixDraft(w, at)
+    await w.put({ 'PR-106.md': sameText, 'PR-106-sonnet.md': sameText }, at + 60_000)
+    assert.deepEqual((await w.store.importFiles(w.context())).map((row) => [row.kind, row.role, row.fileName]), [['review', 'consolidator', 'PR-106.md'], ['review', 'reviewer', 'PR-106-sonnet.md']])
+    const [fixFinal, fixDraft, reviewFinal, reviewDraft] = shapes(w).map((row) => row[0])
+    const fix = await w.finish(fixOf106)
+    const fixTaken = await w.store.ingestRun(fix, w.context())
+    assert.deepEqual(fixTaken.map((row) => [row.id, row.kind, row.fileName, row.runId]), [[fixFinal, 'fix', 'FIX-106.md', fix.id]])
+    assert.deepEqual(shapes(w), [
+      [fixFinal, 'fix', 'consolidator', 'FIX-106.md', fix.id, 'fix-pr'],
+      [fixDraft, 'fix', 'reviewer', 'PR-106-sonnet.md', null, 'fix-pr'],
+      [reviewFinal, 'review', 'consolidator', 'PR-106.md', null, 'review-pr'],
+      [reviewDraft, 'review', 'reviewer', 'PR-106-sonnet.md', null, 'review-pr'],
+    ])
+    // the review run, started before its files were written, then takes over the review's rows, and the fix's draft stays as it was
+    const run = await w.finish({ ...reportCases.tandem, files: {} })
+    const taken = await w.store.ingestRun({ ...run, startedAt: isoOf(at) }, w.context())
+    assert.deepEqual(taken.map((row) => [row.id, row.kind, row.role, row.runId]), [[reviewFinal, 'review', 'consolidator', run.id], [reviewDraft, 'review', 'reviewer', run.id]])
+    assert.deepEqual(shapes(w)[1], [fixDraft, 'fix', 'reviewer', 'PR-106-sonnet.md', null, 'fix-pr'])
+    assert.equal(count(w.cache), 4)
   } finally {
     await w.cleanup()
   }
