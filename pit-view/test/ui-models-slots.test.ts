@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { addCustomRow, asReadLine, editRow, fallbackChoices, fallbackLines, hermesLine, modelsSetting, removeRow, setFallback, setSlot, slotChoices, slotControls, slotNotes, slotOf, toModelsForm, unsetLabel } from '../public/models-form.ts'
 import type { ModelsRead } from '../public/models-form.ts'
-import { choiceField } from '../public/modelsview.ts'
+import { choiceField, slotNoteElements } from '../public/modelsview.ts'
 import { installFakeBrowser } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
 
@@ -168,4 +168,18 @@ test('the Models card says beside the registry what a Built-in row is', async ()
   const note = /<p id="models-builtin-note" class="hint">([^<]+)<\/p>/.exec(card)?.[1] ?? ''
   assert.equal(note, 'Built-in: ships with Pit View and cannot be edited or removed, because the pinned fallback and the slot defaults depend on it; a custom row may restate it exactly.')
   assert.ok(card.indexOf('id="models-builtin-note"') < card.indexOf('id="models-registry"'))
+})
+
+test('the review primary\'s notes put what a tandem start would use on a line of its own, between what a start would use and the amber notice', () => {
+  const fake = installFakeBrowser((async () => new Response('{}')) as typeof fetch)
+  try {
+    const notes = { note: 'What it reads.', uses: 'A start uses: Opus (Claude Code), from the review slot', tandem: 'A tandem start uses: Primary: Opus (Claude Code), from the review slot · Secondary: gpt-6.1-terra (Codex), the tandem launcher\'s default', notice: 'Why not.' }
+    const lines = slotNoteElements(notes) as unknown as FakeElement[]
+    assert.deepEqual(lines.map((line) => [line.className, line.textContent]), [
+      ['hint', 'What it reads.'], ['hint mono', notes.uses], ['hint mono', notes.tandem], ['hint warn-text', 'Why not.'],
+    ])
+    assert.equal(slotNoteElements({ ...notes, tandem: null }).length, 3)
+  } finally {
+    fake.restore()
+  }
 })

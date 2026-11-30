@@ -427,6 +427,18 @@ test('a sweep the owner starts reads the sweep slot, with a per-run override and
   }
 })
 
+test('the sweep drawer\'s start offers a Hermes model while Hermes can run, as the server reads the profile', async () => {
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { sweep: 'opus' } } }, { hermesKey: true })
+  try {
+    await fetch(`${h.base}/api/models`)
+    const start = (await (await fetch(`${h.base}/api/view`)).json() as View).sweeps.start
+    assert.deepEqual(start.choice?.picks.filter((pick) => pick.runner === 'hermes').map((pick) => [pick.id, pick.disabled]), [['deepseek-flash', null], ['kimi-code', null], ['qwen-coder-flash', null]])
+    assert.equal(start.choice?.byRunner.hermes?.posts.kind, 'nothing')
+  } finally {
+    await h.cleanup()
+  }
+})
+
 test('GET /api/models also says what a tandem start and a sweep start would use', async () => {
   const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-terra'], sweep: 'gpt-6.1-sol' } } })
   try {
