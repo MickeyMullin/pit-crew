@@ -199,16 +199,28 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
   }
 
   // the parts that change without a rebuild: the command for the chosen runner, the error line, and the buttons while a request is on its way
+  // the start's confirmation keeps the start settled against the sweep's start as it is now (settledSweepStart): a pick it stopped offering, and a runner only that pick gave, are dropped from what it holds, so the radios, the model select, and a later pick or runner change all start from what Start sends, and a pick offered again later is not taken back silently. It is replaced only when the settled start differs, while no request is on its way
+  const settleConfirm = (view: SweepsView | null): void => {
+    if (confirm?.type !== 'start' || busy || view === null) return
+    const settled = settledSweepStart(view.start, confirm.runner, confirm.model)
+    if (settled.runner !== confirm.runner || settled.model !== confirm.model) confirm = { type: 'start', ...settled }
+  }
+
   const paintConfirm = (): void => {
     const view = sweeps()
+    settleConfirm(view)
+    const shownStart = view !== null && confirm?.type === 'start' ? sweepConfirmModel(view.start, confirm.runner, confirm.model) : null
     const command = root.querySelector<HTMLElement>('[data-confirm="command"]')
-    if (command !== null && view !== null && confirm?.type === 'start') setText(command, sweepConfirmModel(view.start, confirm.runner, confirm.model).command)
+    if (command !== null && shownStart !== null) setText(command, shownStart.command)
     const modelLine = root.querySelector<HTMLElement>('[data-confirm="model"]')
-    if (modelLine !== null && view !== null && confirm?.type === 'start') setText(modelLine, sweepConfirmModel(view.start, confirm.runner, confirm.model).model)
+    if (modelLine !== null && shownStart !== null) setText(modelLine, shownStart.model)
+    // the radios and the model select follow the settled start, the one Start sends, never a pick the start stopped offering
     for (const input of root.querySelectorAll<HTMLInputElement>('input[name="sweep-runner"]')) {
-      const wanted = confirm?.type === 'start' && confirm.runner === input.value
+      const wanted = shownStart !== null && shownStart.runner === input.value
       if (input.checked !== wanted) input.checked = wanted
     }
+    const modelPicker = root.querySelector<HTMLSelectElement>('#sweep-model')
+    if (modelPicker !== null && shownStart !== null && modelPicker.value !== shownStart.pick) modelPicker.value = shownStart.pick
     const line = root.querySelector<HTMLElement>('#sweep-error')
     if (line !== null) setText(line, error)
     const cancel = byKey('confirm-cancel') as HTMLButtonElement | null

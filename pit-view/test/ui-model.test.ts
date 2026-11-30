@@ -123,5 +123,7 @@ test('drawer.ts draws a Model fact in the start and the action confirmations, an
 test('sweepdrawer.ts draws a Model fact in the sweep confirmation, and repaints it when the runner choice changes', async () => {
   const source = await publicFile('sweepdrawer.ts')
   assert.match(source, /\['Runner', runner\], \['Model', h\('span', \{ 'data-confirm': 'model' \}, model\.model\)\]/)
-  assert.match(source, /setText\(modelLine, sweepConfirmModel\(view\.start, confirm\.runner, confirm\.model\)\.model\)/)
+  // the repaint reads the confirmation model once, after the confirmation settled what it holds, and the line takes its model
+  assert.match(source, /const shownStart = view !== null && confirm\?\.type === 'start' \? sweepConfirmModel\(view\.start, confirm\.runner, confirm\.model\) : null/)
+  assert.match(source, /setText\(modelLine, shownStart\.model\)/)
 })

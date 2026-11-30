@@ -364,9 +364,22 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       confirmActions(ask.confirm, caution ? 'caution' : 'primary', () => void doAction()))
   }
 
+  // a start's confirmation keeps the start settled against the options as they are now (settledStart): a pick the start stopped offering, and a runner only that pick gave, are dropped from what it holds, so the radios, the model select, and a later pick or runner change all start from what Start sends, and a pick offered again later is not taken back silently. It is replaced only when the settled start differs, while no request is on its way
+  const settleConfirm = (): void => {
+    if (confirm?.type !== 'start' || busy) return
+    const cell = latest()
+    const option = cell === null ? undefined : optionOf(cell, confirm.kind)
+    if (cell === null || option === undefined) return
+    const settled = settledStart(option, cell.action.runner, confirm.runner, confirm.model)
+    if (settled.runner === confirm.runner && settled.model === confirm.model) return
+    const { model: _, ...rest } = confirm
+    confirm = { ...rest, ...settled }
+  }
+
   // the parts of the confirmation that change without a rebuild: the command for the chosen
   // runner, the error line and the buttons while a request is on its way
   const paintConfirm = (): void => {
+    settleConfirm()
     const model = current()
     const command = root.querySelector<HTMLElement>('[data-confirm="command"]')
     if (command !== null && model?.confirm != null) setText(command, model.confirm.command)
@@ -379,10 +392,13 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (effect !== null && model?.actionAsk != null) setText(effect, model.actionAsk.effect)
     const picker = root.querySelector<HTMLSelectElement>('#drawer-reviewer')
     if (picker !== null && model?.actionAsk != null && picker.value !== model.actionAsk.reviewer) picker.value = model.actionAsk.reviewer
+    // the radios and the model select follow the settled start, the one Start sends, never a pick the start stopped offering
     for (const input of root.querySelectorAll<HTMLInputElement>('input[name="drawer-runner"]')) {
-      const wanted = confirm?.type === 'start' && confirm.runner === input.value
+      const wanted = model?.confirm != null && model.confirm.runner === input.value
       if (input.checked !== wanted) input.checked = wanted
     }
+    const modelPicker = root.querySelector<HTMLSelectElement>('#drawer-model')
+    if (modelPicker !== null && model?.confirm != null && modelPicker.value !== model.confirm.pick) modelPicker.value = model.confirm.pick
     const comments = root.querySelector<HTMLInputElement>('input[name="drawer-comments"]')
     if (comments !== null) {
       const wanted = model?.confirm?.commentsCheck?.checked === true
