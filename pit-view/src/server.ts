@@ -23,7 +23,7 @@ import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHerm
 import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
 import { commandRunner, createGh, fetchViewerLogin } from './github.ts'
 import type { Runner, WriteLimits } from './github.ts'
-import { deriveLastReadings, latestReviewsOf, markedStack } from './derive.ts'
+import { deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
 import { chooseExtraInstructions, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, LaunchError, notOffered, procsFrom, relevancyPromptOf, runView, startKinds, startOptions, systemFs, systemSpawn, updateRequest, withExtraInstructions } from './launcher.ts'
 import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, Spawn, StartKind } from './launcher.ts'
 import { modelsSaveProblem, modelsView } from './models.ts'
@@ -36,6 +36,8 @@ import type { Deliver } from './notify.ts'
 import { createPoller, systemTimers } from './poller.ts'
 import type { Patch, Poller, Timers } from './poller.ts'
 import { listPrReports, readReport, ReportReadError } from './reports.ts'
+import { createReportSweeper, openReportStore } from './reportstore.ts'
+import type { IngestContext, ReportStore } from './reportstore.ts'
 import type { ReportReadErrorCode } from './reports.ts'
 import { clearCookie, createSignIn, githubEndpoints, loopbackNames, openLoopback, sessionCookieName, stateCookieName } from './signin.ts'
 import type { OAuthEndpoints } from './signin.ts'
@@ -121,6 +123,8 @@ export type PitServer = {
   scheduler: Scheduler
   // the auto-review log, in the cache file; null only when a test turned it off
   autoLog: AutoReviewLog | null
+  // the stored reports, in the cache file too (section 10 of DESIGN.md, Report storage)
+  reports: ReportStore
   // the token this start injected into its pages
   token: string
   // closes the streams, fails a running cycle, stops watching runs (which keep going), stops
@@ -409,6 +413,42 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const autoLog = options.autoReviewLog === false ? null : openAutoReviewLog({ db: cache.db, clock })
   // what reached the notifier, a table of its own in the cache file too
   const notifications = openNotifications({ db: cache.db, clock })
+  // the stored reports, and their weekly sweep (section 10 of DESIGN.md, Report storage)
+  const reports = openReportStore({ db: cache.db, clock, home, log })
+  const reportSweeper = createReportSweeper({ cache, clock, timeZone: options.timeZone, log })
+  // what an ingest knows of a repository's PRs, read from the cache once per ingest: the open rows, the closed search with each PR's closing time, and a PR the cache still holds
+  const reportContext = (repo: string): IngestContext => {
+    const config = effective()
+    const view = cache.readView(repo)
+    const open = new Map(view.open.map((row) => [row.number, row.pr]))
+    const closed = new Map((view.closed?.result.prs ?? []).map((pr) => [pr.number, pr]))
+    return {
+      repo,
+      reportsDir: expandHome(config.reportsDir, home),
+      facts: (number) => {
+        const pr = open.get(number)
+        if (pr !== undefined) return { state: 'open', closedAt: null, own: isMine(pr, config), headRef: pr.headRefName }
+        const gone = closed.get(number)
+        if (gone !== undefined) return { state: 'closed', closedAt: gone.closedAt, own: isMine(gone, config), headRef: gone.headRefName }
+        const cached = cache.readPr(repo, number)
+        if (cached !== null) return { state: cached.state, closedAt: null, own: isMine(cached.pr, config), headRef: cached.pr.headRefName }
+        return { state: 'unknown', closedAt: null, own: false, headRef: null }
+      },
+    }
+  }
+  // the files in reportsDir newer than what is stored, imported at server start and at the start of every refresh cycle; a failure is logged and stops nothing
+  const importReports = async (): Promise<void> => {
+    try {
+      await reports.importFiles(reportContext(effective().repo))
+    } catch (error) {
+      log(`reports: cannot import from ${effective().reportsDir}: ${messageOf(error)}`)
+    }
+  }
+  // what the cache says now of a repository's PRs, closing times set and cleared on the stored reports; removed are the PRs a cycle found gone from the open list
+  const syncReportStates = (repo: string, removed: readonly number[]): void => {
+    const view = cache.readView(repo)
+    reports.syncPrStates(repo, { open: view.open.map((row) => row.number), closed: (view.closed?.result.prs ?? []).map((pr) => ({ number: pr.number, closedAt: pr.closedAt })), gone: removed })
+  }
   const clients = createClients()
   const streams = new Set<ServerResponse>()
   // the streams opened through the proxy, with the cookies they were opened with: each ends once its session is no longer good
@@ -457,11 +497,17 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     emit: broadcast,
     log,
     pageSize: options.pageSize,
-    // only when gh's config named no account: asked at the first cycle, never at startup
+    // the start of every refresh cycle, before its first GitHub call: the reports folder is imported (section 10 of DESIGN.md, Report storage); then, only when gh's config named no account, the viewer is asked for at the first cycle, never at startup
     beforeCycle: async () => {
+      await importReports()
       if (effective().viewer !== '') return
       ghLogin = await fetchViewerLogin(gh)
       poller.identityChanged()
+    },
+    // a finished cycle has read which PRs are open and which closed, so the stored reports' closing times follow it; only then does a weekly sweep that is due run, and only on the repository the cycle refreshed, so a PR that reopened is never swept on a stale closing time. This is the one place the sweep runs
+    afterCycle: (finished, removed) => {
+      syncReportStates(finished.repo, removed)
+      reportSweeper.check(finished.repo)
     },
   })
 
@@ -499,6 +545,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       updates.change(run)
       if (schedulerRef === null) recovered.set(`run-${run.id}`, { kind: 'run', session: run })
       else schedulerRef.sessionChanged('run', run)
+    },
+    // a run's end, recovery's included: its result.json and the report it names become stored reports
+    onSettled: async (run) => {
+      await reports.ingestRun(run, reportContext(run.repo))
     },
     line,
     log,
@@ -555,6 +605,14 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     await sweepLauncher.recover()
   } catch (error) {
     log(`sweeps: recovery failed: ${messageOf(error)}`)
+  }
+
+  // at server start, before anything reads the stored reports: the folder is imported and the closing times follow the cache; local only, no GitHub call. No sweep runs here: the cached states may be stale, so a sweep the server was not running for waits for the first finished cycle
+  await importReports()
+  try {
+    syncReportStates(effective().repo, [])
+  } catch (error) {
+    log(`reports: cannot read the PRs' states: ${messageOf(error)}`)
   }
 
   const scheduler = createScheduler({
@@ -780,6 +838,15 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     }
   }
 
+  // a post the dashboard made is on its run or its sweep first; the stored report's copy of it follows, and a failure there is logged and changes nothing about the post
+  const recordStoredPost = (write: () => void): void => {
+    try {
+      write()
+    } catch (error) {
+      log(`reports: cannot record a post on the stored report: ${messageOf(error)}`)
+    }
+  }
+
   const actions = createActions({
     cache,
     posts,
@@ -791,14 +858,23 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     reportsFolder: () => expandHome(effective().reportsDir, home),
     tempFolder: tmpdir(),
     markPost: (id, posting) => launcher.markPost(id, posting),
-    recordPost: (id, posted) => runView(launcher.recordPost(id, posted)),
+    recordPost: (id, posted) => {
+      const run = launcher.recordPost(id, posted)
+      recordStoredPost(() => reports.recordRunPost(id, posted))
+      return runView(run)
+    },
     // the mark goes into memory too, unannounced as a run's is, so the sweep's next view shows a post that may have landed
     markSweepPost: (id, number, posting) => {
       sweepLauncher.markRowPost(id, number, posting)
       const sweep = cache.getSweep(id)
       if (sweep !== null) sweeps.set(sweep)
     },
-    recordSweepPost: (id, number, posted) => sweepView(sweepLauncher.recordRowPost(id, number, posted)),
+    recordSweepPost: (id, number, posted) => {
+      const sweep = sweepLauncher.recordRowPost(id, number, posted)
+      const hash = sweep.rowReports?.[String(number)]?.hash
+      if (hash !== undefined) recordStoredPost(() => reports.recordRowPost(sweep.repo, number, hash, posted))
+      return sweepView(sweep)
+    },
     log,
   })
 
@@ -1279,7 +1355,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     cache.close()
   }
 
-  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, token, close }
+  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, token, close }
 }
 
 export type Runtime = { instance: string, port: number, configPath: string, cachePath: string, stateDir: string }
