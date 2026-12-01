@@ -1198,12 +1198,12 @@ const saveConfig = async (h: Harness, patch: (stored: Config) => Config): Promis
   assert.equal(saved.status, 200, await saved.text())
 }
 
-test('a sweep records the models it ran on with each row\'s report, so the scan still refuses a report naming a slot model after its entry leaves the registry, and the agent settings\' model after that setting changes', async () => {
+test('a scheduled --no-post sweep records the models it ran on with each row\'s report, so the scan still refuses a report naming a slot model after its entry leaves the registry, and the agent settings\' model after that setting changes', async () => {
   const report = reportText(head114, 'No actionable findings. A second look by tern-nightly-7 agreed.')
   const models = { registry: [{ id: 'tern-custom', runner: 'claude', provider: 'anthropic', model: 'tern-nightly-7' }], slots: { sweep: 'tern-custom' } }
   const slotted = await setup({}, { models })
   try {
-    // the sweep runs on the sweep slot's model, as a sweep the owner starts does
+    // an auto-origin sweep, with a slot choice injected into its start: Pit View offers no start of a scheduled sweep from a slot, so this drives the recording and the scan, not a path an owner can reach. A sweep started by hand records no row's report (DESIGN.md, Recording the models).
     const { id, child } = await reviewedSweep(slotted, { 114: report }, true, { choice: { source: 'slot', notice: null, id: 'tern-custom', provider: 'anthropic', model: 'tern-nightly-7' } })
     assert.ok(child.request.args.includes('tern-nightly-7'), JSON.stringify(child.request.args))
     await child.result(noPostResult([row114()]))
