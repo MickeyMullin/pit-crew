@@ -1,6 +1,6 @@
 ---
 name: review-dependabot
-description: Review a Dependabot dependency bump, accounting for rebases and re-bumps of the same PR. Approves automatically when the bump has nothing above P3 and green CI. Add --no-post to write the report without posting anything, and --emit-json=<run-dir> to also write machine-readable progress and results to that directory.
+description: Review a Dependabot dependency bump, accounting for rebases and re-bumps of the same PR. Approves automatically when the bump has nothing above P3, without waiting for CI. Add --no-post to write the report without posting anything, and --emit-json=<run-dir> to also write machine-readable progress and results to that directory.
 ---
 
 # Review a Dependabot bump
