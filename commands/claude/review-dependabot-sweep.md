@@ -1,5 +1,5 @@
 ---
-description: "Sweep every open Dependabot PR in a repo: review each one, find the PRs that must land together, and end with one table of recommendations and a merge order. Approves only bumps with nothing above P3 and green CI; never merges or pushes. Add --no-post to write the report without posting anything, and --emit-json=<run-dir> to also write machine-readable progress and results to that directory."
+description: "Sweep every open Dependabot PR in a repo: review each one, find the PRs that must land together, and end with one table of recommendations and a merge order. Approves only bumps with nothing above P3, without waiting for CI; never merges or pushes. Add --no-post to write the report without posting anything, and --emit-json=<run-dir> to also write machine-readable progress and results to that directory."
 argument-hint: "[owner/repo] [PR numbers...] [--parallel N] [--force] [--no-post] [--emit-json=<run-dir>]"
 model: sonnet
 ---
