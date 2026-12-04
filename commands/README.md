@@ -7,6 +7,7 @@ The prompts in [`prompts/`](../prompts/) are agent-agnostic. This directory hold
 | Claude Code | `claude/<name>.md` | One flat markdown file per slash command | `~/.claude/commands/<name>.md` |
 | Hermes | `skills/<name>/SKILL.md` | A skill directory with YAML frontmatter | `~/.hermes/skills/pit-crew/<name>/` |
 | Codex (ChatGPT) | `skills/<name>/SKILL.md` | The same | `~/.codex/skills/<name>/` |
+| agy (Antigravity CLI and app) | `skills/<name>/SKILL.md` | The same | `~/.gemini/config/skills/<name>/` |
 
 Hermes, Codex, and agy (the Antigravity CLI) all read `SKILL.md` skill directories, so they share one source tree rather than each getting a near-identical copy to keep in sync. Claude Code needs its own, because its command files are flat markdown (with only a small frontmatter block for the picker's `description` and `argument-hint`) and they additionally load `claude-code-notes.md`, which is Claude Code–specific and does not apply to the others.
 
@@ -30,7 +31,7 @@ From the repo root:
 scripts/deploy-reviews.sh --install
 ```
 
-That renders every wrapper with `{{HOME}}` replaced, then installs for **each agent it finds on this machine**, backing up whatever was there first. An agent counts as found when its own directory exists — `~/.claude`, `~/.hermes/skills`, `~/.codex`. The run prints which agents it installed for and which it skipped, so a machine with only one of the three is a normal outcome, not an error.
+That renders every wrapper with `{{HOME}}` replaced, then installs for **each agent it finds on this machine**, backing up whatever was there first. An agent counts as found when its own directory exists — `~/.claude`, `~/.hermes/skills`, `~/.codex`, `~/.gemini/config`. The run prints which agents it installed for and which it skipped, so a machine with only one of the four is a normal outcome, not an error.
 
 To install for specific agents instead, name them:
 
@@ -51,13 +52,14 @@ If your directories are somewhere else, override the target per agent:
 | Claude Code | `CLAUDE_COMMANDS_TARGET` | `$HOME/.claude/commands` |
 | Hermes | `HERMES_SKILLS_TARGET` | `$HOME/.hermes/skills/pit-crew` |
 | Codex | `CODEX_SKILLS_TARGET` | `$HOME/.codex/skills` |
+| agy | `AGY_SKILLS_TARGET` | `$HOME/.gemini/config/skills` |
 
 `COMMANDS_TARGET` still works as an alias for `CLAUDE_COMMANDS_TARGET`.
 
 Verify what landed:
 
 ```bash
-grep -rl '{{HOME}}' ~/.claude/commands ~/.hermes/skills/pit-crew ~/.codex/skills 2>/dev/null && echo "unsubstituted placeholders remain" || echo ok
+grep -rl '{{HOME}}' ~/.claude/commands ~/.hermes/skills/pit-crew ~/.codex/skills ~/.gemini/config/skills 2>/dev/null && echo "unsubstituted placeholders remain" || echo ok
 ```
 
 This assumes the prompts are deployed to `$HOME/agents/prompts/`. If your checkout lives elsewhere, see `HOME_SUBSTITUTE` in the root README.
