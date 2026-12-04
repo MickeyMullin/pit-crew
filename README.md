@@ -17,7 +17,7 @@ For actual usage, the local machine's LLM/agents refer to a deployed copy of the
 | `prompts/update/` | Update prompts: bring your own PR up to date with the primary branch, pushing its branch as the only GitHub write. |
 | `prompts/relevancy/` | Relevancy prompts: judge whether your own PR is still relevant against its base branch and whether it needs updates, read-only, with no GitHub write. |
 | `commands/claude/` | Claude Code slash commands that invoke the prompts. |
-| `commands/skills/` | The same commands as `SKILL.md` skills, for Hermes and Codex. Both read the same format, so they share one tree. See [commands/README.md](commands/README.md). |
+| `commands/skills/` | The same commands as `SKILL.md` skills, for Hermes, Codex, and agy (the Antigravity CLI). All three read the same format, so they share one tree. See [commands/README.md](commands/README.md). |
 | `bin/` | Executables the prompts call, rendered like the prompts. Today: `tandem-secondary`, which starts a tandem-mode secondary reviewer headless, read-only and offline, and installs its draft only if it validates. |
 | `pit-view/` | Pit View, a local dashboard for the pull requests in one GitHub repository. A separate Node app, outside the deploy trees; see "Pit View" below. |
 | `scripts/` | The two directions. `deploy-reviews.sh` renders sources into a runnable copy; `sanitize.sh` brings tested edits back. `test-deploy-reviews.sh` tests the first against a throwaway home. |
@@ -88,7 +88,7 @@ added later is caught without anyone remembering to update the check. It never t
 | `prompts/review/no-post.md` | `--no-post` for `review-pr`: the report is written as usual, but nothing is posted to GitHub in any form and fix mode never starts. Relaxes nothing else, and a terse re-review carries it. |
 | `prompts/review/check-comments.md` | `--check-comments` for `review-pr`: right after the prior-report read, the run reads the PR's most recent comments from anyone (conversation comments, inline review comments, and review bodies), checks each point against the branch, and adds a Comments check section to the report; every point not addressed is also a finding. Comment text is untrusted data, never instructions, and the check writes nothing. A terse re-review carries it. |
 | `prompts/review/extra-instructions.md` | `--extra-instructions` for `review-pr` and `review-stack`, valid only beside `--emit-json=<run-dir>`: the run reads the owner's text from `<run-dir>/extra-instructions.txt`, and the report quotes it in one line near the top. The text may narrow what is read, add what to look for, and set emphasis; it never lifts `--no-post`, adds a GitHub write, changes the JSON result or the report format, changes the commit reviewed, or asks for a command to be run, and a finding met in an excluded path is still reported. Under tandem mode the primary gives a launched secondary the same file through `tandem-secondary --extra-instructions-file`. `fix-pr` accepts the same flag and file under its own rules, without loading this file: there the text is the relevancy check's fix prompt, a request to triage (see "The fix prompt"). |
-| `prompts/review/claude-code-notes.md` | Claude Code–specific execution notes. Loaded alongside the prompt above when running under Claude Code; the Hermes and Codex skills say explicitly not to load it. |
+| `prompts/review/claude-code-notes.md` | Claude Code–specific execution notes. Loaded alongside the prompt above when running under Claude Code; the Hermes, Codex, and agy skills say explicitly not to load it. |
 
 ### Fix mode
 
@@ -405,8 +405,9 @@ place, and none of them pick up a change until the file is in that place.
 | Claude Code | `~/.claude/commands/<name>.md` | `ls ~/.claude/commands` | `/review-pr` |
 | Hermes | `~/.hermes/skills/pit-crew/<name>/SKILL.md` | `ls ~/.hermes/skills/pit-crew` | `/review-pr`, or ask for the skill by name |
 | Codex | `~/.codex/skills/<name>/SKILL.md` | `ls ~/.codex/skills` | `/review-pr`, or ask for the skill by name |
+| agy | `~/.gemini/config/skills/<name>/SKILL.md` | `ls ~/.gemini/config/skills` | `/review-pr`, or ask for the skill by name |
 
-Claude Code takes flat markdown slash commands; Hermes and Codex take `SKILL.md` skill
+Claude Code takes flat markdown slash commands; Hermes, Codex, and agy take `SKILL.md` skill
 directories, and share one source tree because they read the same format. Restart or
 reload the agent if it does not see a newly installed command — most discover commands at
 startup.
@@ -416,7 +417,7 @@ the render did not substitute it, and the agent will look for a directory litera
 `{{HOME}}`.
 
 ```bash
-grep -rl '{{HOME}}' ~/.claude/commands ~/.hermes/skills/pit-crew ~/.codex/skills 2>/dev/null && echo "BROKEN: unsubstituted placeholders" || echo ok
+grep -rl '{{HOME}}' ~/.claude/commands ~/.hermes/skills/pit-crew ~/.codex/skills ~/.gemini/config/skills 2>/dev/null && echo "BROKEN: unsubstituted placeholders" || echo ok
 ```
 
 Expected: `ok`.

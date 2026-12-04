@@ -23,7 +23,7 @@ script="$repo_root/scripts/deploy-reviews.sh"
 
 # Overrides from the caller's environment would send installs somewhere real.
 unset HOME_SUBSTITUTE DEPLOY_DIR BACKUP_DIR COMMANDS_TARGET \
-  CLAUDE_COMMANDS_TARGET HERMES_SKILLS_TARGET CODEX_SKILLS_TARGET
+  CLAUDE_COMMANDS_TARGET HERMES_SKILLS_TARGET CODEX_SKILLS_TARGET AGY_SKILLS_TARGET
 
 tmp="${TMPDIR:-/tmp}"
 scratch="$(mktemp -d "${tmp%/}/test-deploy-reviews.XXXXXX")"
@@ -226,6 +226,21 @@ run --install=codex
 expect_status 1
 expect_err "error: codex was named explicitly"
 if [[ ! -e "$root/deploy" && ! -e "$home/agents" ]]; then pass; else fail "files were written before the refusal"; fi
+
+fresh_case "agy installs the shared skills beside its own, and only when it is there"
+mkdir -p "$home/.gemini/config/skills/owner-skill"
+echo own > "$home/.gemini/config/skills/owner-skill/SKILL.md"
+run --install=agy
+expect_status 0
+if [[ -f "$home/.gemini/config/skills/review-pr/SKILL.md" ]]; then pass; else fail "agy's review-pr skill was not installed"; fi
+if grep -qF "$home/agents/prompts/review/review-pr.md" "$home/.gemini/config/skills/review-pr/SKILL.md"; then pass; else fail "agy's skill does not name the rendered prompt"; fi
+if [[ "$(cat "$home/.gemini/config/skills/owner-skill/SKILL.md")" == own ]]; then pass; else fail "agy's own skill was touched"; fi
+if [[ ! -e "$home/.claude/commands/review-pr.md" ]]; then pass; else fail "--install=agy installed for Claude too"; fi
+
+fresh_case "explicit agy that is absent"
+run --install=agy
+expect_status 1
+expect_err "error: agy was named explicitly"
 
 fresh_case "hand-edited deploy/ is refused"
 run --install

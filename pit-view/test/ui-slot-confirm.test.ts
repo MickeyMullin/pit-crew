@@ -40,7 +40,7 @@ const rowOf = (agent: AgentCell): OpenRow => ({
   headRef: 'feat/x', baseRef: 'main', primaryBase: true, headOid: '755b78b', headSha: '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7', merge: { state: 'needsReview', label: 'Needs review' }, issues: [], agent,
 } as unknown as OpenRow)
 
-const confirmOf = (cell: AgentCell, kind: 'default' | 'tandem', runner: 'claude' | 'codex' | 'hermes', model?: string) =>
+const confirmOf = (cell: AgentCell, kind: 'default' | 'tandem', runner: 'claude' | 'codex' | 'hermes' | 'agy', model?: string) =>
   drawerModel({ row: rowOf(cell), open: true, runs: { state: 'loading' }, reports: { state: 'loading' }, confirm: { type: 'start', kind, runner, ...(model === undefined ? {} : { model }) }, people: [] } as DrawerInput).confirm
 
 test('a review start\'s confirmation opens on the review slot\'s runner and names its model, its runner, and that it comes from the slot; another runner chosen there is named as a per-run override', async () => {
@@ -118,6 +118,9 @@ test('the confirmation\'s model picker lists every registry model, each disabled
     ['deepseek-flash', 'deepseek-flash (Hermes, ~deepseek/deepseek-flash-latest): Hermes is unavailable', true],
     ['kimi-code', 'kimi-code (Hermes, moonshotai/kimi-k2.7-code): Hermes is unavailable', true],
     ['qwen-coder-flash', 'qwen-coder-flash (Hermes, qwen/qwen3-coder-flash): Hermes is unavailable', true],
+    ['gemini-4-neon-medium', 'gemini-4-neon-medium (Antigravity, gemini-4-neon-medium)', false],
+    ['gemini-4-carbon-medium', 'gemini-4-carbon-medium (Antigravity, gemini-4-carbon-medium)', false],
+    ['gemini-4-hydrogen-medium', 'gemini-4-hydrogen-medium (Antigravity, gemini-4-hydrogen-medium)', false],
   ])
   assert.equal(opened?.pick, '')
   // picking a model sets its runner; picking the first entry again goes back to the runner's own model; a disabled model is no pick
@@ -132,6 +135,16 @@ test('the confirmation\'s model picker lists every registry model, each disabled
   const body = (model?: string) => JSON.parse(startRequest(113, 'default', 'codex', scenario.repo, scenario.viewer, 't', false, undefined, false, undefined, model).init.body ?? '{}') as Record<string, unknown>
   assert.equal(body('gpt-6.1-sol').model, 'gpt-6.1-sol')
   assert.equal('model' in body(), false)
+})
+
+test('a picked agy model runs review only: the confirmation shows Antigravity, its --no-post command, and its post line, and Start sends the model', async () => {
+  const cell = await cellOf(config({ models: { slots: { review: ['opus', 'gpt-6.1-terra'] } } }))
+  const option = cell.starts.find((start) => start.kind === 'default')!
+  assert.deepEqual(pickModel(option, 'claude', 'gemini-4-neon-medium'), { runner: 'agy', model: 'gemini-4-neon-medium' })
+  const ask = confirmOf(cell, 'default', 'agy', 'gemini-4-neon-medium')
+  assert.deepEqual([ask?.runner, ask?.runnerLabel, ask?.model, ask?.command, ask?.effectKind], ['agy', 'Antigravity', 'gemini-4-neon-medium (Antigravity), a per-run override', '/review-pr 113 --no-post', 'nothing'])
+  const body = JSON.parse(startRequest(113, 'default', 'agy', scenario.repo, scenario.viewer, 't', false, undefined, false, undefined, 'gemini-4-neon-medium').init.body ?? '{}') as Record<string, unknown>
+  assert.deepEqual([body.runner, body.model], ['agy', 'gemini-4-neon-medium'])
 })
 
 test('with Hermes available a picked Hermes model runs review only: the confirmation shows Hermes, its --no-post command, and its post line', async () => {

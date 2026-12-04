@@ -28,9 +28,11 @@
 #   claude  ~/.claude/commands/<name>.md          CLAUDE_COMMANDS_TARGET
 #   hermes  ~/.hermes/skills/pit-crew/<name>/     HERMES_SKILLS_TARGET
 #   codex   ~/.codex/skills/<name>/               CODEX_SKILLS_TARGET
+#   agy     ~/.gemini/config/skills/<name>/       AGY_SKILLS_TARGET
 #
-# Claude Code reads a directory of flat markdown slash commands; Hermes and Codex
-# both read SKILL.md skill directories, so those two share one source tree. A bare
+# Claude Code reads a directory of flat markdown slash commands; Hermes, Codex,
+# and agy (the Antigravity CLI) all read SKILL.md skill directories, so those
+# three share one source tree. A bare
 # --install installs for every agent whose directory exists on this machine and
 # says which ones it skipped; --install=<agent>[,<agent>] is explicit and fails if
 # a named agent is not there.
@@ -96,16 +98,18 @@ esac
 # at paths it does not have. The two always match unless an env var overrides one.
 #
 # form=flat   a directory of *.md slash commands (Claude Code)
-# form=skills a directory of <name>/SKILL.md skill directories (Hermes, Codex)
+# form=skills a directory of <name>/SKILL.md skill directories (Hermes, Codex, agy)
 #
 # Hermes is namespaced under a pit-crew/ directory because it discovers SKILL.md
 # at any depth and treats the directory above a skill as its category -- so the
 # extra level both groups these skills and keeps uninstalling them to one `rm -r`.
-# Codex takes its skills at the top level, beside its own, so it gets no wrapper.
+# Codex takes its skills at the top level, beside its own, so it gets no wrapper,
+# and so does agy, which expands /<name> to the global skill of that name.
 agents="\
 claude|commands/claude|${CLAUDE_COMMANDS_TARGET:-${COMMANDS_TARGET:-$home_substitute/.claude/commands}}|flat|CLAUDE_COMMANDS_TARGET
 hermes|commands/skills|${HERMES_SKILLS_TARGET:-$home_substitute/.hermes/skills/pit-crew}|skills|HERMES_SKILLS_TARGET
-codex|commands/skills|${CODEX_SKILLS_TARGET:-$home_substitute/.codex/skills}|skills|CODEX_SKILLS_TARGET"
+codex|commands/skills|${CODEX_SKILLS_TARGET:-$home_substitute/.codex/skills}|skills|CODEX_SKILLS_TARGET
+agy|commands/skills|${AGY_SKILLS_TARGET:-$home_substitute/.gemini/config/skills}|skills|AGY_SKILLS_TARGET"
 
 agent_field() {
   # agent_field <name> <1-based field>; prints nothing if the agent is unknown.
@@ -113,7 +117,7 @@ agent_field() {
 }
 
 # An agent counts as present when the PARENT of its target exists: ~/.claude for
-# Claude, ~/.hermes/skills for Hermes, ~/.codex for Codex. The target itself may
+# Claude, ~/.hermes/skills for Hermes, ~/.codex for Codex, ~/.gemini/config for agy. The target itself may
 # legitimately not exist yet -- it is ours to create -- but its parent is the
 # agent's own directory, and creating that would be inventing an install.
 agent_present() {
@@ -329,7 +333,7 @@ install_flat() {
   done
 }
 
-# Install <name>/SKILL.md skill directories (Hermes's and Codex's form). The whole
+# Install <name>/SKILL.md skill directories (Hermes's, Codex's, and agy's form). The whole
 # directory is copied, not just SKILL.md, so a skill that later grows scripts/ or
 # references/ beside it installs without this needing to be taught about them.
 install_skills() {

@@ -29,7 +29,7 @@ test('a built-in row is read-only text marked built-in, and a custom row edits a
   assert.match(builtIn.textContent, /Built-in/)
   const custom = fake(registryRow(form.registry[builtInEntries.length]!, builtInEntries.length, false, handlers))
   assert.equal(custom.querySelectorAll('input').length, 3)
-  assert.deepEqual(custom.querySelectorAll('option').map((option) => option.getAttribute('value')), ['claude', 'codex', 'hermes'])
+  assert.deepEqual(custom.querySelectorAll('option').map((option) => option.getAttribute('value')), ['claude', 'codex', 'hermes', 'agy'])
   const [id, provider, model] = custom.querySelectorAll('input') as [FakeElement, FakeElement, FakeElement]
   typeInto(id, 'other')
   typeInto(provider, 'openrouter')

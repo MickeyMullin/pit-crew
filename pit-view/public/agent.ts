@@ -13,7 +13,7 @@ export type { AgentCell, AgentResult, PostForm, RunnerModels, RunnerName, RunVie
 export const runnerNames: readonly RunnerName[] = ['claude', 'codex']
 
 // every runner a run can have, since the drawer names the runner of any run in its history; only claude and codex are offered as a start
-export const runnerLabels: Readonly<Record<RunRunner, string>> = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes' }
+export const runnerLabels: Readonly<Record<RunRunner, string>> = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes', agy: 'Antigravity' }
 
 // the progress bar's labels, in the order the steps run. fix-pr records the same five slots with
 // meanings of its own (section 8, the fix command); every other command's are a review's
@@ -184,7 +184,7 @@ export const cellModel = (cell: AgentCell, number: number, nowMs: number, merge 
   }
 }
 
-// the command as the runner receives it (Pit View adds --emit-json): a slash for Claude and Hermes, a
+// the command as the runner receives it (Pit View adds --emit-json): a slash for Claude, Hermes, and agy, a
 // dollar sign for Codex
 export const commandLine = (option: Pick<StartOption, 'command' | 'args'>, runner: RunRunner): string =>
   `${runner === 'codex' ? '$' : '/'}${[option.command, ...option.args].join(' ')}`

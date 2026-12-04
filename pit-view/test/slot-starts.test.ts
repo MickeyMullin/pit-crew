@@ -347,7 +347,7 @@ test('a model picked on a tandem\'s confirmation is a per-run override of its pr
     const same = await started(h, await start(h, 106, { kind: 'tandem', runner: 'claude', model: 'opus' }))
     assert.deepEqual([same.model, same.role.choice], ['opus', 'slot'])
     const before = h.launch.children.length
-    for (const body of [{ runner: 'claude', model: 'gpt-6.1-sol' }, { runner: 'codex', model: 'gpt-6.1-sol' }, { model: 'kimi-code' }]) {
+    for (const body of [{ runner: 'claude', model: 'gpt-6.1-sol' }, { runner: 'codex', model: 'gpt-6.1-sol' }, { model: 'kimi-code' }, { runner: 'agy', model: 'gemini-4-neon-medium' }, { runner: 'claude', model: 'gemini-4-neon-medium' }]) {
       const refused = await start(h, 116, { kind: 'tandem', ...body })
       assert.equal(refused.status, 400, JSON.stringify(body))
     }
@@ -358,6 +358,7 @@ test('a model picked on a tandem\'s confirmation is a per-run override of its pr
       ['sonnet', null], ['opus', null],
       ['gpt-6.1-terra', 'a review in tandem runs its primary on Claude only'], ['gpt-6.1-sol', 'a review in tandem runs its primary on Claude only'],
       ['deepseek-flash', 'a review in tandem runs its primary on Claude only'], ['kimi-code', 'a review in tandem runs its primary on Claude only'], ['qwen-coder-flash', 'a review in tandem runs its primary on Claude only'],
+      ['gemini-4-neon-medium', 'a review in tandem runs its primary on Claude only'], ['gemini-4-carbon-medium', 'a review in tandem runs its primary on Claude only'], ['gemini-4-hydrogen-medium', 'a review in tandem runs its primary on Claude only'],
     ])
     assert.equal(picks.find((pick) => pick.id === 'sonnet')?.text, 'Sonnet (Claude Code), a per-run override')
     assert.equal(picks.find((pick) => pick.id === 'opus')?.text, 'Opus (Claude Code), from the review slot')
@@ -373,14 +374,29 @@ test('a single-runner start offers every registry model as a per-run override, d
     assert.deepEqual(picks.map((pick) => [pick.id, pick.runner, pick.disabled]), [
       ['sonnet', 'claude', null], ['opus', 'claude', null], ['gpt-6.1-terra', 'codex', null], ['gpt-6.1-sol', 'codex', null],
       ['deepseek-flash', 'hermes', 'Hermes is unavailable'], ['kimi-code', 'hermes', 'Hermes is unavailable'], ['qwen-coder-flash', 'hermes', 'Hermes is unavailable'],
+      ['gemini-4-neon-medium', 'agy', null], ['gemini-4-carbon-medium', 'agy', null], ['gemini-4-hydrogen-medium', 'agy', null],
     ])
     assert.equal(picks.find((pick) => pick.id === 'gpt-6.1-sol')?.label, 'gpt-6.1-sol (Codex, gpt-6.1-sol)')
+    assert.equal(picks.find((pick) => pick.id === 'gemini-4-carbon-medium')?.label, 'gemini-4-carbon-medium (Antigravity, gemini-4-carbon-medium)')
     const codex = await started(gone, await start(gone, 113, { kind: 'default', runner: 'codex', model: 'gpt-6.1-sol' }))
     assert.deepEqual([codex.command, codex.model, codex.role.choice], ['codex', 'gpt-6.1-sol', 'override'])
     const refused = await start(gone, 106, { kind: 'default', runner: 'hermes', model: 'kimi-code' })
     assert.equal(refused.status, 400)
     assert.match(String(refused.body.error), /^Hermes is unavailable: the Hermes profile's \.env/)
     assert.equal(gone.launch.children.length, 1)
+    // an agy model needs no key, so it starts whether or not Hermes can: a review-only agy run on the entry's model, recorded with the entry's id and provider
+    const agy = await started(gone, await start(gone, 106, { kind: 'default', runner: 'agy', model: 'gemini-4-hydrogen-medium' }))
+    assert.deepEqual([agy.runner, agy.command, agy.model, agy.role.id, agy.role.runner, agy.role.provider, agy.role.choice], ['agy', 'agy', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-medium', 'agy', 'google', 'override'])
+    assert.deepEqual([agy.file.id, agy.file.runner, agy.file.provider, agy.file.model], ['gemini-4-hydrogen-medium', 'agy', 'google', 'gemini-4-hydrogen-medium'])
+    assert.ok(agy.args.includes('--no-post'))
+    const child = gone.launch.children.at(-1) as FakeChild
+    assert.match(child.request.args[1] ?? '', /^\/review-pr 106 --no-post --emit-json=\//)
+    // an agy model named on another runner's start, and an agy start naming another runner's model, are refused before any run exists
+    for (const body of [{ runner: 'codex', model: 'gemini-4-neon-medium' }, { runner: 'agy', model: 'opus' }, { runner: 'agy' }]) {
+      const wrong = await start(gone, 116, { kind: 'default', ...body })
+      assert.equal(wrong.status, 400, JSON.stringify(body))
+    }
+    assert.equal(gone.launch.children.length, 2)
   } finally {
     await gone.cleanup()
   }
@@ -429,7 +445,7 @@ test('a sweep the owner starts reads the sweep slot, with a per-run override and
     assert.equal(start.choice?.runner, 'claude')
     assert.equal(start.choice?.byRunner.claude?.text, 'Opus (Claude Code), from the Dependabot sweep slot')
     assert.equal(start.choice?.byRunner.codex?.text, 'gpt-6.1-terra (Codex), a per-run override')
-    assert.equal(start.choice?.picks.length, 7)
+    assert.equal(start.choice?.picks.length, 10)
     const slot = await startSweep(h, { runner: 'claude' })
     assert.deepEqual(Object.values(await sweepRole(h, slot)).slice(0, 2), ['claude', 'opus'])
     assert.deepEqual([(await sweepRole(h, slot)).role.choice, (await sweepRole(h, slot)).role.notice], ['slot', null])
@@ -446,6 +462,19 @@ test('a sweep the owner starts reads the sweep slot, with a per-run override and
     assert.equal(refused.status, 400)
   } finally {
     await h.cleanup()
+  }
+  // a sweep slot that names an agy model starts a review-only agy sweep on it, recorded as from the slot
+  const gemini = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { sweep: 'gemini-4-carbon-medium' } } })
+  try {
+    const start = (await (await fetch(`${gemini.base}/api/view`)).json() as View).sweeps.start
+    assert.equal(start.choice?.runner, 'agy')
+    assert.equal(start.choice?.byRunner.agy?.text, 'gemini-4-carbon-medium (Antigravity), from the Dependabot sweep slot')
+    assert.equal(start.choice?.byRunner.agy?.posts.kind, 'nothing')
+    const slot = await sweepRole(gemini, await startSweep(gemini, {}))
+    assert.deepEqual([slot.command, slot.model, slot.role.id, slot.role.provider, slot.role.choice], ['agy', 'gemini-4-carbon-medium', 'gemini-4-carbon-medium', 'google', 'slot'])
+    assert.ok((gemini.launch.children.at(-1) as FakeChild).request.args[1]?.includes('--no-post'))
+  } finally {
+    await gemini.cleanup()
   }
   const ghost = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { sweep: 'ghost' } } })
   try {

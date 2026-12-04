@@ -53,8 +53,12 @@ export type AutoReviewSettings = {
 export type RunnerName = 'claude' | 'codex'
 export const runnerNames: readonly RunnerName[] = ['claude', 'codex']
 
-// every runner a run can have been started with: hermes is never the configured default and starts only for a registry entry that names it (section 8 of DESIGN.md, The hermes runner)
-export type RunRunner = RunnerName | 'hermes'
+// every runner a run can have been started with: hermes and agy are never the configured default and start only for a registry entry that names them (section 8 of DESIGN.md, The hermes runner, The agy runner)
+export type RunRunner = RunnerName | 'hermes' | 'agy'
+
+// the runners that start only for a registry entry naming them, and only as reviews that post nothing
+export const registryRunners: readonly RunRunner[] = ['hermes', 'agy']
+export const isRegistryRunner = (runner: unknown): boolean => registryRunners.includes(runner as RunRunner)
 
 // the Hermes profile the hermes runner runs under, a folder of its own inside the owner's Hermes installation
 export const defaultHermesProfile = 'pitview'

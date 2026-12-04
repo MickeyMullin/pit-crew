@@ -5,7 +5,7 @@ import { closeSync, constants, openSync, watch as watchDir } from 'node:fs'
 import { chmod, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve, sep } from 'node:path'
 import type { Cache, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, Sweep, SweepChanges, SweepRowReport } from './cache.ts'
-import { defaultHermesProfile, expandHome, extraInstructionsProblem, normalizeExtraInstructions, tildePath } from './config.ts'
+import { defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, registryRunners, tildePath } from './config.ts'
 import type { AgentSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
 import { ciStateOf, hasStandingChangeRequest, isBotLogin, isMine, markedStack, markedStackMembers, viewerReview } from './derive.ts'
 import type { CiReading } from './derive.ts'
@@ -560,7 +560,7 @@ export const slotOfStart = (command: string): StartSlot | null =>
   command === 'review-stack' ? 'stack' : command === 'review-pr' ? 'review' : command === 'review-dependabot-sweep' ? 'sweep' : null
 
 const slotNouns: Readonly<Record<StartSlot, string>> = { review: 'review slot', stack: 'stack review slot', sweep: 'Dependabot sweep slot' }
-const runnerWords: Readonly<Record<RunRunner, string>> = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes' }
+const runnerWords: Readonly<Record<RunRunner, string>> = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes', agy: 'Antigravity' }
 
 // a model as a confirmation names it: Claude's aliases capitalized as modelLabels does, otherwise the registry id that lists it, the model as passed, or Codex's own default
 export const modelText = (runner: RunRunner, id: string | null, model: string | null): string =>
@@ -587,6 +587,10 @@ const slotEntryOf = (config: Pick<Config, 'models'>, slot: StartSlot, hermes: He
   return { entry }
 }
 
+// the refusal of a model named on a start that does not fit its runner: hermesModel or agyModel when either side is that registry runner, and modelRunner otherwise
+const registryModelError = (picked: RunRunner | undefined, asked: RunRunner | undefined): LaunchErrorCode =>
+  picked === 'hermes' || asked === 'hermes' ? 'hermesModel' : picked === 'agy' || asked === 'agy' ? 'agyModel' : 'modelRunner'
+
 // the model a manual start of a slot runs on: a per-run override (a model the start names, or a runner other than the slot's), then the slot, then the fallback in the agent settings. A named model must be a registry entry of the runner the start names, so a registry id never picks a runner, and naming the slot's own model is the slot. A start that asks for hermes with no usable Hermes model is refused rather than run under another runner, since a hermes run is review only and the others may post. A review in tandem (tandem) chooses its primary this way, always on Claude: its fallback is the agent settings' Claude model, and a model it names must be a Claude model
 // id and provider are the entry chosen, carried to the launch so the run records that entry even when another lists the same runner and model, or the registry changes while the start waits in the queue
 export type StartChoice = { runner: RunRunner, id: string | null, provider: string, model: string | null, source: ModelSource, notice: string | null }
@@ -600,7 +604,7 @@ export const chooseStartModel = (config: Pick<Config, 'models' | 'agent'>, slot:
     const runner = asked.runner
     if (picked === undefined || runner === undefined || picked.runner !== runner) {
       const why = picked === undefined ? `${clip(asked.model, 60)} is not in the model registry` : runner === undefined ? 'no runner was named with it' : `${picked.id} runs on ${picked.runner}, not ${runner}`
-      throw new LaunchError(picked?.runner === 'hermes' || runner === 'hermes' ? 'hermesModel' : 'modelRunner', `A model named on a start must be a registry entry of the runner the start names; ${why}`)
+      throw new LaunchError(registryModelError(picked?.runner, runner), `A model named on a start must be a registry entry of the runner the start names; ${why}`)
     }
     if (tandem && picked.runner !== 'claude') throw new LaunchError('tandemRunner', `Review in tandem runs its primary on Claude only, and ${picked.id} runs on ${runnerWords[picked.runner]}`)
     if (picked.runner === 'hermes' && !hermes.available) throw new LaunchError('hermesModel', `Hermes is unavailable: ${hermes.reason ?? 'unknown'}. Nothing was started`)
@@ -611,6 +615,10 @@ export const chooseStartModel = (config: Pick<Config, 'models' | 'agent'>, slot:
   if (runner === 'hermes') {
     const why = found !== null && 'notice' in found ? found.notice : `the ${slotNouns[slot]} names no Hermes model`
     throw new LaunchError('hermesModel', hermes.available ? `Hermes starts only for a Hermes model in the model registry; ${why}` : `Hermes is unavailable: ${hermes.reason ?? 'unknown'}. Nothing was started; ${why}`)
+  }
+  if (runner === 'agy') {
+    const why = found !== null && 'notice' in found ? found.notice : `the ${slotNouns[slot]} names no agy model`
+    throw new LaunchError('agyModel', `agy starts only for an agy model in the model registry; ${why}`)
   }
   const model = runner === 'claude' ? config.agent.claudeModel : config.agent.codexModel ?? null
   const overridden = !tandem && (entry !== null || (asked.runner !== undefined && asked.runner !== config.agent.runner))
@@ -704,6 +712,8 @@ export type LaunchSpec = {
   // Hermes only: the registry entry's provider and model, and the Hermes profile the run starts under
   hermes?: { provider: string, model: string }
   hermesProfile?: string
+  // agy only: the registry entry's model, passed to agy as it is written there
+  agyModel?: string
 }
 
 // what to run, and the one stdin line to write (null when stdin is closed from the start). A runner that reads its request from a file names it here: the launcher writes the file into the run directory before the spawn
@@ -721,8 +731,8 @@ export const codexNote = (reportsDir: string): string =>
 export const mayPost = (command: string, args: readonly string[]): boolean =>
   ['review-pr', 'review-dependabot', 'review-dependabot-sweep'].includes(command) && !args.includes('--no-post')
 
-// the commands a hermes start serves, every one of them review only: a stack review stops to offer its post and a sweep or Dependabot review posts, so each takes --no-post
-const hermesReviews: readonly string[] = ['review-pr', 'review-stack', 'review-dependabot', 'review-dependabot-sweep']
+// the commands a hermes or agy start serves, every one of them review only: a stack review stops to offer its post and a sweep or Dependabot review posts, so each takes --no-post
+const registryReviews: readonly string[] = ['review-pr', 'review-stack', 'review-dependabot', 'review-dependabot-sweep']
 
 // the posting switch for a scheduled run's kind under this config: post.dependabot for a sweep or a Dependabot run, and post.others for any other. A config with no autoReview key gives no leave to post
 export const postSwitchOn = (reason: QueueReason | null, config: Config): boolean =>
@@ -780,6 +790,20 @@ export const hermesInvocation = (spec: LaunchSpec): Invocation => {
   }
 }
 
+// every folder an agy run may write besides its workspace, the cwd: the checkout's git folders, the run directory the request's --emit-json names, and the resolved reports and worktrees folders, as for Codex. agy's terminal sandbox writes only the workspace and these; a command it refuses there is run outside the sandbox only when agy judges it read-only, and anything else is refused without a prompt in print mode
+export const agyDirArgs = (spec: Pick<LaunchSpec, 'cwd' | 'runDir' | 'reportsDir' | 'worktreesDir' | 'gitRoots'>): string[] =>
+  [...spec.gitRoots ?? [join(spec.cwd, '.git')], spec.runDir, spec.reportsDir, spec.worktreesDir].flatMap((dir) => ['--add-dir', dir])
+
+// agy (the Antigravity CLI) in print mode on the owner's own sign-in: the request is the argument of -p, the slash form agy expands to the installed skill; the registry entry's model is passed as written there, and no mode or permission flag is passed, so the owner's agy permission settings decide, and none is ever bypassed
+export const agyInvocation = (spec: LaunchSpec): Invocation => {
+  if (spec.agyModel === undefined) throw new Error('an agy run needs an agy entry from the model registry')
+  return {
+    command: 'agy',
+    args: ['-p', requestText('/', spec.command, spec.args, spec.runDir), '--model', spec.agyModel, '--output-format', 'stream-json', ...agyDirArgs(spec)],
+    stdin: null,
+  }
+}
+
 // a word the shell reads back as itself: bare when safe, single-quoted otherwise
 export const shellWord = (word: string): string =>
   /^[A-Za-z0-9_.,:/=@%+-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`
@@ -812,6 +836,12 @@ export const runners: Readonly<Record<RunRunner, RunnerEntry>> = {
   hermes: {
     invocation: hermesInvocation,
     resume: (cwd, sessionId, spec) => `cd ${shellPath(cwd)} && hermes -p ${shellWord(spec.hermesProfile ?? defaultHermesProfile)} chat --resume ${shellWord(sessionId)}`,
+  },
+  // agy resumes a conversation by id from any folder, but keeps neither its model nor its added folders, so both come along
+  agy: {
+    invocation: agyInvocation,
+    resume: (cwd, sessionId, spec, home) =>
+      `cd ${shellPath(cwd)} && agy --conversation ${shellWord(sessionId)} ${[...spec.agyModel === undefined ? [] : ['--model', spec.agyModel], ...agyDirArgs(spec)].map((arg) => arg.startsWith('/') ? shellPath(tildePath(arg, home)) : shellWord(arg)).join(' ')}`,
   },
 }
 
@@ -1025,9 +1055,9 @@ export const fixNeedsPrompt = (pr: RawOpenPr, runs: readonly Run[]): string | nu
   return !offer.remote && offer.selfReview === null ? `Fix requested changes is not offered for #${pr.number}: GitHub shows no request to act on and no finished self-review of its current head has findings, so a Fix session here starts only with the relevancy check's prompt` : null
 }
 
-// a hermes start of a review command is review only: --no-post is added before the extra-instructions flag, which stays last. Every start passes through hermesRequest, which applies this, and a slot start's confirmation shows it
+// a hermes or agy start of a review command is review only: --no-post is added before the extra-instructions flag, which stays last. Every start passes through registryRequest, which applies this, and a slot start's confirmation shows it
 export const reviewOnlyArgs = (command: string, args: readonly string[]): string[] => {
-  if (!hermesReviews.includes(command) || args.includes('--no-post')) return [...args]
+  if (!registryReviews.includes(command) || args.includes('--no-post')) return [...args]
   const flagged = args.includes(extraInstructionsFlag)
   return [...args.filter((arg) => arg !== extraInstructionsFlag), '--no-post', ...(flagged ? [extraInstructionsFlag] : [])]
 }
@@ -1040,17 +1070,18 @@ export const startChoicesFor = (config: Config, command: string, args: readonly 
   const opening = chooseStartModel(config, slot, {}, hermes, tandem)
   const offered: RunRunner[] = runners.includes(opening.runner) ? [...runners] : [...runners, opening.runner]
   const runs = (runner: RunRunner): Pick<ChoiceByRunner, 'args' | 'posts'> => ({
-    args: runner === 'hermes' ? reviewOnlyArgs(command, args) : [...args],
-    posts: runner === 'hermes' ? { kind: 'nothing', text: 'Posts nothing; writes the report only, since a Hermes run is review only.' } : postsFor(command, args, config.viewer),
+    args: isRegistryRunner(runner) ? reviewOnlyArgs(command, args) : [...args],
+    posts: isRegistryRunner(runner) ? { kind: 'nothing', text: `Posts nothing; writes the report only, since ${runner === 'agy' ? 'an agy' : 'a Hermes'} run is review only.` } : postsFor(command, args, config.viewer),
   })
   const byRunner: Partial<Record<RunRunner, ChoiceByRunner>> = {}
   for (const runner of offered) {
     const choice = runner === opening.runner ? opening : chooseStartModel(config, slot, { runner }, hermes, tandem)
     byRunner[runner] = { text: choiceText(choice, slot), source: choice.source, ...runs(runner) }
   }
-  // a Hermes model can be picked while Hermes can run, though the slot names none, so its command and post line are there for it
-  const supported: RunRunner[] = tandem ? ['claude'] : hermesReviews.includes(command) ? [...new Set<RunRunner>([...offered, 'hermes'])] : offered
+  // a Hermes model can be picked while Hermes can run, and an agy model always, though the slot names none, so each one's command and post line are there for it
+  const supported: RunRunner[] = tandem ? ['claude'] : registryReviews.includes(command) ? [...new Set<RunRunner>([...offered, ...registryRunners])] : offered
   if (supported.includes('hermes') && hermes.available && byRunner.hermes === undefined) byRunner.hermes = { text: null, source: null, ...runs('hermes') }
+  if (supported.includes('agy') && byRunner.agy === undefined) byRunner.agy = { text: null, source: null, ...runs('agy') }
   const picks = picksFor(config, slot, supported, hermes, tandem, opening.source === 'slot' ? opening.id : null)
   const secondary = tandem ? tandemSecondaryOf(config) : null
   return {
@@ -1894,6 +1925,8 @@ export const foldStream = (state: StreamState, line: string, runner?: string): {
     next.outstanding = outstandingTasks(event)
   }
   if (kind === 'thread.started' && typeof event.thread_id === 'string' && next.sessionId === null) next.sessionId = event.thread_id
+  // agy names its events with event rather than type, and its first, init, carries the conversation id; its result event is not Claude's, and its denied_actions are never read, so an agy run is judged by its files alone
+  if (event.event === 'init' && typeof event.conversation_id === 'string' && event.conversation_id !== '' && next.sessionId === null) next.sessionId = event.conversation_id
   // Hermes's last event names its session; its init event carries an empty id, which names nothing. Only a result with an exit code is Hermes's: Claude's session id is chosen by Pit View before the start
   if (kind === 'result' && typeof event.exit_code === 'number' && typeof event.session_id === 'string' && event.session_id !== '' && next.sessionId === null) next.sessionId = event.session_id
   if (kind !== 'result') return { state: next, closeStdin: false }
@@ -2738,7 +2771,7 @@ export const createPostGuard = (onRelease: () => void = () => {}): PostGuard => 
 // the launcher
 
 export type LaunchErrorCode =
-  | 'noClone' | 'notAClone' | 'identityMismatch' | 'identityUnknown' | 'busy' | 'unknownRun' | 'notRunning' | 'tandemRunner' | 'fixRunner' | 'updateRunner' | 'hermesModel' | 'modelRunner' | 'notRereadable' | 'rereadRefused' | 'tandemPair' | 'notJumpable'
+  | 'noClone' | 'notAClone' | 'identityMismatch' | 'identityUnknown' | 'busy' | 'unknownRun' | 'notRunning' | 'tandemRunner' | 'fixRunner' | 'updateRunner' | 'hermesModel' | 'agyModel' | 'modelRunner' | 'notRereadable' | 'rereadRefused' | 'tandemPair' | 'notJumpable'
 
 export class LaunchError extends Error {
   override name = 'LaunchError'
@@ -2855,12 +2888,17 @@ export const probeRunDir = async (dir: string, fs: Pick<LauncherFs, 'writeFile' 
   await fs.rm(probe)
 }
 
-// the registry entry a hermes run starts with: one that names the hermes runner, by its id, in the registry in effect (the owner's, or the built-in table). Nothing else starts under hermes
-export const hermesEntry = (config: Pick<Config, 'models'>, id: string | undefined): ModelEntry => {
+// the registry entry a hermes or agy run starts with: one that names that runner, by its id, in the registry in effect (the owner's, or the built-in table). Nothing else starts under either
+export const registryEntry = (config: Pick<Config, 'models'>, id: string | undefined, runner: 'hermes' | 'agy'): ModelEntry => {
   const entry = id === undefined ? undefined : resolveModels(config.models).registry.find((candidate) => candidate.id === id)
-  if (entry === undefined || entry.runner !== 'hermes') throw new LaunchError('hermesModel', `Hermes starts only for a hermes entry in the model registry; ${id === undefined ? 'no model was named' : `${clip(id, 60)} is not one`}`)
+  if (entry === undefined || entry.runner !== runner) {
+    const why = id === undefined ? 'no model was named' : `${clip(id, 60)} is not one`
+    throw runner === 'hermes' ? new LaunchError('hermesModel', `Hermes starts only for a hermes entry in the model registry; ${why}`) : new LaunchError('agyModel', `agy starts only for an agy entry in the model registry; ${why}`)
+  }
   return entry
 }
+
+export const hermesEntry = (config: Pick<Config, 'models'>, id: string | undefined): ModelEntry => registryEntry(config, id, 'hermes')
 
 // raised by the probe, and by nothing else on the start path, so the failure keeps its own note
 export class UnwritableRunDir extends Error {
@@ -2946,8 +2984,8 @@ export type SessionStore<T extends Session> = {
 // a report as it stood at one reading: its hash, its modification time, and its size
 type ReportSnapshot = { hash: string, mtimeMs: number, size: number }
 
-// whether a sweep's rows can be posted from its drawer, so its rows' reports are recorded: the scheduler started it with --no-post, and its runner is not hermes
-const recordsRowReports = (row: Partial<Session>): boolean => row.origin === 'auto' && row.args?.includes('--no-post') === true && row.runner !== 'hermes'
+// whether a sweep's rows can be posted from its drawer, so its rows' reports are recorded: the scheduler started it with --no-post, and its runner is neither hermes nor agy
+const recordsRowReports = (row: Partial<Session>): boolean => row.origin === 'auto' && row.args?.includes('--no-post') === true && !isRegistryRunner(row.runner)
 
 // one run being watched
 type Live = {
@@ -3241,7 +3279,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       if (entry.row.runner === 'hermes' && entry.stream.sessionId !== null && withoutKeys(entry.stream.sessionId, await hermesSecrets(entry.id), false) !== entry.stream.sessionId) entry.stream = { ...entry.stream, sessionId: null }
       if (run.sessionId === null && entry.stream.sessionId !== null) {
         changes.sessionId = entry.stream.sessionId
-        entry.spec ??= await specFor(run, entry.dir)
+        entry.spec ??= await specFor(entry.models === null ? run : { ...run, models: entry.models }, entry.dir)
         changes.resume = resumeFor(run, entry.stream.sessionId, entry.spec)
       }
     }
@@ -3255,19 +3293,22 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return entry.pump
   }
 
-  // a Codex run in a linked worktree writes the clone's .git and the worktree's own metadata folder (section 10 of DESIGN.md, Codex in a worktree); no other run asks git anything here
+  // a Codex or agy run in a linked worktree writes the clone's .git and the worktree's own metadata folder (section 10 of DESIGN.md, Codex in a worktree); no other run asks git anything here
   const gitRootsOf = async (run: Pick<Session, 'runner' | 'worktree'>, config: Config): Promise<readonly string[] | undefined> => {
-    if (run.runner !== 'codex' || run.worktree === null || config.cloneDir === undefined) return undefined
+    if ((run.runner !== 'codex' && run.runner !== 'agy') || run.worktree === null || config.cloneDir === undefined) return undefined
     const roots = [join(expandHome(config.cloneDir, home), '.git')]
     const answer = await git(['-C', expandHome(run.worktree, home), 'rev-parse', '--absolute-git-dir']).catch(() => null)
     const metadata = answer?.code === 0 ? answer.stdout.trim() : ''
     return metadata === '' ? roots : [...roots, metadata]
   }
 
-  const specFor = async (run: Pick<Session, 'command' | 'args' | 'cwd' | 'sessionId' | 'runner' | 'worktree'>, dir: string): Promise<LaunchSpec> => {
+  // an agy run's model, for a spec built after its launch (a resume), is the one its row recorded; a run that recorded none resumes on agy's own choice
+  const specFor = async (run: Pick<Session, 'command' | 'args' | 'cwd' | 'sessionId' | 'runner' | 'worktree'> & { models?: { roles: readonly { runner: string, model: string | null }[] } | null }, dir: string): Promise<LaunchSpec> => {
     const config = options.config()
     const gitRoots = await gitRootsOf(run, config)
+    const agyModel = run.runner === 'agy' ? run.models?.roles.find((role) => role.runner === 'agy')?.model ?? undefined : undefined
     return {
+      ...(agyModel === undefined ? {} : { agyModel }),
       ...(gitRoots === undefined ? {} : { gitRoots }),
       command: run.command,
       args: run.args,
@@ -3779,6 +3820,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
           warning = `warning: the OpenRouter key in ${read.shown.file} (${status.prefixes.keyFile}) differs from the one in ${read.shown.env} (${status.prefixes.profileEnv}); Hermes reads the second, so update whichever is stale`
         }
       }
+      // an agy start runs on the model it was confirmed with, or reads its entry now, as a hermes start does
+      if (runner === 'agy') spec = { ...spec, agyModel: request.choice !== undefined && request.choice.model !== null ? request.choice.model : registryEntry(config, request.model, 'agy').model }
       // made before the spawn, so nothing that builds it can throw once a process exists; Codex's is written once its session id is read from the stream, so it is left out here
       resume = sessionId === null ? null : resumeFor(run, sessionId, spec)
       // a manual start keeps the text confirmed for it and answers to no default. A scheduled review answers to the standing default in effect at its spawn, whatever it was built with, and this launch is the one place every scheduled start passes through
@@ -3798,7 +3841,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         models = {
           roles: [
             {
-              ...roleFor(resolveModels(options.config().models), request.choice?.secondary !== undefined ? 'primary' : run.command.startsWith('review-') ? 'reviewer' : 'session', runner, runner === 'claude' ? spec.claudeModel : runner === 'hermes' ? spec.hermes?.model ?? null : spec.codexModel ?? null, request.choice === undefined ? undefined : { id: request.choice.id, provider: request.choice.provider }),
+              ...roleFor(resolveModels(options.config().models), request.choice?.secondary !== undefined ? 'primary' : run.command.startsWith('review-') ? 'reviewer' : 'session', runner, runner === 'claude' ? spec.claudeModel : runner === 'hermes' ? spec.hermes?.model ?? null : runner === 'agy' ? spec.agyModel ?? null : spec.codexModel ?? null, request.choice === undefined ? undefined : { id: request.choice.id, provider: request.choice.provider }),
               ...(request.choice === undefined ? {} : { choice: request.choice.source, notice: request.choice.notice }),
             },
             // a manual tandem's secondary, which its primary starts with the tandem launcher's default: recorded as what it runs on, never passed
@@ -3921,24 +3964,24 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return store.get(run.id) ?? run
   }
 
-  // a hermes start is made review only here, where every start passes: its --no-post goes before the extra-instructions flag, which stays last. Whatever is not a hermes start passes unchanged, but a model named on one is refused, so a registry id never picks a runner by accident
-  const hermesRequest = (asked: StartRequest, config: Config): StartRequest => {
+  // a hermes or agy start is made review only here, where every start passes: its --no-post goes before the extra-instructions flag, which stays last. Whatever is not a hermes or agy start passes unchanged, but a model named on one is refused, so a registry id never picks a runner by accident
+  const registryRequest = (asked: StartRequest, config: Config): StartRequest => {
     const runner = asked.runner ?? config.agent.runner
-    if (runner !== 'hermes') {
-      if (asked.model !== undefined) throw new LaunchError('hermesModel', 'A model is named only for a hermes start')
+    if (runner !== 'hermes' && runner !== 'agy') {
+      if (asked.model !== undefined) throw new LaunchError('hermesModel', 'A model is named only for a hermes or agy start')
       return asked
     }
-    // a command that cannot run under hermes is refused by the check that follows, with its own reason
+    // a command that cannot run under hermes or agy is refused by the check that follows, with its own reason
     if (claudeOnly(asked.command, asked.args)) return asked
-    hermesEntry(config, asked.model)
-    if (!hermesReviews.includes(asked.command) || asked.args.includes('--no-post')) return asked
+    registryEntry(config, asked.model, runner)
+    if (!registryReviews.includes(asked.command) || asked.args.includes('--no-post')) return asked
     return { ...asked, args: reviewOnlyArgs(asked.command, asked.args) }
   }
 
   const start = async (asked: StartRequest): Promise<T> => {
     const config = options.config()
     // the jump is read here and nowhere else: the request a start queues or launches never carries the flag, and a jump reaches its launch through its admission, so a start that does not jump records nothing of it
-    const { jump, ...plain } = hermesRequest(asked, config)
+    const { jump, ...plain } = registryRequest(asked, config)
     const request: StartRequest = plain
     // a review the owner starts by hand may jump; a sweep is never started past the cap, and a Fix session and an Update session stand in no line, so none of the three jumps
     if (jump === true && !reviewCommands.includes(request.command)) throw new LaunchError('notJumpable', `Start immediately (jump queue) is offered only on a review, a re-review, a self-review, a tandem review, or a stack review, and ${request.command} is not one`)

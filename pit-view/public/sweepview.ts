@@ -127,7 +127,7 @@ export type SweepConfirmModel = {
 export const defaultSweepRunner = (start: Pick<SweepStart, 'runners'>, configured: RunRunner): RunRunner =>
   start.runners.includes(configured) ? configured : start.runners[0] ?? 'claude'
 
-// the command as the runner receives it (Pit View adds --emit-json): a slash for Claude and Hermes, a dollar sign for Codex. A model picked for this sweep sets its runner, and a Hermes sweep is review only, so its command and post line are the server's for that runner
+// the command as the runner receives it (Pit View adds --emit-json): a slash for Claude, Hermes, and agy, a dollar sign for Codex. A model picked for this sweep sets its runner, and a Hermes or agy sweep is review only, so its command and post line are the server's for that runner
 // what a sweep's confirmation shows and its Start sends, settled as a review's start is (settledStart): a pick no longer offered, or now disabled, is dropped, with a runner only it gave that has no model of its own
 export const settledSweepStart = (start: Pick<SweepStart, 'choice'>, runner: RunRunner, model?: string): { runner: RunRunner, model?: string } => {
   const pick = model === undefined ? undefined : start.choice.picks.find((candidate) => candidate.id === model && candidate.disabled === null)
@@ -147,11 +147,11 @@ export const sweepConfirmModel = (start: SweepStart, runner: RunRunner, model?: 
     viewer: start.viewer,
     command: `${chosen === 'codex' ? '$' : '/'}${[start.command.split(' ')[0], ...(run?.args ?? start.command.split(' ').slice(1))].join(' ')}`,
     serial: start.serial,
-    effect: chosen === 'hermes' && run !== undefined ? run.posts.text : start.posts,
+    effect: (chosen === 'hermes' || chosen === 'agy') && run !== undefined ? run.posts.text : start.posts,
     runners: runners.map((name) => ({ name, label: runnerLabels[name] })),
     runner: chosen,
     runnerLabel: runnerLabels[chosen],
-    model: pick?.text ?? run?.text ?? (chosen === 'hermes' ? runnerLabels.hermes : start.models[chosen]),
+    model: pick?.text ?? run?.text ?? (chosen === 'hermes' || chosen === 'agy' ? runnerLabels[chosen] : start.models[chosen]),
     modelNotice: start.choice.notice,
     picks: pickChoices(start.choice, chosen),
     pick: pick?.id ?? '',
