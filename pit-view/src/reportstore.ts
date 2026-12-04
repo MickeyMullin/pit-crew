@@ -30,7 +30,7 @@ export type ReportKind = 'review' | 'self' | 'fix'
 export type ReportRole = 'consolidator' | 'reviewer'
 export type ReportOutcome = 'done' | 'failed' | 'timedOut' | 'invalidDraft'
 const reviewerOutcomes: readonly string[] = ['done', 'failed', 'timedOut', 'invalidDraft']
-export type ModelAccess = 'claudeSubscription' | 'codexSubscription' | 'openrouter' | 'api'
+export type ModelAccess = 'claudeSubscription' | 'codexSubscription' | 'googleSubscription' | 'openrouter' | 'api'
 
 // the commands whose reports are stored; an update and a relevancy check write none, and a sweep's summary is not a report
 const storedCommands: readonly string[] = ['review-pr', 'review-stack', 'review-dependabot', 'fix-pr']
@@ -105,6 +105,7 @@ export type ReportStore = {
 export const modelAccessOf = (runner: string | null, provider: string | null): ModelAccess | null => {
   if (runner === 'claude') return 'claudeSubscription'
   if (runner === 'codex') return 'codexSubscription'
+  if (runner === 'agy') return 'googleSubscription'
   if (runner === 'hermes') return provider === 'openrouter' ? 'openrouter' : 'api'
   return null
 }

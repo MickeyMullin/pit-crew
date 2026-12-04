@@ -1,5 +1,6 @@
 // src/sweeps.ts
 import type { Cache, PostRecord, Run, Sweep } from './cache.ts'
+import { isRegistryRunner } from './config.ts'
 import type { Config, RunRunner } from './config.ts'
 import { ciStateOf, isMine, viewerReview } from './derive.ts'
 import type { RawOpenPr } from './github.ts'
@@ -226,7 +227,7 @@ export const sweepOfferOf = (pr: RawOpenPr, config: Config, sweeps: readonly Swe
 }
 
 const rowOffer = (pr: RawOpenPr, config: Config, sweep: Sweep, result: SweepResult, row: SweepRow, runs: readonly Run[]): SweepOffer | null => {
-  if (sweep.status !== 'done' || sweep.origin !== 'auto' || !sweep.args.includes('--no-post') || result.notPostedReason !== 'noPost' || sweep.runner === 'hermes' || isMine(pr, config)) return null
+  if (sweep.status !== 'done' || sweep.origin !== 'auto' || !sweep.args.includes('--no-post') || result.notPostedReason !== 'noPost' || isRegistryRunner(sweep.runner) || isMine(pr, config)) return null
   if (result.repo === null || result.repo.toLowerCase() !== config.repo.toLowerCase()) return null
   // only the file the prompts write for this PR, in the folder they write it to: the name comes from the PR's number, never from the row
   const report = prReportName(pr.number)

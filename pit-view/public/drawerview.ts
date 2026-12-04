@@ -250,7 +250,7 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
     runner: chosen,
     runnerLabel: runnerLabels[chosen],
     // a review in tandem names the primary, which is the model its own runner starts with
-    model: `${secondary === undefined ? '' : 'Primary: '}${pick?.text ?? picked?.text ?? (chosen === 'hermes' ? runnerLabels.hermes : cell.models[chosen])}`,
+    model: `${secondary === undefined ? '' : 'Primary: '}${pick?.text ?? picked?.text ?? (chosen === 'hermes' || chosen === 'agy' ? runnerLabels[chosen] : cell.models[chosen])}`,
     models: cell.models,
     modelNotice: option.choice?.notice ?? null,
     picks: option.choice === undefined ? null : pickChoices(option.choice, chosen),

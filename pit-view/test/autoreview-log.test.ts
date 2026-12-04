@@ -233,6 +233,7 @@ const codexRole = { role: 'secondary', id: 'gpt-6.1-terra', runner: 'codex', pro
 test('the model a run records reads as its registry id and runner, a record of both tandem roles as its pair in the order recorded, and a run with no record as none', () => {
   assert.equal(modelText({ roles: [sonnetRole], degraded: false }), 'sonnet (Claude Code)')
   assert.equal(modelText({ roles: [{ ...sonnetRole, id: null, model: 'some/other-model', runner: 'hermes' }], degraded: false }), 'some/other-model (Hermes)')
+  assert.equal(modelText({ roles: [{ ...sonnetRole, id: 'gemini-4-neon-medium', model: 'gemini-4-neon-medium', runner: 'agy', provider: 'google' }], degraded: false }), 'gemini-4-neon-medium (Antigravity)')
   assert.equal(modelText({ roles: [{ ...codexRole, id: null, model: null }], degraded: false }), 'Codex default (Codex)')
   assert.equal(modelText({ roles: [{ ...sonnetRole, role: 'primary' }, codexRole], degraded: false }), 'primary: sonnet (Claude Code) · secondary: gpt-6.1-terra (Codex)')
   assert.equal(modelText(null), null)

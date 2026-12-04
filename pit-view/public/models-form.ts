@@ -15,6 +15,9 @@ export const builtInEntries: readonly ModelEntry[] = [
   { id: 'deepseek-flash', runner: 'hermes', provider: 'openrouter', model: '~deepseek/deepseek-flash-latest' },
   { id: 'kimi-code', runner: 'hermes', provider: 'openrouter', model: 'moonshotai/kimi-k2.7-code' },
   { id: 'qwen-coder-flash', runner: 'hermes', provider: 'openrouter', model: 'qwen/qwen3-coder-flash' },
+  { id: 'gemini-4-neon-medium', runner: 'agy', provider: 'google', model: 'gemini-4-neon-medium' },
+  { id: 'gemini-4-carbon-medium', runner: 'agy', provider: 'google', model: 'gemini-4-carbon-medium' },
+  { id: 'gemini-4-hydrogen-medium', runner: 'agy', provider: 'google', model: 'gemini-4-hydrogen-medium' },
 ]
 
 export const builtInFallbackId = 'kimi-code'
@@ -27,7 +30,7 @@ export const builtInSlotDefaults: { review: readonly [string, string], autoRevie
   autoReviewBot: 'sonnet',
 }
 
-export const runnerNames: readonly string[] = ['claude', 'codex', 'hermes']
+export const runnerNames: readonly string[] = ['claude', 'codex', 'hermes', 'agy']
 
 // each row carries an id of its own, so a row keeps its elements while others come and go. Whether a row is the read-only built-in row is never stored: `readOnlyRows` decides it from the rows as they are
 export type RegistryRow = { rowId: string, entryId: string, runner: string, provider: string, model: string }

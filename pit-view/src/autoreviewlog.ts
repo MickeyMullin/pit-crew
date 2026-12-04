@@ -71,7 +71,7 @@ export type NewLogEntry = {
 
 // the pure builders
 
-const runnerNames: Readonly<Record<string, string>> = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes' }
+const runnerNames: Readonly<Record<string, string>> = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes', agy: 'Antigravity' }
 
 // what a run's record says ran the review, in the owner's words: the registry id (or the model's name, or Codex's own default) and the runner, and for a record of several roles each under its role, in the order recorded, so a record that holds both roles of a tandem run reads as its pair. Null for a run with no record, which is every run that never reached its spawn
 export const modelText = (models: RunModels | null | undefined): string | null => {

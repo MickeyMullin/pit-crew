@@ -45,7 +45,7 @@ The one rule covers it too. No real home path may be committed under `pit-view/`
 | Change a prompt | Edit it in `prompts/`, keep `{{HOME}}`, then run `scripts/deploy-reviews.sh` |
 | Add a new prompt family | Just make the directory under `prompts/` — both scripts walk it recursively; neither needs editing |
 | Change a command | Edit it in `commands/`, keep `{{HOME}}`, then run `scripts/deploy-reviews.sh --install` — commands do **not** take effect without the install step |
-| Change a command for every agent | `commands/claude/` is Claude Code's flat slash commands; `commands/skills/` is the `SKILL.md` form that Hermes and Codex share. A change to what a command *does* usually belongs in both |
+| Change a command for every agent | `commands/claude/` is Claude Code's flat slash commands; `commands/skills/` is the `SKILL.md` form that Hermes, Codex, and agy share. A change to what a command *does* usually belongs in both |
 | Add support for another agent | Add a line to the `agents=` registry in `scripts/deploy-reviews.sh` (`name\|source\|target\|form\|env`) and reuse `commands/skills/` if it reads `SKILL.md`. Do not hardcode a second install path |
 | Undo a deploy | `cp -R backups/<timestamp>/deploy/. deploy/` |
 | Preserve a change already made in `deploy/` | Run `scripts/sanitize.sh`, then show the user `git diff` |
@@ -66,7 +66,7 @@ The one rule covers it too. No real home path may be committed under `pit-view/`
    scripted and self-verifying; an ad-hoc substitution is how a path leaks.
 4. Do not `cp` files between the trees directly.
 5. Do not put Claude Code–specific instructions in `commands/skills/` or in a prompt.
-   The skills are shared by Hermes and Codex, and each one says explicitly not to load
+   The skills are shared by Hermes, Codex, and agy, and each one says explicitly not to load
    `claude-code-notes.md`. That file is Claude Code's alone.
 6. Do not modify `<name>` placeholders such as `<number>`, `<owner>`, `<ref>` in the
    prompts. Those are resolved by the reviewing agent at run time and must survive

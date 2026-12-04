@@ -19,7 +19,7 @@ import { openCache } from './cache.ts'
 import type { Cache } from './cache.ts'
 import { createClients, keepsSchedule } from './clients.ts'
 import type { ClientState, Clients } from './clients.ts'
-import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, normalizeExtraInstructions, readConfig, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
+import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
 import { commandRunner, createGh, fetchViewerLogin } from './github.ts'
 import type { Runner, WriteLimits } from './github.ts'
@@ -268,8 +268,8 @@ const authPage = (res: ServerResponse, status: number, title: string, message: s
   res.end(html)
 }
 
-// the runners a start request may name: hermes only with a registry id for its model, which the launcher checks
-const askableRunners: readonly RunRunner[] = [...runnerNames, 'hermes']
+// the runners a start request may name: hermes and agy only with a registry id for their model, which the launcher checks
+const askableRunners: readonly RunRunner[] = [...runnerNames, ...registryRunners]
 
 // why a start or stop was refused, as an HTTP status
 const launchStatus: Readonly<Record<LaunchErrorCode, number>> = {
@@ -283,6 +283,7 @@ const launchStatus: Readonly<Record<LaunchErrorCode, number>> = {
   fixRunner: 400,
   updateRunner: 400,
   hermesModel: 400,
+  agyModel: 400,
   modelRunner: 400,
   notRunning: 409,
   notRereadable: 409,
@@ -772,7 +773,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const startRun = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
     requireToken(req)
     const number = prNumber(raw)
-    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "extraInstructions": "text", "jump": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" } }'
+    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "extraInstructions": "text", "jump": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" } }'
     const length = Number(req.headers['content-length'] ?? 0)
     const body = length > 0 || req.headers['transfer-encoding'] !== undefined ? await readJson(req) : {}
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, usage)
@@ -781,7 +782,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // the page always names the repository its confirmation showed; a start that does not is from an older page and is refused rather than guessed at
     if (typeof confirmedRepo !== 'string') throw new HttpError(400, `repo is required and must be a string; ${usage}`)
     if (confirmed !== undefined && typeof confirmed !== 'string') throw new HttpError(400, 'viewer must be a string')
-    if (asked !== undefined && !askableRunners.includes(asked as RunRunner)) throw new HttpError(400, 'runner must be claude, codex, or hermes')
+    if (asked !== undefined && !askableRunners.includes(asked as RunRunner)) throw new HttpError(400, 'runner must be claude, codex, hermes, or agy')
     if (askedModel !== undefined && typeof askedModel !== 'string') throw new HttpError(400, 'model must be a registry id, a string')
     if (askedKind !== undefined && !startKinds.includes(askedKind as StartKind)) throw new HttpError(400, 'kind must be default, tandem, stack, relevancy, or fix')
     if (checkComments !== undefined && typeof checkComments !== 'boolean') throw new HttpError(400, 'checkComments must be true or false')
@@ -791,8 +792,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (boxProblem !== null) throw new HttpError(400, `extraInstructions ${boxProblem}`)
     const handed = fixPromptOf(fixPrompt)
     // a tandem primary launches its secondary in the background, which only Claude can do
-    if (askedKind === 'tandem' && (asked === 'codex' || asked === 'hermes')) throw new HttpError(400, 'Review in tandem runs with Claude only; send runner claude or leave it out')
-    if (askedKind === 'fix' && (asked === 'codex' || asked === 'hermes')) throw new HttpError(400, 'Fix session runs with Claude only; send runner claude or leave it out')
+    if (askedKind === 'tandem' && (asked === 'codex' || isRegistryRunner(asked))) throw new HttpError(400, 'Review in tandem runs with Claude only; send runner claude or leave it out')
+    if (askedKind === 'fix' && (asked === 'codex' || isRegistryRunner(asked))) throw new HttpError(400, 'Fix session runs with Claude only; send runner claude or leave it out')
     const config = effective()
     // the repository the viewer confirmed must still be the one in effect: a run posts or pushes on GitHub, and a PR number means another PR in another repository
     if (confirmedRepo !== config.repo) throw new HttpError(409, `the repository is now ${config.repo}, not ${confirmedRepo}; the confirmation was for ${confirmedRepo}, so nothing was started`)
@@ -806,7 +807,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const runs = cache.runsFor(config.repo, number)
     // a start that names no kind is the first one offered, the tandem review, except that a runner that cannot run a tandem takes the plain review
     const offered = startOptions(row.pr, config, stack, false, null, runs)
-    const kind = (askedKind ?? (asked === 'codex' || asked === 'hermes' ? 'default' : offered[0]?.kind ?? 'default')) as StartKind
+    const kind = (askedKind ?? (asked === 'codex' || isRegistryRunner(asked) ? 'default' : offered[0]?.kind ?? 'default')) as StartKind
     const refusal = notOffered(kind, row.pr, config, stack, runs)
     if (refusal !== null) throw new HttpError(422, refusal)
     const option = offered.find((candidate) => candidate.kind === kind)
@@ -843,8 +844,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     }
     // a tandem or fix start without a runner is Claude's, whatever the configured default is
     const runner = choice?.runner ?? asked as RunRunner | undefined ?? (kind === 'tandem' || kind === 'fix' ? 'claude' : undefined)
-    // a slot start names its hermes model by registry id, as every hermes start does, and passes a Claude or Codex model through its choice
-    const model = choice === null ? askedModel as string | undefined : choice.runner === 'hermes' ? choice.id ?? undefined : undefined
+    // a slot start names its hermes or agy model by registry id, as every hermes or agy start does, and passes a Claude or Codex model through its choice
+    const model = choice === null ? askedModel as string | undefined : isRegistryRunner(choice.runner) ? choice.id ?? undefined : undefined
     try {
       const run = await launcher.start(withExtraInstructions({
         repo: config.repo,
@@ -953,13 +954,13 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // the Dependabot sweep (section 8 of DESIGN.md, Sweeps): the repository's sweep, started with the same token, Host, Origin, and content-type rules as a run; the body may name the runner, the repository, and the viewer, the last two as the confirmation showed them, and nothing else
   const startSweep = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     requireToken(req)
-    const usage = 'send { "runner": "claude" | "codex" | "hermes", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login" } or no body'
+    const usage = 'send { "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login" } or no body'
     const length = Number(req.headers['content-length'] ?? 0)
     const body = length > 0 || req.headers['transfer-encoding'] !== undefined ? await readJson(req) : {}
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, usage)
     const { runner: asked, model: askedModel, repo: confirmed, viewer: confirmedViewer, ...rest } = body as Record<string, unknown>
     if (Object.keys(rest).length > 0) throw new HttpError(400, `unknown field ${Object.keys(rest)[0]}; ${usage}`)
-    if (asked !== undefined && !askableRunners.includes(asked as RunRunner)) throw new HttpError(400, 'runner must be claude, codex, or hermes')
+    if (asked !== undefined && !askableRunners.includes(asked as RunRunner)) throw new HttpError(400, 'runner must be claude, codex, hermes, or agy')
     if (askedModel !== undefined && typeof askedModel !== 'string') throw new HttpError(400, 'model must be a registry id, a string')
     if (confirmed !== undefined && typeof confirmed !== 'string') throw new HttpError(400, 'repo must be a string')
     if (confirmedViewer !== undefined && typeof confirmedViewer !== 'string') throw new HttpError(400, 'viewer must be a string')
@@ -972,7 +973,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       const choice = chooseStartModel(effective(), 'sweep', { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, await readHermes())
       json(res, 200, sweepView(await sweepLauncher.start({
         ...sweepRequest(repo, choice.runner),
-        ...(choice.runner === 'hermes' && choice.id !== null ? { model: choice.id } : {}),
+        ...(isRegistryRunner(choice.runner) && choice.id !== null ? { model: choice.id } : {}),
         choice: { source: choice.source, notice: choice.notice, id: choice.id, provider: choice.provider, model: choice.model },
       })))
     } catch (error) {

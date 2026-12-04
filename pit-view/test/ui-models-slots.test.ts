@@ -41,6 +41,19 @@ test('while Hermes is unavailable a slot cannot be set to a Hermes model: each i
   assert.ok(fallbackChoices(form, '').every((choice) => choice.disabled !== true))
 })
 
+test('every slot and the fallback offer the three Gemini models, enabled whether or not Hermes can run, and none is the default of a slot or the fallback', () => {
+  const form = toModelsForm(undefined, ids())
+  const gemini = ['gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium']
+  for (const hermes of [unavailable, available, null]) {
+    const offered = slotChoices(form, '', 'sonnet', hermes).filter((choice) => gemini.includes(choice.value))
+    assert.deepEqual(offered.map((choice) => [choice.value, choice.disabled === true]), gemini.map((id) => [id, false]))
+  }
+  assert.deepEqual(fallbackChoices(form, '').filter((choice) => gemini.includes(choice.value)).map((choice) => choice.value), gemini)
+  for (const slot of slotControls) assert.ok(!gemini.includes(slot.defaultId), slot.field)
+  // the stored setting stays empty: offering them changes no slot and no fallback
+  assert.equal(modelsSetting(form), undefined)
+})
+
 test('the card says why Hermes models cannot be chosen, and says nothing while they can', () => {
   assert.equal(hermesLine({ hermes: unavailable } as ModelsRead), 'Hermes models cannot be chosen for a slot now: the Hermes profile\'s .env, ~/.hermes/profiles/pitview/.env, does not set the OpenRouter credential.')
   assert.equal(hermesLine({ hermes: available } as ModelsRead), null)

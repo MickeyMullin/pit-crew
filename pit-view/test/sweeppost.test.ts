@@ -128,6 +128,7 @@ test('no offer unless the sweep was a scheduled one that ran with --no-post and 
   await none(sweepOf(3, [row114()], { postAttempts: { 114: '2026-10-26T14:00:00Z' } }), 'a post already begun')
   await none(sweepOf(3, [row114()], { repo: 'other-org/other-repo' }), 'another repository')
   await none(sweepOf(3, [row114()], { runner: 'hermes' }), 'a hermes sweep, whose reports are never cleared of keys')
+  await none(sweepOf(3, [row114()], { runner: 'agy' }), 'an agy sweep, which is review only like a hermes one')
 })
 
 test('no offer once the viewer has approved or requested changes on the PR\'s current head', async () => {

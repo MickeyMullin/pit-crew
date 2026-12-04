@@ -27,6 +27,7 @@ test('a model in no registry entry reads as its slug, Codex\'s own default as su
   assert.equal(modelsLine({ roles: [role({ id: null, model: 'claude-x-9' })], degraded: false }).text, 'Reviewer: claude-x-9 (Claude Code)')
   assert.equal(modelsLine({ roles: [role({ id: null, runner: 'codex', provider: 'openai', model: null })], degraded: false }).text, 'Reviewer: Codex default (Codex)')
   assert.equal(modelsLine({ roles: [role({ id: 'kimi-code', runner: 'hermes', provider: 'openrouter', model: 'moonshotai/kimi-k2.7-code', outcome: 'done' })], degraded: false }).text, 'Reviewer: kimi-code (Hermes), done')
+  assert.equal(modelsLine({ roles: [role({ id: 'gemini-4-carbon-medium', runner: 'agy', provider: 'google', model: 'gemini-4-carbon-medium', outcome: 'done' })], degraded: false }).text, 'Reviewer: gemini-4-carbon-medium (Antigravity), done')
 })
 
 test('a role the pinned fallback replaced, and a review that ended degraded, are flagged', () => {

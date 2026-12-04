@@ -207,6 +207,8 @@ test('model access is derived from the runner and, for hermes, the provider: ope
   assert.equal(modelAccessOf('hermes', 'openrouter'), 'openrouter')
   assert.equal(modelAccessOf('hermes', 'deepinfra'), 'api')
   assert.equal(modelAccessOf('hermes', null), 'api')
+  // an agy run uses the owner's own Google sign-in, as Claude and Codex use theirs
+  assert.equal(modelAccessOf('agy', 'google'), 'googleSubscription')
   assert.equal(modelAccessOf(null, null), null)
 })
 

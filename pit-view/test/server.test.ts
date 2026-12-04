@@ -544,7 +544,7 @@ test('GET /api/models serves the effective registry, the pinned fallback, each s
   try {
     const first = await getJson<{ registry: { id: string }[], fallback: { id: string }, slots: Record<string, string | string[]>, warnings: string[] }>(`${h.base}/api/models`)
     assert.equal(first.status, 200)
-    assert.deepEqual(first.body.registry.map((entry) => entry.id), ['sonnet', 'opus', 'gpt-6.1-terra', 'gpt-6.1-sol', 'deepseek-flash', 'kimi-code', 'qwen-coder-flash'])
+    assert.deepEqual(first.body.registry.map((entry) => entry.id), ['sonnet', 'opus', 'gpt-6.1-terra', 'gpt-6.1-sol', 'deepseek-flash', 'kimi-code', 'qwen-coder-flash', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium'])
     assert.equal(first.body.fallback.id, 'kimi-code')
     assert.deepEqual(first.body.slots, { review: ['sonnet', 'gpt-6.1-terra'], stack: 'sonnet', sweep: 'sonnet', autoReviewHuman: ['sonnet', 'gpt-6.1-terra'], autoReviewBot: 'sonnet' })
     assert.deepEqual(first.body.warnings, [])
@@ -1843,9 +1843,11 @@ test('the view\'s Agent cell lists the starts a row offers, and the run list car
         byRunner: {
           claude: { text: 'Sonnet (Claude Code), the fallback in the agent settings', source: 'fallback', args: ['111'], posts: { kind: 'review', text: 'Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings.' } },
           codex: { text: 'Codex default (Codex), a per-run override', source: 'override', args: ['111'], posts: { kind: 'review', text: 'Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings.' } },
+          // an agy model can always be picked, so the review-only command and post line it would run with are there for it
+          agy: { text: null, source: null, args: ['111', '--no-post'], posts: { kind: 'nothing', text: 'Posts nothing; writes the report only, since an agy run is review only.' } },
         },
         notice: null,
-        // every registry model can be picked for this run, a Hermes model only while Hermes is available, which it is not here
+        // every registry model can be picked for this run, a Hermes model only while Hermes is available, which it is not here, and an agy model always
         picks: [
           { id: 'sonnet', runner: 'claude', label: 'sonnet (Claude Code, sonnet)', text: 'Sonnet (Claude Code), a per-run override', source: 'override', disabled: null },
           { id: 'opus', runner: 'claude', label: 'opus (Claude Code, opus)', text: 'Opus (Claude Code), a per-run override', source: 'override', disabled: null },
@@ -1854,6 +1856,7 @@ test('the view\'s Agent cell lists the starts a row offers, and the run list car
           { id: 'deepseek-flash', runner: 'hermes', label: 'deepseek-flash (Hermes, ~deepseek/deepseek-flash-latest)', text: 'deepseek-flash (Hermes), a per-run override', source: 'override', disabled: 'Hermes is unavailable' },
           { id: 'kimi-code', runner: 'hermes', label: 'kimi-code (Hermes, moonshotai/kimi-k2.7-code)', text: 'kimi-code (Hermes), a per-run override', source: 'override', disabled: 'Hermes is unavailable' },
           { id: 'qwen-coder-flash', runner: 'hermes', label: 'qwen-coder-flash (Hermes, qwen/qwen3-coder-flash)', text: 'qwen-coder-flash (Hermes), a per-run override', source: 'override', disabled: 'Hermes is unavailable' },
+          ...['neon', 'carbon', 'hydrogen'].map((name) => ({ id: `gemini-4-${name}-medium`, runner: 'agy', label: `gemini-4-${name}-medium (Antigravity, gemini-4-${name}-medium)`, text: `gemini-4-${name}-medium (Antigravity), a per-run override`, source: 'override', disabled: null })),
         ],
       },
     })

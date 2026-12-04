@@ -76,7 +76,7 @@ test('a stored setting fills each control and serializes back to exactly the sto
 
 test('an entry that restates a built-in entry exactly is that built-in row, read-only, and a registry of built-ins in table order is the empty registry', () => {
   const restated = formOf({ registry: [...builtInRegistry, entry] })
-  assert.deepEqual(readOnlyRows(restated), [true, true, true, true, true, true, true, false])
+  assert.deepEqual(readOnlyRows(restated), [...builtInRegistry.map(() => true), false])
   assert.deepEqual(modelsSetting(restated), { registry: [...builtInRegistry, entry] })
   assert.equal(modelsSetting(formOf({ registry: [...builtInRegistry] })), undefined)
   // a registry the owner trimmed by hand stays as it is, so saving never changes which models a slot can name
@@ -148,11 +148,12 @@ test('the controls offer registry ids only, show the built-in default when unset
   assert.deepEqual(modelsSetting(formOf({ slots: { stack: 'gone' } })), { slots: { stack: 'gone' } })
 })
 
-test('the runner is a choice of claude, codex, or hermes, and an unreadable stored runner is kept until another is chosen', () => {
-  assert.deepEqual(runnerChoices('hermes').map((choice) => choice.value), ['claude', 'codex', 'hermes'])
-  assert.deepEqual(runnerChoices('').map((choice) => choice.value), ['', 'claude', 'codex', 'hermes'])
+test('the runner is a choice of claude, codex, hermes, or agy, and an unreadable stored runner is kept until another is chosen', () => {
+  assert.deepEqual(runnerChoices('hermes').map((choice) => choice.value), ['claude', 'codex', 'hermes', 'agy'])
+  assert.deepEqual(runnerChoices('agy').map((choice) => choice.value), ['claude', 'codex', 'hermes', 'agy'])
+  assert.deepEqual(runnerChoices('').map((choice) => choice.value), ['', 'claude', 'codex', 'hermes', 'agy'])
   assert.equal(runnerChoices('').at(0)?.label, 'Choose a runner')
-  assert.deepEqual(runnerChoices('other').map((choice) => choice.value), ['other', 'claude', 'codex', 'hermes'])
+  assert.deepEqual(runnerChoices('other').map((choice) => choice.value), ['other', 'claude', 'codex', 'hermes', 'agy'])
 })
 
 test('nothing in the form can carry a key, a secret, a token, or a password', () => {
@@ -207,8 +208,8 @@ test('a repeated id is refused on the later row, and an entry the server accepts
   const twice = editRow(addCustomRow(formOf({ registry: [...builtInRegistry, entry] }), 'dup'), 'dup', 'entryId', 'mine')
   const filled = (['runner', 'provider', 'model'] as const).reduce((current, key) => editRow(current, 'dup', key, entry[key]), twice)
   assert.equal(modelsSaveProblem(modelsSetting(filled)) !== null, true)
-  assert.deepEqual(modelsErrors(filled).map((error) => error.field), ['models.registry.8.id'])
-  assert.deepEqual(modelsServerError(modelsSaveProblem(modelsSetting(filled)) as string, filled)?.field, 'models.registry.8.id')
+  assert.deepEqual(modelsErrors(filled).map((error) => error.field), [`models.registry.${builtInRegistry.length + 1}.id`])
+  assert.deepEqual(modelsServerError(modelsSaveProblem(modelsSetting(filled)) as string, filled)?.field, `models.registry.${builtInRegistry.length + 1}.id`)
   assert.deepEqual(modelsErrors(formOf({ registry: [...builtInRegistry, entry], fallback: 'mine', slots: { stack: 'mine' } })), [])
   // the restated built-in entries and the empty setting are never errors
   assert.deepEqual(modelsErrors(formOf(undefined)), [])
@@ -218,13 +219,15 @@ test('validateForm carries the registry errors, and a refusal from the server la
   const form = toForm(defaultConfig(), () => 'id')
   form.models = addCustomRow(form.models, 'row')
   assert.equal(validateForm(form).some((error) => error.field === `models.registry.${builtInRegistry.length}.id`), true)
-  const refusal = 'models.registry[7] (mine): model must have no spaces or control characters'
+  // the first custom row, after the built-in rows
+  const at = builtInRegistry.length
+  const refusal = `models.registry[${at}] (mine): model must have no spaces or control characters`
   form.models = formOf({ registry: [...builtInRegistry, entry] })
-  assert.deepEqual(serverError(refusal, form), { field: 'models.registry.7.model', message: 'Model must have no spaces or control characters.' })
-  assert.deepEqual(serverError('models.registry[7] (mine): runner must be one of claude, codex, hermes', form).field, 'models.registry.7.runner')
-  assert.deepEqual(serverError('models.registry[7] (mine): id appears twice', form).field, 'models.registry.7.id')
-  assert.deepEqual(serverError('models.registry[7] (mine): provider must be letters, digits, dots, underscores, and dashes, such as anthropic', form).field, 'models.registry.7.provider')
-  assert.deepEqual(serverError('models.registry[7] (mine): an entry must be an object with id, runner, provider, and model', form).field, 'models.registry.7.id')
+  assert.deepEqual(serverError(refusal, form), { field: `models.registry.${at}.model`, message: 'Model must have no spaces or control characters.' })
+  assert.deepEqual(serverError(`models.registry[${at}] (mine): runner must be one of claude, codex, hermes, agy`, form).field, `models.registry.${at}.runner`)
+  assert.deepEqual(serverError(`models.registry[${at}] (mine): id appears twice`, form).field, `models.registry.${at}.id`)
+  assert.deepEqual(serverError(`models.registry[${at}] (mine): provider must be letters, digits, dots, underscores, and dashes, such as anthropic`, form).field, `models.registry.${at}.provider`)
+  assert.deepEqual(serverError(`models.registry[${at}] (mine): an entry must be an object with id, runner, provider, and model`, form).field, `models.registry.${at}.id`)
   assert.deepEqual(serverError('models.registry must be a list of entries', form), { field: 'models.registry', message: 'Must be a list of entries.' })
   assert.deepEqual(serverError('models.fallback must be a model id, a string of at most 200 characters', form).field, 'models.fallback')
   assert.deepEqual(serverError('models.slots.stack must be one model id, strings of at most 200 characters', form), { field: 'models.slots.stack', message: 'Must be one model id, strings of at most 200 characters.' })
@@ -235,7 +238,7 @@ test('validateForm carries the registry errors, and a refusal from the server la
   assert.equal(serverError('models must be an object with registry, fallback, and slots', form).field, null)
   assert.match(serverError('models must be an object with registry, fallback, and slots', form).message, /^models must be an object/i)
   // a credential-like key cannot come from these controls, but a refusal of one names the row it is in
-  assert.equal(serverError('models.registry[7].apiKey: a field named apiKey looks like a credential, and the models setting never holds a key, a key reference, a token, or a secret; remove it', form).field, 'models.registry.7.id')
+  assert.equal(serverError(`models.registry[${at}].apiKey: a field named apiKey looks like a credential, and the models setting never holds a key, a key reference, a token, or a secret; remove it`, form).field, `models.registry.${at}.id`)
 })
 
 test('warnings go beside the control they describe, and the rest stay at the top of the card', () => {
@@ -438,7 +441,7 @@ test('the controls offer only the ids the server would keep, and show a slot nam
 test('a row with several problems shows its field problems first, and the repeated-id message only when no field of the row has an error', () => {
   const form = formOf({ registry: [entry, { ...entry, runner: 'other' }, { ...entry, id: 'sonnet', model: 'haiku' }, { ...entry }] })
   assert.deepEqual(modelsErrors(form).map((error) => [error.field, error.message]), [
-    ['models.registry.1.runner', 'Runner must be one of claude, codex, hermes.'],
+    ['models.registry.1.runner', 'Runner must be one of claude, codex, hermes, agy.'],
     ['models.registry.2.id', modelsErrors(form)[1]?.message],
     ['models.registry.3.id', 'Id appears twice.'],
   ])

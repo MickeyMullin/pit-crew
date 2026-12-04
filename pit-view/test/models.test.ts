@@ -9,7 +9,7 @@ const ids = (entries: readonly { id: string }[]): string[] => entries.map((entry
 
 test('a missing models setting resolves to the built-in table, with no warning', () => {
   const resolved = resolveModels(undefined)
-  assert.deepEqual(ids(resolved.registry), ['sonnet', 'opus', 'gpt-6.1-terra', 'gpt-6.1-sol', 'deepseek-flash', 'kimi-code', 'qwen-coder-flash'])
+  assert.deepEqual(ids(resolved.registry), ['sonnet', 'opus', 'gpt-6.1-terra', 'gpt-6.1-sol', 'deepseek-flash', 'kimi-code', 'qwen-coder-flash', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium'])
   assert.deepEqual(resolved.warnings, [])
   assert.equal(resolved.fallback.id, 'kimi-code')
   assert.equal(builtInFallbackId, 'kimi-code')
@@ -17,6 +17,12 @@ test('a missing models setting resolves to the built-in table, with no warning',
   assert.deepEqual(builtInRegistry.find((entry) => entry.id === 'kimi-code'), { id: 'kimi-code', runner: 'hermes', provider: 'openrouter', model: 'moonshotai/kimi-k2.7-code' })
   assert.deepEqual(builtInRegistry.find((entry) => entry.id === 'deepseek-flash')?.model, '~deepseek/deepseek-flash-latest')
   assert.deepEqual(builtInRegistry.find((entry) => entry.id === 'qwen-coder-flash')?.model, 'qwen/qwen3-coder-flash')
+  // the three Gemini entries run under agy, each id passed to agy as agy models lists it, at medium effort and with no effort field
+  for (const name of ['neon', 'carbon', 'hydrogen']) {
+    const id = `gemini-4-${name}-medium`
+    assert.deepEqual(builtInRegistry.find((entry) => entry.id === id), { id, runner: 'agy', provider: 'google', model: id })
+  }
+  assert.deepEqual(builtInRegistry.filter((entry) => entry.runner === 'agy').map((entry) => entry.id), ['gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium'])
   // there is no Codex default entry: every Codex entry names its model, passed as -m
   assert.ok(builtInRegistry.filter((entry) => entry.runner === 'codex').every((entry) => entry.model !== ''))
 })
@@ -115,6 +121,8 @@ test('a slug is refused on save with a space or a leading dash, and an id too', 
   assert.match(modelsSaveProblem(entry({ model: '' }).models) ?? '', /model/)
   assert.match(modelsSaveProblem(entry({ id: 'two words' }).models) ?? '', /id/)
   assert.match(modelsSaveProblem(entry({ runner: 'gemini' }).models) ?? '', /runner/)
+  // agy is a runner an entry may name, with Google as its provider
+  assert.equal(modelsSaveProblem(entry({ runner: 'agy', provider: 'google', model: 'gemini-4-neon-medium' }).models), null)
   assert.match(modelsSaveProblem({ registry: 'sonnet' }) ?? '', /list/)
   assert.equal(modelsSaveProblem(undefined), null)
   // an unknown slot id is a warning in Settings, never a refusal
@@ -170,6 +178,14 @@ test('every entry of the exported term list is matched, and every near miss pass
   for (const [text, term] of [['written by hand', 'written by'], ['GPT-5.2 wrote it', 'gpt'], ['gpt4 did', 'gpt'], ['an A.I. tool', 'a.i.'], ['the LLMs', 'llms'], ['a language model', 'language model'], ['Language   Model', 'language model']] as const) {
     assert.equal(nameInText(resolved, text)?.term, term, text)
   }
+})
+
+test('nameInText finds the Gemini entries, their runner, and the CLI\'s product name', () => {
+  const resolved = resolveModels(undefined)
+  assert.equal(nameInText(resolved, 'checked with gemini-4-hydrogen-medium')?.term, 'gemini-4-hydrogen-medium')
+  assert.equal(nameInText(resolved, 'run under agy today')?.term, 'agy')
+  assert.equal(nameInText(resolved, 'via Antigravity')?.term, 'antigravity')
+  assert.equal(nameInText(resolved, 'Gemini said so')?.term, 'gemini')
 })
 
 test('nameInText scans a custom registry and the built-in table both', () => {
