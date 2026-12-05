@@ -339,6 +339,14 @@ test('the Agent runs tile is last, blue, controls both open sections, and counts
   assert.equal(last(withRuns([otherRowsOf(rows)[0]!.number])).count, 1)
 })
 
+test('the Waiting on author tile\'s subtext is the Others\' Waiting on author group\'s sub, and names no CI', async () => {
+  const { mine, others, closed, tiles: counts } = await fixtureView()
+  const tile = tiles({ mine, others, tiles: counts, closed } as unknown as View, Date.parse('2026-10-27T12:00:00Z')).find((found) => found.key === 'waitingOnAuthor')!
+  const group = others.groups.find((found) => found.key === 'waitingOnAuthor')!
+  assert.equal(tile.sub, group.sub)
+  assert.doesNotMatch(tile.sub, /\bCI\b/i)
+})
+
 test('pressing the Agent runs tile clears the page search and what the search opened', () => {
   const searching = setPageSearch(initialControls(), 'orbit', { mine: 1, others: 1, closed: 0 })
   assert.equal(searching.pageSearch, 'orbit')

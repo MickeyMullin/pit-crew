@@ -72,7 +72,7 @@ export const baselineOf = (repo: string, viewer: string, rows: readonly OpenRow[
   return { repo, viewer, rows: states, awaited: new Set([...states].filter(([, state]) => state.newForReview).map(([number]) => number)) }
 }
 
-// compares the baseline with the rows now (or with one row, when `only` is a PR number), advancing the baseline. Nothing fires while the baseline is empty; the first comparison that finds open rows records them as the baseline. A stale row neither fires nor moves its baseline. A row with no previous state is recorded and fires only newForReview, when it awaits the viewer's review. A PR is new for review once while the baseline lasts, so CI sending it back and forth, or its closing and reopening, never makes it new again.
+// compares the baseline with the rows now (or with one row, when `only` is a PR number), advancing the baseline. Nothing fires while the baseline is empty; the first comparison that finds open rows records them as the baseline. A stale row neither fires nor moves its baseline. A row with no previous state is recorded and fires only newForReview, when it awaits the viewer's review. A PR is new for review once while the baseline lasts, so conflicts or a review sending it to Waiting on author and back, or its closing and reopening, never makes it new again.
 export const compareRows = (baseline: RowBaseline, rows: ReadonlyMap<number, OpenRow>, only?: number): NotifyEvent[] => {
   const silent = baseline.rows.size === 0
   // a single row cannot settle the first load: the cycle that finishes it does

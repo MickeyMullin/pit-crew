@@ -266,7 +266,7 @@ test('a PR that arrives in another group, as the viewer\'s own, waiting on a re-
   assert.deepEqual(compareRows(baselineOf(scenario.repo, scenario.viewer, [], false), new Map([[113, awaiting(other)]]), 113), [])
 })
 
-test('a PR that comes to await the viewer\'s review fires newForReview once while it stays open, however often CI sends it back and forth', async () => {
+test('a PR that comes to await the viewer\'s review fires newForReview once while it stays open, however often conflicts or a review send it to Waiting on author and back', async () => {
   const rows = await cycleRows()
   const other = rows.get(113) as OtherRow
   const waiting = new Map<number, OpenRow>([...rows, [113, awaiting(other, { group: 'waitingOnAuthor' })]])

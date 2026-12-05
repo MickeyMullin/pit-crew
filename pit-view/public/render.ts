@@ -129,7 +129,7 @@ export const tiles = (view: View, nowMs: number): Tile[] => {
       targets: ['mine'],
     },
     { key: 'mineReadyToMerge', count: t.mineReadyToMerge, label: 'Yours ready to merge', sub: 'approved, green, no conflicts', tone: 'green', alarm: false, targets: ['mine'] },
-    { key: 'waitingOnAuthor', count: t.waitingOnAuthor, label: 'Waiting on author', sub: 'conflicts, red CI, or your changes', tone: 'gray', alarm: false, targets: ['others'] },
+    { key: 'waitingOnAuthor', count: t.waitingOnAuthor, label: 'Waiting on author', sub: 'conflicts, changes requested, or no push since your review', tone: 'gray', alarm: false, targets: ['others'] },
     {
       key: 'closedToday',
       count: t.closedToday,
