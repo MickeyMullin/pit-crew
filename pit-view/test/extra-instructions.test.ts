@@ -733,7 +733,8 @@ for (const { name, queuedUnder, whileQueued, whileHeld, expected } of whileWaiti
 }
 
 test('a retry of a failed scheduled run spawns under the default in effect at its spawn, not its first attempt\'s', async () => {
-  const h = await schedulerSetup({ others: true, own: false, concurrency: 50 }, { extraReviewInstructions: 'first text' })
+  // a daily limit above the first attempts and their retries together, so every failed run is retried in one tick
+  const h = await schedulerSetup({ others: true, own: false, concurrency: 50, dailyLimit: 100 }, { extraReviewInstructions: 'first text' })
   try {
     await tick(h)
     const failed = autoRunning(h)

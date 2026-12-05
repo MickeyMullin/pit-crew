@@ -7,7 +7,7 @@ import { defaultAutoReview } from '../src/autoreview.ts'
 import type { AutoReviewSettings } from '../src/autoreview.ts'
 import type { Run } from '../src/cache.ts'
 import type { Config } from '../src/config.ts'
-import type { Runner } from '../src/github.ts'
+import type { RawOpenPr, Runner } from '../src/github.ts'
 import { startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
 import { scenario } from './fixtures/scenario.ts'
@@ -68,12 +68,14 @@ export type World = {
 
 export const headers = (world: World): Record<string, string> => ({ 'Content-Type': 'application/json', Origin: world.server.url, 'x-pit-view-token': world.server.token })
 
-export const setup = async ({ auto = {}, config = {}, now = insideHours, drafts = [], autoReviewLog }: {
+export const setup = async ({ auto = {}, config = {}, now = insideHours, drafts = [], patch, autoReviewLog }: {
   auto?: Partial<AutoReviewSettings>
   config?: Partial<Config>
   now?: string
   // PRs the open list reports as drafts, over the fixture's own
   drafts?: number[]
+  // changes each open PR in place on every open-list answer, after drafts, so a test can change what GitHub says between ticks
+  patch?: (pr: RawOpenPr) => void
   // false starts the server without the log
   autoReviewLog?: boolean
 } = {}): Promise<World> => {
@@ -95,11 +97,14 @@ export const setup = async ({ auto = {}, config = {}, now = insideHours, drafts 
     gh.calls.push([...args])
     if (args[0] === 'api' && args[1] === 'user') return gh.login === null ? failed('gh: not logged in') : ok(`${gh.login}\n`)
     const answer = await base.runner(args, options)
-    if (drafts.length === 0 || args[0] !== 'api' || args[1] !== 'graphql' || answer.code !== 0) return answer
+    if ((drafts.length === 0 && patch === undefined) || args[0] !== 'api' || args[1] !== 'graphql' || answer.code !== 0) return answer
     const page = JSON.parse(answer.stdout) as { data?: { repository?: { pullRequests?: { nodes?: { number: number, isDraft?: boolean }[] } } } }
     const nodes = page.data?.repository?.pullRequests?.nodes
     if (nodes === undefined || !nodes.some((node) => typeof node.isDraft === 'boolean')) return answer
-    for (const node of nodes) if (drafts.includes(node.number)) node.isDraft = true
+    for (const node of nodes) {
+      if (drafts.includes(node.number)) node.isDraft = true
+      patch?.(node as RawOpenPr)
+    }
     return { ...answer, stdout: JSON.stringify(page) }
   }
   const boot = (): Promise<PitServer> => startServer({

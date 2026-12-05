@@ -216,8 +216,8 @@ test('a PR with no previous state has no transition, and later changes to it fir
   const requested = rows.get(109)! as OtherRow
   const others = [...rows.values()].filter((row) => row.number !== 109)
   const baseline = baselineOf(scenario.repo, scenario.viewer, others, true)
-  // 109 already requests a review but has no previous state: nothing fires, and its state is recorded
-  assert.deepEqual(compareRows(baseline, rows), [])
+  // 109 already requests a review but has no previous state: no transition fires, only newForReview, since it arrives in Your move awaiting the viewer's review (failing CI no longer holds it in Waiting on author), and its state is recorded
+  assert.deepEqual(only(compareRows(baseline, rows)), [['newForReview', 109]])
   assert.deepEqual(compareRows(baseline, rows), [])
   const cleared = { ...requested, flags: requested.flags.filter((flag) => flag.kind !== 'requestedOfYou') }
   assert.deepEqual(compareRows(baseline, new Map([...rows, [109, cleared]])), [])

@@ -41,7 +41,7 @@ const sweep = (patch: Partial<AutoSweep> & Pick<AutoSweep, 'id'>): AutoSweep => 
 const orphans = (input: Omit<OrphanInput, 'repo'>): ReturnType<typeof selectOrphanWorktrees> => selectOrphanWorktrees({ repo: scenario.repo, ...input })
 
 const queueInput = (rows: readonly OpenRow[], patch: Partial<QueueInput> = {}): QueueInput => ({
-  rows, openPrs: fixturePrs, settings: settings(), reports: new Map(), runs: [], sweeps: [], lastSweepRows: null, ...patch,
+  rows, openPrs: fixturePrs, settings: settings(), reports: new Map(), runs: [], sweeps: [], lastSweepRows: null, viewer: scenario.viewer, ...patch,
 })
 
 const numbers = (items: readonly { kind: string, number?: number }[]): (number | string)[] => items.map((item) => item.number ?? item.kind)
@@ -219,7 +219,9 @@ test('others qualify only from Your move; waiting, ready, and bot PRs never do',
   const queue = buildQueue(queueInput(rows))
   const yourMove = rows.filter((row): row is OtherRow => row.section === 'others' && row.group === 'yourMove').map((row) => row.number)
   assert.deepEqual(numbers(queue.items).sort(), [...yourMove].sort())
-  for (const excluded of [118, 109, 108, 116, 110, 114, 115, 101, 102, 103]) assert.ok(!numbers(queue.items).includes(excluded), `#${excluded}`)
+  for (const excluded of [118, 108, 116, 110, 114, 115, 101, 102, 103]) assert.ok(!numbers(queue.items).includes(excluded), `#${excluded}`)
+  // #109 is requested of the viewer with CI failing: CI is no prerequisite for a review, so it qualifies
+  assert.ok(numbers(queue.items).includes(109))
 })
 
 test('the others opt-in off leaves them out, and own and dependabot are off by default', async () => {
@@ -267,10 +269,10 @@ test('the queue is others then own then the sweep, with others flags first then 
   const all = settings({ own: true, dependabot: true })
   const queue = buildQueue(queueInput(rows, { settings: all }))
   // Your move's own order would be oldest first within each set (107 before 106); the queue is newest first
-  assert.deepEqual(numbers(queue.items), [106, 107, 113, 111, 112, 103, 'dependabot'])
+  assert.deepEqual(numbers(queue.items), [106, 107, 109, 113, 111, 112, 103, 'dependabot'])
   // with the other own PRs drafts too, they follow the attention order and still sit after the others' and before the sweep
   const drafts = [101, 102, 120, 104].reduce((prs, number) => prs.map((pr) => pr.number === number ? { ...pr, isDraft: true } : pr), [...fixturePrs])
-  assert.deepEqual(numbers(buildQueue(queueInput(rowsOf(drafts), { openPrs: drafts, settings: all })).items), [106, 107, 113, 111, 112, 101, 103, 102, 120, 104, 'dependabot'])
+  assert.deepEqual(numbers(buildQueue(queueInput(rowsOf(drafts), { openPrs: drafts, settings: all })).items), [106, 107, 109, 113, 111, 112, 101, 103, 102, 120, 104, 'dependabot'])
 })
 
 test('the queue reuses the attention rules: Requested of you ahead of unflagged, ties to the higher number', async () => {
@@ -342,7 +344,7 @@ test('a PR whose auto run ended stopped is not queued again at that head, and sa
     assert.ok(!numbers(queue.items).includes(113), `started ${startedAt}`)
     assert.deepEqual(queue.leftForOwner, [{ number: 113, outcome: 'stopped' }])
     assert.equal(queue.alreadyCurrent, 0)
-    assert.equal(queue.qualified, 5)
+    assert.equal(queue.qualified, 6)
   }
   // heads compare as prefixes here too
   assert.ok(!numbers(buildQueue(queueInput(rows, { runs: [run({ id: 1, number: 113, headOid: head.slice(0, 7), status: 'stopped' })] })).items).includes(113))
@@ -429,7 +431,7 @@ test('while an auto run is queued or running at an older head, the tick queues n
       assert.deepEqual(queue.leftForOwner, [], `${status} at ${headOid}`)
       // it qualifies and is not reviewed at this head; it just waits for that run to end
       assert.equal(queue.alreadyCurrent, 0, `${status} at ${headOid}`)
-      assert.equal(queue.qualified, 5, `${status} at ${headOid}`)
+      assert.equal(queue.qualified, 6, `${status} at ${headOid}`)
     }
   }
   // an own PR the same
@@ -735,9 +737,9 @@ test('the queue reports what it counted for the tick row', async () => {
   const rows = await fixtureRows()
   const head = byNumber(rows, 113).headSha
   const queue = buildQueue(queueInput(rows, { runs: [run({ id: 1, number: 113, headOid: head, status: 'done' })] }))
-  assert.equal(queue.qualified, 5)
+  assert.equal(queue.qualified, 6)
   assert.equal(queue.alreadyCurrent, 1)
-  assert.equal(queue.items.length, 4)
+  assert.equal(queue.items.length, 5)
 })
 
 // the daily limit

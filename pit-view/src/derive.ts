@@ -293,8 +293,10 @@ export const reviewerPips = (pr: RawOpenPr, config: Config): Reviewer[] => {
 
 // flags (Others' only)
 
-export const viewerReview = (pr: RawOpenPr, config: Config): RawReview | undefined =>
-  newestReviews(pr, false).find((review) => same(review.author?.login, config.viewer) && review.state !== 'PENDING')
+const latestReviewOf = (pr: RawOpenPr, login: string): RawReview | undefined =>
+  newestReviews(pr, false).find((review) => same(review.author?.login, login) && review.state !== 'PENDING')
+
+export const viewerReview = (pr: RawOpenPr, config: Config): RawReview | undefined => latestReviewOf(pr, config.viewer)
 
 // a user, not a team, with a pending review request
 const isRequestedOf = (pr: RawOpenPr, login: string | undefined): boolean =>
@@ -302,6 +304,16 @@ const isRequestedOf = (pr: RawOpenPr, login: string | undefined): boolean =>
     reviewer !== null && reviewer.__typename !== 'Team' && same(reviewer.login, login))
 
 export const isRequestedOfViewer = (pr: RawOpenPr, config: Config): boolean => isRequestedOf(pr, config.viewer)
+
+// while the viewer's review is requested, the earliest time the request can have been made, as far as the fetched data says: the newest ReviewRequestedEvent naming the viewer in the timeline's last items, and no earlier than the viewer's own latest review, since submitting a review clears a request. Null when the viewer is not requested, or when neither says when (the event fell out of the window and the viewer never reviewed)
+export const viewerRequestedAt = (pr: RawOpenPr, viewer: string): string | null => {
+  if (!isRequestedOf(pr, viewer)) return null
+  const events = pr.timelineItems.nodes.flatMap((item) =>
+    item.__typename === 'ReviewRequestedEvent' && item.requestedReviewer !== null && item.requestedReviewer.__typename !== 'Team' && same(item.requestedReviewer.login, viewer) ? [item.createdAt] : [])
+  const review = latestReviewOf(pr, viewer)?.submittedAt
+  const times = [...events, ...review == null ? [] : [review]]
+  return times.length === 0 ? null : times.reduce((a, b) => Date.parse(b) > Date.parse(a) ? b : a)
+}
 
 // commits after oid in the last-30 window; null when oid is outside it (force push or rebase)
 const commitsSince = (pr: RawOpenPr, oid: string | null | undefined): { count: number, first: string | undefined } | null => {
@@ -516,11 +528,12 @@ export const otherGroup = (pr: RawOpenPr, issues: readonly Issue[], merge: Merge
   if (groupsAsReady(pr, merge)) return 'readyToMerge'
   const has = (kind: IssueKind): boolean => issues.some((issue) => issue.kind === kind)
   // Conflicts here is the chip's own old test, mergeable CONFLICTING: the Conflicts chip a DIRTY status raises, like Behind and Blocked by GitHub, moves no Others row
-  if (pr.mergeable === 'CONFLICTING' || has('ciFailing') || has('ciNotRun')) return 'waitingOnAuthor'
+  // CI is not a prerequisite for a review: CI failing and CI not run show as chips and in Merge state, and move no Others row
+  if (pr.mergeable === 'CONFLICTING') return 'waitingOnAuthor'
   if (has('changesRequested') && !updatedSinceChangesRequest(pr)) return 'waitingOnAuthor'
   const review = viewerReview(pr, config)
-  if (isRequestedOfViewer(pr, config) || review === undefined || review.commit?.oid !== pr.headRefOid || authorEditedAfter(pr, review.submittedAt)) return 'yourMove'
-  // reviewed at the head with nothing new, neither a push nor a description edit by the author: the author's turn
+  if (isRequestedOfViewer(pr, config) || review === undefined || review.commit?.oid !== pr.headRefOid) return 'yourMove'
+  // reviewed at the head with no push since and not requested again: the author's turn. A description edit alone keeps it here (its Re-review flag is only a label); the author re-requesting the viewer is what moves it
   return 'waitingOnAuthor'
 }
 
@@ -850,9 +863,9 @@ const mineGroups: Omit<Group<MineGroup, MineRow>, 'rows'>[] = [
 ]
 
 const otherGroups: Omit<Group<OtherGroup, OtherRow>, 'rows'>[] = [
-  { key: 'yourMove', label: 'Your move', sub: 'requested of you, not reviewed by you, or updated since your review', collapsible: false },
+  { key: 'yourMove', label: 'Your move', sub: 'requested of you, not reviewed by you, or pushed since your review', collapsible: false },
   { key: 'readyToMerge', label: 'Ready to merge', sub: 'only the author can act', collapsible: false },
-  { key: 'waitingOnAuthor', label: 'Waiting on author', sub: 'conflicts, failing CI, changes requested, or nothing new since your review', collapsible: false },
+  { key: 'waitingOnAuthor', label: 'Waiting on author', sub: 'conflicts, changes requested, or no push since your review', collapsible: false },
   { key: 'bots', label: 'Bots', sub: 'dependency updates', collapsible: true },
 ]
 

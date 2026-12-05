@@ -250,9 +250,11 @@ test('a Blocked PR with CI not run or canceled still shows the status chip that 
   const draft = derive([variant(base, { isDraft: true, mergeStateStatus: 'BLOCKED' }, [])])[0] as MineRow
   assert.deepEqual(draft.issues.map((issue) => issue.kind), ['ciNotRun'])
   assert.equal(draft.merge.state, 'draft')
-  // an Others row with CI not run stays Waiting on author, with or without the status chip
+  // an Others row with CI not run keeps its chips and its Blocked merge state, and CI not run no longer holds it in Waiting on author
   const other = derive([variant(await fixture(110), { mergeStateStatus: 'BLOCKED' }, [])])[0] as OtherRow
-  assert.equal(other.group, 'waitingOnAuthor')
+  assert.deepEqual(other.issues.map((issue) => issue.kind), ['ciNotRun', 'blockedByGithub'])
+  assert.equal(other.merge.state, 'blocked')
+  assert.equal(other.group, 'yourMove')
 })
 
 test('a chip that is not a link keeps its tip as a tooltip, through the column build', async () => {

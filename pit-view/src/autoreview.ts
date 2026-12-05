@@ -5,7 +5,7 @@ import { expandHome, tildePath, weekdayNames } from './config.ts'
 import type { ActiveHours, AutoReviewSettings, Clock, Config, WeekdayName } from './config.ts'
 import { logDaysOf, sessionEntry, tickEntry } from './autoreviewlog.ts'
 import type { AutoReviewLog, NewLogEntry } from './autoreviewlog.ts'
-import { attentionOrder, isMine, selfReviewOf } from './derive.ts'
+import { attentionOrder, isMine, selfReviewOf, viewerRequestedAt } from './derive.ts'
 import type { OpenRow, OtherRow } from './derive.ts'
 import { fetchViewerLogin } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
@@ -137,10 +137,12 @@ export const sameHead = (a: string | null | undefined, b: string | null | undefi
 const autoRunsFor = (runs: readonly AutoRun[], row: { number: number, headSha: string }): AutoRun[] =>
   runs.filter((entry) => entry.origin === 'auto' && entry.number === row.number && sameHead(entry.headOid, row.headSha))
 
-// the duplicate-run guard: the report names the head (section 5's detection, whoever ran it), or an auto run at that head has ended done, is waiting for input, or is already queued or running. A stopped run is not reviewed at its head: stoppedAtHead holds that PR back instead
-export const isReviewedAtHead = (row: { number: number, headSha: string }, report: ReportInfo | undefined, runs: readonly AutoRun[]): boolean =>
-  selfReviewOf(report, row.headSha).state === 'current'
-  || autoRunsFor(runs, row).some((entry) => entry.status === 'done' || entry.status === 'needsInput' || entry.status === 'queued' || entry.status === 'running')
+// the duplicate-run guard: the report names the head (section 5's detection, whoever ran it), or an auto run at that head has ended done, is waiting for input, or is already queued or running. A stopped run is not reviewed at its head: stoppedAtHead holds that PR back instead. requestedAt is when the viewer's pending review request was made (viewerRequestedAt), or null: a report written, or a done auto run started, before it no longer counts, so a re-request of the viewer makes the same head eligible again, once, since the run it queues is newer than the request. A description edit is no request and moves nothing here
+export const isReviewedAtHead = (row: { number: number, headSha: string }, report: ReportInfo | undefined, runs: readonly AutoRun[], requestedAt: string | null = null): boolean => {
+  const beforeRequest = (at: string | null | undefined): boolean => requestedAt !== null && at != null && Date.parse(at) < Date.parse(requestedAt)
+  return (selfReviewOf(report, row.headSha).state === 'current' && !beforeRequest(report?.at))
+    || autoRunsFor(runs, row).some((entry) => (entry.status === 'done' && !beforeRequest(entry.startedAt)) || entry.status === 'needsInput' || entry.status === 'queued' || entry.status === 'running')
+}
 
 // an auto run for this PR is queued or running, at whatever head, so the tick leaves the PR alone until it ends; once it has, the PR is judged afresh at its current head
 const hasLiveAutoRun = (number: number, runs: readonly AutoRun[]): boolean =>
@@ -182,6 +184,8 @@ export type QueueInput = {
   sweeps: readonly AutoSweep[]
   // the last scheduler sweep's rows, or null when it has none
   lastSweepRows: readonly SweepMemoryRow[] | null
+  // config.viewer, whose pending review request, timed by viewerRequestedAt, reopens a head the guard would call reviewed
+  viewer: string
 }
 
 // a PR the tick qualified and left alone; failedTwice and postUnknown are recorded as a note on its newest failed run, and stopped is what that run's status already says
@@ -234,7 +238,7 @@ const sweepFailures = (sweeps: readonly AutoSweep[]): number => {
   return sweeps.filter((entry) => entry.origin === 'auto' && entry.status === 'failed' && entry.id > cleared).length
 }
 
-export const buildQueue = ({ rows, openPrs, settings, reports, runs, sweeps, lastSweepRows }: QueueInput): QueueResult => {
+export const buildQueue = ({ rows, openPrs, settings, reports, runs, sweeps, lastSweepRows, viewer }: QueueInput): QueueResult => {
   // Dependabot is told by its author, not by the bots list, and only ever goes through the sweep
   const dependabot = openPrs.filter(isDependabot)
   const reviewable = rows.filter((row) => !dependabot.some((pr) => pr.number === row.number))
@@ -246,7 +250,8 @@ export const buildQueue = ({ rows, openPrs, settings, reports, runs, sweeps, las
   let sweepFailedTwice = false
   const consider = (row: OpenRow, kind: 'others' | 'own', reason: Exclude<QueueReason, 'dependabot'>): void => {
     qualified += 1
-    if (isReviewedAtHead(row, reports.get(row.number), runs)) {
+    const pr = openPrs.find((entry) => entry.number === row.number)
+    if (isReviewedAtHead(row, reports.get(row.number), runs, pr === undefined ? null : viewerRequestedAt(pr, viewer))) {
       alreadyCurrent += 1
       // an auto run at this head that is only queued or running counts as current too, and the log says which
       skipped.push({ number: row.number, reason: hasLiveAutoRun(row.number, runs) ? 'inFlight' : 'alreadyReviewed' })
@@ -1061,7 +1066,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     // each PR is asked once, as before the log existed, and the log reuses the answer
     const ownerHeld = new Set(all.filter((row) => ownersRun(row.number)).map((row) => row.number))
     const rows = all.filter((row) => !ownerHeld.has(row.number))
-    const queue = buildQueue({ rows, openPrs: open, settings: auto, reports, runs: autoRuns, sweeps: autoSweeps, lastSweepRows: lastSweepRowsOf(sweeps) })
+    const queue = buildQueue({ rows, openPrs: open, settings: auto, reports, runs: autoRuns, sweeps: autoSweeps, lastSweepRows: lastSweepRowsOf(sweeps), viewer: settings.viewer })
     // what the tick left alone, each in the log with why
     const prLine = (number: number, reason: string, run: Run | undefined): NewLogEntry => {
       const pr = open.find((candidate) => candidate.number === number)

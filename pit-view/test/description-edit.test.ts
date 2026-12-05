@@ -1,5 +1,5 @@
 // test/description-edit.test.ts
-// a description edit by the PR's author after the relevant review counts as an update, the way a push does (section 5 of DESIGN.md)
+// a description edit by the PR's author after the relevant review (section 5 of DESIGN.md): on Others' PRs it raises the Re-review flag and answers a changes request, but moves the PR to Your move only with the viewer re-requested; on Mine it answers a changes request the way a push does
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { openCache } from '../src/cache.ts'
@@ -54,11 +54,25 @@ const mine = (pr: RawOpenPr): MineRow => {
 const afterChanges = '2026-10-26T14:10:00Z'
 const beforeChanges = '2026-10-26T13:00:00Z'
 
-test('changes requested by the viewer: the author\'s description edit after the review moves the PR to Your move, no other edit does', async () => {
+// the viewer re-requested after the given time, as GitHub reports it: pending, with the event in the timeline
+const reRequested = (pr: RawOpenPr, at: string): RawOpenPr => ({
+  ...structuredClone(pr),
+  reviewRequests: { nodes: [{ requestedReviewer: { __typename: 'User', login: scenario.viewer } }] },
+  timelineItems: { nodes: [...pr.timelineItems.nodes, { __typename: 'ReviewRequestedEvent' as const, actor: null, createdAt: at, requestedReviewer: { __typename: 'User' as const, login: scenario.viewer } }].slice(-5) },
+})
+
+test('changes requested by the viewer: the author\'s description edit after the review answers it, and moves the PR to Your move once the viewer is re-requested; no other edit does', async () => {
   const base = await fixturePr(118)
+  const again = '2026-10-26T14:20:00Z'
   assert.equal(others(base).group, 'waitingOnAuthor')
-  assert.equal(others(editedBy(base, 'alex-mendez', afterChanges)).group, 'yourMove')
-  assert.equal(others(editedBy(base, 'Alex-Mendez', afterChanges)).group, 'yourMove')
+  // the edit alone is no request of the viewer: the author's turn still
+  assert.equal(others(editedBy(base, 'alex-mendez', afterChanges)).group, 'waitingOnAuthor')
+  assert.equal(others(reRequested(editedBy(base, 'alex-mendez', afterChanges), again)).group, 'yourMove')
+  assert.equal(others(reRequested(editedBy(base, 'Alex-Mendez', afterChanges), again)).group, 'yourMove')
+  // a re-request with neither a push nor the author's edit leaves the changes request unanswered
+  assert.equal(others(reRequested(base, again)).group, 'waitingOnAuthor')
+  assert.equal(others(reRequested(editedBy(base, 'alex-mendez', beforeChanges), again)).group, 'waitingOnAuthor')
+  assert.equal(others(reRequested(editedBy(base, 'vera-quill', afterChanges), again)).group, 'waitingOnAuthor')
   // before the review, the review already saw it
   assert.equal(others(editedBy(base, 'alex-mendez', beforeChanges)).group, 'waitingOnAuthor')
   // the viewer and a third person are not the author
@@ -70,23 +84,33 @@ test('changes requested by the viewer: the author\'s description edit after the 
   assert.equal(others({ ...structuredClone(base), lastEditedAt: afterChanges, userContentEdits: { nodes: [] } }).group, 'waitingOnAuthor')
 })
 
-test('conflicts, failing CI, and CI not run keep the PR waiting on the author whatever was edited', async () => {
-  const edited = editedBy(await fixturePr(118), 'alex-mendez', afterChanges)
+test('conflicts keep the PR waiting on the author whatever was edited or requested; failing CI and CI not run do not', async () => {
+  const edited = reRequested(editedBy(await fixturePr(118), 'alex-mendez', afterChanges), '2026-10-26T14:20:00Z')
   assert.equal(others(edited).group, 'yourMove')
   assert.equal(others({ ...structuredClone(edited), mergeable: 'CONFLICTING' }).group, 'waitingOnAuthor')
   const failing = structuredClone(edited)
   failing.headCommit.nodes[0]!.commit.statusCheckRollup = {
     contexts: { totalCount: 1, nodes: [{ __typename: 'StatusContext', context: 'build', state: 'FAILURE', targetUrl: null }] },
   } as never
-  assert.equal(others(failing).group, 'waitingOnAuthor')
+  assert.ok(others(failing).issues.some((issue) => issue.kind === 'ciFailing'))
+  assert.equal(others(failing).group, 'yourMove')
+  const notRun = structuredClone(edited)
+  notRun.headCommit.nodes[0]!.commit.statusCheckRollup = null
+  assert.ok(others(notRun).issues.some((issue) => issue.kind === 'ciNotRun'))
+  assert.equal(others(notRun).group, 'yourMove')
+  // the edit alone stays the author's turn, with CI failing too
+  const alone = editedBy(await fixturePr(118), 'alex-mendez', afterChanges)
+  alone.headCommit.nodes[0]!.commit.statusCheckRollup = failing.headCommit.nodes[0]!.commit.statusCheckRollup
+  assert.equal(others(alone).group, 'waitingOnAuthor')
 })
 
-test('reviewed at the head with nothing new: the author\'s description edit after the review is something new', async () => {
+test('reviewed at the head with no push: the author\'s description edit alone keeps it waiting on the author, and a re-request after it is the viewer\'s move', async () => {
   // #116: the viewer commented at the head at 2026-10-24T13:00:00Z; lee-park is the author
   const base = await fixturePr(116)
   assert.equal(others(base).group, 'waitingOnAuthor')
   assert.deepEqual(others(base).flags, [])
-  assert.equal(others(editedBy(base, 'lee-park', '2026-10-24T14:00:00Z')).group, 'yourMove')
+  assert.equal(others(editedBy(base, 'lee-park', '2026-10-24T14:00:00Z')).group, 'waitingOnAuthor')
+  assert.equal(others(reRequested(editedBy(base, 'lee-park', '2026-10-24T14:00:00Z'), '2026-10-24T15:00:00Z')).group, 'yourMove')
   assert.equal(others(editedBy(base, 'lee-park', '2026-10-24T12:00:00Z')).group, 'waitingOnAuthor')
   assert.equal(others(editedBy(base, 'vera-quill', '2026-10-24T14:00:00Z')).group, 'waitingOnAuthor')
   assert.equal(others(editedBy(base, 'sam-tran', '2026-10-24T14:00:00Z')).group, 'waitingOnAuthor')
@@ -184,7 +208,8 @@ test('the open list asks GitHub for the description edit and the cached row deri
   assert.match(query, /userContentEdits\(first: 1\) \{ nodes \{ createdAt editor \{ login \} \} \}/)
   const cached = cache.readView(scenario.repo).open.find((row) => row.number === 118)
   assert.ok(cached)
-  assert.equal(others(cached.pr).group, 'yourMove')
+  // the edit answers the viewer's changes request and raises the flag, and with no re-request the PR stays with its author
+  assert.equal(others(cached.pr).group, 'waitingOnAuthor')
   assert.deepEqual(others(cached.pr).flags, [{ kind: 'reReview', label: 'Re-review · description edited since yours' }])
   assert.equal(others(cached.pr).lastActivity.text, 'Alex edited the description')
   // a PR whose page carried no edit fields is unchanged

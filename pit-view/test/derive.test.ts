@@ -87,7 +87,7 @@ test('every open PR lands in its section and group; others\' drafts are hidden',
     113: 'others/yourMove',
     110: 'others/readyToMerge',
     108: 'others/waitingOnAuthor',
-    109: 'others/waitingOnAuthor',
+    109: 'others/yourMove',
     116: 'others/waitingOnAuthor',
     118: 'others/waitingOnAuthor',
     114: 'others/bots',
@@ -130,11 +130,32 @@ test('a PR the viewer reviewed at the head, with nothing new, falls back to wait
 })
 
 test('waiting on author still shows Requested of you', async () => {
-  for (const number of [108, 109]) {
-    const found = await other(number)
-    assert.equal(found.group, 'waitingOnAuthor')
-    assert.deepEqual(found.flags, [{ kind: 'requestedOfYou', label: 'Requested of you' }])
-  }
+  // #108 conflicts, which still holds it there although the viewer is requested
+  const found = await other(108)
+  assert.equal(found.group, 'waitingOnAuthor')
+  assert.deepEqual(found.flags, [{ kind: 'requestedOfYou', label: 'Requested of you' }])
+})
+
+test('CI failing and CI not run show as chips and in Merge state but no longer hold an Others PR in Waiting on author; conflicts still do', async () => {
+  // #109: requested of the viewer, never reviewed, with a failing check
+  const failing = await other(109)
+  assert.ok(failing.issues.some((issue) => issue.kind === 'ciFailing'))
+  assert.equal(failing.merge.state, 'blocked')
+  assert.equal(failing.group, 'yourMove')
+  assert.deepEqual(failing.flags, [{ kind: 'requestedOfYou', label: 'Requested of you' }])
+  const base = find(await page1(), 109)
+  const derived = (pr: RawOpenPr): OtherRow => deriveOpenRow(pr, ctx(), new Map()) as OtherRow
+  // the same PR with no checks at all reads CI not run, and is still the viewer's move
+  const notRun = derived(withContexts(base, []))
+  assert.deepEqual(notRun.issues.map((issue) => issue.kind).filter((kind) => kind.startsWith('ci')), ['ciNotRun'])
+  assert.equal(notRun.merge.state, 'blocked')
+  assert.equal(notRun.group, 'yourMove')
+  // unrequested and never reviewed, it is the viewer's move whatever CI says
+  assert.equal(derived(variant(base, { reviewRequests: { nodes: [] } })).group, 'yourMove')
+  assert.equal(derived(withContexts(variant(base, { reviewRequests: { nodes: [] } }), [])).group, 'yourMove')
+  // conflicts keep it waiting on the author, CI failing or green
+  assert.equal(derived(variant(base, { mergeable: 'CONFLICTING' })).group, 'waitingOnAuthor')
+  assert.equal(derived(withContexts(variant(base, { mergeable: 'CONFLICTING' }), [checkRun('Unit tests', 'COMPLETED', 'SUCCESS')])).group, 'waitingOnAuthor')
 })
 
 test('re-review counts pushes since the viewer\'s review, or says new commits when the window lost it', async () => {
@@ -682,11 +703,11 @@ test('tiles and counts agree with the tables', async () => {
   const all = await rows()
   const closed = deriveClosed(await closedPrs(), ctx())
   assert.deepEqual(deriveTiles(all, closed), {
-    yourMove: 5,
+    yourMove: 6,
     mineChangesRequested: 1,
     mineChangesRequestedDetail: { number: 101, by: 'Alex', at: '2026-10-25T22:14:00Z' },
     mineReadyToMerge: 1,
-    waitingOnAuthor: 4,
+    waitingOnAuthor: 3,
     closedToday: 2,
     closedPrevious: { count: 6, merged: 4, closed: 2, label: 'Fri–Sun*' },
   })
@@ -701,12 +722,13 @@ test('groups keep display order, hold rows in attention order, and name a lone b
     ['changesRequested', [101]], ['readyToMerge', [102]], ['awaitingReview', [120, 104]], ['drafts', [103]],
   ])
   assert.deepEqual(others.groups.map((group) => [group.key, group.label, group.rows.map((entry) => entry.number)]), [
-    ['yourMove', 'Your move', [107, 106, 112, 111, 113]],
+    ['yourMove', 'Your move', [107, 106, 112, 111, 113, 109]],
     ['readyToMerge', 'Ready to merge', [110]],
-    ['waitingOnAuthor', 'Waiting on author', [109, 108, 118, 116]],
+    ['waitingOnAuthor', 'Waiting on author', [108, 118, 116]],
     ['bots', 'Bots', [114, 115]],
   ])
-  assert.equal(others.groups.find((group) => group.key === 'yourMove')?.sub, 'requested of you, not reviewed by you, or updated since your review')
+  assert.equal(others.groups.find((group) => group.key === 'yourMove')?.sub, 'requested of you, not reviewed by you, or pushed since your review')
+  assert.equal(others.groups.find((group) => group.key === 'waitingOnAuthor')?.sub, 'conflicts, changes requested, or no push since your review')
   const oneBot = groupRows((await rows()).filter((entry) => entry.number !== 115))
   assert.equal(oneBot.others.groups.find((group) => group.key === 'bots')?.label, 'dependabot')
 })

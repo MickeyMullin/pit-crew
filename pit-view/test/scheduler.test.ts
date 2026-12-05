@@ -687,8 +687,10 @@ test('a refused tandem pair is retried once like any failed run, and its second 
     await tick(world)
     const first = autoRuns(world).find((run) => run.status === 'failed')
     assert.ok(first)
-    await tick(world)
-    await tick(world)
+    // every qualifying PR fails the same way, so how many ticks the retries take depends on how many qualify: tick until the failedTwice note lands, a bounded number of times
+    const newestOf = (): Run | undefined => autoRuns(world).filter((run) => run.number === first.number).sort((a, b) => b.id - a.id)[0]
+    for (let ticked = 0; ticked < 8 && !/^failedTwice/.test(newestOf()?.note ?? ''); ticked += 1) await tick(world)
+    // and one more tick starts no third attempt
     await tick(world)
     const same = autoRuns(world).filter((run) => run.number === first.number)
     assert.equal(same.length, 2)

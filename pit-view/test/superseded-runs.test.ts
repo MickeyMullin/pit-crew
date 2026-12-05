@@ -179,9 +179,11 @@ test('pure rules: a superseded run neither keeps an approved, clean PR out of Re
     assert.equal(groupOf(await reviewable(nodes)), 'yourMove')
   }
   for (const nodes of [[...oldContexts(), ...newFailing()], [...newFailing(), ...oldContexts()]]) {
-    // the new run failing for real waits on the author, approved or not
-    assert.equal(groupOf(await reviewable(nodes, approved)), 'waitingOnAuthor')
-    assert.equal(groupOf(await reviewable(nodes)), 'waitingOnAuthor')
+    // the new run failing for real withholds Ready to merge, but CI is no prerequisite for a review, so the requested PR is the viewer's move, approved or not
+    const failing = await reviewable(nodes, approved)
+    assert.equal(deriveMerge(failing, deriveIssues(failing)).state, 'blocked')
+    assert.equal(groupOf(failing), 'yourMove')
+    assert.equal(groupOf(await reviewable(nodes)), 'yourMove')
   }
   // the new run still going withholds Merge without waiting on the author
   const running = await reviewable([...oldContexts(), ...newRunning()], approved)
@@ -230,8 +232,9 @@ test('the open-PR query asks for the workflow run\'s identity in the same call, 
 test('a stale failed gate no longer keeps an approved, clean PR out of Ready to merge', async () => {
   const { rows } = await rowsFrom(await page([...oldContexts(), ...newGreen()], { reviewDecision: 'APPROVED', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE' }))
   assert.equal(rows[0]?.group, 'readyToMerge')
-  // the same PR with its new run failing for real waits on its author
+  // the same PR with its new run failing for real is kept out of Ready to merge and shows the chip; requested of the viewer, it is their move, since failing CI no longer waits on the author
   const { rows: failing } = await rowsFrom(await page([...oldContexts(), ...newFailing()], { reviewDecision: 'APPROVED', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE' }))
-  assert.equal(failing[0]?.group, 'waitingOnAuthor')
+  assert.equal(failing[0]?.merge.state, 'blocked')
+  assert.equal(failing[0]?.group, 'yourMove')
   assert.equal(chip(failing[0]?.issues ?? [], 'ciFailing')?.url, failingUrl)
 })
