@@ -61,8 +61,7 @@ const harness = async (config: Partial<Config> = {}) => {
   const sweeps = createSweepLauncher({ ...options, line })
   const cwd = join(home, 'dev', 'orbit')
   const cleanup = async (): Promise<void> => {
-    runs.close()
-    sweeps.close()
+    await Promise.all([runs.close(), sweeps.close()])
     cache.close()
     await temp.cleanup()
   }

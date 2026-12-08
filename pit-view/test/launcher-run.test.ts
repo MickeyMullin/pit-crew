@@ -115,7 +115,7 @@ const setup = async (config: Partial<Config> = {}) => {
     watchedPollMs: 200,
   })
   const cleanup = async (): Promise<void> => {
-    launcher.close()
+    await launcher.close()
     cache.close()
     await temp.cleanup()
   }

@@ -2860,8 +2860,8 @@ export type Launcher<T extends Session = Run> = {
   queueing: () => Queueing
   // resolves once the pending announcement of the queue answer, if any, has been made; a test awaits it instead of sleeping
   flushed: () => Promise<void>
-  // stops watching; runs keep going
-  close: () => void
+  // stops watching, and starts nothing more; runs keep going. A launch not yet at its spawn spawns nothing, a settle still reading the run's last output records nothing, a re-read writes no row, and a scheduled start under way writes nothing more. Resolves once every launch, settle, re-read, file read, and poll tick in flight has ended, so nothing it began writes to a run's folder or the cache, or watches, polls, or reads a run, after that
+  close: () => Promise<void>
   // scheduled starts (section 10 of DESIGN.md, One review cap): the row, queued in its own table and never in the line
   queueScheduled: (request: StartRequest, cwd: string, fields: ScheduledFields) => T
   // starts a queued scheduled row through the same checks, turn, slot, and launch as any start, or leaves it queued when a new review would wait or gh cannot confirm the viewer. The slot is held before prepare runs, which makes the worktree and answers with its path; a failure there fails the run as worktreeFailed and gives the slot back. The arguments in changes are what the run was built with; the launch adds --no-post if the run's posting switch is off by its spawn, and settles the flag and the text on the standing default in effect then
@@ -3125,7 +3125,18 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
   // runs that ended here whose ending could not be written, each as it ended, for whoever awaits it; the row still reads queued or running until a Stop records it or the next server start settles it
   const unrecorded = new Map<number, T>()
+  // the engine's lifecycle in one flag: once it is set, every step that would begin something (a spawn, a watch, a poll tick, a file read, a prune, a scheduled start's next write) reads it, with nothing awaited between that reading and the step, and begins nothing
   let closed = false
+  // the launches, settles, re-reads, file reads, and poll ticks in flight, each from its first step to its last: what writes to a run's folder and its row once the caller has moved on, as a launch the queue let go does after its spawn. close waits for all of them, so nothing this engine began lands in a folder or the cache after it has closed. Scheduled starts are not among them: they may be waiting on the network, so they are not waited for, and write nothing once the engine has closed
+  const inFlightWork = new Set<Promise<unknown>>()
+  const tracked = <V>(work: Promise<V>): Promise<V> => {
+    inFlightWork.add(work)
+    const done = (): void => {
+      inFlightWork.delete(work)
+    }
+    work.then(done, done)
+    return work
+  }
 
   const now = (): string => iso(clock.now())
   // the page is told of a change; a listener that throws is logged and never keeps a run from being watched, ended, or woken, or its slot from being released
@@ -3235,7 +3246,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
   }
 
+  // a read that ends after the engine has closed writes nothing to the row: the next server start reads the run's files again from their start
   const readNew = async (entry: Live): Promise<void> => {
+    if (closed) return
     let run = store.get(entry.id)
     if (run === null) return
     const changes: RunChanges = {}
@@ -3283,14 +3296,16 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         changes.resume = resumeFor(run, entry.stream.sessionId, entry.spec)
       }
     }
-    if (Object.keys(changes).length === 0) return
+    if (closed || Object.keys(changes).length === 0) return
     run = store.update(entry.id, changes)
     changed(run)
   }
 
+  // a closed engine begins no read, and close waits for one already under way
   const pumpOf = (entry: Live): Promise<void> => {
+    if (closed) return entry.pump
     entry.pump = entry.pump.then(() => readNew(entry)).catch((error: unknown) => log(`${noun} ${entry.id}: cannot read its files: ${messageOf(error)}`))
-    return entry.pump
+    return tracked(entry.pump)
   }
 
   // a Codex or agy run in a linked worktree writes the clone's .git and the worktree's own metadata folder (section 10 of DESIGN.md, Codex in a worktree); no other run asks git anything here
@@ -3479,12 +3494,14 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return { reportHash: text === null ? null : reportHash(text) }
   }
 
-  const settle = async (entry: Live, exit: Exit | null, restarted: boolean): Promise<T | null> => {
+  const settle = (entry: Live, exit: Exit | null, restarted: boolean): Promise<T | null> => tracked(settleNow(entry, exit, restarted))
+
+  const settleNow = async (entry: Live, exit: Exit | null, restarted: boolean): Promise<T | null> => {
     if (entry.settling || closed) return null
     entry.settling = true
     clear(entry)
     await pumpOf(entry)
-    // a server shutting down leaves the run recorded as running, for recovery to find
+    // a server that closed while the run's last output was read leaves the run recorded as running, for recovery to find gone and settle from its result.json: a read that ends after the close takes in nothing, so a judgment made here could miss what the run last wrote. A settle past this point finishes, and close waits for it
     if (closed) return null
     const secrets = entry.row.runner === 'hermes' ? await hermesSecrets(entry.id) : []
     const text = await ownText(join(entry.dir, 'result.json'))
@@ -3630,19 +3647,19 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     void settle(entry, null, false).catch((error: unknown) => log(`${noun} ${entry.id}: cannot settle: ${messageOf(error)}`))
   }
 
-  // a run is read on every change in its folder and on a timer; one without a child handle (a recovered run) also has its pid's holder checked on that timer, and a lookup that fails only waits for the next tick. A child's own exit settles it, so its pid is not consulted here
+  // a run is read on every change in its folder and on a timer; one without a child handle (a recovered run) also has its pid's holder checked on that timer, and a lookup that fails only waits for the next tick. A child's own exit settles it, so its pid is not consulted here. A tick under way at the close is waited for and arms no other, since the timer is armed again only while the engine is open, with nothing awaited between that reading and the arming
   const poll = (entry: Live, ms: number): void => {
     entry.timer = timers.set(() => {
       entry.timer = null
       if (entry.settling || closed) return
-      void pumpOf(entry).then(async () => {
+      void tracked(pumpOf(entry).then(async () => {
         if (entry.settling || closed) return
         if (entry.child === null && await pidHolder(entry) === 'gone') {
           settleGone(entry)
         } else if (!entry.settling && !closed) {
           poll(entry, ms)
         }
-      })
+      }))
     }, ms)
   }
 
@@ -3692,8 +3709,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return entry
   }
 
-  // a pruned run's folder goes with its row, and nothing outside the runs folder is ever removed
+  // a pruned run's folder goes with its row, and nothing outside the runs folder is ever removed. A closed engine prunes nothing: the next start's first launch does it
   const prune = async (): Promise<void> => {
+    if (closed) return
     let pruned: T[]
     try {
       pruned = store.prune()
@@ -3777,8 +3795,16 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return back
   }
 
-  // a queued review's row already exists, was announced when it was queued, and was marked running as it left the queue; it starts now, in the folder the checks just confirmed
-  const launch = async (request: StartRequest, config: Config, cwd: string, queued: T | null = null, admitted: Admitted | null = null, queuedSince: string | null = null): Promise<T> => {
+  // the refusal of anything asked to start once the engine has closed
+  const closedError = (): Error => new Error('not started: the server has closed')
+
+  // a queued review's row already exists, was announced when it was queued, and was marked running as it left the queue; it starts now, in the folder the checks just confirmed. A launch asked for once the engine has closed is refused and makes no row, no folder, and no process. start refuses before it gets here, and a queued entry never does: close takes the engine's entries out of the line in the same step that closes it, and the line marks one running and calls its launch with nothing awaited between. A launch the close finds before its spawn spawns nothing (launchNow's spawn gate), and one the close finds after it was watched before the close, so close clears its watch with the others
+  const launch = (request: StartRequest, config: Config, cwd: string, queued: T | null = null, admitted: Admitted | null = null, queuedSince: string | null = null): Promise<T> => {
+    if (closed) return Promise.reject(closedError())
+    return tracked(launchNow(request, config, cwd, queued, admitted, queuedSince))
+  }
+
+  const launchNow = async (request: StartRequest, config: Config, cwd: string, queued: T | null, admitted: Admitted | null, queuedSince: string | null): Promise<T> => {
     let run = queued ?? newRow(request, config, cwd, 'running', null, admitted?.jump === true)
     const runner = run.runner
     const sessionId = run.sessionId
@@ -3802,6 +3828,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       await probeRunDir(dir, fs).catch((reason: unknown) => {
         throw new UnwritableRunDir(dir, reason)
       })
+      // a server that closed meanwhile has the launch end here, before it writes anything into the folder
+      if (closed) throw closedError()
       spec = await specFor(run, dir)
       // a slot start's Claude or Codex model, chosen when it was asked for, replaces the agent settings' on the command line; a queued start keeps the choice it was confirmed with
       if (request.choice !== undefined && runner === 'claude' && request.choice.model !== null) spec = { ...spec, claudeModel: request.choice.model }
@@ -3867,6 +3895,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         if (invocation.promptFile !== undefined) await fs.writeFile(invocation.promptFile.path, `${invocation.promptFile.text}\n`)
         await fs.writeFile(join(dir, 'request.json'), `${JSON.stringify({ ...record, pid: null, pidStartedAt: null }, null, 2)}\n`)
       } while (textNow()?.text !== extra?.text)
+      // the spawn gate, with nothing awaited between this reading and the spawn: a server that closed during the awaits above gets no process, so nothing is watched, polled, or read for this run after the close
+      if (closed) throw closedError()
       // the last thing before the spawn, with nothing awaited between this reading and it: a review or a sweep starts only for the repository and the viewer its start was confirmed for, and only while it still fits, under the config in effect now
       if (admitted !== null) {
         const current = options.config()
@@ -3903,11 +3933,16 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         stdin: stdin === null ? 'ignore' : 'pipe',
       })
     } catch (error) {
+      launching.delete(run.id)
+      // whatever ended a launch that had not spawned, once the server has closed it records nothing: the row stays as it stands, running, with no pid, for the next server start to settle as serverRestarted, and the caller is refused
+      if (closed) {
+        log(`${noun} ${run.id}: not started: the server has closed; its row stays ${run.status} for the next start to settle`)
+        throw closedError()
+      }
       const note = error instanceof UnwritableRunDir
         ? `permissionDenied: ${tildePath(error.dir, home)} cannot be written: ${messageOf(error.reason)}`
         : error instanceof LaunchError ? `${error.code}: ${error.message}`
         : `spawnFailed: ${messageOf(error)}`
-      launching.delete(run.id)
       log(`${noun} ${run.id}: cannot start: ${note}`)
       // a queued review someone awaits ends here, and so does a start whose failure the database refuses to record
       run = end(run, { status: 'failed', finishedAt: now(), note, ...(modelsOnRow ? { models: null } : {}) }, 'failed to start')
@@ -4009,6 +4044,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const waited = turn?.behind() ?? false
       // the checks may race, and a refusal above never waits, but a fit is decided in the order they arrived, whichever engine took the start
       await turn?.ahead
+      // a server that closed during the checks or the wait gets nothing more from this start: no queued auto-review superseded, no row queued or launched, no line touched, and the refusal is launch's own
+      if (closed) throw closedError()
       // a config saved during the checks is the one admission reads, and whether it is a self-review is read from the cache now, with nothing awaited before the slot is held
       const current = options.config()
       // the checks have passed, so the start goes on: the PR's queued auto-review run is ended as superseded, and the start's hold on the PR keeps the scheduler from queueing it again meanwhile. It is not a failure and it never started, so it counts for neither failedTwice nor the daily limit, which no manual start reads
@@ -4185,6 +4222,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       failQueued(run, 'serverRestarted: it was still queued, so it never started')
     }
     for (const run of store.running()) {
+      // a server that closed during the awaits below watches and settles nothing more; the next start recovers the rest
+      if (closed) return
       if (live.has(run.id)) continue
       const dir = expandHome(run.dir, home)
       let request: RequestFile = {}
@@ -4200,6 +4239,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const startedAt = startTimes.size === 1 ? [...startTimes][0]! : null
       // a pid alone could have been reused; its start time must match too, so a pid with no start time recorded anywhere is never watched again
       const same = pid !== null && startedAt !== null && alive(pid) && await procs.startTime(pid).catch(() => null) === startedAt
+      if (closed) return
       if (same) {
         log(`${noun} ${run.id}: still running after the restart (pid ${pid}); watching it again`)
         watching(run)
@@ -4246,7 +4286,13 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return `the reviewed commit changed from ${was.reviewed.sha.slice(0, 7)} to ${value.reviewed?.sha.slice(0, 7) ?? 'none'}; start a new review instead`
   }
 
-  const reread = async (id: number): Promise<T> => {
+  // a re-read asked for once the engine has closed is refused and reads nothing. One under way is waited for by close, and reads the flag before its first write and again before it writes the row, with nothing awaited between either reading and the write: one the close finds before it has begun clearing its files writes nothing, and one the close finds later finishes that clearing, so a refused re-read still leaves no key in the report, and then writes nothing to the row. Either is refused, the run unchanged
+  const reread = (id: number): Promise<T> => {
+    if (closed) return Promise.reject(new LaunchError('rereadRefused', `the server has closed; the ${noun} is unchanged`))
+    return tracked(rereadNow(id))
+  }
+
+  const rereadNow = async (id: number): Promise<T> => {
     const run = store.get(id)
     if (run === null) throw new LaunchError('unknownRun', `${noun} ${id} does not exist`)
     if (store.schema !== null) throw new LaunchError('notRereadable', `a ${noun} cannot be read again`)
@@ -4263,6 +4309,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const secrets = run.runner === 'hermes' ? await hermesSecrets(id) : []
       // the path as the child wrote it, read before the clearing replaces any key in it
       const written = run.runner === 'hermes' ? rawReportPath(await ownText(join(dir, 'result.json'))) : null
+      if (closed) return refuse('the server has closed')
       await clearLogs({ dir, id }, secrets, ['result.json', 'events.jsonl'])
       const text = await ownText(join(dir, 'result.json'))
       if (text === null) return refuse(`result.json is missing from ${tildePath(dir, home)}`)
@@ -4300,6 +4347,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       if (latest !== undefined) {
         Object.assign(changes, { steps: foldSteps(emptySteps(), events), lastStepAt: latest.at, step: latest.step, stepState: latest.state })
       }
+      if (closed) return refuse('the server has closed')
       const updated = store.update(id, changes)
       log(`${noun} ${id} read again by hand: ${updated.status}${updated.note === null ? '' : ` (${updated.note})`}`)
       changed(updated)
@@ -4367,10 +4415,12 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return new Promise((resolveRun) => waiters.set(id, [...(waiters.get(id) ?? []), resolveRun]))
   }
 
-  const close = (): void => {
+  const close = async (): Promise<void> => {
     closed = true
     line.leave(member)
     for (const entry of live.values()) clear(entry)
+    // a launch or a settle may begin another before it ends, as a settle's prune does, so the wait lasts until none is left
+    while (inFlightWork.size > 0) await Promise.allSettled([...inFlightWork])
   }
 
   const queueScheduled = (request: StartRequest, cwd: string, fields: ScheduledFields): T => {
@@ -4388,7 +4438,10 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return problem === null ? null : `tandemPair: ${problem}`
   }
 
+  // a scheduled start reads its row again, and writes to it, only while the engine is open. One that a close finds at any of its awaits (the identity check, the clone check, its turn in the line, or the worktree) is not waited for, since the first and the last reach the network, so from its next step on it reads and writes nothing of the cache: it ends no row, gives back the row as it held it in memory, and lets go of what it held in the engine and the line. The row stays queued, for the next server's scheduler to start, since a restart fails only a manual queued row; or, once its worktree was asked for, running with no process, for the next start to settle as serverRestarted
   const startScheduled = async (id: number, request: StartRequest, changes: RunChanges, prepare: (run: T) => Promise<string>): Promise<T | null> => {
+    // a closed engine has handed every row on, and reads none
+    if (closed) return null
     const queued = store.get(id)
     if (queued === null || queued.status !== 'queued') return queued
     const key = store.key(request)
@@ -4402,17 +4455,21 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       try {
         await checkIdentity(config)
       } catch (error) {
+        if (closed) return queued
         // it stays queued, and the next tick's first step says why
         log(`${noun} ${id}: stays queued: ${messageOf(error)}`)
         return store.get(id)
       }
+      if (closed) return queued
       try {
         await checkClone(config)
       } catch (error) {
+        if (closed) return queued
         const note = `spawnFailed: ${messageOf(error)}`
         log(`${noun} ${id}: cannot start: ${note}`)
         return end(queued, { status: 'failed', finishedAt: now(), note }, 'failed to start')
       }
+      if (closed) return queued
       // a scheduled tandem whose pair cannot run one is refused here, with the reason on the row, and never started as a single review
       const early = tandemRefusal(queued, request, config)
       if (early !== null) {
@@ -4422,9 +4479,10 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       // as for any start: a check made before a wait is stale after it, so one that waited stays queued for a later tick
       const waited = turn.behind()
       await turn.ahead
+      if (closed) return queued
       const current = options.config()
       const fresh = store.get(id)
-      if (fresh === null || fresh.status !== 'queued' || closed) return fresh
+      if (fresh === null || fresh.status !== 'queued') return fresh
       line.admit()
       if (waited || line.waits('review', current) || unbound(request.repo, config.viewer, current) !== null || postHeld(request) !== null) return fresh
       const attempt = line.reserve('review')
@@ -4436,10 +4494,17 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         watching(marked)
         changed(marked)
         const stopAsked = (): boolean => launching.get(id) === true
+        // a server shutting down leaves the row running with no process and no worktree recorded, for recovery to settle; a worktree made after the close is the worktree sweep's to remove, by its name
+        const leftForRecovery = (): T => {
+          launching.delete(id)
+          log(`${noun} ${id}: not started: the server has closed; its row stays running for the next start to settle`)
+          return marked
+        }
         let path: string
         try {
           path = await prepare(marked)
         } catch (error) {
+          if (closed) return leftForRecovery()
           const stopped = stopAsked()
           launching.delete(id)
           if (stopped) return end(marked, { status: 'stopped', finishedAt: now() }, 'stopped before it started')
@@ -4447,15 +4512,20 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
           log(`${noun} ${id}: cannot start: ${note}`)
           return end(marked, { status: 'failed', finishedAt: now(), note }, 'failed to make its worktree')
         }
-        // a server shutting down leaves the row running with no process, for recovery to settle
-        if (closed) return marked
+        if (closed) return leftForRecovery()
         const placed = store.update(id, { cwd: tildePath(path, home), worktree: tildePath(path, home) })
         // nothing is awaited between this reading and the launch taking over the mark
         if (stopAsked()) {
           launching.delete(id)
           return end(placed, { status: 'stopped', finishedAt: now() }, 'stopped before it started')
         }
-        return await launch(request, current, path, placed, { slot: 'review', attempt, viewer: current.viewer }, fresh.startedAt)
+        try {
+          return await launch(request, current, path, placed, { slot: 'review', attempt, viewer: current.viewer }, fresh.startedAt)
+        } catch (error) {
+          // a close during the launch's own awaits before its spawn: launch has let go of the mark and written nothing, and the row stays running, with its worktree, for recovery
+          if (closed) return placed
+          throw error
+        }
       } catch (error) {
         launching.delete(id)
         throw error

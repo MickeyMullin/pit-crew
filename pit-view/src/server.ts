@@ -1384,8 +1384,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const close = async (): Promise<void> => {
     scheduler.stop()
     poller.stop()
-    launcher.close()
-    sweepLauncher.close()
+    // both engines stop at once; the cache stays open until the launches and settles they had in flight have written their last
+    const engines = Promise.all([launcher.close(), sweepLauncher.close()])
     for (const stream of streams) stream.end()
     streams.clear()
     syncKeepalive()
@@ -1393,6 +1393,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       server.close(() => resolveClose())
       server.closeAllConnections()
     })
+    await engines
     cache.close()
   }
 

@@ -1,7 +1,7 @@
 // test/launcher.test.ts
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { confirmHolds, drawerModel, storedAskModel } from '../public/drawerview.ts'
@@ -20,7 +20,7 @@ import {
   modelLabels, noteKind, requestText, reviewFits, runners, runView, shellPath, startOptions, stepsOf, systemFs, updateRequest,
   codexSandboxArgs,
 } from '../src/launcher.ts'
-import type { LaunchSpec, ReviewResult, RunResultJson, StartRequest, StepEvent } from '../src/launcher.ts'
+import type { Launcher, LaunchSpec, ReviewResult, RunResultJson, StartRequest, StepEvent } from '../src/launcher.ts'
 import { createPoller } from '../src/poller.ts'
 import { scanReports } from '../src/reports.ts'
 import type { Patch } from '../src/poller.ts'
@@ -716,29 +716,35 @@ const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(
   const watched: number[] = []
   const settings = { current: { ...baseConfig(), ...config } }
   const stateDir = join(home, '.local', 'state', 'pit-view')
-  const make = (onChange: (run: Run) => void = (run) => changes.push(run), onQueueing?: () => void) => createLauncher({
-    cache,
-    gh: createGh(gh.runner),
-    git: launch.deps.git,
-    spawn: launch.deps.spawn,
-    fs: launch.deps.fs,
-    kill: launch.deps.kill,
-    procs: launch.deps.procs,
-    clock: time.clock,
-    timers: time.timers,
-    config: () => settings.current,
-    home,
-    stateDir,
-    env: launch.deps.env,
-    newSessionId: launch.deps.newSessionId,
-    onWatch: (run) => watched.push(run.id),
-    onChange,
-    line: createReviewLine({ config: () => settings.current, timers: time.timers, ...(onQueueing === undefined ? {} : { onQueueing }) }),
-  })
+  // every launcher made, a restart's included, so cleanup waits for what each still has in flight
+  const made: Launcher[] = []
+  const make = (onChange: (run: Run) => void = (run) => changes.push(run), onQueueing?: () => void): Launcher => {
+    const launcher = createLauncher({
+      cache,
+      gh: createGh(gh.runner),
+      git: launch.deps.git,
+      spawn: launch.deps.spawn,
+      fs: launch.deps.fs,
+      kill: launch.deps.kill,
+      procs: launch.deps.procs,
+      clock: time.clock,
+      timers: time.timers,
+      config: () => settings.current,
+      home,
+      stateDir,
+      env: launch.deps.env,
+      newSessionId: launch.deps.newSessionId,
+      onWatch: (run) => watched.push(run.id),
+      onChange,
+      line: createReviewLine({ config: () => settings.current, timers: time.timers, ...(onQueueing === undefined ? {} : { onQueueing }) }),
+    })
+    made.push(launcher)
+    return launcher
+  }
   const launcher = make()
   const report = (number: number): Promise<void> => writeFile(join(home, 'agents', 'output', `PR-${number}.md`), 'Reviewed commit: `x` @ `f00dfac`\n')
   const cleanup = async (): Promise<void> => {
-    launcher.close()
+    await Promise.all(made.map((one) => one.close()))
     cache.close()
     await temp.cleanup()
   }
@@ -2416,6 +2422,381 @@ test('admission reads the cap as it is once the checks finish: a cap lowered dur
     await h.launcher.settled(running.id)
     await waitFor(() => h.launch.children.length === 2)
     assert.equal(h.cache.getRun(queued.id)?.status, 'running')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('close waits for a launch the queue let go in the background: its writes to request.json after the spawn land before close resolves, and none after', async () => {
+  const launch = fakeLaunch()
+  const writes = gate()
+  const writeOwn = launch.deps.fs.writeOwn
+  launch.deps.fs = {
+    ...launch.deps.fs,
+    writeOwn: async (path, text) => {
+      await writes.wait()
+      await writeOwn(path, text)
+    },
+  }
+  const h = await harness({ launch, config: { maxConcurrentReviews: 1 } })
+  try {
+    const running = await h.launcher.start(request(106))
+    const queued = await h.launcher.start(request(113, { label: 'Review' }))
+    assert.equal(queued.status, 'queued')
+    // the running review ends, the queue lets the next go, and its first write of the pid is held just after its spawn
+    writes.arm()
+    h.launch.children[0]!.exit(1)
+    await h.launcher.settled(running.id)
+    await waitFor(() => writes.held() === 1)
+    assert.equal(h.launch.children.length, 2)
+    let done = false
+    const closing = h.launcher.close().then(() => {
+      done = true
+    })
+    await quiet()
+    assert.equal(done, false)
+    writes.open(0)
+    await within(closing)
+    // both writes ended before close resolved: request.json holds the pid and its start time, and no temp file is left beside it
+    const dir = join(h.stateDir, 'runs', String(queued.id))
+    const child = h.launch.children[1]!
+    assert.deepEqual((await readdir(dir)).filter((name) => name.startsWith('request.json')), ['request.json'])
+    const record = JSON.parse(await readFile(join(dir, 'request.json'), 'utf8')) as Record<string, unknown>
+    assert.deepEqual([record.pid, record.pidStartedAt], [child.pid, `start-${child.pid}`])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a start whose checks end after close makes no row, no folder, and no process', async () => {
+  const accounts = gate()
+  const login = { current: scenario.viewer as string }
+  const h = await harness({ gh: gatedGh(accounts, login) })
+  try {
+    accounts.arm()
+    const pending = h.launcher.start(request(106))
+    await waitFor(() => accounts.held() === 1)
+    await within(h.launcher.close())
+    accounts.open(0)
+    await assert.rejects(within(pending), /not started: the server has closed/)
+    assert.equal(h.launch.children.length, 0)
+    assert.deepEqual(h.cache.runsFor(scenario.repo, 106), [])
+    assert.deepEqual(await readdir(join(h.stateDir, 'runs')).catch(() => []), [])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a start whose checks end after close behind an earlier start is refused and queues nothing: no row is written for either', async () => {
+  const accounts = gate()
+  const login = { current: scenario.viewer as string }
+  const h = await harness({ gh: gatedGh(accounts, login) })
+  try {
+    accounts.arm(2)
+    const earlier = h.launcher.start(request(113, { label: 'Review' }))
+    const later = h.launcher.start(request(118, { label: 'Review' }))
+    await waitFor(() => accounts.held() === 2)
+    await within(h.launcher.close())
+    const changesAtClose = h.changes.length
+    // the later start's checks end first, with the earlier still undecided, so it waited and would go to the queue once its turn came
+    accounts.open(1)
+    await quiet()
+    accounts.open(0)
+    await assert.rejects(within(earlier), /not started: the server has closed/)
+    await assert.rejects(within(later), /not started: the server has closed/)
+    assert.deepEqual(h.cache.runsFor(scenario.repo, 113), [])
+    assert.deepEqual(h.cache.runsFor(scenario.repo, 118), [])
+    assert.equal(h.launch.children.length, 0)
+    assert.equal(h.changes.length, changesAtClose)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a start whose checks end after close leaves the PR\'s queued auto-review queued: it is not ended as superseded', async () => {
+  const accounts = gate()
+  const login = { current: scenario.viewer as string }
+  const h = await harness({ gh: gatedGh(accounts, login) })
+  try {
+    const scheduled = request(106, { args: ['106', '--no-post'] })
+    const auto = h.launcher.queueScheduled(scheduled, join(h.home, 'dev', 'orbit'), { tick: h.cache.createTick(scenario.repo).id, reason: 'new', headOid: 'abcdef0', posting: false })
+    assert.deepEqual([auto.status, auto.origin], ['queued', 'auto'])
+    accounts.arm()
+    // a manual start of the same PR would replace the queued auto-review once its checks pass
+    const pending = h.launcher.start(request(106))
+    await waitFor(() => accounts.held() === 1)
+    await within(h.launcher.close())
+    const changesAtClose = h.changes.length
+    accounts.open(0)
+    await assert.rejects(within(pending), /not started: the server has closed/)
+    const kept = h.cache.getRun(auto.id)
+    assert.deepEqual([kept?.status, kept?.note, kept?.finishedAt], ['queued', null, null])
+    assert.deepEqual(h.cache.runsFor(scenario.repo, 106).map((run) => run.id), [auto.id])
+    assert.equal(h.launch.children.length, 0)
+    assert.equal(h.changes.length, changesAtClose)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+// the row a recovered run that never had a process settles as at the next server start
+const assertRestarted = async (h: Awaited<ReturnType<typeof harness>>, id: number): Promise<void> => {
+  await h.make().recover()
+  const recovered = h.cache.getRun(id)
+  assert.equal(recovered?.status, 'failed')
+  assert.match(recovered?.note ?? '', /^serverRestarted/)
+}
+
+test('a scheduled start whose worktree is still being made at the close writes nothing once it is made or fails: its row stays running for recovery, and its launch mark is let go', async () => {
+  for (const outcome of ['made', 'failed'] as const) {
+    const h = await harness()
+    try {
+      const scheduled = request(106, { args: ['106', '--no-post'] })
+      const queued = h.launcher.queueScheduled(scheduled, join(h.home, 'dev', 'orbit'), { tick: h.cache.createTick(scenario.repo).id, reason: 'new', headOid: 'abcdef0', posting: false })
+      const worktree = Promise.withResolvers<string>()
+      let asked = 0
+      const starting = h.launcher.startScheduled(queued.id, scheduled, { args: scheduled.args, posting: false }, () => {
+        asked += 1
+        return worktree.promise
+      })
+      await waitFor(() => asked === 1)
+      const marked = h.cache.getRun(queued.id)
+      assert.equal(marked?.status, 'running', outcome)
+      // close does not wait for a worktree, whose making may be waiting on a fetch
+      await within(h.launcher.close())
+      const changesAtClose = h.changes.length
+      if (outcome === 'made') worktree.resolve(join(h.home, 'agents', 'worktrees', `run-${queued.id}`))
+      else worktree.reject(new Error('the server is stopping'))
+      assert.equal((await within(starting))?.status, 'running', outcome)
+      // neither ended as worktreeFailed nor given its worktree: the row is as the close found it
+      assert.deepEqual(h.cache.getRun(queued.id), marked, outcome)
+      assert.equal(h.changes.length, changesAtClose, outcome)
+      assert.equal(h.launch.children.length, 0, outcome)
+      // its launch mark is gone, so whoever asks for the run is answered at once with the row as it stands
+      assert.equal((await within(h.launcher.settled(queued.id))).status, 'running', outcome)
+      await assertRestarted(h, queued.id)
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
+test('a scheduled start whose clone check ends after the close ends nothing: neither a failed check nor a tandem its pair cannot run writes the row, which stays queued', async () => {
+  for (const kind of ['cloneFails', 'tandemRefused'] as const) {
+    const launch = fakeLaunch(kind === 'cloneFails' ? { remotes: null } : {})
+    const clone = gate()
+    const git = launch.deps.git
+    launch.deps.git = async (args, options) => {
+      await clone.wait()
+      return git(args, options)
+    }
+    const h = await harness({ launch })
+    try {
+      // a tandem primary on any runner but Claude is refused right after the clone check
+      const scheduled = kind === 'cloneFails' ? request(106, { args: ['106', '--no-post'] }) : request(106, { args: ['106', '--tandem', '--no-post'], runner: 'codex' })
+      const queued = h.launcher.queueScheduled(scheduled, join(h.home, 'dev', 'orbit'), { tick: h.cache.createTick(scenario.repo).id, reason: 'new', headOid: 'abcdef0', posting: false })
+      clone.arm()
+      let asked = 0
+      const starting = h.launcher.startScheduled(queued.id, scheduled, { args: scheduled.args, posting: false }, async () => {
+        asked += 1
+        return join(h.home, 'agents', 'worktrees', `run-${queued.id}`)
+      })
+      await waitFor(() => clone.held() === 1)
+      await within(h.launcher.close())
+      const atClose = h.cache.getRun(queued.id)
+      const changesAtClose = h.changes.length
+      clone.open(0)
+      assert.equal((await within(starting))?.status, 'queued', kind)
+      assert.deepEqual(h.cache.getRun(queued.id), atClose, kind)
+      assert.deepEqual([atClose?.status, atClose?.note, atClose?.finishedAt], ['queued', null, null], kind)
+      assert.equal(h.changes.length, changesAtClose, kind)
+      assert.equal(asked, 0, kind)
+      assert.equal(h.launch.children.length, 0, kind)
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
+test('a launch still before its spawn at the close spawns nothing: close waits for its local work, and no process, watch, poll timer, or row write follows; its row stays running with no pid for the next start to settle', async () => {
+  const launch = fakeLaunch()
+  const writes = gate()
+  const writeFile = launch.deps.fs.writeFile
+  launch.deps.fs = {
+    ...launch.deps.fs,
+    writeFile: async (path, text) => {
+      if (path.endsWith('request.json')) await writes.wait()
+      await writeFile(path, text)
+    },
+  }
+  const h = await harness({ launch })
+  try {
+    writes.arm()
+    const pending = h.launcher.start(request(106))
+    // held at its first write of request.json, before the spawn
+    await waitFor(() => writes.held() === 1)
+    const row = h.cache.runsFor(scenario.repo, 106)[0]!
+    assert.deepEqual([row.status, row.pid], ['running', null])
+    let done = false
+    const closing = h.launcher.close().then(() => {
+      done = true
+    })
+    await quiet()
+    assert.equal(done, false)
+    const changesAtClose = h.changes.length
+    const watchedAtClose = h.watched.length
+    const timersAtClose = h.time.pending()
+    writes.open(0)
+    await within(closing)
+    await assert.rejects(within(pending), /not started: the server has closed/)
+    assert.equal(h.launch.children.length, 0)
+    assert.equal(h.watched.length, watchedAtClose)
+    assert.equal(h.time.pending(), timersAtClose)
+    assert.equal(h.changes.length, changesAtClose)
+    assert.deepEqual(h.cache.getRun(row.id), row)
+    await assertRestarted(h, row.id)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a file read under way at the close is waited for and writes nothing, and after the close a change in the folder or a poll tick begins no read', async () => {
+  const launch = fakeLaunch()
+  const reads = gate()
+  let readsBegun = 0
+  let folderChanged: () => void = () => {}
+  let watchClosed = false
+  const readFrom = launch.deps.fs.readFrom
+  launch.deps.fs = {
+    ...launch.deps.fs,
+    readFrom: async (path, offset) => {
+      readsBegun += 1
+      await reads.wait()
+      return readFrom(path, offset)
+    },
+    watch: (_dir, onChange) => {
+      folderChanged = onChange
+      return {
+        close: () => {
+          watchClosed = true
+        },
+      }
+    },
+  }
+  const h = await harness({ launch })
+  try {
+    const run = await h.launcher.start(request(106))
+    await h.launcher.check()
+    const child = h.launch.children[0]!
+    await child.events(step('review', 'started'))
+    reads.arm()
+    const reading = h.launcher.check()
+    await waitFor(() => reads.held() === 1)
+    let done = false
+    const closing = h.launcher.close().then(() => {
+      done = true
+    })
+    await quiet()
+    // the watch and the poll timer end with the close; the read under way holds the close until it ends
+    assert.equal(done, false)
+    assert.equal(watchClosed, true)
+    assert.equal(h.time.pending(), 0)
+    const atClose = h.cache.getRun(run.id)
+    const changesAtClose = h.changes.length
+    reads.open(0)
+    await within(closing)
+    await within(reading)
+    // the step it read is not written: the next start reads the files again from their start
+    assert.equal(atClose?.step, null)
+    assert.deepEqual(h.cache.getRun(run.id), atClose)
+    const readsAtClose = readsBegun
+    folderChanged()
+    h.time.advance(60 * second)
+    await h.launcher.check()
+    await quiet()
+    assert.equal(readsBegun, readsAtClose)
+    assert.equal(h.changes.length, changesAtClose)
+    assert.equal(h.time.pending(), 0)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a settle past its read of the run\'s last output at the close finishes, and close waits for it: the run\'s end is on its row before close resolves, and nothing follows', async () => {
+  const reads = gate()
+  const launch = fakeLaunch({ fs: { readOwn: async (path) => {
+    if (path.endsWith('result.json')) await reads.wait()
+    return systemFs.readOwn(path)
+  } } })
+  const h = await harness({ launch })
+  try {
+    const run = await h.launcher.start(request(106))
+    await h.launcher.check()
+    reads.arm()
+    // the settle has read the run's last output and is held at its read of result.json
+    h.launch.children[0]!.exit(1)
+    await waitFor(() => reads.held() === 1)
+    let done = false
+    const closing = h.launcher.close().then(() => {
+      done = true
+    })
+    await quiet()
+    assert.equal(done, false)
+    assert.equal(h.cache.getRun(run.id)?.status, 'running')
+    reads.open(0)
+    await within(closing)
+    const ended = h.cache.getRun(run.id)
+    assert.equal(ended?.status, 'failed')
+    assert.notEqual(ended?.finishedAt, null)
+    const changesAtClose = h.changes.length
+    await quiet()
+    assert.deepEqual(h.cache.getRun(run.id), ended)
+    assert.equal(h.changes.length, changesAtClose)
+    assert.equal(h.time.pending(), 0)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a settle the close finds still reading the run\'s last output records nothing: close waits for the read, the row stays running, and the next start settles it', async () => {
+  const launch = fakeLaunch()
+  const reads = gate()
+  const readFrom = launch.deps.fs.readFrom
+  launch.deps.fs = {
+    ...launch.deps.fs,
+    readFrom: async (path, offset) => {
+      await reads.wait()
+      return readFrom(path, offset)
+    },
+  }
+  const h = await harness({ launch })
+  try {
+    const run = await h.launcher.start(request(106))
+    await h.launcher.check()
+    reads.arm()
+    // the settle's read of the run's folder, before any judgment, is held
+    h.launch.children[0]!.exit(1)
+    await waitFor(() => reads.held() === 1)
+    const atClose = h.cache.getRun(run.id)
+    assert.equal(atClose?.status, 'running')
+    let done = false
+    const closing = h.launcher.close().then(() => {
+      done = true
+    })
+    await quiet()
+    assert.equal(done, false)
+    const changesAtClose = h.changes.length
+    reads.open(0)
+    await within(closing)
+    await quiet()
+    // the read took in nothing after the close, so no judgment was made and no ending written
+    assert.deepEqual(h.cache.getRun(run.id), atClose)
+    assert.equal(h.changes.length, changesAtClose)
+    assert.equal(h.time.pending(), 0)
+    // an exit seen after the close begins no settle either
+    await h.launcher.check()
+    assert.deepEqual(h.cache.getRun(run.id), atClose)
+    await assertRestarted(h, run.id)
   } finally {
     await h.cleanup()
   }
@@ -4525,6 +4906,48 @@ test('a re-read that finishes the run at once leaves firstNote empty, since its 
     await writeFile(join(h.home, '.local', 'state', 'pit-view', 'runs', String(denied.id), 'result.json'), JSON.stringify(approvedByHand()))
     const done = await h.launcher.reread(denied.id)
     assert.deepEqual([done.note, done.firstNote], ['permissionDenied: Bash', null])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a re-read whose read of result.json is held across the close is waited for and writes no row; one asked for after the close is refused and reads nothing', async () => {
+  const reads = gate()
+  let resultReads = 0
+  const launch = fakeLaunch({ fs: { readOwn: async (path) => {
+    if (path.endsWith('result.json')) {
+      resultReads += 1
+      await reads.wait()
+    }
+    return systemFs.readOwn(path)
+  } } })
+  const h = await harness({ launch })
+  try {
+    const denied = await deniedRun(h)
+    // the owner finished it by hand, so a re-read under an open server would turn it done
+    await writeFile(join(h.stateDir, 'runs', String(denied.id), 'result.json'), JSON.stringify(approvedByHand()))
+    const before = h.cache.getRun(denied.id)
+    const changesBefore = h.changes.length
+    reads.arm()
+    const rereading = h.launcher.reread(denied.id)
+    await waitFor(() => reads.held() === 1)
+    let done = false
+    const closing = h.launcher.close().then(() => {
+      done = true
+    })
+    await quiet()
+    // close holds until the re-read under way has ended
+    assert.equal(done, false)
+    reads.open(0)
+    await within(closing)
+    await assert.rejects(within(rereading), (error: unknown) => error instanceof LaunchError && error.code === 'rereadRefused' && /the server has closed; the run is unchanged/.test(error.message))
+    assert.deepEqual(h.cache.getRun(denied.id), before)
+    assert.equal(h.changes.length, changesBefore)
+    // after the close a re-read is refused before it reads anything
+    const readsAtClose = resultReads
+    await assert.rejects(h.launcher.reread(denied.id), (error: unknown) => error instanceof LaunchError && error.code === 'rereadRefused' && /the server has closed/.test(error.message))
+    assert.equal(resultReads, readsAtClose)
+    assert.deepEqual(h.cache.getRun(denied.id), before)
   } finally {
     await h.cleanup()
   }

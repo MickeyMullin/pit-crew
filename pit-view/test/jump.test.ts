@@ -63,8 +63,7 @@ const harness = async (config: Partial<Config> = {}) => {
   const sweeps = createSweepLauncher({ ...options, line })
   const requestFile = async (id: number): Promise<Record<string, unknown>> => JSON.parse(await readFile(join(stateDir, 'runs', String(id), 'request.json'), 'utf8')) as Record<string, unknown>
   const cleanup = async (): Promise<void> => {
-    runs.close()
-    sweeps.close()
+    await Promise.all([runs.close(), sweeps.close()])
     cache.close()
     await temp.cleanup()
   }

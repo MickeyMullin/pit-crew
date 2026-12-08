@@ -141,25 +141,31 @@ const setup = async ({ config = {}, marks = {}, reports = new Map() }: SetupOpti
     queueing: () => engine.launcher.queueing(),
     scan: async () => new Map(reports),
   })
-  const makeLauncher = (): ReturnType<typeof createLauncher> => createLauncher({
-    cache,
-    gh: createGh(gh.runner),
-    git: launch.deps.git,
-    spawn: launch.deps.spawn,
-    fs: launch.deps.fs,
-    kill: launch.deps.kill,
-    procs: launch.deps.procs,
-    clock: time.clock,
-    timers: time.timers,
-    config: () => settings.current,
-    home,
-    stateDir: join(home, '.local', 'state', 'pit-view'),
-    env: launch.deps.env,
-    newSessionId: launch.deps.newSessionId,
-    onWatch: (run) => poller.runWatched(run),
-    onChange: (run) => poller.runChanged(run.repo, run.number),
-    line: createReviewLine({ config: () => settings.current, timers: time.timers, onQueueing: () => poller.queueingChanged() }),
-  })
+  // every launcher made, a restart's included, so cleanup waits for what each still has in flight
+  const made: ReturnType<typeof createLauncher>[] = []
+  const makeLauncher = (): ReturnType<typeof createLauncher> => {
+    const launcher = createLauncher({
+      cache,
+      gh: createGh(gh.runner),
+      git: launch.deps.git,
+      spawn: launch.deps.spawn,
+      fs: launch.deps.fs,
+      kill: launch.deps.kill,
+      procs: launch.deps.procs,
+      clock: time.clock,
+      timers: time.timers,
+      config: () => settings.current,
+      home,
+      stateDir: join(home, '.local', 'state', 'pit-view'),
+      env: launch.deps.env,
+      newSessionId: launch.deps.newSessionId,
+      onWatch: (run) => poller.runWatched(run),
+      onChange: (run) => poller.runChanged(run.repo, run.number),
+      line: createReviewLine({ config: () => settings.current, timers: time.timers, onQueueing: () => poller.queueingChanged() }),
+    })
+    made.push(launcher)
+    return launcher
+  }
   engine.launcher = makeLauncher()
   poller.refresh('manual')
   await poller.idle()
@@ -179,8 +185,8 @@ const setup = async ({ config = {}, marks = {}, reports = new Map() }: SetupOpti
     await engine.launcher.flushed()
   }
   const cleanup = async (): Promise<void> => {
-    engine.launcher.close()
     poller.stop()
+    await Promise.all(made.map((launcher) => launcher.close()))
     cache.close()
     await temp.cleanup()
   }
