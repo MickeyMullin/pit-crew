@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { test } from 'node:test'
-import { formatCached, formatClock, formatDay, getTimeFormat, parseTimeFormat, setTimeFormat } from '../public/format.ts'
+import { formatCached, formatClock, formatDay, formatWallClock, getTimeFormat, parseTimeFormat, setTimeFormat } from '../public/format.ts'
 import { browserSources, checkTimeText, codeExtensions, inertExtensions, pageExtensions, publicFiles, root } from './timetext.ts'
 
 const zone = 'America/New_York'
@@ -47,6 +47,19 @@ test('a time given as milliseconds reads as its ISO string does, in either forma
   assert.equal(formatClock(ms, true, zone), 'Sun 5:53 PM')
   assert.equal(formatDay(ms, zone), 'Sun Oct 25')
   withFormat('24h', () => assert.equal(formatClock(ms, false, zone), '17:53'))
+})
+
+test('a wall-clock time held as HH:MM, such as an active hours bound, follows the preference and names no zone', () => {
+  assert.equal(formatWallClock('09:00'), '9:00 AM')
+  assert.equal(formatWallClock('18:30'), '6:30 PM')
+  assert.equal(formatWallClock('00:00'), '12:00 AM')
+  assert.equal(formatWallClock('12:05'), '12:05 PM')
+  withFormat('24h', () => {
+    assert.equal(formatWallClock('09:00'), '09:00')
+    assert.equal(formatWallClock('18:30'), '18:30')
+    assert.equal(formatWallClock('00:00'), '00:00')
+  })
+  for (const other of ['9:00', '24:00', '', 'noon']) assert.equal(formatWallClock(other), other)
 })
 
 test('setting the preference back to 12 hour restores AM and PM at once', () => {
@@ -94,6 +107,15 @@ const flagged: Record<string, string> = {
   domDate: 'export const at = (input: HTMLInputElement): string => `${input.valueAsDate?.getHours()}`',
   textSink: 'export const show = (cell: HTMLElement, ms: number): void => {\n  cell.textContent = new Date(ms).toLocaleTimeString()\n}',
   attributeSink: 'export const show = (cell: HTMLElement, ms: number): void => cell.setAttribute(\'title\', new Date(ms).toUTCString())',
+  temporalNow: 'export const at = Temporal.Now.plainTimeISO().toString()',
+  temporalGlobal: 'export const at = globalThis.Temporal.Now.instant().toLocaleString()',
+  temporalHandedIn: 'export const at = (time: Temporal.PlainTime): string => `${time}`',
+  temporalInstant: 'export const at = (instant: Temporal.Instant): string => instant.toLocaleString(\'en-US\')',
+  anyIntl: 'export const at = (globalThis as any).Intl.DateTimeFormat(\'en-US\').format(0)',
+  anyMethod: 'export const at = (value: any): string => value.toLocaleTimeString()',
+  anyElement: 'export const at = (value: any): string => value[\'toTimeString\']()',
+  parsedJson: 'export const at = (text: string): string => JSON.parse(text).toISOString()',
+  unknownHours: 'export const at = (value: unknown): number => (value as any).getHours()',
 }
 
 const passed: Record<string, string> = {
@@ -102,10 +124,13 @@ const passed: Record<string, string> = {
   sorting: 'export const oldestFirst = (times: string[]): string[] => [...times].sort((a, b) => Date.parse(a) - Date.parse(b))',
   now: 'export const skew = (serverNow: string): number => Date.parse(serverNow) - Date.now()',
   formatter: 'import { formatClock } from \'./format.ts\'\nexport const at = formatClock(\'2026-10-25T21:53:00Z\')',
+  globalNow: 'export const now = (): number => globalThis.Date.now()',
+  anyOtherMember: 'export const label = (value: any): string => String(value.title)',
+  typedMember: 'export const iso = (row: { toISOString: () => string }): string => row.toISOString()',
   wordsOnly: '// new Date().toString() in a comment is not code\nexport const help = \'String(new Date()) and toTimeString() are words here\'',
 }
 
-test('the rule flags a Date or an Intl value however it would become text, and passes arithmetic, comparisons, and the shared formatter', () => {
+test('the rule flags a Date, Intl, or Temporal value however it would become text, and a time member read from a value typed any, and passes arithmetic, comparisons, typed members, and the shared formatter', () => {
   const sources = Object.entries({ ...flagged, ...passed }).map(([name, text]) => ({ path: samplePath(name), text }))
   const { offenders } = checkTimeText(sources)
   const flaggedIn = (name: string): string[] => offenders.filter((line) => line.startsWith(`public/timetext-sample-${name}.ts:`))

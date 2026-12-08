@@ -401,7 +401,7 @@ test('Check every offers the four choices with 15 minutes (default) selected, an
     assert.equal(page.by('f-autoInterval-legacy').hidden, true)
     select.value = '60'
     select.dispatch('change')
-    assert.match(page.by('schedule-summary').textContent, /^Checks every hour, Monday to Friday, from 09:00 until 18:00, in this computer's time zone \(.+\)\. The last check starts before 18:00\.$/)
+    assert.match(page.by('schedule-summary').textContent, /^Checks every hour, Monday to Friday, from 9:00 AM until 6:00 PM, in this computer's time zone \(.+\)\. The last check starts before 6:00 PM\.$/)
     await page.save()
     assert.equal((page.puts[0]?.autoReview as Auto).intervalMinutes, 60)
   })
@@ -541,6 +541,29 @@ test('the Now line reads the saved settings and the scheduler\'s view, says so w
   await withCard(config(), async (page) => {
     assert.equal(page.by('auto-now-text').textContent, 'Status unavailable')
   })
+})
+
+test('a saved 24 hour format is read as the page loads, so the Now line and the schedule summary are 24 hour from the first paint, and saving 12 hour rewrites them at once', async () => {
+  await withCard(config({ timeFormat: '24h' }), async (page) => {
+    assert.equal(page.by('f-timeFormat').value, '24h')
+    assert.match(page.by('auto-now-text').textContent, /^On · next (?:[A-Z][a-z]{2} )?\d{2}:\d{2}$/)
+    assert.match(page.by('auto-now-meta').textContent, /^3 of 10 runs started today · posting off · as of \d{2}:\d{2}$/)
+    assert.match(page.by('schedule-summary').textContent, /, from 09:00 until 18:00, .* The last check starts before 18:00\.$/)
+    const select = page.by('f-timeFormat')
+    select.value = '12h'
+    select.dispatch('change')
+    assert.match(page.by('auto-now-meta').textContent, /as of \d{2}:\d{2}$/, 'the page reads the saved format until the save')
+    await page.save()
+    assert.equal(page.puts[0]?.timeFormat, '12h')
+    assert.match(page.by('save-status').textContent, /^Saved at \d{1,2}:\d{2} [AP]M\.$/)
+    assert.match(page.by('auto-now-text').textContent, /^On · next (?:[A-Z][a-z]{2} )?\d{1,2}:\d{2} [AP]M$/)
+    assert.match(page.by('auto-now-meta').textContent, /as of \d{1,2}:\d{2} [AP]M$/)
+    assert.match(page.by('schedule-summary').textContent, /, from 9:00 AM until 6:00 PM, .* The last check starts before 6:00 PM\.$/)
+  }, { view: emptyView(running()) })
+  // the next page to load reads its own saved format, not what an earlier page left behind
+  await withCard(config(), async (page) => {
+    assert.match(page.by('auto-now-meta').textContent, /as of \d{1,2}:\d{2} [AP]M$/)
+  }, { view: emptyView(running()) })
 })
 
 test('the Now line is not a live region, and the card does not store whether Limits is open', () => {

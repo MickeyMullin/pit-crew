@@ -87,6 +87,14 @@ const dateOf = (at: Instant): Date => new Date(typeof at === 'number' ? at : Dat
 export const formatClock = (at: Instant, withWeekday = false, timeZone?: string): string =>
   formatOf(withWeekday ? 'weekdayClock' : 'clock', timeZone).format(dateOf(at))
 
+const wallClockPattern = /^([01]\d|2[0-3]):([0-5]\d)$/
+
+// a wall-clock time held as "HH:MM", such as an active hours bound, which names no day and no zone: "9:00 AM", or "09:00" in 24 hour form, written by the same formatter as every instant; text in any other shape is returned as it is
+export const formatWallClock = (hhmm: string): string => {
+  const match = wallClockPattern.exec(hhmm)
+  return match === null ? hhmm : formatClock(Date.UTC(1970, 0, 1, Number(match[1]), Number(match[2])), false, 'UTC')
+}
+
 // "Mon Oct 26"
 export const formatDay = (at: Instant, timeZone?: string): string =>
   formatOf('day', timeZone).format(dateOf(at)).replace(',', '')

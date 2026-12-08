@@ -1006,11 +1006,18 @@ test('Reset to Defaults in Post auto-reviews? can only turn posting off, never o
   }
 })
 
-test('the schedule summary names the interval, the days Sunday first, the hours, and the time zone, and asks for a fix while the schedule is invalid', () => {
+test('the schedule summary names the interval, the days Sunday first, the hours in the time format preference, and the time zone, and asks for a fix while the schedule is invalid', () => {
   const form = formOf(autoSaved())
   const zone = 'Europe/Example'
-  assert.equal(scheduleSummary(form, zone), 'Checks every 15 minutes, Monday to Friday, from 09:00 until 18:00, in this computer\'s time zone (Europe/Example). The last check starts before 18:00.')
-  assert.equal(scheduleSummary({ ...form, autoInterval: '60' }, zone), 'Checks every hour, Monday to Friday, from 09:00 until 18:00, in this computer\'s time zone (Europe/Example). The last check starts before 18:00.')
+  setTimeFormat('12h')
+  assert.equal(scheduleSummary(form, zone), 'Checks every 15 minutes, Monday to Friday, from 9:00 AM until 6:00 PM, in this computer\'s time zone (Europe/Example). The last check starts before 6:00 PM.')
+  assert.equal(scheduleSummary({ ...form, autoInterval: '60' }, zone), 'Checks every hour, Monday to Friday, from 9:00 AM until 6:00 PM, in this computer\'s time zone (Europe/Example). The last check starts before 6:00 PM.')
+  try {
+    setTimeFormat('24h')
+    assert.equal(scheduleSummary(form, zone), 'Checks every 15 minutes, Monday to Friday, from 09:00 until 18:00, in this computer\'s time zone (Europe/Example). The last check starts before 18:00.')
+  } finally {
+    setTimeFormat('12h')
+  }
   assert.match(scheduleSummary({ ...form, autoDays: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] }, zone), /^Checks every 15 minutes, every day, from/)
   assert.match(scheduleSummary({ ...form, autoDays: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri'] }, zone), /^Checks every 15 minutes, Sunday to Friday, from/)
   assert.match(scheduleSummary({ ...form, autoDays: ['sat', 'sun'] }, zone), /^Checks every 15 minutes, Sunday and Saturday, from/)

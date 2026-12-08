@@ -7,7 +7,7 @@ import type { BannerKind, NotificationKind } from '../src/notify.ts'
 import type { View } from '../src/poller.ts'
 import { indicatorWords } from './autoreviewbar.ts'
 import type { Reading } from './autoreviewbar.ts'
-import { formatClock } from './format.ts'
+import { formatClock, formatWallClock } from './format.ts'
 import { modelsErrors, modelsServerError, modelsSetting, toModelsForm } from './models-form.ts'
 import type { ModelsForm } from './models-form.ts'
 
@@ -817,7 +817,9 @@ export const scheduleSummary = (form: Pick<Form, 'autoInterval' | 'autoDays' | '
   const from = form.autoFrom.trim()
   const to = form.autoTo.trim()
   if (form.autoDays.length === 0 || !clockPattern.test(from) || !clockPattern.test(to) || from >= to || !(Number.isSafeInteger(minutes) && minutes >= 5)) return 'Fix the schedule above to see when checks run.'
-  return `Checks ${minutes === 60 ? 'every hour' : `every ${minutes} minutes`}, ${dayWords(form.autoDays)}, from ${from} until ${to}, in this computer's time zone (${timeZone}). The last check starts before ${to}.`
+  // the hours are stored and typed in 24 hour form, and written here in the time format preference
+  const [start, end] = [formatWallClock(from), formatWallClock(to)]
+  return `Checks ${minutes === 60 ? 'every hour' : `every ${minutes} minutes`}, ${dayWords(form.autoDays)}, from ${start} until ${end}, in this computer's time zone (${timeZone}). The last check starts before ${end}.`
 }
 
 export const limitsSummary = (form: Pick<Form, 'autoConcurrency' | 'autoDailyLimit'>): string => {

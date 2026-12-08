@@ -1027,6 +1027,8 @@ const load = async (): Promise<void> => {
     state.replaceChildren('Could not load the settings from Pit View. ', retry)
     return
   }
+  // before anything is drawn, so this page's own times (the Now line, the schedule summary) read in the saved format from the first paint
+  setTimeFormat(parseTimeFormat(saved.timeFormat))
   page = {
     saved,
     form: toForm(saved, makeId),

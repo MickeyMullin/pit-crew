@@ -1,9 +1,9 @@
 // test/timetext.ts
-// the time text rule, judged by the type checker: outside public/format.ts, no code the browser runs holds a value whose type is Date or Intl, and it calls the Date constructor only for a number (milliseconds, for arithmetic and comparison); so a time can become text only through the shared formatter, whatever method, conversion, or template would write it
+// the time text rule, judged by the type checker: outside public/format.ts, no code the browser runs holds a value whose type is Date, Intl, Temporal, or one of Temporal's classes, it calls the Date constructor only for a number (milliseconds, for arithmetic and comparison), and it reads no member that only a time has from a value typed any or unknown, which the checker cannot judge; so a time can become text only through the shared formatter, whatever method, conversion, or template would write it
 import { readdir, readFile } from 'node:fs/promises'
 import { dirname, extname, join, resolve } from 'node:path'
 import { SyntaxKind, type Node, type SourceFile } from 'typescript/unstable/ast'
-import { isCallExpression, isExportDeclaration, isExpression, isImportDeclaration, isPropertyAccessExpression, isStringLiteral } from 'typescript/unstable/ast/is'
+import { isCallExpression, isElementAccessExpression, isExportDeclaration, isExpression, isImportDeclaration, isNoSubstitutionTemplateLiteral, isPropertyAccessExpression, isStringLiteral } from 'typescript/unstable/ast/is'
 import { API, SymbolFlags, TypeFlags, type Type } from 'typescript/unstable/sync'
 
 export const root = join(import.meta.dirname, '..')
@@ -12,6 +12,13 @@ export const root = join(import.meta.dirname, '..')
 export const formatter = join(root, 'public/format.ts')
 
 export type Source = { path: string, text: string }
+
+// members only a time, or the globals that make one, have: read from a value typed any or unknown, each is a time on its way to text that the type rule cannot see
+export const timeMembers: ReadonlySet<string> = new Set([
+  'Date', 'Intl', 'Temporal', 'DateTimeFormat', 'RelativeTimeFormat', 'DurationFormat',
+  'toLocaleTimeString', 'toLocaleDateString', 'toTimeString', 'toDateString', 'toUTCString', 'toGMTString', 'toISOString',
+  'getHours', 'getUTCHours', 'getMinutes', 'getUTCMinutes',
+])
 
 // a browser file the checker reads as code, by extension; inline scripts in a page are read as JavaScript
 export const codeExtensions = new Set(['.ts', '.mts', '.js', '.mjs'])
@@ -87,9 +94,17 @@ export const checkTimeText = (sources: readonly Source[]): Checked => {
       if (symbol === undefined) throw new Error(`the global ${name} was not found`)
       return (meaning === SymbolFlags.Type ? checker.getDeclaredTypeOfSymbol(symbol) : checker.getTypeOfSymbol(symbol))?.id ?? -1
     }
-    // a Date instance can be written as a clock in any number of ways, and every Intl formatter is reached through the Intl namespace
-    const held = new Set([globalType('Date', SymbolFlags.Type), globalType('Intl', SymbolFlags.Value)])
+    // a Date instance can be written as a clock in any number of ways, every Intl formatter is reached through the Intl namespace, and so is every Temporal value made here; a Temporal value handed in from elsewhere is an instance of one of its classes (Instant, PlainTime, ZonedDateTime, Duration, and the rest), each both a value and an interface in the namespace
+    const temporal = checker.resolveName('Temporal', SymbolFlags.Value, anchor)
+    if (temporal === undefined) throw new Error('the global Temporal was not found')
+    const temporalClasses = [...temporal.getExports().values()].filter((symbol) => (symbol.flags & SymbolFlags.Interface) !== 0 && (symbol.flags & SymbolFlags.Value) !== 0)
+    if (temporalClasses.length === 0) throw new Error('Temporal\'s classes were not found')
+    const held = new Set([
+      globalType('Date', SymbolFlags.Type), globalType('Intl', SymbolFlags.Value), globalType('Temporal', SymbolFlags.Value),
+      ...temporalClasses.map((symbol) => checker.getDeclaredTypeOfSymbol(symbol).id),
+    ])
     const constructorType = globalType('Date', SymbolFlags.Value)
+    const untyped = (type: Type | undefined): boolean => type !== undefined && (type.flags & (TypeFlags.Any | TypeFlags.Unknown)) !== 0
 
     const holds = (type: Type | undefined, ids: ReadonlySet<number>): boolean => {
       if (type === undefined) return false
@@ -103,8 +118,10 @@ export const checkTimeText = (sources: readonly Source[]): Checked => {
       if (path === formatter) continue
       const file = fileOf(path)
       const nodes: Node[] = []
+      // the name in a.b has the type of a.b itself, so the access is judged and its name is not judged again apart from it
+      const isMemberName = (node: Node): boolean => node.parent !== undefined && isPropertyAccessExpression(node.parent) && node.parent.name === node
       const visit = (node: Node): void => {
-        if (isExpression(node)) nodes.push(node)
+        if (isExpression(node) && !isMemberName(node)) nodes.push(node)
         node.forEachChild(visit)
       }
       file.forEachChild(visit)
@@ -117,9 +134,19 @@ export const checkTimeText = (sources: readonly Source[]): Checked => {
         const call = access?.parent
         return access !== undefined && isPropertyAccessExpression(access) && access.expression === node && call !== undefined && isCallExpression(call) && call.expression === access && isNumber(typeOf.get(call))
       }
+      // obj.toLocaleTimeString or obj['Intl'] where obj is typed any or unknown: the checker cannot say what obj is, so the member's name decides
+      const memberName = (node: Node): string | undefined => {
+        if (isPropertyAccessExpression(node)) return node.name.text
+        if (isElementAccessExpression(node) && (isStringLiteral(node.argumentExpression) || isNoSubstitutionTemplateLiteral(node.argumentExpression))) return node.argumentExpression.text
+        return undefined
+      }
+      const readsTimeMember = (node: Node): boolean => {
+        const name = memberName(node)
+        return name !== undefined && timeMembers.has(name) && (isPropertyAccessExpression(node) || isElementAccessExpression(node)) && untyped(typeOf.get(node.expression))
+      }
       nodes.forEach((node, at) => {
         const type = types[at]
-        const offends = holds(type, held) || (holds(type, new Set([constructorType])) && !countsMilliseconds(node))
+        const offends = holds(type, held) || (holds(type, new Set([constructorType])) && !countsMilliseconds(node)) || readsTimeMember(node)
         // report the outermost offending expression once, not each part of it
         const parent = node.parent
         const parentOffends = parent !== undefined && isExpression(parent) && offending.has(parent)
