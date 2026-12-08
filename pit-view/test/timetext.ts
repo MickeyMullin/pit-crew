@@ -1,5 +1,5 @@
 // test/timetext.ts
-// the time text rule, judged by the type checker: outside public/format.ts, no code the browser runs holds a value whose type is Date or Intl, and it calls the Date constructor only for a number (milliseconds, for arithmetic and comparison); so a time can become text only through the shared formatter, whatever method, conversion, or template would write it
+// the time text rule, judged by the type checker: outside public/format.ts, no code the browser runs holds a value whose type is Date, the Intl namespace, or an Intl formatter instance that can write a time, and it calls the Date constructor only for a number (milliseconds, for arithmetic and comparison); so a time can become text only through the shared formatter, whatever method, conversion, or template would write it
 import { readdir, readFile } from 'node:fs/promises'
 import { dirname, extname, join, resolve } from 'node:path'
 import { SyntaxKind, type Node, type SourceFile } from 'typescript/unstable/ast'
@@ -87,8 +87,19 @@ export const checkTimeText = (sources: readonly Source[]): Checked => {
       if (symbol === undefined) throw new Error(`the global ${name} was not found`)
       return (meaning === SymbolFlags.Type ? checker.getDeclaredTypeOfSymbol(symbol) : checker.getTypeOfSymbol(symbol))?.id ?? -1
     }
-    // a Date instance can be written as a clock in any number of ways, and every Intl formatter is reached through the Intl namespace
-    const held = new Set([globalType('Date', SymbolFlags.Type), globalType('Intl', SymbolFlags.Value)])
+    // an Intl formatter instance that can write a time: a clock or a day, a relative age, a duration, or a number in a time unit; one handed in as a parameter, a property, or a return value never names the Intl namespace
+    const intlFormatterType = (name: string): number => {
+      const intl = checker.resolveName('Intl', SymbolFlags.Value, anchor)
+      const member = [...intl?.getExports().values() ?? []].find((symbol) => symbol.name === name)
+      if (member === undefined) throw new Error(`Intl.${name} was not found`)
+      return checker.getDeclaredTypeOfSymbol(member).id
+    }
+    // a Date instance can be written as a clock in any number of ways, every Intl formatter is created through the Intl namespace, and a formatter instance writes a time without either
+    const held = new Set([
+      globalType('Date', SymbolFlags.Type),
+      globalType('Intl', SymbolFlags.Value),
+      ...['DateTimeFormat', 'RelativeTimeFormat', 'DurationFormat', 'NumberFormat'].map(intlFormatterType),
+    ])
     const constructorType = globalType('Date', SymbolFlags.Value)
 
     const holds = (type: Type | undefined, ids: ReadonlySet<number>): boolean => {
