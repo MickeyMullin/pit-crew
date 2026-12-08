@@ -129,7 +129,8 @@ pit-view/
     favicon-16.png, favicon-32.png, favicon.ico   the tab icon: the owner's 16 pixel file, and the same art at 32 pixels and in an icon file of 16, 32, and 48
     logo.png             the header's logo, a 96 pixel blue-on-transparent copy of the art that styles.css masks in a theme color
     apple-touch-icon.png, icon-192.png, icon-512.png, site.webmanifest   the app icon for a home screen or an installed app, and the manifest that names it
-    app.ts               view state, patch application, rendering
+    app.ts               the browser around the page: the event stream, the view fetch, the drawers, focus and scroll
+    page.ts              view state, patch application, the controls' actions, and the draw after each
     agent.ts, agentcell.ts  the Agent column: the pure cell model and the cell's single button
     drawer.ts, drawerview.ts, runapi.ts   the Agent drawer: DOM and focus, the pure view model, the run calls
     autoreviewbar.ts, autoreviewmenu.ts   phase 4: the header's auto-review button and its popover, as pure words and as elements

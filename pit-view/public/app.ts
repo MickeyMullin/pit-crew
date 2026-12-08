@@ -12,8 +12,7 @@ import { createAutoReviewMenu } from './autoreviewmenu.ts'
 import { byId, setText } from './dom.ts'
 import { createDrawer } from './drawer.ts'
 import { closeOnOutsidePress, escapeApplies } from './drawerview.ts'
-import { clearFilters, cycleSort, initialControls, pressTile, setClosedRange, setFilter, setGrouped, setPageSearch, toggleSection } from './filters.ts'
-import type { ClosedRangeKey, Controls, Filters } from './filters.ts'
+import { initialControls } from './filters.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
 import { createHoverCard } from './hovercard.ts'
 import { createIdleTracker } from './idle.ts'
@@ -21,14 +20,13 @@ import { loadInstance, showInstance, showSignOut } from './instance.ts'
 import { createLive } from './live.ts'
 import { openNotice } from './noticeopen.ts'
 import { createNotices } from './notices.ts'
-import { shownCounts, slashApplies } from './pagesearch.ts'
+import { createPage } from './page.ts'
+import { slashApplies } from './pagesearch.ts'
 import { createReportPanel } from './reportpanel.ts'
-import { closedRangeOf, render } from './render.ts'
 import type { Settings, UiState } from './render.ts'
 import { mountRowClicks } from './rowclick.ts'
 import { readToken } from './runapi.ts'
-import { emptyFeed, findClosedRow, findOpenRow, openRows, receivePatch, receiveView, restartFeed } from './state.ts'
-import type { FeedStep } from './state.ts'
+import { findClosedRow, findOpenRow, openRows } from './state.ts'
 import { lastUpdateOf, readLastUpdate, writeLastUpdate } from './schedule.ts'
 import type { ScheduleStorage } from './schedule.ts'
 import { configChannel } from './settings-form.ts'
@@ -36,7 +34,6 @@ import { syncStatus } from './status.ts'
 import { createSweepDrawer, updateSweepAges } from './sweepdrawer.ts'
 import { sweepAnnounceKey, sweepAnnouncement, sweepLinkFor } from './sweepview.ts'
 import { mountStickyHeader } from './sticky.ts'
-import type { TableKey } from './tables.ts'
 import { mountThemeToggle } from './theme.ts'
 
 const pausedKey = 'pit-view.paused'
@@ -60,7 +57,12 @@ const writePaused = (paused: boolean): void => {
 }
 
 const clientId = crypto.randomUUID()
-let feed = emptyFeed()
+// the view as page.ts holds it, with the patches taken so far applied; null until the first view
+const feed = {
+  get view(): View | null {
+    return page.view()
+  },
+}
 // the server's clock minus ours, from the latest view or patch, so ages agree with the server
 let skewMs = 0
 // the shipped defaults until the config loads
@@ -180,67 +182,42 @@ const announceSweeps = (view: View): void => {
   if (!first && message !== null) setText(byId('agent-live'), message)
 }
 
-const draw = (): void => {
-  const view = feed.view
-  if (view === null) return
-  const kept = keep()
-  render({ view, ui, settings, nowMs: nowMs() }, actions)
-  if (settings.showAgentColumn) updateAgentCells(document, openRows(view), nowMs())
-  // the bot group header's sweep status: its running line and finish age move in place
-  tickTimers(document, nowMs())
-  updateSweepAges(document, nowMs())
-  // one part failing must not stop the rest of the page drawing
-  try {
-    accountMenu.update()
-    autoReviewMenu.update()
-    notices.update()
-    drawer.update()
-    sweepDrawer.update()
-    logPanel.update()
-    reportPanel.refresh()
-  } catch (error) {
-    console.error('pit-view: the agent drawer could not update', error)
-  }
-  restore(kept)
-  hover.refresh()
-  announce(view)
-  announceRuns(view)
-  announceSweeps(view)
-  keepLastUpdate(view)
-}
-
-// a reducer from filters.ts applied to this page's controls, then a redraw
-const update = (next: Controls): void => {
-  Object.assign(ui, next)
-  draw()
-}
-
-const actions = {
-  pressTile: (tile: Parameters<typeof pressTile>[1]): void => update(pressTile(ui, tile)),
-  // switches locally between the two cached ranges; releases a tile only when the range changes
-  setRange: (range: ClosedRangeKey): void => update(setClosedRange(ui, range)),
-  setQuery: (table: TableKey, query: string): void => update(setFilter(ui, table, { query })),
-  // the select's options come from filters.ts, so its value is one of that field's own
-  setSelect: (table: TableKey, field: string, value: string): void => update(setFilter(ui, table, { [field]: value } as Partial<Filters[TableKey]>)),
-  setGrouped: (table: TableKey, grouped: boolean): void => {
-    if (table !== 'closed') update(setGrouped(ui, table, grouped))
+// the controls, the feed, and the actions live in page.ts; around the tables it draws, the page keeps focus and scroll, updates the Agent cells and the drawers, and announces what changed
+const page = createPage({
+  ui,
+  settings: () => settings,
+  nowMs,
+  around: () => {
+    const kept = keep()
+    return (view) => {
+      if (settings.showAgentColumn) updateAgentCells(document, openRows(view), nowMs())
+      // the bot group header's sweep status: its running line and finish age move in place
+      tickTimers(document, nowMs())
+      updateSweepAges(document, nowMs())
+      // one part failing must not stop the rest of the page drawing
+      try {
+        accountMenu.update()
+        autoReviewMenu.update()
+        notices.update()
+        drawer.update()
+        sweepDrawer.update()
+        logPanel.update()
+        reportPanel.refresh()
+      } catch (error) {
+        console.error('pit-view: the agent drawer could not update', error)
+      }
+      restore(kept)
+      hover.refresh()
+      announce(view)
+      announceRuns(view)
+      announceSweeps(view)
+      keepLastUpdate(view)
+    }
   },
-  clear: (table: TableKey): void => update(clearFilters(ui, table)),
-  sortBy: (table: TableKey, key: string): void => update(cycleSort(ui, table, key)),
-  // the page search follows the view it was typed against, so sections open for what it finds now
-  setPageSearch: (query: string): void => {
-    const view = feed.view
-    const counts = view === null ? { mine: 0, others: 0, closed: 0 } : shownCounts(view, closedRangeOf(view, ui), ui.filters, query)
-    update(setPageSearch(ui, query, counts))
-  },
-  toggleSection: (table: TableKey): void => update(toggleSection(ui, table)),
-  toggleGroup: (table: TableKey, key: string): void => {
-    const id = `${table}:${key}`
-    if (ui.openGroups.has(id)) ui.openGroups.delete(id)
-    else ui.openGroups.add(id)
-    draw()
-  },
-}
+  refetch: () => void loadView(),
+})
+const draw = page.draw
+const actions = page.actions
 
 const loadSettings = async (): Promise<void> => {
   try {
@@ -264,12 +241,6 @@ const loadSettings = async (): Promise<void> => {
 let viewRequest = 0
 let viewRetry: ReturnType<typeof setTimeout> | undefined
 
-const take = (step: FeedStep): void => {
-  feed = step.feed
-  if (step.render) draw()
-  if (step.refetch) void loadView()
-}
-
 const loadView = async (): Promise<void> => {
   void notices.load()
   viewRequest += 1
@@ -281,7 +252,7 @@ const loadView = async (): Promise<void> => {
     const view = await response.json() as View
     if (request !== viewRequest) return
     skewMs = Date.parse(view.now) - Date.now()
-    take(receiveView(feed, view))
+    page.takeView(view)
   } catch {
     if (request === viewRequest) viewRetry = setTimeout(() => void loadView(), 2_000)
   }
@@ -293,7 +264,7 @@ const onPatch = (patch: Patch): void => {
   // handed over before the feed's own order is settled, since each is added once by its id; the list belongs to one repository
   if (patch.notifications !== undefined) notices.take(patch.notifications)
   if (patch.repo !== undefined) void notices.load()
-  take(receivePatch(feed, patch))
+  page.takePatch(patch)
 }
 
 const live = createLive({
@@ -303,13 +274,13 @@ const live = createLive({
   lastUpdate: () => readLastUpdate(scheduleStorage),
   onOpen: () => {
     // a first open and a reconnect alike start again from a fresh view
-    feed = restartFeed(feed)
+    page.restart()
     void loadView()
     void loadSettings()
   },
   onPatch,
   onDown: () => {
-    feed = restartFeed(feed)
+    page.restart()
   },
 })
 
