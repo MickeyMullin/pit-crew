@@ -12,15 +12,16 @@ export const openRows = (view: Pick<View, 'mine' | 'others'>): OpenRow[] => [
   ...view.others.groups.flatMap((group) => group.rows),
 ]
 
-type RunningCell = { state: string, stackRun?: { ownStatus: string | null } | null }
+type InFlightCell = { state: string, stackRun?: { ownStatus: string | null } | null }
 
-// whether the row's latest run is running: the Agent runs tile's filter predicate, and what its count counts. A stack run started from another PR is that PR's run, so a layer that shows one counts by its own
-export const hasRunningRun = (row: { agent: RunningCell | null }): boolean => {
+// whether the row's own latest run is in flight, queued or running: the Agent runs tile's filter predicate in both open tables, and what its count counts. A stack run started from another PR is that PR's run, so a layer that shows one counts by its own
+export const runInFlight = (row: { agent: InFlightCell | null }): boolean => {
   const covered = row.agent?.stackRun
-  return (covered == null ? row.agent?.state : covered.ownStatus) === 'running'
+  const status = covered == null ? row.agent?.state : covered.ownStatus
+  return status === 'queued' || status === 'running'
 }
 
-export const countRunning = (rows: readonly { agent: RunningCell | null }[]): number => rows.filter(hasRunningRun).length
+export const countRunsInFlight = (rows: readonly { agent: InFlightCell | null }[]): number => rows.filter(runInFlight).length
 
 // attention order, as the server sorts. Others' Your move: Re-review first, then the rest of the group (Requested of you included), each oldest activity first, so the PR that has waited longest is on top. Every other group keeps Re-review, then Requested of you, then most recent activity first. Across groups, which only the flat list shows, tiers keep this a total order: Re-review in Your move, Re-review elsewhere, the rest of Your move, Requested of you elsewhere, everything else. Ties go to the higher number
 const attentionTier = (row: OpenRow): number => {

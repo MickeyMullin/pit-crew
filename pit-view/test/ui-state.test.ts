@@ -13,7 +13,7 @@ import type { Patch, Sync, View } from '../src/poller.ts'
 import type { AutoReviewView } from '../src/autoreview.ts'
 import { formatAge, formatClock, formatDay, formatInterval, formatSince } from '../public/format.ts'
 import {
-  applyPatch, botGroupLabel, countRunning, emptyFeed, hasRunningRun, openRows, receivePatch, receiveView, regroup, restartFeed, rowFreshness,
+  applyPatch, botGroupLabel, countRunsInFlight, emptyFeed, openRows, receivePatch, receiveView, regroup, restartFeed, rowFreshness, runInFlight,
 } from '../public/state.ts'
 import type { Feed } from '../public/state.ts'
 import { syncStatus } from '../public/status.ts'
@@ -307,21 +307,29 @@ test('a page applying a one-PR refresh\'s patches matches a fresh view, through 
 })
 
 // the Agent runs tile: the count and the predicate are the same function, so the number and the filtered rows cannot disagree
-test('hasRunningRun is true only for a row whose agent cell is running', () => {
-  assert.equal(hasRunningRun({ agent: { state: 'running' } }), true)
-  assert.equal(hasRunningRun({ agent: { state: 'done' } }), false)
-  assert.equal(hasRunningRun({ agent: { state: 'idle' } }), false)
-  assert.equal(hasRunningRun({ agent: null }), false)
+test('runInFlight is true only for a row whose own latest run is queued or running', () => {
+  assert.equal(runInFlight({ agent: { state: 'queued' } }), true)
+  assert.equal(runInFlight({ agent: { state: 'running' } }), true)
+  assert.equal(runInFlight({ agent: { state: 'done' } }), false)
+  assert.equal(runInFlight({ agent: { state: 'idle' } }), false)
+  assert.equal(runInFlight({ agent: null }), false)
+  // a layer showing a stack review started from another PR goes by its own latest run, whatever the cell shows
+  for (const ownStatus of ['queued', 'running']) assert.equal(runInFlight({ agent: { state: 'done', stackRun: { ownStatus } } }), true, ownStatus)
+  for (const ownStatus of ['done', 'failed', 'stopped', 'needsInput', 'skipped', null]) assert.equal(runInFlight({ agent: { state: 'running', stackRun: { ownStatus } } }), false, String(ownStatus))
 })
 
-test('countRunning counts running rows across both sections and follows a run starting and finishing', () => {
+test('countRunsInFlight counts queued and running rows across both sections, keeps a queued run that starts, and drops a run that finishes', () => {
   const rows = (states: (string | null)[]) => states.map((state) => ({ agent: state === null ? null : { state } }))
-  assert.equal(countRunning(rows([])), 0)
-  assert.equal(countRunning(rows([null, 'idle', 'done'])), 0)
-  assert.equal(countRunning(rows(['running', 'idle', 'running', 'done', null])), 2)
-  // a run starts on an idle row, another finishes
-  assert.equal(countRunning(rows(['running', 'running', 'done', null])), 2)
-  assert.equal(countRunning(rows(['running', 'done', 'done', null])), 1)
+  assert.equal(countRunsInFlight(rows([])), 0)
+  assert.equal(countRunsInFlight(rows([null, 'idle', 'done'])), 0)
+  assert.equal(countRunsInFlight(rows(['queued'])), 1)
+  assert.equal(countRunsInFlight(rows(['running'])), 1)
+  assert.equal(countRunsInFlight(rows(['running', 'idle', 'queued', 'done', null])), 2)
+  // the queued run starts: still in flight, the count holds
+  assert.equal(countRunsInFlight(rows(['running', 'idle', 'running', 'done', null])), 2)
+  // one finishes, then the other
+  assert.equal(countRunsInFlight(rows(['running', 'idle', 'done', 'done', null])), 1)
+  assert.equal(countRunsInFlight(rows(['done', 'idle', 'done', 'done', null])), 0)
 })
 
 test('the client regroups Your move in the server\'s order, whatever order the rows arrive in', async () => {

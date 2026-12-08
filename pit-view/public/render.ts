@@ -19,7 +19,7 @@ import type { Arrangement, ClosedRangeKey, Controls, TileKey } from './filters.t
 import { formatAge, shortSha } from './format.ts'
 import { emptyMessage, hiddenHits, highlighted, hitsLine, matchesPage, searchTerms } from './pagesearch.ts'
 import { safeHref } from './safeurl.ts'
-import { countRunning, openRows } from './state.ts'
+import { countRunsInFlight, openRows } from './state.ts'
 import { sweepHeaderModel } from './sweepview.ts'
 import { offlineBadge, offlineBanner, sectionMarker, syncStatus, tableState } from './status.ts'
 import type { SyncStatus } from './status.ts'
@@ -140,7 +140,7 @@ export const tiles = (view: View, nowMs: number): Tile[] => {
       targets: ['closed'],
     },
     // counted on the client from the rows the tables hold, so it follows every row patch (the server's tiles do not carry it)
-    { key: 'agentRuns', count: countRunning(openRows(view)), label: 'Agent runs', sub: 'runs in flight right now', tone: 'blue', alarm: false, targets: ['mine', 'others'] },
+    { key: 'agentRuns', count: countRunsInFlight(openRows(view)), label: 'Agent runs', sub: 'runs in flight right now', tone: 'blue', alarm: false, targets: ['mine', 'others'] },
   ]
 }
 

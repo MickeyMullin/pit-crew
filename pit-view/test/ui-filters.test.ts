@@ -297,30 +297,40 @@ test('a tile clears every filter, opens its section alone and applies its preset
   assert.deepEqual(released.expanded, { mine: true, others: true, closed: true })
 })
 
-test('the Agent runs tile opens Mine and Others\' together, collapses Closed, and filters both tables to rows with a running run', async () => {
-  const { rows, mine, others } = await fixtureView()
-  const running = (row: OpenRow): OpenRow => ({ ...row, agent: { state: 'running' } as OpenRow['agent'] })
-  const idle = (row: OpenRow): OpenRow => ({ ...row, agent: null })
-  const mineRow = mineRowsOf(rows)[0]!
-  const othersRow = otherRowsOf(rows)[0]!
-  const runs = rows.map((row) => row.number === mineRow.number || row.number === othersRow.number ? running(row) : idle(row))
+test('the Agent runs tile opens Mine and Others\' together, collapses Closed, and filters both tables to rows whose own latest run is queued or running', async () => {
+  const { rows, mine, others, closed, tiles: counts } = await fixtureView()
+  const withState = (state: 'queued' | 'running' | 'done' | 'idle') => (row: OpenRow): OpenRow => ({ ...row, agent: { state } as OpenRow['agent'] })
+  const none = (row: OpenRow): OpenRow => ({ ...row, agent: null })
+  const [mineQueued, mineRunning, mineDone] = mineRowsOf(rows)
+  const [othersQueued, othersRunning, othersIdle] = otherRowsOf(rows)
+  const states = new Map<number, (row: OpenRow) => OpenRow>([
+    [mineQueued!.number, withState('queued')], [mineRunning!.number, withState('running')], [mineDone!.number, withState('done')],
+    [othersQueued!.number, withState('queued')], [othersRunning!.number, withState('running')], [othersIdle!.number, withState('idle')],
+  ])
+  const runs = rows.map((row) => (states.get(row.number) ?? none)(row))
 
   const pressed = pressTile(setFilter(initialControls(), 'closed', { query: 'cache' }), 'agentRuns')
   assert.equal(pressed.tile, 'agentRuns')
   assert.deepEqual(pressed.expanded, { mine: true, others: true, closed: false })
-  assert.deepEqual(pressed.filters, { ...noFilters(), mine: { ...noFilters().mine, running: true }, others: { ...noFilters().others, running: true } })
+  assert.deepEqual(pressed.filters, { ...noFilters(), mine: { ...noFilters().mine, inFlight: true }, others: { ...noFilters().others, inFlight: true } })
   assert.equal(isFiltered('mine', pressed.filters), true)
 
+  // each table's own call site: matchesMine and matchesOthers, through arrange as the page draws them
+  assert.deepEqual(numbers(mineRowsOf(runs).filter(matchesMine(pressed.filters.mine))).sort(), [mineQueued!.number, mineRunning!.number].sort())
+  assert.deepEqual(numbers(otherRowsOf(runs).filter(matchesOthers(pressed.filters.others))).sort(), [othersQueued!.number, othersRunning!.number].sort())
   const regrouped = regroup({ mine, others }, runs)
   const shown = (table: 'mine' | 'others'): number[] => numbers(arrange<OpenRow>({
     table, groups: regrouped[table].groups as SourceGroup<OpenRow>[], match: table === 'mine' ? matchesMine(pressed.filters.mine) as (row: OpenRow) => boolean : matchesOthers(pressed.filters.others) as (row: OpenRow) => boolean,
     sortValue: null, dir: 'asc', grouped: true, filtered: true, openGroups: new Set(),
-  }).groups.flatMap((group) => group.rows))
-  assert.deepEqual(shown('mine'), [mineRow.number])
-  assert.deepEqual(shown('others'), [othersRow.number])
+  }).groups.flatMap((group) => group.rows)).sort()
+  assert.deepEqual(shown('mine'), [mineQueued!.number, mineRunning!.number].sort())
+  assert.deepEqual(shown('others'), [othersQueued!.number, othersRunning!.number].sort())
+  // the tile's count is exactly the rows the two tables open with
+  const view = { ...regrouped, tiles: counts, closed } as unknown as View
+  assert.equal(tiles(view, Date.parse('2026-10-27T12:00:00Z')).at(-1)!.count, shown('mine').length + shown('others').length)
 
   // a hand change releases the tile, as for any other; pressed again it clears and reopens all three
-  assert.equal(setFilter(pressed, 'mine', { running: false }).tile, null)
+  assert.equal(setFilter(pressed, 'mine', { inFlight: false }).tile, null)
   assert.equal(clearFilters(pressed, 'others').tile, null)
   const released = pressTile(pressed, 'agentRuns')
   assert.deepEqual([released.tile, released.filters, released.expanded], [null, noFilters(), { mine: true, others: true, closed: true }])
@@ -328,15 +338,20 @@ test('the Agent runs tile opens Mine and Others\' together, collapses Closed, an
   assert.deepEqual(pressTile(pressed, 'yourMove').expanded, { mine: false, others: true, closed: false })
 })
 
-test('the Agent runs tile is last, blue, controls both open sections, and counts running rows from the rows the tables hold', async () => {
+test('the Agent runs tile is last, blue, controls both open sections, and counts queued and running rows from the rows the tables hold', async () => {
   const { rows, mine, others, closed, tiles: counts } = await fixtureView()
   const view = (rowsNow: OpenRow[]) => ({ ...regroup({ mine, others }, rowsNow), tiles: counts, closed }) as unknown as View
-  const withRuns = (numbersRunning: number[]): OpenRow[] => rows.map((row) => ({ ...row, agent: numbersRunning.includes(row.number) ? { state: 'running' } as OpenRow['agent'] : null }))
+  const withRuns = (states: Record<number, string>): OpenRow[] => rows.map((row) => ({ ...row, agent: states[row.number] === undefined ? null : { state: states[row.number] } as OpenRow['agent'] }))
   const last = (rowsNow: OpenRow[]) => tiles(view(rowsNow), Date.parse('2026-10-27T12:00:00Z')).at(-1)!
-  assert.deepEqual([last(withRuns([])).key, last(withRuns([])).count, last(withRuns([])).tone, last(withRuns([])).sub, last(withRuns([])).targets], ['agentRuns', 0, 'blue', 'runs in flight right now', ['mine', 'others']])
-  // a run starting or finishing is a row patch: the count follows with no new tiles object
-  assert.equal(last(withRuns([mineRowsOf(rows)[0]!.number, otherRowsOf(rows)[0]!.number])).count, 2)
-  assert.equal(last(withRuns([otherRowsOf(rows)[0]!.number])).count, 1)
+  assert.deepEqual([last(withRuns({})).key, last(withRuns({})).count, last(withRuns({})).tone, last(withRuns({})).sub, last(withRuns({})).targets], ['agentRuns', 0, 'blue', 'runs in flight right now', ['mine', 'others']])
+  const mineNumber = mineRowsOf(rows)[0]!.number
+  const othersNumber = otherRowsOf(rows)[0]!.number
+  // idle and finished runs are not in flight
+  assert.equal(last(withRuns({ [mineNumber]: 'idle', [othersNumber]: 'done' })).count, 0)
+  // a run queued, starting, or finishing is a row patch: the count follows with no new tiles object
+  assert.equal(last(withRuns({ [mineNumber]: 'queued', [othersNumber]: 'running' })).count, 2)
+  assert.equal(last(withRuns({ [mineNumber]: 'running', [othersNumber]: 'running' })).count, 2)
+  assert.equal(last(withRuns({ [mineNumber]: 'running', [othersNumber]: 'done' })).count, 1)
 })
 
 test('the Waiting on author tile\'s subtext is the Others\' Waiting on author group\'s sub, and names no CI', async () => {

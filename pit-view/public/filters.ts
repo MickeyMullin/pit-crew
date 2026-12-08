@@ -3,7 +3,7 @@
 // keys, Group by status, and the summary tiles as filter presets; no DOM here
 import type { ClosedRow, MineGroup, MineRow, OpenRow, OtherGroup, OtherRow } from '../src/derive.ts'
 import { plural } from './format.ts'
-import { attentionOrder, hasRunningRun } from './state.ts'
+import { attentionOrder, runInFlight } from './state.ts'
 import type { ShownGroup, TableKey } from './tables.ts'
 
 export type MineFilters = {
@@ -12,8 +12,8 @@ export type MineFilters = {
   issues: 'any' | 'none' | 'changesRequested' | 'conflicts' | 'behind' | 'ciFailing'
   selfReview: 'any' | 'current' | 'stale' | 'none'
   merge: 'any' | 'ready' | 'notReady'
-  // only rows with a running run, set by the Agent runs tile
-  running: boolean
+  // only rows whose own latest run is queued or running, set by the Agent runs tile
+  inFlight: boolean
 }
 
 export type OthersFilters = {
@@ -23,8 +23,8 @@ export type OthersFilters = {
   author: string
   issues: 'any' | 'none' | 'changesRequested' | 'conflicts' | 'behind' | 'ciFailing' | 'ciRunning'
   merge: 'any' | 'ready' | 'needsReview' | 'blocked'
-  // only rows with a running run, set by the Agent runs tile
-  running: boolean
+  // only rows whose own latest run is queued or running, set by the Agent runs tile
+  inFlight: boolean
 }
 
 export type ClosedFilters = {
@@ -60,8 +60,8 @@ export type Controls = {
 }
 
 export const noFilters = (): Filters => ({
-  mine: { query: '', status: 'any', issues: 'any', selfReview: 'any', merge: 'any', running: false },
-  others: { query: '', status: 'any', author: '', issues: 'any', merge: 'any', running: false },
+  mine: { query: '', status: 'any', issues: 'any', selfReview: 'any', merge: 'any', inFlight: false },
+  others: { query: '', status: 'any', author: '', issues: 'any', merge: 'any', inFlight: false },
   closed: { query: '', author: '', outcome: 'all' },
 })
 
@@ -163,7 +163,7 @@ export const matchesMine = (filters: MineFilters) => (row: MineRow): boolean =>
   && matchesIssues(filters.issues, row)
   && (filters.selfReview === 'any' || row.selfReview.state === filters.selfReview)
   && (filters.merge === 'any' || (filters.merge === 'ready') === (row.merge.state === 'ready'))
-  && (!filters.running || hasRunningRun(row))
+  && (!filters.inFlight || runInFlight(row))
 
 const othersMerge: Record<Exclude<OthersFilters['merge'], 'any'>, readonly string[]> = {
   ready: ['ready'],
@@ -177,7 +177,7 @@ export const matchesOthers = (filters: OthersFilters) => (row: OtherRow): boolea
   && (filters.author === '' || row.author.alias === filters.author)
   && matchesIssues(filters.issues, row)
   && (filters.merge === 'any' || othersMerge[filters.merge].includes(row.merge.state))
-  && (!filters.running || hasRunningRun(row))
+  && (!filters.inFlight || runInFlight(row))
 
 export const matchesClosed = (filters: ClosedFilters) => (row: ClosedRow): boolean =>
   matchesQuery(filters.query, row)
@@ -309,8 +309,8 @@ export const tilePresets: Record<TileKey, Preset> = {
   mineReadyToMerge: { targets: ['mine'], apply: (f) => ({ ...f, mine: { ...f.mine, status: 'readyToMerge' } }) },
   waitingOnAuthor: { targets: ['others'], apply: (f) => ({ ...f, others: { ...f.others, status: 'waitingOnAuthor' } }) },
   closedToday: { targets: ['closed'], apply: (f) => f, range: 'today' },
-  // the one tile that opens two sections: it is a running-only view of every open PR
-  agentRuns: { targets: ['mine', 'others'], apply: (f) => ({ ...f, mine: { ...f.mine, running: true }, others: { ...f.others, running: true } }) },
+  // the one tile that opens two sections: it shows every open PR whose own latest run is queued or running
+  agentRuns: { targets: ['mine', 'others'], apply: (f) => ({ ...f, mine: { ...f.mine, inFlight: true }, others: { ...f.others, inFlight: true } }) },
 }
 
 // a tile clears every filter, the page search included, opens its section or sections and collapses the rest, and applies its preset; pressing the active tile again clears every filter and reopens all three sections
