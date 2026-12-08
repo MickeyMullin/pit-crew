@@ -2,6 +2,7 @@
 // the drawer's direct actions (section 9 of DESIGN.md) as pure functions of the open row and the people the config lists: which actions a row offers, the confirmation each one asks, the request it sends, and the words for a refusal. drawer.ts makes the elements. Nothing here reads the DOM or the clock
 import type { OpenRow } from '../src/derive.ts'
 import { runnerLabels, sentence, showsMerge, tokenHeader } from './agent.ts'
+import { mergeAuthorOfRow } from './mergeoffer.ts'
 import type { RunRequest } from './agent.ts'
 
 // the actions this page offers; merge is always a squash into the PR's base branch, update starts an agent session that brings the PR's branch up to date with it, resolveConflicts starts that same session on a conflicting PR, and close closes a PR a relevancy check found irrelevant, without merging it
@@ -31,9 +32,12 @@ const irrelevantCheck = (row: OfferRow): { runId: number, reason: string } | nul
   return { runId: cell.runId, reason: result.reason ?? '' }
 }
 
-// the actions this page offers: only the viewer's own PRs (Mine rows) have any, and a PR that has left the open tables has none. Merge is offered only while showsMerge holds (the one rule in ./mergeoffer.ts, which the server's guard applies too: the merge state is ready, or checking on a row in the Ready to merge group, no issue chip withholds it, and the base is the cached primary branch). Update is offered on any of them whose base is the primary branch, drafts included, except while a run of the PR is in flight, since one run per PR runs at a time. Resolve conflicts is offered after it on the same terms, and only while the row carries the Conflicts chip. Close PR comes last, offered only while the latest run is a done relevancy check of the current head that found the PR irrelevant. The server decides again whatever this says
+// the actions this page offers: the viewer's own PRs (Mine rows) have them all, a bot's PR (an Others' row in the bots group) has Squash and merge alone while showsMerge holds, any other PR has none, and a PR that has left the open tables has none. Merge is offered only while showsMerge holds (the one rule in ./mergeoffer.ts, which the server's guard applies too: the merge state is ready, or checking on a row in the Ready to merge group, no issue chip withholds it, and the base is the cached primary branch). Update is offered on any of them whose base is the primary branch, drafts included, except while a run of the PR is in flight, since one run per PR runs at a time. Resolve conflicts is offered after it on the same terms, and only while the row carries the Conflicts chip. Close PR comes last, offered only while the latest run is a done relevancy check of the current head that found the PR irrelevant. The server decides again whatever this says
 export const actionOffers = (row: OfferRow, open: boolean): ActionOffer[] => {
-  if (!open || row.section !== 'mine') return []
+  if (!open) return []
+  // a bot's PR takes Merge and nothing else, and only while the shared rule offers it; every other action stays on the viewer's own PRs
+  if (mergeAuthorOfRow(row) === 'bot') return showsMerge(row) ? [{ action: 'merge', text: 'Squash and merge' }] : []
+  if (row.section !== 'mine') return []
   const draft = row.merge.state === 'draft'
   // a stack run started from another PR shows in the cell but is not a run of this PR, so what counts then is the PR's own
   const covered = row.agent?.stackRun
@@ -152,6 +156,22 @@ const otherConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: readonly
       caution: rewrite(branch, base),
       confirm: 'Start update',
       busy: 'Starting update…',
+    }
+  }
+  if (ask.action === 'merge' && mergeAuthorOfRow(row) === 'bot') {
+    // a bot's PR is not the viewer's, so the confirmation says whose it is and names the full head and the base the request is bound to
+    return {
+      action: ask.action,
+      heading: `Squash and merge bot PR #${n} into ${ask.baseRef}?`,
+      title: row.title,
+      effect: `This is a bot's PR, opened by ${row.author.alias} (@${row.author.login}), not yours. Squashes it at head ${ask.headSha} into one commit on ${ask.baseRef} under your account, and only if GitHub still reports that head and base and a clean merge state. The head branch is not deleted. The merge cannot be undone from Pit View.`,
+      reviewers: null,
+      reviewer: '',
+      session: null,
+      canConfirm: true,
+      caution: null,
+      confirm: 'Squash and merge',
+      busy: 'Merging…',
     }
   }
   if (ask.action === 'merge') {

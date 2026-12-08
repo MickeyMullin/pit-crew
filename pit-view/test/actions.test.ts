@@ -47,6 +47,12 @@ type Behavior = {
   mergeable?: Record<number, string>
   // the mergeStateStatus each listed PR has, by number, instead of the fixture's
   mergeStates?: Record<number, string>
+  // the reviewDecision each listed PR has, by number, instead of the fixture's
+  decisions?: Record<number, string>
+  // the listed PRs that are drafts, whatever the fixture says
+  drafts?: readonly number[]
+  // the listed PRs whose first check run failed
+  failing?: readonly number[]
   // called when a write has been accepted
   onWrite?: () => void
   // what the live read of one PR (just before a merge) says, over the fixture's own state
@@ -117,12 +123,16 @@ const ghWorld = (behavior: Behavior = {}): FakeRunner => {
       return ok(JSON.stringify(await behavior.single(Number(field(args, 'number')))))
     }
     const answer = await base.runner(args)
-    if ((behavior.bases !== undefined || behavior.mergeable !== undefined || behavior.mergeStates !== undefined) && args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes('query OpenPullRequests')) {
+    if ((behavior.bases !== undefined || behavior.mergeable !== undefined || behavior.mergeStates !== undefined || behavior.decisions !== undefined || behavior.drafts !== undefined || behavior.failing !== undefined) && args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes('query OpenPullRequests')) {
       const parsed = JSON.parse(answer.stdout) as RawOpenResponse
       for (const node of parsed.data.repository?.pullRequests.nodes ?? []) {
         node.baseRefName = behavior.bases?.[node.number] ?? node.baseRefName
         node.mergeable = (behavior.mergeable?.[node.number] ?? node.mergeable) as typeof node.mergeable
         node.mergeStateStatus = (behavior.mergeStates?.[node.number] ?? node.mergeStateStatus) as typeof node.mergeStateStatus
+        node.reviewDecision = (behavior.decisions?.[node.number] ?? node.reviewDecision) as typeof node.reviewDecision
+        if (behavior.drafts?.includes(node.number) === true) node.isDraft = true
+        const first = node.headCommit.nodes[0]?.commit.statusCheckRollup?.contexts.nodes[0] as { conclusion?: string } | undefined
+        if (behavior.failing?.includes(node.number) === true && first !== undefined) first.conclusion = 'FAILURE'
       }
       return ok(JSON.stringify(parsed))
     }
@@ -481,6 +491,121 @@ test('merge goes by the default branch the cache holds: master is refused where 
     await refusedWithoutGh(h, 102, placeholderMerge, 422, /master/)
   } finally {
     await h.cleanup()
+  }
+})
+
+// #114 is Dependabot's PR into main, with its checks passing: approved and CLEAN, it reads Ready in the bots group
+const botReady = { decisions: { 114: 'APPROVED' }, mergeStates: { 114: 'CLEAN' } }
+
+test('merge squashes a bot\'s PR that reads Ready into its primary base, bound to its head, with the viewer\'s token, the account confirmed and the PR read live first', async () => {
+  const h = await setup({ runner: ghWorld(botReady) })
+  try {
+    await filled(h)
+    const row = (await rowOf(h, 114))!
+    assert.deepEqual([row.section, row.group, row.merge.state, row.primaryBase], ['others', 'bots', 'ready', true])
+    const done = await act(h, 114, await mergeBody(114))
+    assert.equal(done.status, 200)
+    assert.deepEqual(done.body, { number: 114, action: 'merge', done: true })
+    assert.deepEqual(writesOf(h.runner).map((call) => call.args), [['api', '--method', 'PUT', `repos/${scenario.repo}/pulls/114/merge`, '-f', 'merge_method=squash', '-f', `sha=${(await listed(114)).sha}`]])
+    assert.equal(writesOf(h.runner)[0]?.options?.env?.GH_TOKEN, 'gho_fixture_token')
+    const write = h.runner.calls.indexOf(writesOf(h.runner)[0]!)
+    const lookup = h.runner.calls.findIndex((call) => call.args[0] === 'api' && call.args[1] === 'user')
+    assert.ok(lookup >= 0 && lookup < write, 'the account was confirmed before the write')
+    assert.equal(liveReadsOf(h.runner).length, 1)
+    assert.ok(h.runner.calls.indexOf(liveReadsOf(h.runner)[0]!) < write, 'the PR was read live before the write')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('every action but Merge is refused on a bot\'s PR, even one that reads Ready, and gh is not asked anything', async () => {
+  const h = await setup({ runner: ghWorld(botReady) })
+  try {
+    await filled(h)
+    assert.equal((await rowOf(h, 114))?.merge.state, 'ready')
+    const { sha, base } = await listed(114)
+    const bodies = [
+      { action: 'markReady' },
+      { action: 'convertToDraft' },
+      requestReview,
+      { action: 'update', viewer: scenario.viewer, headSha: sha, base },
+      { action: 'resolveConflicts', viewer: scenario.viewer, headSha: sha, base },
+      { action: 'close', viewer: scenario.viewer, headSha: sha, runId: 1, comment: '' },
+    ]
+    for (const body of bodies) await refusedWithoutGh(h, 114, body, 422, /bot's PR, not yours; of the direct actions only Merge applies to it/)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('merge is refused on a bot\'s PR that is a draft, conflicts, is unstable, has a failing check, is still checking, or targets another branch, and gh is not asked anything', async () => {
+  for (const [name, behavior, error] of [
+    ['draft', { ...botReady, drafts: [114] }, /draft; Pit View merges a bot's PR only once it is not a draft/],
+    ['conflicts', { ...botReady, mergeable: { 114: 'CONFLICTING' } }, /not ready to merge.*Conflicts/],
+    ['unstable', { ...botReady, mergeStates: { 114: 'UNSTABLE' } }, /not ready to merge: its merge state is Blocked/],
+    ['failing check', { ...botReady, failing: [114] }, /not ready to merge.*CI failing/],
+    // the viewer's own PR is offered Merge while GitHub is still checking it, and the live read decides; a bot's PR is not, so the live read is never reached even when it would say clean
+    ['checking', { ...botReady, mergeStates: { 114: 'UNKNOWN' } }, /still checking; Pit View merges a bot's PR only once its merge state is Ready/],
+    ['release target', { ...botReady, bases: { 114: 'release/2.4' } }, /targets release\/2\.4, not the primary branch/],
+    ['not approved', { mergeStates: { 114: 'CLEAN' } }, /not ready to merge/],
+  ] as const) {
+    const h = await setup({ runner: ghWorld(behavior) })
+    try {
+      await filled(h)
+      const row = (await rowOf(h, 114))!
+      assert.equal(row.group, 'bots', name)
+      await refusedWithoutGh(h, 114, await mergeBody(114), 422, error)
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
+test('a bot\'s PR merge is bound to the head and base the confirmation showed: a stale head or base is 409 and a moved live head is 422, with no write', async () => {
+  // each in a world of its own, since the refusal reads the row again and the fixture's own #114 is not approved
+  for (const stale of [{ headSha: 'b'.repeat(40) }, { base: 'release/2.4' }]) {
+    const h = await setup({ runner: ghWorld(botReady) })
+    try {
+      await filled(h)
+      const refused = await act(h, 114, { ...await mergeBody(114), ...stale })
+      assert.equal(refused.status, 409, JSON.stringify(stale))
+      assert.match(String(refused.body.error), /changed since you saw it.*nothing was merged/)
+      assert.equal(liveReadsOf(h.runner).length, 0, 'refused before the live read')
+      assert.equal(writesOf(h.runner).length, 0)
+    } finally {
+      await h.cleanup()
+    }
+  }
+  const moved = await setup({ runner: ghWorld({ ...botReady, live: (number) => number === 114 ? { head: { sha: 'c'.repeat(40) } } : {} }) })
+  try {
+    await filled(moved)
+    const refused = await act(moved, 114, await mergeBody(114))
+    assert.equal(refused.status, 422)
+    assert.match(String(refused.body.error), /new commits since you saw it; nothing was merged/)
+    assert.equal(writesOf(moved.runner).length, 0)
+  } finally {
+    await moved.cleanup()
+  }
+})
+
+test('whose PR it is comes from the cached author and the bots list, never the request: an author field is 400, and a bot left off the list is not merged', async () => {
+  const h = await setup({ runner: ghWorld(botReady) })
+  try {
+    await filled(h)
+    await refusedWithoutGh(h, 114, { ...await mergeBody(114), author: 'dependabot' }, 400, /unknown field author/)
+    // a human's PR that reads Ready is still refused, whatever the request says
+    assert.equal((await rowOf(h, 110))?.merge.state, 'ready')
+    await refusedWithoutGh(h, 110, placeholderMerge, 422, /not your PR/)
+  } finally {
+    await h.cleanup()
+  }
+  const unlisted = await setup({ config: { bots: ['renovate'] }, runner: ghWorld(botReady) })
+  try {
+    await filled(unlisted)
+    assert.notEqual((await rowOf(unlisted, 114))?.group, 'bots')
+    await refusedWithoutGh(unlisted, 114, await mergeBody(114), 422, /not your PR/)
+  } finally {
+    await unlisted.cleanup()
   }
 })
 

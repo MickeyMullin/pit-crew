@@ -22,7 +22,7 @@ const decisions = ['APPROVED', 'REVIEW_REQUIRED', 'CHANGES_REQUESTED', null] as 
 const drafts = [false, true] as const
 const bases = ['primary', 'other', 'stack', 'release'] as const
 const cis = ['passing', 'failing', 'pending', 'canceled', 'noRollup', 'emptyRollup'] as const
-const owners = ['mine', 'notMine'] as const
+const owners = ['mine', 'notMine', 'bot'] as const
 const reviews = ['reviewed', 'noReviews'] as const
 
 type Cell = {
@@ -49,8 +49,12 @@ const clearsTheRule = (cell: Cell): boolean =>
   && cell.ci !== 'failing' && cell.ci !== 'pending'
   && (cell.status === 'CLEAN' || cell.status === 'HAS_HOOKS' || cell.status === 'UNKNOWN')
 
-// Merge is offered only on the viewer's own PR into the primary branch that clears the rule
-const expectedOffer = (cell: Cell): boolean => cell.owner === 'mine' && cell.base === 'primary' && clearsTheRule(cell)
+// a bot's PR is offered Merge only once GitHub has finished computing it: approved and ready, never Checking
+const clearsTheBotRule = (cell: Cell): boolean => clearsTheRule(cell) && cell.status !== 'UNKNOWN'
+
+// Merge is offered on the viewer's own PR into the primary branch that clears the rule, on a bot's PR into the primary branch that clears the bot's rule, and on nobody else's
+const expectedOffer = (cell: Cell): boolean =>
+  cell.base === 'primary' && (cell.owner === 'mine' ? clearsTheRule(cell) : cell.owner === 'bot' ? clearsTheBotRule(cell) : false)
 
 // the merge state and its label, written out from the table in DESIGN.md section 5, whoever owns the PR and whatever its base, so a row never reads Ready to merge on one screen and is refused on another. A draft reads the draft state whatever its status, then the rule's Ready and Checking. On a PR the rule did not take, UNSTABLE reads Blocked whatever the reviews, and so does any chip, CI not run and CI canceled included. With no chip, a PR with no counted review reads Needs review, an unapproved one with a counted review reads Needs approval, and an approved one with a counted review reads Blocked
 const expectedMerge = (cell: Cell): { state: string, label: string } => {
@@ -62,8 +66,9 @@ const expectedMerge = (cell: Cell): { state: string, label: string } => {
   return cell.decision === 'APPROVED' ? { state: 'blocked', label: 'Blocked' } : { state: 'needsApproval', label: 'Needs approval' }
 }
 
-// invented people and branches; #102 is the viewer's own in the scenario
+// invented people and branches; #102 is the viewer's own in the scenario, and the bot's login holds an entry of the default bots list
 const elsewhere = 'lee-park'
+const botLogin = 'dependabot'
 const reviewer = 'sam-tran'
 const baseRefs = { primary: scenario.defaultBranch, other: 'develop', stack: 'feat/parent-layer', release: 'release/2' }
 
@@ -90,7 +95,7 @@ const prOf = (base: RawOpenPr, cell: Cell): RawOpenPr => {
     reviewDecision: cell.decision,
     isDraft: cell.draft,
     baseRefName: baseRefs[cell.base],
-    author: { ...base.author, login: cell.owner === 'mine' ? scenario.viewer : elsewhere },
+    author: { ...base.author, login: cell.owner === 'mine' ? scenario.viewer : cell.owner === 'bot' ? botLogin : elsewhere },
     latestReviews: { nodes },
     latestOpinionatedReviews: { nodes },
     reviewRequests: { nodes: [] },
@@ -169,7 +174,7 @@ const assertNoMismatches = (mismatches: string[]): void => {
 
 test('the cross product covers every input the Merge offer reads, with nothing skipped', () => {
   assert.equal(cells.length, expectedCells)
-  assert.equal(cells.length, 20736)
+  assert.equal(cells.length, 31104)
   assert.equal(new Set(cells.map(nameOf)).size, cells.length)
 })
 
@@ -192,12 +197,15 @@ test('page, drawer, idle Agent button, and server all equal the rule in every ce
   assertNoMismatches(mismatches)
 })
 
-test('the cached server guard, which ownership does not reach, equals the rule in every cell', async () => {
+test('the cached server guard, which ownership does not reach, equals the rule in every cell, as the viewer\'s own and as a bot\'s', async () => {
   const base = await base102()
   const mismatches: string[] = []
   for (const cell of cells) {
     const allowed = mergeRefusal(102, prOf(base, cell), scenario.defaultBranch) === null
     if (allowed !== (cell.base === 'primary' && clearsTheRule(cell))) mismatches.push(`${nameOf(cell)}: ${allowed}`)
+    const asBot = mergeRefusal(102, prOf(base, cell), scenario.defaultBranch, 'bot') === null
+    if (asBot !== (cell.base === 'primary' && clearsTheBotRule(cell))) mismatches.push(`${nameOf(cell)} as a bot's: ${asBot}`)
+    if (mergeRefusal(102, prOf(base, cell), scenario.defaultBranch, 'other') === null) mismatches.push(`${nameOf(cell)} as anyone else's: allowed`)
   }
   assertNoMismatches(mismatches)
 })
@@ -208,11 +216,12 @@ test('the merge state, its label, and the Ready to merge group equal the rule in
   for (const cell of cells) {
     const row = rowOf(base, cell)
     if (row === undefined) {
-      if (cell.owner === 'mine' || !cell.draft) mismatches.push(`${nameOf(cell)}: no row`)
+      if (cell.owner !== 'notMine' || !cell.draft) mismatches.push(`${nameOf(cell)}: no row`)
       continue
     }
-    const answer = { state: row.merge.state, label: row.merge.label, ready: row.group === 'readyToMerge' }
-    const wanted = { ...expectedMerge(cell), ready: clearsTheRule(cell) }
+    // a bot's PR always groups as bots, drafts included, whatever its merge state reads
+    const answer = { state: row.merge.state, label: row.merge.label, ready: row.group === 'readyToMerge', bots: row.group === 'bots' }
+    const wanted = { ...expectedMerge(cell), ready: cell.owner !== 'bot' && clearsTheRule(cell), bots: cell.owner === 'bot' }
     if (JSON.stringify(answer) !== JSON.stringify(wanted)) mismatches.push(`${nameOf(cell)}: ${JSON.stringify(answer)}, wanted ${JSON.stringify(wanted)}`)
   }
   assertNoMismatches(mismatches)
@@ -276,4 +285,16 @@ test('a draft reads the draft state whatever GitHub reports, UNSTABLE included, 
     assert.ok(offers.includes('markReady'), String(status))
     assert.ok(!offers.includes('merge'), String(status))
   }
+})
+
+test('an unset viewer merges nothing, a bot\'s PR that reads Ready included, and gh is not asked', async () => {
+  const base = await base102()
+  const ready: Cell = { status: 'CLEAN', mergeable: 'MERGEABLE', decision: 'APPROVED', draft: false, base: 'primary', ci: 'passing', owner: 'bot', reviews: 'reviewed' }
+  const pr = prOf(base, ready)
+  let asked = 0
+  const gh = { write: async () => { asked += 1; return '' } } as unknown as Gh
+  const unset: Config = { ...config, viewer: '' }
+  const actions = createActions({ cache: { readView: () => ({ open: [{ number: 102, pr }], defaultBranch: scenario.defaultBranch }) }, gh, config: () => unset, refreshPr: async () => {}, log: () => {} } as unknown as ActionsOptions)
+  await assert.rejects(actions.run(102, { action: 'merge', repo: unset.repo, headSha: pr.headRefOid.toLowerCase(), base: pr.baseRefName }), (error: unknown) => error instanceof ActionError && error.code === 'notYours')
+  assert.equal(asked, 0)
 })

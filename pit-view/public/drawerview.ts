@@ -1136,7 +1136,7 @@ export type DrawerModel = {
   gone: string | null
   starts: StartsModel
   confirm: StartConfirmModel | null
-  // direct actions: what the row offers (none for Others' rows and PRs that left the open tables), and the confirmation being asked
+  // direct actions: what the row offers (Squash and merge alone on a bot's PR that reads Ready, none for other Others' rows and PRs that left the open tables), and the confirmation being asked
   actions: ActionOffer[]
   actionAsk: ActionConfirmModel | null
   card: CardKind

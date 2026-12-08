@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import type { Cache, Run } from './cache.ts'
 import { isHeadNotOnRecord } from './cache.ts'
 import type { Config } from './config.ts'
-import { deriveIssues, deriveMerge, isPrimaryBase, offersMerge } from './derive.ts'
+import { deriveIssues, deriveMerge, isBotLogin, isPrimaryBase, offersMerge } from './derive.ts'
+import type { MergeAuthor } from '../public/mergeoffer.ts'
 import { GhError, GhTimeoutError, WriteIdentityError } from './github.ts'
 import type { Gh, GhErrorKind, RawOpenPr, WriteLimits } from './github.ts'
 import { currentOffers, isHttpUrl, offersFix, postArgs, relevancyCheckOf, stackRunCover } from './launcher.ts'
@@ -16,7 +17,7 @@ import { parseReviewedCommit, readReport, reportHash, ReportReadError } from './
 import { sweepOfferOf } from './sweeps.ts'
 import type { SweepView } from './sweeps.ts'
 
-// direct actions (section 9 of DESIGN.md): explicit GitHub writes on the viewer's own open PRs, each through gh with the viewer's own token. This module decides whether an action is allowed and what gh is asked; it never trusts the page, so every rule is checked here again. merge is always a squash into the repository's primary branch; the method is fixed, not a setting, and a PR whose base is anything else (a stacked PR's parent, a release branch) is refused. update writes nothing itself: it starts an agent session through the launcher, which brings the PR's branch up to date with the primary branch and pushes it. resolveConflicts is that same session, asked for on a PR the cache holds as conflicting. close closes the PR without merging it, offered only once the latest relevancy check of its current head found it irrelevant, and takes the one comment Pit View ever posts besides a review report: the closing comment the viewer confirmed, which may be empty. No action approves, and no other action comments
+// direct actions (section 9 of DESIGN.md): explicit GitHub writes on the viewer's own open PRs, and Merge alone on a bot's open PR that reads Ready, each through gh with the viewer's own token. This module decides whether an action is allowed and what gh is asked; it never trusts the page, so every rule is checked here again. merge is always a squash into the repository's primary branch; the method is fixed, not a setting, and a PR whose base is anything else (a stacked PR's parent, a release branch) is refused. update writes nothing itself: it starts an agent session through the launcher, which brings the PR's branch up to date with the primary branch and pushes it. resolveConflicts is that same session, asked for on a PR the cache holds as conflicting. close closes the PR without merging it, offered only once the latest relevancy check of its current head found it irrelevant, and takes the one comment Pit View ever posts besides a review report: the closing comment the viewer confirmed, which may be empty. No action approves, and no other action comments
 export const actionNames = ['merge', 'markReady', 'convertToDraft', 'requestReview', 'update', 'resolveConflicts', 'close'] as const
 export type ActionName = typeof actionNames[number]
 
@@ -59,19 +60,31 @@ export class ActionError extends Error {
   }
 }
 
-// why a merge of this cached PR is not allowed, or null when it is: the page's rule (mergeOffered in public/mergeoffer.ts) applied to the row the PR derives to, then the primary-branch check, so the page offers Merge exactly when this allows it
-export const mergeRefusal = (number: number, pr: RawOpenPr, defaultBranch: string | null): ActionError | null => {
+// why a merge of this cached PR is not allowed, or null when it is: the page's rule (mergeOfferedTo in public/mergeoffer.ts) applied to the row the PR derives to, for the viewer's own PR or a bot's, then the primary-branch check, so the page offers Merge exactly when this allows it
+export const mergeRefusal = (number: number, pr: RawOpenPr, defaultBranch: string | null, author: MergeAuthor = 'viewer'): ActionError | null => {
   const issues = deriveIssues(pr)
   const merge = deriveMerge(pr, issues)
-  if (merge.state === 'draft') return new ActionError('notAllowed', `#${number} is a draft; mark it ready for review before merging`)
+  if (merge.state === 'draft') {
+    return new ActionError('notAllowed', author === 'bot' ? `#${number} is a draft; Pit View merges a bot's PR only once it is not a draft` : `#${number} is a draft; mark it ready for review before merging`)
+  }
   const primary = isPrimaryBase(pr.baseRefName, defaultBranch)
-  if (!offersMerge(pr, merge, issues, primary)) {
-    if (!primary && offersMerge(pr, merge, issues, true)) {
+  if (!offersMerge(pr, merge, issues, primary, author)) {
+    if (!primary && offersMerge(pr, merge, issues, true, author)) {
       return new ActionError('notAllowed', `#${number} targets ${pr.baseRefName}, not the primary branch (${defaultBranch ?? 'master or main'}); Pit View merges only into the primary branch`)
+    }
+    if (author === 'bot' && merge.state === 'checking') {
+      return new ActionError('notAllowed', `#${number} is a bot's PR that GitHub is still checking; Pit View merges a bot's PR only once its merge state is Ready`)
     }
     return new ActionError('notAllowed', `#${number} is not ready to merge: its merge state is ${merge.label}${issues.length === 0 ? '' : ` (${issues.map((issue) => issue.label).join(', ')})`}`)
   }
   return null
+}
+
+// whose PR this is for the direct actions: the viewer's own, a bot's (its author login holds an entry of config.bots), or anyone else's. An unset viewer owns nothing and acts on nothing, a bot's PR included
+const authorKind = (login: string, config: Config): MergeAuthor => {
+  if (config.viewer === '') return 'other'
+  if (sameLogin(login, config.viewer)) return 'viewer'
+  return isBotLogin(login, config) ? 'bot' : 'other'
 }
 
 const usage = 'send { "action": "merge", "repo": "<owner/name shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "update" | "resolveConflicts", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "markReady" | "convertToDraft", "repo": "<owner/name shown>" }, { "action": "requestReview", "repo": "<owner/name shown>", "reviewer": "<login from people>" }, or { "action": "close", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "runId": <the relevancy check\'s run shown>, "comment": "<the closing comment, optional>" }'
@@ -373,7 +386,10 @@ export const createActions = (options: ActionsOptions): Actions => {
     const row = cached.open.find((entry) => entry.number === number)
     if (row === undefined) throw new ActionError('notOpen', `#${number} is not an open PR in ${repo} that Pit View has fetched`)
     const author = row.pr.author?.login ?? ''
-    if (viewer === '' || !sameLogin(author, viewer)) throw new ActionError('notYours', `#${number} is not your PR; direct actions apply to your own PRs only`)
+    const kind = authorKind(author, config)
+    // a bot's PR (Dependabot's, say) takes Merge and nothing else; every other action stays on the viewer's own PRs
+    if (kind === 'bot' && request.action !== 'merge') throw new ActionError('notYours', `#${number} is a bot's PR, not yours; of the direct actions only Merge applies to it`)
+    if (kind === 'other') throw new ActionError('notYours', `#${number} is not your PR; direct actions apply to your own PRs only, and Merge to a bot's PR`)
     if (request.action === 'update' || request.action === 'resolveConflicts') return update(number, request, row.pr, cached.defaultBranch, config)
     let reviewer: string | undefined
     let merging: { base: string, headSha: string } | undefined
@@ -390,8 +406,8 @@ export const createActions = (options: ActionsOptions): Actions => {
       closing = { base: check.base, headSha: request.headSha }
     }
     if (request.action === 'merge') {
-      // the state the row shows, derived again from the cached PR rather than taken from the page
-      const refusal = mergeRefusal(number, row.pr, cached.defaultBranch)
+      // the state the row shows, derived again from the cached PR rather than taken from the page, and whose PR it is from the cached author rather than the page's word
+      const refusal = mergeRefusal(number, row.pr, cached.defaultBranch, kind)
       if (refusal !== null) throw refusal
       const base = row.pr.baseRefName
       // the confirmation named a head and a base; the cache can have moved on before the page was patched, and then the viewer never saw what is cached: nothing is written

@@ -5,7 +5,7 @@
 import type { RunnerName, RunRunner } from '../src/config.ts'
 import type { AgentCell, AgentResult, PostForm, RunnerModels, RunView, StartKind, StartOption, StepSlot, StoredOffer, SweepOffer } from '../src/launcher.ts'
 import type { OpenRow } from '../src/derive.ts'
-import { mergeOffered } from './mergeoffer.ts'
+import { mergeAuthorOfRow, mergeOfferedTo } from './mergeoffer.ts'
 import { formatDuration, formatSince } from './format.ts'
 
 export type { AgentCell, AgentResult, PostForm, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer, SweepOffer }
@@ -128,9 +128,9 @@ const failureTip = (note: string | null): string | null => {
   return note
 }
 
-// the idle cell reads Merge instead of the row's default run on the viewer's own PR that the offer rule admits (approved, with the primary branch as its base, no chip that withholds it, and a merge status of CLEAN, HAS_HOOKS, or UNKNOWN): the same condition under which the drawer offers Squash and merge, and the one the server's guard applies (mergeOffered in ./mergeoffer.ts, the single rule). The page derives it from the row it already has; the server sends no field for it, and the button starts nothing
+// the idle cell reads Merge instead of the row's default run on the viewer's own PR that the offer rule admits (approved, with the primary branch as its base, no chip that withholds it, and a merge status of CLEAN, HAS_HOOKS, or UNKNOWN), and on a bot's PR in the bots group that it admits (the same, but only CLEAN or HAS_HOOKS, so it reads Ready): the same condition under which the drawer offers Squash and merge, and the one the server's guard applies (mergeOfferedTo in ./mergeoffer.ts, the single rule). The page derives it from the row it already has; the server sends no field for it, and the button starts nothing
 export const showsMerge = (row: Pick<OpenRow, 'section' | 'merge' | 'primaryBase' | 'group' | 'issues'>): boolean =>
-  row.section === 'mine' && mergeOffered(row)
+  mergeOfferedTo(mergeAuthorOfRow(row), row)
 
 // the idle cell reads Re-review instead of the row's default run on the viewer's own PR whose self-review is stale (section 5, Self-review detection): its head has moved since that review. The page derives it from the row it already has, and the run the drawer offers first is the same tandem self-review
 export const showsReReview = (row: Pick<OpenRow, 'section'> & { selfReview?: { state: string } }): boolean =>

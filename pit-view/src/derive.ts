@@ -5,7 +5,8 @@ import type {
 } from './github.ts'
 import type { AgentCell } from './launcher.ts'
 import type { ReportInfo } from './reports.ts'
-import { mergeOffered, offerableMergeState } from '../public/mergeoffer.ts'
+import { mergeOfferedTo, offerableMergeState } from '../public/mergeoffer.ts'
+import type { MergeAuthor } from '../public/mergeoffer.ts'
 import { closedRanges, iso } from './time.ts'
 import type { Range } from './time.ts'
 
@@ -517,9 +518,9 @@ const changesRequestedBy = (pr: RawOpenPr, config: Config): ChangesRequestedBy |
 const groupsAsReady = (pr: RawOpenPr, merge: MergeState): boolean =>
   merge.state === 'ready' || (merge.state === 'checking' && pr.reviewDecision === 'APPROVED')
 
-// the server's side of the Merge offer: the page's rule (mergeOffered in public/mergeoffer.ts) applied to the row this PR derives to, so the two cannot disagree. A PR that is not approved, and an unstable, behind, blocked, dirty, or draft one, never reads Ready or Checking, so it is never offered; a stack or release target is not the primary branch
-export const offersMerge = (pr: RawOpenPr, merge: MergeState, issues: readonly Issue[], primaryBase: boolean): boolean =>
-  mergeOffered({ merge, group: mineGroupAndStage(pr, merge).group, issues, primaryBase })
+// the server's side of the Merge offer: the page's rule (mergeOfferedTo in public/mergeoffer.ts) applied to the row this PR derives to, as the viewer's own (a Mine row and its group) or as a bot's (an Others' row in the bots group), so the two cannot disagree. A PR that is not approved, and an unstable, behind, blocked, dirty, or draft one, never reads Ready or Checking, so it is never offered; a bot's PR that reads Checking is not offered either; a stack or release target is not the primary branch
+export const offersMerge = (pr: RawOpenPr, merge: MergeState, issues: readonly Issue[], primaryBase: boolean, author: MergeAuthor = 'viewer'): boolean =>
+  mergeOfferedTo(author, { merge, group: author === 'viewer' ? mineGroupAndStage(pr, merge).group : author === 'bot' ? 'bots' : '', issues, primaryBase })
 
 // Others' groups, in precedence order; null means hidden (others' drafts in v1)
 export const otherGroup = (pr: RawOpenPr, issues: readonly Issue[], merge: MergeState, config: Config): OtherGroup | null => {
