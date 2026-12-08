@@ -1,5 +1,5 @@
 // test/timetext.ts
-// the time text rule, judged by the type checker: outside public/format.ts, no code the browser runs holds a value whose type is Date, the Intl namespace, or an Intl formatter instance that can write a time, and it calls the Date constructor only for a number (milliseconds, for arithmetic and comparison); so a time can become text only through the shared formatter, whatever method, conversion, or template would write it
+// the time text rule, judged by the type checker: outside public/format.ts, no code the browser runs holds a Date, the Intl namespace, or an Intl formatter instance that can write a time (as its own type, a subclass, or a generic constrained to one), and it calls the Date constructor only for a number (milliseconds, for arithmetic and comparison); so a time can become text only through the shared formatter, whatever method, conversion, or template would write it
 import { readdir, readFile } from 'node:fs/promises'
 import { dirname, extname, join, resolve } from 'node:path'
 import { SyntaxKind, type Node, type SourceFile } from 'typescript/unstable/ast'
@@ -82,30 +82,43 @@ export const checkTimeText = (sources: readonly Source[]): Checked => {
     }
 
     const anchor = fileOf(sources[0]?.path ?? formatter)
-    const globalType = (name: string, meaning: SymbolFlags): number => {
+    const globalType = (name: string, meaning: SymbolFlags): Type => {
       const symbol = checker.resolveName(name, meaning, anchor)
-      if (symbol === undefined) throw new Error(`the global ${name} was not found`)
-      return (meaning === SymbolFlags.Type ? checker.getDeclaredTypeOfSymbol(symbol) : checker.getTypeOfSymbol(symbol))?.id ?? -1
+      const type = symbol === undefined ? undefined : meaning === SymbolFlags.Type ? checker.getDeclaredTypeOfSymbol(symbol) : checker.getTypeOfSymbol(symbol)
+      if (type === undefined) throw new Error(`the global ${name} was not found`)
+      return type
     }
     // an Intl formatter instance that can write a time: a clock or a day, a relative age, a duration, or a number in a time unit; one handed in as a parameter, a property, or a return value never names the Intl namespace
-    const intlFormatterType = (name: string): number => {
+    const intlFormatterType = (name: string): Type => {
       const intl = checker.resolveName('Intl', SymbolFlags.Value, anchor)
       const member = [...intl?.getExports().values() ?? []].find((symbol) => symbol.name === name)
       if (member === undefined) throw new Error(`Intl.${name} was not found`)
-      return checker.getDeclaredTypeOfSymbol(member).id
+      return checker.getDeclaredTypeOfSymbol(member)
     }
-    // a Date instance can be written as a clock in any number of ways, every Intl formatter is created through the Intl namespace, and a formatter instance writes a time without either
-    const held = new Set([
-      globalType('Date', SymbolFlags.Type),
-      globalType('Intl', SymbolFlags.Value),
-      ...['DateTimeFormat', 'RelativeTimeFormat', 'DurationFormat', 'NumberFormat'].map(intlFormatterType),
-    ])
-    const constructorType = globalType('Date', SymbolFlags.Value)
+    // every Intl formatter is created through the Intl namespace, and the Date constructor makes a Date or a string unless it answers a number; both are held only as themselves
+    const namespaceType = globalType('Intl', SymbolFlags.Value).id
+    const constructorType = globalType('Date', SymbolFlags.Value).id
+    // a Date instance can be written as a clock in any number of ways, and a formatter instance writes a time without naming Date or the namespace; a value counts as one when its type is assignable to one, so a subclass, a mapped copy, or a generic constrained to one counts too
+    const instanceTypes = [globalType('Date', SymbolFlags.Type), ...['DateTimeFormat', 'RelativeTimeFormat', 'DurationFormat', 'NumberFormat'].map(intlFormatterType)]
 
-    const holds = (type: Type | undefined, ids: ReadonlySet<number>): boolean => {
+    // any, unknown, and never are assignable to everything or have no constraint, so they say nothing about what a value holds; a union holds an instance when one of its members does, and a generic whose constraint is a union (T extends Intl.DateTimeFormat | undefined) when one member of the constraint does
+    const opaque = TypeFlags.AnyOrUnknown | TypeFlags.Never
+    const instanceOf = new Map<number, boolean>()
+    const holdsInstance = (type: Type | undefined): boolean => {
+      if (type === undefined || (type.flags & opaque) !== 0) return false
+      if (type.isUnionType() || type.isIntersectionType()) return type.getTypes().some(holdsInstance)
+      const known = instanceOf.get(type.id)
+      if (known !== undefined) return known
+      instanceOf.set(type.id, false)
+      const constraint = (type.flags & TypeFlags.Instantiable) !== 0 ? checker.getBaseConstraintOfType(type) : undefined
+      const answer = instanceTypes.some((instance) => checker.isTypeAssignableTo(type, instance)) || (constraint !== undefined && constraint.id !== type.id && holdsInstance(constraint))
+      instanceOf.set(type.id, answer)
+      return answer
+    }
+    const holds = (type: Type | undefined, id: number): boolean => {
       if (type === undefined) return false
-      if (ids.has(type.id)) return true
-      return (type.isUnionType() || type.isIntersectionType()) && type.getTypes().some((member) => holds(member, ids))
+      if (type.id === id) return true
+      return (type.isUnionType() || type.isIntersectionType()) && type.getTypes().some((member) => holds(member, id))
     }
     const isNumber = (type: Type | undefined): boolean => type !== undefined && (type.flags & TypeFlags.NumberLike) !== 0
 
@@ -130,7 +143,7 @@ export const checkTimeText = (sources: readonly Source[]): Checked => {
       }
       nodes.forEach((node, at) => {
         const type = types[at]
-        const offends = holds(type, held) || (holds(type, new Set([constructorType])) && !countsMilliseconds(node))
+        const offends = holdsInstance(type) || holds(type, namespaceType) || (holds(type, constructorType) && !countsMilliseconds(node))
         // report the outermost offending expression once, not each part of it
         const parent = node.parent
         const parentOffends = parent !== undefined && isExpression(parent) && offending.has(parent)
