@@ -153,7 +153,7 @@ export const actionsWorkflowsProblem = (value: unknown): string | null => {
     if (typeof name !== 'string') return `must hold workflow names as text; entry ${line} is not text`
     const trimmed = name.trim()
     if (trimmed === '') return `entry ${line} is empty`
-    if (/[\u0000-\u001f\u007f-\u009f]/.test(trimmed)) return `entry ${line} must be plain text on one line`
+    if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(trimmed)) return `entry ${line} must be plain text on one line`
     if ([...trimmed].length > actionsLimits.name) return `entry ${line} must be at most ${actionsLimits.name} characters`
     if (seen.includes(trimmed.toLowerCase())) return `entry ${line} repeats ${trimmed}`
     seen.push(trimmed.toLowerCase())

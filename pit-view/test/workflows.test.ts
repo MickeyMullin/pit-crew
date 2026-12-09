@@ -303,6 +303,9 @@ test('actionsWorkflows is checked on save: a list of at most twelve distinct one
     [['Deploy', 7], /entry 2 is not text/],
     [['Deploy', '   '], /entry 2 is empty/],
     [['Deploy\nMain'], /entry 1 must be plain text on one line/],
+    // the page splits a name at these line separators, so a hand-edited config must not store one inside a name
+    [['Deploy\u2028Main'], /entry 1 must be plain text on one line/],
+    [['Deploy', 'Nightly\u2029Build'], /entry 2 must be plain text on one line/],
     [['x'.repeat(101)], /entry 1 must be at most 100 characters/],
     [['Deploy Main to Dev', ' deploy main to DEV'], /entry 2 repeats deploy main to DEV/],
   ]
@@ -323,6 +326,7 @@ test('the settings form takes one workflow per line, refuses what the server ref
   assert.equal(form.actionsWorkflows, defaultActionsWorkflows.join('\n'))
   assert.deepEqual(toConfig(form, defaultConfig()).actionsWorkflows, defaultActionsWorkflows)
   assert.deepEqual(parseActionsWorkflows('  Deploy Main to Dev \r\n\n\nNightly Build\n'), ['Deploy Main to Dev', 'Nightly Build'])
+  assert.deepEqual(parseActionsWorkflows('Deploy\u2028Main\u2029Nightly'), ['Deploy', 'Main', 'Nightly'])
   assert.deepEqual(toConfig({ ...form, actionsWorkflows: '' }, defaultConfig()).actionsWorkflows, [])
   // the two rules agree on what they accept
   const texts = [
@@ -335,6 +339,7 @@ test('the settings form takes one workflow per line, refuses what the server ref
     'Deploy\nDEPLOY',
     'Deploy\tMain',
     'Deploy\u0085Main',
+    'Deploy\u2028Main\u2029Nightly',
   ]
   for (const text of texts) {
     const page = actionsWorkflowsError(text)
