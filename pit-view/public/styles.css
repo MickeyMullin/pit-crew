@@ -1419,6 +1419,27 @@ button {
   min-width: 0;
 }
 
+/* the Mine Review cell: the stage and pips on one line, and the self-review under them while no reviewer hides it */
+.review-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.self-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  min-width: 0;
+}
+
+.self-name {
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .self {
   font-weight: 600;
 }
@@ -1835,7 +1856,7 @@ button.agent:hover {
   border-color: var(--blue-fg);
 }
 
-/* an own PR's stale self-review: the Self-review column's stale amber, so the pushed work stands out */
+/* an own PR's stale self-review: the Review cell's stale self-review amber, so the pushed work stands out */
 .agent-rereview {
   border-color: var(--amber-fg);
   color: var(--amber-fg);

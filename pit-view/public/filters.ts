@@ -157,11 +157,16 @@ const matchesIssues = (issues: string, row: OpenRow): boolean => {
   return row.issues.some((issue) => issue.kind === issues)
 }
 
+// the self-review state a Mine row's Review cell shows: only while the row has no reviewer, so any requested or submitted reviewer hides it; null while hidden. The row's own selfReview is unchanged either way
+export const shownSelfReview = (row: Pick<MineRow, 'reviewers' | 'selfReview'>): MineRow['selfReview']['state'] | null =>
+  row.reviewers.length === 0 ? row.selfReview.state : null
+
+// the Self-review filter matches the state the Review cell shows, so a row whose reviewers hide it matches only any
 export const matchesMine = (filters: MineFilters) => (row: MineRow): boolean =>
   (filters.status === 'any' || row.group === filters.status)
   && matchesQuery(filters.query, row)
   && matchesIssues(filters.issues, row)
-  && (filters.selfReview === 'any' || row.selfReview.state === filters.selfReview)
+  && (filters.selfReview === 'any' || shownSelfReview(row) === filters.selfReview)
   && (filters.merge === 'any' || (filters.merge === 'ready') === (row.merge.state === 'ready'))
   && (!filters.inFlight || runInFlight(row))
 
@@ -204,6 +209,11 @@ export const nextSort = (current: Sort, key: string): Sort => {
 const mergeRank: Record<OpenRow['merge']['state'], number> = { ready: 0, needsReview: 1, needsApproval: 1, checking: 2, blocked: 3, draft: 4 }
 const stageRank: Record<MineRow['stage'], number> = { changesRequested: 0, reReviewRequested: 1, updatedNotRequested: 1, awaitingReview: 1, approved: 2, draft: 3 }
 const selfReviewRank: Record<MineRow['selfReview']['state'], number> = { stale: 0, none: 1, current: 2 }
+// inside one stage, the self-review the Review cell shows (stale, none, current), then the rows whose reviewers hide it
+const shownSelfReviewRank = (row: MineRow): number => {
+  const state = shownSelfReview(row)
+  return state === null ? 3 : selfReviewRank[state]
+}
 
 const openValues = {
   pr: (row: OpenRow) => row.number,
@@ -217,8 +227,8 @@ const openValues = {
 
 export const mineSortValues = {
   ...openValues,
-  review: (row: MineRow) => stageRank[row.stage],
-  selfReview: (row: MineRow) => selfReviewRank[row.selfReview.state],
+  // the stage first, then the shown self-review breaks ties within it
+  review: (row: MineRow) => stageRank[row.stage] * 4 + shownSelfReviewRank(row),
 } satisfies Record<string, SortValue<MineRow>>
 
 export const othersSortValues = {

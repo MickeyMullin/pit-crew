@@ -9,7 +9,7 @@ import { closedTally, hasTickets } from './closed.ts'
 import { copilotNote, copilotRequestsChanges } from './copilot.ts'
 import { h, newTab, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
-import { closedSortValues, mineSortValues, othersSortValues } from './filters.ts'
+import { closedSortValues, mineSortValues, othersSortValues, shownSelfReview } from './filters.ts'
 import type { Sort, SortValue } from './filters.ts'
 import { formatAge, formatClock, plural, shortSha } from './format.ts'
 import { hiddenHits, highlighted, hitsLine } from './pagesearch.ts'
@@ -153,41 +153,40 @@ const stageLabels: Record<MineRow['stage'], string> = {
   draft: 'Draft',
 }
 
-const selfReviewParts = (row: MineRow): { label: string, detail: string } => {
-  const self = row.selfReview
+const selfReviewParts = (self: MineRow['selfReview']): { label: string, detail: string } => {
   const tandem = self.tandem ? ' · tandem' : ''
   if (self.state === 'current') return { label: `✓ Current${tandem}`, detail: `at ${shortSha(self.reviewedOid ?? self.headOid)}` }
   if (self.state === 'stale') return { label: `Stale${tandem}`, detail: `${shortSha(self.reviewedOid ?? '')} → ${shortSha(self.headOid)}` }
   return { label: 'None', detail: 'no report found' }
 }
 
+// the Review cell's second line, the self-review, only while the row has no reviewer (shownSelfReview); null while any reviewer hides it
+const selfReviewLine = (row: MineRow): { state: MineRow['selfReview']['state'], label: string, detail: string } | null => {
+  const state = shownSelfReview(row)
+  return state === null ? null : { state, ...selfReviewParts(row.selfReview) }
+}
+
 export const mineColumns = (agent: boolean): Column<MineRow>[] => [
   { key: 'pr', label: 'PR', width: '72px', cell: prCell(true), sort: mineSortValues.pr },
   { key: 'title', label: 'Title', width: 'auto', cell: titleCell(false), sort: mineSortValues.title },
   {
+    // the stage label and reviewer pips, then the self-review on a second line while no reviewer hides it
     key: 'review',
     label: 'Review',
-    width: '180px',
+    width: '296px',
     sort: mineSortValues.review,
-    cell: (row) => ({
-      sig: [row.stage, row.reviewers],
-      build: () => [h('span', { class: 'review' },
-        h('span', { class: `stage stage-${row.stage}` }, stageLabels[row.stage]),
-        row.reviewers.map(pip))],
-    }),
-  },
-  {
-    key: 'selfReview',
-    label: 'Self-review',
-    width: '162px',
-    sort: mineSortValues.selfReview,
     cell: (row) => {
-      const { label, detail } = selfReviewParts(row)
+      const self = selfReviewLine(row)
       return {
-        sig: [row.selfReview.state, label, detail],
-        build: () => [h('span', { class: 'stacked' },
-          h('span', { class: `self self-${row.selfReview.state}` }, label),
-          h('span', { class: 'detail mono' }, detail))],
+        sig: [row.stage, row.reviewers, self],
+        build: () => [h('span', { class: 'review-cell' },
+          h('span', { class: 'review' },
+            h('span', { class: `stage stage-${row.stage}` }, stageLabels[row.stage]),
+            row.reviewers.map(pip)),
+          self === null ? null : h('span', { class: 'self-line' },
+            h('span', { class: 'self-name' }, 'Self-review'),
+            h('span', { class: `self self-${self.state}` }, self.label),
+            h('span', { class: 'detail mono' }, self.detail)))],
       }
     },
   },
