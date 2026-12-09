@@ -2,7 +2,7 @@
 
 This task renders one Sunday-to-Saturday week of company-timesheet rows from work already recorded. It files nothing: never write to Skuld, and never edit or delete Skuld entries to match what is printed. Skuld is read only, to total hours.
 
-Arguments: an optional week (a date inside it, `last week`, or `this week`; default is the current Sunday-to-Saturday week), optional `tsv`, optional `show` (or `view`; see Show what is on disk), optional `reset <day>` or `reset week` (see Saved hand edits), optional client and project name (default `PortCity Logistics - Dispatch Intelligence Platform II`; for any other project use the name the user gives, and ask if there is none), and any chat edit requests.
+Arguments: an optional week (a date inside it, `last week`, or `this week`; default is the current Sunday-to-Saturday week), optional `tsv`, optional `show` (or `view`; see Show what is on disk), optional `reset <day>` or `reset week` (see Saved hand edits), optional `usage <day> $<dollars>` or `rate $<dollars>` passed through to any `timesheet-day` preview, optional client and project name (default `PortCity Logistics - Dispatch Intelligence Platform II`; for any other project use the name the user gives, and ask if there is none), and any chat edit requests.
 
 ## Show what is on disk (`show`)
 
@@ -21,7 +21,7 @@ Arguments: an optional week (a date inside it, `last week`, or `this week`; defa
 1. Work out the week's Sunday and the seven dates through Saturday.
 2. For each Monday through Friday (and Sunday or Saturday when a day file exists), read `{{HOME}}/agents/output/timesheet-<YYYY-MM-DD-dow>.md` (`dow` is the lowercase three-letter weekday). From the `tsv` block that file holds for the company sheet row, take hours, note, and tickets. Do not regenerate a row that exists from the day's records. A day file written before the current note rules may hold a long note: re-render its words under those rules (shorten, reorder, no `and`, no parentheticals) without inventing work, and say so. A saved hand edit always wins over both.
 3. For a weekday with no file, run the `timesheet-day` task for that day in `preview` mode, following `{{HOME}}/agents/prompts/report/timesheet-day.md`, and use its company-sheet row. Say which days were generated this way. Preview files nothing in Skuld. If preview stops to ask because recorded work is thin, do not guess: leave that day's row empty and flag it. A weekend day with no file stays an empty row; do not generate it.
-4. Read each day's Skuld hours (read only) and compare. Total the week's hours from Skuld and from the rows, and say so on one line. Flag every weekday with no entries, and every row with a blank ticket.
+4. Read each day's Skuld hours (read only) and compare. Total the week's hours from Skuld and from the rows, and say so on one line. A day's row hours include its AI usage hours (the `AI usage:` line in the day file, or the preview's), which Skuld does not hold: compare the row against Skuld hours plus those, and when any day has them, report the week as Skuld hours plus AI usage hours equals the rows' total, so a difference is not flagged for them alone. Hand-edited hours are compared as they stand. Flag every weekday with no entries, and every row with a blank ticket.
 
 ## Saved hand edits
 

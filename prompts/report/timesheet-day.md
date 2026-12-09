@@ -9,6 +9,7 @@ Arguments, all optional and in any order:
 - `preview`: build and show the timesheet, write the output file, and file nothing in Skuld.
 - `replace`: delete that day's existing Skuld entries before filing (see Existing entries).
 - A client or project override. The default client is `PC` (Port City) and the default project is `Dispatch Intelligence Platform II`.
+- AI usage: `usage $<dollars>` sets the day's estimated AI usage (subscriptions and OpenRouter) in dollars, and `rate $<dollars>` sets the dollars-per-hour conversion. The default rate is `$70` per hour. See AI usage hours.
 
 Step 1: reconstruct the day. Read `{{HOME}}/agents/prompts/report/report-day.md` and follow it in full for the day, including its output file and report structure. Two of its rules are overridden here because this prompt's invocation is the user's request to assign hours: its ban on estimating hours (the user is delegating exactly that) and its "never post anywhere" rule (this prompt posts to Skuld and nowhere else). Everything else in it stands: read-only against repositories and GitHub, sources traced to a record, local timezone, windows computed with `date`.
 
@@ -31,13 +32,19 @@ Step 4: build the entries.
 
 Mark each entry in your own working notes as `anchored` (the record places it in that span), `extended` (real work moved into an unrecorded stretch), or `extrapolated` (the in-progress work projected forward). Show that column to the user in the report; it is not sent to Skuld.
 
+AI usage hours: the day's estimated AI usage on this client's work is converted to hours and added to the day's total on the company sheet. Skuld does not know the rate and never files these hours.
+
+- Dollars: the `usage` argument if given. Otherwise the estimated-usage-in-dollars figure Skuld records for the day, if its API returns one (read it alongside `GET /entries`; it is kept apart from the time entries). If neither exists, the day's usage is zero and nothing about it is said.
+- Hours: dollars divided by the rate (the `rate` argument, else `$70` per hour), rounded to the nearest quarter hour. Zero stays zero.
+- These hours sit outside the work window. Never shorten, add, or move Skuld entries for them, never post them to Skuld, and never mention them in the consolidated note or tickets.
+
 Step 5: file the entries. Skip this step for `preview`, and also if `GET /api/health` fails: the API is reachable only from the LAN, so say it was unreachable, still write the output file, and stop.
 
 - Existing entries: `GET /entries?from=<day>&to=<day>` first. If the day already has entries, file nothing, show them next to what you would have filed, and ask. Under `replace`, list the ids and notes you are about to delete, delete only those with `DELETE /entries/:id`, and then file. Never edit or delete entries on any other day.
 - Convert local wall-clock times to UTC yourself, using the offset `date +%z` reports for that day, never an assumed one. The API's own example uses US Central; do not copy it.
 - POST is not idempotent. Post each entry exactly once, in order, from one script kept in a scratch directory outside any repository. Stop at the first error and report which entries were already created, so a retry does not duplicate them.
 - Each entry: `date` (local calendar day), `startedAt` and `endedAt` (UTC ISO 8601 with `.000Z`), `client`, `project`, `note`, `ticket`.
-- Afterward, `GET /entries` for the day again and verify the count, the stored times, and that the total equals the window length minus any intentional gap. Report any mismatch plainly.
+- Afterward, `GET /entries` for the day again and verify the count, the stored times, and that the total equals the window length minus any intentional gap. Report any mismatch plainly. This check covers Skuld entries only; AI usage hours are not part of it.
 
 The Skuld API, in full as far as this task needs. Base URL `https://skuld.home.vorheim.com`, all routes under `/api`, JSON bodies with `Content-Type: application/json`, no auth.
 
@@ -49,7 +56,7 @@ The Skuld API, in full as far as this task needs. Base URL `https://skuld.home.v
 - Errors come back as `{ "error": "..." }` with 400 (end not after start, or unknown client), 404, or 409; a schema failure is a 422 with the framework's own payload.
 - Overlapping entries are accepted rather than rejected, which is why the existing-entries check comes first.
 
-Output: print the report-day report as that prompt specifies, then the timesheet as a table with columns for start, end, hours, note, ticket, and basis (`anchored`, `extended`, or `extrapolated`), then the Skuld entry ids that were created and the total hours. Write the timesheet section to `{{HOME}}/agents/output/timesheet-<YYYY-MM-DD-DOW>.md` (`DOW` is the lowercase three-letter weekday), overwriting a prior run for the same day, and include the ids so any entry can be removed later. After the table, print the day's row for the company timesheet and include it in the output file. The company sheet takes one row per day, so the day's Skuld notes are consolidated into a single line. Tab-separated, in a `tsv` code block, with these columns: the day as `Mon, 10/26/2026`; the total hours to the quarter hour, never rounded to a whole number (the standup's time counts); the consolidated note; two empty columns; the ticket or tickets, `, `-separated, or empty; and the project's full sheet name, `PortCity Logistics - Dispatch Intelligence Platform II` for the default project (for any other client or project, use the name the user gives, and ask if there is none). Rules for the consolidated note, which exists to be short enough to type into the sheet:
+Output: print the report-day report as that prompt specifies, then the timesheet as a table with columns for start, end, hours, note, ticket, and basis (`anchored`, `extended`, or `extrapolated`), then the Skuld entry ids that were created and the total hours. When the day has AI usage hours, add one line under the table: `AI usage: $<dollars> at $<rate>/hr = <hours> h`, and show the total as Skuld hours plus AI usage hours. Write the timesheet section to `{{HOME}}/agents/output/timesheet-<YYYY-MM-DD-DOW>.md` (`DOW` is the lowercase three-letter weekday), overwriting a prior run for the same day, and include the ids so any entry can be removed later. After the table, print the day's row for the company timesheet and include it in the output file. The company sheet takes one row per day, so the day's Skuld notes are consolidated into a single line. Tab-separated, in a `tsv` code block, with these columns: the day as `Mon, 10/26/2026`; the total hours to the quarter hour, never rounded to a whole number (the standup's time counts, and so do the AI usage hours: Skuld hours plus AI usage hours); the consolidated note; two empty columns; the ticket or tickets, `, `-separated, or empty; and the project's full sheet name, `PortCity Logistics - Dispatch Intelligence Platform II` for the default project (for any other client or project, use the name the user gives, and ask if there is none). Rules for the consolidated note, which exists to be short enough to type into the sheet:
 
 - Omit the standup. Its hours stay in the total and in Skuld; only its words go.
 - Merge duplicates and near-duplicates, and fold repeated work on one thing (`Address findings`, `Resolve conflicts`, `CI fix`, `Merge`) into one item per thing.
@@ -62,4 +69,4 @@ Output: print the report-day report as that prompt specifies, then the timesheet
 
 This row is a rendering for the sheet only. Never write it back into Skuld, and never edit or delete Skuld entries to match it. On a `preview` run, print it as well.
 
-End with a short list of things the user should check: the excluded work, any extended or extrapolated span that is large, and any ticket left blank.
+End with a short list of things the user should check: the excluded work, any extended or extrapolated span that is large, and any ticket left blank. When AI usage hours were included, say where the dollars came from (the argument or Skuld) and the rate used.
