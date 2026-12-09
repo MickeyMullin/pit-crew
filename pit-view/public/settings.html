@@ -159,6 +159,21 @@
       </div>
     </section>
 
+    <section id="actions" class="card settings-card" aria-labelledby="actions-heading">
+      <div class="card-head">
+        <h2 id="actions-heading" class="card-title">Actions</h2>
+        <span class="card-sub">the GitHub Actions workflows the dashboard shows below the PR tables</span>
+      </div>
+      <div class="field-grid">
+        <div class="field">
+          <label for="f-actionsWorkflows">Workflows</label>
+          <textarea id="f-actionsWorkflows" class="input mono" rows="5" spellcheck="false" autocomplete="off" aria-describedby="f-actionsWorkflows-hint"></textarea>
+          <p id="f-actionsWorkflows-hint" class="hint">One workflow name per line, as GitHub shows it in the repository's Actions tab, in the order the dashboard lists them; matched in any case. Each shows its latest run, and its latest successful run too while the latest failed, was canceled, or timed out. Pit View only reads them. At most 12, each at most 100 characters.</p>
+          <p id="f-actionsWorkflows-error" class="field-error" hidden></p>
+        </div>
+      </div>
+    </section>
+
     <section id="agent" class="card settings-card" aria-labelledby="agent-heading">
       <h2 id="agent-heading" class="card-title">Agent</h2>
       <div class="field-grid">

@@ -1,6 +1,6 @@
 // public/render.ts
 // draws a frame: the header, the offline banner, the summary tiles, the changes-requested
-// banner and the three sections, each table filtered, grouped and sorted by this page's own controls
+// banner and the three sections, each table filtered, grouped and sorted by this page's own controls, then the Actions section below them
 import type { ClosedRange, ClosedRow, MineRow, OtherRow } from '../src/derive.ts'
 import type { View } from '../src/poller.ts'
 import { fixStart } from './agent.ts'
@@ -25,6 +25,7 @@ import { offlineBadge, offlineBanner, sectionMarker, syncStatus, tableState } fr
 import type { SyncStatus } from './status.ts'
 import { closedColumns, countText, mineColumns, openFreshness, othersColumns, renderTable } from './tables.ts'
 import type { CellContext, Column, TableKey } from './tables.ts'
+import { drawWorkflows } from './workflowsection.ts'
 
 export type Density = 'comfortable' | 'compact'
 
@@ -419,4 +420,13 @@ export const render = (frame: Frame, actions: Actions): void => {
     sort: ui.sort.closed,
     onSort: (key) => actions.sortBy('closed', key),
   })
+
+  // the Actions section, below the PR tables: it follows the repository in the view and none of the tables' filters, tiles, or page search
+  drawWorkflows({
+    toggle: byId('workflows-toggle'),
+    body: byId('workflows-body'),
+    count: byId('workflows-count'),
+    fresh: byId('workflows-fresh'),
+    table: byId<HTMLTableElement>('workflows-table'),
+  }, view.workflows, { paused: ui.paused, nowMs })
 }

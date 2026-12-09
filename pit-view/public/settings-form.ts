@@ -45,6 +45,8 @@ export type Form = {
   // login substrings as typed: commas or new lines between them
   bots: string
   reportsDir: string
+  // the Actions section's workflow names as typed, one per line
+  actionsWorkflows: string
   density: Config['density']
   timeFormat: Config['timeFormat']
   showAgentColumn: boolean
@@ -129,6 +131,7 @@ export const toForm = (config: Config, makeId: MakeId): Form => ({
   todayStartsAt: config.todayStartsAt,
   bots: config.bots.join(', '),
   reportsDir: config.reportsDir,
+  actionsWorkflows: (config.actionsWorkflows ?? []).join('\n'),
   density: config.density,
   timeFormat: config.timeFormat,
   showAgentColumn: config.showAgentColumn,
@@ -178,6 +181,26 @@ export const parseBots = (text: string): string[] => {
     if (bot !== '' && !bots.some((seen) => seen.toLowerCase() === bot.toLowerCase())) bots.push(bot)
   }
   return bots
+}
+
+// one name per line, each trimmed; blank lines are not names. Repeats are kept, so the check can name them rather than the save quietly dropping one
+export const parseActionsWorkflows = (text: string): string[] =>
+  text.split(/\r\n?|\n|[\u2028\u2029]/).map((line) => line.trim()).filter((line) => line !== '')
+
+// the same limits and rule as actionsLimits and actionsWorkflowsProblem in src/config.ts, which a test keeps in step (the page cannot import that module's code); the words are the page's, and a line is counted among the names, blank lines left out
+export const actionsLimits = { workflows: 12, name: 100 } as const
+
+export const actionsWorkflowsError = (text: string): string | null => {
+  const names = parseActionsWorkflows(text)
+  if (names.length > actionsLimits.workflows) return `Name at most ${actionsLimits.workflows} workflows; this names ${names.length}.`
+  const seen: string[] = []
+  for (const [index, name] of names.entries()) {
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) return `Name ${index + 1} must be plain text.`
+    if ([...name].length > actionsLimits.name) return `Name ${index + 1} is longer than ${actionsLimits.name} characters.`
+    if (seen.includes(name.toLowerCase())) return `${name} is listed twice.`
+    seen.push(name.toLowerCase())
+  }
+  return null
 }
 
 // the same range as idleRange in src/config.ts, which a test keeps in step
@@ -237,6 +260,7 @@ export const toConfig = (form: Form, base: Config): Config => {
     reportsDir: form.reportsDir.trim(),
     density: form.density,
     timeFormat: form.timeFormat,
+    actionsWorkflows: parseActionsWorkflows(form.actionsWorkflows),
     showAgentColumn: form.showAgentColumn,
     maxConcurrentReviews: parseMaxReviews(form.maxConcurrentReviews),
     selfReviewOverCap: form.selfReviewOverCap,
@@ -281,7 +305,7 @@ export const isDirty = (form: Form, saved: Config): boolean =>
   JSON.stringify(toConfig(form, saved)) !== JSON.stringify(toConfig(toForm(saved, () => ''), saved))
 
 // the settings whose change starts a config cycle; the same list as cycleKeys in src/poller.ts
-export const refreshKeys = ['repo', 'viewer', 'people', 'tickets', 'bots'] as const
+export const refreshKeys = ['repo', 'viewer', 'people', 'tickets', 'bots', 'actionsWorkflows'] as const
 
 export const needsRefresh = (before: Config, after: Config): boolean =>
   refreshKeys.some((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
@@ -361,6 +385,8 @@ export const validateForm = (form: Form): FieldError[] => {
     errors.push({ field: 'idleMinutes', message: `Use 0 for never, or a whole number of minutes from ${idleLimits.min} to ${idleLimits.max}.` })
   }
   if (form.reportsDir.trim() === '') errors.push({ field: 'reportsDir', message: 'Enter the folder review reports are written to, for example ~/agents/output.' })
+  const actions = actionsWorkflowsError(form.actionsWorkflows)
+  if (actions !== null) errors.push({ field: 'actionsWorkflows', message: actions })
   // the same rule as isReviewCap in src/config.ts, which a test keeps in step
   const cap = parseMaxReviews(form.maxConcurrentReviews)
   if (!(Number.isSafeInteger(cap) && cap >= 1)) errors.push({ field: 'maxConcurrentReviews', message: 'Use a whole number of 1 or more.' })
@@ -464,7 +490,7 @@ export const postingAsk = (kind: PostKind, login: string): PostingAsk => {
   }
 }
 
-const formFields = new Set(['repo', 'viewer', 'refreshSeconds', 'idleMinutes', 'todayStartsAt', 'bots', 'reportsDir', 'density', 'timeFormat', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'notifyEnabled', 'cloneDir'])
+const formFields = new Set(['repo', 'viewer', 'refreshSeconds', 'idleMinutes', 'todayStartsAt', 'bots', 'reportsDir', 'actionsWorkflows', 'density', 'timeFormat', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'notifyEnabled', 'cloneDir'])
 
 // the server's autoReview paths and the fields they land on
 const autoFields: Readonly<Record<string, string>> = {

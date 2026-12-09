@@ -124,6 +124,8 @@ export type Config = {
   density: 'comfortable' | 'compact'
   // how every clock time in the pages is written: 2:45 PM or 14:45
   timeFormat: '12h' | '24h'
+  // the GitHub Actions workflows the Actions section shows, by name, in order (section 1 of DESIGN.md, Configuration)
+  actionsWorkflows: string[]
   showAgentColumn: boolean
   // review runs in flight at once; more wait in a queue (section 8 of DESIGN.md, Review cap)
   maxConcurrentReviews: number
@@ -147,6 +149,35 @@ export type Config = {
 
 export class ConfigError extends Error {
   override name = 'ConfigError'
+}
+
+// the workflows the Actions section shows until Settings names others
+export const defaultActionsWorkflows: readonly string[] = ['Deploy Main to Dev', 'Apply Azure Infrastructure', 'Deploy Version to QA', 'Promote Tested QA Digests to Production']
+
+// how many workflows the section may name, and how long one name may be
+export const actionsLimits = { workflows: 12, name: 100 } as const
+
+// why a list of workflow names is refused, finishing a sentence that begins with config.actionsWorkflows, or null when it is fine. A name is trimmed and must be plain text; names are compared in any case, as GitHub's are matched (src/workflows.ts, namesWorkflow). The page keeps the same rule in public/settings-form.ts, which a test keeps in step
+export const actionsWorkflowsProblem = (value: unknown): string | null => {
+  if (!Array.isArray(value)) return 'must be a list of workflow names'
+  if (value.length > actionsLimits.workflows) return `must name at most ${actionsLimits.workflows} workflows; it names ${value.length}`
+  const seen: string[] = []
+  for (const [index, name] of value.entries()) {
+    const line = index + 1
+    if (typeof name !== 'string') return `must hold workflow names as text; entry ${line} is not text`
+    const trimmed = name.trim()
+    if (trimmed === '') return `entry ${line} is empty`
+    if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(trimmed)) return `entry ${line} must be plain text on one line`
+    if ([...trimmed].length > actionsLimits.name) return `entry ${line} must be at most ${actionsLimits.name} characters`
+    if (seen.includes(trimmed.toLowerCase())) return `entry ${line} repeats ${trimmed}`
+    seen.push(trimmed.toLowerCase())
+  }
+  return null
+}
+
+const toActionsWorkflows = (value: unknown): string[] => {
+  const problem = actionsWorkflowsProblem(value)
+  return problem === null ? (value as string[]).map((name) => name.trim()) : fail(`config.actionsWorkflows ${problem}`)
 }
 
 // the same values as config.example.json; a test keeps the two in step
@@ -181,6 +212,7 @@ export const defaultConfig = (): Config => ({
   reportsDir: '~/agents/output',
   density: 'comfortable',
   timeFormat: '12h',
+  actionsWorkflows: [...defaultActionsWorkflows],
   showAgentColumn: false,
   maxConcurrentReviews: 2,
   selfReviewOverCap: false,
@@ -266,7 +298,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays',
 ] as const
 
 // the days the auto-review log may keep: at least one, and at most a year
@@ -468,6 +500,7 @@ export const validateConfig = (input: unknown): Config => {
     reportsDir: str(input, 'reportsDir', 'config'),
     density: oneOf(input, 'density', ['comfortable', 'compact'], 'config'),
     timeFormat: oneOf(input, 'timeFormat', ['12h', '24h'], 'config'),
+    actionsWorkflows: toActionsWorkflows(input.actionsWorkflows),
     showAgentColumn: bool(input, 'showAgentColumn', 'config'),
     maxConcurrentReviews: maxConcurrentReviews(input, 'config'),
     selfReviewOverCap: bool(input, 'selfReviewOverCap', 'config'),
