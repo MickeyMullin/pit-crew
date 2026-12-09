@@ -702,6 +702,7 @@ export const refreshChoices: Choice<Config['refreshSeconds']>[] = [
   { value: 60, label: '60 seconds' },
   { value: 120, label: '2 minutes' },
   { value: 300, label: '5 minutes (default)' },
+  { value: 900, label: '15 minutes' },
 ]
 
 // Check every: four choices; any other whole number of 5 or more the server accepts stays valid, and is offered as one extra marked option while it is the saved value

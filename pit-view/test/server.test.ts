@@ -3043,3 +3043,67 @@ test('a start may name hermes with a registry id: the run is hermes, its child g
     await h.cleanup()
   }
 })
+
+test('a refreshSeconds of 900 saved through PUT /api/config is in effect at once: a reload ten minutes on keeps the schedule, the interval cycle comes at 15 minutes, and a restart reads 900 back', async () => {
+  const h = await setup()
+  try {
+    const first = await openStream(h.base, 'client=slow-1&visible=true&paused=false')
+    await first.untilCycleEnds()
+    await h.server.poller.idle()
+    const startedAt = h.server.cache.latestCycle(scenario.repo)?.startedAt ?? ''
+    first.close()
+    await until(() => h.server.clients.size() === 0)
+
+    const { body: stored } = await getJson<Config>(`${h.base}/api/config`)
+    const saved = await saveConfigAs(h.server, { ...stored, refreshSeconds: 900 })
+    assert.equal(saved.status, 200)
+    assert.equal(saved.body.refreshSeconds, 900)
+    assert.equal(JSON.parse(await readFile(h.configPath, 'utf8')).refreshSeconds, 900)
+    assert.equal((await getJson<View>(`${h.base}/api/view`)).body.sync.refreshSeconds, 900)
+
+    // ten minutes on is past 5 minutes but under 15, so the reload refreshes nothing on arrival
+    h.time.advance(10 * 60_000)
+    const calls = githubCalls(h.runner).length
+    const reload = await openStream(h.base, `client=slow-2&visible=true&paused=false&lastUpdate=${encodeURIComponent(startedAt)}`)
+    const arrived = await reload.patch()
+    assert.deepEqual(arrived.sync?.ui, { activeClients: 1, nextCycleAt: iso(Date.parse(startedAt) + 900_000) })
+    assert.equal(githubCalls(h.runner).length, calls)
+    assert.equal(h.server.cache.latestCycle(scenario.repo)?.id, 1)
+
+    // the interval cycle comes fifteen minutes after the first start
+    h.time.advance(5 * 60_000)
+    await reload.until((next) => next.sync?.cycle?.id === 2 && next.sync.cycle.state !== 'running')
+    assert.equal(h.server.cache.latestCycle(scenario.repo)?.trigger, 'interval')
+    assert.equal(h.server.cache.latestCycle(scenario.repo)?.startedAt, iso(Date.parse(startedAt) + 900_000))
+    await h.server.poller.idle()
+    reload.close()
+    await until(() => h.server.clients.size() === 0)
+
+    const again = await restart(h)
+    assert.equal((await getJson<Config>(`${again.url}/api/config`)).body.refreshSeconds, 900)
+    assert.equal((await getJson<View>(`${again.url}/api/view`)).body.sync.refreshSeconds, 900)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('with the default of 300, the same reload ten minutes on does not keep the schedule and refreshes on arrival', async () => {
+  const h = await setup()
+  try {
+    const first = await openStream(h.base, 'client=slow-3&visible=true&paused=false')
+    await first.untilCycleEnds()
+    await h.server.poller.idle()
+    const startedAt = h.server.cache.latestCycle(scenario.repo)?.startedAt ?? ''
+    first.close()
+    await until(() => h.server.clients.size() === 0)
+
+    h.time.advance(10 * 60_000)
+    const reload = await openStream(h.base, `client=slow-4&visible=true&paused=false&lastUpdate=${encodeURIComponent(startedAt)}`)
+    const patches = await reload.untilCycleEnds()
+    assert.equal(patches.find((patch) => patch.sync?.cycle?.id === 2)?.sync?.cycle?.trigger, 'active')
+    await h.server.poller.idle()
+    reload.close()
+  } finally {
+    await h.cleanup()
+  }
+})
