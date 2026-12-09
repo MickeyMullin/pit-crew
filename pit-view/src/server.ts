@@ -24,7 +24,7 @@ import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
 import { commandRunner, createGh, fetchViewerLogin } from './github.ts'
 import type { Runner, WriteLimits } from './github.ts'
 import { deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
-import { chooseExtraInstructions, chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
+import { chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
 import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, Spawn, StartChoice, StartKind } from './launcher.ts'
 import { modelsSaveProblem, modelsView } from './models.ts'
 import { hermesUnread, keyStatus, openRouterFileName, profileEnvPath, readHermesState, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
@@ -773,11 +773,11 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const startRun = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
     requireToken(req)
     const number = prNumber(raw)
-    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "extraInstructions": "text", "jump": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" } }'
+    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "standingInstructions": "the standing instructions the confirmation showed", "extraInstructions": "special instructions", "jump": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" } }'
     const length = Number(req.headers['content-length'] ?? 0)
     const body = length > 0 || req.headers['transfer-encoding'] !== undefined ? await readJson(req) : {}
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, usage)
-    const { runner: asked, model: askedModel, kind: askedKind, repo: confirmedRepo, viewer: confirmed, checkComments, extraInstructions: box, jump, fixPrompt, ...rest } = body as Record<string, unknown>
+    const { runner: asked, model: askedModel, kind: askedKind, repo: confirmedRepo, viewer: confirmed, checkComments, standingInstructions: standingSent, extraInstructions: box, jump, fixPrompt, ...rest } = body as Record<string, unknown>
     if (Object.keys(rest).length > 0) throw new HttpError(400, `unknown field ${Object.keys(rest)[0]}; ${usage}`)
     // the page always names the repository its confirmation showed; a start that does not is from an older page and is refused rather than guessed at
     if (typeof confirmedRepo !== 'string') throw new HttpError(400, `repo is required and must be a string; ${usage}`)
@@ -787,6 +787,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (askedKind !== undefined && !startKinds.includes(askedKind as StartKind)) throw new HttpError(400, 'kind must be default, tandem, stack, relevancy, or fix')
     if (checkComments !== undefined && typeof checkComments !== 'boolean') throw new HttpError(400, 'checkComments must be true or false')
     if (jump !== undefined && typeof jump !== 'boolean') throw new HttpError(400, 'jump must be true or false')
+    if (standingSent !== undefined && typeof standingSent !== 'string') throw new HttpError(400, 'standingInstructions must be a string')
     if (box !== undefined && typeof box !== 'string') throw new HttpError(400, 'extraInstructions must be a string')
     const boxProblem = box === undefined ? null : extraInstructionsProblem(box as string)
     if (boxProblem !== null) throw new HttpError(400, `extraInstructions ${boxProblem}`)
@@ -815,8 +816,13 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // the comments check rides on a Self-review alone: the option carries the args it runs with, and no other start has them
     const args = checkComments === true ? option.checkCommentsArgs : option.args
     if (args === undefined) throw new HttpError(422, `Check the latest comments is offered only on a Self-review of your own PR, and this start of #${number} is not one`)
-    // the box rides on a review's start alone, as the option says, so a Fix session or a Dependabot review neither takes it nor takes the standing default
-    if (box !== undefined && option.extraInstructions === undefined) throw new HttpError(422, `Extra instructions are offered only on a review, a re-review, a self-review, a tandem review, or a stack review, and this start of #${number} is not one`)
+    // standing and special instructions ride on a review's start of a human-authored PR alone, as the option says, so a Fix session or a Dependabot review takes neither
+    if ((standingSent !== undefined || box !== undefined) && option.extraInstructions === undefined) throw new HttpError(422, `Standing and special instructions are offered only on a review, a re-review, a self-review, a tandem review, or a stack review of a human-authored PR, and this start of #${number} is not one`)
+    // a manual start runs under the standing instructions its confirmation showed and did not omit, and only while they are still the ones in effect, so the run never takes standing instructions the viewer did not see. No field, or an empty one, is a start without them: its confirmation showed none, or the viewer omitted them
+    const standing = standingSent === undefined ? '' : normalizeExtraInstructions(standingSent as string)
+    if (standing !== '' && standing !== config.extraReviewInstructions) {
+      throw new HttpError(409, `the standing instructions changed after this confirmation of #${number} opened; nothing was started. Open the confirmation again to see the current ones`)
+    }
     // the relevancy check's prompt rides on a Fix session alone, and only as the check that is latest now wrote it: the text the confirmation showed must still be that prompt, so the run never takes a prompt the viewer did not see
     if (handed !== null && kind !== 'fix') throw new HttpError(422, `The relevancy check's prompt is taken only by a Fix session, and this start of #${number} is not one`)
     if (kind === 'fix' && handed === null) {
@@ -829,7 +835,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     }
     const extra = current !== null
       ? { text: current.text, source: 'relevancy' as const }
-      : option.extraInstructions === undefined ? null : chooseExtraInstructions(box as string | undefined, config.extraReviewInstructions)
+      : option.extraInstructions === undefined ? null : reviewInstructions(standing, (box as string | undefined) ?? '')
     // a start that reads a slot takes its model from a per-run override, the slot, or the fallback in the agent settings, decided now against the profile's .env as it is now; a review in tandem chooses its primary that way, on Claude, and records the secondary its primary will start. Every other start keeps the agent settings and names a model only for hermes, as before
     const slot = slotOfStart(option.command)
     const tandem = isTandemRun(args)

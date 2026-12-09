@@ -1,5 +1,5 @@
 // test/ui-extra-instructions-page.test.ts
-// the Special instructions box and the Extra review instructions field, driven through the real page code: public/drawer.ts builds the start confirmation and sends its request, and public/settings.ts reads, checks, and saves the form, both run against the fake document in test/fake-dom.ts. Every expected value here is a literal written out, not taken from the code under test
+// the standing instructions note with its omit checkbox, the Special instructions box, and the Standing instructions field, driven through the real page code: public/drawer.ts builds the start confirmation and sends its request, and public/settings.ts reads, checks, and saves the form, both run against the fake document in test/fake-dom.ts. Every expected value here is a literal written out, not taken from the code under test
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -31,6 +31,14 @@ const review = (standing: string): AgentCell => ({
   finishedAt: null, text: null, result: null, question: null, note: null, firstNote: null, resolvedByHand: false, resume: null, costUsd: null, postOffer: null, stackRun: null,
 } as unknown as AgentCell)
 
+// an invented Dependabot review start, which the server offers with no instructions at all
+const dependabot = (): AgentCell => {
+  const cell = review('')
+  const [start] = cell.starts
+  const { extraInstructions: _, ...bare } = start as AgentCell['starts'][number]
+  return { ...cell, label: 'Review', action: { ...cell.action, kind: 'review', label: 'Review', command: 'review-dependabot' }, starts: [{ ...bare, label: 'Review', button: 'Review PR', command: 'review-dependabot', runners: ['claude'] }] } as AgentCell
+}
+
 const row = (agent: AgentCell): OpenRow => ({
   number: 101,
   url: 'https://example.test/owner/name/pull/101',
@@ -43,11 +51,13 @@ const row = (agent: AgentCell): OpenRow => ({
 const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
 
 // the real drawer on the fake page, with the confirmation of the first start asked; fetch records what the page sends
-const withConfirmation = async (standing: string, check: (page: {
+const withConfirmation = async (standing: string | AgentCell, check: (page: {
   root: FakeElement
   sent: Sent[]
   box: () => FakeElement | null
   field: () => FakeElement | null
+  omit: () => FakeElement | null
+  standingText: () => string | null
   command: () => string
   go: () => FakeElement
 }) => Promise<void>, refuse?: { status: number, error: string }): Promise<void> => {
@@ -61,7 +71,7 @@ const withConfirmation = async (standing: string, check: (page: {
   try {
     const root = fake.document.createElement('aside')
     fake.document.body.appendChild(root)
-    const cell = review(standing)
+    const cell = typeof standing === 'string' ? review(standing) : standing
     const drawer = createDrawer({
       root: root as unknown as HTMLElement,
       token: 'token-1',
@@ -82,6 +92,8 @@ const withConfirmation = async (standing: string, check: (page: {
       sent,
       box: () => root.querySelector('input[name="drawer-extra-on"]'),
       field: () => root.querySelector('textarea[name="drawer-extra"]'),
+      omit: () => root.querySelector('input[name="drawer-standing-omit"]'),
+      standingText: () => root.querySelector('[data-confirm="standing-text"]')?.textContent ?? null,
       command: () => root.querySelector('[data-confirm="command"]')?.textContent ?? '',
       go: () => root.querySelector('[data-focus-key="confirm-go"]') as FakeElement,
     })
@@ -164,26 +176,80 @@ test('checked with only spaces and line breaks sends no instructions field', asy
   })
 })
 
-test('with a standing default set, a start that sends nothing runs under it: the command shows the flag and the request carries no text', async () => {
-  await withConfirmation('prefer small findings', async (page) => {
+test('with standing instructions set, the confirmation notes them, shows their text, and offers an unchecked omit checkbox; Start as it opens sends them', async () => {
+  await withConfirmation('prefer small findings\nskip fixtures', async (page) => {
+    assert.match(page.root.textContent, /Standing instructions are set in Settings, and this review works under them unless you omit them:/)
+    assert.equal(page.standingText(), 'prefer small findings\nskip fixtures')
+    assert.equal(page.omit()?.checked, false)
+    assert.match(page.root.textContent, /Omit standing instructions/)
     assert.equal(page.box()?.checked, false)
-    assert.equal(page.field(), null)
     assert.equal(page.command(), '/review-pr 101 --extra-instructions')
     press(page.go())
     await settle()
-    assert.deepEqual(posts(page.sent).map((request) => request.body), [{ kind: 'default', runner: 'claude', repo: 'octo-example/orbit', viewer: 'viewer' }])
+    assert.deepEqual(posts(page.sent).map((request) => request.body), [{ kind: 'default', runner: 'claude', repo: 'octo-example/orbit', viewer: 'viewer', standingInstructions: 'prefer small findings\nskip fixtures' }])
   })
 })
 
-test('with a standing default set, typed special instructions are sent in its place', async () => {
+test('with no standing instructions set, the confirmation shows no note and no omit checkbox', async () => {
+  await withConfirmation('', async (page) => {
+    assert.equal(page.omit(), null)
+    assert.equal(page.standingText(), null)
+    assert.doesNotMatch(page.root.textContent, /Standing instructions/)
+  })
+})
+
+// the cross product a person can confirm, through the real drawer: each expected command and request body is written out here
+const confirmed: { standing: string, omit: boolean, special: string, command: string, body: Record<string, string> }[] = [
+  { standing: 'prefer small findings', omit: false, special: 'only the auth changes', command: '/review-pr 101 --extra-instructions', body: { standingInstructions: 'prefer small findings', extraInstructions: 'only the auth changes' } },
+  { standing: 'prefer small findings', omit: false, special: '', command: '/review-pr 101 --extra-instructions', body: { standingInstructions: 'prefer small findings' } },
+  { standing: 'prefer small findings', omit: true, special: 'only the auth changes', command: '/review-pr 101 --extra-instructions', body: { extraInstructions: 'only the auth changes' } },
+  { standing: 'prefer small findings', omit: true, special: '', command: '/review-pr 101', body: {} },
+  { standing: '', omit: false, special: 'only the auth changes', command: '/review-pr 101 --extra-instructions', body: { extraInstructions: 'only the auth changes' } },
+  { standing: '', omit: false, special: '', command: '/review-pr 101', body: {} },
+]
+
+for (const { standing, omit, special, command, body } of confirmed) {
+  test(`standing ${standing === '' ? 'empty' : 'set'}, omit ${omit ? 'checked' : 'unchecked'}, special ${special === '' ? 'empty' : 'typed'}: the command and the request are the ones written out`, async () => {
+    await withConfirmation(standing, async (page) => {
+      if (omit) tick(page.omit() as FakeElement)
+      if (special !== '') {
+        tick(page.box() as FakeElement)
+        typeInto(page.field() as FakeElement, special)
+      }
+      assert.equal(page.command(), command)
+      press(page.go())
+      await settle()
+      assert.deepEqual(posts(page.sent).map((request) => request.body), [{ kind: 'default', runner: 'claude', repo: 'octo-example/orbit', viewer: 'viewer', ...body }])
+    })
+  })
+}
+
+test('the omit checkbox toggles back: unchecking it again sends the standing instructions, and the special instructions ride along unchanged', async () => {
   await withConfirmation('prefer small findings', async (page) => {
+    tick(page.omit() as FakeElement)
+    assert.equal(page.command(), '/review-pr 101')
+    tick(page.omit() as FakeElement)
+    assert.equal(page.omit()?.checked, false)
     tick(page.box() as FakeElement)
     typeInto(page.field() as FakeElement, 'only the auth changes')
     press(page.go())
     await settle()
     assert.deepEqual(posts(page.sent).map((request) => request.body), [
-      { kind: 'default', runner: 'claude', repo: 'octo-example/orbit', viewer: 'viewer', extraInstructions: 'only the auth changes' },
+      { kind: 'default', runner: 'claude', repo: 'octo-example/orbit', viewer: 'viewer', standingInstructions: 'prefer small findings', extraInstructions: 'only the auth changes' },
     ])
+  })
+})
+
+test('a Dependabot review\'s confirmation shows no standing note, no omit checkbox, and no Special instructions box, and sends neither', async () => {
+  await withConfirmation(dependabot(), async (page) => {
+    assert.equal(page.omit(), null)
+    assert.equal(page.standingText(), null)
+    assert.equal(page.box(), null)
+    assert.doesNotMatch(page.root.textContent, /Standing instructions|Special instructions/)
+    assert.equal(page.command(), '/review-dependabot 101')
+    press(page.go())
+    await settle()
+    assert.deepEqual(posts(page.sent).map((request) => request.body), [{ kind: 'default', runner: 'claude', repo: 'octo-example/orbit', viewer: 'viewer' }])
   })
 })
 
@@ -268,7 +334,7 @@ const stored = (extra: string): Record<string, unknown> => ({
   allowedHosts: ['pit.example.test'],
 })
 
-test('Settings shows the saved Extra review instructions in its field and saves an edit as the normalized text', async () => {
+test('Settings shows the saved Standing instructions in its field and saves an edit as the normalized text', async () => {
   await withSettings(stored('prefer small findings'), { status: 200, body: stored('skip the generated files\nlook at retries') }, async (page) => {
     assert.equal(page.field.value, 'prefer small findings')
     typeInto(page.field, '  skip the generated files\r\nlook at retries \n')
@@ -280,7 +346,7 @@ test('Settings shows the saved Extra review instructions in its field and saves 
   })
 })
 
-test('Settings saves an emptied field as no extra instructions', async () => {
+test('Settings saves an emptied field as no standing instructions', async () => {
   await withSettings(stored('prefer small findings'), { status: 200, body: stored('') }, async (page) => {
     typeInto(page.field, '   \n')
     await page.save()

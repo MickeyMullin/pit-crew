@@ -912,14 +912,31 @@ export const extraInstructionsFlag = '--extra-instructions'
 export const extraInstructionsFile = 'extra-instructions.txt'
 
 // the commands that accept the flag: a review of a PR or a stack, and no Dependabot review, sweep, Fix session, or Update session
-const takesExtraInstructions = (command: string): boolean => command === 'review-pr' || command === 'review-stack'
+export const takesExtraInstructions = (command: string): boolean => command === 'review-pr' || command === 'review-stack'
 
-// the text a start runs under: the box's when a box was sent, cleared meaning none, or else the standing default. It counts as the default whenever it reads the same as the default
-export const chooseExtraInstructions = (box: string | undefined, standing: string): ExtraInstructions | null => {
-  const text = box === undefined ? standing : normalizeExtraInstructions(box)
-  if (text === '') return null
-  return { text, source: text === standing ? 'default' : 'box' }
+// what a review runs under: the standing instructions and the special instructions, each normalized and left out when empty, and null when neither applies. A manual start passes the standing text its confirmation showed and did not omit, or '' when there was none or it was omitted; a scheduled review passes the standing instructions in effect and no special instructions
+export const reviewInstructions = (standing: string, special: string): ExtraInstructions | null => {
+  const kept = normalizeExtraInstructions(standing)
+  const typed = normalizeExtraInstructions(special)
+  if (kept === '' && typed === '') return null
+  return { source: 'review', standing: kept === '' ? null : kept, special: typed === '' ? null : typed }
 }
+
+// the labels of the file's sections, in the order they are written: the standing instructions first, the special instructions second, and only the ones that apply
+export const standingHeading = 'Standing instructions:'
+export const specialHeading = 'Special instructions:'
+
+// what extra-instructions.txt holds, without its final line break: a review's labeled sections, or a Fix session's relevancy prompt as it is, which fix-pr reads as one prompt
+export const extraInstructionsText = (extra: ExtraInstructions): string => {
+  if (extra.source === 'relevancy') return extra.text
+  return [
+    ...(extra.standing === null ? [] : [`${standingHeading}\n${extra.standing}`]),
+    ...(extra.special === null ? [] : [`${specialHeading}\n${extra.special}`]),
+  ].join('\n\n')
+}
+
+// the file a run's text gives, or null for none: what the launch compares when it reads the standing instructions again
+const fileTextOf = (extra: ExtraInstructions | null): string | null => extra === null ? null : extraInstructionsText(extra)
 
 // a start under those instructions: the one place the flag joins the arguments and the text joins the request, so a run never has one without the other
 export const withExtraInstructions = (request: StartRequest, extra: ExtraInstructions | null): StartRequest =>
@@ -960,7 +977,7 @@ export type StartOption = {
   checkCommentsArgs?: string[]
   // only a Fix session's start has this: what it has to act on, which the confirmation names
   fix?: FixOffer
-  // only a review's start has this: the standing default its box opens with, and the flag the run takes while the box holds text, so the page builds neither
+  // only a review's start of a human-authored PR has this: the standing instructions in effect, which its confirmation shows with the box that omits them, and the flag the run takes while standing or special instructions apply, so the page builds neither
   extraInstructions?: { standing: string, flag: string }
   // only a review's start has this, and only while that start would wait: the confirmation's second start, Start immediately (jump queue), and the line that says what it does
   jump?: { button: string, text: string }
@@ -1301,7 +1318,7 @@ export type AgentCell = {
   firstNote: string | null
   resume: string | null
   costUsd: number | null
-  // the extra review instructions the latest run used and where they came from; null for none
+  // the standing and special instructions the latest run used, or for a Fix session the prompt a relevancy check wrote; null for none
   extraInstructions: ExtraInstructions | null
   // the roles and models the latest run recorded (section 8 of DESIGN.md, Launching runs, Recording the models); null with no run, and for a run from before they were recorded, which the drawer reads as not recorded
   recorded: RunModels | null
@@ -2795,7 +2812,7 @@ export type StartRequest = {
   model?: string
   // cloneDir when left out; phase 4 passes its worktree
   cwd?: string
-  // set by withExtraInstructions alone, with the flag it adds to args: the launch of a manual start writes this text to the run directory and records it. A scheduled review's launch reads the standing default itself instead, and what is here is only what its row shows until then
+  // set by withExtraInstructions alone, with the flag it adds to args: the launch of a manual start writes these instructions to the run directory and records them. A scheduled review's launch reads the standing instructions itself instead, and what is here is only what its row shows until then
   extraInstructions?: ExtraInstructions
   // the owner's Start immediately (jump queue), on a review started by hand: when the start would wait, it starts at once instead, ahead of the queue and past the cap. A start that would not wait ignores it, and a sweep, a Fix session, or an Update session that carries it is refused
   jump?: boolean
@@ -2864,7 +2881,7 @@ export type Launcher<T extends Session = Run> = {
   close: () => Promise<void>
   // scheduled starts (section 10 of DESIGN.md, One review cap): the row, queued in its own table and never in the line
   queueScheduled: (request: StartRequest, cwd: string, fields: ScheduledFields) => T
-  // starts a queued scheduled row through the same checks, turn, slot, and launch as any start, or leaves it queued when a new review would wait or gh cannot confirm the viewer. The slot is held before prepare runs, which makes the worktree and answers with its path; a failure there fails the run as worktreeFailed and gives the slot back. The arguments in changes are what the run was built with; the launch adds --no-post if the run's posting switch is off by its spawn, and settles the flag and the text on the standing default in effect then
+  // starts a queued scheduled row through the same checks, turn, slot, and launch as any start, or leaves it queued when a new review would wait or gh cannot confirm the viewer. The slot is held before prepare runs, which makes the worktree and answers with its path; a failure there fails the run as worktreeFailed and gives the slot back. The arguments in changes are what the run was built with; the launch adds --no-post if the run's posting switch is off by its spawn, and settles the flag and the text on the standing instructions in effect then
   startScheduled: (id: number, request: StartRequest, changes: RunChanges, prepare: (run: T) => Promise<string>) => Promise<T | null>
   // drops a queued scheduled row that will not start
   skipQueued: (id: number, note: string) => T
@@ -3852,10 +3869,10 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       if (runner === 'agy') spec = { ...spec, agyModel: request.choice !== undefined && request.choice.model !== null ? request.choice.model : registryEntry(config, request.model, 'agy').model }
       // made before the spawn, so nothing that builds it can throw once a process exists; Codex's is written once its session id is read from the stream, so it is left out here
       resume = sessionId === null ? null : resumeFor(run, sessionId, spec)
-      // a manual start keeps the text confirmed for it and answers to no default. A scheduled review answers to the standing default in effect at its spawn, whatever it was built with, and this launch is the one place every scheduled start passes through
+      // a manual start keeps the instructions confirmed for it and answers to no later save. A scheduled review answers to the standing instructions in effect at its spawn, whatever it was built with, and this launch is the one place every scheduled start passes through
       const scheduledText = run.origin === 'auto' && takesExtraInstructions(run.command)
       const textNow = (): ExtraInstructions | null => scheduledText
-        ? chooseExtraInstructions(undefined, options.config().extraReviewInstructions)
+        ? reviewInstructions(options.config().extraReviewInstructions, '')
         : request.extraInstructions ?? null
       let extra: ExtraInstructions | null
       let invocation: Invocation
@@ -3890,11 +3907,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
           ...(admitted?.jump === true ? { jumped: true } : {}),
         }
         // before the spawn, so a run never carries the flag without its file; a write refused fails the start here. A scheduled run with no text takes away what an earlier pass, or a launch the cap took back, wrote in this folder
-        if (extra !== null) await fs.writeFile(join(dir, extraInstructionsFile), `${extra.text}\n`)
+        if (extra !== null) await fs.writeFile(join(dir, extraInstructionsFile), `${extraInstructionsText(extra)}\n`)
         else if (scheduledText) await fs.rm(join(dir, extraInstructionsFile))
         if (invocation.promptFile !== undefined) await fs.writeFile(invocation.promptFile.path, `${invocation.promptFile.text}\n`)
         await fs.writeFile(join(dir, 'request.json'), `${JSON.stringify({ ...record, pid: null, pidStartedAt: null }, null, 2)}\n`)
-      } while (textNow()?.text !== extra?.text)
+      } while (fileTextOf(textNow()) !== fileTextOf(extra))
       // the spawn gate, with nothing awaited between this reading and the spawn: a server that closed during the awaits above gets no process, so nothing is watched, polled, or read for this run after the close
       if (closed) throw closedError()
       // the last thing before the spawn, with nothing awaited between this reading and it: a review or a sweep starts only for the repository and the viewer its start was confirmed for, and only while it still fits, under the config in effect now

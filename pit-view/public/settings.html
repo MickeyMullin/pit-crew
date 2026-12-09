@@ -193,9 +193,9 @@
           <p id="f-selfReviewOverCap-error" class="field-error" hidden></p>
         </div>
         <div class="field">
-          <label for="f-extraReviewInstructions">Extra review instructions</label>
+          <label for="f-extraReviewInstructions">Standing instructions</label>
           <textarea id="f-extraReviewInstructions" class="input" rows="4" spellcheck="false" autocomplete="off" aria-describedby="f-extraReviewInstructions-hint"></textarea>
-          <p id="f-extraReviewInstructions-hint" class="hint">Added to every review, re-review, self-review, tandem review, and stack review, unattended auto-reviews included, and a start's Special instructions replace them for that run. Never a Dependabot review or sweep, a Fix session, or an Update session. They can narrow what the reviewer reads, add what to look for, and set emphasis; they never lift <code>--no-post</code>, add a GitHub write, change the report's format or the commit reviewed, or ask for a command to be run. The reviewer reads them from a file, and the report does not show them unless they ask for that. At most 2,000 characters.</p>
+          <p id="f-extraReviewInstructions-hint" class="hint">These apply to every review Pit View starts for a human-authored PR: a review, re-review, self-review, tandem review, or stack review, started by hand or unattended. They are separate from the <code>pit-crew</code> prompts, which apply as written. A start's confirmation shows them with a box that omits them from that review alone, and its Special instructions apply after them and win where the two disagree. Never a Dependabot review or sweep, a Fix session, or an Update session. They can narrow what the reviewer reads, add what to look for, and set emphasis; they never lift <code>--no-post</code>, add a GitHub write, change the report's format or the commit reviewed, or ask for a command to be run. The reviewer reads them from a file, and the report does not show them unless they ask for that. At most 2,000 characters.</p>
           <p id="f-extraReviewInstructions-error" class="field-error" hidden></p>
         </div>
       </div>

@@ -854,7 +854,7 @@ export const inertPostNote = (kind: PostKind): string => kind === 'others'
 export const instructionsLine = (extra: string): string => {
   const text = normalizeExtra(extra)
   const shown = [...text].length > 60 ? `${[...text].slice(0, 60).join('')}\u2026` : text
-  return `Reviews of people's PRs use your extra review instructions: ${text === '' ? 'none set' : `\u201c${shown}\u201d`}. The Dependabot sweep never does. `
+  return `Reviews of people's PRs use your standing instructions: ${text === '' ? 'none set' : `\u201c${shown}\u201d`}. The Dependabot sweep never does. `
 }
 
 // the Now line: the saved settings and the scheduler's view, in the header indicator's words without its prefix

@@ -18,8 +18,8 @@ export type Loadable<T> = { state: 'loading' } | { state: 'error', message: stri
 
 // what the drawer is asking about: a start waiting for its Start, a stop waiting for its Stop, or a direct action on the PR waiting for its confirmation
 export type Confirm =
-  // model is the registry id the confirmation's model picker names for this run alone, undefined while none is picked. checkComments is the Self-review's box, extraOn the checkbox of a review's Special instructions box (unchecked until clicked), and extraText what was typed in that box, undefined until then: all three live here, so they last as long as this confirmation and no longer. fixPrompt is set only on a Fix session asked for from the relevancy check's prompt, which it hands over
-  | { type: 'start', kind: StartKind, runner: RunRunner, model?: string, checkComments?: boolean, extraOn?: boolean, extraText?: string, fixPrompt?: FixPromptAsk }
+  // model is the registry id the confirmation's model picker names for this run alone, undefined while none is picked. checkComments is the Self-review's box, omitStanding the checkbox that leaves the standing instructions out of this start (unchecked until clicked), extraOn the checkbox of a review's Special instructions box (unchecked until clicked), and extraText what was typed in that box, undefined until then: all four live here, so they last as long as this confirmation and no longer, and none is ever stored. fixPrompt is set only on a Fix session asked for from the relevancy check's prompt, which it hands over
+  | { type: 'start', kind: StartKind, runner: RunRunner, model?: string, checkComments?: boolean, omitStanding?: boolean, extraOn?: boolean, extraText?: string, fixPrompt?: FixPromptAsk }
   | { type: 'stop', andOpen: boolean, runId: number }
   // a re-read of the latest run's result, with everything its confirmation showed
   | { type: 'reread', runId: number, repo: string, viewer: string, headSha: string, baseRef: string }
@@ -154,6 +154,13 @@ export const defaultRunner = (option: Pick<StartOption, 'kind' | 'runners' | 'ch
 export const commentsCheckOn = (asked: { checkComments?: boolean }, option: Pick<StartOption, 'checkCommentsArgs'>): boolean =>
   asked.checkComments === true && option.checkCommentsArgs !== undefined
 
+// the standing instructions a start sends: the text its confirmation shows, only when this start offers them, they are not empty once space is trimmed, and the omit checkbox is unchecked; otherwise undefined, which sends no field and starts without them. The server takes them only while they are still the standing instructions in effect
+export const standingInstructionsSent = (asked: { omitStanding?: boolean }, option: Pick<StartOption, 'extraInstructions'>): string | undefined => {
+  if (option.extraInstructions === undefined || asked.omitStanding === true) return undefined
+  const text = option.extraInstructions.standing
+  return text.trim() === '' ? undefined : text
+}
+
 // the special instructions a start sends: the box's text, only when this start offers the box, its checkbox is checked, and the text is not empty once space is trimmed; otherwise undefined, which sends no field
 export const specialInstructionsSent = (asked: { extraOn?: boolean, extraText?: string }, option: Pick<StartOption, 'extraInstructions'>): string | undefined => {
   if (option.extraInstructions === undefined || asked.extraOn !== true) return undefined
@@ -183,6 +190,8 @@ export type StartConfirmModel = {
   secondaryNotice: string | null
   // the Self-review's box; null for a start that does not offer it
   commentsCheck: { label: string, detail: string, checked: boolean } | null
+  // a review's standing instructions from Settings, shown whole with the checkbox that omits them from this start alone; null for a start that does not offer them and while none are set
+  standing: { label: string, note: string, text: string, omit: { label: string, detail: string, checked: boolean } } | null
   // a review's Special instructions box, behind a checkbox; null for a start that does not offer it. The text is kept while the box is unchecked and hidden
   extraBox: { label: string, toggle: string, detail: string, checked: boolean, text: string } | null
   effect: string
@@ -219,7 +228,7 @@ export const fixSourcesLine = (fix: StartOption['fix']): string | null => {
   return fix.remote ? `${named}.` : `${named}; GitHub shows no request, so it addresses that report.`
 }
 
-export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headRef'>, cell: AgentCell, kind: StartKind, runner: RunRunner, checkComments = false, extraText?: string, extraOn = false, fixPrompt?: FixPromptAsk, model?: string): StartConfirmModel | null => {
+export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headRef'>, cell: AgentCell, kind: StartKind, runner: RunRunner, checkComments = false, extraText?: string, extraOn = false, fixPrompt?: FixPromptAsk, model?: string, omitStanding = false): StartConfirmModel | null => {
   const option = optionOf(cell, kind)
   if (option === undefined) return null
   // the prompt rides on a Fix session alone, as the file the flag names; the command shows the flag, never the text
@@ -237,10 +246,11 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
   const checked = commentsCheckOn({ checkComments }, option)
   const args = checked ? option.checkCommentsArgs ?? option.args : picked?.args ?? option.args
   const sent = specialInstructionsSent({ extraOn, ...(extraText === undefined ? {} : { extraText }) }, option)
-  // the command shows the flag, and never the text, when special instructions are sent or, with none sent, a standing default is set, which a start without the field runs under
+  const kept = standingInstructionsSent({ omitStanding }, option)
+  // the command shows the flag, and never the text, when standing or special instructions are sent
   const flagged = handed !== null
     ? [...args, '--extra-instructions']
-    : option.extraInstructions !== undefined && (sent !== undefined || option.extraInstructions.standing.trim() !== '') ? [...args, option.extraInstructions.flag] : args
+    : option.extraInstructions !== undefined && (sent !== undefined || kept !== undefined) ? [...args, option.extraInstructions.flag] : args
   return {
     kind,
     heading: push ? `Push fixes to ${row.headRef}?` : `${option.label} #${row.number}?`,
@@ -262,10 +272,20 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
       detail: 'Reads the PR\'s latest comments from anyone and reports which points the branch has not addressed. It changes nothing.',
       checked,
     },
+    standing: option.extraInstructions === undefined || option.extraInstructions.standing.trim() === '' ? null : {
+      label: 'Standing instructions',
+      note: 'Standing instructions are set in Settings, and this review works under them unless you omit them:',
+      text: option.extraInstructions.standing,
+      omit: {
+        label: 'Omit standing instructions',
+        detail: 'Leaves them out of this review alone, and changes nothing else. Settings keeps them for every other review.',
+        checked: omitStanding,
+      },
+    },
     extraBox: option.extraInstructions === undefined ? null : {
       label: 'Special instructions',
       toggle: 'Add special instructions for this review',
-      detail: 'For this review only. The reviewer reads them from a file, and the report does not show them unless they ask for that. Nothing is sent unless this is checked and the box has text. Unchecking hides the box and keeps what it holds. At most 2,000 characters.',
+      detail: 'For this review only, applied after any standing instructions, and they win where the two disagree. The reviewer reads them from a file, and the report does not show them unless they ask for that. Nothing is sent unless this is checked and the box has text. Unchecking hides the box and keeps what it holds. At most 2,000 characters.',
       checked: extraOn,
       text: extraText ?? '',
     },
@@ -284,14 +304,17 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
 // what the run details say of a run the owner started ahead of the queue; null for every other run, and for a run from before it was recorded
 export const jumpedLine = (jumped: boolean | undefined): string | null => jumped === true ? 'Started ahead of the queue with Start immediately (jump queue).' : null
 
-// the extra review instructions a run used, for its card and its line in the previous runs; a run without any shows nothing
-export type ExtraLine = { term: string, from: string, text: string }
+// the instructions a run used, for its card and its line in the previous runs: one line each for its standing and its special instructions, in the order its file has them, and nothing for a run without any
+export type ExtraLine = { kind: 'standing' | 'special' | 'relevancy', term: string, text: string }
 
 // a Fix session started from the relevancy check's prompt ran under that prompt, which its line names
-export const extraLine = (extra: AgentCell['extraInstructions']): ExtraLine | null => {
-  if (extra === null) return null
-  if (extra.source === 'relevancy') return { term: 'Fix prompt', from: 'from the relevancy check', text: extra.text }
-  return { term: 'Extra instructions', from: extra.source === 'default' ? 'from Settings' : 'typed for this run', text: extra.text }
+export const extraLines = (extra: AgentCell['extraInstructions']): ExtraLine[] => {
+  if (extra === null) return []
+  if (extra.source === 'relevancy') return [{ kind: 'relevancy', term: 'Fix prompt, from the relevancy check', text: extra.text }]
+  return [
+    ...(extra.standing === null ? [] : [{ kind: 'standing' as const, term: 'Standing instructions', text: extra.standing }]),
+    ...(extra.special === null ? [] : [{ kind: 'special' as const, term: 'Special instructions', text: extra.special }]),
+  ]
 }
 
 // the roles and models a run recorded (section 8 of DESIGN.md, Launching runs, Recording the models): one line, with a flag for a role the pinned fallback replaced and for a review that ended degraded; a run from before they were recorded reads as not recorded
@@ -362,7 +385,7 @@ export const newestNote = (steps: readonly StepSlot[], command: string | null = 
 }
 
 export type RunningModel = {
-  extra: ExtraLine | null
+  extra: ExtraLine[]
   models: ModelsLine
   // whether the run was started ahead of the queue, in words; null when it was not
   jumped: string | null
@@ -386,21 +409,21 @@ export const runningModel = (row: Pick<OpenRow, 'headOid'>, cell: AgentCell): Ru
     steps,
     stepsName: stepsName(steps),
     note: newestNote(cell.steps, cell.command),
-    extra: extraLine(cell.extraInstructions),
+    extra: extraLines(cell.extraInstructions),
     models: modelsLine(cell.recorded),
     jumped: jumpedLine(cell.jumped),
   }
 }
 
 // a review waiting for a slot under the cap on concurrent reviews: what waits and why, with no steps or timer, since nothing runs yet
-export type QueuedModel = { label: string, tandem: boolean, runnerLabel: string, note: string, extra: ExtraLine | null }
+export type QueuedModel = { label: string, tandem: boolean, runnerLabel: string, note: string, extra: ExtraLine[] }
 
 export const queuedModel = (cell: AgentCell): QueuedModel => ({
   label: cell.label,
   tandem: cell.tandem,
   runnerLabel: cell.runner === null ? 'its runner' : runnerLabels[cell.runner],
   note: 'Waiting for a review slot: it starts by itself when an earlier review or sweep ends, in the order it was queued.',
-  extra: extraLine(cell.extraInstructions),
+  extra: extraLines(cell.extraInstructions),
 })
 
 // the stop confirmation: what stops and what stays behind
@@ -561,13 +584,13 @@ export const storedAskModel = (row: Pick<OpenRow, 'number' | 'title'>, cell: Age
   }
 }
 
-export type WaitingModel = { question: string, resume: string | null, copyName: string, extra: ExtraLine | null, models: ModelsLine, jumped: string | null }
+export type WaitingModel = { question: string, resume: string | null, copyName: string, extra: ExtraLine[], models: ModelsLine, jumped: string | null }
 
 export const waitingModel = (cell: AgentCell, number: number): WaitingModel => ({
   question: cell.question ?? 'The run stopped to ask a question but did not record it. Open its session to see it.',
   resume: cell.resume,
   copyName: `Copy resume command for #${number}`,
-  extra: extraLine(cell.extraInstructions),
+  extra: extraLines(cell.extraInstructions),
   models: modelsLine(cell.recorded),
   jumped: jumpedLine(cell.jumped),
 })
@@ -727,7 +750,7 @@ export const commitModel = (commit: string | null, repo: string | undefined, hea
 }
 
 export type ResultModel = {
-  extra: ExtraLine | null
+  extra: ExtraLine[]
   models: ModelsLine
   // whether the run was started ahead of the queue, in words; null when it was not
   jumped: string | null
@@ -853,7 +876,7 @@ export const resultModel = (cell: AgentCell, number: number, headOid: string, of
   ready: readyPointer(cell.text, offers),
   notPosted: isBlockedPost(cell.result) ? 'Review done, post not made: a permission check refused the post before it ran, so nothing reached GitHub.' : null,
   report: blockedReport(cell.result),
-  extra: extraLine(cell.extraInstructions),
+  extra: extraLines(cell.extraInstructions),
   models: modelsLine(cell.recorded),
   jumped: jumpedLine(cell.jumped),
 })
@@ -871,7 +894,7 @@ export const cardKind = (cell: AgentCell): CardKind => {
 }
 
 // previous runs: a compact line each
-export type RunRow = { id: number, label: string, runner: string, text: string, tone: Tone, startedAt: string, cost: string | null, extra: ExtraLine | null, models: ModelsLine, jumped: string | null }
+export type RunRow = { id: number, label: string, runner: string, text: string, tone: Tone, startedAt: string, cost: string | null, extra: ExtraLine[], models: ModelsLine, jumped: string | null }
 
 const failureShort: Readonly<Record<string, string>> = {
   badResult: 'bad result',
@@ -958,7 +981,7 @@ export const runRows = (runs: readonly RunView[], shownId: number | null): RunRo
     ...runText(run),
     startedAt: run.startedAt,
     cost: formatCost(run.costUsd),
-    extra: extraLine(run.extraInstructions),
+    extra: extraLines(run.extraInstructions),
     models: modelsLine(run.models),
     jumped: jumpedLine(run.jumped),
   }))
@@ -1171,7 +1194,7 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
   // the read-only form has no Stop, so a run still going there is a line of its history
   const card = closed !== null && (kind === 'queued' || kind === 'running') ? 'none' : kind
   const act = closed === null
-  const startAsk = confirm?.type === 'start' && cell !== null ? startConfirmModel(row, cell, confirm.kind, confirm.runner, confirm.checkComments, confirm.extraText, confirm.extraOn, confirm.fixPrompt, confirm.model) : null
+  const startAsk = confirm?.type === 'start' && cell !== null ? startConfirmModel(row, cell, confirm.kind, confirm.runner, confirm.checkComments, confirm.extraText, confirm.extraOn, confirm.fixPrompt, confirm.model, confirm.omitStanding) : null
   const runs = input.runs
   const reports = input.reports
   return {

@@ -502,12 +502,12 @@ test('Posts as follows the Viewing as field as typed, the link moves focus only 
   })
 })
 
-test('the instructions reference line follows the Extra review instructions field and links to it', async () => {
+test('the instructions reference line follows the Standing instructions field and links to it', async () => {
   await withCard(config(), async (page) => {
     const line = page.by('instructions-ref')
-    assert.equal(line.textContent, 'Reviews of people\'s PRs use your extra review instructions: none set. The Dependabot sweep never does. Edit in Agent')
+    assert.equal(line.textContent, 'Reviews of people\'s PRs use your standing instructions: none set. The Dependabot sweep never does. Edit in Agent')
     typeInto(page.by('f-extraReviewInstructions'), 'Skip generated files.')
-    assert.equal(line.textContent, 'Reviews of people\'s PRs use your extra review instructions: “Skip generated files.”. The Dependabot sweep never does. Edit in Agent')
+    assert.equal(line.textContent, 'Reviews of people\'s PRs use your standing instructions: “Skip generated files.”. The Dependabot sweep never does. Edit in Agent')
     line.querySelector('a')?.dispatch('click')
     assert.equal(page.focused(), 'f-extraReviewInstructions')
   })

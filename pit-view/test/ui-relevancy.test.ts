@@ -13,7 +13,7 @@ import { agentCell } from '../src/launcher.ts'
 import type { AgentCell, RunResultJson } from '../src/launcher.ts'
 import { actionConfirmModel, actionDoneText, actionHolds, actionOffers, actionRequest, closeAsk } from '../public/actionsview.ts'
 import { cellModel, doneTone, startRequest, stepTitle } from '../public/agent.ts'
-import { cardKind, confirmHolds, extraLine, resultModel, runText, startConfirmModel, startsModel, summaryOf } from '../public/drawerview.ts'
+import { cardKind, confirmHolds, extraLines, resultModel, runText, startConfirmModel, startsModel, summaryOf } from '../public/drawerview.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { openPage1, openPage2, relevancyHead, relevancyResult } from './helpers.ts'
 
@@ -179,7 +179,7 @@ test('a run rebuilt from the runs list reads the same, and a fix run started wit
   assert.deepEqual(summaryOf(result as never), { kind: 'relevancy', verdict: 'irrelevant', reason, needsUpdates: false, fixPrompt: null, base: 'main', upstream: '9999999' })
   assert.deepEqual(runText({ status: 'done', result: result as never, note: null }), { text: 'Irrelevant', tone: 'amber' })
   assert.deepEqual(runText({ status: 'done', result: relevancyResult() as never, note: null }), { text: 'Relevant', tone: 'green' })
-  assert.deepEqual(extraLine({ text: prompt, source: 'relevancy' }), { term: 'Fix prompt', from: 'from the relevancy check', text: prompt })
+  assert.deepEqual(extraLines({ text: prompt, source: 'relevancy' }), [{ kind: 'relevancy', term: 'Fix prompt, from the relevancy check', text: prompt }])
 })
 
 test('drawer.ts draws the block from the model and wires its controls to the real helpers', async () => {
@@ -191,7 +191,7 @@ test('drawer.ts draws the block from the model and wires its controls to the rea
   assert.match(copy, /await copyText\(text\)/)
   // the Fix session button asks the Fix confirmation with the prompt the block shows, and only its own Start sends anything
   assert.match(source, /askStart\('fix', \{ runId: cell\.runId, text: relevancy\.prompt\.text \}\)/)
-  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model\)/)
+  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\)\)/)
   // Close PR's box holds the comment, and what it holds is what is sent
   assert.match(source, /h\('textarea', \{ id: 'drawer-close-comment', name: 'drawer-close-comment'/)
   assert.match(source, /confirm = \{ \.\.\.confirm, comment: input\.value \}/)

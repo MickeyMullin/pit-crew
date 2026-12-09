@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { SQLInputValue, SQLOutputValue } from 'node:sqlite'
+import { readExtraInstructions } from './config.ts'
 import type { Clock, ExtraInstructions, RunRunner } from './config.ts'
 import type { RequestModels, RunModels } from './models.ts'
 import type { ClosedResult, GhErrorKind, OpenPage, RawOpenPr } from './github.ts'
@@ -464,10 +465,19 @@ const toSession = (row: Row): Session => {
   }
 }
 
+// a recorded JSON value that no longer parses reads as none, as a value of an unknown shape does
+const parseOrNull = (text: string): unknown => {
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return null
+  }
+}
+
 const toRun = (row: Row): Run => {
   const extra = strOrNull(row, 'extra_instructions')
   const models = strOrNull(row, 'models')
-  return { ...toSession(row), number: int(row, 'number'), jumped: int(row, 'jumped') === 1, resolvedByHand: int(row, 'resolved_by_hand') === 1, firstNote: strOrNull(row, 'first_note'), reportHash: strOrNull(row, 'report_hash'), postAttemptedAt: strOrNull(row, 'post_attempted_at'), headOid: strOrNull(row, 'head_oid'), extraInstructions: extra === null ? null : JSON.parse(extra) as ExtraInstructions, models: models === null ? null : JSON.parse(models) as RunModels }
+  return { ...toSession(row), number: int(row, 'number'), jumped: int(row, 'jumped') === 1, resolvedByHand: int(row, 'resolved_by_hand') === 1, firstNote: strOrNull(row, 'first_note'), reportHash: strOrNull(row, 'report_hash'), postAttemptedAt: strOrNull(row, 'post_attempted_at'), headOid: strOrNull(row, 'head_oid'), extraInstructions: extra === null ? null : readExtraInstructions(parseOrNull(extra)), models: models === null ? null : JSON.parse(models) as RunModels }
 }
 
 const toSweep = (row: Row): Sweep => {

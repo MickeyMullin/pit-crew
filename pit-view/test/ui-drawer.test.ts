@@ -12,7 +12,7 @@ import type { ReportListing } from '../src/reports.ts'
 import { postRequest, refusalText, rereadRequest, startRequest } from '../public/agent.ts'
 import type { AgentCell, RunView, StartOption, StepSlot } from '../public/agent.ts'
 import {
-  autoRunRows, cardKind, commentsCheckOn, specialInstructionsSent, commitModel, readyPointer, cellFromRun, confirmHolds, closeOnOutsidePress, drawerOpenerSelector, outsidePressCloses, rereadBound, rereadOffer, defaultRunner, drawerModel, escapeApplies, escapeTarget, focusKeySelector, latestCell, formatCost, headerModel, loadErrorText, newestNote, mayMoveFocus, noteText, optionOf, quoteAttr, refetchKeys,
+  autoRunRows, cardKind, commentsCheckOn, specialInstructionsSent, standingInstructionsSent, commitModel, readyPointer, cellFromRun, confirmHolds, closeOnOutsidePress, drawerOpenerSelector, outsidePressCloses, rereadBound, rereadOffer, defaultRunner, drawerModel, escapeApplies, escapeTarget, focusKeySelector, latestCell, formatCost, headerModel, loadErrorText, newestNote, mayMoveFocus, noteText, optionOf, quoteAttr, refetchKeys,
   queuedStopModel, reportName, reportRows, resumeReadyText, returnSelector, runRows, runText, startConfirmModel, startsModel, stepModels, stepsName, stopModel, summaryOf,
 } from '../public/drawerview.ts'
 import type { DrawerInput, Loadable } from '../public/drawerview.ts'
@@ -223,7 +223,7 @@ test('a run waiting for an answer shows the question and the resume command to c
     question: 'The tandem draft fails its checks; consolidate anyway?',
     resume: 'cd ~/dev/orbit && claude --resume 6f1c',
     copyName: 'Copy resume command for #101',
-    extra: null,
+    extra: [],
     models: { term: 'Models', text: 'not recorded', flags: [] },
     jumped: null,
   })
@@ -577,7 +577,7 @@ test('a queued run gets a card of its own: no steps or timer, a note on why it w
   assert.equal(model.card, 'queued')
   assert.equal(model.running, null)
   assert.deepEqual(model.queued, {
-    extra: null,
+    extra: [],
     label: 'Tandem re-review',
     tandem: true,
     runnerLabel: 'Claude Code',
@@ -935,7 +935,7 @@ test('a run start names the repository and viewer of the option the confirmation
   const source = await readFile(join(import.meta.dirname, '..', 'public', 'drawer.ts'), 'utf8')
   // the confirmation's signature holds every option, so a change of repository rebuilds it too
   assert.match(source, /sig: JSON\.stringify\(\[model\.starts,/)
-  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model\)\)/)
+  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\)\)\)/)
 })
 
 // an Update session's finished run: its method and why, the push, and its conflicts and checks
@@ -1413,7 +1413,7 @@ test('the box is named Special instructions, its checkbox says they are used, an
     assert.equal(box?.text, '')
     assert.equal(box?.label, 'Special instructions')
     assert.equal(box?.toggle, 'Add special instructions for this review')
-    assert.equal(box?.detail, 'For this review only. The reviewer reads them from a file, and the report does not show them unless they ask for that. Nothing is sent unless this is checked and the box has text. Unchecking hides the box and keeps what it holds. At most 2,000 characters.')
+    assert.equal(box?.detail, 'For this review only, applied after any standing instructions, and they win where the two disagree. The reviewer reads them from a file, and the report does not show them unless they ask for that. Nothing is sent unless this is checked and the box has text. Unchecking hides the box and keeps what it holds. At most 2,000 characters.')
   }
   // unchecking keeps the text: the model still holds what was typed while the box is hidden
   const hidden = drawerModel(input(offering(''), { confirm: { ...askDefault, extraOn: false, extraText: 'keep me' } })).confirm?.extraBox
@@ -1421,32 +1421,75 @@ test('the box is named Special instructions, its checkbox says they are used, an
   assert.equal(hidden?.checked, false)
 })
 
-test('a standing default is what an unchecked start runs under, so the command keeps the flag for it and the request sends no field', () => {
+// standing instructions: the confirmation shows them, and its omit checkbox, local to this confirmation, leaves them out of this start alone
+
+test('set standing instructions are noted and shown whole, with an omit checkbox that starts unchecked, and none set shows neither', () => {
+  const standing = drawerModel(input(offering('skip fixtures\nand docs'), { confirm: askDefault })).confirm?.standing
+  assert.deepEqual(standing, {
+    label: 'Standing instructions',
+    note: 'Standing instructions are set in Settings, and this review works under them unless you omit them:',
+    text: 'skip fixtures\nand docs',
+    omit: { label: 'Omit standing instructions', detail: 'Leaves them out of this review alone, and changes nothing else. Settings keeps them for every other review.', checked: false },
+  })
+  for (const empty of ['', '  \n ']) assert.equal(drawerModel(input(offering(empty), { confirm: askDefault })).confirm?.standing, null, JSON.stringify(empty))
+  assert.equal(drawerModel(input(offering('skip fixtures'), { confirm: { ...askDefault, omitStanding: true } })).confirm?.standing?.omit.checked, true)
+})
+
+// the cross product a confirmation can hold, each expected value written out: the command the runner receives, and the instruction fields the request sends
+const crossProduct: { standing: string, omit: boolean, special: string, command: string, body: Record<string, string> }[] = [
+  { standing: 'keep it small', omit: false, special: 'only auth', command: '/review-pr 101 --extra-instructions', body: { standingInstructions: 'keep it small', extraInstructions: 'only auth' } },
+  { standing: 'keep it small', omit: false, special: '', command: '/review-pr 101 --extra-instructions', body: { standingInstructions: 'keep it small' } },
+  { standing: 'keep it small', omit: true, special: 'only auth', command: '/review-pr 101 --extra-instructions', body: { extraInstructions: 'only auth' } },
+  { standing: 'keep it small', omit: true, special: '', command: '/review-pr 101', body: {} },
+  { standing: '', omit: false, special: 'only auth', command: '/review-pr 101 --extra-instructions', body: { extraInstructions: 'only auth' } },
+  { standing: '', omit: false, special: '', command: '/review-pr 101', body: {} },
+  { standing: '', omit: true, special: 'only auth', command: '/review-pr 101 --extra-instructions', body: { extraInstructions: 'only auth' } },
+  { standing: '', omit: true, special: '', command: '/review-pr 101', body: {} },
+]
+
+test('every mix of standing instructions, the omit checkbox, and special instructions gives the command and request written out for it', () => {
+  for (const { standing, omit, special, command, body } of crossProduct) {
+    const where = `standing=${JSON.stringify(standing)} omit=${omit} special=${JSON.stringify(special)}`
+    const cell = offering(standing)
+    const option = optionOf(cell, 'default') as StartOption
+    const ask = { ...askDefault, omitStanding: omit, extraOn: special !== '', extraText: special }
+    assert.equal(drawerModel(input(cell, { confirm: ask })).confirm?.command, command, where)
+    const sent = JSON.parse(startRequest(101, 'default', 'claude', option.repo, option.viewer, 't', false, specialInstructionsSent(ask, option), false, undefined, undefined, standingInstructionsSent(ask, option)).init.body ?? '{}') as Record<string, unknown>
+    assert.deepEqual(sent, { kind: 'default', runner: 'claude', repo: option.repo, viewer: option.viewer, ...body }, where)
+  }
+})
+
+test('omitting standing instructions changes nothing but them: the comments check, the runner, and the special instructions stay as they were', () => {
   const cell = offering('skip fixtures')
-  const option = optionOf(cell, 'default') as StartOption
-  const ask = { ...askDefault, extraOn: false, extraText: 'typed' }
-  assert.equal(drawerModel(input(cell, { confirm: ask })).confirm?.command, '/review-pr 101 --extra-instructions')
-  assert.equal(specialInstructionsSent(ask, option), undefined)
-  // the comments check and the box compose, the flag after it
   const checking = { ...cell, starts: cell.starts.map((entry) => entry.kind === 'default' ? { ...entry, args: ['101', '--no-post'], checkCommentsArgs: ['101', '--no-post', '--check-comments'] } : entry) }
-  assert.equal(drawerModel(input(checking, { confirm: { ...askDefault, checkComments: true, extraOn: true, extraText: 'x' } })).confirm?.command, '/review-pr 101 --no-post --check-comments --extra-instructions')
+  const kept = drawerModel(input(checking, { confirm: { ...askDefault, checkComments: true } })).confirm
+  const omitted = drawerModel(input(checking, { confirm: { ...askDefault, checkComments: true, omitStanding: true } })).confirm
+  assert.equal(kept?.command, '/review-pr 101 --no-post --check-comments --extra-instructions')
+  assert.equal(omitted?.command, '/review-pr 101 --no-post --check-comments')
+  assert.deepEqual({ ...omitted, command: '', standing: null }, { ...kept, command: '', standing: null })
+  // the comments check and the special instructions compose with the flag after both
+  assert.equal(drawerModel(input(checking, { confirm: { ...askDefault, checkComments: true, omitStanding: true, extraOn: true, extraText: 'x' } })).confirm?.command, '/review-pr 101 --no-post --check-comments --extra-instructions')
 })
 
 test('a start without the box sends no field, whatever the confirmation holds, and its body is what it always was', () => {
   const fix = optionOf(own(), 'fix') as StartOption
   assert.equal(specialInstructionsSent({ extraOn: true, extraText: 'typed' }, fix), undefined)
+  assert.equal(standingInstructionsSent({}, fix), undefined)
   assert.equal(startRequest(101, 'default', 'claude', 'octo-example/orbit', 'viewer', 't', false, undefined).init.body, '{"kind":"default","runner":"claude","repo":"octo-example/orbit","viewer":"viewer"}')
   assert.equal(startRequest(101, 'fix', 'claude', 'octo-example/orbit', 'viewer', 't', false, undefined).init.body, '{"kind":"fix","repo":"octo-example/orbit","viewer":"viewer"}')
 })
 
-test('a Fix session, an update, and a Dependabot review show no box', () => {
+test('a Fix session, an update, and a Dependabot review show no box, no standing note, and no omit checkbox, whatever Settings holds', () => {
   const fix = drawerModel(input(own(), { confirm: { ...askDefault, kind: 'fix' } })).confirm
   assert.equal(fix?.extraBox, null)
+  assert.equal(fix?.standing, null)
   assert.equal(fix?.command, '/fix-pr 101')
   const cell = idle()
   const dependabot = { ...cell, starts: cell.starts.filter((option) => option.kind === 'default').map((option) => ({ ...option, command: 'review-dependabot' })) }
-  const model = drawerModel(input(dependabot, { confirm: askDefault })).confirm
+  const model = drawerModel(input(dependabot, { confirm: { ...askDefault, extraOn: true, extraText: 'typed' } })).confirm
   assert.equal(model?.extraBox, null)
+  assert.equal(model?.standing, null)
+  assert.equal(standingInstructionsSent({}, dependabot.starts[0] as StartOption), undefined)
   assert.equal(model?.command, '/review-dependabot 101')
 })
 
@@ -1456,8 +1499,16 @@ test('the real caller builds the confirmation closed and sends through the one r
   assert.match(source, /confirm = \{ type: 'start', kind, runner: defaultRunner\(option, cell\.action\.runner\), \.\.\.\(fixPrompt === undefined \? \{\} : \{ fixPrompt \}\) \}/)
   assert.equal(source.match(/extraText:/g)?.length, 1)
   assert.equal(source.match(/extraOn:/g)?.length, 1)
-  // the request is built from the one rule
-  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model\)\)/)
+  // the omit checkbox lives only in the confirmation too: one place sets it, and a new ask leaves it out, so it opens unchecked
+  assert.equal(source.match(/omitStanding:/g)?.length, 1)
+  assert.match(source, /confirm = \{ \.\.\.confirm, omitStanding: omit\.checked \}/)
+  assert.match(source, /name: 'drawer-standing-omit'/)
+  assert.match(source, /omitStanding\.disabled = busy/)
+  // the standing text is shown whole in the confirmation, and a change to it rebuilds the confirmation while the checkbox only repaints it
+  assert.match(source, /'data-confirm': 'standing-text'/)
+  assert.match(source, /standing: model\.confirm\.standing === null \? null : \{ \.\.\.model\.confirm\.standing, omit: '' \}/)
+  // the request is built from the two rules
+  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\)\)\)/)
   // the checkbox rebuilds the confirmation (it shows or hides the box), so its state is in the signature and the text is not
   assert.match(source, /extraBox: model\.confirm\.extraBox === null \? null : model\.confirm\.extraBox\.checked/)
   assert.match(source, /name: 'drawer-extra-on'/)
@@ -1469,23 +1520,34 @@ test('the real caller builds the confirmation closed and sends through the one r
   assert.match(source, /setSelectionRange/)
 })
 
-const extraUsed = { text: 'skip fixtures\nand docs', source: 'box' } as const
+const extraUsed = { source: 'review', standing: 'keep it small', special: 'skip fixtures\nand docs' } as const
 
-test('the run details show the text used and where it came from on every card and in the previous runs, and nothing for a run without any', () => {
-  const line = { term: 'Extra instructions', from: 'typed for this run', text: 'skip fixtures\nand docs' }
-  assert.deepEqual(drawerModel(input(running({ extraInstructions: extraUsed }))).running?.extra, line)
-  assert.deepEqual(drawerModel(input(running({ extraInstructions: extraUsed, state: 'queued', status: 'queued' }))).queued?.extra, line)
-  assert.deepEqual(drawerModel(input(finished({ extraInstructions: extraUsed }))).result?.extra, line)
-  assert.deepEqual(drawerModel(input(finished({ extraInstructions: extraUsed, status: 'needsInput', question: 'Post it?', text: 'Waiting' }))).waiting?.extra, line)
-  // from Settings reads as such
-  assert.equal(drawerModel(input(finished({ extraInstructions: { text: 'x', source: 'default' } }))).result?.extra?.from, 'from Settings')
+test('the run details name standing instructions, special instructions, or both on every card and in the previous runs, and nothing for a run without any', () => {
+  const both = [
+    { kind: 'standing', term: 'Standing instructions', text: 'keep it small' },
+    { kind: 'special', term: 'Special instructions', text: 'skip fixtures\nand docs' },
+  ]
+  assert.deepEqual(drawerModel(input(running({ extraInstructions: extraUsed }))).running?.extra, both)
+  assert.deepEqual(drawerModel(input(running({ extraInstructions: extraUsed, state: 'queued', status: 'queued' }))).queued?.extra, both)
+  assert.deepEqual(drawerModel(input(finished({ extraInstructions: extraUsed }))).result?.extra, both)
+  assert.deepEqual(drawerModel(input(finished({ extraInstructions: extraUsed, status: 'needsInput', question: 'Post it?', text: 'Waiting' }))).waiting?.extra, both)
+  // one of them alone names that one
+  assert.deepEqual(drawerModel(input(finished({ extraInstructions: { source: 'review', standing: 'x', special: null } }))).result?.extra, [{ kind: 'standing', term: 'Standing instructions', text: 'x' }])
+  assert.deepEqual(drawerModel(input(finished({ extraInstructions: { source: 'review', standing: null, special: 'y' } }))).result?.extra, [{ kind: 'special', term: 'Special instructions', text: 'y' }])
   // none shows nothing
-  assert.equal(drawerModel(input(running())).running?.extra, null)
-  assert.equal(drawerModel(input(finished())).result?.extra, null)
+  assert.deepEqual(drawerModel(input(running())).running?.extra, [])
+  assert.deepEqual(drawerModel(input(finished())).result?.extra, [])
   // a previous run shows its own, and a run from before the field shows none
   const previous = { id: 3, label: 'Review', runner: 'claude', status: 'done', result: null, note: null, startedAt: ago(h), costUsd: null, resolvedByHand: false, extraInstructions: extraUsed } as unknown as RunView
   const older = { ...previous, id: 2, extraInstructions: null } as unknown as RunView
-  assert.deepEqual(runRows([previous, older], null).map((entry) => entry.extra), [line, null])
+  assert.deepEqual(runRows([previous, older], null).map((entry) => entry.extra), [both, []])
+})
+
+test('the drawer draws each line with its own label, never words that say where the text came from', async () => {
+  const source = await readFile(join(import.meta.dirname, '..', 'public', 'drawer.ts'), 'utf8')
+  assert.match(source, /extra\.map\(\(line\) => h\('p', \{ class: 'drawer-extra', 'data-extra-kind': line\.kind \}, h\('span', \{ class: 'drawer-label' \}, `\$\{line\.term\}: `\), line\.text\)\)/)
+  const view = await readFile(join(import.meta.dirname, '..', 'public', 'drawerview.ts'), 'utf8')
+  assert.doesNotMatch(view, /from Settings'|typed for this run/)
 })
 
 test('a card rebuilt from the runs list keeps the text, for a PR that left the open tables', () => {

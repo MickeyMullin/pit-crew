@@ -9,7 +9,7 @@ import { attentionOrder, isMine, selfReviewOf, viewerRequestedAt } from './deriv
 import type { OpenRow, OtherRow } from './derive.ts'
 import { fetchViewerLogin } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
-import { chooseExtraInstructions, defaultRun, gitConfigEnv, isDependabot, LaunchError, mayPost, parseResult, remoteNamesRepo, stepsOf, withExtraInstructions } from './launcher.ts'
+import { defaultRun, gitConfigEnv, isDependabot, LaunchError, mayPost, parseResult, remoteNamesRepo, reviewInstructions, stepsOf, takesExtraInstructions, withExtraInstructions } from './launcher.ts'
 import type { Launcher, LauncherFs, StartRequest } from './launcher.ts'
 import type { Poller, Timers } from './poller.ts'
 import { scanReports } from './reports.ts'
@@ -774,9 +774,9 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     return othersArgs(number, own || settings.autoReview?.post.others !== true, pr === undefined || !isDependabot(pr))
   }
 
-  // what a queued or preparing row shows of the standing extra instructions, as last read here. It decides nothing about the process: the launcher reads the default again at the spawn and settles the row, as it does for a posting switch. A sweep's arguments never come through here
+  // what a queued or preparing row shows of the standing instructions, as last read here. A scheduled start has no confirmation, so it never has special instructions or a way to omit the standing ones. It decides nothing about the process: the launcher reads the standing instructions again at the spawn and settles the row, as it does for a posting switch. A sweep's arguments never come through here, and a command that reads no such file, as a Dependabot review, passes unchanged
   const underStandingText = (request: StartRequest, settings: Config): StartRequest =>
-    withExtraInstructions(request, chooseExtraInstructions(undefined, settings.extraReviewInstructions))
+    takesExtraInstructions(request.command) ? withExtraInstructions(request, reviewInstructions(settings.extraReviewInstructions, '')) : request
 
   const queueItems = (items: readonly QueueItem[], tick: number, settings: Config, auto: AutoReviewSettings, clone: string, open: readonly RawOpenPr[]): number => {
     let refused = 0

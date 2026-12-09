@@ -415,7 +415,7 @@ const cardOf = (html: string, id: string): string => {
 
 const fieldsIn = (card: string): string[] => [...card.matchAll(/id="f-([A-Za-z]+)"/g)].map((match) => match[1] as string).filter((name, at, all) => all.indexOf(name) === at)
 
-test('the Agent card holds the Agent column switch, then Concurrent reviews, then the Clone folder, then Self-review over limit, then Extra review instructions, and none of them stays in Behavior', async () => {
+test('the Agent card holds the Agent column switch, then Concurrent reviews, then the Clone folder, then Self-review over limit, then Standing instructions, and none of them stays in Behavior', async () => {
   const html = await settingsHtml()
   const agent = cardOf(html, 'agent')
   assert.match(agent, /<h2 id="agent-heading" class="card-title">Agent<\/h2>/)
@@ -475,14 +475,17 @@ test('the Settings page sends its token with the save, which PUT /api/config req
   assert.match(source, /method: 'PUT',\n\s+headers: \{ 'Content-Type': 'application\/json', \[tokenHeader\]: readToken\(document\) \}/)
 })
 
-test('Extra review instructions is a multi-line Agent field, empty by default, that round-trips through the form as the server would store it', async () => {
+test('Standing instructions is a multi-line Agent field, empty by default, that round-trips through the form as the server would store it', async () => {
   const html = await settingsHtml()
   const agent = cardOf(html, 'agent')
-  assert.match(agent, /<label for="f-extraReviewInstructions">Extra review instructions<\/label>/)
+  assert.match(agent, /<label for="f-extraReviewInstructions">Standing instructions<\/label>/)
+  assert.doesNotMatch(html, /Extra review instructions/)
   assert.match(agent, /<textarea id="f-extraReviewInstructions" class="input"[^>]* aria-describedby="f-extraReviewInstructions-hint"/)
   assert.match(agent, /<p id="f-extraReviewInstructions-error" class="field-error" hidden><\/p>/)
   const hint = /<p id="f-extraReviewInstructions-hint" class="hint">(.*?)<\/p>/.exec(agent)?.[1] ?? ''
-  for (const words of ['every review, re-review, self-review, tandem review, and stack review', 'unattended', 'Never a Dependabot review or sweep, a Fix session, or an Update session', 'narrow what the reviewer reads', '--no-post', 'a start\'s Special instructions replace them for that run', 'the report does not show them unless they ask for that', 'At most 2,000 characters']) assert.ok(hint.includes(words), words)
+  for (const words of ['These apply to every review Pit View starts for a human-authored PR', 'a review, re-review, self-review, tandem review, or stack review, started by hand or unattended', 'separate from the <code>pit-crew</code> prompts', 'a box that omits them from that review alone', 'its Special instructions apply after them and win where the two disagree', 'Never a Dependabot review or sweep, a Fix session, or an Update session', 'narrow what the reviewer reads', '--no-post', 'the report does not show them unless they ask for that', 'At most 2,000 characters']) assert.ok(hint.includes(words), words)
+  // Special instructions no longer replace them
+  assert.doesNotMatch(hint, /replace/)
   assert.equal(formOf(defaultConfig()).extraReviewInstructions, '')
   const form = formOf()
   form.extraReviewInstructions = ' skip fixtures\r\n/review-pr 9 --approve\n'
@@ -1047,10 +1050,10 @@ test('the Posts as line follows the viewer field as typed, the empty viewer read
   assert.equal(inertPostNote('dependabot'), 'Dependabot PRs is not ticked under What to review, so no scheduled sweep runs to post.')
 })
 
-test('the instructions reference line names the extra review instructions, or says none are set, and the sweep never uses them', () => {
-  assert.equal(instructionsLine(''), 'Reviews of people\'s PRs use your extra review instructions: none set. The Dependabot sweep never does. ')
+test('the instructions reference line names the standing instructions, or says none are set, and the sweep never uses them', () => {
+  assert.equal(instructionsLine(''), 'Reviews of people\'s PRs use your standing instructions: none set. The Dependabot sweep never does. ')
   assert.equal(instructionsLine('  \n '), instructionsLine(''))
-  assert.equal(instructionsLine('Skip generated files.'), 'Reviews of people\'s PRs use your extra review instructions: \u201cSkip generated files.\u201d. The Dependabot sweep never does. ')
+  assert.equal(instructionsLine('Skip generated files.'), 'Reviews of people\'s PRs use your standing instructions: \u201cSkip generated files.\u201d. The Dependabot sweep never does. ')
   assert.match(instructionsLine('x'.repeat(80)), new RegExp(`\u201c${'x'.repeat(60)}\u2026\u201d`))
 })
 

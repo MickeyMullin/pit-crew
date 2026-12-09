@@ -199,15 +199,15 @@ export const tokenHeader = 'X-Pit-View-Token'
 
 export type RunRequest = { url: string, init: { method: 'POST', headers: Record<string, string>, body?: string } }
 
-// a Fix session names no runner: it runs with Claude only, which the server picks. A start also names the repository and viewer the confirmation showed, so the server refuses it when either is no longer the one in effect. The comments check and the jump are named only when they are on, a model only when the confirmation's picker names one, and a Fix session's relevancy prompt only when it was started from the prompt, so every other start's body stays as it was
+// a Fix session names no runner: it runs with Claude only, which the server picks. A start also names the repository and viewer the confirmation showed, so the server refuses it when either is no longer the one in effect. The comments check and the jump are named only when they are on, the standing instructions only when the confirmation showed them and they were not omitted, the special instructions only when they were typed and checked, a model only when the confirmation's picker names one, and a Fix session's relevancy prompt only when it was started from the prompt, so every other start's body stays as it was
 export type FixPromptAsk = { runId: number, text: string }
 
-export const startRequest = (number: number, kind: StartKind, runner: RunRunner, repo: string, viewer: string, token: string, checkComments = false, extraInstructions?: string, jump = false, fixPrompt?: FixPromptAsk, model?: string): RunRequest => ({
+export const startRequest = (number: number, kind: StartKind, runner: RunRunner, repo: string, viewer: string, token: string, checkComments = false, extraInstructions?: string, jump = false, fixPrompt?: FixPromptAsk, model?: string, standingInstructions?: string): RunRequest => ({
   url: `/api/prs/${number}/runs`,
   init: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [tokenHeader]: token },
-    body: JSON.stringify(kind === 'fix' ? { kind, repo, viewer, ...(fixPrompt === undefined ? {} : { fixPrompt: { runId: fixPrompt.runId, text: fixPrompt.text } }) } : { kind, runner, repo, viewer, ...(model === undefined ? {} : { model }), ...(checkComments ? { checkComments } : {}), ...(extraInstructions === undefined ? {} : { extraInstructions }), ...(jump ? { jump } : {}) }),
+    body: JSON.stringify(kind === 'fix' ? { kind, repo, viewer, ...(fixPrompt === undefined ? {} : { fixPrompt: { runId: fixPrompt.runId, text: fixPrompt.text } }) } : { kind, runner, repo, viewer, ...(model === undefined ? {} : { model }), ...(checkComments ? { checkComments } : {}), ...(standingInstructions === undefined ? {} : { standingInstructions }), ...(extraInstructions === undefined ? {} : { extraInstructions }), ...(jump ? { jump } : {}) }),
   },
 })
 
