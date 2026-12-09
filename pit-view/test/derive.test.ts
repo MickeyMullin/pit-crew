@@ -214,7 +214,7 @@ test('pips skip the author\'s own comments and dismissed reviews', async () => {
   })
   assert.deepEqual(reviewerPips(pr, config), [])
   // and so the PR still needs its first review
-  assert.equal(deriveMerge(pr, []).state, 'needsReview')
+  assert.equal(deriveMerge(pr, [], true).state, 'needsReview')
 })
 
 test('issue chips come in their fixed order with counts', async () => {
@@ -270,15 +270,15 @@ test('merge states follow the table in section 5', async () => {
   assert.deepEqual(await merge(112), { state: 'blocked', label: 'Blocked' })
   // a null review decision with a review is still waiting for approval
   const pr = variant(find(await page2(), 116), { reviewDecision: null })
-  assert.equal(deriveMerge(pr, deriveIssues(pr)).state, 'needsApproval')
+  assert.equal(deriveMerge(pr, deriveIssues(pr), true).state, 'needsApproval')
 })
 
 test('an approved PR whose mergeability GitHub has not computed is checking, not blocked', async () => {
   const approved = variant(find(await page1(), 102), { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' })
-  assert.deepEqual(deriveMerge(approved, deriveIssues(approved)), { state: 'checking', label: 'Checking' })
+  assert.deepEqual(deriveMerge(approved, deriveIssues(approved), true), { state: 'checking', label: 'Checking' })
   // a chip still blocks it, and no reviews still means it needs one
   const running = withContexts(approved, [checkRun('Unit tests', 'IN_PROGRESS', null)])
-  assert.equal(deriveMerge(running, deriveIssues(running)).state, 'blocked')
+  assert.equal(deriveMerge(running, deriveIssues(running), true).state, 'blocked')
   assert.equal((await row(113)).merge.state, 'needsReview')
 })
 
@@ -319,15 +319,15 @@ test('a merge is offered for an approved, conflict-free PR when GitHub would all
   const offered = (patch: Partial<RawOpenPr>): boolean => {
     const pr = variant(base, patch)
     const issues = deriveIssues(pr)
-    return offersMerge(pr, deriveMerge(pr, issues), issues, true)
+    return offersMerge(pr, deriveMerge(pr, issues, true), issues, true)
   }
   assert.equal(offered({}), true)
   assert.equal(offered({ mergeStateStatus: 'HAS_HOOKS' }), true)
-  assert.equal(deriveMerge(variant(base, { mergeStateStatus: 'HAS_HOOKS' }), []).state, 'ready')
+  assert.equal(deriveMerge(variant(base, { mergeStateStatus: 'HAS_HOOKS' }), [], true).state, 'ready')
   assert.equal(offered({ mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }), true)
   // an approved PR that is waiting on GitHub still groups as Ready to merge, so the offer follows the group
   const checking = variant(base, { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' })
-  assert.equal(mineGroupAndStage(checking, deriveMerge(checking, deriveIssues(checking))).group, 'readyToMerge')
+  assert.equal(mineGroupAndStage(checking, deriveMerge(checking, deriveIssues(checking), true)).group, 'readyToMerge')
   for (const status of ['UNSTABLE', 'BEHIND', 'BLOCKED'] as const) assert.equal(offered({ mergeStateStatus: status }), false, status)
   assert.equal(offered({ mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }), false)
   assert.equal(offered({ mergeable: 'CONFLICTING', mergeStateStatus: 'HAS_HOOKS' }), false)
@@ -337,7 +337,7 @@ test('a merge is offered for an approved, conflict-free PR when GitHub would all
   assert.equal(offered({ reviewDecision: 'CHANGES_REQUESTED', mergeStateStatus: 'HAS_HOOKS' }), false)
   // a failing check shows its chip and blocks the PR whatever else holds
   const failing = withContexts(variant(base, { mergeStateStatus: 'UNKNOWN', mergeable: 'UNKNOWN' }), [checkRun('Unit tests', 'COMPLETED', 'FAILURE')])
-  assert.equal(offersMerge(failing, deriveMerge(failing, deriveIssues(failing)), deriveIssues(failing), true), false)
+  assert.equal(offersMerge(failing, deriveMerge(failing, deriveIssues(failing), true), deriveIssues(failing), true), false)
 })
 
 test('mine groups and stages', async () => {

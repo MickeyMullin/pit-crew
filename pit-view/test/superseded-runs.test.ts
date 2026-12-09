@@ -169,11 +169,11 @@ test('pure rules: a superseded run neither keeps an approved, clean PR out of Re
   const approved = { reviewDecision: 'APPROVED', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE' } as Partial<RawOpenPr>
   const groupOf = (pr: RawOpenPr): string | null => {
     const issues = deriveIssues(pr)
-    return otherGroup(pr, issues, deriveMerge(pr, issues), config)
+    return otherGroup(pr, issues, deriveMerge(pr, issues, true), config)
   }
   for (const nodes of [[...oldContexts(), ...newGreen()], [...newGreen(), ...oldContexts()]]) {
     const ready = await reviewable(nodes, approved)
-    assert.equal(deriveMerge(ready, deriveIssues(ready)).state, 'ready')
+    assert.equal(deriveMerge(ready, deriveIssues(ready), true).state, 'ready')
     assert.equal(groupOf(ready), 'readyToMerge')
     // requested of the viewer, with only the superseded run failing: the viewer's move
     assert.equal(groupOf(await reviewable(nodes)), 'yourMove')
@@ -181,13 +181,13 @@ test('pure rules: a superseded run neither keeps an approved, clean PR out of Re
   for (const nodes of [[...oldContexts(), ...newFailing()], [...newFailing(), ...oldContexts()]]) {
     // the new run failing for real withholds Ready to merge, but CI is no prerequisite for a review, so the requested PR is the viewer's move, approved or not
     const failing = await reviewable(nodes, approved)
-    assert.equal(deriveMerge(failing, deriveIssues(failing)).state, 'blocked')
+    assert.equal(deriveMerge(failing, deriveIssues(failing), true).state, 'blocked')
     assert.equal(groupOf(failing), 'yourMove')
     assert.equal(groupOf(await reviewable(nodes)), 'yourMove')
   }
   // the new run still going withholds Merge without waiting on the author
   const running = await reviewable([...oldContexts(), ...newRunning()], approved)
-  assert.notEqual(deriveMerge(running, deriveIssues(running)).state, 'ready')
+  assert.notEqual(deriveMerge(running, deriveIssues(running), true).state, 'ready')
   assert.notEqual(groupOf(running), 'waitingOnAuthor')
 })
 

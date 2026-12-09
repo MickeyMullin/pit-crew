@@ -463,10 +463,18 @@ export const deriveIssues = (pr: RawOpenPr): Issue[] => {
 
 // merge state
 
-export const deriveMerge = (pr: RawOpenPr, issues: readonly Issue[]): MergeState => {
+// whether the PR is approved as its merge state reads it. On the primary branch that is GitHub's decision alone, APPROVED. On any other base (a feature or release branch, or a stacked PR's parent), where GitHub usually reports no decision because no rule there requires a review, an empty decision is approved too when a counted reviewer approved and no counted reviewer's latest approving or change-requesting review requests changes. REVIEW_REQUIRED and CHANGES_REQUESTED are never approved
+export const isApprovedForMerge = (pr: RawOpenPr, primaryBase: boolean): boolean => {
+  if (pr.reviewDecision === 'APPROVED') return true
+  if (primaryBase || pr.reviewDecision !== null) return false
+  const reviews = countedReviews(pr)
+  return reviews.some((review) => review.state === 'APPROVED') && !reviews.some((review) => review.state === 'CHANGES_REQUESTED')
+}
+
+export const deriveMerge = (pr: RawOpenPr, issues: readonly Issue[], primaryBase: boolean): MergeState => {
   if (pr.isDraft) return { state: 'draft', label: '—' }
   // the rule in public/mergeoffer.ts comes first: an approved PR with no chip that withholds Merge reads Ready on CLEAN or HAS_HOOKS, and Checking on UNKNOWN, since GitHub computes mergeability lazily, often only once asked, and the next cycle reads it
-  const offerable = offerableMergeState(pr, issues)
+  const offerable = offerableMergeState(pr, isApprovedForMerge(pr, primaryBase), issues)
   if (offerable === 'ready') return { state: 'ready', label: 'Ready' }
   if (offerable === 'checking') return { state: 'checking', label: 'Checking' }
   // UNSTABLE reads Blocked whatever the reviews, so it never reaches the no-chip labels below
@@ -514,9 +522,9 @@ const changesRequestedBy = (pr: RawOpenPr, config: Config): ChangesRequestedBy |
   return { login, alias: aliasOf(login, config), at: review.submittedAt, anchor: databaseAnchor('review', review.databaseId) }
 }
 
-// ready to merge: merge state ready, or approved with no chip that withholds Merge while GitHub is still checking mergeability (after a restart or a base branch move), so it is not dropped for a cycle; its merge state stays checking, so the row still says the merge is unconfirmed
-const groupsAsReady = (pr: RawOpenPr, merge: MergeState): boolean =>
-  merge.state === 'ready' || (merge.state === 'checking' && pr.reviewDecision === 'APPROVED')
+// ready to merge: merge state ready, or checking, which deriveMerge gives only an approved PR (isApprovedForMerge, so on a base other than the primary branch approval may come from its counted reviews) with no chip that withholds Merge while GitHub is still checking mergeability (after a restart or a base branch move), so it is not dropped for a cycle; its merge state stays checking, so the row still says the merge is unconfirmed
+const groupsAsReady = (merge: MergeState): boolean =>
+  merge.state === 'ready' || merge.state === 'checking'
 
 // the server's side of the Merge offer: the page's rule (mergeOfferedTo in public/mergeoffer.ts) applied to the row this PR derives to, as the viewer's own (a Mine row and its group) or as a bot's (an Others' row in the bots group), so the two cannot disagree. A PR that is not approved, and an unstable, behind, blocked, dirty, or draft one, never reads Ready or Checking, so it is never offered; a bot's PR that reads Checking is not offered either; a stack or release target is not the primary branch
 export const offersMerge = (pr: RawOpenPr, merge: MergeState, issues: readonly Issue[], primaryBase: boolean, author: MergeAuthor = 'viewer'): boolean =>
@@ -526,7 +534,7 @@ export const offersMerge = (pr: RawOpenPr, merge: MergeState, issues: readonly I
 export const otherGroup = (pr: RawOpenPr, issues: readonly Issue[], merge: MergeState, config: Config): OtherGroup | null => {
   if (isBotLogin(pr.author?.login, config)) return 'bots'
   if (pr.isDraft) return null
-  if (groupsAsReady(pr, merge)) return 'readyToMerge'
+  if (groupsAsReady(merge)) return 'readyToMerge'
   const has = (kind: IssueKind): boolean => issues.some((issue) => issue.kind === kind)
   // Conflicts here is the chip's own old test, mergeable CONFLICTING: the Conflicts chip a DIRTY status raises, like Behind and Blocked by GitHub, moves no Others row
   // CI is not a prerequisite for a review: CI failing and CI not run show as chips and in Merge state, and move no Others row
@@ -545,7 +553,7 @@ export const mineGroupAndStage = (pr: RawOpenPr, merge: MergeState): { group: Mi
     const response = changesResponse(pr)
     return response === null ? { group: 'changesRequested', stage: 'changesRequested' } : { group: 'awaitingReview', stage: response }
   }
-  if (groupsAsReady(pr, merge)) return { group: 'readyToMerge', stage: 'approved' }
+  if (groupsAsReady(merge)) return { group: 'readyToMerge', stage: 'approved' }
   return { group: 'awaitingReview', stage: pr.reviewDecision === 'APPROVED' ? 'approved' : 'awaitingReview' }
 }
 
@@ -819,7 +827,7 @@ const prBase = (pr: RawOpenPr, ctx: DeriveContext, stacks: ReadonlyMap<number, S
 // one open PR as a Mine or Others' row; null for rows hidden in v1 (others' drafts)
 export const deriveOpenRow = (pr: RawOpenPr, ctx: DeriveContext, stacks: ReadonlyMap<number, Stack>, defaultBranch: string | null = null, basedOn: ReadonlyMap<number, BasedOn> = new Map()): OpenRow | null => {
   const issues = deriveIssues(pr)
-  const merge = deriveMerge(pr, issues)
+  const merge = deriveMerge(pr, issues, isPrimaryBase(pr.baseRefName, defaultBranch))
   if (isMine(pr, ctx.config)) {
     return {
       ...prBase(pr, ctx, stacks, basedOn, issues, merge, defaultBranch),
@@ -921,14 +929,15 @@ export const deriveClosedRow = (pr: RawClosedPr, config: Config): ClosedRow => (
 // what the cache last held of a PR while it was open, for the read-only drawer on a Closed row: the closed search reads none of it. asOf is when it was last read open
 export type LastReadings = { headRef: string, baseRef: string, headSha: string, asOf: string, reviewers: Reviewer[], ci: CiReading, merge: MergeState }
 
-export const deriveLastReadings = (pr: RawOpenPr, asOf: string, config: Config): LastReadings => ({
+// defaultBranch is the repository's, as the cache holds it, so the merge state reads the base as the open row did
+export const deriveLastReadings = (pr: RawOpenPr, asOf: string, config: Config, defaultBranch: string | null): LastReadings => ({
   headRef: pr.headRefName,
   baseRef: pr.baseRefName,
   headSha: pr.headRefOid,
   asOf,
   reviewers: reviewerPips(pr, config),
   ci: ciStateOf(pr),
-  merge: deriveMerge(pr, deriveIssues(pr)),
+  merge: deriveMerge(pr, deriveIssues(pr), isPrimaryBase(pr.baseRefName, defaultBranch)),
 })
 
 // splits the closed search into Today and Yesterday, newest first; search order is not closedAt order

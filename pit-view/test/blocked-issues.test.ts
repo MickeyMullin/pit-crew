@@ -150,12 +150,12 @@ test('a PR that is not blocked gains no status chip: needs approval, needs revie
   const base = await fixture(102)
   const reviewed = variant(base, { reviewDecision: 'REVIEW_REQUIRED', mergeStateStatus: 'BEHIND' }, green)
   assert.deepEqual(deriveIssues(reviewed), [])
-  assert.equal(deriveMerge(reviewed, deriveIssues(reviewed)).state, 'needsApproval')
+  assert.equal(deriveMerge(reviewed, deriveIssues(reviewed), true).state, 'needsApproval')
   const unreviewed = variant(base, { reviewDecision: 'APPROVED', mergeStateStatus: 'BEHIND' }, green)
   unreviewed.latestReviews = { nodes: [] }
   unreviewed.latestOpinionatedReviews = { nodes: [] }
   assert.deepEqual(deriveIssues(unreviewed), [])
-  assert.equal(deriveMerge(unreviewed, []).state, 'needsReview')
+  assert.equal(deriveMerge(unreviewed, [], true).state, 'needsReview')
   for (const status of ['CLEAN', 'HAS_HOOKS', 'UNKNOWN'] as const) assert.deepEqual(deriveIssues(variant(base, { mergeStateStatus: status }, green)), [], status)
   assert.deepEqual(deriveIssues(variant(base, { isDraft: true, mergeStateStatus: 'BLOCKED' }, green)), [])
 })
@@ -164,7 +164,7 @@ test('the Merge offer, on the page and on the server, still withholds Merge from
   const pr = await fixture(120)
   const [row] = derive([pr]) as MineRow[]
   assert.equal(mergeOffered(row!), false)
-  assert.equal(offersMerge(pr, deriveMerge(pr, deriveIssues(pr)), deriveIssues(pr), true), false)
+  assert.equal(offersMerge(pr, deriveMerge(pr, deriveIssues(pr), true), deriveIssues(pr), true), false)
   const refusal = mergeRefusal(120, pr, 'main')
   assert.ok(refusal)
   assert.match(refusal.message, /Blocked \(Behind main\)/)
@@ -215,7 +215,7 @@ test('an approved DIRTY PR whose review is asked of the viewer stays in Your mov
   const asked = variant(base, { reviewDecision: 'APPROVED', mergeStateStatus: 'DIRTY', mergeable: 'MERGEABLE', reviewRequests: { nodes: [{ requestedReviewer: { __typename: 'User', login: scenario.viewer } }] } } as Partial<RawOpenPr>, green)
   const issues = deriveIssues(asked)
   assert.deepEqual(issues.map((issue) => issue.kind), ['conflicts'])
-  const merge = deriveMerge(asked, issues)
+  const merge = deriveMerge(asked, issues, true)
   assert.equal(otherGroup(asked, issues, merge, config), 'yourMove')
   const [row] = derive([asked]) as OtherRow[]
   assert.equal(row!.section, 'others')

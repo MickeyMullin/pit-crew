@@ -8,9 +8,9 @@ const withholdingIssues: readonly IssueKind[] = ['changesRequested', 'conflicts'
 
 const carries = (issues: readonly Pick<Issue, 'kind'>[], kinds: readonly IssueKind[]): boolean => issues.some((issue) => kinds.includes(issue.kind))
 
-// the states of a PR the rule admits, read before anything else about its merge state. Ready when GitHub's answer is mergeable, Checking when GitHub has not finished computing it (the server's live read before the write refuses if it is still unknown), and null otherwise. UNSTABLE, GitHub's status for a mergeable PR whose failing or pending checks are not required, is one of those others: it reads Blocked and offers no Merge. The review decision comes first, so no merge status can read Ready without an approval, and only a chip that withholds can stop it, so CI not run cannot turn an UNKNOWN PR into a Blocked one
-export const offerableMergeState = (pr: Pick<RawOpenPr, 'reviewDecision' | 'mergeStateStatus'>, issues: readonly Pick<Issue, 'kind'>[]): 'ready' | 'checking' | null => {
-  if (pr.reviewDecision !== 'APPROVED' || carries(issues, withholdingIssues)) return null
+// the states of a PR the rule admits, read before anything else about its merge state. Ready when GitHub's answer is mergeable, Checking when GitHub has not finished computing it (the server's live read before the write refuses if it is still unknown), and null otherwise. UNSTABLE, GitHub's status for a mergeable PR whose failing or pending checks are not required, is one of those others: it reads Blocked and offers no Merge. Approval comes first, so no merge status can read Ready without it, and only a chip that withholds can stop it, so CI not run cannot turn an UNKNOWN PR into a Blocked one. approved is the caller's base-aware reading (isApprovedForMerge in src/derive.ts): GitHub's APPROVED on the primary branch, where alone Merge is offered
+export const offerableMergeState = (pr: Pick<RawOpenPr, 'mergeStateStatus'>, approved: boolean, issues: readonly Pick<Issue, 'kind'>[]): 'ready' | 'checking' | null => {
+  if (!approved || carries(issues, withholdingIssues)) return null
   if (pr.mergeStateStatus === 'CLEAN' || pr.mergeStateStatus === 'HAS_HOOKS') return 'ready'
   return pr.mergeStateStatus === 'UNKNOWN' ? 'checking' : null
 }

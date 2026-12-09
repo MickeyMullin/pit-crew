@@ -927,11 +927,11 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     json(res, 200, await listPrReports(reportsFolder(), prNumber(raw)))
   }
 
-  // what the cache last held of one PR, for the read-only drawer on a Closed row: a read of the cache alone, which asks GitHub nothing. null when the cache holds nothing of it
+  // what the cache last held of one PR, for the read-only drawer on a Closed row: a read of the cache alone, which asks GitHub nothing. null when the cache holds nothing of it. The cached default branch lets the merge state read the PR's base as its open row did
   const serveLast = (res: ServerResponse, raw: string): void => {
     const config = effective()
     const held = cache.readPr(config.repo, prNumber(raw))
-    json(res, 200, { last: held === null ? null : deriveLastReadings(held.pr, held.lastSeenAt, config) })
+    json(res, 200, { last: held === null ? null : deriveLastReadings(held.pr, held.lastSeenAt, config, cache.readView(config.repo).defaultBranch) })
   }
 
   // one report as rendered HTML and as raw Markdown; never anything outside reportsDir

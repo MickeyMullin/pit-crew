@@ -63,11 +63,11 @@ export class ActionError extends Error {
 // why a merge of this cached PR is not allowed, or null when it is: the page's rule (mergeOfferedTo in public/mergeoffer.ts) applied to the row the PR derives to, for the viewer's own PR or a bot's, then the primary-branch check, so the page offers Merge exactly when this allows it
 export const mergeRefusal = (number: number, pr: RawOpenPr, defaultBranch: string | null, author: MergeAuthor = 'viewer'): ActionError | null => {
   const issues = deriveIssues(pr)
-  const merge = deriveMerge(pr, issues)
+  const primary = isPrimaryBase(pr.baseRefName, defaultBranch)
+  const merge = deriveMerge(pr, issues, primary)
   if (merge.state === 'draft') {
     return new ActionError('notAllowed', author === 'bot' ? `#${number} is a draft; Pit View merges a bot's PR only once it is not a draft` : `#${number} is a draft; mark it ready for review before merging`)
   }
-  const primary = isPrimaryBase(pr.baseRefName, defaultBranch)
   if (!offersMerge(pr, merge, issues, primary, author)) {
     if (!primary && offersMerge(pr, merge, issues, true, author)) {
       return new ActionError('notAllowed', `#${number} targets ${pr.baseRefName}, not the primary branch (${defaultBranch ?? 'master or main'}); Pit View merges only into the primary branch`)
