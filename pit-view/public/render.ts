@@ -16,7 +16,7 @@ import {
   othersIssueOptions, othersMergeOptions, outcomeOptions, selfReviewOptions, shownText, statusOptions,
 } from './filters.ts'
 import type { Arrangement, ClosedRangeKey, Controls, TileKey } from './filters.ts'
-import { formatAge, shortSha } from './format.ts'
+import { formatAge } from './format.ts'
 import { emptyMessage, hiddenHits, highlighted, hitsLine, matchesPage, searchTerms } from './pagesearch.ts'
 import { safeHref } from './safeurl.ts'
 import { countRunsInFlight, openRows } from './state.ts'
@@ -170,13 +170,6 @@ const renderTiles = (frame: Frame, actions: Actions): void => {
   }))
 }
 
-const selfReviewPhrase = (row: MineRow): string => {
-  const self = row.selfReview
-  if (self.state === 'current') return 'your self-review is current'
-  if (self.state === 'stale') return `your self-review is stale (${shortSha(self.reviewedOid ?? '')}, head is ${shortSha(self.headOid)})`
-  return 'no self-review yet'
-}
-
 // the red call-out above Mine: announced as an alert only when it first appears, never per patch
 const renderBanner = (frame: Frame, terms: readonly string[]): void => {
   const slot = byId('mine-banner')
@@ -198,18 +191,17 @@ const renderBanner = (frame: Frame, terms: readonly string[]): void => {
   const entries = rows.map((row): Part => {
     const who = row.changesRequested?.alias ?? 'A reviewer'
     const age = row.changesRequested === null ? null : formatAge(row.changesRequested.at, frame.nowMs)
-    const phrase = selfReviewPhrase(row)
     // the Fix session sits beside Open agent while the row offers one, available or not
     const fix = fixStart(row.agent) !== null
     const hits = hiddenHits(terms, row, { tickets: true, alias: false })
     const reviewHref = changesRequestedHref(row.changesRequested?.anchor, frame.view.repo, row.number, row.url)
     return {
       key: `pr-${row.number}`,
-      sig: JSON.stringify([who, age, row.url, reviewHref, row.title, phrase, fix, terms, hits]),
+      sig: JSON.stringify([who, age, row.url, reviewHref, row.title, fix, terms, hits]),
       build: () => h('li', { class: 'banner-entry' },
         h('span', { class: 'banner-text' },
           h('span', { class: 'banner-lead' }, `${who} requested changes on `, h('a', { ...newTab, href: safeHref(row.url) }, highlighted(`#${row.number}`, terms)), age === null ? '' : ` · ${age} ago`),
-          h('span', { class: 'banner-detail' }, highlighted(row.title, terms), ` · ${phrase}`, hitsLine(hits, terms))),
+          h('span', { class: 'banner-detail' }, highlighted(row.title, terms), hitsLine(hits, terms))),
         h('span', { class: 'banner-actions' },
           h('button', {
             type: 'button',

@@ -72,12 +72,15 @@ test('Mine filters: status group, issues by kind or none, self-review state, and
   assert.ok(ready.every((row) => row.merge.state === 'ready') && ready.length > 0)
   assert.ok(notReady.every((row) => row.merge.state !== 'ready') && notReady.length > 0)
   assert.equal(ready.length + notReady.length, mine.length)
-  // self-review: each state picks only its own rows
+  // self-review: each state picks only the rows whose Review cell shows it, which is only while they have no reviewer
   const states = ['current', 'stale', 'none'] as const
-  const varied = mine.map((row, index) => ({ ...row, selfReview: { ...row.selfReview, state: states[index % 3]! } }))
+  const varied = mine.flatMap((row, index) => [
+    { ...row, selfReview: { ...row.selfReview, state: states[index % 3]! } },
+    { ...row, number: row.number + 1000, reviewers: [], selfReview: { ...row.selfReview, state: states[index % 3]! } },
+  ])
   for (const state of states) {
     const picked = varied.filter(mineFilter({ selfReview: state }))
-    assert.ok(picked.length > 0 && picked.every((row) => row.selfReview.state === state))
+    assert.ok(picked.length > 0 && picked.every((row) => row.selfReview.state === state && row.reviewers.length === 0))
   }
   // filters combine with and
   const both = mine.filter(mineFilter({ merge: 'notReady', query: String(changes[0]!.number), issues: 'changesRequested' }))
@@ -143,9 +146,11 @@ test('sort keys put rows in the order section 6 gives, and ties keep attention o
   // review on Mine: changes requested, awaiting, approved, draft
   const stages = (['draft', 'approved', 'awaitingReview', 'changesRequested'] as const).map((stage, index) => ({ ...base, number: index, stage }))
   assert.deepEqual(sortedBy(stages, mineSortValues.review).map((row) => row.stage), ['changesRequested', 'awaitingReview', 'approved', 'draft'])
-  // self-review: stale, none, current
-  const selves = (['current', 'none', 'stale'] as const).map((state) => ({ ...base, selfReview: { ...base.selfReview, state } }))
-  assert.deepEqual(sortedBy(selves, mineSortValues.selfReview).map((row) => row.selfReview.state), ['stale', 'none', 'current'])
+  // inside a stage, the shown self-review: stale, none, current, then a row whose reviewers hide it; there is no Self-review sort
+  const selves = (['current', 'none', 'stale'] as const).map((state) => ({ ...base, reviewers: [], selfReview: { ...base.selfReview, state } }))
+  const hidden = { ...base, reviewers: [{ login: 'lee-park', alias: 'Lee', initials: 'LE', color: null, avatarUrl: null, state: 'requested' as const }], selfReview: { ...base.selfReview, state: 'stale' as const } }
+  assert.deepEqual(sortedBy([hidden, ...selves], mineSortValues.review).map((row) => [row.reviewers.length, row.selfReview.state]), [[0, 'stale'], [0, 'none'], [0, 'current'], [1, 'stale']])
+  assert.equal('selfReview' in mineSortValues, false)
   // merge: ready, needs review (and approval), blocked, draft
   const merges = (['draft', 'blocked', 'needsApproval', 'ready', 'needsReview'] as const).map((state) => ({ ...base, merge: { state, label: state } }))
   assert.deepEqual(sortedBy(merges, mineSortValues.merge).map((row) => row.merge.state), ['ready', 'needsApproval', 'needsReview', 'blocked', 'draft'])
