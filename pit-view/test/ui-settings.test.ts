@@ -128,9 +128,25 @@ test('only the settings the poller refreshes for start a refresh', () => {
   assert.equal(needsRefresh(before, { ...before, people: [] }), true)
 })
 
-test('the refresh interval offers 60 seconds, 2 minutes and 5 minutes, smallest first, with 5 minutes the default', () => {
-  assert.deepEqual(refreshChoices.map((choice) => [choice.value, choice.label]), [[60, '60 seconds'], [120, '2 minutes'], [300, '5 minutes (default)']])
+test('the refresh interval offers 60 seconds, 2 minutes, 5 minutes, and 15 minutes, smallest first, with 5 minutes the default', () => {
+  assert.deepEqual(refreshChoices.map((choice) => [choice.value, choice.label]), [[60, '60 seconds'], [120, '2 minutes'], [300, '5 minutes (default)'], [900, '15 minutes']])
   assert.equal(defaultConfig().refreshSeconds, 300)
+  // every choice is one the server accepts
+  for (const choice of refreshChoices) assert.equal(validateConfig({ ...defaultConfig(), refreshSeconds: choice.value }).refreshSeconds, choice.value)
+})
+
+test('a saved refresh interval of 15 minutes reaches the form and is saved back as 900', () => {
+  // saved as the server keeps it, through the same config check
+  const saved = validateConfig({ ...sample(), refreshSeconds: 900 })
+  const form = formOf(saved)
+  assert.equal(form.refreshSeconds, 900)
+  assert.equal(isDirty(form, saved), false)
+  assert.equal(toConfig(form, saved).refreshSeconds, 900)
+  assert.deepEqual(validateForm(form), [])
+  // and back from 15 minutes to 60 seconds is an unsaved change
+  form.refreshSeconds = 60
+  assert.equal(isDirty(form, saved), true)
+  assert.equal(toConfig(form, saved).refreshSeconds, 60)
 })
 
 test('idle minutes edit as text: whole minutes, 0 for never, in the range the server accepts', () => {
@@ -258,7 +274,7 @@ test('the server\'s refusals land on the field they name, and the rest stay with
   const form = formOf()
   const config = sample()
   const place = (bad: unknown) => serverError(refusal(bad), form)
-  assert.deepEqual(place({ ...config, refreshSeconds: 10 }), { field: 'refreshSeconds', message: 'Must be one of 60, 120, 300.' })
+  assert.deepEqual(place({ ...config, refreshSeconds: 10 }), { field: 'refreshSeconds', message: 'Must be one of 60, 120, 300, 900.' })
   assert.deepEqual(place({ ...config, repo: 'orbit' }), { field: 'repo', message: 'Must look like owner/name.' })
   const people = config.people.map((person) => ({ ...person }))
   people[2]!.avatar = '/elsewhere/priya.png'

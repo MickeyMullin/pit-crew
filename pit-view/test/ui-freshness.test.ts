@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { openCache } from '../src/cache.ts'
-import { defaultConfig } from '../src/config.ts'
+import { defaultConfig, validateConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import type { OpenRow, RowRefresh } from '../src/derive.ts'
 import { createGh } from '../src/github.ts'
@@ -35,10 +35,10 @@ const switchable = () => {
   return { runner: fake.runner, set: (next: typeof mode) => { mode = next } }
 }
 
-const harness = () => {
+const harness = (settings: Partial<Config> = {}) => {
   const time = fakeTime()
   const gh = switchable()
-  const config = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer })
+  const config = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, ...settings })
   const poller = createPoller({
     cache: openCache({ path: ':memory:', clock: time.clock }),
     gh: createGh(gh.runner),
@@ -172,6 +172,27 @@ test('a pending row mutes its age only past the interval; a paused page mutes ol
   assert.equal(rowMarker(row(at), finished, live(base + 60 * minute)), null)
   // stale wins over paused
   assert.deepEqual(rowMarker(row(at, 'stale'), finished, paused(base + minute)), { kind: 'stale', tip: 'cached 10:00 AM, refresh failed' })
+})
+
+test('at a refreshSeconds of 900 a row counts as old only after 15 minutes, and the banner retries every 15m', async () => {
+  const at = '2026-10-26T14:00:00Z'
+  const base = Date.parse(at)
+  const running: Pick<Sync, 'cycle' | 'refreshSeconds'> = { refreshSeconds: 900, cycle: { id: 3, trigger: 'interval', state: 'running', startedAt: '2026-10-26T14:20:00Z', finishedAt: null, error: null, errorKind: null, prsUpdated: 0, prsTotal: null } }
+  const finished: Pick<Sync, 'cycle' | 'refreshSeconds'> = { refreshSeconds: 900, cycle: { id: 3, trigger: 'interval', state: 'finished', startedAt: at, finishedAt: at, error: null, errorKind: null, prsUpdated: 18, prsTotal: 18 } }
+  // ten minutes is old at 300 but not at 900
+  assert.equal(rowMarker(row(at), running, live(base + 10 * minute)), null)
+  assert.equal(rowMarker(row(at), finished, paused(base + 10 * minute)), null)
+  assert.equal(rowMarker(row(at), finished, paused(base + 15 * minute)), null)
+  // past fifteen minutes it is
+  assert.deepEqual(rowMarker(row(at), running, live(base + 16 * minute)), { kind: 'muted', tip: 'cached 10:00 AM, refreshing' })
+  assert.deepEqual(rowMarker(row(at), finished, paused(base + 16 * minute)), { kind: 'muted', tip: 'cached 10:00 AM, paused' })
+
+  // the banner and the header read the interval from a poller configured with a 900 the config check accepts
+  const { time, gh, cycle } = harness(validateConfig({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, refreshSeconds: 900 }))
+  gh.set('down')
+  const view = await cycle()
+  assert.equal(view.sync.refreshSeconds, 900)
+  assert.equal(offlineBanner(view.sync, live(time.clock.now()))?.detail, 'Retrying every 15m.')
 })
 
 test('a refreshing cycle after a failure hides the banner and reads refreshing until it ends', async () => {

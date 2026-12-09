@@ -114,7 +114,7 @@ export type Config = {
   viewer: string
   people: Person[]
   tickets: TicketSystem[]
-  refreshSeconds: 60 | 120 | 300
+  refreshSeconds: 60 | 120 | 300 | 900
   // a page with no user activity for this long stops counting as active; 0 means never
   idleMinutes: number
   todayStartsAt: 'local' | 'utc'
@@ -461,7 +461,7 @@ export const validateConfig = (input: unknown): Config => {
     viewer: str(input, 'viewer', 'config').trim(),
     people: list(input, 'people', 'config').map(toPerson),
     tickets: list(input, 'tickets', 'config').map(toTicketSystem),
-    refreshSeconds: oneOf(input, 'refreshSeconds', [60, 120, 300], 'config'),
+    refreshSeconds: oneOf(input, 'refreshSeconds', [60, 120, 300, 900], 'config'),
     idleMinutes: idleMinutes(input, 'config'),
     todayStartsAt: oneOf(input, 'todayStartsAt', ['local', 'utc'], 'config'),
     bots: list(input, 'bots', 'config').map((bot) => typeof bot === 'string' ? bot : fail('config.bots must hold strings')),

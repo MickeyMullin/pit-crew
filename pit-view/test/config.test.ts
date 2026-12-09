@@ -225,7 +225,7 @@ test('validateConfig names the offending setting', () => {
   const cases: [Record<string, unknown>, RegExp][] = [
     [{ ...base, colour: 'blue' }, /config\.colour is not a known setting/],
     [{ ...base, repo: 'just-a-name' }, /owner\/name/],
-    [{ ...base, refreshSeconds: 30 }, /refreshSeconds must be one of 60, 120, 300/],
+    [{ ...base, refreshSeconds: 30 }, /refreshSeconds must be one of 60, 120, 300, 900$/],
     [{ ...base, todayStartsAt: 'noon' }, /todayStartsAt/],
     [{ ...base, bots: ['dependabot', 7] }, /bots must hold strings/],
     [{ ...base, showAgentColumn: 'yes' }, /showAgentColumn must be true or false/],
@@ -278,6 +278,30 @@ test('saveConfig creates the folder, writes formatted JSON and round-trips', asy
     assert.ok(text.endsWith('}\n'))
     assert.ok(text.includes('\n  "repo": "Port-City/meridian",\n'))
     assert.deepEqual(await loadConfig({ file, viewerLogin: noViewer }), config)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('refreshSeconds accepts 60, 120, 300, and 900, and nothing else', () => {
+  for (const seconds of [60, 120, 300, 900]) assert.equal(validateConfig({ ...defaultConfig(), refreshSeconds: seconds }).refreshSeconds, seconds)
+  for (const seconds of [0, 30, 90, 180, 600, 899, 901, 1800, 3600, -900, 900.5, '900', null]) {
+    assert.throws(() => validateConfig({ ...defaultConfig(), refreshSeconds: seconds }), (error: unknown) => {
+      assert.ok(error instanceof ConfigError)
+      assert.equal(error.message, 'config.refreshSeconds must be one of 60, 120, 300, 900')
+      return true
+    }, String(seconds))
+  }
+})
+
+test('a refreshSeconds of 900 saves to the file and loads back as 900', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const file = join(dir, 'config.json')
+    await saveConfig(file, { ...defaultConfig(), viewer: 'someone', refreshSeconds: 900 })
+    assert.equal(JSON.parse(await readFile(file, 'utf8')).refreshSeconds, 900)
+    assert.equal((await readConfig(file)).refreshSeconds, 900)
+    assert.equal((await loadConfig({ file, viewerLogin: noViewer })).refreshSeconds, 900)
   } finally {
     await cleanup()
   }

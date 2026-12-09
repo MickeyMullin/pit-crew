@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { openCache } from '../src/cache.ts'
 import { createClients } from '../src/clients.ts'
-import { defaultConfig } from '../src/config.ts'
+import { defaultConfig, validateConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import type { ClosedView, Counts, MineRow, OpenRow, Tiles } from '../src/derive.ts'
 import { createGh } from '../src/github.ts'
@@ -280,6 +280,63 @@ test('interval cycles run every refreshSeconds while a client is active, counted
   time.advance(300 * second)
   await poller.idle()
   assert.deepEqual(triggers(cache), ['active', 'manual', 'interval', 'interval'])
+  assertConsecutive(patches)
+})
+
+test('a refreshSeconds of 900 runs the interval cycle 15 minutes after the last start, and not before', async () => {
+  // the config the poller reads is one the config check accepts, so this fails if 900 is ever refused
+  const { time, poller, patches, cache } = harness({ config: validateConfig({ ...baseConfig(), refreshSeconds: 900 }) })
+  poller.setActive(1, true)
+  await poller.idle()
+  const t0 = Date.parse(scenario.now)
+  // 15 minutes, written out: 900,000 ms after the active cycle's start
+  assert.equal(patches[patches.length - 1]?.sync?.ui.nextCycleAt, new Date(t0 + 900_000).toISOString().replace('.000Z', 'Z'))
+  assert.equal(patches[patches.length - 1]?.sync?.refreshSeconds, 900)
+
+  // five minutes, then one second short of fifteen: still only the active cycle
+  time.advance(5 * minute)
+  await poller.idle()
+  assert.deepEqual(triggers(cache), ['active'])
+  time.advance(10 * minute - second)
+  await poller.idle()
+  assert.deepEqual(triggers(cache), ['active'])
+  // at fifteen minutes the interval cycle runs, and the next one is fifteen minutes after it
+  time.advance(second)
+  await poller.idle()
+  assert.deepEqual(triggers(cache), ['active', 'interval'])
+  assert.equal(patches[patches.length - 1]?.sync?.ui.nextCycleAt, new Date(t0 + 1_800_000).toISOString().replace('.000Z', 'Z'))
+  assertConsecutive(patches)
+})
+
+test('a saved change from 5 minutes to 15 minutes moves the pending interval cycle to 15 minutes after the last start', async () => {
+  const { time, poller, patches, settings, cache } = harness()
+  poller.setActive(1, true)
+  await poller.idle()
+  const t0 = Date.parse(scenario.now)
+  assert.equal(patches[patches.length - 1]?.sync?.ui.nextCycleAt, new Date(t0 + 300_000).toISOString().replace('.000Z', 'Z'))
+
+  // two minutes in, the setting becomes 900: the schedule keeps counting from the same start
+  time.advance(2 * minute)
+  const before = settings.current
+  settings.current = validateConfig({ ...before, refreshSeconds: 900 })
+  const from = patches.length
+  await poller.configChanged(before)
+  await poller.idle()
+  assert.equal(patches[from]?.sync?.refreshSeconds, 900)
+  assert.equal(patches[from]?.sync?.ui.nextCycleAt, new Date(t0 + 900_000).toISOString().replace('.000Z', 'Z'))
+  // an interval change starts no cycle of its own
+  assert.deepEqual(triggers(cache), ['active'])
+
+  // the old five-minute mark passes with no cycle, and the fifteen-minute one brings it
+  time.advance(3 * minute)
+  await poller.idle()
+  assert.deepEqual(triggers(cache), ['active'])
+  time.advance(10 * minute - second)
+  await poller.idle()
+  assert.deepEqual(triggers(cache), ['active'])
+  time.advance(second)
+  await poller.idle()
+  assert.deepEqual(triggers(cache), ['active', 'interval'])
   assertConsecutive(patches)
 })
 
