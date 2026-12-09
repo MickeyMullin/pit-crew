@@ -32,6 +32,12 @@
   "reportsDir": "~/agents/output",
   "density": "comfortable",
   "timeFormat": "12h",
+  "actionsWorkflows": [
+    "Deploy Main to Dev",
+    "Apply Azure Infrastructure",
+    "Deploy Version to QA",
+    "Promote Tested QA Digests to Production"
+  ],
   "showAgentColumn": false,
   "maxConcurrentReviews": 2,
   "selfReviewOverCap": false,

@@ -64,7 +64,7 @@ export const regroup = (
   }
 }
 
-// one patch onto a view: removed and upserted rows by number, closed replaced when present, tiles, counts, sync, and sweeps replaced whole, repo and viewer only when a config change sent them
+// one patch onto a view: removed and upserted rows by number, closed replaced when present, tiles, counts, sync, sweeps, and the Actions section's workflows replaced whole, repo and viewer only when a config change sent them
 export const applyPatch = (view: View, patch: Patch): View => {
   const rows = new Map(openRows(view).map((row) => [row.number, row]))
   for (const number of patch.removed) rows.delete(number)
@@ -83,6 +83,8 @@ export const applyPatch = (view: View, patch: Patch): View => {
     closed: patch.closed ?? view.closed,
     // sent whole when a sweep or its start text changed
     sweeps: patch.sweeps ?? view.sweeps,
+    // sent whole when the Actions section changed
+    workflows: patch.workflows ?? view.workflows,
     ...regroup(view, [...rows.values()]),
   }
 }

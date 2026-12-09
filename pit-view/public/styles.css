@@ -1154,6 +1154,54 @@ button {
   min-width: 1000px;
 }
 
+/* the Actions section: one table of the configured workflows' runs, a latest success indented under a failed latest */
+.prs-workflows {
+  min-width: 1000px;
+}
+
+.prs-workflows th:nth-child(1) {
+  width: 24%;
+}
+
+.prs-workflows th:nth-child(2) {
+  width: 13%;
+}
+
+.prs-workflows th:nth-child(3) {
+  width: 12%;
+}
+
+.prs-workflows th:nth-child(4) {
+  width: 17%;
+}
+
+.prs-workflows th:nth-child(5) {
+  width: 14%;
+}
+
+.prs-workflows th:nth-child(6) {
+  width: 20%;
+}
+
+.prs-workflows td {
+  overflow-wrap: anywhere;
+}
+
+.prs td.workflow-sub {
+  padding-left: 32px;
+  color: var(--muted);
+}
+
+.workflow-row-sub td {
+  border-top-color: transparent;
+}
+
+.workflow-detail {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+}
+
 .prs th,
 .prs td {
   padding: var(--row-pad) 6px;

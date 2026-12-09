@@ -6,14 +6,16 @@ import type { SQLInputValue, SQLOutputValue } from 'node:sqlite'
 import type { Clock, ExtraInstructions, RunRunner } from './config.ts'
 import type { RequestModels, RunModels } from './models.ts'
 import type { ClosedResult, GhErrorKind, OpenPage, RawOpenPr } from './github.ts'
+import { readWorkflowsSnapshot, workflowsFormat } from './workflows.ts'
+import type { WorkflowsSnapshot } from './workflows.ts'
 import type { RunResultJson, StepSlot } from './launcher.ts'
 import type { ReportVerdict } from './reports.ts'
 
 // why a run was queued (section 10 of DESIGN.md, What qualifies)
 export type QueueReason = 'requested' | 'new' | 'pushed' | 'selfReview' | 'dependabot'
 
-// bump on any schema change; an older cache file's GitHub tables are dropped and rebuilt, since they hold nothing GitHub cannot give back. runs and sweeps are the exception: they survive a rebuild, and a change to their columns needs a migration of its own (version 5 added runs.steps with ALTER TABLE). Version 6 added latestOpinionatedReviews to the open-PR query: a cached row written before it lacks the field, and the rebuild empties prs so no such row is derived. Version 7 added the sweeps table and changed no GitHub table. Version 10 added the database ids of timeline comments and reviews to the open-PR query, which the Last activity links read, so the GitHub tables are rebuilt again. Version 11 added runs.report_hash and runs.post_attempted_at, for Post it, and changed no GitHub table. Version 12 added the database id of the latest reviews to the open-PR query, which the Changes requested links read, so the GitHub tables are rebuilt again. Version 13 added GitHub's stack marker (stack and stackEntry) to the open-PR query, which the stack chip, the Review stack start, and the stack report lookup read in place of the base-branch guess, so the GitHub tables are rebuilt again. Version 14 added the ticks table and auto-review's columns on runs and sweeps (origin, tick, reason, queued_at, posting, and worktree on both, and head_oid on runs), changing no GitHub table; a row from before it reads as a manual run. Version 15 added runs.extra_instructions, the extra review instructions a run used and where they came from, and changed no GitHub table; a row from before it reads as having none. Version 16 added the workflow run's identity (databaseId, createdAt, and runAttempt, and the workflow's databaseId) to the check runs of the open-PR query, which the CI readings use to drop a superseded run, so the GitHub tables are rebuilt again. Version 17 added runs.models, the roles and models a run used, and changed no GitHub table; a row from before it reads as not recorded. Version 18 added sweeps.row_reports and sweeps.post_attempts, for the post button on a sweep's rows, and changed no GitHub table; a sweep from before it reads as having no row's report recorded and no post begun, so none of its rows is offered. Version 19 added the post_marks table, one mark per PR for a post from Pit View that was begun and whose outcome is not known, and changed no GitHub table. Version 20 added the posted_heads table, every head of a PR that a post is on record at, and changed no GitHub table; a cache from before it has its runs' and sweeps' posts carried forward: a post begun and never recorded marks its PR, and a post on record is on record at its heads, or marks its PR when a head it is about cannot be established. Version 21 added the description's last edit time and its latest edit's editor (lastEditedAt and userContentEdits) to the open-PR query, which the Waiting on author, Re-review, stage, and Last activity rules read, so the GitHub tables are rebuilt again and a row without them reads as no edit. Version 22 added runs.jumped, whether the owner started the run ahead of the queue with Start immediately (jump queue), and changed no GitHub table; a row from before it reads as not started that way. Version 23 added the notifications table, what reached the notifier in the days it keeps, and changed no GitHub table. Version 24 added the reports table, every review, self-review, and fix report Pit View has stored with the drafts of a tandem, and the report_sweeps table, when the weekly sweep of the reports ran, and changed no GitHub table. Version 25 added report_sweeps.repo, the repository each sweep swept, whose own last sweep decides when its next is due, and changed no GitHub table; a sweep from before it, which only a build of version 24 could have recorded, reads as no repository's, so each repository's next finished cycle sweeps. Version 25 also makes reports_by_closed again on (repo, pr_closed_at), since an earlier build of version 24 made it on pr_closed_at alone
-export const schemaVersion = 25
+// bump on any schema change; an older cache file's GitHub tables are dropped and rebuilt, since they hold nothing GitHub cannot give back. runs and sweeps are the exception: they survive a rebuild, and a change to their columns needs a migration of its own (version 5 added runs.steps with ALTER TABLE). Version 6 added latestOpinionatedReviews to the open-PR query: a cached row written before it lacks the field, and the rebuild empties prs so no such row is derived. Version 7 added the sweeps table and changed no GitHub table. Version 10 added the database ids of timeline comments and reviews to the open-PR query, which the Last activity links read, so the GitHub tables are rebuilt again. Version 11 added runs.report_hash and runs.post_attempted_at, for Post it, and changed no GitHub table. Version 12 added the database id of the latest reviews to the open-PR query, which the Changes requested links read, so the GitHub tables are rebuilt again. Version 13 added GitHub's stack marker (stack and stackEntry) to the open-PR query, which the stack chip, the Review stack start, and the stack report lookup read in place of the base-branch guess, so the GitHub tables are rebuilt again. Version 14 added the ticks table and auto-review's columns on runs and sweeps (origin, tick, reason, queued_at, posting, and worktree on both, and head_oid on runs), changing no GitHub table; a row from before it reads as a manual run. Version 15 added runs.extra_instructions, the extra review instructions a run used and where they came from, and changed no GitHub table; a row from before it reads as having none. Version 16 added the workflow run's identity (databaseId, createdAt, and runAttempt, and the workflow's databaseId) to the check runs of the open-PR query, which the CI readings use to drop a superseded run, so the GitHub tables are rebuilt again. Version 17 added runs.models, the roles and models a run used, and changed no GitHub table; a row from before it reads as not recorded. Version 18 added sweeps.row_reports and sweeps.post_attempts, for the post button on a sweep's rows, and changed no GitHub table; a sweep from before it reads as having no row's report recorded and no post begun, so none of its rows is offered. Version 19 added the post_marks table, one mark per PR for a post from Pit View that was begun and whose outcome is not known, and changed no GitHub table. Version 20 added the posted_heads table, every head of a PR that a post is on record at, and changed no GitHub table; a cache from before it has its runs' and sweeps' posts carried forward: a post begun and never recorded marks its PR, and a post on record is on record at its heads, or marks its PR when a head it is about cannot be established. Version 21 added the description's last edit time and its latest edit's editor (lastEditedAt and userContentEdits) to the open-PR query, which the Waiting on author, Re-review, stage, and Last activity rules read, so the GitHub tables are rebuilt again and a row without them reads as no edit. Version 22 added runs.jumped, whether the owner started the run ahead of the queue with Start immediately (jump queue), and changed no GitHub table; a row from before it reads as not started that way. Version 23 added the notifications table, what reached the notifier in the days it keeps, and changed no GitHub table. Version 24 added the reports table, every review, self-review, and fix report Pit View has stored with the drafts of a tandem, and the report_sweeps table, when the weekly sweep of the reports ran, and changed no GitHub table. Version 25 added report_sweeps.repo, the repository each sweep swept, whose own last sweep decides when its next is due, and changed no GitHub table; a sweep from before it, which only a build of version 24 could have recorded, reads as no repository's, so each repository's next finished cycle sweeps. Version 25 also makes reports_by_closed again on (repo, pr_closed_at), since an earlier build of version 24 made it on pr_closed_at alone. Version 26 added the workflow_runs table, the Actions section's runs of the configured workflows, one snapshot per repository; it is a GitHub table, so a rebuild drops it with the others, but it changed none of them, so a cache at version 21 or later keeps them and only gains it, empty, which reads as nothing fetched until the next cycle
+export const schemaVersion = 26
 
 // the version that added posted_heads, from before which the migration carries the runs' and sweeps' posts forward
 const postedHeadsVersion = 20
@@ -89,6 +91,9 @@ export type CachedView = {
   closed: CachedClosed | null
   sections: { open: SectionFreshness, closed: SectionFreshness }
 }
+
+// the Actions section's runs as the cache holds them for one repository: the snapshot the latest cycle that read it wrote, null when none has or the one stored is of another format, and the section's freshness by the same rule as Closed's
+export type CachedWorkflows = { snapshot: WorkflowsSnapshot | null, cycle: number | null, freshness: SectionFreshness }
 
 export type FinishResult = {
   cycle: Cycle
@@ -207,6 +212,10 @@ export type Cache = {
   // a null error marks the cycle successful; one that reached the last page of the open list also removes the PRs absent from it and sets the repo's floor
   finishCycle: (cycleId: number, error?: string | null, errorKind?: CycleErrorKind | null) => FinishResult
   readView: (repo: string) => CachedView
+  // the Actions section (section 3 of DESIGN.md, Workflow runs): a cycle's snapshot replaces the repository's whole and clears its error; a failed read keeps the snapshot and records why, for the section's freshness
+  writeWorkflows: (cycleId: number, snapshot: WorkflowsSnapshot) => void
+  recordWorkflowsError: (cycleId: number, error: string, kind: CycleErrorKind) => void
+  readWorkflows: (repo: string) => CachedWorkflows
   // one PR as the cache last held it, open or closed; null when it holds none, or no longer does
   readPr: (repo: string, number: number) => CachedPr | null
   cycle: (id: number) => Cycle | null
@@ -292,6 +301,11 @@ const schema = [
   'CREATE INDEX snapshots_by_kind ON snapshots (repo, kind, ok, id)',
   'CREATE TABLE prs (repo TEXT NOT NULL, number INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN (\'open\', \'closed\')), updated_at TEXT NOT NULL, head_oid TEXT NOT NULL, fetched_at TEXT NOT NULL, cycle INTEGER NOT NULL, last_seen_at TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (repo, number))',
   'CREATE INDEX prs_by_state ON prs (repo, state)',
+]
+
+// a GitHub table, dropped with the others on a rebuild, and made whenever it is missing (version 26), so a cache at version 21 or later gains it without losing the others. format is workflowsFormat when the payload was written; error and error_cycle are the latest failed read's, cleared by the next good one
+const workflowRunsSchema = [
+  'CREATE TABLE IF NOT EXISTS workflow_runs (repo TEXT PRIMARY KEY, cycle INTEGER, fetched_at TEXT, format INTEGER, payload TEXT, error TEXT, error_kind TEXT, error_cycle INTEGER)',
 ]
 
 // kept across rebuilds: no status CHECK, so phase 4's queued and skipped need no rebuild
@@ -415,7 +429,7 @@ const autoColumns: readonly (readonly [string, string])[] = [
   ['worktree', 'TEXT'],
 ]
 
-const tables = ['meta', 'cycles', 'snapshots', 'prs']
+const tables = ['meta', 'cycles', 'snapshots', 'prs', 'workflow_runs']
 
 type Row = Record<string, SQLOutputValue>
 type Params = Record<string, SQLInputValue>
@@ -741,6 +755,8 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
       // version 25 added report_sweeps.repo; a sweep a build of version 24 recorded reads as no repository's, which sweeps nothing
       const reportSweepColumns = db.prepare('PRAGMA table_info(report_sweeps)').all().map((column) => String(column.name))
       if (!reportSweepColumns.includes('repo')) db.exec('ALTER TABLE report_sweeps ADD COLUMN repo TEXT NOT NULL DEFAULT \'\'')
+      // version 26 added workflow_runs, a GitHub table: made here when a rebuild above dropped it or the cache predates it
+      for (const statement of workflowRunsSchema) db.exec(statement)
       setMeta('schemaVersion', schemaVersion)
     })
   }
@@ -1013,6 +1029,38 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     }
   }
 
+  const writeWorkflows = (cycleId: number, snapshot: WorkflowsSnapshot): void => transaction(() => {
+    const { repo } = requireRunning(cycleId)
+    run('INSERT INTO workflow_runs (repo, cycle, fetched_at, format, payload, error, error_kind, error_cycle) VALUES ($repo, $cycle, $at, $format, $payload, NULL, NULL, NULL) ON CONFLICT (repo) DO UPDATE SET cycle = excluded.cycle, fetched_at = excluded.fetched_at, format = excluded.format, payload = excluded.payload, error = NULL, error_kind = NULL, error_cycle = NULL', {
+      repo, cycle: cycleId, at: now(), format: workflowsFormat, payload: JSON.stringify(snapshot),
+    })
+  })
+
+  const recordWorkflowsError = (cycleId: number, error: string, kind: CycleErrorKind): void => {
+    const { repo } = requireRunning(cycleId)
+    run('INSERT INTO workflow_runs (repo, error, error_kind, error_cycle) VALUES ($repo, $error, $kind, $cycle) ON CONFLICT (repo) DO UPDATE SET error = excluded.error, error_kind = excluded.error_kind, error_cycle = excluded.error_cycle', { repo, error, kind, cycle: cycleId })
+  }
+
+  // a payload of another format, or one that does not parse, reads as nothing fetched, so the section waits for the next cycle rather than showing what this build cannot read
+  const readWorkflows = (repo: string): CachedWorkflows => {
+    const latest = latestCycle(repo)
+    const row = get('SELECT * FROM workflow_runs WHERE repo = $repo', { repo })
+    let snapshot: WorkflowsSnapshot | null = null
+    if (row !== undefined && intOrNull(row, 'format') === workflowsFormat && strOrNull(row, 'payload') !== null) {
+      try {
+        snapshot = readWorkflowsSnapshot(JSON.parse(str(row, 'payload')))
+      } catch {
+        snapshot = null
+      }
+    }
+    const cycle = snapshot === null || row === undefined ? null : intOrNull(row, 'cycle')
+    const fetchedAt = snapshot === null || row === undefined ? null : strOrNull(row, 'fetched_at')
+    // its own failed read in the latest cycle says why; otherwise the latest cycle's failure, then its own last one
+    const ownError = row === undefined ? null : strOrNull(row, 'error')
+    const error = row !== undefined && latest !== null && intOrNull(row, 'error_cycle') === latest.id ? ownError : latest?.error ?? ownError
+    return { snapshot, cycle, freshness: sectionFreshness(snapshot !== null, cycle, fetchedAt, latest, error) }
+  }
+
   const getRun = (id: number): Run | null => {
     const row = get('SELECT * FROM runs WHERE id = $id', { id })
     return row === undefined ? null : toRun(row)
@@ -1239,6 +1287,9 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     recordError,
     finishCycle,
     readView,
+    writeWorkflows,
+    recordWorkflowsError,
+    readWorkflows,
     readPr,
     cycle,
     latestCycle,
