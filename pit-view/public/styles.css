@@ -2087,6 +2087,31 @@ button.agent:hover {
   gap: 8px;
 }
 
+/* a start confirmation's Cancel and Start: first in it, left-aligned, and pinned to the top of the
+   drawer's scrolling body while the rest of a tall confirmation scrolls under it, until the
+   confirmation's own end scrolls past. The padding, taken back by the negative margin so the
+   unpinned layout is unchanged, is the confirmation's own background around the buttons, so
+   nothing that scrolls under them shows through */
+.confirm-actions-top {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  justify-content: flex-start;
+  margin-block: -8px;
+  padding-block: 8px;
+  background: inherit;
+}
+
+/* nothing under the pinned row is ever scrolled in behind it: a control that takes focus (by Tab,
+   a click, or the page) or is scrolled into view stops the row's height below the drawer's top.
+   The drawers keep --confirm-actions-height measured (trackBarHeight in public/sticky.ts), since
+   the row wraps at narrow widths; the fallback is its one-line height. The row and its buttons
+   are left out, so scrolling the row itself into view needs no room above it */
+.confirm:has(> .confirm-actions-top) > :not(.confirm-actions-top),
+.confirm:has(> .confirm-actions-top) > :not(.confirm-actions-top) * {
+  scroll-margin-top: calc(var(--confirm-actions-height, 48px) + 8px);
+}
+
 /* a start that pushes to the PR's branch (the Fix session): amber throughout, a warning mark in
    its heading, a plain line about the push, and a Start in the caution fill */
 .confirm-caution {

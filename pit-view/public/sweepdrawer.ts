@@ -11,6 +11,7 @@ import { sendRun } from './runapi.ts'
 import { postAllowOf, refusalText } from './agent.ts'
 import type { PostAllow, PostForm } from './agent.ts'
 import { safeHref } from './safeurl.ts'
+import { trackBarHeight } from './sticky.ts'
 import {
   defaultSweepRunner, settledSweepStart, shownSweep, sweepCards, sweepConfirmModel, sweepConfirmSignature, sweepList, sweepListSignature, sweepQueuedModel, sweepRefusal, sweepResultModel, sweepRunningModel, sweepStartRequest,
   sweepPostAskOf, sweepPostButtons, sweepPostHolds, sweepPostModel, sweepPostRequest, sweepStopModel, sweepStopRefusal, sweepStopRequest, sweepWaitingModel,
@@ -132,7 +133,8 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
 
   const errorLine = (): HTMLParagraphElement => h('p', { id: 'sweep-error', class: 'confirm-error', role: 'alert' })
 
-  const confirmActions = (goText: string, tone: 'primary' | 'danger', onGo: () => void): HTMLDivElement => {
+  // place 'top' is the start confirmation's row, first in it and left-aligned; the other confirmations keep their row last
+  const confirmActions = (goText: string, tone: 'primary' | 'danger', onGo: () => void, place: 'top' | 'bottom' = 'bottom'): HTMLDivElement => {
     const cancel = h('button', { type: 'button', class: 'button', 'data-focus-key': 'confirm-cancel' }, 'Cancel')
     const go = h('button', { type: 'button', class: `button button-${tone}`, 'data-focus-key': 'confirm-go', 'aria-describedby': 'sweep-error' }, goText)
     cancel.addEventListener('click', () => {
@@ -141,7 +143,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     go.addEventListener('click', () => {
       if (!busy) onGo()
     })
-    return h('div', { class: 'confirm-actions' }, cancel, go)
+    return h('div', { class: place === 'top' ? 'confirm-actions confirm-actions-top' : 'confirm-actions' }, cancel, go)
   }
 
   const startConfirmBlock = (view: SweepsView, asked: Extract<Confirm, { type: 'start' }>): HTMLElement => {
@@ -178,12 +180,17 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
       ['On GitHub', model.effect],
     ])
     list.querySelector('dt:nth-of-type(3)')?.setAttribute('id', 'sweep-runner-term')
-    return h('div', { class: 'confirm', role: 'group', 'aria-labelledby': 'sweep-confirm-heading' },
+    // Cancel and Start come first, with the refusal line under them, and the row stays pinned while the rest scrolls under it, as in the PR drawer's start confirmation
+    const actions = confirmActions(model.confirm, 'primary', () => void doStart(), 'top')
+    const block = h('div', { class: 'confirm', role: 'group', 'aria-labelledby': 'sweep-confirm-heading' },
+      actions,
+      errorLine(),
       h('h4', { id: 'sweep-confirm-heading', class: 'confirm-heading' }, model.heading),
       list,
-      model.modelNotice === null ? null : h('p', { class: 'confirm-sources warn-text', 'data-confirm': 'model-notice' }, model.modelNotice),
-      errorLine(),
-      confirmActions(model.confirm, 'primary', () => void doStart()))
+      model.modelNotice === null ? null : h('p', { class: 'confirm-sources warn-text', 'data-confirm': 'model-notice' }, model.modelNotice))
+    // the pinned row's height is the scroll margin of everything under it, so a control that takes focus is never scrolled in behind the row
+    trackBarHeight(actions, block, '--confirm-actions-height')
+    return block
   }
 
   const stopConfirmBlock = (sweep: SweepView): HTMLElement => {
@@ -246,6 +253,8 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
+    // the row of Cancel and Start is the first thing shown of a confirmation taller than the drawer
+    root.querySelector<HTMLElement>('.confirm-actions-top')?.scrollIntoView({ block: 'nearest' })
   }
 
   const postModelOf = (ask: SweepPostAsk) => {

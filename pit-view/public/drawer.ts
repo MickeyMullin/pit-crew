@@ -25,6 +25,7 @@ import { formatSince } from './format.ts'
 import type { ReportPanel } from './reportpanel.ts'
 import { getJson, sendRun } from './runapi.ts'
 import { safeHref } from './safeurl.ts'
+import { trackBarHeight } from './sticky.ts'
 import type { SweepLink } from './sweepview.ts'
 
 export type DrawerOptions = {
@@ -172,7 +173,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   const errorLine = (): HTMLParagraphElement => h('p', { id: 'drawer-error', class: 'confirm-error', role: 'alert' })
 
-  const confirmActions = (goText: string, tone: 'primary' | 'danger' | 'caution', onGo: () => void, fresh: { text: string, disabled: boolean, reason: string | null } | null = null, jump: { text: string, onGo: () => void } | null = null): HTMLElement => {
+  // place 'top' is a start confirmation's row, first in it and left-aligned; every other confirmation keeps its row last
+  const confirmActions = (goText: string, tone: 'primary' | 'danger' | 'caution', onGo: () => void, fresh: { text: string, disabled: boolean, reason: string | null } | null = null, jump: { text: string, onGo: () => void } | null = null, place: 'top' | 'bottom' = 'bottom'): HTMLElement => {
     const cancel = h('button', { type: 'button', class: 'button', 'data-focus-key': 'confirm-cancel' }, 'Cancel')
     const go = h('button', { type: 'button', class: `button button-${tone}`, 'data-focus-key': 'confirm-go', 'aria-describedby': 'drawer-error' }, goText)
     cancel.addEventListener('click', () => {
@@ -191,7 +193,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     jumpGo?.addEventListener('click', () => {
       if (!busy) jump?.onGo()
     })
-    const actions = h('div', { class: 'confirm-actions' }, cancel, go, third, jumpGo)
+    const actions = h('div', { class: place === 'top' ? 'confirm-actions confirm-actions-top' : 'confirm-actions' }, cancel, go, third, jumpGo)
     return why === null ? actions : h('div', {}, actions, h('p', { id: 'drawer-fresh-reason', class: 'drawer-reason' }, why))
   }
 
@@ -297,12 +299,16 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     // a start that pushes is told apart from a review's by its caution treatment, a plain line
     // about the push, and a Start that names the session
     const caution = ask.caution !== null
-    return h('div', {
+    // Cancel and Start come first, with the refusal line under them, and the row stays pinned to the top of the drawer while the rest of a tall confirmation scrolls under it; the heading still names the group
+    const actions = confirmActions(ask.confirm, caution ? 'caution' : 'primary', () => void doStart(), null, ask.jump === null ? null : { text: ask.jump.button, onGo: () => void doStart(true) }, 'top')
+    const block = h('div', {
       class: caution ? 'confirm confirm-caution' : 'confirm',
       role: 'group',
       'aria-labelledby': 'drawer-confirm-heading',
       'aria-describedby': caution ? 'drawer-confirm-caution' : null,
     },
+      actions,
+      errorLine(),
       h('h4', { id: 'drawer-confirm-heading', class: 'confirm-heading' },
         caution ? svg([['path', { d: 'M12 3l10 18H2z' }], ['path', { d: 'M12 10v5' }], ['path', { d: 'M12 18h.01' }]], { size: 16, stroke: '2.2', className: 'confirm-caution-icon' }) : null,
         ask.heading),
@@ -314,9 +320,10 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       ask.prompt === null ? null : h('pre', { class: 'drawer-prompt mono', 'data-confirm': 'prompt' }, ask.prompt),
       caution ? h('p', { id: 'drawer-confirm-caution', class: 'confirm-caution-line' }, ask.caution) : null,
       ask.replaces === null ? null : h('p', { class: 'confirm-sources', 'data-confirm': 'replaces' }, ask.replaces),
-      ask.jump === null ? null : h('p', { id: 'drawer-confirm-jump', class: 'confirm-sources', 'data-confirm': 'jump' }, ask.jump.text),
-      errorLine(),
-      confirmActions(ask.confirm, caution ? 'caution' : 'primary', () => void doStart(), null, ask.jump === null ? null : { text: ask.jump.button, onGo: () => void doStart(true) }))
+      ask.jump === null ? null : h('p', { id: 'drawer-confirm-jump', class: 'confirm-sources', 'data-confirm': 'jump' }, ask.jump.text))
+    // the pinned row's height, which wraps at narrow widths, is the scroll margin of everything under it, so a control that takes focus is never scrolled in behind the row
+    trackBarHeight(actions, block, '--confirm-actions-height')
+    return block
   }
 
   const stopConfirmBlock = (stop: StopModel, row: OpenRow): HTMLElement => {
@@ -484,6 +491,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
+    // the row of Cancel and Start is the first thing shown of a confirmation taller than the drawer
+    root.querySelector<HTMLElement>('.confirm-actions-top')?.scrollIntoView({ block: 'nearest' })
   }
 
   // a direct action: one click opens the confirmation, naming the PR and the action; nothing is sent until its own button is clicked. A review request first reads the people it chooses from
