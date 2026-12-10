@@ -5,7 +5,7 @@ import {
   buildQueue, defaultAutoReview, isActiveAt, isReviewedAtHead, nextActiveStart, parseWorktreeList, recheckQueued, retryDecision, sameHead,
   selectOrphanWorktrees, startBudget, startedToday, unlistedDirectories, weekdayNames, worktreePath,
 } from '../src/autoreview.ts'
-import type { ActiveHours, AutoRun, AutoSweep, AutoReviewSettings, OrphanInput, QueueInput } from '../src/autoreview.ts'
+import type { ActiveHours, AutoRun, AutoSweep, AutoReviewSettings, OrphanInput, QueueInput, Recheck } from '../src/autoreview.ts'
 import { defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import { deriveOpenRows } from '../src/derive.ts'
@@ -477,7 +477,7 @@ test('across ticks a moved head never gives a PR two live runs, and the run that
   const queuedRow = run({ id: 1, number: 113, headOid: first, status: 'queued' })
   assert.deepEqual(tick(second, [queuedRow]), [])
   // the check before it starts neither drops it nor asks for another: it runs at the new head
-  assert.deepEqual(recheckQueued(queuedItem, openAt), { action: 'start', headSha: second })
+  assert.deepEqual(recheckQueued(queuedItem, openAt, config), { action: 'start', headSha: second })
   const runningRow = { ...queuedRow, headOid: second, status: 'running' as const, startedAt: '2026-10-26T13:00:00Z' }
   assert.deepEqual(tick(second, [runningRow]), [])
   // it ended, so that head is reviewed, and only the next push qualifies
@@ -811,10 +811,10 @@ test('a daily limit of 0 means no limit: the start budget never skips for it, an
 test('before it starts, a closed PR is dropped and a moved head is recorded', () => {
   const head = fixturePrs.find((pr) => pr.number === 113)!.headRefOid
   const item = { kind: 'others' as const, number: 113, reason: 'new' as const, retry: false, headSha: head }
-  assert.deepEqual(recheckQueued(item, fixturePrs), { action: 'start', headSha: head })
-  assert.deepEqual(recheckQueued(item, fixturePrs.filter((pr) => pr.number !== 113)), { action: 'drop', note: 'closed' })
-  assert.deepEqual(recheckQueued(item, patchPr(113, { headRefOid: 'f'.repeat(40) })), { action: 'start', headSha: 'f'.repeat(40) })
-  assert.deepEqual(recheckQueued({ kind: 'dependabot', reason: 'dependabot', prs: [114] }, []), { action: 'start', headSha: null })
+  assert.deepEqual(recheckQueued(item, fixturePrs, config), { action: 'start', headSha: head })
+  assert.deepEqual(recheckQueued(item, fixturePrs.filter((pr) => pr.number !== 113), config), { action: 'drop', note: 'closed' })
+  assert.deepEqual(recheckQueued(item, patchPr(113, { headRefOid: 'f'.repeat(40) }), config), { action: 'start', headSha: 'f'.repeat(40) })
+  assert.deepEqual(recheckQueued({ kind: 'dependabot', reason: 'dependabot', prs: [114] }, [], config), { action: 'start', headSha: null })
 })
 
 test('a queued run whose PR became a draft is not closed: it starts, at the head the open list holds', () => {
@@ -822,19 +822,50 @@ test('a queued run whose PR became a draft is not closed: it starts, at the head
   // others' drafts are hidden from the rows, so the row is really gone
   assert.equal(rowsOf(prs).some((row) => row.number === 113), false)
   const item = { kind: 'others' as const, number: 113, reason: 'new' as const, retry: false, headSha: 'abc1234' }
-  assert.deepEqual(recheckQueued(item, prs), { action: 'start', headSha: 'e'.repeat(40) })
+  assert.deepEqual(recheckQueued(item, prs, config), { action: 'start', headSha: 'e'.repeat(40) })
 })
 
 test('a queued self-review whose PR was marked ready is dropped as ready, one still a draft starts, and a ready PR queued for anyone else is not affected', () => {
   const own = { kind: 'own' as const, number: 103, reason: 'selfReview' as const, retry: false, headSha: 'abc1234' }
   const open = (isDraft: boolean, headRefOid = 'a'.repeat(40)) => patchPr(103, { isDraft, headRefOid })
-  assert.deepEqual(recheckQueued(own, open(true)), { action: 'start', headSha: 'a'.repeat(40) })
-  assert.deepEqual(recheckQueued(own, open(false)), { action: 'drop', note: 'ready' })
+  assert.deepEqual(recheckQueued(own, open(true), config), { action: 'start', headSha: 'a'.repeat(40) })
+  assert.deepEqual(recheckQueued(own, open(false), config), { action: 'drop', note: 'ready' })
   // a PR that left the open list is still closed, whatever its kind
-  assert.deepEqual(recheckQueued(own, fixturePrs.filter((pr) => pr.number !== 103)), { action: 'drop', note: 'closed' })
+  assert.deepEqual(recheckQueued(own, fixturePrs.filter((pr) => pr.number !== 103), config), { action: 'drop', note: 'closed' })
   // others' PRs are ready by definition and start
   const others = { kind: 'others' as const, number: 113, reason: 'new' as const, retry: false, headSha: 'abc1234' }
-  assert.equal(recheckQueued(others, fixturePrs).action, 'start')
+  assert.equal(recheckQueued(others, fixturePrs, config).action, 'start')
+})
+
+test('a queued review of someone else\'s PR that is no longer requested of the viewer and has no push since their review is dropped as notRequested; a Re-review still starts', () => {
+  const head = fixturePrs.find((pr) => pr.number === 113)!.headRefOid
+  const older = '1111111111111111111111111111111111111111'
+  const item = { kind: 'others' as const, number: 113, reason: 'requested' as const, retry: false, headSha: head }
+  const team: RawOpenPr['reviewRequests'] = { nodes: [{ requestedReviewer: { __typename: 'Team', name: 'platform-reviewers' } }] }
+  const reviewedAt = (oid: string): Partial<RawOpenPr> => ({ latestReviews: { nodes: [{ databaseId: 7001, author: { login: scenario.viewer }, state: 'COMMENTED', submittedAt: '2026-10-25T17:00:00Z', commit: { oid } }] } })
+  const cases: [string, Partial<RawOpenPr>, Recheck][] = [
+    ['still requested, never reviewed', {}, { action: 'start', headSha: head }],
+    ['request removed, never reviewed', { reviewRequests: { nodes: [] } }, { action: 'drop', note: 'notRequested' }],
+    ['request moved to a team, never reviewed', { reviewRequests: team }, { action: 'drop', note: 'notRequested' }],
+    ['request removed, reviewed at the head', { reviewRequests: { nodes: [] }, ...reviewedAt(head) }, { action: 'drop', note: 'notRequested' }],
+    ['still requested, reviewed at the head', reviewedAt(head), { action: 'start', headSha: head }],
+    ['not requested, a push since the viewer\'s review', { reviewRequests: { nodes: [] }, ...reviewedAt(older) }, { action: 'start', headSha: head }],
+  ]
+  for (const [name, patch, expected] of cases) assert.deepEqual(recheckQueued(item, patchPr(113, patch), config), expected, name)
+  // whatever reason it was queued for, the PR as it stands now decides, and the closed check comes first
+  assert.deepEqual(recheckQueued({ ...item, reason: 'pushed' }, patchPr(113, { reviewRequests: { nodes: [] } }), config), { action: 'drop', note: 'notRequested' })
+  assert.deepEqual(recheckQueued(item, fixturePrs.filter((pr) => pr.number !== 113), config), { action: 'drop', note: 'closed' })
+  // a bot's PR is not read by the rule, as it is in the bots group whatever was requested: a scheduled run of Dependabot's #114, or of a configured bot's, still starts unrequested
+  const dependabot = fixturePrs.find((pr) => pr.number === 114)!
+  assert.match(dependabot.author?.login ?? '', /dependabot/)
+  assert.deepEqual(dependabot.reviewRequests.nodes, [])
+  assert.deepEqual(recheckQueued({ ...item, number: 114 }, fixturePrs, config), { action: 'start', headSha: dependabot.headRefOid })
+  const helper = patchPr(113, { reviewRequests: { nodes: [] }, author: { __typename: 'Bot', login: 'review-helper', avatarUrl: 'https://example.test/avatars/review-helper' } as RawOpenPr['author'] })
+  assert.deepEqual(recheckQueued(item, helper, { ...config, bots: ['review-helper'] }), { action: 'start', headSha: head })
+  assert.deepEqual(recheckQueued(item, helper, { ...config, bots: [] }), { action: 'drop', note: 'notRequested' })
+  // a self-review of the viewer's own draft is never requested of the viewer, and still starts
+  const own = { kind: 'own' as const, number: 103, reason: 'selfReview' as const, retry: false, headSha: 'abc1234' }
+  assert.deepEqual(recheckQueued(own, patchPr(103, { isDraft: true, headRefOid: 'a'.repeat(40), reviewRequests: { nodes: [] } }), config), { action: 'start', headSha: 'a'.repeat(40) })
 })
 
 // the worktree sweep

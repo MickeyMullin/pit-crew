@@ -306,6 +306,13 @@ const isRequestedOf = (pr: RawOpenPr, login: string | undefined): boolean =>
 
 export const isRequestedOfViewer = (pr: RawOpenPr, config: Config): boolean => isRequestedOf(pr, config.viewer)
 
+// whether the viewer is asked to look at an Others' PR: a pending request naming the viewer's login, or commits landed since the viewer's latest review. Otherwise it is the author's turn: never reviewed by the viewer and not requested of them (a team request, or a request since removed, included), or reviewed at the head with no push since and not requested again. otherGroup puts a PR no higher-precedence group takes in Your move or Waiting on author by it, and auto-review reads it again before a queued review of someone else's PR starts (recheckQueued)
+export const isViewersTurn = (pr: RawOpenPr, viewer: string): boolean => {
+  if (isRequestedOf(pr, viewer)) return true
+  const review = latestReviewOf(pr, viewer)
+  return review !== undefined && review.commit?.oid !== pr.headRefOid
+}
+
 // while the viewer's review is requested, the earliest time the request can have been made, as far as the fetched data says: the newest ReviewRequestedEvent naming the viewer in the timeline's last items, and no earlier than the viewer's own latest review, since submitting a review clears a request. Null when the viewer is not requested, or when neither says when (the event fell out of the window and the viewer never reviewed)
 export const viewerRequestedAt = (pr: RawOpenPr, viewer: string): string | null => {
   if (!isRequestedOf(pr, viewer)) return null
@@ -540,12 +547,8 @@ export const otherGroup = (pr: RawOpenPr, issues: readonly Issue[], merge: Merge
   // CI is not a prerequisite for a review: CI failing and CI not run show as chips and in Merge state, and move no Others row
   if (pr.mergeable === 'CONFLICTING') return 'waitingOnAuthor'
   if (has('changesRequested') && !updatedSinceChangesRequest(pr)) return 'waitingOnAuthor'
-  // the viewer's move only when asked (a pending request naming the viewer's login) or when commits landed since the viewer's latest review
-  if (isRequestedOfViewer(pr, config)) return 'yourMove'
-  const review = viewerReview(pr, config)
-  if (review !== undefined && review.commit?.oid !== pr.headRefOid) return 'yourMove'
-  // everything else is the author's turn: never reviewed by the viewer and not requested of them (a team request, or a request since removed, included), or reviewed at the head with no push since and not requested again. A description edit alone keeps it here (its Re-review flag is only a label); the author requesting the viewer is what moves it
-  return 'waitingOnAuthor'
+  // the viewer's move only when asked (a pending request naming the viewer's login) or when commits landed since the viewer's latest review; everything else is the author's turn. A description edit alone keeps a PR reviewed at its head here (its Re-review flag is only a label); the author requesting the viewer is what moves it
+  return isViewersTurn(pr, config.viewer) ? 'yourMove' : 'waitingOnAuthor'
 }
 
 export const mineGroupAndStage = (pr: RawOpenPr, merge: MergeState): { group: MineGroup, stage: MineStage } => {

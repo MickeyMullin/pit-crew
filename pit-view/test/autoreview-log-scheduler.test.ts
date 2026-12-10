@@ -214,6 +214,63 @@ test('a queued PR that closed is dropped before start with the reason, and a que
   }
 })
 
+test('a PR queued behind the cap while requested of the viewer, never reviewed by them, whose request is removed before the cap opens is dropped as notRequested: no worktree, no process, and nothing queued again', async () => {
+  // #111 is never reviewed by the viewer; while asked is on, the open list reports it requested of the viewer's login, beside its team request
+  let asked = true
+  const drafts: number[] = []
+  const world = await setup({
+    auto: { concurrency: 1 },
+    config: { maxConcurrentReviews: 1 },
+    drafts,
+    patch: (pr) => {
+      if (pr.number === 111 && asked) pr.reviewRequests = { nodes: [...pr.reviewRequests.nodes, { requestedReviewer: { __typename: 'User', login: scenario.viewer } }] }
+    },
+  })
+  const refresh = async (): Promise<void> => {
+    assert.equal(world.server.poller.refresh('manual').started, true)
+    await world.server.poller.idle()
+  }
+  const yourMove = (): number[] => world.server.poller.openRows().filter((row) => row.section === 'others' && row.group === 'yourMove').map((row) => row.number).sort()
+  const groupOf111 = (): string | undefined => world.server.poller.openRows().find((row) => row.number === 111)?.group
+  try {
+    // every other Others' PR the viewer is asked about is reported as a draft, which hides it, so #111 is the only PR auto-review can queue
+    await refresh()
+    drafts.push(...yourMove().filter((number) => number !== 111))
+    await refresh()
+    assert.deepEqual(yourMove(), [111])
+    // the owner's review fills the cap
+    const manual = await world.server.launcher.start({ repo: scenario.repo, number: 118, command: 'review-pr', args: ['118'], label: 'Review' })
+    assert.equal(manual.status, 'running')
+    assert.equal(world.launch.children.length, 1)
+    await tick(world)
+    const queued = autoRuns(world)
+    assert.deepEqual(queued.map((run) => [run.number, run.status, run.reason]), [[111, 'queued', 'requested']])
+    assert.equal(world.launch.children.length, 1)
+    // the request is removed while it waits, and the next listing says so: it now waits on its author
+    asked = false
+    await refresh()
+    assert.equal(groupOf111(), 'waitingOnAuthor')
+    // the owner's review ending opens the cap, and the start step runs at once
+    world.launch.children[0]!.exit(0)
+    await world.server.launcher.settled(manual.id)
+    await world.server.scheduler.idle()
+    const dropped = world.server.cache.getRun(queued[0]!.id)
+    assert.deepEqual([dropped?.status, dropped?.note], ['skipped', 'notRequested'])
+    assert.equal(world.launch.children.length, 1)
+    assert.equal(world.git.state.worktrees.size, 0)
+    assert.deepEqual(running(world), [])
+    assert.deepEqual(ofRun(await entries(world), dropped!).map((line) => [line.decision, line.reason]), [['dropped', 'notRequested'], ['queued', 'requested']])
+    // later ticks leave it alone: nothing queued, started, or spawned
+    await tick(world)
+    await tick(world)
+    assert.deepEqual(autoRuns(world).map((run) => [run.id, run.status]), [[dropped!.id, 'skipped']])
+    assert.equal(world.launch.children.length, 1)
+    assert.equal(world.git.state.worktrees.size, 0)
+  } finally {
+    await world.cleanup()
+  }
+})
+
 test('a run that fails, its retry, the retry failing, and the PR left as failed twice are each a line, and failedTwice is written once however many ticks find it', async () => {
   // the owner's one draft, so the queue holds nothing else
   const world = await setup({ auto: { others: false, own: true, dailyLimit: 100 } })

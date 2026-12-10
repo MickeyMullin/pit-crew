@@ -5,7 +5,7 @@ import { expandHome, tildePath, weekdayNames } from './config.ts'
 import type { ActiveHours, AutoReviewSettings, Clock, Config, WeekdayName } from './config.ts'
 import { logDaysOf, sessionEntry, tickEntry } from './autoreviewlog.ts'
 import type { AutoReviewLog, NewLogEntry } from './autoreviewlog.ts'
-import { attentionOrder, isMine, selfReviewOf, viewerRequestedAt } from './derive.ts'
+import { attentionOrder, isBotLogin, isMine, isViewersTurn, selfReviewOf, viewerRequestedAt } from './derive.ts'
 import type { OpenRow, OtherRow } from './derive.ts'
 import { fetchViewerLogin } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
@@ -300,14 +300,16 @@ export const sweepHoldOf = (sweeps: readonly AutoSweep[]): 'needsInput' | 'faile
   return sweepFailures(sweeps) >= 2 ? 'failedTwice' : null
 }
 
-// the check before a queued run starts: a PR that left the open list closed and is dropped, and one still there, a draft included, runs and records the head it is at now, which may have moved. It moves that one run to the new head and asks for no other, so it never gives a PR a second live run. A queued self-review whose PR has since been marked ready no longer qualifies and is dropped as ready, which is no start tried; a self-review already started is not recalled
-export type Recheck = { action: 'start', headSha: string | null } | { action: 'drop', note: 'closed' | 'ready' }
+// the check before a queued run starts: a PR that left the open list closed and is dropped, and one still there, a draft included, runs and records the head it is at now, which may have moved. It moves that one run to the new head and asks for no other, so it never gives a PR a second live run. A queued self-review whose PR has since been marked ready no longer qualifies and is dropped as ready, and a queued review of a human's PR in Others that is no longer the viewer's turn by request and review (isViewersTurn: not requested of the viewer's login, and never reviewed by them or reviewed at its head) is dropped as notRequested, as when the request it was queued on is removed before it starts; neither is a start tried. A Re-review, commits since the viewer's latest review, still starts whatever was requested, and nothing else in its group is read again here: a PR that took conflicts or a change request while it waited starts as before. A bot's PR, Dependabot's included, and the viewer's own are not read by that rule, as otherGroup does not read it for them. A run already started is not recalled
+export type Recheck = { action: 'start', headSha: string | null } | { action: 'drop', note: 'closed' | 'ready' | 'notRequested' }
 
-export const recheckQueued = (item: QueueItem, openPrs: readonly RawOpenPr[]): Recheck => {
+export const recheckQueued = (item: QueueItem, openPrs: readonly RawOpenPr[], config: Config): Recheck => {
   if (item.kind === 'dependabot') return { action: 'start', headSha: null }
   const pr = openPrs.find((candidate) => candidate.number === item.number)
   if (pr === undefined) return { action: 'drop', note: 'closed' }
   if (item.kind === 'own' && !pr.isDraft) return { action: 'drop', note: 'ready' }
+  const human = !isMine(pr, config) && !isBotLogin(pr.author?.login, config) && !isDependabot(pr)
+  if (item.kind === 'others' && human && !isViewersTurn(pr, config.viewer)) return { action: 'drop', note: 'notRequested' }
   return { action: 'start', headSha: pr.headRefOid }
 }
 
@@ -824,7 +826,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
 
   // one queued row started as the settings now say, or dropped; what became of it decides whether the pass goes on (startQueued)
   const startRun = async (run: Run, settings: Config, open: readonly RawOpenPr[]): Promise<StartOutcome> => {
-    const recheck = recheckQueued({ kind: run.reason === 'selfReview' ? 'own' : 'others', number: run.number, reason: 'new', retry: false, headSha: run.headOid ?? '' }, open)
+    const recheck = recheckQueued({ kind: run.reason === 'selfReview' ? 'own' : 'others', number: run.number, reason: 'new', retry: false, headSha: run.headOid ?? '' }, open, settings)
     if (recheck.action === 'drop') {
       launcher.skipQueued(run.id, recheck.note)
       return 'dropped'

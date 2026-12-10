@@ -97,6 +97,7 @@ const reasonWords: Readonly<Record<string, string>> = {
   dependabot: 'Dependabot sweep',
   closed: 'the PR closed',
   ready: 'marked ready for review',
+  notRequested: 'no longer requested of you, and no push since your review',
   superseded: 'replaced by a review you started',
 }
 
