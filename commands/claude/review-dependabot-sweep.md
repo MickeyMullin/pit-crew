@@ -13,4 +13,4 @@ Read those per the prompt's Arguments section: an optional `owner/repo`, optiona
 
 A `--no-post` flag in the arguments does not name the repository or the PRs to sweep: follow the prompt's No-post mode section, remove the flag, and read the rest per its Arguments section.
 
-A `--emit-json=<run-dir>` flag in the arguments does not name the repository or the PRs to sweep: follow the prompt's Machine-readable output section, remove the flag, and read the rest per its Arguments section.
+A `--emit-json=<run-dir>` flag in the arguments does not name the repository or the PRs to sweep: follow the prompt's Machine-readable output section, remove the flag, and read the rest per its Arguments section. Each row's `reportDigest` in `result.json` is the report hash you recorded as that reviewer's return arrived, per the prompt's "Report hashes"; never fill it in later by hashing the report files again.

@@ -10,7 +10,7 @@ import { defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import type { OpenRow } from '../src/derive.ts'
 import type { RawOpenPr } from '../src/github.ts'
-import { parseResult } from '../src/launcher.ts'
+import { carriesReportDigests, parseResult, rowReportDigest } from '../src/launcher.ts'
 import { reportHash } from '../src/reports.ts'
 import { startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
@@ -172,7 +172,7 @@ test('a review of the PR in flight, or one that ran after the sweep started, wit
 
 // ---- the server: the record at settle, the row's offer, and the route ----
 
-type Harness = { server: PitServer, runner: FakeRunner, launch: FakeLaunch, base: string, home: string, options: Parameters<typeof startServer>[0], cleanup: () => Promise<void> }
+type Harness = { server: PitServer, runner: FakeRunner, launch: FakeLaunch, time: ReturnType<typeof fakeTime>, base: string, home: string, options: Parameters<typeof startServer>[0], cleanup: () => Promise<void> }
 
 type Behavior = {
   bodies?: { text: string, mode: number }[]
@@ -237,13 +237,19 @@ const setup = async (behavior: Behavior = {}, extra: Record<string, unknown> = {
   const server = await startServer(options)
   await (await fetch(`${server.url}/api/refresh`, { method: 'POST' })).json()
   await server.poller.idle()
-  const h: Harness = { server, runner, launch, base: server.url, home, options, cleanup: async () => { await h.server.close(); await removeHome() } }
+  const h: Harness = { server, runner, launch, time, base: server.url, home, options, cleanup: async () => { await h.server.close(); await removeHome() } }
   return h
 }
 
 // a second start over the same home, cache, and state folder, which is what a restart of the server is
 const restart = async (h: Harness): Promise<void> => {
   await h.server.close()
+  h.server = await startServer(h.options)
+  h.base = h.server.url
+}
+
+// a start over the same home, cache, and state folder after the server has already closed
+const startAgain = async (h: Harness): Promise<void> => {
   h.server = await startServer(h.options)
   h.base = h.server.url
 }
@@ -407,6 +413,210 @@ test('a reused row keeps the report an earlier sweep recorded for the same head 
     const changed = await scheduledSweep(h, [row114({ reused: true })], {}, {}, { 114: reportText(head114, 'No actionable findings. Edited by hand.') })
     assert.equal(h.server.cache.getSweep(changed.id)?.rowReports?.[114], undefined)
     assert.equal(await offerOf(h, 114), null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+// ---- the report digest a sweep writes per row from its reviewer's return (section 8 of DESIGN.md, Sweeps, Settling) ----
+
+// a row's reportDigest as the sweep writes it: the SHA-256 of the text its reviewer returned, with the row's report path and reviewed commit
+const digestOf = (text: string, patch: Record<string, unknown> = {}): Record<string, unknown> => ({ algorithm: 'sha256', hash: reportHash(text), report: '~/agents/output/PR-114.md', head: head114, ...patch })
+
+const digested114 = (text = reportText(head114), patch: Record<string, unknown> = {}): Record<string, unknown> => row114({ reportDigest: digestOf(text), ...patch })
+
+test('a row\'s report digest is read strictly: sha256, 64 lowercase hex digits, the row\'s own report and head, and those four keys alone; a result carries digests when any row has the field, null included', () => {
+  const row = digested114()
+  assert.equal(rowReportDigest(row), reportHash(reportText(head114)))
+  const refused: [string, Record<string, unknown>][] = [
+    ['no digest', row114()],
+    ['a null digest', row114({ reportDigest: null })],
+    ['another algorithm', row114({ reportDigest: digestOf(reportText(head114), { algorithm: 'sha1' }) })],
+    ['uppercase hex', row114({ reportDigest: digestOf(reportText(head114), { hash: reportHash(reportText(head114)).toUpperCase() }) })],
+    ['a short hash', row114({ reportDigest: digestOf(reportText(head114), { hash: 'ab'.repeat(16) }) })],
+    ['another report', row114({ reportDigest: digestOf(reportText(head114), { report: '~/agents/output/PR-115.md' }) })],
+    ['another commit', row114({ reportDigest: digestOf(reportText(head114), { head: earlier }) })],
+    ['a short head on the row', digested114(reportText(head114), { head: head114.slice(0, 7) })],
+    ['an extra key', row114({ reportDigest: { ...digestOf(reportText(head114)), size: 80 } })],
+    ['a missing key', row114({ reportDigest: { algorithm: 'sha256', hash: reportHash(reportText(head114)), report: '~/agents/output/PR-114.md' } })],
+    ['a string', row114({ reportDigest: reportHash(reportText(head114)) })],
+  ]
+  for (const [why, entry] of refused) assert.equal(rowReportDigest(entry), null, why)
+  assert.equal(carriesReportDigests({ rows: [row114()] }), false)
+  assert.equal(carriesReportDigests({ rows: [row114(), row114({ number: 115, reportDigest: null })] }), true)
+})
+
+test('a row whose report digest matches the file is recorded even when Pit View never saw the review step end before the sweep settled, with the models the sweep was launched with, and its post button posts it', async () => {
+  const h = await setup()
+  try {
+    const { id, child } = await reviewedSweep(h, { 114: reportText(head114) }, false)
+    await child.events({ at: '2026-10-26T12:10:00Z', step: 'review', state: 'done', note: null })
+    await child.result(noPostResult([digested114()]))
+    child.exit(0)
+    const sweep = await h.server.sweepLauncher.settled(id)
+    assert.equal(sweep.status, 'done')
+    const { models, ...recorded } = h.server.cache.getSweep(id)?.rowReports?.[114] ?? {}
+    assert.deepEqual(recorded, { hash: reportHash(reportText(head114)), verdict: 'clean' })
+    assert.deepEqual(models?.roles.map(({ runner, model }) => ({ runner, model })), [{ runner: 'claude', model: defaultConfig().agent.claudeModel }])
+    assert.equal((await offerOf(h, 114))?.sweepId, id)
+    const answer = await post(h, id, bodyOf('approve'))
+    assert.equal(answer.status, 200, JSON.stringify(answer.body))
+    assert.equal(postsOf(h.runner).length, 1)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a sweep that settles in the recovery after a restart records a row whose report digest matches the file, with the models request.json kept, and the row offers the post button', async () => {
+  const h = await setup()
+  try {
+    const { id, child } = await reviewedSweep(h, { 114: reportText(head114), 101: reportText(head101) })
+    // #101 is the viewer's own: its digest matches too, and still no post is offered or allowed
+    const own = row114({ number: 101, url: `https://github.com/${repo}/pull/101`, head: head101, report: '~/agents/output/PR-101.md', reportDigest: digestOf(reportText(head101), { report: '~/agents/output/PR-101.md', head: head101 }) })
+    await child.result(noPostResult([own, digested114()]))
+    await h.server.close()
+    h.launch.alive.delete(child.pid)
+    await startAgain(h)
+    await (await fetch(`${h.base}/api/refresh`, { method: 'POST' })).json()
+    await h.server.poller.idle()
+    const sweep = h.server.cache.getSweep(id)
+    assert.equal(sweep?.status, 'done')
+    assert.equal(await offerOf(h, 101), null)
+    const before = h.runner.calls.length
+    assert.equal((await post(h, id, bodyOf('approve', { number: 101, headSha: head101, reviewedSha: head101 }))).status, 422)
+    assert.ok(!h.runner.calls.slice(before).some((call) => call.args[0] === 'api' && call.args[1] === 'user'), 'no account lookup for the viewer\'s own PR')
+    const { models, ...recorded } = sweep?.rowReports?.[114] ?? {}
+    assert.deepEqual(recorded, { hash: reportHash(reportText(head114)), verdict: 'clean' })
+    assert.deepEqual(models?.roles.map(({ runner, model }) => ({ runner, model })), [{ runner: 'claude', model: defaultConfig().agent.claudeModel }])
+    assert.equal((await offerOf(h, 114))?.sweepId, id)
+    // the #873 checks still stand: the account and the live head are read before the one write, and a second click posts nothing
+    const answer = await post(h, id, bodyOf('approve'))
+    assert.equal(answer.status, 200, JSON.stringify(answer.body))
+    const order = h.runner.calls.map((call) => call.args)
+    const writeAt = order.findIndex(isWrite)
+    assert.ok(order.slice(0, writeAt).some((args) => args[0] === 'api' && args[1] === 'user'))
+    assert.ok(order.slice(0, writeAt).some(isLiveRead))
+    assert.equal((await post(h, id, bodyOf('approve'))).status, 422)
+    assert.equal(postsOf(h.runner).length, 1)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a sweep watched again after a restart records a row whose report digest matches the file, though it holds no snapshot', async () => {
+  const h = await setup()
+  try {
+    const { id, child } = await reviewedSweep(h)
+    // the server restarts while the sweep's process lives on, then the sweep writes its result and exits
+    await restart(h)
+    assert.equal(h.server.cache.getSweep(id)?.status, 'running')
+    await child.result(noPostResult([digested114()]))
+    const settled = h.server.sweepLauncher.settled(id)
+    child.exit(0)
+    // a sweep watched again has no child handle, so its end is found on the timer
+    h.time.advance(20_000)
+    const sweep = await settled
+    assert.equal(sweep.status, 'done')
+    assert.equal(h.server.cache.getSweep(id)?.rowReports?.[114]?.hash, reportHash(reportText(head114)))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a row whose report digest does not match the file records nothing and offers nothing, even where the snapshot would have tied the file to the review step\'s end', async () => {
+  const h = await setup()
+  try {
+    // the file is unchanged since the review step ended, but the reviewer returned other text: the snapshot is not consulted
+    const sweep = await scheduledSweep(h, [digested114(reportText(head114, 'No actionable findings. The text the reviewer returned.'))])
+    assert.equal(sweep.status, 'done')
+    assert.deepEqual(h.server.cache.getSweep(sweep.id)?.rowReports, {})
+    assert.equal(await offerOf(h, 114), null)
+    assert.equal((await post(h, sweep.id, bodyOf())).status, 422)
+    // a report replaced after the reviewer returned: the digest names the reviewer's text, not the file now
+    const replaced = await scheduledSweep(h, [digested114()], { 114: reportText(head114) }, {}, { 114: reportText(head114, 'No actionable findings. Written by another review.') })
+    assert.equal(h.server.cache.getSweep(replaced.id)?.rowReports?.[114], undefined)
+    assert.equal(await offerOf(h, 114), null)
+    assert.deepEqual(postsOf(h.runner), [])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a report replaced while the server was down is refused by its digest after recovery, and nothing is posted', async () => {
+  const h = await setup()
+  try {
+    const { id, child } = await reviewedSweep(h)
+    await child.result(noPostResult([digested114()]))
+    await h.server.close()
+    await writeFile(join(h.home, 'agents', 'output', 'PR-114.md'), reportText(head114, 'No actionable findings. Written while the server was down.'))
+    h.launch.alive.delete(child.pid)
+    await startAgain(h)
+    await (await fetch(`${h.base}/api/refresh`, { method: 'POST' })).json()
+    await h.server.poller.idle()
+    assert.equal(h.server.cache.getSweep(id)?.status, 'done')
+    assert.equal(h.server.cache.getSweep(id)?.rowReports?.[114], undefined)
+    assert.equal(await offerOf(h, 114), null)
+    assert.equal((await post(h, id, bodyOf())).status, 422)
+    assert.deepEqual(postsOf(h.runner), [])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a result that carries digests never falls back to the snapshot: a row with a null, unsound, or missing digest records nothing though its file is unchanged since the review step ended', async () => {
+  const h = await setup()
+  try {
+    const row119 = (patch: Record<string, unknown> = {}): Record<string, unknown> => row114({ number: 119, url: `https://github.com/${repo}/pull/119`, head: head119, report: '~/agents/output/PR-119.md', ...patch })
+    const reports = { 114: reportText(head114), 119: reportText(head119) }
+    const cases: [string, Record<string, unknown>][] = [
+      ['a null digest', row114({ reportDigest: null })],
+      ['another algorithm', row114({ reportDigest: digestOf(reportText(head114), { algorithm: 'sha512' }) })],
+      ['another commit', row114({ reportDigest: digestOf(reportText(head114), { head: earlier }) })],
+      ['no digest beside a row that has one', row114()],
+    ]
+    for (const [why, row] of cases) {
+      const sweep = await scheduledSweep(h, [row, row119({ reportDigest: digestOf(reportText(head119), { report: '~/agents/output/PR-119.md', head: head119 }) })], reports)
+      const recorded = h.server.cache.getSweep(sweep.id)?.rowReports ?? {}
+      assert.equal(recorded[114], undefined, why)
+      assert.equal(recorded[119]?.hash, reportHash(reportText(head119)), why)
+    }
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a result without digests, as an older sweep writes, still falls back to the snapshot: recorded when watched to its end, nothing when settled in recovery', async () => {
+  const h = await setup()
+  try {
+    const watched = await scheduledSweep(h, [row114()])
+    assert.equal(h.server.cache.getSweep(watched.id)?.rowReports?.[114]?.hash, reportHash(reportText(head114)))
+    const { id, child } = await reviewedSweep(h)
+    await child.result(noPostResult([row114()]))
+    await h.server.close()
+    h.launch.alive.delete(child.pid)
+    await startAgain(h)
+    await h.server.poller.idle()
+    assert.equal(h.server.cache.getSweep(id)?.status, 'done')
+    assert.deepEqual(h.server.cache.getSweep(id)?.rowReports, {})
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a reused row with a matching digest keeps the earlier sweep\'s record after recovery, and one whose digest matches but no sweep recorded the report records nothing', async () => {
+  const h = await setup()
+  try {
+    const older = await scheduledSweep(h, [digested114()])
+    const { id, child } = await reviewedSweep(h, {})
+    await child.result(noPostResult([digested114(reportText(head114), { reused: true })]))
+    await h.server.close()
+    h.launch.alive.delete(child.pid)
+    await startAgain(h)
+    await h.server.poller.idle()
+    assert.deepEqual(h.server.cache.getSweep(id)?.rowReports?.[114], h.server.cache.getSweep(older.id)?.rowReports?.[114])
+    // another head that no earlier sweep recorded
+    const unrecorded = await scheduledSweep(h, [digested114(reportText(earlier), { head: earlier, reused: true, reportDigest: digestOf(reportText(earlier), { head: earlier }) })], { 114: reportText(earlier) })
+    assert.equal(h.server.cache.getSweep(unrecorded.id)?.rowReports?.[114], undefined)
   } finally {
     await h.cleanup()
   }

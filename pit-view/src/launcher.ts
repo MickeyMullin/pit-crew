@@ -12,7 +12,7 @@ import type { CiReading } from './derive.ts'
 import type { Stack } from './derive.ts'
 import { fetchViewerLogin } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
-import { projectModels, resolveModels, roleFor, slotShapeProblem, tandemPairProblem } from './models.ts'
+import { modelRunners, projectModels, resolveModels, roleFor, slotShapeProblem, tandemPairProblem } from './models.ts'
 import type { ModelEntry, ModelSource, RequestModels, RunModels } from './models.ts'
 import { hermesUnread, keyStatus, profileEnvPath, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
 import type { HermesState, KeyRead } from './openrouter.ts'
@@ -3004,6 +3004,26 @@ type ReportSnapshot = { hash: string, mtimeMs: number, size: number }
 // whether a sweep's rows can be posted from its drawer, so its rows' reports are recorded: the scheduler started it with --no-post, and its runner is neither hermes nor agy
 const recordsRowReports = (row: Partial<Session>): boolean => row.origin === 'auto' && row.args?.includes('--no-post') === true && !isRegistryRunner(row.runner)
 
+// the hash a sweep row's reportDigest names (section 8 of DESIGN.md, Sweeps, Settling): the SHA-256 of the report the row's reviewer returned, which the sweep wrote from that return, tied to the row's report and the commit it reviewed. Read strictly: exactly its four keys, sha256 as the algorithm, 64 lowercase hex digits, and the row's own report path and full head SHA. Anything else, null included, names no hash
+export const rowReportDigest = (row: Record<string, unknown>): string | null => {
+  const digest = row.reportDigest
+  if (!isObject(digest) || Object.keys(digest).sort().join(',') !== 'algorithm,hash,head,report') return null
+  if (digest.algorithm !== 'sha256' || typeof digest.hash !== 'string' || !/^[0-9a-f]{64}$/.test(digest.hash)) return null
+  if (typeof row.report !== 'string' || digest.report !== row.report || !isFullSha(row.head) || digest.head !== row.head) return null
+  return digest.hash
+}
+
+// whether a sweep's result carries its rows' report digests: one written before the field existed has none on any row, and only such a result falls back to the snapshot
+export const carriesReportDigests = (value: Pick<SweepResult, 'rows'>): boolean => value.rows.some((row) => isObject(row) && Object.hasOwn(row, 'reportDigest'))
+
+// the models a sweep's request.json records, read back when recovery takes the sweep over, so its rows' reports keep them for the post's scan; null when they are not that shape
+const requestModelsOf = (value: unknown): RequestModels | null => {
+  if (!isObject(value) || typeof value.degraded !== 'boolean' || !Array.isArray(value.roles)) return null
+  const sound = value.roles.every((role) => isObject(role) && typeof role.role === 'string' && (role.id === null || typeof role.id === 'string') && typeof role.runner === 'string' &&
+    (modelRunners as readonly string[]).includes(role.runner) && typeof role.provider === 'string' && (role.model === null || typeof role.model === 'string') && typeof role.fallback === 'boolean')
+  return sound ? value as RequestModels : null
+}
+
 // one run being watched
 type Live = {
   id: number
@@ -3023,9 +3043,9 @@ type Live = {
   offsets: { events: number, stream: number }
   // the step slots folded from every events.jsonl line read so far
   steps: StepSlot[]
-  // a scheduled --no-post sweep's reports as they stood when this server first saw its review step end, by PR number: what ties each row's report to the reviewer that returned it (section 8 of DESIGN.md, Sweeps, Settling). Null until then, and for good on a run, on any other sweep, and on a sweep recovery watches again
+  // a scheduled --no-post sweep's reports as they stood when this server first saw its review step end, by PR number: the fallback tie between each row's report and the reviewer that returned it, for a result whose rows name no report digest (section 8 of DESIGN.md, Sweeps, Settling). Null until then, and for good on a run, on any other sweep, and on a sweep recovery watches again
   reviewed: Map<number, ReportSnapshot> | null
-  // the models it was launched with, as request.json records them, which a scheduled --no-post sweep records with each row's report; null on a run recovery watches again
+  // the models it was launched with, as request.json records them, which a scheduled --no-post sweep records with each row's report; recovery reads them back from request.json for such a sweep, and leaves them null on a run and on any other sweep
   models: RequestModels | null
   stream: StreamState
   stdinOpen: boolean
@@ -3283,7 +3303,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         entry.steps = foldSteps(entry.steps, events)
         // a note or time that moved on an unchanged step still changes the row
         if (JSON.stringify(entry.steps) !== JSON.stringify(run.steps)) changes.steps = entry.steps
-        // the review step covers every reviewer's return, so its end is the earliest point at which each row's report can be held as its reviewer left it; that is all the snapshot shows, since nothing names the hash a reviewer returned. Seen first while settling, it is seen too late to tell
+        // the review step covers every reviewer's return, so its end is the earliest point at which each row's report can be held as its reviewer left it. The snapshot is only the fallback for a result whose rows name no report digest, which is not known until the sweep settles, so it is taken for every such sweep. Seen first while settling, it is seen too late to tell
         if (store.schema !== null && entry.reviewed === null && !entry.settling && entry.child !== null && recordsRowReports(entry.row) && entry.steps.some((slot) => slot.step === 'review' && slot.state === 'done')) {
           entry.reviewed = await reportsSnapshot()
         }
@@ -3473,19 +3493,23 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return undefined
   }
 
-  // the report each row of a scheduled --no-post sweep left unposted, recorded by its hash and verdict, and with the models the sweep was launched with, which the post's scan reads besides the registry, so the row's post button can tell it from what anyone writes to the same name later (section 8, Sweeps, Settling, which says what this cannot prove). A report is recorded only when this server saw the sweep's review step end, held the report as it stood then, and finds it unchanged, by modification time, size, and hash, when the sweep settles; a reused row's report counts only when it is also the one an earlier sweep recorded for the same head. A sweep settled in recovery, or watched again after a restart, was not watched all along, so it records none. Only a row whose report is the PR's own file in the reports folder is read, and every other sweep records none: one started by hand or allowed to post has no post button, and a hermes sweep's reports are never cleared of keys
+  // the report each row of a scheduled --no-post sweep left unposted, recorded by its hash and verdict, and with the models the sweep was launched with, which the post's scan reads besides the registry, so the row's post button can tell it from what anyone writes to the same name later (section 8, Sweeps, Settling, which says what this proves and what it cannot). A result that carries report digests is judged by them alone: a row's report is recorded only when its digest is sound and the file in the reports folder has that hash now, whether the sweep settles while watched, in recovery, or after a restart. A result with none, from before the field, falls back to the snapshot: a report is recorded only when this server saw the sweep's review step end, held the report as it stood then, and finds it unchanged, by modification time, size, and hash, when the sweep settles, so a sweep settled in recovery or watched again after a restart records none. Either way a reused row's report counts only when it is also the one an earlier sweep recorded for the same head. Only a row whose report is the PR's own file in the reports folder is read, and every other sweep records none: one started by hand or allowed to post has no post button, and a hermes sweep's reports are never cleared of keys
   const sweepRowReports = async (value: SweepResult, id: number, row: Partial<Session> | null, reviewed: Map<number, ReportSnapshot> | null, models: RequestModels | null): Promise<Record<string, SweepRowReport> | null> => {
     if (row === null || !recordsRowReports(row) || value.notPostedReason !== 'noPost') return null
     const folder = options.config().reportsDir.replace(/\/$/, '')
     const reports: Record<string, SweepRowReport> = {}
-    if (reviewed === null) return reports
+    const digested = carriesReportDigests(value)
+    if (!digested && reviewed === null) return reports
     for (const entry of value.rows) {
-      if (typeof entry !== 'object' || entry === null) continue
-      const { number, posted, report, reused, head } = entry as Record<string, unknown>
+      if (!isObject(entry)) continue
+      const { number, posted, report, reused, head } = entry
       if (!Number.isInteger(number) || (number as number) <= 0 || posted !== null || report !== `${folder}/${prReportName(number as number)}`) continue
-      const seen = reviewed.get(number as number)
       const now = await steadyRead(expandHome(report, home))
-      if (seen === undefined || now === null || now.hash !== seen.hash || now.mtimeMs !== seen.mtimeMs || now.size !== seen.size) continue
+      if (now === null) continue
+      // the hash the sweep wrote from its reviewer's return is the proof; a row of such a result without a sound digest has none, and the snapshot never stands in for it
+      if (digested && rowReportDigest(entry) !== now.hash) continue
+      const seen = digested ? undefined : reviewed?.get(number as number)
+      if (!digested && (seen === undefined || now.hash !== seen.hash || now.mtimeMs !== seen.mtimeMs || now.size !== seen.size)) continue
       if (reused !== true) {
         reports[String(number)] = { hash: now.hash, verdict: parseVerdict(now.text), ...(models === null ? {} : { models }) }
         continue
@@ -3552,7 +3576,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const hermes = entry.row.runner === 'hermes'
       const named = hermes ? written ?? path : path
       if (named !== null) reportExists = await fs.exists(expandHome(named, home)).catch(() => false)
-      // a sweep this server did not watch from its launch to its end has no snapshot to go by
+      // a sweep this server did not watch from its launch to its end has no snapshot to go by; a result whose rows carry report digests needs none
       finished = await finishedReport(parsed.value, entry.id, secrets, hermes, named, started as Partial<Session> | null, restarted || entry.child === null ? null : entry.reviewed, entry.models)
     }
     const lastEvent = await hermesTail(entry, parsed, secrets)
@@ -4216,7 +4240,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     void terminate(entry)
   }
 
-  type RequestFile = { pid?: unknown, pidStartedAt?: unknown }
+  type RequestFile = { pid?: unknown, pidStartedAt?: unknown, models?: unknown }
 
   // a run watched again after a restart holds the slot the cache gives it now, since the one it was admitted with went with the server
   const recoveredSlot = (run: T): ReviewSlot | null => {
@@ -4257,13 +4281,15 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       // a pid alone could have been reused; its start time must match too, so a pid with no start time recorded anywhere is never watched again
       const same = pid !== null && startedAt !== null && alive(pid) && await procs.startTime(pid).catch(() => null) === startedAt
       if (closed) return
+      // a sweep whose rows' reports it may record keeps the models it was launched with, which its result's report digests let it record after a restart too
+      const models = store.schema !== null && recordsRowReports(run) ? requestModelsOf(request.models) : null
       if (same) {
         log(`${noun} ${run.id}: still running after the restart (pid ${pid}); watching it again`)
         watching(run)
         // the start time just compared, from whichever record kept it
-        watchRun({ ...run, pid, pidStartedAt: startedAt }, dir, null, false, null, recoveredSlot(run))
+        watchRun({ ...run, pid, pidStartedAt: startedAt }, dir, null, false, null, recoveredSlot(run), models)
       } else {
-        const entry = watchRun({ ...run, pid: null }, dir, null, false, null, recoveredSlot(run))
+        const entry = watchRun({ ...run, pid: null }, dir, null, false, null, recoveredSlot(run), models)
         await settle(entry, null, true)
       }
     }
