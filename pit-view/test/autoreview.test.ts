@@ -20,7 +20,13 @@ const tz = scenario.timeZone
 const config = { ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer }
 const now = Date.parse(scenario.now)
 
-const fixturePrs: readonly RawOpenPr[] = [...(await openPage1()).data.repository!.pullRequests.nodes, ...(await openPage2()).data.repository!.pullRequests.nodes]
+const scenarioPrs: readonly RawOpenPr[] = [...(await openPage1()).data.repository!.pullRequests.nodes, ...(await openPage2()).data.repository!.pullRequests.nodes]
+
+// a pending review request naming the viewer's login
+const askedOfViewer: RawOpenPr['reviewRequests'] = { nodes: [{ requestedReviewer: { __typename: 'User', login: scenario.viewer } }] }
+
+// the scenario with #113 requested of the viewer. In the scenario #113 is never reviewed by the viewer and not requested of them, so it waits on its author and never qualifies; asked, it is the plain qualifying PR the queue rules below act on. The scenario's #111 (requested of a team) and #112 (unrequested) stay as they are, never reviewed and not requested of the viewer, so they wait on their authors
+const fixturePrs: readonly RawOpenPr[] = scenarioPrs.map((pr) => pr.number === 113 ? { ...pr, reviewRequests: askedOfViewer } : pr)
 
 const rowsOf = (prs: readonly RawOpenPr[], rowConfig: Config = config): OpenRow[] =>
   deriveOpenRows(prs, scenario.defaultBranch, { config: rowConfig, clock: { now: () => now }, timeZone: tz })
@@ -254,14 +260,20 @@ test('own PRs qualify only while a draft and self-review is none or stale, never
   assert.deepEqual(own(buildQueue(queueInput(rowsOf(patchPr(103, { isDraft: false })), { settings: on }))), [])
 })
 
-test('reasons: requested wins, then never reviewed is new, then pushed since the review', async () => {
+test('reasons: requested wins, then pushed since the review; new is never given, since an unrequested PR the viewer never reviewed does not qualify', async () => {
   const rows = await fixtureRows()
   const queue = buildQueue(queueInput(rows))
   const reason = (number: number) => queue.items.find((item) => item.number === number)?.reason
-  // 106 has the Re-review flag only, 107 has Re-review and Requested of you, 113 has no flag
+  // 106 has the Re-review flag only, 107 has Re-review and Requested of you, 109 and 113 have Requested of you only
   assert.equal(reason(106), 'pushed')
   assert.equal(reason(107), 'requested')
-  assert.equal(reason(113), 'new')
+  assert.equal(reason(109), 'requested')
+  assert.equal(reason(113), 'requested')
+  assert.deepEqual(queue.items.map((item) => item.reason), ['pushed', 'requested', 'requested', 'requested'])
+  // in the scenario as fetched #113 is never reviewed and not requested of the viewer, so it is not queued at all rather than queued as new
+  const unasked = buildQueue(queueInput(rowsOf(scenarioPrs), { openPrs: scenarioPrs }))
+  assert.equal(unasked.items.some((item) => item.number === 113), false)
+  assert.equal(unasked.items.some((item) => item.reason === 'new'), false)
 })
 
 test('the queue is others then own then the sweep, with others flags first then most recent activity first', async () => {
@@ -269,20 +281,23 @@ test('the queue is others then own then the sweep, with others flags first then 
   const all = settings({ own: true, dependabot: true })
   const queue = buildQueue(queueInput(rows, { settings: all }))
   // Your move's own order would be oldest first within each set (107 before 106); the queue is newest first
-  assert.deepEqual(numbers(queue.items), [106, 107, 109, 113, 111, 112, 103, 'dependabot'])
+  // #111 and #112 are never reviewed and not requested of the viewer, so they wait on their authors and are not queued
+  assert.deepEqual(numbers(queue.items), [106, 107, 109, 113, 103, 'dependabot'])
   // with the other own PRs drafts too, they follow the attention order and still sit after the others' and before the sweep
   const drafts = [101, 102, 120, 104].reduce((prs, number) => prs.map((pr) => pr.number === number ? { ...pr, isDraft: true } : pr), [...fixturePrs])
-  assert.deepEqual(numbers(buildQueue(queueInput(rowsOf(drafts), { openPrs: drafts, settings: all })).items), [106, 107, 109, 113, 111, 112, 101, 103, 102, 120, 104, 'dependabot'])
+  assert.deepEqual(numbers(buildQueue(queueInput(rowsOf(drafts), { openPrs: drafts, settings: all })).items), [106, 107, 109, 113, 101, 103, 102, 120, 104, 'dependabot'])
 })
 
-test('the queue reuses the attention rules: Requested of you ahead of unflagged, ties to the higher number', async () => {
+test('the queue reuses the attention rules: Re-review ahead of Requested of you, ties to the higher number', async () => {
   const rows = await fixtureRows()
+  // #113 here is in Your move with Requested of you alone
   const base = byNumber(rows, 113) as OtherRow
+  assert.deepEqual([base.group, base.flags.map((flag) => flag.kind)], ['yourMove', ['requestedOfYou']])
   const at = '2026-10-26T10:05:33Z'
-  const requested: OtherRow = { ...base, number: 900, flags: [{ kind: 'requestedOfYou', label: 'Requested of you' }], lastActivity: { ...base.lastActivity, at: '2026-10-20T00:00:00Z' } }
+  const pushed: OtherRow = { ...base, number: 900, flags: [{ kind: 'reReview', label: 'Re-review · new commits' }], lastActivity: { ...base.lastActivity, at: '2026-10-20T00:00:00Z' } }
   const tieLow: OtherRow = { ...base, number: 901, lastActivity: { ...base.lastActivity, at } }
   const tieHigh: OtherRow = { ...base, number: 902, lastActivity: { ...base.lastActivity, at } }
-  const queue = buildQueue(queueInput([tieLow, requested, tieHigh]))
+  const queue = buildQueue(queueInput([tieLow, pushed, tieHigh]))
   assert.deepEqual(numbers(queue.items), [900, 902, 901])
 })
 
@@ -344,7 +359,7 @@ test('a PR whose auto run ended stopped is not queued again at that head, and sa
     assert.ok(!numbers(queue.items).includes(113), `started ${startedAt}`)
     assert.deepEqual(queue.leftForOwner, [{ number: 113, outcome: 'stopped' }])
     assert.equal(queue.alreadyCurrent, 0)
-    assert.equal(queue.qualified, 6)
+    assert.equal(queue.qualified, 4)
   }
   // heads compare as prefixes here too
   assert.ok(!numbers(buildQueue(queueInput(rows, { runs: [run({ id: 1, number: 113, headOid: head.slice(0, 7), status: 'stopped' })] })).items).includes(113))
@@ -363,7 +378,7 @@ test('a stopped run is the PR\'s own and its head\'s: a new head qualifies again
   // the stop was not a failure, so the new head is a fresh start and no retry
   assert.equal(moved.items.find((item) => item.number === 113)?.retry, false)
   assert.deepEqual(moved.leftForOwner, [])
-  assert.ok(numbers(buildQueue(queueInput(rows, { runs: stopped })).items).includes(111))
+  assert.ok(numbers(buildQueue(queueInput(rows, { runs: stopped })).items).includes(109))
   // a manual run stopped by the owner is not an auto run, and holds nothing back
   assert.ok(numbers(buildQueue(queueInput(rows, { runs: [{ ...stopped[0]!, origin: 'manual' }] })).items).includes(113))
 })
@@ -431,7 +446,7 @@ test('while an auto run is queued or running at an older head, the tick queues n
       assert.deepEqual(queue.leftForOwner, [], `${status} at ${headOid}`)
       // it qualifies and is not reviewed at this head; it just waits for that run to end
       assert.equal(queue.alreadyCurrent, 0, `${status} at ${headOid}`)
-      assert.equal(queue.qualified, 6, `${status} at ${headOid}`)
+      assert.equal(queue.qualified, 4, `${status} at ${headOid}`)
     }
   }
   // an own PR the same
@@ -685,18 +700,24 @@ test('a failing sweep spends the daily limit once per attempt, and stops at two 
 
 const noDependabotBots = { ...config, bots: ['renovate'] }
 
+// Dependabot's #114 requested of the viewer, so that off the bots list it groups as Your move
+const askedDependabot = patchPr(114, { reviewRequests: askedOfViewer })
+
 test('with Dependabot off the bots list, its open PR still sweeps and is never queued singly', () => {
-  const rows = rowsOf(fixturePrs, noDependabotBots)
+  const rows = rowsOf(askedDependabot, noDependabotBots)
   // it really is in Your move now, so only the author test keeps it out
   assert.deepEqual([byNumber(rows, 114).section, (byNumber(rows, 114) as OtherRow).group], ['others', 'yourMove'])
-  const queue = buildQueue(queueInput(rows, { settings: settings({ dependabot: true }) }))
+  // unrequested, it would wait on its author and never be a candidate in the first place
+  assert.equal((byNumber(rowsOf(fixturePrs, noDependabotBots), 114) as OtherRow).group, 'waitingOnAuthor')
+  const queue = buildQueue(queueInput(rows, { openPrs: askedDependabot, settings: settings({ dependabot: true }) }))
   assert.ok(!numbers(queue.items).includes(114))
   assert.deepEqual(queue.items.filter((item) => item.kind === 'dependabot'), [{ kind: 'dependabot', reason: 'dependabot', prs: [114] }])
 })
 
 test('with the Dependabot opt-in off, its PR is not queued at all, even from Your move', () => {
-  const rows = rowsOf(fixturePrs, noDependabotBots)
-  const queue = buildQueue(queueInput(rows))
+  const rows = rowsOf(askedDependabot, noDependabotBots)
+  assert.equal((byNumber(rows, 114) as OtherRow).group, 'yourMove')
+  const queue = buildQueue(queueInput(rows, { openPrs: askedDependabot }))
   assert.ok(!numbers(queue.items).includes(114))
   assert.ok(!queue.items.some((item) => item.kind === 'dependabot'))
   // nor does it count as a qualifying PR of the others' kind
@@ -737,9 +758,10 @@ test('the queue reports what it counted for the tick row', async () => {
   const rows = await fixtureRows()
   const head = byNumber(rows, 113).headSha
   const queue = buildQueue(queueInput(rows, { runs: [run({ id: 1, number: 113, headOid: head, status: 'done' })] }))
-  assert.equal(queue.qualified, 6)
+  // Your move holds #106, #107, #109, and #113, and #113 is reviewed at its head
+  assert.equal(queue.qualified, 4)
   assert.equal(queue.alreadyCurrent, 1)
-  assert.equal(queue.items.length, 5)
+  assert.equal(queue.items.length, 3)
 })
 
 // the daily limit

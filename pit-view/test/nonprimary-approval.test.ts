@@ -24,7 +24,8 @@ const drafts = [false, true] as const
 const statuses = ['CLEAN', 'HAS_HOOKS', 'UNKNOWN', 'BLOCKED', 'BEHIND'] as const
 // none: a passing check. ciNotRun: a chip that withholds nothing. ciFailing and conflicts: chips that withhold Merge
 const chips = ['none', 'ciNotRun', 'ciFailing', 'conflicts'] as const
-const owners = ['mine', 'other', 'bot'] as const
+// other: someone else's PR, never reviewed by the viewer and not requested of them. asked: the same, with the viewer requested by login
+const owners = ['mine', 'other', 'asked', 'bot'] as const
 
 type Cell = {
   base: typeof bases[number]
@@ -64,13 +65,14 @@ const expectedMerge = (cell: Cell): { state: string, label: string } => {
 
 const readsReady = (cell: Cell): boolean => ['ready', 'checking'].includes(expectedMerge(cell).state)
 
-// the viewer's own: Drafts, Ready to merge, or Waiting for user action (awaitingReview). Someone else's: hidden while a draft, Ready to merge, Waiting on author while it conflicts, and otherwise Your move, since the viewer has not reviewed it. A bot's: always the bots group
+// the viewer's own: Drafts, Ready to merge, or Waiting for user action (awaitingReview). Someone else's: hidden while a draft, Ready to merge, Waiting on author while it conflicts, and otherwise Your move only when it is requested of the viewer, since the viewer has not reviewed it; unrequested, it is Waiting on author. A bot's: always the bots group
 const expectedGroup = (cell: Cell): string | null => {
   if (cell.owner === 'bot') return 'bots'
   if (cell.owner === 'mine') return cell.draft ? 'drafts' : readsReady(cell) ? 'readyToMerge' : 'awaitingReview'
   if (cell.draft) return null
   if (readsReady(cell)) return 'readyToMerge'
-  return cell.chip === 'conflicts' ? 'waitingOnAuthor' : 'yourMove'
+  if (cell.chip === 'conflicts') return 'waitingOnAuthor'
+  return cell.owner === 'asked' ? 'yourMove' : 'waitingOnAuthor'
 }
 
 // a Mine row's stage: draft, approved in Ready to merge, and otherwise approved only when GitHub's decision says so
@@ -134,7 +136,7 @@ const prOf = (base: RawOpenPr, cell: Cell): RawOpenPr => {
     isDraft: cell.draft,
     baseRefName: baseRefs[cell.base],
     author: { ...base.author, login: cell.owner === 'mine' ? scenario.viewer : cell.owner === 'bot' ? botLogin : elsewhere },
-    reviewRequests: { nodes: [] },
+    reviewRequests: { nodes: cell.owner === 'asked' ? [{ requestedReviewer: { __typename: 'User', login: scenario.viewer } }] : [] },
     headCommit: { nodes: [{ commit: { ...head.commit, statusCheckRollup: { contexts: { totalCount: contexts.length, nodes: contexts } } } }] },
   } as RawOpenPr, decisionOf[cell.history], reviewsOf(cell.history, base.headRefOid))
 }
@@ -181,7 +183,7 @@ const assertNoMismatches = (mismatches: string[]): void => {
 
 test('the decision table covers every base, history, draft state, merge status, chip, and owner, with nothing skipped', () => {
   assert.equal(cells.length, bases.length * histories.length * drafts.length * statuses.length * chips.length * owners.length)
-  assert.equal(cells.length, 2400)
+  assert.equal(cells.length, 3200)
   assert.equal(new Set(cells.map(nameOf)).size, cells.length)
 })
 
@@ -216,7 +218,7 @@ test('every reader of the merge state equals the decision table in every cell, t
       offered: showsMerge(row),
       drawer: actionOffers(row, true).some((each) => each.action === 'merge'),
       agentButton: idle.state === 'idle' && idle.button === 'Merge',
-      guard: cell.owner === 'other' ? false : mergeRefusal(102, prs[0]!, scenario.defaultBranch, cell.owner === 'mine' ? 'viewer' : 'bot') === null,
+      guard: cell.owner === 'other' || cell.owner === 'asked' ? false : mergeRefusal(102, prs[0]!, scenario.defaultBranch, cell.owner === 'mine' ? 'viewer' : 'bot') === null,
       readyNotice: rowState(row).readyToMerge,
       newForReview: rowState(row).newForReview,
       queued: queuedOthers(view, prs).includes(102),
@@ -303,8 +305,18 @@ test('a non-primary CLEAN PR that is not approved takes the lower states and gro
       const otherRow = rowIn(otherView, 102)
       assert.ok(otherRow?.section === 'others', name)
       assert.deepEqual(otherRow.merge, merge, name)
-      assert.equal(otherRow.group, 'yourMove', name)
-      assert.deepEqual(queuedOthers(otherView, otherPrs), [102], name)
+      // never reviewed by the viewer and not requested of them, it waits on its author and is not queued
+      assert.equal(otherRow.group, 'waitingOnAuthor', name)
+      assert.deepEqual(queuedOthers(otherView, otherPrs), [], name)
+      // requested of the viewer, it is the viewer's move and is queued
+      const asked: Cell = { ...mine, owner: 'asked' }
+      const askedPrs = prsOf(base, asked)
+      const askedView = viewOf(askedPrs)
+      const askedRow = rowIn(askedView, 102)
+      assert.ok(askedRow?.section === 'others', name)
+      assert.deepEqual(askedRow.merge, merge, name)
+      assert.equal(askedRow.group, 'yourMove', name)
+      assert.deepEqual(queuedOthers(askedView, askedPrs), [102], name)
 
       // with an issue chip it reads Blocked, and still not Ready to merge
       const chipped = rowIn(viewOf(prsOf(base, { ...mine, chip: 'ciNotRun' })), 102)
@@ -316,13 +328,13 @@ test('a non-primary CLEAN PR that is not approved takes the lower states and gro
 
 test('on the primary branch an empty decision is never approved, whatever the counted reviews, and GitHub\'s APPROVED still reads Ready and is offered Merge', async () => {
   const base = await base102()
-  for (const owner of ['mine', 'other'] as const) {
+  for (const owner of ['mine', 'other', 'asked'] as const) {
     for (const status of ['CLEAN', 'HAS_HOOKS', 'UNKNOWN'] as const) {
       const name = `${owner}, ${status}`
       const row = rowIn(viewOf(prsOf(base, { base: 'primary', history: 'emptyApproved', draft: false, status, chip: 'none', owner })), 102)
       assert.ok(row, name)
       assert.deepEqual(row.merge, { state: 'needsApproval', label: 'Needs approval' }, name)
-      assert.equal(row.group, owner === 'mine' ? 'awaitingReview' : 'yourMove', name)
+      assert.equal(row.group, { mine: 'awaitingReview', other: 'waitingOnAuthor', asked: 'yourMove' }[owner], name)
       assert.equal(showsMerge(row), false, name)
     }
   }

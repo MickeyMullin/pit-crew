@@ -313,7 +313,9 @@ test('both kinds the scheduler runs are logged: others\' PRs and the owner\'s dr
     const lines = await entries(world)
     const reasons = new Set(lines.filter((line) => line.decision === 'queued').map((line) => line.reason))
     assert.ok(reasons.has('selfReview'))
-    assert.ok(['requested', 'pushed', 'new'].some((reason) => reasons.has(reason)))
+    assert.ok(['requested', 'pushed'].some((reason) => reasons.has(reason)))
+    // an unrequested PR the viewer never reviewed does not qualify, so no PR is queued as new
+    assert.equal(reasons.has('new'), false)
     const sweep = world.server.cache.allSweeps()[0]
     assert.ok(sweep)
     const sweepLines = ofRun(lines, sweep, 'sweep')

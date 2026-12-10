@@ -540,9 +540,11 @@ export const otherGroup = (pr: RawOpenPr, issues: readonly Issue[], merge: Merge
   // CI is not a prerequisite for a review: CI failing and CI not run show as chips and in Merge state, and move no Others row
   if (pr.mergeable === 'CONFLICTING') return 'waitingOnAuthor'
   if (has('changesRequested') && !updatedSinceChangesRequest(pr)) return 'waitingOnAuthor'
+  // the viewer's move only when asked (a pending request naming the viewer's login) or when commits landed since the viewer's latest review
+  if (isRequestedOfViewer(pr, config)) return 'yourMove'
   const review = viewerReview(pr, config)
-  if (isRequestedOfViewer(pr, config) || review === undefined || review.commit?.oid !== pr.headRefOid) return 'yourMove'
-  // reviewed at the head with no push since and not requested again: the author's turn. A description edit alone keeps it here (its Re-review flag is only a label); the author re-requesting the viewer is what moves it
+  if (review !== undefined && review.commit?.oid !== pr.headRefOid) return 'yourMove'
+  // everything else is the author's turn: never reviewed by the viewer and not requested of them (a team request, or a request since removed, included), or reviewed at the head with no push since and not requested again. A description edit alone keeps it here (its Re-review flag is only a label); the author requesting the viewer is what moves it
   return 'waitingOnAuthor'
 }
 
@@ -849,7 +851,7 @@ export const deriveOpenRows = (prs: readonly RawOpenPr[], defaultBranch: string 
   return prs.map((pr) => deriveOpenRow(pr, ctx, stacks, defaultBranch, basedOn)).filter((row) => row !== null)
 }
 
-// attention order. Others' Your move: Re-review first, then the rest of the group (Requested of you included), each oldest activity first, so the PR that has waited longest is on top. Every other group keeps Re-review, then Requested of you, then most recent activity first. Across groups, which only the flat list shows, tiers keep this a total order: Re-review in Your move, Re-review elsewhere, the rest of Your move, Requested of you elsewhere, everything else. Ties go to the higher number
+// attention order. Others' Your move: Re-review first, then the rest of the group (the PRs only requested of the viewer), each oldest activity first, so the PR that has waited longest is on top. Every other group keeps Re-review, then Requested of you, then most recent activity first. Across groups, which only the flat list shows, tiers keep this a total order: Re-review in Your move, Re-review elsewhere, the rest of Your move, Requested of you elsewhere, everything else. Ties go to the higher number
 const attentionTier = (row: OpenRow): number => {
   if (row.section !== 'others') return 4
   const reReview = row.flags.some((flag) => flag.kind === 'reReview')
@@ -872,9 +874,9 @@ const mineGroups: Omit<Group<MineGroup, MineRow>, 'rows'>[] = [
 ]
 
 const otherGroups: Omit<Group<OtherGroup, OtherRow>, 'rows'>[] = [
-  { key: 'yourMove', label: 'Your move', sub: 'requested of you, not reviewed by you, or pushed since your review', collapsible: false },
+  { key: 'yourMove', label: 'Your move', sub: 'requested of you or pushed since your review', collapsible: false },
   { key: 'readyToMerge', label: 'Ready to merge', sub: 'only the author can act', collapsible: false },
-  { key: 'waitingOnAuthor', label: 'Waiting on author', sub: 'conflicts, changes requested, or no push since your review', collapsible: false },
+  { key: 'waitingOnAuthor', label: 'Waiting on author', sub: 'conflicts, changes requested, no push since your review, or not requested of you', collapsible: false },
   { key: 'bots', label: 'Bots', sub: 'dependency updates', collapsible: true },
 ]
 

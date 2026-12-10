@@ -186,12 +186,13 @@ test('the filter, the sort, and the group read the new chips from the same list'
   assert.equal(mineWith('none')(clean), true)
   assert.ok(mineIssueOptions.some((option) => option.value === 'behind' && option.label === 'Behind base'))
   assert.ok(othersIssueOptions.some((option) => option.value === 'behind'))
-  const other = derive([variant(await fixture(110), { mergeStateStatus: 'BEHIND' }, green)])[0] as OtherRow
+  // requested of the viewer, so its review state puts it in Your move
+  const other = derive([variant(await fixture(110), { mergeStateStatus: 'BEHIND', reviewRequests: { nodes: [{ requestedReviewer: { __typename: 'User', login: scenario.viewer } }] } } as Partial<RawOpenPr>, green)])[0] as OtherRow
   assert.equal(other.section, 'others')
   assert.deepEqual(other.issues.map((issue) => issue.kind), ['behind'])
   assert.equal(matchesOthers({ ...noFilters().others, issues: 'behind' })(other), true)
   // the chip does not move an Others row between groups: it stays where the review state put it, never Waiting on author for this alone
-  assert.notEqual(other.group, 'waitingOnAuthor')
+  assert.equal(other.group, 'yourMove')
   // sorting by issues counts chips, so the row with one sorts with the rows that have one
   assert.equal(mineSortValues.issues(behind), -1)
   assert.ok(mineSortValues.issues(clean) === 0)
@@ -250,8 +251,8 @@ test('a Blocked PR with CI not run or canceled still shows the status chip that 
   const draft = derive([variant(base, { isDraft: true, mergeStateStatus: 'BLOCKED' }, [])])[0] as MineRow
   assert.deepEqual(draft.issues.map((issue) => issue.kind), ['ciNotRun'])
   assert.equal(draft.merge.state, 'draft')
-  // an Others row with CI not run keeps its chips and its Blocked merge state, and CI not run no longer holds it in Waiting on author
-  const other = derive([variant(await fixture(110), { mergeStateStatus: 'BLOCKED' }, [])])[0] as OtherRow
+  // an Others row with CI not run keeps its chips and its Blocked merge state, and CI not run no longer holds it in Waiting on author: requested of the viewer, it is Your move
+  const other = derive([variant(await fixture(110), { mergeStateStatus: 'BLOCKED', reviewRequests: { nodes: [{ requestedReviewer: { __typename: 'User', login: scenario.viewer } }] } } as Partial<RawOpenPr>, [])])[0] as OtherRow
   assert.deepEqual(other.issues.map((issue) => issue.kind), ['ciNotRun', 'blockedByGithub'])
   assert.equal(other.merge.state, 'blocked')
   assert.equal(other.group, 'yourMove')

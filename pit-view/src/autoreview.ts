@@ -213,10 +213,9 @@ const isOwnCandidate = (row: OpenRow): boolean =>
 // others' PRs are queued flags first and then most recent activity, which is section 5's rule for every group but Your move; the group is overridden so the shared comparator applies it
 const queueOrder = (a: OtherRow, b: OtherRow): number => attentionOrder({ ...a, group: 'bots' }, { ...b, group: 'bots' })
 
-const othersReason = (row: OtherRow): Exclude<QueueReason, 'dependabot'> => {
-  if (row.flags.some((flag) => flag.kind === 'requestedOfYou')) return 'requested'
-  return row.flags.some((flag) => flag.kind === 'reReview') ? 'pushed' : 'new'
-}
+// a Your move row is requested of the viewer or has commits since the viewer's latest review, which is what the Re-review flag reads, so the reason is one of the two; `new` is never given now that an unrequested PR the viewer never reviewed waits on its author
+const othersReason = (row: OtherRow): 'requested' | 'pushed' =>
+  row.flags.some((flag) => flag.kind === 'requestedOfYou') ? 'requested' : 'pushed'
 
 // whichever open Dependabot PRs there are, when one is new or at a new head since the last sweep
 const sweepIsDue = (dependabot: readonly RawOpenPr[], last: readonly SweepMemoryRow[] | null): number[] => {
