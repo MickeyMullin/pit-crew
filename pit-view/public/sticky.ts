@@ -26,6 +26,21 @@ export const trackBarHeight = (bar: HTMLElement, holder: HTMLElement, property: 
   observer.observe(bar)
 }
 
+// a pinned bar never covers the control that takes focus under it. A scroll margin is not enough: the browser applies it only when it scrolls, and it does not scroll to a control it counts as in view, even one under the bar. So on focus inside the holder, and again on the next frame, after any scroll of the browser's own to the focused control, a control the bar overlaps is scrolled down to the gap below the bar. Only an overlap moves anything: a control clear of the bar, or one in the bar, stays where it is, and focus itself is never moved
+export const keepFocusClear = (bar: HTMLElement, holder: HTMLElement, scroller: HTMLElement, gap = 8): void => {
+  const clear = (control: HTMLElement): void => {
+    if (!control.isConnected || !bar.isConnected) return
+    const overlap = bar.getBoundingClientRect().bottom - control.getBoundingClientRect().top
+    if (overlap > 0) scroller.scrollTop -= overlap + gap
+  }
+  holder.addEventListener('focusin', (event) => {
+    const control = event.target
+    if (!(control instanceof HTMLElement) || bar.contains(control)) return
+    clear(control)
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => clear(control))
+  })
+}
+
 export const mountStickyHeader = (header: HTMLElement): void => {
   trackHeight(header, '--header-height')
   // a 1px marker at the very top of the page: once it leaves the viewport, the page has scrolled

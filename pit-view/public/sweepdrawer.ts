@@ -11,7 +11,7 @@ import { sendRun } from './runapi.ts'
 import { postAllowOf, refusalText } from './agent.ts'
 import type { PostAllow, PostForm } from './agent.ts'
 import { safeHref } from './safeurl.ts'
-import { trackBarHeight } from './sticky.ts'
+import { keepFocusClear, trackBarHeight } from './sticky.ts'
 import {
   defaultSweepRunner, settledSweepStart, shownSweep, sweepCards, sweepConfirmModel, sweepConfirmSignature, sweepList, sweepListSignature, sweepQueuedModel, sweepRefusal, sweepResultModel, sweepRunningModel, sweepStartRequest,
   sweepPostAskOf, sweepPostButtons, sweepPostHolds, sweepPostModel, sweepPostRequest, sweepStopModel, sweepStopRefusal, sweepStopRequest, sweepWaitingModel,
@@ -190,6 +190,8 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
       model.modelNotice === null ? null : h('p', { class: 'confirm-sources warn-text', 'data-confirm': 'model-notice' }, model.modelNotice))
     // the pinned row's height is the scroll margin of everything under it, so a control that takes focus is never scrolled in behind the row
     trackBarHeight(actions, block, '--confirm-actions-height')
+    // and a control that takes focus under the row while the row covers it is scrolled out from under it
+    keepFocusClear(actions, block, body)
     return block
   }
 

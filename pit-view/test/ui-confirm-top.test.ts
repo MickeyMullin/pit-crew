@@ -1,5 +1,5 @@
 // test/ui-confirm-top.test.ts
-// where Cancel and Start sit in every start confirmation (section 8 of DESIGN.md, Drawer and Sweeps), driven through the real page code: public/drawer.ts and public/sweepdrawer.ts build each confirmation against the fake document in test/fake-dom.ts, from cells and a sweep start the server's own agentCell and sweepStartOf describe. The row of Cancel then Start is the confirmation's first child and holds its first two controls, the other controls follow it, and its labels, focus keys, initial focus, handlers, Escape, outside press, and disabled state are those the row had at the bottom. The row is pinned to the top of the drawer while a tall confirmation scrolls: the stylesheet's rules are read as written, since the fake document has no layout, and the page's measure of the row's height, which keeps every control under the row from being scrolled in behind it, is driven through a recording ResizeObserver. Every expected value here is a literal written out, not taken from the code under test
+// where Cancel and Start sit in every start confirmation (section 8 of DESIGN.md, Drawer and Sweeps), driven through the real page code: public/drawer.ts and public/sweepdrawer.ts build each confirmation against the fake document in test/fake-dom.ts, from cells and a sweep start the server's own agentCell and sweepStartOf describe. The row of Cancel then Start is the confirmation's first child and holds its first two controls, the other controls follow it, and its labels, focus keys, initial focus, handlers, Escape, outside press, and disabled state are those the row had at the bottom. The row is pinned to the top of the drawer while a tall confirmation scrolls: the stylesheet's rules are read as written, since the fake document has no layout; the page's measure of the row's height is driven through a recording ResizeObserver; and the focus handling that scrolls a control out from under the row is driven with rectangles set by hand, a recording requestAnimationFrame, and focusin as a browser fires it. Every expected value here is a literal written out, not taken from the code under test
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -43,6 +43,33 @@ const recordResizes = (): Watch[] => {
   })
   Object.defineProperty(globalThis, 'ResizeObserver', { value: observer, configurable: true, writable: true })
   return watches
+}
+
+// requestAnimationFrame, which the fake browser lacks: a frame runs only when the test runs the frames queued so far
+type Frames = { queued: (() => void)[], run: () => void, restore: () => void }
+const recordFrames = (): Frames => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame')
+  const queued: (() => void)[] = []
+  Object.defineProperty(globalThis, 'requestAnimationFrame', { value: (callback: () => void) => queued.push(callback), configurable: true, writable: true })
+  return {
+    queued,
+    run: () => {
+      for (const callback of queued.splice(0)) callback()
+    },
+    restore: () => {
+      if (saved === undefined) delete (globalThis as Record<string, unknown>).requestAnimationFrame
+      else Object.defineProperty(globalThis, 'requestAnimationFrame', saved)
+    },
+  }
+}
+
+// a rectangle in the viewport, from its top to its bottom, across the drawer
+const at = (top: number, bottom: number) => () => ({ height: bottom - top, width: 400, left: 0, top, bottom })
+
+// focus as a browser gives it: the element becomes the active one and focusin bubbles from it
+const focusOn = (element: FakeElement): void => {
+  element.focus()
+  element.dispatch('focusin')
 }
 
 // the row is measured at this height, and the page rounds it up to whole pixels on the confirmation
@@ -110,7 +137,7 @@ const cases: Case[] = [
   { name: 'a Fix session', number: 101, kind: 'fix', go: 'Start fix session', after: [] },
 ]
 
-type DrawerPage = { root: FakeElement, document: FakeDocument, sent: Sent[], watches: Watch[], drawer: ReturnType<typeof createDrawer>, release: () => void, byKey: (key: string) => FakeElement | null, confirm: () => FakeElement | null }
+type DrawerPage = { root: FakeElement, document: FakeDocument, sent: Sent[], watches: Watch[], frames: Frames, drawer: ReturnType<typeof createDrawer>, release: () => void, byKey: (key: string) => FakeElement | null, confirm: () => FakeElement | null }
 
 // the real drawer on the fake page with the start's confirmation asked; a start's request waits until release, so the state while it is on its way can be seen
 const withDrawer = async (item: Case, check: (page: DrawerPage) => Promise<void>): Promise<void> => {
@@ -126,6 +153,7 @@ const withDrawer = async (item: Case, check: (page: DrawerPage) => Promise<void>
     return answer(200, [])
   }) as typeof fetch)
   const watches = recordResizes()
+  const frames = recordFrames()
   try {
     const root = fake.document.createElement('aside')
     fake.document.body.appendChild(root)
@@ -149,12 +177,14 @@ const withDrawer = async (item: Case, check: (page: DrawerPage) => Promise<void>
       document: fake.document,
       sent,
       watches,
+      frames,
       drawer,
       release: () => release(),
       byKey: (key) => root.querySelector(`[data-focus-key="${key}"]`),
       confirm: () => root.querySelector('.confirm'),
     })
   } finally {
+    frames.restore()
     fake.restore()
   }
 }
@@ -182,6 +212,53 @@ for (const item of cases) {
       resize(page.watches, row, 120)
       assert.equal(watch.disconnected, true)
       assert.equal(confirm.style.getPropertyValue('--confirm-actions-height'), '86px')
+    })
+  })
+
+  test(`${item.name}: a control that takes focus under the pinned row is scrolled out from under it, at once and again after the browser's own scroll, and focus stays where it went`, async () => {
+    await withDrawer(item, async (page) => {
+      const confirm = page.confirm() as FakeElement
+      const row = confirm.children[0] as FakeElement
+      const body = page.root.querySelector('.drawer-body') as FakeElement
+      // a tall confirmation scrolled so its row is pinned at the drawer's top, 48px high
+      body.scrollTop = 300
+      row.getBoundingClientRect = at(0, 48)
+      // focus in the row itself moves nothing
+      const cancel = page.byKey('confirm-cancel') as FakeElement
+      cancel.getBoundingClientRect = at(8, 40)
+      focusOn(cancel)
+      page.frames.run()
+      assert.equal(body.scrollTop, 300)
+      const first = item.after[0]
+      if (first === undefined) return
+      const control = page.byKey(first) as FakeElement
+      // a control clear of the row stays where it is
+      control.getBoundingClientRect = at(60, 80)
+      focusOn(control)
+      assert.equal(page.frames.queued.length, 1, 'a second check waits for the next frame')
+      page.frames.run()
+      assert.equal(body.scrollTop, 300)
+      // a control the row covers in part moves down by the overlap, 28px, and the 8px gap under the row
+      control.getBoundingClientRect = at(20, 40)
+      focusOn(control)
+      assert.equal(body.scrollTop, 264)
+      assert.equal(page.document.activeElement, control)
+      // the browser's own scroll to the focused control left it under the row again; the next frame clears it
+      control.getBoundingClientRect = at(30, 50)
+      page.frames.run()
+      assert.equal(body.scrollTop, 238)
+      // a control scrolled wholly above the drawer's top comes down to the gap under the row
+      control.getBoundingClientRect = at(-100, -80)
+      focusOn(control)
+      assert.equal(body.scrollTop, 82)
+      page.frames.queued.length = 0
+      assert.equal(page.document.activeElement, control)
+      // once the confirmation has closed, a focus event its control still delivers moves nothing
+      press(page.byKey('confirm-cancel') as FakeElement)
+      const scroll = body.scrollTop
+      control.dispatch('focusin')
+      page.frames.run()
+      assert.equal(body.scrollTop, scroll)
     })
   })
 
@@ -264,6 +341,7 @@ test('the sweep: the confirmation opens with Cancel then Start sweep first, left
     return answer(200, [])
   }) as typeof fetch)
   const watches = recordResizes()
+  const frames = recordFrames()
   try {
     const root = fake.document.createElement('aside')
     root.hidden = true
@@ -287,6 +365,23 @@ test('the sweep: the confirmation opens with Cancel then Start sweep first, left
     // its pinned row's height is measured onto the confirmation, as in the PR drawer
     resize(watches, row, 47.2)
     assert.equal(confirm()?.style.getPropertyValue('--confirm-actions-height'), '48px')
+    // a control that takes focus under the pinned row is scrolled out from under it, at once and on the next frame, and keeps focus
+    const body = root.querySelector('.drawer-body') as FakeElement
+    body.scrollTop = 300
+    row.getBoundingClientRect = at(0, 48)
+    const picker = byKey('sweep-model') as FakeElement
+    picker.getBoundingClientRect = at(20, 50)
+    focusOn(picker)
+    assert.equal(body.scrollTop, 264)
+    picker.getBoundingClientRect = at(40, 70)
+    frames.run()
+    assert.equal(body.scrollTop, 248)
+    assert.equal(fake.document.activeElement, picker)
+    const cancelButton = byKey('confirm-cancel') as FakeElement
+    cancelButton.getBoundingClientRect = at(8, 40)
+    focusOn(cancelButton)
+    frames.run()
+    assert.equal(body.scrollTop, 248)
     // Cancel closes it and sends nothing; the drawer's own Start asks again; Escape closes the confirmation before the drawer
     press(byKey('confirm-cancel') as FakeElement)
     assert.equal(confirm(), null)
@@ -309,6 +404,7 @@ test('the sweep: the confirmation opens with Cancel then Start sweep first, left
     await settle()
     assert.equal(confirm(), null)
   } finally {
+    frames.restore()
     fake.restore()
   }
 })
@@ -339,6 +435,13 @@ test('a stop confirmation keeps its row at the bottom', async () => {
     const confirm = root.querySelector('.confirm') as FakeElement
     assert.equal(confirm.children.at(-1)?.className, 'confirm-actions')
     assert.equal(confirm.querySelector('.confirm-actions-top'), null)
+    // and with no pinned row, focus in it scrolls nothing
+    const body = root.querySelector('.drawer-body') as FakeElement
+    body.scrollTop = 300
+    const cancel = root.querySelector('[data-focus-key="confirm-cancel"]') as FakeElement
+    cancel.getBoundingClientRect = at(-40, -10)
+    focusOn(cancel)
+    assert.equal(body.scrollTop, 300)
   } finally {
     fake.restore()
   }

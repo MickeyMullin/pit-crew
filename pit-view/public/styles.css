@@ -2102,11 +2102,14 @@ button.agent:hover {
   background: inherit;
 }
 
-/* nothing under the pinned row is ever scrolled in behind it: a control that takes focus (by Tab,
-   a click, or the page) or is scrolled into view stops the row's height below the drawer's top.
-   The drawers keep --confirm-actions-height measured (trackBarHeight in public/sticky.ts), since
-   the row wraps at narrow widths; the fallback is its one-line height. The row and its buttons
-   are left out, so scrolling the row itself into view needs no room above it */
+/* when the browser scrolls something under the pinned row into view, such as a control Tab
+   reaches outside the visible part of the drawer, it stops the row's height below the drawer's
+   top. A margin applies only to a scroll the browser makes, so a control that takes focus while
+   the row covers it is scrolled out from under the row by the drawers' focus handling
+   (keepFocusClear in public/sticky.ts). The drawers keep --confirm-actions-height measured
+   (trackBarHeight there), since the row wraps at narrow widths; the fallback is its one-line
+   height. The row and its buttons are left out, so scrolling the row itself into view needs no
+   room above it */
 .confirm:has(> .confirm-actions-top) > :not(.confirm-actions-top),
 .confirm:has(> .confirm-actions-top) > :not(.confirm-actions-top) * {
   scroll-margin-top: calc(var(--confirm-actions-height, 48px) + 8px);

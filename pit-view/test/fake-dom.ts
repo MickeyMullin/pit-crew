@@ -35,7 +35,7 @@ export type FakeElement = {
   // custom properties only, as set and removed; one never set reads as ''
   style: { colorScheme: string, setProperty: (name: string, value: string) => void, removeProperty: (name: string) => void, getPropertyValue: (name: string) => string }
   // the fake has no layout, so a test that needs a rectangle replaces this
-  getBoundingClientRect: () => { height: number, width: number, left: number }
+  getBoundingClientRect: () => { height: number, width: number, left: number, top?: number, bottom?: number }
   prepend: (...nodes: (Child | string)[]) => void
   setAttribute: (name: string, value: string) => void
   getAttribute: (name: string) => string | null
@@ -191,7 +191,7 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
       removeProperty: (name) => void styles.delete(name),
       getPropertyValue: (name) => styles.get(name) ?? '',
     },
-    getBoundingClientRect: () => ({ height: 0, width: 0, left: 0 }),
+    getBoundingClientRect: () => ({ height: 0, width: 0, left: 0, top: 0, bottom: 0 }),
     prepend: (...nodes) => {
       element.childNodes.unshift(...nodes.map(adopt))
     },

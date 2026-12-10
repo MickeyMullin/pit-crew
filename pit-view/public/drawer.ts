@@ -25,7 +25,7 @@ import { formatSince } from './format.ts'
 import type { ReportPanel } from './reportpanel.ts'
 import { getJson, sendRun } from './runapi.ts'
 import { safeHref } from './safeurl.ts'
-import { trackBarHeight } from './sticky.ts'
+import { keepFocusClear, trackBarHeight } from './sticky.ts'
 import type { SweepLink } from './sweepview.ts'
 
 export type DrawerOptions = {
@@ -323,6 +323,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       ask.jump === null ? null : h('p', { id: 'drawer-confirm-jump', class: 'confirm-sources', 'data-confirm': 'jump' }, ask.jump.text))
     // the pinned row's height, which wraps at narrow widths, is the scroll margin of everything under it, so a control that takes focus is never scrolled in behind the row
     trackBarHeight(actions, block, '--confirm-actions-height')
+    // and a control that takes focus under the row while the row covers it is scrolled out from under it
+    keepFocusClear(actions, block, body)
     return block
   }
 
