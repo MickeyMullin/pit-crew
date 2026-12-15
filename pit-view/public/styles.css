@@ -2035,11 +2035,19 @@ button.agent:hover {
   gap: 4px 16px;
 }
 
+/* a checkbox or radio beside its label text, top-aligned so it sits beside the first line when the text wraps */
 .confirm-runner {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   cursor: pointer;
+}
+
+/* the 13px box sits on the 18px first line (13px text at 1.4), centered on it, not above it */
+.confirm-runner > input {
+  flex: none;
+  margin-top: 3px;
+  margin-bottom: 0;
 }
 
 .confirm-detail {
