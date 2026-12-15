@@ -384,12 +384,14 @@ const sweepControls = (sweep: SweepHeaderModel): HTMLElement => {
       'aria-label': status.name,
       title: status.tip,
     },
-    h('span', { class: `tone-text-${status.tone}` }, status.label),
-    status.queued
-      ? h('span', { 'data-sweep-queued': status.startedAt, class: 'sweep-status-line' }, '')
-      : status.running
-        ? h('span', { 'data-agent-timer': '', 'data-started': status.startedAt, 'data-step-at': status.lastStepAt, 'data-prefix': ' ', class: 'sweep-status-line' }, '')
-        : status.finishedAt === null ? null : h('span', { 'data-sweep-age': status.finishedAt, class: 'sweep-status-line' }, '')))
+    // the label and the moving line share one run of text, the button's only flex item: a flex container drops a space at the edge of each of its items, so the space that leads the line shows only inside a shared run
+    h('span', { class: 'sweep-status-text' },
+      h('span', { class: `tone-text-${status.tone}` }, status.label),
+      status.queued
+        ? h('span', { 'data-sweep-queued': status.startedAt, class: 'sweep-status-line' }, '')
+        : status.running
+          ? h('span', { 'data-agent-timer': '', 'data-started': status.startedAt, 'data-step-at': status.lastStepAt, 'data-prefix': ' ', class: 'sweep-status-line' }, '')
+          : status.finishedAt === null ? null : h('span', { 'data-sweep-age': status.finishedAt, class: 'sweep-status-line' }, ''))))
 }
 
 export const groupHead = <R>(model: TableModel<R>, group: ShownGroup<R>, bodyId: string): Part => {
