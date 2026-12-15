@@ -1154,6 +1154,54 @@ button {
   min-width: 1000px;
 }
 
+/* the Actions section: one table of the configured workflows' runs, a latest success indented under a failed latest */
+.prs-workflows {
+  min-width: 1000px;
+}
+
+.prs-workflows th:nth-child(1) {
+  width: 24%;
+}
+
+.prs-workflows th:nth-child(2) {
+  width: 13%;
+}
+
+.prs-workflows th:nth-child(3) {
+  width: 12%;
+}
+
+.prs-workflows th:nth-child(4) {
+  width: 17%;
+}
+
+.prs-workflows th:nth-child(5) {
+  width: 14%;
+}
+
+.prs-workflows th:nth-child(6) {
+  width: 20%;
+}
+
+.prs-workflows td {
+  overflow-wrap: anywhere;
+}
+
+.prs td.workflow-sub {
+  padding-left: 32px;
+  color: var(--muted);
+}
+
+.workflow-row-sub td {
+  border-top-color: transparent;
+}
+
+.workflow-detail {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+}
+
 .prs th,
 .prs td {
   padding: var(--row-pad) 6px;
@@ -1417,6 +1465,27 @@ button {
   flex-direction: column;
   gap: 1px;
   min-width: 0;
+}
+
+/* the Mine Review cell: the stage and pips on one line, and the self-review under them while no reviewer hides it */
+.review-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.self-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  min-width: 0;
+}
+
+.self-name {
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .self {
@@ -1835,7 +1904,7 @@ button.agent:hover {
   border-color: var(--blue-fg);
 }
 
-/* an own PR's stale self-review: the Self-review column's stale amber, so the pushed work stands out */
+/* an own PR's stale self-review: the Review cell's stale self-review amber, so the pushed work stands out */
 .agent-rereview {
   border-color: var(--amber-fg);
   color: var(--amber-fg);
@@ -2016,6 +2085,34 @@ button.agent:hover {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* a start confirmation's Cancel and Start: first in it, left-aligned, and pinned to the top of the
+   drawer's scrolling body while the rest of a tall confirmation scrolls under it, until the
+   confirmation's own end scrolls past. The padding, taken back by the negative margin so the
+   unpinned layout is unchanged, is the confirmation's own background around the buttons, so
+   nothing that scrolls under them shows through */
+.confirm-actions-top {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  justify-content: flex-start;
+  margin-block: -8px;
+  padding-block: 8px;
+  background: inherit;
+}
+
+/* when the browser scrolls something under the pinned row into view, such as a control Tab
+   reaches outside the visible part of the drawer, it stops the row's height below the drawer's
+   top. A margin applies only to a scroll the browser makes, so a control that takes focus while
+   the row covers it is scrolled out from under the row by the drawers' focus handling
+   (keepFocusClear in public/sticky.ts). The drawers keep --confirm-actions-height measured
+   (trackBarHeight there), since the row wraps at narrow widths; the fallback is its one-line
+   height. The row and its buttons are left out, so scrolling the row itself into view needs no
+   room above it */
+.confirm:has(> .confirm-actions-top) > :not(.confirm-actions-top),
+.confirm:has(> .confirm-actions-top) > :not(.confirm-actions-top) * {
+  scroll-margin-top: calc(var(--confirm-actions-height, 48px) + 8px);
 }
 
 /* a start that pushes to the PR's branch (the Fix session): amber throughout, a warning mark in

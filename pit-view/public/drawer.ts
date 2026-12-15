@@ -16,7 +16,7 @@ import { copyPromptButton } from './copyreport.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import {
-  askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, refetchKeys, settledStart,
+  askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, refetchKeys, settledStart,
   rereadBound, resumeReadyText, returnSelector,
 } from './drawerview.ts'
 import type { PostAllow } from './agent.ts'
@@ -25,6 +25,7 @@ import { formatSince } from './format.ts'
 import type { ReportPanel } from './reportpanel.ts'
 import { getJson, sendRun } from './runapi.ts'
 import { safeHref } from './safeurl.ts'
+import { keepFocusClear, trackBarHeight } from './sticky.ts'
 import type { SweepLink } from './sweepview.ts'
 
 export type DrawerOptions = {
@@ -172,7 +173,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   const errorLine = (): HTMLParagraphElement => h('p', { id: 'drawer-error', class: 'confirm-error', role: 'alert' })
 
-  const confirmActions = (goText: string, tone: 'primary' | 'danger' | 'caution', onGo: () => void, fresh: { text: string, disabled: boolean, reason: string | null } | null = null, jump: { text: string, onGo: () => void } | null = null): HTMLElement => {
+  // place 'top' is a start confirmation's row, first in it and left-aligned; every other confirmation keeps its row last
+  const confirmActions = (goText: string, tone: 'primary' | 'danger' | 'caution', onGo: () => void, fresh: { text: string, disabled: boolean, reason: string | null } | null = null, jump: { text: string, onGo: () => void } | null = null, place: 'top' | 'bottom' = 'bottom'): HTMLElement => {
     const cancel = h('button', { type: 'button', class: 'button', 'data-focus-key': 'confirm-cancel' }, 'Cancel')
     const go = h('button', { type: 'button', class: `button button-${tone}`, 'data-focus-key': 'confirm-go', 'aria-describedby': 'drawer-error' }, goText)
     cancel.addEventListener('click', () => {
@@ -191,7 +193,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     jumpGo?.addEventListener('click', () => {
       if (!busy) jump?.onGo()
     })
-    const actions = h('div', { class: 'confirm-actions' }, cancel, go, third, jumpGo)
+    const actions = h('div', { class: place === 'top' ? 'confirm-actions confirm-actions-top' : 'confirm-actions' }, cancel, go, third, jumpGo)
     return why === null ? actions : h('div', {}, actions, h('p', { id: 'drawer-fresh-reason', class: 'drawer-reason' }, why))
   }
 
@@ -206,6 +208,21 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     return h('span', {},
       h('label', { class: 'confirm-runner' }, input, check.label),
       h('span', { id: 'drawer-comments-detail', class: 'muted confirm-detail' }, check.detail))
+  }
+
+  // a review's standing instructions: the note that they are set, their text as written, and the checkbox that leaves them out of this start alone. Ticking it only repaints the command, as the Comments box does
+  const standingBlock = (standing: NonNullable<StartConfirmModel['standing']>): HTMLElement => {
+    const omit = h('input', { type: 'checkbox', name: 'drawer-standing-omit', 'data-focus-key': 'confirm-standing-omit', 'aria-describedby': 'drawer-standing-detail', checked: standing.omit.checked })
+    omit.addEventListener('change', () => {
+      if (confirm?.type !== 'start') return
+      confirm = { ...confirm, omitStanding: omit.checked }
+      paintConfirm()
+    })
+    return h('span', { 'data-confirm': 'standing' },
+      h('span', { class: 'confirm-detail' }, standing.note),
+      h('pre', { class: 'drawer-prompt mono', 'data-confirm': 'standing-text', tabindex: '0', 'aria-label': standing.label }, standing.text),
+      h('label', { class: 'confirm-runner' }, omit, standing.omit.label),
+      h('span', { id: 'drawer-standing-detail', class: 'muted confirm-detail' }, standing.omit.detail))
   }
 
   // a review's Special instructions box: a checkbox that turns the instructions on and shows the box, which is built only while it is checked. What is typed stays in the confirmation, also while the box is hidden, and each keystroke only repaints the command
@@ -228,9 +245,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     return h('span', {}, label, input, h('span', { id: 'drawer-extra-detail', class: 'muted confirm-detail' }, box.detail))
   }
 
-  // the text a run used, kept as written with its line breaks
-  const extraDetail = (extra: ExtraLine | null): HTMLElement | null =>
-    extra === null ? null : h('p', { class: 'drawer-extra', 'data-extra-instructions': '' }, h('span', { class: 'drawer-label' }, `${extra.term}, ${extra.from}: `), extra.text)
+  // the instructions a run used, a line for each of its standing and its special instructions, kept as written with their line breaks
+  const extraDetail = (extra: ExtraLine[]): HTMLElement | null =>
+    extra.length === 0 ? null : h('div', { 'data-extra-instructions': '' }, extra.map((line) => h('p', { class: 'drawer-extra', 'data-extra-kind': line.kind }, h('span', { class: 'drawer-label' }, `${line.term}: `), line.text)))
 
   // the roles and models a run recorded, with a flag for a fallback or a degraded review
   const modelsDetail = (line: ModelsLine): HTMLElement =>
@@ -246,8 +263,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const modelsParts = (line: ModelsLine): Part[] =>
     [{ key: 'models', sig: JSON.stringify(line), build: () => modelsDetail(line) }]
 
-  const extraParts = (extra: ExtraLine | null): Part[] =>
-    extra === null ? [] : [{ key: 'extra', sig: JSON.stringify(extra), build: () => extraDetail(extra) as HTMLElement }]
+  const extraParts = (extra: ExtraLine[]): Part[] =>
+    extra.length === 0 ? [] : [{ key: 'extra', sig: JSON.stringify(extra), build: () => extraDetail(extra) as HTMLElement }]
 
   const startConfirmBlock = (ask: StartConfirmModel): HTMLElement => {
     const command = h('code', { class: 'confirm-command mono', 'data-confirm': 'command' }, ask.command)
@@ -277,17 +294,21 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       render()
     })
     const modelFact: Node = ask.secondary === null ? h('span', { 'data-confirm': 'model' }, ask.model) : h('span', {}, h('span', { 'data-confirm': 'model' }, ask.model), h('br'), h('span', { 'data-confirm': 'secondary' }, ask.secondary))
-    const list = facts([['Command', command], ['Runner', runner], ['Model', modelFact], ...(picker === null ? [] : [['Pick a model', picker] as [string, Node]]), ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
+    const list = facts([['Command', command], ['Runner', runner], ['Model', modelFact], ...(picker === null ? [] : [['Pick a model', picker] as [string, Node]]), ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.standing === null ? [] : [[ask.standing.label, standingBlock(ask.standing)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
     list.querySelector('dt:nth-of-type(2)')?.setAttribute('id', 'drawer-runner-term')
     // a start that pushes is told apart from a review's by its caution treatment, a plain line
     // about the push, and a Start that names the session
     const caution = ask.caution !== null
-    return h('div', {
+    // Cancel and Start come first, with the refusal line under them, and the row stays pinned to the top of the drawer while the rest of a tall confirmation scrolls under it; the heading still names the group
+    const actions = confirmActions(ask.confirm, caution ? 'caution' : 'primary', () => void doStart(), null, ask.jump === null ? null : { text: ask.jump.button, onGo: () => void doStart(true) }, 'top')
+    const block = h('div', {
       class: caution ? 'confirm confirm-caution' : 'confirm',
       role: 'group',
       'aria-labelledby': 'drawer-confirm-heading',
       'aria-describedby': caution ? 'drawer-confirm-caution' : null,
     },
+      actions,
+      errorLine(),
       h('h4', { id: 'drawer-confirm-heading', class: 'confirm-heading' },
         caution ? svg([['path', { d: 'M12 3l10 18H2z' }], ['path', { d: 'M12 10v5' }], ['path', { d: 'M12 18h.01' }]], { size: 16, stroke: '2.2', className: 'confirm-caution-icon' }) : null,
         ask.heading),
@@ -299,9 +320,12 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       ask.prompt === null ? null : h('pre', { class: 'drawer-prompt mono', 'data-confirm': 'prompt' }, ask.prompt),
       caution ? h('p', { id: 'drawer-confirm-caution', class: 'confirm-caution-line' }, ask.caution) : null,
       ask.replaces === null ? null : h('p', { class: 'confirm-sources', 'data-confirm': 'replaces' }, ask.replaces),
-      ask.jump === null ? null : h('p', { id: 'drawer-confirm-jump', class: 'confirm-sources', 'data-confirm': 'jump' }, ask.jump.text),
-      errorLine(),
-      confirmActions(ask.confirm, caution ? 'caution' : 'primary', () => void doStart(), null, ask.jump === null ? null : { text: ask.jump.button, onGo: () => void doStart(true) }))
+      ask.jump === null ? null : h('p', { id: 'drawer-confirm-jump', class: 'confirm-sources', 'data-confirm': 'jump' }, ask.jump.text))
+    // the pinned row's height, which wraps at narrow widths, is the scroll margin of everything under it, so a control that takes focus is never scrolled in behind the row
+    trackBarHeight(actions, block, '--confirm-actions-height')
+    // and a control that takes focus under the row while the row covers it is scrolled out from under it
+    keepFocusClear(actions, block, body)
+    return block
   }
 
   const stopConfirmBlock = (stop: StopModel, row: OpenRow): HTMLElement => {
@@ -405,6 +429,12 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       if (comments.checked !== wanted) comments.checked = wanted
       comments.disabled = busy
     }
+    const omitStanding = root.querySelector<HTMLInputElement>('input[name="drawer-standing-omit"]')
+    if (omitStanding !== null) {
+      const wanted = model?.confirm?.standing?.omit.checked === true
+      if (omitStanding.checked !== wanted) omitStanding.checked = wanted
+      omitStanding.disabled = busy
+    }
     const extraOn = root.querySelector<HTMLInputElement>('input[name="drawer-extra-on"]')
     if (extraOn !== null) {
       const wanted = model?.confirm?.extraBox?.checked === true
@@ -463,6 +493,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
+    // the row of Cancel and Start is the first thing shown of a confirmation taller than the drawer
+    root.querySelector<HTMLElement>('.confirm-actions-top')?.scrollIntoView({ block: 'nearest' })
   }
 
   // a direct action: one click opens the confirmation, naming the PR and the action; nothing is sent until its own button is clicked. A review request first reads the people it chooses from
@@ -599,7 +631,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     paintConfirm()
     // a pick the options no longer offer is dropped here as the confirmation drops it, so what is sent is what was shown
     const sent = settledStart(option, cell.action.runner, asked.runner, asked.model)
-    const answer = await sendRun(startRequest(n, asked.kind, sent.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt, sent.model))
+    const answer = await sendRun(startRequest(n, asked.kind, sent.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt, sent.model, standingInstructionsSent(asked, option)))
     busy = false
     if (n !== number) return
     if (answer.ok) {
@@ -762,7 +794,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   const startPart = (model: DrawerModel): Part => ({
     key: 'start',
-    sig: JSON.stringify([model.starts, model.confirm === null ? null : { ...model.confirm, runner: '', command: '', model: '', commentsCheck: model.confirm.commentsCheck === null ? null : '', extraBox: model.confirm.extraBox === null ? null : model.confirm.extraBox.checked, effect: '', effectKind: '' }]),
+    sig: JSON.stringify([model.starts, model.confirm === null ? null : { ...model.confirm, runner: '', command: '', model: '', commentsCheck: model.confirm.commentsCheck === null ? null : '', standing: model.confirm.standing === null ? null : { ...model.confirm.standing, omit: '' }, extraBox: model.confirm.extraBox === null ? null : model.confirm.extraBox.checked, effect: '', effectKind: '' }]),
     build: () => {
       if (model.confirm !== null) return section('start', 'Start', startConfirmBlock(model.confirm))
       return section('start', 'Start',

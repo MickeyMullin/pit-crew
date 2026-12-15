@@ -207,6 +207,31 @@ test('a one-PR refresh during the first load fires nothing', async () => {
   poller.stop()
 })
 
+test('a request removed from a PR the viewer never reviewed moves it to Waiting on author on the next cycle, and asking again moves it back and fires once', async () => {
+  const { poller, cycle, state } = await harness()
+  const groupOf113 = async (): Promise<[string, string[]]> => {
+    const row = [...(await poller.view()).others.groups.flatMap((group) => group.rows)].find((found) => found.number === 113)
+    assert.ok(row?.section === 'others')
+    return [row.group, row.flags.map((flag) => flag.kind)]
+  }
+  // #113 is never reviewed by the viewer; requested of them on the first load
+  state.edits.set(113, asRequested)
+  assert.deepEqual(await cycle(), [])
+  assert.deepEqual(await groupOf113(), ['yourMove', ['requestedOfYou']])
+  // the request is removed: the next cycle moves it to Waiting on author, and a request going away fires nothing
+  state.edits.delete(113)
+  assert.deepEqual(await cycle(), [])
+  assert.deepEqual(await groupOf113(), ['waitingOnAuthor', []])
+  const tiles = (await poller.view()).tiles
+  // Your move holds #106, #107, and #109; Waiting on author #108, #111, #112, #113, #116, and #118
+  assert.deepEqual([tiles.yourMove, tiles.waitingOnAuthor], [3, 6])
+  // asked again, it is the viewer's move again, and the request fires
+  state.edits.set(113, asRequested)
+  assert.deepEqual(only(await cycle()), [['reviewRequested', 113]])
+  assert.deepEqual(await groupOf113(), ['yourMove', ['requestedOfYou']])
+  poller.stop()
+})
+
 test('a PR with no previous state has no transition, and later changes to it fire', async () => {
   const { poller } = await harness()
   poller.refresh('manual')
@@ -235,7 +260,7 @@ const cycleRows = async (): Promise<Map<number, OpenRow>> => {
   return new Map([...view.mine.groups, ...view.others.groups].flatMap((group) => group.rows.map((row) => [row.number, row] as const)))
 }
 
-// an Others' row that awaits the viewer's review: in Your move, never reviewed, with or without a request
+// an Others' row that awaits the viewer's review: in Your move with no Re-review flag. A derived row is there only while it is requested of the viewer (a PR the viewer never reviewed and is not requested on waits on its author), but compareRows reads the group and flags alone, so these rows are built by hand, with or without the flag
 const awaiting = (row: OtherRow, patch: Partial<OtherRow> = {}): OtherRow => ({ ...row, group: 'yourMove', flags: [], ...patch })
 
 test('a PR that arrives awaiting the viewer\'s review fires newForReview once, requested or not, and nothing else', async () => {
@@ -475,6 +500,8 @@ test('a one-PR refresh that began before a cycle and landed during it leaves the
   state.singleGate = undefined
   state.omit.clear()
   state.edits.set(113, asRequested)
+  // the refreshed row was unrequested and never reviewed, so it waited on its author and was never new for review; back and requested, it is new for review once. Had the stale row stayed in the baseline, this would read as a transition, a review request, instead
+  assert.deepEqual(only(await cycle()), [['newForReview', 113]])
   assert.deepEqual(await cycle(), [])
   poller.stop()
 })

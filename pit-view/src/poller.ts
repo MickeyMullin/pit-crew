@@ -20,6 +20,9 @@ import type { ReportInfo, ReportTarget } from './reports.ts'
 import { createSweepMemory, sweepOffersOf, sweepsView } from './sweeps.ts'
 import type { SweepMemory, SweepsView } from './sweeps.ts'
 import { closedSearchWindow, iso } from './time.ts'
+import { deriveWorkflows } from './workflowrows.ts'
+import type { WorkflowsView } from './workflowrows.ts'
+import { fetchWorkflows } from './workflows.ts'
 
 export type { Trigger } from './cache.ts'
 
@@ -60,6 +63,8 @@ export type View = {
   closed: ClosedView
   // Dependabot sweeps are their own concept, held beside the rows and not in their Agent cells
   sweeps: SweepsView
+  // the Actions section: the configured workflows' runs, below the PR tables
+  workflows: WorkflowsView
 }
 
 // rows and removed are keyed by PR number, and closed, when not null, replaces the Closed
@@ -78,6 +83,8 @@ export type Patch = {
   sweeps?: SweepsView
   // the scheduler as it now stands, replacing the page's: sent whole whenever it differs from what was last sent
   autoReview?: AutoReviewView | null
+  // the Actions section as it now stands, replacing the page's: sent whole whenever it differs from what was last sent
+  workflows?: WorkflowsView
   // the notifications just stored, for pages that are open; the rest are read from GET /api/notifications
   notifications?: PushedNotification[]
   repo?: string
@@ -168,6 +175,8 @@ export type PollerOptions = {
   autoReview?: () => AutoReviewView | null
   // reads the reports folder; the real scan when left out, and a test holds it open to pin the order of events around a config save
   scan?: typeof scanReports
+  // reads the configured workflows' runs from GitHub; the real read through gh when left out, and a test holds it open to see a cycle in flight
+  fetchWorkflows?: typeof fetchWorkflows
 }
 
 // thrown from the page callback to stop pagination once the cycle has failed
@@ -194,14 +203,15 @@ const cycleView = (cycle: Cycle | null): CycleView | null => cycle === null ? nu
 // the cache read once and derived once: what every view and patch is cut from
 type Snapshot = { cached: CachedView, view: DerivedView, rows: Map<number, OpenRow> }
 
-// configs whose change needs GitHub again, since they change which rows exist or what they say
-export const cycleKeys = ['repo', 'viewer', 'people', 'tickets', 'bots'] as const
+// configs whose change needs GitHub again, since they change which rows exist or what they say; actionsWorkflows names the workflows the Actions section reads
+export const cycleKeys = ['repo', 'viewer', 'people', 'tickets', 'bots', 'actionsWorkflows'] as const
 const reportKeys = ['repo', 'viewer', 'reportsDir'] as const
 const capKeys = ['maxConcurrentReviews', 'selfReviewOverCap'] as const
 
 export const createPoller = (options: PollerOptions): Poller => {
   const { cache, gh, clock, timers, home, timeZone, emit } = options
   const scan = options.scan ?? scanReports
+  const readWorkflows = options.fetchWorkflows ?? fetchWorkflows
   const config = options.config
   const log = options.log ?? (() => {})
   const activeFloorMs = options.activeFloorMs ?? 30_000
@@ -289,6 +299,12 @@ export const createPoller = (options: PollerOptions): Poller => {
   const sweepsNow = (settings: Config, queueing: Queueing): SweepsView => {
     const offers = sweepOffersOf(settings, cache.readView(settings.repo).open.map((row) => row.pr), cache.sweepsFor(settings.repo), cache.runsByPr(settings.repo), cache.postRecords(settings.repo))
     return sweepsView(settings, sweeps, queueing, offers, options.hermes?.() ?? hermesUnread)
+  }
+
+  // the Actions section from the cache as it is now and the config given; derived on every read, so nothing remembers what any page received
+  const workflowsNow = (settings: Config): WorkflowsView => {
+    const cached = cache.readWorkflows(settings.repo)
+    return deriveWorkflows({ repo: settings.repo, snapshot: cached.snapshot, freshness: cached.freshness }, settings)
   }
 
   const snapshot = (settings: Config, reportMap: ReadonlyMap<number, ReportInfo>, queueing: Queueing = queueingNow()): Snapshot => {
@@ -385,6 +401,8 @@ export const createPoller = (options: PollerOptions): Poller => {
   // the one place versions are assigned: exactly one more per patch
   // the sweeps as every page last received them, as JSON; null until a patch carried them. A patch that carries none still carries them when they differ, since a PR's head, its reviews, or a post mark can change a post button's offer with no change to any sweep, and a PR the open tables hide has no row to carry it
   let sentSweeps: string | null = null
+  // the Actions section as every page last received it, as JSON, on the same terms: a cycle starting or ending, a read of the workflows, and a config save can each change it with no row changing
+  let sentWorkflows: string | null = null
 
   const patch = (body: PatchBody): void => {
     version += 1
@@ -393,12 +411,22 @@ export const createPoller = (options: PollerOptions): Poller => {
       if (JSON.stringify(now) !== sentSweeps) body = { ...body, sweeps: now }
     }
     if (body.sweeps !== undefined) sentSweeps = JSON.stringify(body.sweeps)
+    if (body.workflows === undefined) {
+      const now = workflowsNow(config())
+      if (JSON.stringify(now) !== sentWorkflows) body = { ...body, workflows: now }
+    }
+    if (body.workflows !== undefined) sentWorkflows = JSON.stringify(body.workflows)
     const full: Patch = { version, now: iso(clock.now()), rows: [], removed: [], closed: null, ...body }
     if (full.sync !== undefined) lastUi = JSON.stringify(full.sync.ui)
     for (const carried of records) {
       for (const row of full.rows) carried.add(row.number)
     }
     emit(full)
+  }
+
+  // a patch only when the Actions section differs from what the pages last received; patch attaches it
+  const emitWorkflowsIfChanged = (): void => {
+    if (JSON.stringify(workflowsNow(config())) !== sentWorkflows) patch({})
   }
 
   const emitUiIfChanged = (): void => {
@@ -519,7 +547,25 @@ export const createPoller = (options: PollerOptions): Poller => {
         cache.writeClosed(cycle.id, result)
         if (shown()) applyClosed()
       }).catch((error: unknown) => fail('closed', null, error))
-      await Promise.all([openUnit, closedUnit])
+      // the Actions section's read-only REST calls, a third unit beside the two: it neither fails the cycle nor stops with it, so a repository without Actions, or a token that cannot read them, never marks the PRs stale. A failure keeps the cached runs and records why for the section alone
+      // a config built without the key, as a hand-made one in a test can be, reads nothing
+      const names = config().actionsWorkflows ?? []
+      const actionsUnit = names.length === 0 ? Promise.resolve() : readWorkflows(gh, repo, names).then((result) => {
+        if (stopped) return
+        cache.writeWorkflows(cycle.id, result)
+        if (shown()) emitWorkflowsIfChanged()
+      }, (error: unknown) => {
+        if (stopped) return
+        const message = messageOf(error)
+        log(`cycle ${cycle.id}: actions failed: ${message}`)
+        try {
+          cache.recordWorkflowsError(cycle.id, message, error instanceof GhError ? error.kind : 'internal')
+        } catch (recordError) {
+          log(`cycle ${cycle.id}: cannot record the actions error: ${messageOf(recordError)}`)
+        }
+        if (shown()) emitWorkflowsIfChanged()
+      })
+      await Promise.all([openUnit, closedUnit, actionsUnit])
     }
 
     if (stopped) return
@@ -790,6 +836,7 @@ export const createPoller = (options: PollerOptions): Poller => {
       others: snap.view.others,
       closed: snap.view.closed,
       sweeps: sweepsNow(settings, queueingNow()),
+      workflows: workflowsNow(settings),
     }
   }
 

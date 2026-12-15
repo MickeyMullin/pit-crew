@@ -206,7 +206,7 @@ test('drawer.ts and sweepdrawer.ts draw the model picker as a select that keeps 
   const drawer = await publicFile('drawer.ts')
   assert.match(drawer, /h\('select', \{ id: 'drawer-model', class: 'confirm-select', 'data-focus-key': 'confirm-model'/)
   assert.match(drawer, /confirm = \{ \.\.\.rest, \.\.\.pickModel\(option, confirm\.runner, picker\.value\) \}/)
-  assert.match(drawer, /asked\.fixPrompt, sent\.model\)/)
+  assert.match(drawer, /asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\)\)/)
   assert.match(drawer, /ask\.secondaryNotice === null \? null : h\('p', \{ class: 'confirm-sources warn-text', 'data-confirm': 'secondary-notice' \}, ask\.secondaryNotice\)/)
   const sweep = await publicFile('sweepdrawer.ts')
   assert.match(sweep, /h\('select', \{ id: 'sweep-model', class: 'confirm-select', 'data-focus-key': 'sweep-model'/)
@@ -265,7 +265,7 @@ test('a model picked for this run that is no longer offered, or is now disabled,
   // the drawer sends the settled start, never the pick as it was kept
   const drawer = await publicFile('drawer.ts')
   assert.match(drawer, /const sent = settledStart\(option, cell\.action\.runner, asked\.runner, asked\.model\)/)
-  assert.match(drawer, /startRequest\(n, asked\.kind, sent\.runner, [^\n]*, asked\.fixPrompt, sent\.model\)/)
+  assert.match(drawer, /startRequest\(n, asked\.kind, sent\.runner, [^\n]*, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\)\)/)
   // the sweep's start does the same
   const sweepBefore = sweepStartOf(config({ models: { registry: [...base, loon], slots } }), false, false, ready)
   assert.deepEqual(settledSweepStart(sweepBefore, 'codex', 'loon'), { runner: 'codex', model: 'loon' })

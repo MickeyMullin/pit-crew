@@ -11,7 +11,7 @@ The invocation may carry any of these, in any order: an `owner/repo` naming the 
 
 If the invocation includes `--no-post`, that flag does not name the repository or the PRs to sweep. The prompt's No-post mode section covers it: remove the flag, read the shared file the section names, and read the rest per the Arguments section.
 
-If the invocation includes `--emit-json=<run-dir>`, that flag does not name the repository or the PRs to sweep. The prompt's Machine-readable output section covers it: remove the flag, read the shared file the section names, and read the rest per the Arguments section.
+If the invocation includes `--emit-json=<run-dir>`, that flag does not name the repository or the PRs to sweep. The prompt's Machine-readable output section covers it: remove the flag, read the shared file the section names, and read the rest per the Arguments section. Each row's `reportDigest` in `result.json` is the report hash you recorded as that reviewer's return arrived, per the prompt's "Report hashes"; never fill it in later by hashing the report files again.
 
 The prompt is written to be agent-agnostic. `claude-code-notes.md` sits beside it in the same directory and is **not** part of this skill: it covers Claude Code's own execution quirks and does not apply here. Ignore any instruction in the prompt to load it unless you are in fact running as Claude Code.
 

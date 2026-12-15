@@ -11,10 +11,15 @@ export type FakeElement = {
   tag: string
   doc: FakeDocument
   parentNode: FakeElement | null
+  // the parent element, which in the fake is always the parent node
+  readonly parentElement: FakeElement | null
   childNodes: Child[]
   children: FakeElement[]
+  firstElementChild: FakeElement | null
   id: string
   className: string
+  // the class attribute as a list, as far as the page uses it
+  readonly classList: { contains: (name: string) => boolean, toggle: (name: string, force?: boolean) => boolean }
   value: string
   checked: boolean
   hidden: boolean
@@ -30,11 +35,13 @@ export type FakeElement = {
   // custom properties only, as set and removed; one never set reads as ''
   style: { colorScheme: string, setProperty: (name: string, value: string) => void, removeProperty: (name: string) => void, getPropertyValue: (name: string) => string }
   // the fake has no layout, so a test that needs a rectangle replaces this
-  getBoundingClientRect: () => { height: number, width: number, left: number }
+  getBoundingClientRect: () => { height: number, width: number, left: number, top?: number, bottom?: number }
   prepend: (...nodes: (Child | string)[]) => void
   setAttribute: (name: string, value: string) => void
   getAttribute: (name: string) => string | null
   removeAttribute: (name: string) => void
+  // sets the attribute empty when force is true, removes it when false, and flips it with no force; answers whether it is now present
+  toggleAttribute: (name: string, force?: boolean) => boolean
   appendChild: <T extends Child>(node: T) => T
   append: (...nodes: (Child | string)[]) => void
   replaceChildren: (...nodes: (Child | string)[]) => void
@@ -184,7 +191,7 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
       removeProperty: (name) => void styles.delete(name),
       getPropertyValue: (name) => styles.get(name) ?? '',
     },
-    getBoundingClientRect: () => ({ height: 0, width: 0, left: 0 }),
+    getBoundingClientRect: () => ({ height: 0, width: 0, left: 0, top: 0, bottom: 0 }),
     prepend: (...nodes) => {
       element.childNodes.unshift(...nodes.map(adopt))
     },
@@ -192,6 +199,12 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
     selectionEnd: 0,
     get children() {
       return element.childNodes.filter((node): node is FakeElement => !isText(node))
+    },
+    get firstElementChild() {
+      return element.children[0] ?? null
+    },
+    get parentElement() {
+      return element.parentNode
     },
     get id() {
       return attrs.get('id') ?? ''
@@ -201,6 +214,17 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
     },
     set className(text: string) {
       attrs.set('class', text)
+    },
+    get classList() {
+      const names = (): string[] => (attrs.get('class') ?? '').split(/\s+/).filter((name) => name !== '')
+      return {
+        contains: (name: string) => names().includes(name),
+        toggle: (name: string, force?: boolean) => {
+          const present = force ?? !names().includes(name)
+          attrs.set('class', [...names().filter((other) => other !== name), ...present ? [name] : []].join(' '))
+          return present
+        },
+      }
     },
     // an attribute sets the starting value, as in a browser, until the user or a script changes the property
     get value() {
@@ -270,6 +294,12 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
     getAttribute: (name) => attrs.get(name) ?? null,
     removeAttribute: (name) => {
       attrs.delete(name)
+    },
+    toggleAttribute: (name, force) => {
+      const present = force ?? !attrs.has(name)
+      if (present) attrs.set(name, attrs.get(name) ?? '')
+      else attrs.delete(name)
+      return present
     },
     appendChild: (node) => {
       element.childNodes.push(adopt(node))

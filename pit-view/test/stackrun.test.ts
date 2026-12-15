@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { actionOffers } from '../public/actionsview.ts'
 import { announceKey, announcements, cellModel, stopRequest } from '../public/agent.ts'
 import { drawerModel } from '../public/drawerview.ts'
-import { applyPatch, countRunning, hasRunningRun } from '../public/state.ts'
+import { applyPatch, countRunsInFlight, runInFlight } from '../public/state.ts'
 import { mineColumns, othersColumns } from '../public/tables.ts'
 import type { CellContext } from '../public/tables.ts'
 import { openCache } from '../src/cache.ts'
@@ -141,25 +141,31 @@ const setup = async ({ config = {}, marks = {}, reports = new Map() }: SetupOpti
     queueing: () => engine.launcher.queueing(),
     scan: async () => new Map(reports),
   })
-  const makeLauncher = (): ReturnType<typeof createLauncher> => createLauncher({
-    cache,
-    gh: createGh(gh.runner),
-    git: launch.deps.git,
-    spawn: launch.deps.spawn,
-    fs: launch.deps.fs,
-    kill: launch.deps.kill,
-    procs: launch.deps.procs,
-    clock: time.clock,
-    timers: time.timers,
-    config: () => settings.current,
-    home,
-    stateDir: join(home, '.local', 'state', 'pit-view'),
-    env: launch.deps.env,
-    newSessionId: launch.deps.newSessionId,
-    onWatch: (run) => poller.runWatched(run),
-    onChange: (run) => poller.runChanged(run.repo, run.number),
-    line: createReviewLine({ config: () => settings.current, timers: time.timers, onQueueing: () => poller.queueingChanged() }),
-  })
+  // every launcher made, a restart's included, so cleanup waits for what each still has in flight
+  const made: ReturnType<typeof createLauncher>[] = []
+  const makeLauncher = (): ReturnType<typeof createLauncher> => {
+    const launcher = createLauncher({
+      cache,
+      gh: createGh(gh.runner),
+      git: launch.deps.git,
+      spawn: launch.deps.spawn,
+      fs: launch.deps.fs,
+      kill: launch.deps.kill,
+      procs: launch.deps.procs,
+      clock: time.clock,
+      timers: time.timers,
+      config: () => settings.current,
+      home,
+      stateDir: join(home, '.local', 'state', 'pit-view'),
+      env: launch.deps.env,
+      newSessionId: launch.deps.newSessionId,
+      onWatch: (run) => poller.runWatched(run),
+      onChange: (run) => poller.runChanged(run.repo, run.number),
+      line: createReviewLine({ config: () => settings.current, timers: time.timers, onQueueing: () => poller.queueingChanged() }),
+    })
+    made.push(launcher)
+    return launcher
+  }
   engine.launcher = makeLauncher()
   poller.refresh('manual')
   await poller.idle()
@@ -179,8 +185,8 @@ const setup = async ({ config = {}, marks = {}, reports = new Map() }: SetupOpti
     await engine.launcher.flushed()
   }
   const cleanup = async (): Promise<void> => {
-    engine.launcher.close()
     poller.stop()
+    await Promise.all(made.map((launcher) => launcher.close()))
     cache.close()
     await temp.cleanup()
   }
@@ -919,15 +925,17 @@ test('the Agent runs tile and filter count one run once: a covered layer counts 
     const run = seed(h.cache, 110, 'review-stack')
     const rows = rowsOf(await h.poller.view())
     assert.equal((await h.rowOf(111))!.agent?.state, 'running')
-    assert.equal(hasRunningRun((await h.rowOf(111))!), false)
-    assert.equal(countRunning(rows), 1, 'one stack run, whatever its size')
+    assert.equal(runInFlight((await h.rowOf(111))!), false)
+    assert.equal(countRunsInFlight(rows), 1, 'one stack run, whatever its size')
     h.cache.updateRun(run.id, finished())
     const own = seed(h.cache, 111, 'review-pr')
     const behind = seed(h.cache, 110, 'review-stack')
     assert.equal((await h.rowOf(111))!.agent?.runId, behind.id)
-    assert.equal(hasRunningRun((await h.rowOf(111))!), true, 'its own run is running behind the newer stack run')
+    assert.equal(runInFlight((await h.rowOf(111))!), true, 'its own run is running behind the newer stack run')
     h.cache.updateRun(own.id, { status: 'queued' })
-    assert.equal(hasRunningRun((await h.rowOf(111))!), false)
+    assert.equal(runInFlight((await h.rowOf(111))!), true, 'its own run is queued behind the newer stack run')
+    h.cache.updateRun(own.id, finished())
+    assert.equal(runInFlight((await h.rowOf(111))!), false, 'its own run has finished')
   } finally {
     await h.cleanup()
   }

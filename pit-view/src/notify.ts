@@ -36,7 +36,7 @@ export const rowState = (row: OpenRow): RowState => ({
   changesRequested: row.section === 'mine' && row.group === 'changesRequested',
   readyToMerge: row.section === 'mine' && row.merge.state === 'ready',
   reviewRequested: row.section === 'others' && row.flags.some((flag) => flag.kind === 'requestedOfYou'),
-  // in Your move and not for a re-review: requested of the viewer, or never reviewed by them
+  // in Your move and not for a re-review: requested of the viewer (a PR the viewer never reviewed and is not requested on waits on its author, so it is never new for review)
   newForReview: row.section === 'others' && row.group === 'yourMove' && !row.flags.some((flag) => flag.kind === 'reReview'),
   ciFailing: row.section === 'mine' && row.issues.some((issue) => issue.kind === 'ciFailing'),
 })

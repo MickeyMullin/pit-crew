@@ -59,6 +59,8 @@ const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(
   }
   // each slot an attempt held, in the order the launches released them
   const released: number[] = []
+  // every engine made, a restart's included, so cleanup waits for what each still has in flight
+  const engines: { close: () => Promise<void> }[] = []
   // the two engines over one review line, as the server makes them; called again it stands for a new server start
   const pair = () => {
     const made = createReviewLine({ config: options.config, timers: time.timers, ...(onQueueing === undefined ? {} : { onQueueing }) })
@@ -69,17 +71,15 @@ const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(
         made.release(attempt)
       },
     }
-    return {
-      line,
-      sweeps: createSweepLauncher({ ...options, line, onWatch: (sweep) => watched.push(sweep.id), onChange: (sweep) => changes.push(sweep) }),
-      runs: createLauncher({ ...options, line, onWatch: () => {}, onChange: () => {} }),
-    }
+    const sweeps = createSweepLauncher({ ...options, line, onWatch: (sweep) => watched.push(sweep.id), onChange: (sweep) => changes.push(sweep) })
+    const runs = createLauncher({ ...options, line, onWatch: () => {}, onChange: () => {} })
+    engines.push(sweeps, runs)
+    return { line, sweeps, runs }
   }
   const make = () => pair().sweeps
   const { sweeps: launcher, runs, line } = pair()
   const cleanup = async (): Promise<void> => {
-    launcher.close()
-    runs.close()
+    await Promise.all(engines.map((engine) => engine.close()))
     cache.close()
     await temp.cleanup()
   }
@@ -490,7 +490,8 @@ test('memory drops the sweeps the cache pruned, and the launcher names them as i
     assert.equal(cache.getSweep(first.id), null)
     memory.set(second)
     assert.deepEqual(memory.list(scenario.repo).map((sweep) => sweep.id), [second.id])
-    launcher.close()
+    // its own cache stays open until what the launcher has in flight has written its last
+    await launcher.close()
     cache.close()
   } finally {
     await h.cleanup()

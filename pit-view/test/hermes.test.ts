@@ -342,8 +342,7 @@ const setup = async ({ config = {}, key = fakeKey, profileKey = fakeKey, env = {
     home, launcher, sweeps, cache, logs, keyPath, envPath, mode,
     runDir: (run) => join(home, '.local', 'state', 'pit-view', 'runs', String(run.id)),
     cleanup: async () => {
-      launcher.close()
-      sweeps.close()
+      await Promise.all([launcher.close(), sweeps.close()])
       cache.close()
       await temp.cleanup()
     },

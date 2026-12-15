@@ -5,7 +5,8 @@ import type {
 } from './github.ts'
 import type { AgentCell } from './launcher.ts'
 import type { ReportInfo } from './reports.ts'
-import { mergeOffered, offerableMergeState } from '../public/mergeoffer.ts'
+import { mergeOfferedTo, offerableMergeState } from '../public/mergeoffer.ts'
+import type { MergeAuthor } from '../public/mergeoffer.ts'
 import { closedRanges, iso } from './time.ts'
 import type { Range } from './time.ts'
 
@@ -305,6 +306,13 @@ const isRequestedOf = (pr: RawOpenPr, login: string | undefined): boolean =>
 
 export const isRequestedOfViewer = (pr: RawOpenPr, config: Config): boolean => isRequestedOf(pr, config.viewer)
 
+// whether the viewer is asked to look at an Others' PR: a pending request naming the viewer's login, or commits landed since the viewer's latest review. Otherwise it is the author's turn: never reviewed by the viewer and not requested of them (a team request, or a request since removed, included), or reviewed at the head with no push since and not requested again. otherGroup puts a PR no higher-precedence group takes in Your move or Waiting on author by it, and auto-review reads it again before a queued review of someone else's PR starts (recheckQueued)
+export const isViewersTurn = (pr: RawOpenPr, viewer: string): boolean => {
+  if (isRequestedOf(pr, viewer)) return true
+  const review = latestReviewOf(pr, viewer)
+  return review !== undefined && review.commit?.oid !== pr.headRefOid
+}
+
 // while the viewer's review is requested, the earliest time the request can have been made, as far as the fetched data says: the newest ReviewRequestedEvent naming the viewer in the timeline's last items, and no earlier than the viewer's own latest review, since submitting a review clears a request. Null when the viewer is not requested, or when neither says when (the event fell out of the window and the viewer never reviewed)
 export const viewerRequestedAt = (pr: RawOpenPr, viewer: string): string | null => {
   if (!isRequestedOf(pr, viewer)) return null
@@ -462,10 +470,18 @@ export const deriveIssues = (pr: RawOpenPr): Issue[] => {
 
 // merge state
 
-export const deriveMerge = (pr: RawOpenPr, issues: readonly Issue[]): MergeState => {
+// whether the PR is approved as its merge state reads it. On the primary branch that is GitHub's decision alone, APPROVED. On any other base (a feature or release branch, or a stacked PR's parent), where GitHub usually reports no decision because no rule there requires a review, an empty decision is approved too when a counted reviewer approved and no counted reviewer's latest approving or change-requesting review requests changes. REVIEW_REQUIRED and CHANGES_REQUESTED are never approved
+export const isApprovedForMerge = (pr: RawOpenPr, primaryBase: boolean): boolean => {
+  if (pr.reviewDecision === 'APPROVED') return true
+  if (primaryBase || pr.reviewDecision !== null) return false
+  const reviews = countedReviews(pr)
+  return reviews.some((review) => review.state === 'APPROVED') && !reviews.some((review) => review.state === 'CHANGES_REQUESTED')
+}
+
+export const deriveMerge = (pr: RawOpenPr, issues: readonly Issue[], primaryBase: boolean): MergeState => {
   if (pr.isDraft) return { state: 'draft', label: '—' }
   // the rule in public/mergeoffer.ts comes first: an approved PR with no chip that withholds Merge reads Ready on CLEAN or HAS_HOOKS, and Checking on UNKNOWN, since GitHub computes mergeability lazily, often only once asked, and the next cycle reads it
-  const offerable = offerableMergeState(pr, issues)
+  const offerable = offerableMergeState(pr, isApprovedForMerge(pr, primaryBase), issues)
   if (offerable === 'ready') return { state: 'ready', label: 'Ready' }
   if (offerable === 'checking') return { state: 'checking', label: 'Checking' }
   // UNSTABLE reads Blocked whatever the reviews, so it never reaches the no-chip labels below
@@ -513,28 +529,26 @@ const changesRequestedBy = (pr: RawOpenPr, config: Config): ChangesRequestedBy |
   return { login, alias: aliasOf(login, config), at: review.submittedAt, anchor: databaseAnchor('review', review.databaseId) }
 }
 
-// ready to merge: merge state ready, or approved with no chip that withholds Merge while GitHub is still checking mergeability (after a restart or a base branch move), so it is not dropped for a cycle; its merge state stays checking, so the row still says the merge is unconfirmed
-const groupsAsReady = (pr: RawOpenPr, merge: MergeState): boolean =>
-  merge.state === 'ready' || (merge.state === 'checking' && pr.reviewDecision === 'APPROVED')
+// ready to merge: merge state ready, or checking, which deriveMerge gives only an approved PR (isApprovedForMerge, so on a base other than the primary branch approval may come from its counted reviews) with no chip that withholds Merge while GitHub is still checking mergeability (after a restart or a base branch move), so it is not dropped for a cycle; its merge state stays checking, so the row still says the merge is unconfirmed
+const groupsAsReady = (merge: MergeState): boolean =>
+  merge.state === 'ready' || merge.state === 'checking'
 
-// the server's side of the Merge offer: the page's rule (mergeOffered in public/mergeoffer.ts) applied to the row this PR derives to, so the two cannot disagree. A PR that is not approved, and an unstable, behind, blocked, dirty, or draft one, never reads Ready or Checking, so it is never offered; a stack or release target is not the primary branch
-export const offersMerge = (pr: RawOpenPr, merge: MergeState, issues: readonly Issue[], primaryBase: boolean): boolean =>
-  mergeOffered({ merge, group: mineGroupAndStage(pr, merge).group, issues, primaryBase })
+// the server's side of the Merge offer: the page's rule (mergeOfferedTo in public/mergeoffer.ts) applied to the row this PR derives to, as the viewer's own (a Mine row and its group) or as a bot's (an Others' row in the bots group), so the two cannot disagree. A PR that is not approved, and an unstable, behind, blocked, dirty, or draft one, never reads Ready or Checking, so it is never offered; a bot's PR that reads Checking is not offered either; a stack or release target is not the primary branch
+export const offersMerge = (pr: RawOpenPr, merge: MergeState, issues: readonly Issue[], primaryBase: boolean, author: MergeAuthor = 'viewer'): boolean =>
+  mergeOfferedTo(author, { merge, group: author === 'viewer' ? mineGroupAndStage(pr, merge).group : author === 'bot' ? 'bots' : '', issues, primaryBase })
 
 // Others' groups, in precedence order; null means hidden (others' drafts in v1)
 export const otherGroup = (pr: RawOpenPr, issues: readonly Issue[], merge: MergeState, config: Config): OtherGroup | null => {
   if (isBotLogin(pr.author?.login, config)) return 'bots'
   if (pr.isDraft) return null
-  if (groupsAsReady(pr, merge)) return 'readyToMerge'
+  if (groupsAsReady(merge)) return 'readyToMerge'
   const has = (kind: IssueKind): boolean => issues.some((issue) => issue.kind === kind)
   // Conflicts here is the chip's own old test, mergeable CONFLICTING: the Conflicts chip a DIRTY status raises, like Behind and Blocked by GitHub, moves no Others row
   // CI is not a prerequisite for a review: CI failing and CI not run show as chips and in Merge state, and move no Others row
   if (pr.mergeable === 'CONFLICTING') return 'waitingOnAuthor'
   if (has('changesRequested') && !updatedSinceChangesRequest(pr)) return 'waitingOnAuthor'
-  const review = viewerReview(pr, config)
-  if (isRequestedOfViewer(pr, config) || review === undefined || review.commit?.oid !== pr.headRefOid) return 'yourMove'
-  // reviewed at the head with no push since and not requested again: the author's turn. A description edit alone keeps it here (its Re-review flag is only a label); the author re-requesting the viewer is what moves it
-  return 'waitingOnAuthor'
+  // the viewer's move only when asked (a pending request naming the viewer's login) or when commits landed since the viewer's latest review; everything else is the author's turn. A description edit alone keeps a PR reviewed at its head here (its Re-review flag is only a label); the author requesting the viewer is what moves it
+  return isViewersTurn(pr, config.viewer) ? 'yourMove' : 'waitingOnAuthor'
 }
 
 export const mineGroupAndStage = (pr: RawOpenPr, merge: MergeState): { group: MineGroup, stage: MineStage } => {
@@ -544,7 +558,7 @@ export const mineGroupAndStage = (pr: RawOpenPr, merge: MergeState): { group: Mi
     const response = changesResponse(pr)
     return response === null ? { group: 'changesRequested', stage: 'changesRequested' } : { group: 'awaitingReview', stage: response }
   }
-  if (groupsAsReady(pr, merge)) return { group: 'readyToMerge', stage: 'approved' }
+  if (groupsAsReady(merge)) return { group: 'readyToMerge', stage: 'approved' }
   return { group: 'awaitingReview', stage: pr.reviewDecision === 'APPROVED' ? 'approved' : 'awaitingReview' }
 }
 
@@ -818,7 +832,7 @@ const prBase = (pr: RawOpenPr, ctx: DeriveContext, stacks: ReadonlyMap<number, S
 // one open PR as a Mine or Others' row; null for rows hidden in v1 (others' drafts)
 export const deriveOpenRow = (pr: RawOpenPr, ctx: DeriveContext, stacks: ReadonlyMap<number, Stack>, defaultBranch: string | null = null, basedOn: ReadonlyMap<number, BasedOn> = new Map()): OpenRow | null => {
   const issues = deriveIssues(pr)
-  const merge = deriveMerge(pr, issues)
+  const merge = deriveMerge(pr, issues, isPrimaryBase(pr.baseRefName, defaultBranch))
   if (isMine(pr, ctx.config)) {
     return {
       ...prBase(pr, ctx, stacks, basedOn, issues, merge, defaultBranch),
@@ -840,7 +854,7 @@ export const deriveOpenRows = (prs: readonly RawOpenPr[], defaultBranch: string 
   return prs.map((pr) => deriveOpenRow(pr, ctx, stacks, defaultBranch, basedOn)).filter((row) => row !== null)
 }
 
-// attention order. Others' Your move: Re-review first, then the rest of the group (Requested of you included), each oldest activity first, so the PR that has waited longest is on top. Every other group keeps Re-review, then Requested of you, then most recent activity first. Across groups, which only the flat list shows, tiers keep this a total order: Re-review in Your move, Re-review elsewhere, the rest of Your move, Requested of you elsewhere, everything else. Ties go to the higher number
+// attention order. Others' Your move: Re-review first, then the rest of the group (the PRs only requested of the viewer), each oldest activity first, so the PR that has waited longest is on top. Every other group keeps Re-review, then Requested of you, then most recent activity first. Across groups, which only the flat list shows, tiers keep this a total order: Re-review in Your move, Re-review elsewhere, the rest of Your move, Requested of you elsewhere, everything else. Ties go to the higher number
 const attentionTier = (row: OpenRow): number => {
   if (row.section !== 'others') return 4
   const reReview = row.flags.some((flag) => flag.kind === 'reReview')
@@ -863,9 +877,9 @@ const mineGroups: Omit<Group<MineGroup, MineRow>, 'rows'>[] = [
 ]
 
 const otherGroups: Omit<Group<OtherGroup, OtherRow>, 'rows'>[] = [
-  { key: 'yourMove', label: 'Your move', sub: 'requested of you, not reviewed by you, or pushed since your review', collapsible: false },
+  { key: 'yourMove', label: 'Your move', sub: 'requested of you or pushed since your review', collapsible: false },
   { key: 'readyToMerge', label: 'Ready to merge', sub: 'only the author can act', collapsible: false },
-  { key: 'waitingOnAuthor', label: 'Waiting on author', sub: 'conflicts, changes requested, or no push since your review', collapsible: false },
+  { key: 'waitingOnAuthor', label: 'Waiting on author', sub: 'conflicts, changes requested, no push since your review, or not requested of you', collapsible: false },
   { key: 'bots', label: 'Bots', sub: 'dependency updates', collapsible: true },
 ]
 
@@ -920,14 +934,15 @@ export const deriveClosedRow = (pr: RawClosedPr, config: Config): ClosedRow => (
 // what the cache last held of a PR while it was open, for the read-only drawer on a Closed row: the closed search reads none of it. asOf is when it was last read open
 export type LastReadings = { headRef: string, baseRef: string, headSha: string, asOf: string, reviewers: Reviewer[], ci: CiReading, merge: MergeState }
 
-export const deriveLastReadings = (pr: RawOpenPr, asOf: string, config: Config): LastReadings => ({
+// defaultBranch is the repository's, as the cache holds it, so the merge state reads the base as the open row did
+export const deriveLastReadings = (pr: RawOpenPr, asOf: string, config: Config, defaultBranch: string | null): LastReadings => ({
   headRef: pr.headRefName,
   baseRef: pr.baseRefName,
   headSha: pr.headRefOid,
   asOf,
   reviewers: reviewerPips(pr, config),
   ci: ciStateOf(pr),
-  merge: deriveMerge(pr, deriveIssues(pr)),
+  merge: deriveMerge(pr, deriveIssues(pr), isPrimaryBase(pr.baseRefName, defaultBranch)),
 })
 
 // splits the closed search into Today and Yesterday, newest first; search order is not closedAt order

@@ -502,12 +502,12 @@ test('Posts as follows the Viewing as field as typed, the link moves focus only 
   })
 })
 
-test('the instructions reference line follows the Extra review instructions field and links to it', async () => {
+test('the instructions reference line follows the Standing instructions field and links to it', async () => {
   await withCard(config(), async (page) => {
     const line = page.by('instructions-ref')
-    assert.equal(line.textContent, 'Reviews of people\'s PRs use your extra review instructions: none set. The Dependabot sweep never does. Edit in Agent')
+    assert.equal(line.textContent, 'Reviews of people\'s PRs use your standing instructions: none set. The Dependabot sweep never does. Edit in Agent')
     typeInto(page.by('f-extraReviewInstructions'), 'Skip generated files.')
-    assert.equal(line.textContent, 'Reviews of people\'s PRs use your extra review instructions: “Skip generated files.”. The Dependabot sweep never does. Edit in Agent')
+    assert.equal(line.textContent, 'Reviews of people\'s PRs use your standing instructions: “Skip generated files.”. The Dependabot sweep never does. Edit in Agent')
     line.querySelector('a')?.dispatch('click')
     assert.equal(page.focused(), 'f-extraReviewInstructions')
   })
@@ -555,7 +555,7 @@ test('a saved 24 hour format is read as the page loads, so the Now line and the 
     assert.match(page.by('auto-now-meta').textContent, /as of \d{2}:\d{2}$/, 'the page reads the saved format until the save')
     await page.save()
     assert.equal(page.puts[0]?.timeFormat, '12h')
-    assert.match(page.by('save-status').textContent, /^Saved at \d{1,2}:\d{2} [AP]M\.$/)
+    assert.match(page.by('save-status').textContent, /^Saved at \d{1,2}:\d{2} [AP]M\./)
     assert.match(page.by('auto-now-text').textContent, /^On · next (?:[A-Z][a-z]{2} )?\d{1,2}:\d{2} [AP]M$/)
     assert.match(page.by('auto-now-meta').textContent, /as of \d{1,2}:\d{2} [AP]M$/)
     assert.match(page.by('schedule-summary').textContent, /, from 9:00 AM until 6:00 PM, .* The last check starts before 6:00 PM\.$/)

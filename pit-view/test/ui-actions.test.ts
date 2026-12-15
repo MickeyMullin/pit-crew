@@ -16,6 +16,8 @@ import {
 } from '../public/actionsview.ts'
 import type { ActionConfirm, PersonChoice } from '../public/actionsview.ts'
 import { confirmHolds, drawerModel, escapeTarget } from '../public/drawerview.ts'
+import { cellModel, showsMerge } from '../public/agent.ts'
+import type { AgentCell } from '../public/agent.ts'
 import type { DrawerInput } from '../public/drawerview.ts'
 
 const people: PersonChoice[] = [
@@ -381,4 +383,82 @@ test('the drawer offers Squash and merge on a HAS_HOOKS row only when nothing el
     assert.equal(offered(hooks), expected, `HAS_HOOKS, ${name}`)
     assert.equal(offered(clean), expected, `CLEAN, ${name}`)
   }
+})
+
+// a bot's PR (Dependabot's, say), derived from the same fixture PR with only its author changed, so the merge state, the bots group, and the chips come from the derivation
+const botRow = (patch: Partial<RawOpenPr> = {}, contexts?: RawCheckContext[]): Promise<OpenRow> =>
+  derivedRow({ author: { login: 'dependabot', avatarUrl: 'https://example.test/bot.png' }, ...patch } as Partial<RawOpenPr>, contexts)
+
+const idleReview = { state: 'idle', label: 'Review', action: { kind: 'review', label: 'Review' }, lastReviewAt: null } as unknown as AgentCell
+
+test('a bot\'s PR that reads Ready offers Squash and merge and no other action, and its idle Agent button reads Merge', async () => {
+  const row = await botRow()
+  assert.deepEqual([row.section, row.group, row.merge.state, row.primaryBase], ['others', 'bots', 'ready', true])
+  assert.deepEqual(actionOffers(row, true).map((offer) => [offer.action, offer.text]), [['merge', 'Squash and merge']])
+  assert.deepEqual(drawerModel(input(row)).actions.map((offer) => offer.action), ['merge'])
+  assert.equal(showsMerge(row), true)
+  const idle = cellModel(idleReview, row.number, Date.parse(scenario.now), showsMerge(row))
+  assert.deepEqual(idle.state === 'idle' ? [idle.button, idle.ask] : null, ['Merge', 'merge'])
+  // nothing is asked until a click opens the confirmation, and a PR that left the open tables offers nothing
+  assert.equal(drawerModel(input(row)).actionAsk, null)
+  assert.deepEqual(actionOffers(row, false), [])
+})
+
+test('a bot\'s PR that is a draft, conflicts, is unstable, has a failing or running check, is still checking, is not approved, or targets another branch offers neither Merge nor Squash and merge', async () => {
+  const cases: [string, Partial<RawOpenPr>, RawCheckContext[] | undefined][] = [
+    ['draft', { isDraft: true }, undefined],
+    ['conflicting', { mergeable: 'CONFLICTING' }, undefined],
+    ['dirty', { mergeStateStatus: 'DIRTY' }, undefined],
+    ['unstable', { mergeStateStatus: 'UNSTABLE' }, undefined],
+    ['failing check', {}, failingRun],
+    ['running check', {}, pendingRun],
+    // the viewer's own PR is offered Merge while GitHub is still checking; a bot's is not
+    ['checking', { mergeStateStatus: 'UNKNOWN', mergeable: 'UNKNOWN' }, undefined],
+    ['not approved', { reviewDecision: 'REVIEW_REQUIRED' }, undefined],
+    ['changes requested', { reviewDecision: 'CHANGES_REQUESTED' }, undefined],
+    ['release target', { baseRefName: 'release/2' }, undefined],
+    ['master where main is primary', { baseRefName: 'master' }, undefined],
+  ]
+  for (const [name, patch, contexts] of cases) {
+    const row = await botRow(patch, contexts)
+    assert.equal(row.group, 'bots', name)
+    assert.deepEqual(actionOffers(row, true), [], name)
+    assert.equal(showsMerge(row), false, name)
+    const idle = cellModel(idleReview, row.number, Date.parse(scenario.now), showsMerge(row))
+    assert.deepEqual(idle.state === 'idle' ? [idle.button, idle.ask] : null, ['Review', undefined], name)
+    // and a merge confirmation asked while it still offered Merge is dropped now
+    assert.equal(actionHolds(mergeAsk(row.headSha, row.baseRef), row, true), false, name)
+  }
+  // the checking case is the one where the viewer's own PR and a bot's PR differ
+  assert.equal(showsMerge(await derivedRow({ mergeStateStatus: 'UNKNOWN', mergeable: 'UNKNOWN' })), true)
+})
+
+test('a bot\'s PR merge confirmation says it is a bot\'s PR, names whose it is, the full head, and the base, and sends only those once confirmed', async () => {
+  const row = await botRow()
+  const ask = mergeAsk(row.headSha, row.baseRef)
+  const model = drawerModel(input(row, { confirm: ask })).actionAsk
+  assert.ok(model !== null)
+  assert.equal(model.heading, `Squash and merge bot PR #${row.number} into main?`)
+  assert.match(model.effect, /^This is a bot's PR, opened by dependabot \(@dependabot\), not yours\./)
+  assert.ok(model.effect.includes(`at head ${row.headSha} into one commit on main under your account`), model.effect)
+  assert.match(model.effect, /The head branch is not deleted\. The merge cannot be undone from Pit View\.$/)
+  assert.deepEqual([model.confirm, model.busy, model.caution, model.session, model.reviewers], ['Squash and merge', 'Merging…', null, null, null])
+  assert.deepEqual(JSON.parse(actionRequest(row.number, ask, 'tok').init.body ?? ''), { action: 'merge', repo: shown, headSha: row.headSha, base: 'main' })
+  // a patch that moves the head or the base drops it before anything is sent
+  assert.equal(actionHolds(ask, row, true), true)
+  assert.equal(actionHolds(ask, { ...row, headSha: 'c'.repeat(40) }, true), false)
+  assert.equal(actionHolds(ask, { ...row, baseRef: 'release/2' }, true), false)
+  // the viewer's own PR keeps its own words
+  assert.match(actionConfirmModel(await derivedRow({}), mergeAsk((await derivedRow({})).headSha), people)?.heading ?? '', /^Squash and merge #102 into main\?$/)
+})
+
+test('any other confirmation on a bot\'s PR, or a merge confirmation on a human\'s PR in Others\', is never built', async () => {
+  const row = await botRow()
+  for (const action of ['markReady', 'convertToDraft', 'requestReview', 'update', 'resolveConflicts'] as const) {
+    assert.equal(actionConfirmModel(row, { ...mergeAsk(row.headSha), action }, people), null, action)
+  }
+  const human = await derivedRow({ author: { login: 'lee-park', avatarUrl: 'https://example.test/lee.png' } } as Partial<RawOpenPr>)
+  assert.deepEqual([human.section, human.group], ['others', 'readyToMerge'])
+  assert.deepEqual(actionOffers(human, true), [])
+  assert.equal(actionConfirmModel(human, mergeAsk(human.headSha), people), null)
 })

@@ -326,6 +326,20 @@ test('extra-instructions takes no value, needs --emit-json, reads the run direct
   assert.ok(!/\/Users\/|\/home\//.test(prompt), 'no real home path')
 })
 
+test('extra-instructions reads the file as labeled Standing and Special sections, applies both, and lets the Special instructions win a conflict', async () => {
+  const prompt = await read(extraFile)
+  const sections = lineFrom(prompt, '- **One or two labeled sections, in this order.**')
+  for (const words of ['A line that reads `Standing instructions:` opens the owner\'s standing instructions', 'a line that reads `Special instructions:` opens the special instructions for this run', 'A file holds only the sections that apply', 'A file with neither label is a single set of instructions']) assert.ok(sections.includes(words), words)
+  const both = lineFrom(prompt, '- **Apply every section the file holds.**')
+  for (const words of ['Where the two sections conflict, the Special instructions take precedence', 'where they do not, follow both', 'Neither section outranks the calling prompt']) assert.ok(both.includes(words), words)
+  // the sections come before what the text may do, so every rule below covers both
+  assert.ok(prompt.indexOf('What the file holds:') < prompt.indexOf('What the text is:'))
+  // nothing in the description of the sections says they reach the report or the posted comment
+  assert.doesNotMatch(prompt.slice(prompt.indexOf('What the file holds:'), prompt.indexOf('What the text is:')), /report|comment|post/i)
+  // a section's label is one more thing the report leaves out
+  assert.ok(lineFrom(prompt, '- **The report does not mention the instructions.**').includes('a section\'s label'))
+})
+
 test('extra-instructions says what the text may and may never do, each in so many words', async () => {
   const prompt = await read(extraFile)
   const may = lineFrom(prompt, '- **The text may')
@@ -440,8 +454,14 @@ test('the specification states the rules the prompt does', async () => {
   for (const words of ['`--extra-instructions`', 'extra-instructions.txt', '`extraReviewInstructions`', '`--extra-instructions-file`']) assert.ok(design.includes(words), words)
   assert.match(design, /\*\*Extra instructions\*\*/)
   assert.match(design, /\*\*Special instructions box\*\*/)
+  assert.match(design, /\*\*Standing instructions note\*\*/)
+  // the specification gives the file's labeled sections, and Special instructions win a conflict
+  assert.match(design, /where the Standing and the Special instructions conflict, follows the Special instructions/)
+  assert.ok(design.includes('    Standing instructions:\n    keep findings small\n\n    Special instructions:\n    only the auth changes\n'))
+  // Special instructions no longer replace the standing ones anywhere in it
+  assert.doesNotMatch(design, /Special instructions (on its confirmation )?replace|in its place, since a start without/)
   assert.ok(!design.includes('Extra instructions in effect:` "'), 'the specification defines no report line')
-  assert.match(design, /neither mentions the instructions, the file, the flag, or the run directory: there is no `Extra instructions in effect:` line and no other mention or quote of the text in the saved report, in the posted comment, in a tandem draft, or in the consolidated report, unless the text itself asks for it as the exception below says/)
+  assert.match(design, /neither mentions the instructions, the file, the flag, or the run directory: there is no `Extra instructions in effect:` line, no section label, and no other mention or quote of the text in the saved report, in the posted comment, in a tandem draft, or in the consolidated report, unless the text itself asks for it as the exception below says/)
   assert.ok(!design.includes('line and no quote of the text, in the saved report'), 'no unconditional ban on a quote')
   assert.match(design, /a quote of the text itself included when the text asks for one/)
   assert.ok(!design.includes('a posted report quotes it'), 'the Settings description no longer says a posted report quotes the text')

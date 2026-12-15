@@ -88,3 +88,14 @@ test('a page keeps the schedule while the last update its browser saw is under t
   assert.equal(keepsSchedule('2026-10-26T14:06:00Z', now, 300), false)
   assert.equal(keepsSchedule('soon', now, 300), false)
 })
+
+test('at an interval of 900 a page keeps the schedule for 15 minutes, where 300 would keep it for only 5', () => {
+  const now = Date.parse('2026-10-26T14:15:00Z')
+  // ten minutes old: kept at 900, due at 300
+  assert.equal(keepsSchedule('2026-10-26T14:05:00Z', now, 900), true)
+  assert.equal(keepsSchedule('2026-10-26T14:05:00Z', now, 300), false)
+  // one second short of fifteen minutes is still kept; fifteen minutes or more is due
+  assert.equal(keepsSchedule('2026-10-26T14:00:01Z', now, 900), true)
+  assert.equal(keepsSchedule('2026-10-26T14:00:00Z', now, 900), false)
+  assert.equal(keepsSchedule('2026-10-26T13:59:00Z', now, 900), false)
+})

@@ -70,7 +70,7 @@ test('setting the preference back to 12 hour restores AM and PM at once', () => 
 
 test('no code the browser runs turns a time into text outside public/format.ts', async () => {
   const { offenders } = checkTimeText(await browserSources())
-  assert.deepEqual(offenders, [], 'outside public/format.ts, hold no Date or Intl value and call the Date constructor only for milliseconds; write the time through public/format.ts, which reads the time format preference')
+  assert.deepEqual(offenders, [], 'outside public/format.ts, hold no Date, Intl, or Intl formatter value and call the Date constructor only for milliseconds; write the time through public/format.ts, which reads the time format preference')
 })
 
 test('the check reads every file the static handler can serve: code and pages are checked, the rest hold no script', async () => {
@@ -118,6 +118,31 @@ const flagged: Record<string, string> = {
   unknownHours: 'export const at = (value: unknown): number => (value as any).getHours()',
 }
 
+// a formatter instance handed in from elsewhere names neither Date nor the Intl namespace, so each of these passed until the rule held the instance types too
+const flaggedFormatters: Record<string, string> = {
+  clockParameter: 'export const at = (clock: Intl.DateTimeFormat): string => clock.format(0)',
+  clockProperty: 'export const at = (page: { clock: Intl.DateTimeFormat }): string => page.clock.format(0)',
+  clockReturned: 'export const at = (make: () => Intl.DateTimeFormat): string => make().format(0)',
+  relativeParameter: 'export const ago = (words: Intl.RelativeTimeFormat): string => words.format(-5, \'minute\')',
+  durationParameter: 'export const took = (words: Intl.DurationFormat): string => words.format({ minutes: 5 })',
+  unitParameter: 'export const took = (minutes: Intl.NumberFormat): string => minutes.format(5)',
+}
+
+// subclasses declared in their own module, which the samples below import only as types, as browser code could from a module it never loads; the module is read beside the samples, and only the samples' own lines are judged
+const subclasses = 'export class Clock extends Intl.DateTimeFormat { zone = \'UTC\' }\nexport class Minutes extends Intl.NumberFormat { unit = \'minute\' }\nexport class Stamp extends Date { source = \'server\' }'
+
+// a subclass of a formatter instance or of Date, a mapped copy of one, or a generic constrained to one is not the instance type itself, so each of these passed until the rule held every type assignable to an instance type
+const flaggedSubtypes: Record<string, string> = {
+  clockSubclass: 'import type { Clock } from \'./timetext-sample-subclasses.ts\'\nexport const at = (clock: Clock): string => clock.format(0)',
+  unitSubclass: 'import type { Minutes } from \'./timetext-sample-subclasses.ts\'\nexport const took = (minutes: Minutes): string => minutes.format(5)',
+  dateSubclass: 'import type { Stamp } from \'./timetext-sample-subclasses.ts\'\nexport const at = (stamp: Stamp): string => stamp.toTimeString()',
+  clockReadonly: 'export const at = (clock: Readonly<Intl.DateTimeFormat>): string => clock.format(0)',
+  clockGeneric: 'export const at = <C extends Intl.DateTimeFormat>(clock: C): string => clock.format(0)',
+  clockGenericOptional: 'export const keep = <C extends Intl.DateTimeFormat | undefined>(clock: C): { clock: C } => ({ clock })',
+  relativeGeneric: 'export const ago = <W extends Intl.RelativeTimeFormat>(words: W): string => words.format(-5, \'minute\')',
+  dateGeneric: 'export const at = <D extends Date>(stamp: D): string => stamp.toTimeString()',
+}
+
 const passed: Record<string, string> = {
   age: 'export const age = (iso: string, now: number): number => Math.floor((now - Date.parse(iso)) / 60_000)',
   comparison: 'export const newer = (a: string, b: string): boolean => Date.parse(a) > Date.parse(b)',
@@ -128,13 +153,19 @@ const passed: Record<string, string> = {
   anyOtherMember: 'export const label = (value: any): string => String(value.title)',
   typedMember: 'export const iso = (row: { toISOString: () => string }): string => row.toISOString()',
   wordsOnly: '// new Date().toString() in a comment is not code\nexport const help = \'String(new Date()) and toTimeString() are words here\'',
+  collatorInstance: 'export const order = (collator: Intl.Collator, a: string, b: string): number => collator.compare(a, b)',
+  collatorGeneric: 'export const order = <C extends Intl.Collator>(collator: C, a: string, b: string): number => collator.compare(a, b)',
+  unconstrainedGeneric: 'export const first = <T>(items: T[]): T | undefined => items[0]',
+  anyValue: 'export const read = (text: string): number => JSON.parse(text).count',
 }
 
 test('the rule flags a Date, Intl, or Temporal value however it would become text, and a time member read from a value typed any, and passes arithmetic, comparisons, typed members, and the shared formatter', () => {
-  const sources = Object.entries({ ...flagged, ...passed }).map(([name, text]) => ({ path: samplePath(name), text }))
+  const sources = Object.entries({ ...flagged, ...flaggedFormatters, ...flaggedSubtypes, ...passed, subclasses }).map(([name, text]) => ({ path: samplePath(name), text }))
   const { offenders } = checkTimeText(sources)
   const flaggedIn = (name: string): string[] => offenders.filter((line) => line.startsWith(`public/timetext-sample-${name}.ts:`))
   for (const name of Object.keys(flagged)) assert.ok(flaggedIn(name).length > 0, `${name} should be flagged: ${flagged[name]}`)
+  for (const name of Object.keys(flaggedFormatters)) assert.ok(flaggedIn(name).length > 0, `${name} should be flagged: ${flaggedFormatters[name]}`)
+  for (const name of Object.keys(flaggedSubtypes)) assert.ok(flaggedIn(name).length > 0, `${name} should be flagged: ${flaggedSubtypes[name]}`)
   for (const name of Object.keys(passed)) assert.deepEqual(flaggedIn(name), [], `${name} should pass: ${passed[name]}`)
 })
 

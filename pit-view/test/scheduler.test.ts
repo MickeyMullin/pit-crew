@@ -11,7 +11,7 @@ import type { AutoReviewSettings } from '../src/autoreview.ts'
 import type { Run, Sweep } from '../src/cache.ts'
 import type { Config } from '../src/config.ts'
 import type { Deliver, Notice } from '../src/notify.ts'
-import type { Runner } from '../src/github.ts'
+import type { RawOpenPr, Runner } from '../src/github.ts'
 import type { Patch } from '../src/poller.ts'
 import { startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
@@ -101,10 +101,15 @@ type World = {
 
 const headers = (world: World): Record<string, string> => ({ 'Content-Type': 'application/json', Origin: world.server.url, 'x-pit-view-token': world.server.token })
 
-const setup = async ({ auto = {}, config = {}, now = insideHours, noKey = false, drafts = [], before, deliver }: {
+// the scenario's PRs that are never reviewed by the viewer and not requested of them, so they wait on their authors and never qualify; a test that needs a queue longer than the scenario's three qualifying PRs asks the viewer for them
+const unaskedOthers = [111, 112, 113]
+
+const setup = async ({ auto = {}, config = {}, now = insideHours, noKey = false, drafts = [], asked = [], before, deliver }: {
   auto?: Partial<AutoReviewSettings>
   // PRs the open list reports as drafts, over the fixture's own
   drafts?: number[]
+  // PRs the open list reports as requested of the viewer by login, beside any request the fixture holds, so they group as Your move
+  asked?: number[]
   config?: Partial<Config>
   now?: string
   noKey?: boolean
@@ -139,11 +144,14 @@ const setup = async ({ auto = {}, config = {}, now = insideHours, noKey = false,
     if (args[0] === 'api' && args[1] === 'graphql' && gh.hold !== null) await gh.hold
     if (args[0] === 'api' && args[1] === 'graphql' && gh.failCycle) return failed('HTTP 502: Bad Gateway')
     const answer = await base.runner(args, options)
-    if (drafts.length === 0 || args[0] !== 'api' || args[1] !== 'graphql' || answer.code !== 0) return answer
-    const page = JSON.parse(answer.stdout) as { data?: { repository?: { pullRequests?: { nodes?: { number: number, isDraft?: boolean }[] } } } }
+    if ((drafts.length === 0 && asked.length === 0) || args[0] !== 'api' || args[1] !== 'graphql' || answer.code !== 0) return answer
+    const page = JSON.parse(answer.stdout) as { data?: { repository?: { pullRequests?: { nodes?: { number: number, isDraft?: boolean, reviewRequests?: RawOpenPr['reviewRequests'] }[] } } } }
     const nodes = page.data?.repository?.pullRequests?.nodes
     if (nodes === undefined || !nodes.some((node) => typeof node.isDraft === 'boolean')) return answer
-    for (const node of nodes) if (drafts.includes(node.number)) node.isDraft = true
+    for (const node of nodes) {
+      if (drafts.includes(node.number)) node.isDraft = true
+      if (asked.includes(node.number) && node.reviewRequests !== undefined) node.reviewRequests = { nodes: [...node.reviewRequests.nodes, { requestedReviewer: { __typename: 'User', login: scenario.viewer } }] }
+    }
     return { ...answer, stdout: JSON.stringify(page) }
   }
   const boot = (): Promise<PitServer> => startServer({
@@ -440,7 +448,8 @@ test('the tick row records what it qualified, what was current, and what it queu
     for (const run of queued) {
       assert.equal(run.tick, row?.id)
       assert.equal(run.queuedAt, '2026-10-26T14:20:38Z')
-      assert.ok(['requested', 'pushed', 'new'].includes(run.reason ?? ''))
+      // never new: an unrequested PR the viewer never reviewed does not qualify, so every queued PR is requested or pushed since the viewer's review
+      assert.ok(['requested', 'pushed'].includes(run.reason ?? ''))
       assert.notEqual(run.headOid, null)
       assert.equal(run.command, 'review-pr')
     }
@@ -2437,7 +2446,7 @@ test('a scheduled run that ends starts the next queued one at once, in queue ord
 })
 
 test('a queue longer than the review cap drains as the owner\'s review and the scheduled runs end, each start taking the cap\'s room as it opens', async () => {
-  const world = await setup({ auto: { concurrency: 5 }, config: { maxConcurrentReviews: 2 } })
+  const world = await setup({ asked: unaskedOthers, auto: { concurrency: 5 }, config: { maxConcurrentReviews: 2 } })
   try {
     await tick(world)
     assert.equal(running(world).length, 2)
@@ -2550,7 +2559,7 @@ test('a drain does not start while the last tick skipped over the gh login, and 
 })
 
 test('a start that fails does not hold the rows behind it, a second failure in one pass ends it, and a failed row never makes the drain loop', async () => {
-  const world = await setup({ auto: { concurrency: 1, own: true }, config: { maxConcurrentReviews: 3 } })
+  const world = await setup({ asked: unaskedOthers, auto: { concurrency: 1, own: true }, config: { maxConcurrentReviews: 3 } })
   const failNext = async (fetches: number): Promise<void> => {
     world.git.state.fetchFailures = fetches
     const before = world.git.verbs('fetch').length
@@ -2594,7 +2603,7 @@ test('a start that fails does not hold the rows behind it, a second failure in o
 })
 
 test('two triggers at once, a run ending and a save, serialize: one start in the engine at a time, and each queued row starts once', async () => {
-  const world = await setup({ auto: { concurrency: 2 }, config: { maxConcurrentReviews: 4 } })
+  const world = await setup({ asked: unaskedOthers, auto: { concurrency: 2 }, config: { maxConcurrentReviews: 4 } })
   try {
     await tick(world)
     assert.equal(running(world).length, 2)
@@ -2762,7 +2771,7 @@ test('a trigger that arrives during a tick that then skips before its start step
 })
 
 test('a queued run the owner stops while an earlier start is in progress stays stopped, even with its PR missing from the open list: never started, never skipped', async () => {
-  const world = await setup({ auto: { concurrency: 2 }, config: { maxConcurrentReviews: 4 } })
+  const world = await setup({ asked: unaskedOthers, auto: { concurrency: 2 }, config: { maxConcurrentReviews: 4 } })
   try {
     await tick(world)
     const line = queuedAuto(world)
@@ -2796,7 +2805,7 @@ test('a queued run the owner stops while an earlier start is in progress stays s
 })
 
 test('a between-ticks drain already under way when a tick begins starts no second row until that tick reaches its own start step, then the queue drains in order, never twice', async () => {
-  const world = await setup({ auto: { concurrency: 2 }, config: { maxConcurrentReviews: 5 } })
+  const world = await setup({ asked: unaskedOthers, auto: { concurrency: 2 }, config: { maxConcurrentReviews: 5 } })
   try {
     await tick(world)
     const line = queuedAuto(world)
@@ -2847,7 +2856,7 @@ const pause = async (ms = 80): Promise<void> => {
 }
 
 test('a between-ticks drain suspended in a start does not act on its older open list after a tick has begun, even when that tick has since finished its board check: a PR the tick found closed is dropped by the tick\'s pass and never started', async () => {
-  const world = await setup({ auto: { concurrency: 2 }, config: { maxConcurrentReviews: 5 } })
+  const world = await setup({ asked: unaskedOthers, auto: { concurrency: 2 }, config: { maxConcurrentReviews: 5 } })
   try {
     await tick(world)
     const line = queuedAuto(world)
@@ -2898,7 +2907,7 @@ test('a between-ticks drain suspended in a start does not act on its older open 
 })
 
 test('a between-ticks drain that finds a tick has begun and already ended without a start step asks for one more pass on a fresh snapshot: nothing is lost and no stale open list is acted on', async () => {
-  const world = await setup({ auto: { concurrency: 2 }, config: { maxConcurrentReviews: 5 } })
+  const world = await setup({ asked: unaskedOthers, auto: { concurrency: 2 }, config: { maxConcurrentReviews: 5 } })
   try {
     await tick(world)
     const line = queuedAuto(world)
@@ -2933,7 +2942,7 @@ test('a between-ticks drain that finds a tick has begun and already ended withou
 
 test('a between-ticks drain suspended in a start, when a tick begins and skips as identityMismatch or noClone and the problem then clears, starts no further row: only a successful tick lifts the block', async () => {
   for (const reason of ['identityMismatch', 'noClone'] as const) {
-    const world = await setup({ auto: { concurrency: 2 }, config: { maxConcurrentReviews: 5 } })
+    const world = await setup({ asked: unaskedOthers, auto: { concurrency: 2 }, config: { maxConcurrentReviews: 5 } })
     try {
       await tick(world)
       const line = queuedAuto(world)
@@ -2980,7 +2989,7 @@ test('a between-ticks drain suspended in a start, when a tick begins and skips a
 })
 
 test('a tick that joins a drain already under way takes its answer from a pass that began after its board check: the earlier pass starts the last permitted review, and the tick is skipped as dailyLimit', async () => {
-  const world = await setup({ auto: { concurrency: 2, dailyLimit: 3 }, config: { maxConcurrentReviews: 5 } })
+  const world = await setup({ asked: unaskedOthers, auto: { concurrency: 2, dailyLimit: 3 }, config: { maxConcurrentReviews: 5 } })
   try {
     await tick(world)
     const line = queuedAuto(world)

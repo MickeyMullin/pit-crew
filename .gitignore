@@ -2,6 +2,9 @@
 # Local only — never commit.
 deploy/
 
+# dev
+.worktrees/
+
 .DS_Store
 backups/
 .deploy-stage.*/

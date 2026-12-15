@@ -12,17 +12,18 @@ export const openRows = (view: Pick<View, 'mine' | 'others'>): OpenRow[] => [
   ...view.others.groups.flatMap((group) => group.rows),
 ]
 
-type RunningCell = { state: string, stackRun?: { ownStatus: string | null } | null }
+type InFlightCell = { state: string, stackRun?: { ownStatus: string | null } | null }
 
-// whether the row's latest run is running: the Agent runs tile's filter predicate, and what its count counts. A stack run started from another PR is that PR's run, so a layer that shows one counts by its own
-export const hasRunningRun = (row: { agent: RunningCell | null }): boolean => {
+// whether the row's own latest run is in flight, queued or running: the Agent runs tile's filter predicate in both open tables, and what its count counts. A stack run started from another PR is that PR's run, so a layer that shows one counts by its own
+export const runInFlight = (row: { agent: InFlightCell | null }): boolean => {
   const covered = row.agent?.stackRun
-  return (covered == null ? row.agent?.state : covered.ownStatus) === 'running'
+  const status = covered == null ? row.agent?.state : covered.ownStatus
+  return status === 'queued' || status === 'running'
 }
 
-export const countRunning = (rows: readonly { agent: RunningCell | null }[]): number => rows.filter(hasRunningRun).length
+export const countRunsInFlight = (rows: readonly { agent: InFlightCell | null }[]): number => rows.filter(runInFlight).length
 
-// attention order, as the server sorts. Others' Your move: Re-review first, then the rest of the group (Requested of you included), each oldest activity first, so the PR that has waited longest is on top. Every other group keeps Re-review, then Requested of you, then most recent activity first. Across groups, which only the flat list shows, tiers keep this a total order: Re-review in Your move, Re-review elsewhere, the rest of Your move, Requested of you elsewhere, everything else. Ties go to the higher number
+// attention order, as the server sorts. Others' Your move: Re-review first, then the rest of the group (the PRs only requested of the viewer), each oldest activity first, so the PR that has waited longest is on top. Every other group keeps Re-review, then Requested of you, then most recent activity first. Across groups, which only the flat list shows, tiers keep this a total order: Re-review in Your move, Re-review elsewhere, the rest of Your move, Requested of you elsewhere, everything else. Ties go to the higher number
 const attentionTier = (row: OpenRow): number => {
   if (row.section !== 'others') return 4
   const reReview = row.flags.some((flag) => flag.kind === 'reReview')
@@ -63,7 +64,7 @@ export const regroup = (
   }
 }
 
-// one patch onto a view: removed and upserted rows by number, closed replaced when present, tiles, counts, sync, and sweeps replaced whole, repo and viewer only when a config change sent them
+// one patch onto a view: removed and upserted rows by number, closed replaced when present, tiles, counts, sync, sweeps, and the Actions section's workflows replaced whole, repo and viewer only when a config change sent them
 export const applyPatch = (view: View, patch: Patch): View => {
   const rows = new Map(openRows(view).map((row) => [row.number, row]))
   for (const number of patch.removed) rows.delete(number)
@@ -82,6 +83,8 @@ export const applyPatch = (view: View, patch: Patch): View => {
     closed: patch.closed ?? view.closed,
     // sent whole when a sweep or its start text changed
     sweeps: patch.sweeps ?? view.sweeps,
+    // sent whole when the Actions section changed
+    workflows: patch.workflows ?? view.workflows,
     ...regroup(view, [...rows.values()]),
   }
 }

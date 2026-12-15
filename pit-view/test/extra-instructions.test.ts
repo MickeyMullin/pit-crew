@@ -1,5 +1,5 @@
 // test/extra-instructions.test.ts
-// extra review instructions (section 8 of DESIGN.md, Extra instructions): the owner's text reaches a review through a file in its run directory and one valueless flag, through the real start route, launcher, and scheduler. Every expected value here is written out, not computed by the code under test
+// standing and special instructions (section 8 of DESIGN.md, Extra instructions): the owner's text reaches a review through one file in its run directory, its sections labeled, and one valueless flag, through the real page request builders, start route, launcher, and scheduler. Every expected value here is written out, not computed by the code under test
 import assert from 'node:assert/strict'
 import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
@@ -16,6 +16,8 @@ import { systemFs } from '../src/launcher.ts'
 import type { AgentCell, LauncherFs, RunView } from '../src/launcher.ts'
 import { startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
+import { startRequest } from '../public/agent.ts'
+import { optionOf, specialInstructionsSent, standingInstructionsSent, startConfirmModel } from '../public/drawerview.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { fakeLaunch, fakeTime, fixtureRunner, tempDir, waitFor } from './helpers.ts'
 import type { FakeChild, FakeLaunch } from './helpers.ts'
@@ -153,7 +155,7 @@ test('the text rule: at most 2,000 characters, plain text with line breaks and t
   assert.equal(normalizeExtraInstructions(tricky), tricky)
 })
 
-test('Settings keeps the standing default: empty unless set, stored normalized, and refused with the exact reason', () => {
+test('Settings keeps the standing instructions: empty unless set, stored normalized, and refused with the exact reason', () => {
   const base = defaultConfig()
   assert.equal(base.extraReviewInstructions, '')
   assert.equal(validateConfig({ ...base, extraReviewInstructions: ` ${tricky}\r\n` }).extraReviewInstructions, tricky)
@@ -190,7 +192,7 @@ test('every review kind on every runner takes one valueless flag beside --emit-j
       if (ask.runner === 'claude') assert.equal(claudeRequest(child), `/${command} ${args.join(' ')} --emit-json=${dir}`, name)
       else assert.equal(codexRequest(child), `$${command} ${args.join(' ')} --emit-json=${dir}`, name)
       assertNotOnCommandLine(child, trickyParts)
-      assert.equal(await readFile(fileOf(h, started.body.id), 'utf8'), `${tricky}\n`, name)
+      assert.equal(await readFile(fileOf(h, started.body.id), 'utf8'), `Special instructions:\n${tricky}\n`, name)
       await stop(h, started.body.id)
     }
   } finally {
@@ -209,19 +211,21 @@ test('with the comments check the flag follows it, and neither changes the other
   }
 })
 
-test('a Fix session and a Dependabot review offer no box, and a start that sends one anyway is refused with nothing run', async () => {
+test('a Fix session and a Dependabot review offer neither standing nor special instructions, and a start that sends either anyway is refused with nothing run', async () => {
   const h = await setup({ extraReviewInstructions: 'skip fixtures' })
   try {
     const before = h.launch.children.length
     for (const [number, ask] of [[101, { kind: 'fix' }], [114, { kind: 'default' }]] as const) {
-      for (const value of ['skip fixtures', '']) {
-        const refused = await start(h, number, { ...ask, extraInstructions: value })
-        assert.equal(refused.status, 422, `#${number}`)
-        assert.equal(refused.body.error, `Extra instructions are offered only on a review, a re-review, a self-review, a tandem review, or a stack review, and this start of #${number} is not one`)
+      for (const field of ['extraInstructions', 'standingInstructions']) {
+        for (const value of ['skip fixtures', '']) {
+          const refused = await start(h, number, { ...ask, [field]: value })
+          assert.equal(refused.status, 422, `#${number} ${field}`)
+          assert.equal(refused.body.error, `Standing and special instructions are offered only on a review, a re-review, a self-review, a tandem review, or a stack review of a human-authored PR, and this start of #${number} is not one`)
+        }
       }
     }
     assert.equal(h.launch.children.length, before)
-    // and with none sent, each runs as it always did, with the standing default left out
+    // and with none sent, each runs as it always did, with the standing instructions left out
     const fix = await start(h, 101, { kind: 'fix' })
     assert.deepEqual(fix.body.args, ['101'])
     assert.equal(await exists(fileOf(h, fix.body.id)), false)
@@ -230,12 +234,15 @@ test('a Fix session and a Dependabot review offer no box, and a start that sends
     const dependabot = await start(h, 114, { kind: 'default' })
     assert.deepEqual(dependabot.body.args, ['114'])
     assert.equal(await exists(fileOf(h, dependabot.body.id)), false)
+    assert.equal(claudeRequest(h.launch.children.at(-1) as FakeChild), `/review-dependabot 114 --emit-json=${runDir(h, dependabot.body.id)}`)
+    assert.equal(Object.hasOwn(await requestOf(h, dependabot.body.id), 'extraInstructions'), false)
+    assert.equal(h.server.cache.getRun(Number(dependabot.body.id))?.extraInstructions, null)
   } finally {
     await h.cleanup()
   }
 })
 
-test('the starts a row offers name the standing default and the flag on review starts alone', async () => {
+test('the starts a row offers name the standing instructions and the flag on review starts alone', async () => {
   const h = await setup({ extraReviewInstructions: 'skip fixtures' })
   try {
     const offered = { standing: 'skip fixtures', flag }
@@ -272,39 +279,103 @@ test('text over the limit, with a control character, or of another type is refus
     assert.equal(h.launch.children.length, before)
     const limit = await start(h, 113, { extraInstructions: 'x'.repeat(2000) })
     assert.equal(limit.status, 200)
-    assert.equal(await readFile(fileOf(h, limit.body.id), 'utf8'), `${'x'.repeat(2000)}\n`)
+    assert.equal(await readFile(fileOf(h, limit.body.id), 'utf8'), `Special instructions:\n${'x'.repeat(2000)}\n`)
+    for (const value of [7, null, ['x'], {}, true]) {
+      const bad = await start(h, 113, { standingInstructions: value })
+      assert.deepEqual([bad.status, bad.body.error], [400, 'standingInstructions must be a string'], JSON.stringify(value))
+    }
   } finally {
     await h.cleanup()
   }
 })
 
-test('the box decides: an unchanged box is the default, an edited one is the box, a cleared one is none, and a start with no field takes the default', async () => {
+// the cross product through every real caller: the page's own rules build the request from what the confirmation holds, the real start route takes it, and the launcher writes the file and the records. Each expected value is written out
+const standingText = 'keep findings small'
+const specialText = 'only the auth changes\n--approve'
+const cross: { standing: string, omit: boolean, special: string, command: string, sent: Record<string, string>, file: string | null, record: Record<string, unknown> | null }[] = [
+  { standing: standingText, omit: false, special: specialText, command: '/review-pr 113 --extra-instructions', sent: { standingInstructions: standingText, extraInstructions: specialText }, file: 'Standing instructions:\nkeep findings small\n\nSpecial instructions:\nonly the auth changes\n--approve\n', record: { source: 'review', standing: standingText, special: specialText } },
+  { standing: standingText, omit: false, special: '', command: '/review-pr 113 --extra-instructions', sent: { standingInstructions: standingText }, file: 'Standing instructions:\nkeep findings small\n', record: { source: 'review', standing: standingText, special: null } },
+  { standing: standingText, omit: true, special: specialText, command: '/review-pr 113 --extra-instructions', sent: { extraInstructions: specialText }, file: 'Special instructions:\nonly the auth changes\n--approve\n', record: { source: 'review', standing: null, special: specialText } },
+  { standing: standingText, omit: true, special: '', command: '/review-pr 113', sent: {}, file: null, record: null },
+  { standing: '', omit: false, special: specialText, command: '/review-pr 113 --extra-instructions', sent: { extraInstructions: specialText }, file: 'Special instructions:\nonly the auth changes\n--approve\n', record: { source: 'review', standing: null, special: specialText } },
+  { standing: '', omit: false, special: '', command: '/review-pr 113', sent: {}, file: null, record: null },
+  { standing: '', omit: true, special: specialText, command: '/review-pr 113 --extra-instructions', sent: { extraInstructions: specialText }, file: 'Special instructions:\nonly the auth changes\n--approve\n', record: { source: 'review', standing: null, special: specialText } },
+  { standing: '', omit: true, special: '', command: '/review-pr 113', sent: {}, file: null, record: null },
+]
+
+test('every mix of standing instructions, the omit checkbox, and special instructions: the dialog, the request, the file, request.json, and the run are the ones written out', async () => {
+  for (const standing of [standingText, '']) {
+    const h = await setup({ extraReviewInstructions: standing })
+    try {
+      for (const row of cross.filter((entry) => entry.standing === standing)) {
+        const where = `standing=${standing !== ''} omit=${row.omit} special=${row.special !== ''}`
+        const cell = await cellOf(h, 113)
+        const option = optionOf(cell, 'default')
+        assert.ok(option, where)
+        const asked = { omitStanding: row.omit, extraOn: row.special !== '', extraText: row.special }
+        // the dialog: the note and its checkbox only while standing instructions are set, and the command the runner receives
+        const dialog = startConfirmModel({ number: 113, title: 't', headRef: 'h' }, cell, 'default', 'claude', false, row.special, row.special !== '', undefined, undefined, row.omit)
+        assert.equal(dialog?.command, row.command, where)
+        assert.deepEqual(dialog?.standing === null ? null : [dialog?.standing?.text, dialog?.standing?.omit.checked], standing === '' ? null : [standing, row.omit], where)
+        // the request as the page's Start builds it
+        const request = startRequest(113, 'default', 'claude', option.repo, option.viewer, h.server.token, false, specialInstructionsSent(asked, option), false, undefined, undefined, standingInstructionsSent(asked, option))
+        const body = JSON.parse(request.init.body ?? '{}') as Record<string, unknown>
+        assert.deepEqual(body, { kind: 'default', runner: 'claude', repo: scenario.repo, viewer: scenario.viewer, ...row.sent }, where)
+        const started = await send(h, 'POST', request.url, body)
+        assert.equal(started.status, 200, `${where}: ${JSON.stringify(started.body)}`)
+        assert.deepEqual(started.body.args, row.record === null ? ['113'] : ['113', flag], where)
+        assert.equal(claudeRequest(h.launch.children.at(-1) as FakeChild), `${row.command} --emit-json=${runDir(h, started.body.id)}`, where)
+        assertNotOnCommandLine(h.launch.children.at(-1) as FakeChild, ['keep findings small', 'only the auth changes'])
+        if (row.file === null) assert.equal(await exists(fileOf(h, started.body.id)), false, where)
+        else assert.equal(await readFile(fileOf(h, started.body.id), 'utf8'), row.file, where)
+        const recorded = await requestOf(h, started.body.id)
+        if (row.record === null) assert.equal(Object.hasOwn(recorded, 'extraInstructions'), false, where)
+        else assert.deepEqual(recorded.extraInstructions, row.record, where)
+        assert.deepEqual(started.body.extraInstructions, row.record, where)
+        assert.deepEqual(h.server.cache.getRun(Number(started.body.id))?.extraInstructions ?? null, row.record, where)
+        assert.deepEqual((await cellOf(h, 113)).extraInstructions, row.record, where)
+        await stop(h, started.body.id)
+      }
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
+test('a start whose confirmation showed standing instructions that are no longer in effect is refused with nothing started', async () => {
+  const h = await setup({ extraReviewInstructions: 'old text' })
+  try {
+    const before = h.launch.children.length
+    await saveDefault(h, 'new text')
+    const changed = await start(h, 113, { standingInstructions: 'old text' })
+    assert.deepEqual([changed.status, changed.body.error], [409, 'the standing instructions changed after this confirmation of #113 opened; nothing was started. Open the confirmation again to see the current ones'])
+    await saveDefault(h, '')
+    const cleared = await start(h, 113, { standingInstructions: 'old text', extraInstructions: 'typed' })
+    assert.equal(cleared.status, 409)
+    assert.equal(h.launch.children.length, before)
+    assert.equal(h.server.cache.runsFor(scenario.repo, 113).length, 0)
+    // the text the confirmation shows now, with its line breaks and spaces as the page holds them, is the one in effect
+    await saveDefault(h, 'new text\nsecond line')
+    const current = await start(h, 113, { standingInstructions: ' new text\r\nsecond line \n' })
+    assert.equal(current.status, 200)
+    assert.equal(await readFile(fileOf(h, current.body.id), 'utf8'), 'Standing instructions:\nnew text\nsecond line\n')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a start without the standing field runs without standing instructions, whatever Settings holds: its confirmation showed none or omitted them', async () => {
   const h = await setup({ extraReviewInstructions: 'skip fixtures' })
   try {
-    const unchanged = await start(h, 113, { extraInstructions: 'skip fixtures' })
-    assert.deepEqual((await requestOf(h, unchanged.body.id)).extraInstructions, { text: 'skip fixtures', source: 'default' })
-    assert.deepEqual(unchanged.body.extraInstructions, { text: 'skip fixtures', source: 'default' })
-    await stop(h, unchanged.body.id)
-
-    const edited = await start(h, 113, { extraInstructions: 'skip docs too' })
-    assert.deepEqual((await requestOf(h, edited.body.id)).extraInstructions, { text: 'skip docs too', source: 'box' })
-    assert.equal(await readFile(fileOf(h, edited.body.id), 'utf8'), 'skip docs too\n')
-    await stop(h, edited.body.id)
-
-    for (const cleared of ['', '  \n\t ']) {
-      const none = await start(h, 113, { extraInstructions: cleared })
+    for (const ask of [{}, { standingInstructions: '' }, { standingInstructions: ' \n ' }]) {
+      const none = await start(h, 113, ask)
       assert.equal(none.status, 200)
       assert.deepEqual(none.body.args, ['113'])
       assert.equal(none.body.extraInstructions, null)
       assert.equal(await exists(fileOf(h, none.body.id)), false)
-      assert.equal(Object.hasOwn(await requestOf(h, none.body.id), 'extraInstructions'), false)
       assert.equal(claudeRequest(h.launch.children.at(-1) as FakeChild), `/review-pr 113 --emit-json=${runDir(h, none.body.id)}`)
       await stop(h, none.body.id)
     }
-
-    const absent = await start(h, 113)
-    assert.deepEqual(absent.body.args, ['113', flag])
-    assert.deepEqual((await requestOf(h, absent.body.id)).extraInstructions, { text: 'skip fixtures', source: 'default' })
   } finally {
     await h.cleanup()
   }
@@ -326,19 +397,19 @@ test('with no default and no box a review is the invocation it always was', asyn
 test('a re-review started from Pit View sends the then-current text and never reuses an old run directory\'s file', async () => {
   const h = await setup({ extraReviewInstructions: 'first text' })
   try {
-    const first = await start(h, 113)
+    const first = await start(h, 113, { standingInstructions: 'first text' })
     await stop(h, first.body.id)
     const stored = await send(h, 'GET', '/api/config')
     assert.equal((await send(h, 'PUT', '/api/config', { ...stored.body, extraReviewInstructions: 'second text' })).status, 200)
-    const second = await start(h, 113)
+    const second = await start(h, 113, { standingInstructions: 'second text' })
     assert.notEqual(second.body.id, first.body.id)
     const request = claudeRequest(h.launch.children.at(-1) as FakeChild)
     assert.equal(request, `/review-pr 113 ${flag} --emit-json=${runDir(h, second.body.id)}`)
     assert.equal(request.includes(runDir(h, first.body.id)), false)
-    assert.equal(await readFile(fileOf(h, second.body.id), 'utf8'), 'second text\n')
+    assert.equal(await readFile(fileOf(h, second.body.id), 'utf8'), 'Standing instructions:\nsecond text\n')
     // the earlier run's file and record stay as they were, for that run alone
-    assert.equal(await readFile(fileOf(h, first.body.id), 'utf8'), 'first text\n')
-    assert.deepEqual((await requestOf(h, first.body.id)).extraInstructions, { text: 'first text', source: 'default' })
+    assert.equal(await readFile(fileOf(h, first.body.id), 'utf8'), 'Standing instructions:\nfirst text\n')
+    assert.deepEqual((await requestOf(h, first.body.id)).extraInstructions, { source: 'review', standing: 'first text', special: null })
   } finally {
     await h.cleanup()
   }
@@ -351,7 +422,7 @@ test('a queued review keeps the text its confirmation showed, whatever Settings 
     const queued = await start(h, 113, { extraInstructions: 'confirmed text' })
     assert.equal(queued.body.status, 'queued')
     assert.deepEqual(queued.body.args, ['113', flag])
-    assert.deepEqual(queued.body.extraInstructions, { text: 'confirmed text', source: 'box' })
+    assert.deepEqual(queued.body.extraInstructions, { source: 'review', standing: null, special: 'confirmed text' })
     assert.equal(await exists(fileOf(h, queued.body.id)), false)
     const stored = await send(h, 'GET', '/api/config')
     assert.equal((await send(h, 'PUT', '/api/config', { ...stored.body, extraReviewInstructions: 'later text' })).status, 200)
@@ -359,8 +430,8 @@ test('a queued review keeps the text its confirmation showed, whatever Settings 
     await waitFor(() => h.launch.children.length === 2)
     const started = h.launch.children.at(-1) as FakeChild
     assert.equal(claudeRequest(started), `/review-pr 113 ${flag} --emit-json=${runDir(h, queued.body.id)}`)
-    assert.equal(await readFile(fileOf(h, queued.body.id), 'utf8'), 'confirmed text\n')
-    assert.deepEqual((await requestOf(h, queued.body.id)).extraInstructions, { text: 'confirmed text', source: 'box' })
+    assert.equal(await readFile(fileOf(h, queued.body.id), 'utf8'), 'Special instructions:\nconfirmed text\n')
+    assert.deepEqual((await requestOf(h, queued.body.id)).extraInstructions, { source: 'review', standing: null, special: 'confirmed text' })
   } finally {
     await h.cleanup()
   }
@@ -391,11 +462,11 @@ test('a start whose file cannot be written fails with nothing spawned, so no run
   }
 })
 
-test('the runs list and the Agent cell carry the text used and where it came from, and a run from before the field reads as none', async () => {
-  const h = await setup()
+test('the runs list and the Agent cell carry the standing and the special instructions used, each by name, and a run from before the field reads as none', async () => {
+  const h = await setup({ extraReviewInstructions: 'standing words' })
   try {
-    const started = await start(h, 113, { extraInstructions: tricky })
-    const recorded = { text: tricky, source: 'box' }
+    const started = await start(h, 113, { standingInstructions: 'standing words', extraInstructions: tricky })
+    const recorded = { source: 'review', standing: 'standing words', special: tricky }
     assert.deepEqual((await cellOf(h, 113)).extraInstructions, recorded)
     const runs = await (await fetch(`${h.server.url}/api/prs/113/runs`)).json() as RunView[]
     assert.deepEqual(runs[0]?.extraInstructions, recorded)
@@ -420,10 +491,39 @@ test('a cache from before version 15 gains the column and keeps its runs, which 
     const again = openCache({ path, clock: fakeTime().clock })
     try {
       assert.equal(again.getRun(made.id)?.extraInstructions, null)
-      assert.deepEqual(again.updateRun(made.id, { extraInstructions: { text: 'x', source: 'box' } }).extraInstructions, { text: 'x', source: 'box' })
+      assert.deepEqual(again.updateRun(made.id, { extraInstructions: { source: 'review', standing: 'x', special: 'y' } }).extraInstructions, { source: 'review', standing: 'x', special: 'y' })
       assert.equal(again.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, String(schemaVersion))
     } finally {
       again.close()
+    }
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a row recorded before standing and special instructions were told apart reads as the one it was, and a damaged row reads as none', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const cache = openCache({ path: join(dir, 'cache.sqlite'), clock: fakeTime().clock })
+    try {
+      const made = cache.createRun({ repo: scenario.repo, number: 113, command: 'review-pr', args: ['113', flag], label: 'Review', runner: 'claude', cwd: '~/dev/orbit', sessionId: null, pid: null, pidStartedAt: null, startedAt: scenario.now, lastStepAt: null, step: null, stepState: null, finishedAt: scenario.now, status: 'done', result: null, note: null, costUsd: null, resume: null }, (id) => `~/runs/${id}`)
+      const stored: [string, unknown][] = [
+        ['{"text":"from settings","source":"default"}', { source: 'review', standing: 'from settings', special: null }],
+        ['{"text":"typed then","source":"box"}', { source: 'review', standing: null, special: 'typed then' }],
+        ['{"text":"the prompt","source":"relevancy"}', { source: 'relevancy', text: 'the prompt' }],
+        ['{"source":"review","standing":"a","special":null}', { source: 'review', standing: 'a', special: null }],
+        ['{"source":"review","standing":null,"special":null}', null],
+        ['{"text":"x","source":"elsewhere"}', null],
+        ['{"source":"review","standing":7,"special":"b"}', { source: 'review', standing: null, special: 'b' }],
+        ['not json', null],
+        ['[]', null],
+      ]
+      for (const [column, read] of stored) {
+        cache.db.prepare('UPDATE runs SET extra_instructions = ? WHERE id = ?').run(column, made.id)
+        assert.deepEqual(cache.getRun(made.id)?.extraInstructions, read, column)
+      }
+    } finally {
+      cache.close()
     }
   } finally {
     await cleanup()
@@ -468,7 +568,7 @@ const tick = async (h: Harness): Promise<void> => {
   await h.server.scheduler.idle()
 }
 
-test('an unattended review of someone else\'s PR or the viewer\'s own takes the standing default, recorded as the default, on the current text', async () => {
+test('an unattended review of someone else\'s PR or the viewer\'s own takes the standing instructions, recorded as such, on the current text', async () => {
   const h = await schedulerSetup({ others: true, own: true }, { extraReviewInstructions: 'skip fixtures' })
   try {
     await tick(h)
@@ -476,9 +576,9 @@ test('an unattended review of someone else\'s PR or the viewer\'s own takes the 
     assert.ok(runs.length >= 2, `${runs.length} runs`)
     for (const run of runs) {
       assert.deepEqual(run.args, [String(run.number), '--tandem', '--no-post', flag])
-      assert.deepEqual(run.extraInstructions, { text: 'skip fixtures', source: 'default' })
-      assert.equal(await readFile(fileOf(h, run.id), 'utf8'), 'skip fixtures\n')
-      assert.deepEqual((await requestOf(h, run.id)).extraInstructions, { text: 'skip fixtures', source: 'default' })
+      assert.deepEqual(run.extraInstructions, { source: 'review', standing: 'skip fixtures', special: null })
+      assert.equal(await readFile(fileOf(h, run.id), 'utf8'), 'Standing instructions:\nskip fixtures\n')
+      assert.deepEqual((await requestOf(h, run.id)).extraInstructions, { source: 'review', standing: 'skip fixtures', special: null })
     }
     for (const child of h.launch.children) {
       assert.match(claudeRequest(child), /^\/review-pr \d+ --tandem --no-post --extra-instructions --emit-json=/)
@@ -496,7 +596,7 @@ test('a queued unattended review takes the text in effect when it starts, and ta
     const first = h.server.cache.allRuns().find((run) => run.origin === 'auto' && run.status === 'running')
     const waiting = h.server.cache.allRuns().find((run) => run.origin === 'auto' && run.status === 'queued')
     assert.ok(first && waiting)
-    assert.deepEqual(waiting.extraInstructions, { text: 'skip fixtures', source: 'default' })
+    assert.deepEqual(waiting.extraInstructions, { source: 'review', standing: 'skip fixtures', special: null })
     const stored = await send(h, 'GET', '/api/config')
     assert.equal((await send(h, 'PUT', '/api/config', { ...stored.body, extraReviewInstructions: '' })).status, 200)
     await stop(h, first.id)
@@ -526,7 +626,7 @@ test('an unattended Dependabot sweep takes no extra instructions', async () => {
   }
 })
 
-// the standing default at the spawn: a scheduled start has awaits ahead of its spawn (the fetch, the add, the run directory, and its own file writes), and a save during any of them reaches the process it starts
+// the standing instructions at the spawn: a scheduled start has awaits ahead of its spawn (the fetch, the add, the run directory, and its own file writes), and a save during any of them reaches the process it starts
 
 const armGate = (h: Harness, step: string): { entered: () => Promise<void>, release: () => void } => {
   const release = Promise.withResolvers<void>()
@@ -565,13 +665,13 @@ const assertSpawnedUnder = async (h: Harness, run: Run | undefined, text: string
   assert.equal(stored?.status, 'running')
   const args = text === null ? [...before] : [...before, flag]
   assert.deepEqual(stored?.args, args)
-  assert.deepEqual(stored?.extraInstructions, text === null ? null : { text, source: 'default' })
+  assert.deepEqual(stored?.extraInstructions, text === null ? null : { source: 'review', standing: text, special: null })
   const child = childOf(h, run.id)
   const line = `review-pr ${args.join(' ')} --emit-json=${runDir(h, run.id)}`
   assert.equal(child.request.command, runner)
   assert.equal(runner === 'codex' ? codexRequest(child) : claudeRequest(child), runner === 'codex' ? `$${line}` : `/${line}`)
   if (text === null) assert.equal(await exists(fileOf(h, run.id)), false)
-  else assert.equal(await readFile(fileOf(h, run.id), 'utf8'), `${text}\n`)
+  else assert.equal(await readFile(fileOf(h, run.id), 'utf8'), `Standing instructions:\n${text}\n`)
   const record = await requestOf(h, run.id)
   assert.deepEqual(record.args, args)
   // the whole argument list of each runner, written out here from its fixed flags and this run's own values, never read back from what was spawned; the record in request.json must equal it
@@ -594,7 +694,7 @@ const assertSpawnedUnder = async (h: Harness, run: Run | undefined, text: string
   // the text itself, the old one as well, is nowhere a process can see it but the file
   assertNotOnCommandLine(child, text === null ? ['old text', 'new text'] : [text, ...['old text', 'new text'].filter((other) => other !== text && !text.includes(other))])
   if (text === null) assert.equal(Object.hasOwn(record, 'extraInstructions'), false)
-  else assert.deepEqual(record.extraInstructions, { text, source: 'default' })
+  else assert.deepEqual(record.extraInstructions, { source: 'review', standing: text, special: null })
 }
 
 const onePerTick = { others: true, own: false, concurrency: 1 } as const
@@ -746,8 +846,8 @@ test('a retry of a failed scheduled run spawns under the default in effect at it
     assert.deepEqual(retries.map((run) => run.number).sort(), failed.map((run) => run.number).sort())
     for (const run of retries) await assertSpawnedUnder(h, run, 'second text')
     // the first attempt's record stays as it was, for that run alone
-    assert.deepEqual((await requestOf(h, failed[0]?.id)).extraInstructions, { text: 'first text', source: 'default' })
-    assert.equal(await readFile(fileOf(h, failed[0]?.id), 'utf8'), 'first text\n')
+    assert.deepEqual((await requestOf(h, failed[0]?.id)).extraInstructions, { source: 'review', standing: 'first text', special: null })
+    assert.equal(await readFile(fileOf(h, failed[0]?.id), 'utf8'), 'Standing instructions:\nfirst text\n')
   } finally {
     await h.cleanup()
   }
@@ -776,7 +876,7 @@ test('a start the cap takes back and a later start under no text: the file its f
     const queued = h.server.cache.allRuns().filter((run) => run.origin === 'auto' && run.status === 'queued')
     const back = (await Promise.all(queued.map(async (run) => await exists(fileOf(h, run.id)) ? run : null))).find((run) => run !== null)
     assert.ok(back, 'the row is queued again, with the file its launch wrote')
-    assert.equal(await readFile(fileOf(h, back.id), 'utf8'), 'old text\n')
+    assert.equal(await readFile(fileOf(h, back.id), 'utf8'), 'Standing instructions:\nold text\n')
     assert.equal(h.launch.children.length, 1)
     await saveDefault(h, '')
     await stop(h, manual.body.id)
@@ -805,12 +905,12 @@ test('a default and a posting switch both changed while held: the run spawns und
 
 // a manual start answers to no default
 
-const manualHeld: { name: string, ask: Record<string, unknown>, before: string, during: string, expected: { text: string, source: string } | null }[] = [
-  { name: 'a box typed for it keeps its text when the default changes', ask: { extraInstructions: 'confirmed text' }, before: 'old text', during: 'new text', expected: { text: 'confirmed text', source: 'box' } },
-  { name: 'a box typed for it keeps its text when the default is cleared', ask: { extraInstructions: 'confirmed text' }, before: 'old text', during: '', expected: { text: 'confirmed text', source: 'box' } },
-  { name: 'an unchanged box keeps the default it confirmed when the default changes', ask: { extraInstructions: 'old text' }, before: 'old text', during: 'new text', expected: { text: 'old text', source: 'default' } },
-  { name: 'a cleared box stays clear when a default is set', ask: { extraInstructions: '' }, before: 'old text', during: 'new text', expected: null },
-  { name: 'a start with no field keeps the default it read when the default changes', ask: {}, before: 'old text', during: 'new text', expected: { text: 'old text', source: 'default' } },
+const manualHeld: { name: string, ask: Record<string, unknown>, before: string, during: string, expected: { file: string, record: Record<string, unknown> } | null }[] = [
+  { name: 'special instructions typed for it keep their text when the standing instructions change', ask: { extraInstructions: 'confirmed text' }, before: 'old text', during: 'new text', expected: { file: 'Special instructions:\nconfirmed text\n', record: { source: 'review', standing: null, special: 'confirmed text' } } },
+  { name: 'standing instructions it confirmed stand when they are changed', ask: { standingInstructions: 'old text' }, before: 'old text', during: 'new text', expected: { file: 'Standing instructions:\nold text\n', record: { source: 'review', standing: 'old text', special: null } } },
+  { name: 'both, confirmed, stand when the standing instructions are cleared', ask: { standingInstructions: 'old text', extraInstructions: 'confirmed text' }, before: 'old text', during: '', expected: { file: 'Standing instructions:\nold text\n\nSpecial instructions:\nconfirmed text\n', record: { source: 'review', standing: 'old text', special: 'confirmed text' } } },
+  { name: 'omitted standing instructions stay out when they are changed', ask: {}, before: 'old text', during: 'new text', expected: null },
+  { name: 'a confirmation that showed none stays without when standing instructions are set', ask: {}, before: '', during: 'new text', expected: null },
 ]
 
 for (const { name, ask, before, during, expected } of manualHeld) {
@@ -824,14 +924,14 @@ for (const { name, ask, before, during, expected } of manualHeld) {
       gate.release()
       const answer = await starting
       assert.equal(answer.body.status, 'running')
-      assert.deepEqual(h.server.cache.getRun(Number(answer.body.id))?.extraInstructions ?? null, expected)
+      assert.deepEqual(h.server.cache.getRun(Number(answer.body.id))?.extraInstructions ?? null, expected?.record ?? null)
       assert.deepEqual(answer.body.args, expected === null ? ['113'] : ['113', flag])
       assert.equal(claudeRequest(h.launch.children.at(-1) as FakeChild), `/review-pr 113${expected === null ? '' : ` ${flag}`} --emit-json=${runDir(h, answer.body.id)}`)
       if (expected === null) assert.equal(await exists(fileOf(h, answer.body.id)), false)
-      else assert.equal(await readFile(fileOf(h, answer.body.id), 'utf8'), `${expected.text}\n`)
+      else assert.equal(await readFile(fileOf(h, answer.body.id), 'utf8'), expected.file)
       const record = await requestOf(h, answer.body.id)
       if (expected === null) assert.equal(Object.hasOwn(record, 'extraInstructions'), false)
-      else assert.deepEqual(record.extraInstructions, expected)
+      else assert.deepEqual(record.extraInstructions, expected.record)
     } finally {
       await h.cleanup()
     }
@@ -851,9 +951,9 @@ test('a manual start from the queue, held at its launch: the text confirmed for 
     gate.release()
     await waitFor(() => h.launch.children.length === 2)
     assert.equal(claudeRequest(h.launch.children.at(-1) as FakeChild), `/review-pr 113 ${flag} --emit-json=${runDir(h, queued.body.id)}`)
-    assert.equal(await readFile(fileOf(h, queued.body.id), 'utf8'), 'confirmed text\n')
-    assert.deepEqual((await requestOf(h, queued.body.id)).extraInstructions, { text: 'confirmed text', source: 'box' })
-    assert.deepEqual(h.server.cache.getRun(Number(queued.body.id))?.extraInstructions, { text: 'confirmed text', source: 'box' })
+    assert.equal(await readFile(fileOf(h, queued.body.id), 'utf8'), 'Special instructions:\nconfirmed text\n')
+    assert.deepEqual((await requestOf(h, queued.body.id)).extraInstructions, { source: 'review', standing: null, special: 'confirmed text' })
+    assert.deepEqual(h.server.cache.getRun(Number(queued.body.id))?.extraInstructions, { source: 'review', standing: null, special: 'confirmed text' })
   } finally {
     await h.cleanup()
   }
@@ -898,12 +998,34 @@ test('a scheduled Dependabot review held on its way to the spawn while a default
   }
 })
 
+test('a Dependabot review row the scheduler starts from its queue takes no standing instructions, whatever Settings holds', async () => {
+  const h = await schedulerSetup(onePerTick, { extraReviewInstructions: 'skip fixtures' })
+  try {
+    // #114 is the fixtures' Dependabot PR; its row is queued as the scheduler queues a review, and the scheduler's own pass starts it once a listing has completed
+    h.server.poller.refresh('manual')
+    await h.server.poller.idle()
+    const tickRow = h.server.cache.createTick(scenario.repo)
+    const request = { repo: scenario.repo, number: 114, command: 'review-dependabot', args: ['114', '--no-post'], label: 'Review', runner: 'claude' as const }
+    const row = h.server.launcher.queueScheduled(request, join(h.home, 'dev', 'orbit'), { tick: tickRow.id, reason: 'new', headOid: 'abc1234', posting: false })
+    await tick(h)
+    const started = h.server.cache.getRun(row.id)
+    assert.equal(started?.status, 'running')
+    assert.equal(started?.args.includes(flag), false)
+    assert.equal(started?.extraInstructions, null)
+    assert.equal(await exists(fileOf(h, row.id)), false)
+    assert.doesNotMatch(claudeRequest(childOf(h, row.id)), /--extra-instructions/)
+    assert.equal(Object.hasOwn(await requestOf(h, row.id), 'extraInstructions'), false)
+  } finally {
+    await h.cleanup()
+  }
+})
+
 // what Pit View itself writes down of the text
 
 test('Pit View\'s own log never carries the text of a manual or a scheduled run, only the flag', async () => {
   const manual = await setup({ extraReviewInstructions: 'standing words' })
   try {
-    const answer = await start(manual, 113, { extraInstructions: 'typed words' })
+    const answer = await start(manual, 113, { standingInstructions: 'standing words', extraInstructions: 'typed words' })
     assert.equal(answer.body.status, 'running')
     await stop(manual, answer.body.id)
     assert.ok(manual.logs.some((line) => line.includes(flag)))

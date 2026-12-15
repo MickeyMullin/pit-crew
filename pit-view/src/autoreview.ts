@@ -5,11 +5,11 @@ import { expandHome, tildePath, weekdayNames } from './config.ts'
 import type { ActiveHours, AutoReviewSettings, Clock, Config, WeekdayName } from './config.ts'
 import { logDaysOf, sessionEntry, tickEntry } from './autoreviewlog.ts'
 import type { AutoReviewLog, NewLogEntry } from './autoreviewlog.ts'
-import { attentionOrder, isMine, selfReviewOf, viewerRequestedAt } from './derive.ts'
+import { attentionOrder, isBotLogin, isMine, isViewersTurn, selfReviewOf, viewerRequestedAt } from './derive.ts'
 import type { OpenRow, OtherRow } from './derive.ts'
 import { fetchViewerLogin } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
-import { chooseExtraInstructions, defaultRun, gitConfigEnv, isDependabot, LaunchError, mayPost, parseResult, remoteNamesRepo, stepsOf, withExtraInstructions } from './launcher.ts'
+import { defaultRun, gitConfigEnv, isDependabot, LaunchError, mayPost, parseResult, remoteNamesRepo, reviewInstructions, stepsOf, takesExtraInstructions, withExtraInstructions } from './launcher.ts'
 import type { Launcher, LauncherFs, StartRequest } from './launcher.ts'
 import type { Poller, Timers } from './poller.ts'
 import { scanReports } from './reports.ts'
@@ -213,10 +213,9 @@ const isOwnCandidate = (row: OpenRow): boolean =>
 // others' PRs are queued flags first and then most recent activity, which is section 5's rule for every group but Your move; the group is overridden so the shared comparator applies it
 const queueOrder = (a: OtherRow, b: OtherRow): number => attentionOrder({ ...a, group: 'bots' }, { ...b, group: 'bots' })
 
-const othersReason = (row: OtherRow): Exclude<QueueReason, 'dependabot'> => {
-  if (row.flags.some((flag) => flag.kind === 'requestedOfYou')) return 'requested'
-  return row.flags.some((flag) => flag.kind === 'reReview') ? 'pushed' : 'new'
-}
+// a Your move row is requested of the viewer or has commits since the viewer's latest review, which is what the Re-review flag reads, so the reason is one of the two; `new` is never given now that an unrequested PR the viewer never reviewed waits on its author
+const othersReason = (row: OtherRow): 'requested' | 'pushed' =>
+  row.flags.some((flag) => flag.kind === 'requestedOfYou') ? 'requested' : 'pushed'
 
 // whichever open Dependabot PRs there are, when one is new or at a new head since the last sweep
 const sweepIsDue = (dependabot: readonly RawOpenPr[], last: readonly SweepMemoryRow[] | null): number[] => {
@@ -301,14 +300,16 @@ export const sweepHoldOf = (sweeps: readonly AutoSweep[]): 'needsInput' | 'faile
   return sweepFailures(sweeps) >= 2 ? 'failedTwice' : null
 }
 
-// the check before a queued run starts: a PR that left the open list closed and is dropped, and one still there, a draft included, runs and records the head it is at now, which may have moved. It moves that one run to the new head and asks for no other, so it never gives a PR a second live run. A queued self-review whose PR has since been marked ready no longer qualifies and is dropped as ready, which is no start tried; a self-review already started is not recalled
-export type Recheck = { action: 'start', headSha: string | null } | { action: 'drop', note: 'closed' | 'ready' }
+// the check before a queued run starts: a PR that left the open list closed and is dropped, and one still there, a draft included, runs and records the head it is at now, which may have moved. It moves that one run to the new head and asks for no other, so it never gives a PR a second live run. A queued self-review whose PR has since been marked ready no longer qualifies and is dropped as ready, and a queued review of a human's PR in Others that is no longer the viewer's turn by request and review (isViewersTurn: not requested of the viewer's login, and never reviewed by them or reviewed at its head) is dropped as notRequested, as when the request it was queued on is removed before it starts; neither is a start tried. A Re-review, commits since the viewer's latest review, still starts whatever was requested, and nothing else in its group is read again here: a PR that took conflicts or a change request while it waited starts as before. A bot's PR, Dependabot's included, and the viewer's own are not read by that rule, as otherGroup does not read it for them. A run already started is not recalled
+export type Recheck = { action: 'start', headSha: string | null } | { action: 'drop', note: 'closed' | 'ready' | 'notRequested' }
 
-export const recheckQueued = (item: QueueItem, openPrs: readonly RawOpenPr[]): Recheck => {
+export const recheckQueued = (item: QueueItem, openPrs: readonly RawOpenPr[], config: Config): Recheck => {
   if (item.kind === 'dependabot') return { action: 'start', headSha: null }
   const pr = openPrs.find((candidate) => candidate.number === item.number)
   if (pr === undefined) return { action: 'drop', note: 'closed' }
   if (item.kind === 'own' && !pr.isDraft) return { action: 'drop', note: 'ready' }
+  const human = !isMine(pr, config) && !isBotLogin(pr.author?.login, config) && !isDependabot(pr)
+  if (item.kind === 'others' && human && !isViewersTurn(pr, config.viewer)) return { action: 'drop', note: 'notRequested' }
   return { action: 'start', headSha: pr.headRefOid }
 }
 
@@ -774,9 +775,9 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     return othersArgs(number, own || settings.autoReview?.post.others !== true, pr === undefined || !isDependabot(pr))
   }
 
-  // what a queued or preparing row shows of the standing extra instructions, as last read here. It decides nothing about the process: the launcher reads the default again at the spawn and settles the row, as it does for a posting switch. A sweep's arguments never come through here
+  // what a queued or preparing row shows of the standing instructions, as last read here. A scheduled start has no confirmation, so it never has special instructions or a way to omit the standing ones. It decides nothing about the process: the launcher reads the standing instructions again at the spawn and settles the row, as it does for a posting switch. A sweep's arguments never come through here, and a command that reads no such file, as a Dependabot review, passes unchanged
   const underStandingText = (request: StartRequest, settings: Config): StartRequest =>
-    withExtraInstructions(request, chooseExtraInstructions(undefined, settings.extraReviewInstructions))
+    takesExtraInstructions(request.command) ? withExtraInstructions(request, reviewInstructions(settings.extraReviewInstructions, '')) : request
 
   const queueItems = (items: readonly QueueItem[], tick: number, settings: Config, auto: AutoReviewSettings, clone: string, open: readonly RawOpenPr[]): number => {
     let refused = 0
@@ -825,7 +826,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
 
   // one queued row started as the settings now say, or dropped; what became of it decides whether the pass goes on (startQueued)
   const startRun = async (run: Run, settings: Config, open: readonly RawOpenPr[]): Promise<StartOutcome> => {
-    const recheck = recheckQueued({ kind: run.reason === 'selfReview' ? 'own' : 'others', number: run.number, reason: 'new', retry: false, headSha: run.headOid ?? '' }, open)
+    const recheck = recheckQueued({ kind: run.reason === 'selfReview' ? 'own' : 'others', number: run.number, reason: 'new', retry: false, headSha: run.headOid ?? '' }, open, settings)
     if (recheck.action === 'drop') {
       launcher.skipQueued(run.id, recheck.note)
       return 'dropped'

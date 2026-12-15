@@ -82,6 +82,10 @@ test('Merge shows only on a Mine row that is ready to merge into the primary bra
   for (const state of ['draft', 'blocked', 'conflicts', 'pending', 'waiting']) assert.equal(showsMerge(row('mine', state, true)), false, state)
   assert.equal(showsMerge(row('others', 'ready', true)), false)
   assert.equal(showsMerge(row('bots', 'ready', true)), false)
+  // a bot's PR is an Others' row in the bots group: Ready on the primary branch only, never Checking
+  assert.equal(showsMerge(row('others', 'ready', true, 'bots')), true)
+  assert.equal(showsMerge(row('others', 'ready', false, 'bots')), false)
+  assert.equal(showsMerge(row('others', 'checking', true, 'bots')), false)
 })
 
 test('Merge shows on an approved row GitHub is still checking, which groups as ready to merge, and on no other checking row', () => {
@@ -173,10 +177,25 @@ test('the Mine table\'s Agent column flips between Self-review and Merge as the 
   }
 })
 
-test('the Others table\'s Agent column never shows Merge', () => {
+test('the Others table\'s Agent column never shows Merge on someone else\'s PR, even one in Ready to merge', () => {
   const stays = columnCell('others')(tableRow({ section: 'others' }))
   assert.equal(stays.name, 'Self-review #101: open agent')
   assert.equal(stays.ask, undefined)
+})
+
+test('the Others table\'s Agent column shows Merge on a bot\'s PR that reads Ready, and not once it is checking, blocked, a draft, off the primary branch, or carries a withholding chip', () => {
+  const cell = columnCell('others')
+  const bot = (patch: object = {}) => tableRow({ section: 'others', group: 'bots', ...patch })
+  const ready = cell(bot())
+  assert.equal(ready.name, 'Merge #101: open agent')
+  assert.equal(ready.ask, 'merge')
+  assert.equal(ready.text, 'Merge')
+  for (const patch of [{ merge: { state: 'checking' } }, { merge: { state: 'blocked' } }, { merge: { state: 'draft' } }, { primaryBase: false }, { issues: [{ kind: 'ciFailing' }] }, { issues: [{ kind: 'conflicts' }] }]) {
+    const stopped = cell(bot(patch))
+    assert.equal(stopped.name, 'Self-review #101: open agent', JSON.stringify(patch))
+    assert.equal(stopped.ask, undefined, JSON.stringify(patch))
+    assert.notEqual(stopped.sig, ready.sig, JSON.stringify(patch))
+  }
 })
 
 test('the idle Agent button reads Merge on a HAS_HOOKS row only when nothing else withholds it, as it does for CLEAN', async () => {

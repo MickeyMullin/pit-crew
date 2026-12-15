@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { AutoReviewView } from '../src/autoreview.ts'
+import { defaultConfig, validateConfig } from '../src/config.ts'
 import type { PersonView } from '../src/derive.ts'
 import type { Sync } from '../src/poller.ts'
 import { accountLabel, createAccountMenu } from '../public/accountmenu.ts'
@@ -44,6 +45,15 @@ test('the sync status shows a clock in place of the word "updated" and "/ 5m" in
   // nothing fetched yet: no clock, since nothing was updated, and the frequency still follows
   assert.deepEqual(syncStatus(sync({ lastSuccessAt: null, cycle: null }), live).shown, { before: 'not updated yet / 5m', clock: false, after: '' })
   assert.deepEqual(syncStatus(sync({ refreshSeconds: 90 }), live).shown, { before: '', clock: true, after: '38s ago / 90s' })
+})
+
+test('at a refreshSeconds of 900 the sync status reads "every 15m", shown as "/ 15m"', () => {
+  // the interval as a config the config check accepts holds it, so this fails if 900 is ever refused
+  const { refreshSeconds } = validateConfig({ ...defaultConfig(), refreshSeconds: 900 })
+  const slow = syncStatus(sync({ refreshSeconds }), live)
+  assert.equal(slow.text, 'updated 38s ago · every 15m')
+  assert.deepEqual(slow.shown, { before: '', clock: true, after: '38s ago / 15m' })
+  assert.deepEqual(syncStatus(sync({ refreshSeconds, lastSuccessAt: null, cycle: null }), live).shown, { before: 'not updated yet / 15m', clock: false, after: '' })
 })
 
 test('paused and idle keep their words, and the clock stands where "updated" stood', () => {

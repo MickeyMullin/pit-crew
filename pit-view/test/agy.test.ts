@@ -136,7 +136,7 @@ const setup = async (config: Partial<Config> = {}): Promise<Setup> => {
     home, launcher, cache, mode,
     runDir: (run) => join(home, '.local', 'state', 'pit-view', 'runs', String(run.id)),
     cleanup: async () => {
-      launcher.close()
+      await launcher.close()
       cache.close()
       await temp.cleanup()
     },

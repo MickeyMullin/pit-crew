@@ -65,9 +65,23 @@ export const defaultHermesProfile = 'pitview'
 
 export const defaultClaudeModel = 'sonnet'
 
-// the owner's extra review instructions (section 8 of DESIGN.md, Extra instructions): what a run used, and whether it came from Settings or was typed for this run
-// the text a run works under from extra-instructions.txt: a review's standing default or its box, or for a Fix session the prompt a relevancy check wrote (section 8 of DESIGN.md, Relevancy command)
-export type ExtraInstructions = { text: string, source: 'default' | 'box' | 'relevancy' }
+// what a run works under from extra-instructions.txt (section 8 of DESIGN.md, Extra instructions): a review's standing instructions from Settings and its special instructions from its confirmation, each null when it does not apply and never both null, or for a Fix session the prompt a relevancy check wrote (section 8 of DESIGN.md, Relevancy command)
+export type ReviewInstructions = { source: 'review', standing: string | null, special: string | null }
+export type ExtraInstructions = ReviewInstructions | { source: 'relevancy', text: string }
+
+// a recorded value read back from runs.extra_instructions: today's shape as it is, and a row from before standing and special instructions were told apart as the one it was, where 'default' was the standing text and 'box' the text typed for that run in its place. Anything else reads as none, so a damaged row never breaks the page
+export const readExtraInstructions = (value: unknown): ExtraInstructions | null => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const text = (field: unknown): string | null => typeof field === 'string' && field.trim() !== '' ? field : null
+  if (record.source === 'relevancy') return text(record.text) === null ? null : { source: 'relevancy', text: record.text as string }
+  if (record.source === 'default' && text(record.text) !== null) return { source: 'review', standing: record.text as string, special: null }
+  if (record.source === 'box' && text(record.text) !== null) return { source: 'review', standing: null, special: record.text as string }
+  if (record.source !== 'review') return null
+  const standing = text(record.standing)
+  const special = text(record.special)
+  return standing === null && special === null ? null : { source: 'review', standing, special }
+}
 
 export const maxExtraInstructions = 2000
 
@@ -100,7 +114,7 @@ export type Config = {
   viewer: string
   people: Person[]
   tickets: TicketSystem[]
-  refreshSeconds: 60 | 120 | 300
+  refreshSeconds: 60 | 120 | 300 | 900
   // a page with no user activity for this long stops counting as active; 0 means never
   idleMinutes: number
   todayStartsAt: 'local' | 'utc'
@@ -110,12 +124,14 @@ export type Config = {
   density: 'comfortable' | 'compact'
   // how every clock time in the pages is written: 2:45 PM or 14:45
   timeFormat: '12h' | '24h'
+  // the GitHub Actions workflows the Actions section shows, by name, in order (section 1 of DESIGN.md, Configuration)
+  actionsWorkflows: string[]
   showAgentColumn: boolean
   // review runs in flight at once; more wait in a queue (section 8 of DESIGN.md, Review cap)
   maxConcurrentReviews: number
   // whether one self-review may run over that cap
   selfReviewOverCap: boolean
-  // the standing default for the extra review instructions; empty means none (section 8 of DESIGN.md, Extra instructions)
+  // the standing instructions a review that takes them works under, unless its confirmation omits them; empty means none (section 8 of DESIGN.md, Extra instructions)
   extraReviewInstructions: string
   // host names a reverse proxy may reach the server by, besides its loopback names
   allowedHosts: string[]
@@ -133,6 +149,35 @@ export type Config = {
 
 export class ConfigError extends Error {
   override name = 'ConfigError'
+}
+
+// the workflows the Actions section shows until Settings names others
+export const defaultActionsWorkflows: readonly string[] = ['Deploy Main to Dev', 'Apply Azure Infrastructure', 'Deploy Version to QA', 'Promote Tested QA Digests to Production']
+
+// how many workflows the section may name, and how long one name may be
+export const actionsLimits = { workflows: 12, name: 100 } as const
+
+// why a list of workflow names is refused, finishing a sentence that begins with config.actionsWorkflows, or null when it is fine. A name is trimmed and must be plain text; names are compared in any case, as GitHub's are matched (src/workflows.ts, namesWorkflow). The page keeps the same rule in public/settings-form.ts, which a test keeps in step
+export const actionsWorkflowsProblem = (value: unknown): string | null => {
+  if (!Array.isArray(value)) return 'must be a list of workflow names'
+  if (value.length > actionsLimits.workflows) return `must name at most ${actionsLimits.workflows} workflows; it names ${value.length}`
+  const seen: string[] = []
+  for (const [index, name] of value.entries()) {
+    const line = index + 1
+    if (typeof name !== 'string') return `must hold workflow names as text; entry ${line} is not text`
+    const trimmed = name.trim()
+    if (trimmed === '') return `entry ${line} is empty`
+    if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(trimmed)) return `entry ${line} must be plain text on one line`
+    if ([...trimmed].length > actionsLimits.name) return `entry ${line} must be at most ${actionsLimits.name} characters`
+    if (seen.includes(trimmed.toLowerCase())) return `entry ${line} repeats ${trimmed}`
+    seen.push(trimmed.toLowerCase())
+  }
+  return null
+}
+
+const toActionsWorkflows = (value: unknown): string[] => {
+  const problem = actionsWorkflowsProblem(value)
+  return problem === null ? (value as string[]).map((name) => name.trim()) : fail(`config.actionsWorkflows ${problem}`)
 }
 
 // the same values as config.example.json; a test keeps the two in step
@@ -167,6 +212,7 @@ export const defaultConfig = (): Config => ({
   reportsDir: '~/agents/output',
   density: 'comfortable',
   timeFormat: '12h',
+  actionsWorkflows: [...defaultActionsWorkflows],
   showAgentColumn: false,
   maxConcurrentReviews: 2,
   selfReviewOverCap: false,
@@ -252,7 +298,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays',
 ] as const
 
 // the days the auto-review log may keep: at least one, and at most a year
@@ -447,13 +493,14 @@ export const validateConfig = (input: unknown): Config => {
     viewer: str(input, 'viewer', 'config').trim(),
     people: list(input, 'people', 'config').map(toPerson),
     tickets: list(input, 'tickets', 'config').map(toTicketSystem),
-    refreshSeconds: oneOf(input, 'refreshSeconds', [60, 120, 300], 'config'),
+    refreshSeconds: oneOf(input, 'refreshSeconds', [60, 120, 300, 900], 'config'),
     idleMinutes: idleMinutes(input, 'config'),
     todayStartsAt: oneOf(input, 'todayStartsAt', ['local', 'utc'], 'config'),
     bots: list(input, 'bots', 'config').map((bot) => typeof bot === 'string' ? bot : fail('config.bots must hold strings')),
     reportsDir: str(input, 'reportsDir', 'config'),
     density: oneOf(input, 'density', ['comfortable', 'compact'], 'config'),
     timeFormat: oneOf(input, 'timeFormat', ['12h', '24h'], 'config'),
+    actionsWorkflows: toActionsWorkflows(input.actionsWorkflows),
     showAgentColumn: bool(input, 'showAgentColumn', 'config'),
     maxConcurrentReviews: maxConcurrentReviews(input, 'config'),
     selfReviewOverCap: bool(input, 'selfReviewOverCap', 'config'),

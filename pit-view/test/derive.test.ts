@@ -82,10 +82,10 @@ test('every open PR lands in its section and group; others\' drafts are hidden',
     120: 'mine/awaitingReview',
     106: 'others/yourMove',
     107: 'others/yourMove',
-    111: 'others/yourMove',
-    112: 'others/yourMove',
-    113: 'others/yourMove',
     110: 'others/readyToMerge',
+    111: 'others/waitingOnAuthor',
+    112: 'others/waitingOnAuthor',
+    113: 'others/waitingOnAuthor',
     108: 'others/waitingOnAuthor',
     109: 'others/yourMove',
     116: 'others/waitingOnAuthor',
@@ -100,9 +100,9 @@ test('bots win over every other group, drafts and ready PRs included', async () 
   const stack = deriveStacks([])
   assert.equal(deriveOpenRow(variant(bump, { isDraft: true }), ctx(), stack)?.group, 'bots')
   assert.equal(deriveOpenRow(variant(bump, { mergeStateStatus: 'CLEAN' }), ctx(), stack)?.group, 'bots')
-  // with no bots configured it is an ordinary PR
+  // with no bots configured it is an ordinary PR: never reviewed by the viewer and not requested of them, so it waits on its author
   const noBots = ctx({ config: { ...config, bots: [] } })
-  assert.equal(deriveOpenRow(bump, noBots, stack)?.group, 'yourMove')
+  assert.equal(deriveOpenRow(bump, noBots, stack)?.group, 'waitingOnAuthor')
 })
 
 test('ready to merge comes before waiting on author and your move', async () => {
@@ -150,9 +150,9 @@ test('CI failing and CI not run show as chips and in Merge state but no longer h
   assert.deepEqual(notRun.issues.map((issue) => issue.kind).filter((kind) => kind.startsWith('ci')), ['ciNotRun'])
   assert.equal(notRun.merge.state, 'blocked')
   assert.equal(notRun.group, 'yourMove')
-  // unrequested and never reviewed, it is the viewer's move whatever CI says
-  assert.equal(derived(variant(base, { reviewRequests: { nodes: [] } })).group, 'yourMove')
-  assert.equal(derived(withContexts(variant(base, { reviewRequests: { nodes: [] } }), [])).group, 'yourMove')
+  // unrequested and never reviewed, it waits on its author whatever CI says
+  assert.equal(derived(variant(base, { reviewRequests: { nodes: [] } })).group, 'waitingOnAuthor')
+  assert.equal(derived(withContexts(variant(base, { reviewRequests: { nodes: [] } }), [])).group, 'waitingOnAuthor')
   // conflicts keep it waiting on the author, CI failing or green
   assert.equal(derived(variant(base, { mergeable: 'CONFLICTING' })).group, 'waitingOnAuthor')
   assert.equal(derived(withContexts(variant(base, { mergeable: 'CONFLICTING' }), [checkRun('Unit tests', 'COMPLETED', 'SUCCESS')])).group, 'waitingOnAuthor')
@@ -180,9 +180,10 @@ test('re-review counts pushes since the viewer\'s review, or says new commits wh
 })
 
 test('a team request is not a request of the viewer', async () => {
+  // #111: requested of a team, never reviewed by the viewer, so no flag and the author's turn
   const found = await other(111)
   assert.deepEqual(found.flags, [])
-  assert.equal(found.group, 'yourMove')
+  assert.equal(found.group, 'waitingOnAuthor')
 })
 
 test('reviewer pips come from latest reviews plus pending requests', async () => {
@@ -214,7 +215,7 @@ test('pips skip the author\'s own comments and dismissed reviews', async () => {
   })
   assert.deepEqual(reviewerPips(pr, config), [])
   // and so the PR still needs its first review
-  assert.equal(deriveMerge(pr, []).state, 'needsReview')
+  assert.equal(deriveMerge(pr, [], true).state, 'needsReview')
 })
 
 test('issue chips come in their fixed order with counts', async () => {
@@ -270,15 +271,15 @@ test('merge states follow the table in section 5', async () => {
   assert.deepEqual(await merge(112), { state: 'blocked', label: 'Blocked' })
   // a null review decision with a review is still waiting for approval
   const pr = variant(find(await page2(), 116), { reviewDecision: null })
-  assert.equal(deriveMerge(pr, deriveIssues(pr)).state, 'needsApproval')
+  assert.equal(deriveMerge(pr, deriveIssues(pr), true).state, 'needsApproval')
 })
 
 test('an approved PR whose mergeability GitHub has not computed is checking, not blocked', async () => {
   const approved = variant(find(await page1(), 102), { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' })
-  assert.deepEqual(deriveMerge(approved, deriveIssues(approved)), { state: 'checking', label: 'Checking' })
+  assert.deepEqual(deriveMerge(approved, deriveIssues(approved), true), { state: 'checking', label: 'Checking' })
   // a chip still blocks it, and no reviews still means it needs one
   const running = withContexts(approved, [checkRun('Unit tests', 'IN_PROGRESS', null)])
-  assert.equal(deriveMerge(running, deriveIssues(running)).state, 'blocked')
+  assert.equal(deriveMerge(running, deriveIssues(running), true).state, 'blocked')
   assert.equal((await row(113)).merge.state, 'needsReview')
 })
 
@@ -319,15 +320,15 @@ test('a merge is offered for an approved, conflict-free PR when GitHub would all
   const offered = (patch: Partial<RawOpenPr>): boolean => {
     const pr = variant(base, patch)
     const issues = deriveIssues(pr)
-    return offersMerge(pr, deriveMerge(pr, issues), issues, true)
+    return offersMerge(pr, deriveMerge(pr, issues, true), issues, true)
   }
   assert.equal(offered({}), true)
   assert.equal(offered({ mergeStateStatus: 'HAS_HOOKS' }), true)
-  assert.equal(deriveMerge(variant(base, { mergeStateStatus: 'HAS_HOOKS' }), []).state, 'ready')
+  assert.equal(deriveMerge(variant(base, { mergeStateStatus: 'HAS_HOOKS' }), [], true).state, 'ready')
   assert.equal(offered({ mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }), true)
   // an approved PR that is waiting on GitHub still groups as Ready to merge, so the offer follows the group
   const checking = variant(base, { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' })
-  assert.equal(mineGroupAndStage(checking, deriveMerge(checking, deriveIssues(checking))).group, 'readyToMerge')
+  assert.equal(mineGroupAndStage(checking, deriveMerge(checking, deriveIssues(checking), true)).group, 'readyToMerge')
   for (const status of ['UNSTABLE', 'BEHIND', 'BLOCKED'] as const) assert.equal(offered({ mergeStateStatus: status }), false, status)
   assert.equal(offered({ mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }), false)
   assert.equal(offered({ mergeable: 'CONFLICTING', mergeStateStatus: 'HAS_HOOKS' }), false)
@@ -337,7 +338,7 @@ test('a merge is offered for an approved, conflict-free PR when GitHub would all
   assert.equal(offered({ reviewDecision: 'CHANGES_REQUESTED', mergeStateStatus: 'HAS_HOOKS' }), false)
   // a failing check shows its chip and blocks the PR whatever else holds
   const failing = withContexts(variant(base, { mergeStateStatus: 'UNKNOWN', mergeable: 'UNKNOWN' }), [checkRun('Unit tests', 'COMPLETED', 'FAILURE')])
-  assert.equal(offersMerge(failing, deriveMerge(failing, deriveIssues(failing)), deriveIssues(failing), true), false)
+  assert.equal(offersMerge(failing, deriveMerge(failing, deriveIssues(failing), true), deriveIssues(failing), true), false)
 })
 
 test('mine groups and stages', async () => {
@@ -703,11 +704,11 @@ test('tiles and counts agree with the tables', async () => {
   const all = await rows()
   const closed = deriveClosed(await closedPrs(), ctx())
   assert.deepEqual(deriveTiles(all, closed), {
-    yourMove: 6,
+    yourMove: 3,
     mineChangesRequested: 1,
     mineChangesRequestedDetail: { number: 101, by: 'Alex', at: '2026-10-25T22:14:00Z' },
     mineReadyToMerge: 1,
-    waitingOnAuthor: 3,
+    waitingOnAuthor: 6,
     closedToday: 2,
     closedPrevious: { count: 6, merged: 4, closed: 2, label: 'Fri–Sun*' },
   })
@@ -722,13 +723,15 @@ test('groups keep display order, hold rows in attention order, and name a lone b
     ['changesRequested', [101]], ['readyToMerge', [102]], ['awaitingReview', [120, 104]], ['drafts', [103]],
   ])
   assert.deepEqual(others.groups.map((group) => [group.key, group.label, group.rows.map((entry) => entry.number)]), [
-    ['yourMove', 'Your move', [107, 106, 112, 111, 113, 109]],
+    // Re-review first, oldest activity first (#107 then #106), then the requested #109
+    ['yourMove', 'Your move', [107, 106, 109]],
     ['readyToMerge', 'Ready to merge', [110]],
-    ['waitingOnAuthor', 'Waiting on author', [108, 118, 116]],
+    // Requested of you first (#108), then newest activity first: #118 (Oct 26 13:50), #113 (10:05), #111 (09:14), #112 (Oct 24 14:58), #116 (13:00)
+    ['waitingOnAuthor', 'Waiting on author', [108, 118, 113, 111, 112, 116]],
     ['bots', 'Bots', [114, 115]],
   ])
-  assert.equal(others.groups.find((group) => group.key === 'yourMove')?.sub, 'requested of you, not reviewed by you, or pushed since your review')
-  assert.equal(others.groups.find((group) => group.key === 'waitingOnAuthor')?.sub, 'conflicts, changes requested, or no push since your review')
+  assert.equal(others.groups.find((group) => group.key === 'yourMove')?.sub, 'requested of you or pushed since your review')
+  assert.equal(others.groups.find((group) => group.key === 'waitingOnAuthor')?.sub, 'conflicts, changes requested, no push since your review, or not requested of you')
   const oneBot = groupRows((await rows()).filter((entry) => entry.number !== 115))
   assert.equal(oneBot.others.groups.find((group) => group.key === 'bots')?.label, 'dependabot')
 })

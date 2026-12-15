@@ -40,7 +40,7 @@ const closedView = async (): Promise<ClosedView> => deriveClosed((await closedSe
 const readings = async (): Promise<LastReadings> => {
   const pr = (await openPage1()).data.repository?.pullRequests.nodes.find((each) => each.number === 106)
   assert.ok(pr)
-  return deriveLastReadings(pr, '2026-10-26T13:00:00Z', config)
+  return deriveLastReadings(pr, '2026-10-26T13:00:00Z', config, scenario.defaultBranch)
 }
 
 const run = (patch: Partial<RunView> = {}): RunView => ({
