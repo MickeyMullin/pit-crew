@@ -1,7 +1,6 @@
 // src/github.ts
 import { spawn } from 'node:child_process'
 import type { PostForm } from './launcher.ts'
-import { parseReviewedCommit } from './reports.ts'
 
 // raw GraphQL shapes, exactly as gh prints them; derive.ts and cache.ts read these
 
@@ -663,6 +662,8 @@ export const fetchViewerLogin = async (gh: Gh): Promise<string> =>
 export const commentHeadLines = 20
 
 const reviewedLine = /^\s*(?:[*_#-]+\s*)?Reviewed commit:/
+// the SHA a Reviewed commit line names: only the code span right after @, as the review prompts write it (`<branch>` @ `<short-sha>`). Unlike a report file's reading, no other code span stands in for it, since a branch name can look like a SHA
+const reviewedSha = /@\s*`([0-9a-f]{4,40})`/i
 // a code fence as Markdown reads one: three or more backticks or tildes, indented at most three spaces, and the rest of the line
 const fenceLine = /^ {0,3}(`{3,}|~{3,})(.*)$/
 // a quote marker, or several nested, and the text after them
@@ -701,7 +702,10 @@ export const commentReviewedCommit = (body: string): string | null => {
       fence = marker[1]
       continue
     }
-    if (reviewedLine.test(line)) return parseReviewedCommit([line])
+    if (reviewedLine.test(line)) {
+      const rest = line.slice(line.indexOf('Reviewed commit:') + 'Reviewed commit:'.length)
+      return reviewedSha.exec(rest)?.[1]?.toLowerCase() ?? null
+    }
   }
   return null
 }

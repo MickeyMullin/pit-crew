@@ -113,6 +113,10 @@ test('a Reviewed commit line inside a quoted block or a fenced code block is not
 test('only the first Reviewed commit line counts: a later one never stands in for it, even when the first names no SHA', () => {
   assert.equal(commentReviewedCommit(`${reportBody('c0ffee1')}\nReviewed commit: \`main\` @ \`feed000\``), 'c0ffee1')
   assert.equal(commentReviewedCommit('Reviewed commit: pending\nReviewed commit: `main` @ `feed000`'), null)
+  // a first line with no SHA after @ names no commit, even when its branch name looks like one
+  assert.equal(commentReviewedCommit('Reviewed commit: `deadbeef` @ pending'), null)
+  assert.equal(commentReviewedCommit('Reviewed commit: `deadbeef`'), null)
+  assert.equal(commentReviewedCommit('Reviewed commit: `deadbeef` @ `main`\nReviewed commit: `main` @ `feed000`'), null)
 })
 
 test('only the first lines of a body are read', () => {
