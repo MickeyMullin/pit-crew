@@ -616,6 +616,13 @@ test('the based-on rule handles branches, forks named after the default branch, 
   for (const primary of ['main', 'master']) {
     assert.equal(deriveBasedOn([pr(5, primary, 'x'), pr(6, 'y', primary)], null, new Map([[6, { position: 1, size: 2 }]])).size, 0, primary)
   }
+  // the marked layer on main ends the chain, so a fork whose head is main and whose base is that layer's branch makes no cycle, and the layer above still names it
+  const forked = [pr(1, 'main', 'a'), pr(2, 'a', 'main'), pr(3, 'b', 'a')]
+  assert.deepEqual(Object.fromEntries(deriveBasedOn(forked, null, new Map([[2, { position: 1, size: 2 }], [3, { position: 2, size: 2 }]]))), {
+    1: { number: 2, position: 2, size: 3 }, 3: { number: 2, position: 2, size: 2 },
+  })
+  // an unmarked PR above it is placed on a chain that starts at the marked layer, which both it and the fork reach
+  assert.deepEqual(deriveBasedOn(forked, null, new Map([[2, { position: 1, size: 2 }]])).get(3), { number: 2, position: 2, size: 3 })
   // and a marked PR on any other branch an open PR has as its head is still based on that PR
   assert.deepEqual(Object.fromEntries(deriveBasedOn([pr(5, 'release', 'x'), pr(6, 'y', 'release')], null, new Map([[6, { position: 2, size: 2 }]]))), { 6: { number: 5, position: 2, size: 2 } })
 })

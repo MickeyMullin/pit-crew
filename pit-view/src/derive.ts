@@ -764,7 +764,9 @@ export const deriveBasedOn = (prs: readonly BasePr[], defaultBranch: string | nu
   for (const pr of [...prs].sort((a, b) => a.number - b.number)) {
     if (pr.headRefName !== defaultBranch && !byHead.has(pr.headRefName)) byHead.set(pr.headRefName, pr)
   }
+  // a marked layer on the primary branch is the bottom of its stack, and so the end of any chain through it, even when an open fork PR's head carries the fallback name (master or main) because the default branch is not cached
   const parentOf = (pr: BasePr): BasePr | undefined => {
+    if (marked.has(pr.number) && isPrimaryBase(pr.baseRefName, defaultBranch)) return undefined
     const parent = byHead.get(pr.baseRefName)
     return parent === undefined || parent.number === pr.number ? undefined : parent
   }
@@ -793,8 +795,6 @@ export const deriveBasedOn = (prs: readonly BasePr[], defaultBranch: string | nu
     const parent = parentOf(pr)
     if (place === undefined || parent === undefined) continue
     const stack = marked.get(pr.number)
-    // a marked layer on the primary branch is the bottom of its stack, even when an open fork PR's head carries the fallback name (master or main) because the default branch is not cached
-    if (stack !== undefined && isPrimaryBase(pr.baseRefName, defaultBranch)) continue
     basedOn.set(pr.number, stack === undefined
       ? { number: parent.number, position: place.position, size: sizes.get(place.root) ?? place.position }
       : { number: parent.number, position: stack.position, size: stack.size })
