@@ -34,7 +34,7 @@ export type Page = {
   view: () => View | null
   actions: PageActions
   draw: () => void
-  // the read of the Closed section's own dates, or null
+  // the read of the Closed section's own dates for the view's repository, or null
   custom: () => CustomClosed | null
   // the answer to /api/view
   takeView: (view: View) => void
@@ -139,7 +139,8 @@ export const createPage = (options: PageOptions): Page => {
 
   return {
     view: () => feed.view,
-    custom: () => custom,
+    // a read made for another repository than the view's is not this page's
+    custom: () => custom !== null && custom.repo === feed.view?.repo ? custom : null,
     actions,
     draw,
     takeView: (view) => take(receiveView(feed, view)),

@@ -1528,7 +1528,7 @@ test('GET /api/closed searches GitHub for dates the cached search does not cover
     const before = (await getJson<View>(`${h.base}/api/view`)).body.closed
     const earlier = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-01&to=2026-10-23`)
     assert.equal(earlier.status, 200)
-    assert.deepEqual(closedSearches(runner).slice(searches), [`repo:${scenario.repo} is:pr is:closed closed:2026-10-01T04:00:00+00:00..2026-10-24T04:00:00+00:00 sort:updated-desc`])
+    assert.deepEqual(closedSearches(runner).slice(searches), [`repo:${scenario.repo} is:pr is:closed closed:2026-10-01T04:00:00+00:00..2026-10-24T03:59:59+00:00 sort:updated-desc`])
     assert.equal(earlier.body.source, 'github')
     // the fixture answers every search with the same eight PRs; only Friday's three fall inside these dates
     assert.deepEqual(earlier.body.range.rows.map((row) => row.closedAt), ['2026-10-23T19:40:00Z', '2026-10-23T15:12:00Z', '2026-10-23T09:00:00Z'])
@@ -1536,7 +1536,7 @@ test('GET /api/closed searches GitHub for dates the cached search does not cover
     // no lower bound searches up to the end of the last day
     const through = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?to=2026-10-20`)
     assert.deepEqual([through.body.range.from, through.body.range.fromDay, through.body.range.rows.length], ['', '', 0])
-    assert.equal(closedSearches(runner).at(-1), `repo:${scenario.repo} is:pr is:closed closed:<=2026-10-21T04:00:00+00:00 sort:updated-desc`)
+    assert.equal(closedSearches(runner).at(-1), `repo:${scenario.repo} is:pr is:closed closed:<=2026-10-21T03:59:59+00:00 sort:updated-desc`)
     // and neither changed the view's Today and Yesterday
     assert.deepEqual((await getJson<View>(`${h.base}/api/view`)).body.closed, before)
   } finally {

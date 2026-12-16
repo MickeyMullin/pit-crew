@@ -225,3 +225,24 @@ test('a new closed search reads dates that reach today again, keeping their rows
     p.close()
   }
 })
+
+test('the drawer finds a row of the viewer\'s own dates only while the view is of the repository they were read for', async () => {
+  const p = await openPage()
+  try {
+    p.pick('from', '2026-10-19')
+    const answer = p.answerFor({ from: '2026-10-19', to: '2026-10-26' }, [97])
+    // a PR only these dates hold
+    answer.range.rows = answer.range.rows.map((row) => ({ ...row, number: 9001 }))
+    p.reads[0]!.answer({ ok: true, answer })
+    await p.settle()
+    assert.equal(findClosedRow(p.page.view()!, 9001, p.page.custom())?.number, 9001)
+    press(p.button('today'))
+    assert.equal(findClosedRow(p.page.view()!, 9001, p.page.custom())?.number, 9001)
+    // another repository's view: the read is not its own
+    p.page.takeView({ ...p.page.view()!, version: p.page.view()!.version + 1, repo: 'octo-example/other' })
+    assert.equal(p.page.custom(), null)
+    assert.equal(findClosedRow(p.page.view()!, 9001, p.page.custom()), undefined)
+  } finally {
+    p.close()
+  }
+})
