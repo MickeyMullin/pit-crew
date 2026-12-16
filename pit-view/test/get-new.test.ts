@@ -14,7 +14,7 @@ import type { ReportInfo, ReportTarget } from '../src/reports.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { copyOf, createWorld, gate, isQuery, newCalls, openStream, setup } from './get-new-world.ts'
 import type { Harness } from './get-new-world.ts'
-import { fakeRunner, fakeTime, ok, quiet, within } from './helpers.ts'
+import { fakeRunner, fakeTime, ok, within } from './helpers.ts'
 
 // the fixtures' cycle, counted by hand from test/fixtures/scenario.ts: Mine holds 101, 102, 103 (a draft), 104, and 120; Others' holds 13 PRs, of which 119 is its one draft and 114 and 115 its two bots, so 12 open
 const fixtureCounts = { mine: { open: 5, drafts: 1 }, others: { open: 12, drafts: 1 } }
@@ -421,9 +421,8 @@ test('presses in flight together share one query, and the next press asks again'
     h.world.holdNew = held
     const first = getNew(h)
     await within(held.reached)
-    const second = getNew(h)
-    // the second request reaches the server while the first still waits
-    await quiet()
+    // the first request is in flight at GitHub, so its job is registered: a second ask made now joins it, with no timing involved
+    const second = h.server.poller.fetchNew()
     held.release()
     const answers = await Promise.all([first, second])
     assert.deepEqual(answers.map((answer) => answer.joined), [false, true])
