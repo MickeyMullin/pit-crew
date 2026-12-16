@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
-  closedPrsQuery, closedSearchQuery, commandRunner, createGh, fetchClosedPrs, fetchOpenPrs, fetchViewerLogin,
+  closedPrsQuery, closedRangeSearchQuery, closedSearchQuery, commandRunner, createGh, fetchClosedPrs, fetchOpenPrs, fetchViewerLogin,
   GhError, GhTimeoutError, openPrsQuery, searchTime, singlePrQuery, WriteIdentityError,
 } from '../src/github.ts'
 import type { OpenPage, RawClosedResponse, RawOpenPr, RawOpenResponse } from '../src/github.ts'
@@ -207,6 +207,16 @@ test('search times use second precision and an explicit offset', () => {
     closedSearchQuery(scenario.repo, scenario.yesterdayFrom, scenario.now),
     'repo:octo-example/orbit is:pr is:closed closed:2026-10-23T04:00:00+00:00..2026-10-26T14:05:38+00:00',
   )
+})
+
+test('a search for the Closed section\'s own dates ends at the second holding the last millisecond before the range\'s end', () => {
+  const query = (from: string, to: string): string => closedRangeSearchQuery(scenario.repo, from, to)
+  // a range ending at a midnight stops a second before it
+  assert.equal(query('2026-10-19T04:00:00Z', '2026-10-26T04:00:00Z'), 'repo:octo-example/orbit is:pr is:closed closed:2026-10-19T04:00:00+00:00..2026-10-26T03:59:59+00:00 sort:updated-desc')
+  // a range ending now keeps the current second, part of which is in the range
+  assert.equal(query('2026-10-19T04:00:00Z', '2026-10-26T14:05:38.500Z'), 'repo:octo-example/orbit is:pr is:closed closed:2026-10-19T04:00:00+00:00..2026-10-26T14:05:38+00:00 sort:updated-desc')
+  assert.equal(query('', '2026-10-26T14:05:38.001Z'), 'repo:octo-example/orbit is:pr is:closed closed:<=2026-10-26T14:05:38+00:00 sort:updated-desc')
+  assert.equal(query('', '2026-10-26T14:05:38Z'), 'repo:octo-example/orbit is:pr is:closed closed:<=2026-10-26T14:05:37+00:00 sort:updated-desc')
 })
 
 test('the closed search covers both ranges in one query', async () => {

@@ -189,6 +189,41 @@ test('a failed read says why where the rows would be, a year still being typed c
   }
 })
 
+test('a failed read of past dates is tried again when the range is chosen again or a newer closed search arrives, and not on every patch', async () => {
+  const p = await openPage()
+  try {
+    p.pick('from', '2026-09-01')
+    p.pick('to', '2026-09-30')
+    assert.equal(p.reads.length, 2)
+    p.reads[1]!.answer({ ok: false, error: 'GitHub\'s search failed: HTTP 502' })
+    await p.settle()
+    assert.match(p.tableText(), /Could not read these dates/)
+    // a filter change is not a choice of range: nothing is read
+    p.page.actions.setSelect('closed', 'outcome', 'merged')
+    assert.equal(p.reads.length, 2)
+    // away and back: read again, loading meanwhile, and the answer replaces the error
+    press(p.button('today'))
+    p.pick('from', '2026-09-01')
+    p.pick('to', '2026-09-30')
+    assert.deepEqual(p.reads.at(-1)!.dates, { from: '2026-09-01', to: '2026-09-30' })
+    const back = p.reads.length
+    assert.match(p.tableText(), /Loading from GitHub…/)
+    p.reads.at(-1)!.answer({ ok: false, error: 'GitHub\'s search failed: HTTP 502' })
+    await p.settle()
+    assert.match(p.tableText(), /Could not read these dates/)
+    // a newer closed search tries it again once, and the patches after it do not
+    await p.cycle()
+    assert.equal(p.reads.length, back + 1)
+    p.reads.at(-1)!.answer({ ok: true, answer: p.answerFor({ from: '2026-09-01', to: '2026-09-30' }, [97]) })
+    await p.settle()
+    assert.doesNotMatch(p.tableText(), /Could not read/)
+    await p.cycle()
+    assert.equal(p.reads.length, back + 1)
+  } finally {
+    p.close()
+  }
+})
+
 test('a new closed search reads dates that reach today again, keeping their rows shown meanwhile, and leaves past dates alone', async () => {
   const p = await openPage()
   try {

@@ -672,9 +672,9 @@ export const searchTime = (iso: string): string =>
 export const closedSearchQuery = (repo: string, from: string, to: string): string =>
   `repo:${repo} is:pr is:closed closed:${searchTime(from)}..${searchTime(to)}`
 
-// the Closed section's own dates: from may be empty for no lower bound, and to is the range's exclusive end, so the search, whose bounds are inclusive and in whole seconds, stops a second before it. GitHub returns at most 1000 results for a search and has no sort by closing time, so the most recently updated come first, which for closed PRs is close to the most recently closed
+// the Closed section's own dates: from may be empty for no lower bound, and to is the range's exclusive end. The search's bounds are inclusive and in whole seconds, so it ends at the second holding the last millisecond before to: a second before a midnight, and the current second when to is now, part of which is in the range (the server keeps only rows closed before to). GitHub returns at most 1000 results for a search and has no sort by closing time, so the most recently updated come first, which for closed PRs is close to the most recently closed
 export const closedRangeSearchQuery = (repo: string, from: string, to: string): string => {
-  const last = searchTime(new Date(Date.parse(to) - 1000).toISOString())
+  const last = searchTime(new Date(Date.parse(to) - 1).toISOString())
   return `repo:${repo} is:pr is:closed closed:${from === '' ? '<=' : `${searchTime(from)}..`}${last} sort:updated-desc`
 }
 

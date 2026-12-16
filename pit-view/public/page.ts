@@ -61,9 +61,11 @@ export const createPage = (options: PageOptions): Page => {
 
   // reads the viewer's own dates when the section shows them and has not read them for this repository, and reads dates that
   // reach today again once the view holds a closed search newer than the one they were read beside, since a PR may have closed
-  // since; that holds whether the search came while they showed or while Today or Yesterday did. A read again keeps the rows
-  // it has until it answers, and a read for other dates shows the table loading
-  const readCustom = (): void => {
+  // since; that holds whether the search came while they showed or while Today or Yesterday did. A read that failed is tried
+  // again, whatever its dates, when the viewer chooses the range again (chosen) or a newer closed search arrives, and never on
+  // every patch. A read again keeps the rows it has until it answers; a read for other dates, or after a failure, shows the
+  // table loading
+  const readCustom = (chosen: boolean): void => {
     const view = feed.view
     const fetchClosed = options.fetchClosed
     if (view === null || fetchClosed === undefined) return
@@ -73,11 +75,13 @@ export const createPage = (options: PageOptions): Page => {
     const searched = view.sync.sections.closed.fetchedAt
     const held = customFor(custom, view.repo, dates)
     const reachesToday = dates.to === '' || dates.to >= view.closed.today.fromDay
-    if (held !== null && (!reachesToday || held.searched === searched)) return
+    const failed = held?.state === 'failed'
+    const again = failed ? chosen || held.searched !== searched : reachesToday && held?.searched !== searched
+    if (held !== null && !again) return
     asked += 1
     const ticket = asked
     const repo = view.repo
-    custom = held === null ? { repo, dates, searched, state: 'loading', answer: null, error: null } : { ...held, searched }
+    custom = held === null || failed ? { repo, dates, searched, state: 'loading', answer: null, error: null } : { ...held, searched }
     void fetchClosed(dates).then((result) => {
       if (ticket !== asked) return
       custom = result.ok
@@ -89,8 +93,9 @@ export const createPage = (options: PageOptions): Page => {
 
   // a reducer from filters.ts applied to this page's controls, then a redraw
   const update = (next: Controls): void => {
+    const before = ui.closedRange
     Object.assign(ui, next)
-    readCustom()
+    readCustom(ui.closedRange !== before)
     draw()
   }
 
@@ -131,7 +136,7 @@ export const createPage = (options: PageOptions): Page => {
     feed = step.feed
     if (step.render) {
       // a view of another repository reads the dates again for it, and a new closed search re-reads dates that reach today
-      readCustom()
+      readCustom(false)
       draw()
     }
     if (step.refetch) options.refetch()
