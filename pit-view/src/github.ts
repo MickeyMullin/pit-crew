@@ -731,7 +731,7 @@ export const fetchNewPrs = async (gh: Gh, repo: string, known: (number: number) 
 export const searchTime = (iso: string): string =>
   new Date(iso).toISOString().replace(/\.\d{3}Z$/, '+00:00')
 
-// the cycle's closed search finds PRs by when they were last updated, not when they closed: GitHub's search index can hold a closed PR without a date for the closed: qualifier, which then never matches it while updated: does, and closing a PR updates it, so every PR closed in the range was updated at or after its start. It has no upper bound: a PR that closed in the range and was updated again after its end, or after a GitHub clock a little ahead of this one, still matches. The PRs it also finds that closed outside the range are dropped by fetchClosedPrs
+// the cycle's closed search: GitHub's index can hold a closed PR that closed: never matches while updated: does, and closing a PR updates it, so every PR closed since from was updated since from. No upper bound, so a PR updated again after to still matches; fetchClosedPrs drops the rows that closed outside from..to
 export const closedSearchQuery = (repo: string, from: string): string =>
   `repo:${repo} is:pr is:closed updated:>=${searchTime(from)}`
 
