@@ -14,7 +14,7 @@ import type { ReportInfo, ReportTarget } from '../src/reports.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { copyOf, createWorld, gate, isQuery, newCalls, openStream, setup } from './get-new-world.ts'
 import type { Harness } from './get-new-world.ts'
-import { fakeRunner, fakeTime, ok, within } from './helpers.ts'
+import { fakeRunner, fakeTime, ok, quiet, within } from './helpers.ts'
 
 // the fixtures' cycle, counted by hand from test/fixtures/scenario.ts: Mine holds 101, 102, 103 (a draft), 104, and 120; Others' holds 13 PRs, of which 119 is its one draft and 114 and 115 its two bots, so 12 open
 const fixtureCounts = { mine: { open: 5, drafts: 1 }, others: { open: 12, drafts: 1 } }
@@ -291,6 +291,30 @@ test('more new PRs than one page holds are all added, the query paging on to the
   }
 })
 
+test('a newer PR another read writes between pages does not cut the walk short: the PRs past it are still found, and it is added once', async () => {
+  const h = await setup()
+  try {
+    const numbers = [121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132]
+    for (const [index, number] of numbers.entries()) {
+      h.world.opened.push({ pr: await copyOf(104, number, new Date(Date.parse('2026-10-26T13:00:00Z') - index * 15 * 60_000).toISOString()), listed: true })
+    }
+    const held = gate()
+    h.world.holdNewLater = held
+    const asked = getNew(h)
+    await within(held.reached)
+    // #131, on the second page, is written by its own read while Get new waits for that page
+    assert.equal((await h.server.poller.refreshPr(131)).outcome, 'open')
+    held.release()
+    // #131 was added by the other read, so it is not counted; #132, past it, is still found
+    assert.deepEqual((await asked).found, numbers.filter((number) => number !== 131))
+    const shown = await view(h)
+    assert.ok(numbers.every((number) => rowsOf(shown).filter((row) => row.number === number).length === 1))
+    assert.deepEqual(shown.counts.mine, { open: 17, drafts: 1 })
+  } finally {
+    await h.cleanup()
+  }
+})
+
 test('a query that fails on a later page adds nothing, so the next press still finds every new PR', async () => {
   const h = await setup()
   try {
@@ -398,6 +422,8 @@ test('presses in flight together share one query, and the next press asks again'
     const first = getNew(h)
     await within(held.reached)
     const second = getNew(h)
+    // the second request reaches the server while the first still waits
+    await quiet()
     held.release()
     const answers = await Promise.all([first, second])
     assert.deepEqual(answers.map((answer) => answer.joined), [false, true])

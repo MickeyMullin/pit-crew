@@ -219,6 +219,8 @@ export type Cache = {
   writeWorkflows: (cycleId: number, snapshot: WorkflowsSnapshot) => void
   recordWorkflowsError: (cycleId: number, error: string, kind: CycleErrorKind) => void
   readWorkflows: (repo: string) => CachedWorkflows
+  // the numbers of every PR the cache holds for a repo, open or closed, as of this call
+  heldNumbers: (repo: string) => Set<number>
   // one PR as the cache last held it, open or closed; null when it holds none, or no longer does
   readPr: (repo: string, number: number) => CachedPr | null
   cycle: (id: number) => Cycle | null
@@ -821,6 +823,9 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     all('SELECT * FROM prs WHERE repo = $repo AND state = \'open\' ORDER BY updated_at DESC, number DESC', { repo })
       .map((row) => toPr(row, latest))
 
+  const heldNumbers = (repo: string): Set<number> =>
+    new Set(all('SELECT number FROM prs WHERE repo = $repo', { repo }).map((row) => int(row, 'number')))
+
   const readPr = (repo: string, number: number): CachedPr | null => {
     const row = get('SELECT * FROM prs WHERE repo = $repo AND number = $number', { repo, number })
     return row === undefined ? null : toPr(row, latestCycle(repo))
@@ -1321,6 +1326,7 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     beginRefresh,
     writePr,
     addPr,
+    heldNumbers,
     closePr,
     recordError,
     finishCycle,

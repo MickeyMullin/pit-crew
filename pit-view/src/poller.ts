@@ -722,8 +722,9 @@ export const createPoller = (options: PollerOptions): Poller => {
     try {
       // numbered before the read begins, so a cycle that started later and listed every open PR wins over this older answer
       const ticket = cache.beginRefresh()
-      // every page answers before anything is added, so a failure partway leaves the cache as it was and the next press finds them all again
-      const newest = await fetchNewPrs(gh, repo, (number) => cache.readPr(repo, number) !== null)
+      // the PRs held when the press began mark where the new ones end, so a newer PR another read writes between pages does not cut the walk short; addPr still refuses it. Every page answers before anything is added, so a failure partway leaves the cache as it was
+      const held = cache.heldNumbers(repo)
+      const newest = await fetchNewPrs(gh, repo, (number) => held.has(number))
       const fresh = newest.prs
       if (!stopped) {
         for (const pr of fresh) {

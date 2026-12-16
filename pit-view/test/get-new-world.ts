@@ -40,6 +40,8 @@ export type World = {
   failNewAfterFirst: boolean
   // while set, the next newest-created query, or the next first open page, waits at the gate
   holdNew: Gate | null
+  // while set, the next newest-created query for a page after the first waits at the gate
+  holdNewLater: Gate | null
   holdOpen: Gate | null
 }
 
@@ -51,6 +53,7 @@ export const createWorld = (): World => {
     failNew: null,
     failNewAfterFirst: false,
     holdNew: null,
+    holdNewLater: null,
     holdOpen: null,
     runner: fakeRunner(async (args) => {
       if (isQuery(args, 'NewPullRequests')) {
@@ -58,6 +61,11 @@ export const createWorld = (): World => {
         world.holdNew = null
         if (held !== null) await held.hold()
         const after = field(args, 'after')
+        const later = after === undefined ? null : world.holdNewLater
+        if (later !== null) {
+          world.holdNewLater = null
+          await later.hold()
+        }
         // fails every page while set, or only pages past the first while failNewAfterFirst is
         if (world.failNew !== null && (!world.failNewAfterFirst || after !== undefined)) return failed(world.failNew)
         const first = Number(field(args, 'first'))
