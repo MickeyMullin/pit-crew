@@ -1218,12 +1218,12 @@ test('a one-PR refresh takes the stack from GitHub\'s marker: a layer GitHub no 
     await filled(h)
     const { body: before } = await getJson<View>(`${h.base}/api/view`)
     assert.deepEqual([110, 111, 112].map((number) => rowIn(before, number)?.stack), [{ position: 1, size: 3 }, { position: 2, size: 3 }, { position: 3, size: 3 }])
-    assert.deepEqual([110, 111, 112].map((number) => rowIn(before, number)?.basedOn), [null, null, null])
+    assert.deepEqual([110, 111, 112].map((number) => rowIn(before, number)?.basedOn), [null, { number: 110, position: 2, size: 3 }, { number: 111, position: 3, size: 3 }])
     const stream = await openStream(h.base, 'client=tab-1&visible=false&paused=false')
     await send(`${h.base}/api/prs/111/refresh`, 'POST')
     await stream.patch()
     const done = await stream.patch()
-    // #111 is no longer marked: it is based on #110 now, and the layers GitHub still marks keep their numbers
+    // #111 is no longer marked: it is still based on #110, now with its chain's numbers, and the layers GitHub still marks keep theirs
     assert.deepEqual(done.rows.map((row) => [row.number, row.stack, row.basedOn]), [[111, null, { number: 110, position: 2, size: 3 }]])
     stream.close()
 

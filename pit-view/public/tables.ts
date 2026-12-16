@@ -107,8 +107,8 @@ const titleCell = (aliasShown: boolean) => (row: OpenRow, { view, terms, queryTe
     build: () => [h('span', { class: 'title-cell' },
       h('span', { class: 'title-text', 'data-hover': 'title' }, highlighted(row.title, terms, queryTerms)),
       row.stack === null ? null : chip(`stack ${row.stack.position}/${row.stack.size}`, 'gray', { class: 'chip chip-small tone-gray', title: 'Stacked PR: its position in the stack, as GitHub marks it' }),
-      // a PR GitHub does not mark as a stack but whose base is another open PR's branch: an indication that never says stack
-      row.basedOn === null ? null : basedOnChip(row.basedOn, view.repo),
+      // a PR whose base is another open PR's branch: an indication that never says stack, and that leaves the count to the stack chip on a PR GitHub marks
+      row.basedOn === null ? null : basedOnChip(row.basedOn, view.repo, row.stack !== null),
       hitsLine(hits, terms))],
   }
 }

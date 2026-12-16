@@ -27,7 +27,7 @@ export type Reviewer = PersonView & { state: ReviewerState, team?: true }
 export type Ticket = { system: string, label: string, url?: string }
 
 export type Stack = { position: number, size: number }
-// a PR that is based on another open PR's branch but that GitHub does not mark as a stack: number is the PR it is based on, and position and size are what the stack position and size would be if the chain of base branches were a stack. It is an indication only: no Review stack, no grouping, and no stack report
+// a PR whose base is another open PR's branch: number is the PR it is based on. For a PR GitHub does not mark as a stack, position and size are what the stack position and size would be if the chain of base branches were a stack; for one it marks, they are GitHub's own stack numbers. It is an indication only: no Review stack, no grouping, and no stack report
 export type BasedOn = { number: number, position: number, size: number }
 
 export type IssueKind = 'changesRequested' | 'conflicts' | 'behind' | 'ciFailing' | 'ciRunning' | 'ciCanceled' | 'ciNotRun' | 'blockedByGithub'
@@ -758,8 +758,8 @@ export const markedStackMembers = (prs: readonly (StackMark & Omit<BasePr, 'numb
   return members
 }
 
-// the indication for a PR whose base ref is another open PR's head ref and that GitHub does not mark (`marked` holds the ones it does). Recomputed over every open PR, since a PR's base may live on another page; a PR whose head is the default branch (a fork's main) never counts as a base. Walk base links down to a PR whose base is not an open PR's branch: that PR is position 1, and the chain's size is the number of PRs that reach it
-export const deriveBasedOn = (prs: readonly BasePr[], defaultBranch: string | null, marked: ReadonlyMap<number, unknown>): Map<number, BasedOn> => {
+// the indication for a PR whose base ref is another open PR's head ref. Recomputed over every open PR, since a PR's base may live on another page; a PR whose head is the default branch (a fork's main) never counts as a base. For a PR GitHub does not mark, walk base links down to a PR whose base is not an open PR's branch: that PR is position 1, and the chain's size is the number of PRs that reach it. A PR GitHub marks (`marked` holds the stacks it marks) takes its position and size from its marker instead, and the page prints only the PR it is based on beside its stack chip
+export const deriveBasedOn = (prs: readonly BasePr[], defaultBranch: string | null, marked: ReadonlyMap<number, Stack>): Map<number, BasedOn> => {
   const byHead = new Map<string, BasePr>()
   for (const pr of [...prs].sort((a, b) => a.number - b.number)) {
     if (pr.headRefName !== defaultBranch && !byHead.has(pr.headRefName)) byHead.set(pr.headRefName, pr)
@@ -791,8 +791,11 @@ export const deriveBasedOn = (prs: readonly BasePr[], defaultBranch: string | nu
   for (const pr of prs) {
     const place = placed.get(pr.number)
     const parent = parentOf(pr)
-    if (place === undefined || parent === undefined || marked.has(pr.number)) continue
-    basedOn.set(pr.number, { number: parent.number, position: place.position, size: sizes.get(place.root) ?? place.position })
+    if (place === undefined || parent === undefined) continue
+    const stack = marked.get(pr.number)
+    basedOn.set(pr.number, stack === undefined
+      ? { number: parent.number, position: place.position, size: sizes.get(place.root) ?? place.position }
+      : { number: parent.number, position: stack.position, size: stack.size })
   }
   return basedOn
 }
@@ -822,7 +825,7 @@ const prBase = (pr: RawOpenPr, ctx: DeriveContext, stacks: ReadonlyMap<number, S
   changedFiles: pr.changedFiles,
   tickets: deriveTickets(pr, isBotLogin(pr.author?.login, ctx.config), ctx.config),
   stack: stacks.get(pr.number) ?? null,
-  basedOn: stacks.has(pr.number) ? null : basedOn.get(pr.number) ?? null,
+  basedOn: basedOn.get(pr.number) ?? null,
   reviewers: reviewerPips(pr, ctx.config),
   issues,
   merge,
