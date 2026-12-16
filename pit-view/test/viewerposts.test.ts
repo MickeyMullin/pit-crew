@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { githubTablesVersion, openCache, schemaVersion } from '../src/cache.ts'
 import {
-  commentHeadLines, commentReviewedCommit, commentsPageSize, createGh, fetchNewPrs, fetchOpenPrs, fetchPr, newPrsQuery, openPrsQuery, singlePrQuery, viewerPosts,
+  commentHeadLines, commentReviewedCommit, commentsPageSize, createGh, reviewsPageSize, fetchNewPrs, fetchOpenPrs, fetchPr, newPrsQuery, openPrsQuery, singlePrQuery, viewerPosts,
 } from '../src/github.ts'
 import type { OpenPage, RawComment, RawOpenPr, RawReview, RawSentComment, SentOpenPr } from '../src/github.ts'
 import { scenario } from './fixtures/scenario.ts'
@@ -50,6 +50,7 @@ const pr = (over: Partial<PostsInput> = {}): PostsInput => ({
   url: prUrl,
   latestReviews: { nodes: [] },
   latestOpinionatedReviews: { nodes: [] },
+  submittedReviews: { totalCount: 0, nodes: [] },
   comments: { totalCount: 0, nodes: [] },
   ...over,
 })
@@ -60,6 +61,13 @@ test('the open list, the one-PR refresh, and Get new all ask for the newest 50 p
   assert.equal(commentsPageSize, 50)
   for (const query of [openPrsQuery, singlePrQuery, newPrsQuery]) {
     assert.match(query, /\bcomments\(last: 50\) \{ totalCount nodes \{ databaseId author \{ login \} createdAt url body \} \}/)
+  }
+})
+
+test('the open list, the one-PR refresh, and Get new all ask for the newest 50 submitted reviews, which keep what a re-request or a newer review drops from latestReviews', () => {
+  assert.equal(reviewsPageSize, 50)
+  for (const query of [openPrsQuery, singlePrQuery, newPrsQuery]) {
+    assert.match(query, /\bsubmittedReviews: reviews\(last: 50, states: \[APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED\]\) \{ totalCount nodes \{ databaseId author \{ login \} state submittedAt commit \{ oid \} \} \}/)
   }
 })
 
@@ -126,8 +134,37 @@ test('the viewer\'s posts: a review at its commit with its form, and a comment a
       { kind: 'comment', form: 'comment', commit: 'feed000', at: '2026-10-26T12:00:00Z', url: `${prUrl}#issuecomment-9001` },
       { kind: 'review', form: 'requestChanges', commit: head, at: '2026-10-26T13:00:00Z', url: `${prUrl}#pullrequestreview-7002` },
     ],
+    reviewsComplete: true,
     commentsComplete: true,
   })
+})
+
+test('a review a re-request dropped from latestReviews, and an earlier one a newer review replaced, are still the viewer\'s posts, each once', () => {
+  // the viewer commented at an older commit, then approved at the head; a re-request then dropped the viewer from latestReviews, and latestOpinionatedReviews keeps only the approval
+  const commented = review({ databaseId: 7020, state: 'COMMENTED', submittedAt: '2026-10-26T10:00:00Z', commit: { oid: older } })
+  const approved = review({ databaseId: 7021, state: 'APPROVED', submittedAt: '2026-10-26T12:00:00Z', commit: { oid: head } })
+  const theirs = review({ databaseId: 7022, author: { login: 'alex-mendez' }, state: 'COMMENTED', submittedAt: '2026-10-26T11:00:00Z' })
+  const result = viewerPosts(pr({
+    latestReviews: { nodes: [] },
+    latestOpinionatedReviews: { nodes: [approved] },
+    submittedReviews: { totalCount: 3, nodes: [commented, theirs, approved] },
+  }), viewer)
+  assert.deepEqual(result.posts.map((post) => [post.form, post.commit, post.url]), [
+    ['comment', older, `${prUrl}#pullrequestreview-7020`],
+    ['approve', head, `${prUrl}#pullrequestreview-7021`],
+  ])
+  assert.equal(result.reviewsComplete, true)
+  // a comment review alone, after a re-request, is in neither latest list and still a post
+  const only = viewerPosts(pr({ submittedReviews: { totalCount: 1, nodes: [commented] } }), viewer)
+  assert.deepEqual(only.posts.map((post) => post.form), ['comment'])
+})
+
+test('a PR with more submitted reviews than were read says its list may be missing an older review, and the latest lists still add the viewer\'s newest past them', () => {
+  const nodes = Array.from({ length: reviewsPageSize }, (_, index) => review({ databaseId: 7100 + index, author: { login: 'sam-tran' } }))
+  assert.equal(viewerPosts(pr({ submittedReviews: { totalCount: reviewsPageSize, nodes } }), viewer).reviewsComplete, true)
+  const beyond = viewerPosts(pr({ submittedReviews: { totalCount: reviewsPageSize + 2, nodes }, latestOpinionatedReviews: { nodes: [review({ databaseId: 7001 })] } }), viewer)
+  assert.equal(beyond.reviewsComplete, false)
+  assert.deepEqual(beyond.posts.map((post) => post.url), [`${prUrl}#pullrequestreview-7001`])
 })
 
 test('each review form is read, a pending review is no post, and a review in both latest lists counts once', () => {
@@ -164,14 +201,14 @@ test('a viewer\'s comment without a Reviewed commit line is a post at an unknown
   assert.equal(result.posts[0]?.commit, null)
 })
 
-test('a PR with more comments than were read says its list may be missing an older post; a row cached before version 27 reads as having none', () => {
+test('a PR with more comments than were read says its list may be missing an older post; a row cached before version 27 reads as having no comments and no submitted reviews', () => {
   const nodes = Array.from({ length: commentsPageSize }, (_, index) => kept({ databaseId: 9100 + index, author: { login: 'sam-tran' } }))
   const full = viewerPosts(pr({ comments: { totalCount: commentsPageSize, nodes } }), viewer)
   assert.equal(full.commentsComplete, true)
   const beyond = viewerPosts(pr({ comments: { totalCount: commentsPageSize + 3, nodes } }), viewer)
-  assert.deepEqual(beyond, { posts: [], commentsComplete: false })
-  const { comments: _, ...cachedBefore } = pr({ latestReviews: { nodes: [review()] } })
-  assert.deepEqual(viewerPosts(cachedBefore, viewer), { posts: [{ kind: 'review', form: 'approve', commit: head, at: '2026-10-26T11:00:00Z', url: `${prUrl}#pullrequestreview-7001` }], commentsComplete: true })
+  assert.deepEqual(beyond, { posts: [], reviewsComplete: true, commentsComplete: false })
+  const { comments: _, submittedReviews: __, ...cachedBefore } = pr({ latestReviews: { nodes: [review()] } })
+  assert.deepEqual(viewerPosts(cachedBefore, viewer), { posts: [{ kind: 'review', form: 'approve', commit: head, at: '2026-10-26T11:00:00Z', url: `${prUrl}#pullrequestreview-7001` }], reviewsComplete: true, commentsComplete: true })
 })
 
 // no body is kept
@@ -235,7 +272,7 @@ test('every read of the open-PR query drops each comment\'s body and keeps the c
 
 // the cache schema
 
-test('version 27 added the comments to the open-PR query, so a cache from version 26 has its cached PRs refetched and keeps its runs', async () => {
+test('version 27 added the submitted reviews and the comments to the open-PR query, so a cache from version 26 has its cached PRs refetched and keeps its runs', async () => {
   assert.equal(schemaVersion, 27)
   assert.equal(githubTablesVersion, 27)
   const { dir, cleanup } = await tempDir()

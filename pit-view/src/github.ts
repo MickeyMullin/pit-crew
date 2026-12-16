@@ -178,6 +178,8 @@ export type RawOpenPr = {
   recentCommits: { totalCount: number, nodes: RawRecentCommit[] }
   closingIssuesReferences: { nodes: RawIssueRef[] }
   timelineItems: { nodes: RawTimelineItem[] }
+  // the newest reviewsPageSize submitted reviews, oldest first, by anyone, kept whatever came after them: a re-request drops a reviewer from latestReviews and a newer review replaces an older one there, while this keeps both; totalCount is how many submitted reviews the PR has. A row cached before version 27 lacks the field, and that reads as having none
+  submittedReviews?: { totalCount: number, nodes: RawReview[] }
   // the newest commentsPageSize plain comments, oldest first, by anyone, each without its body; totalCount is how many the PR has. A row cached before version 27 lacks the field, and that reads as having none
   comments?: { totalCount: number, nodes: RawComment[] }
 }
@@ -366,6 +368,9 @@ const reviewerFields = '__typename ... on User { login } ... on Bot { login } ..
 const actorFields = '__typename login avatarUrl'
 const issueRefFields = 'closingIssuesReferences(first: 10) { nodes { number title url } }'
 
+// how many of a PR's submitted reviews the open-PR query reads: the newest 50. An older one is not seen unless latestReviews or latestOpinionatedReviews still hold it; viewerPosts says when that may have happened
+export const reviewsPageSize = 50
+
 // how many of a PR's plain comments the open-PR query reads: the newest 50. A comment older than those is not seen, so a post of the viewer's that 50 newer comments have pushed past reads as absent; viewerPosts says when that may have happened
 export const commentsPageSize = 50
 
@@ -381,6 +386,7 @@ userContentEdits(first: 1) { nodes { createdAt editor { login } } }
 reviewRequests(first: 50) { nodes { requestedReviewer { ${reviewerFields} } } }
 latestReviews(first: 50) { nodes { databaseId author { login } state submittedAt commit { oid } } }
 latestOpinionatedReviews(first: 50) { nodes { databaseId author { login } state submittedAt commit { oid } } }
+submittedReviews: reviews(last: ${reviewsPageSize}, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) { totalCount nodes { databaseId author { login } state submittedAt commit { oid } } }
 headCommit: commits(last: 1) {
   nodes {
     commit {
@@ -735,8 +741,8 @@ export type ViewerPost = {
   url: string | null
 }
 
-// the viewer's posts on one PR, oldest first. commentsComplete is false when the PR has more plain comments than were read (commentsPageSize), so an older post of the viewer's may be missing; a row cached without comments reads as having none, complete
-export type ViewerPosts = { posts: ViewerPost[], commentsComplete: boolean }
+// the viewer's posts on one PR, oldest first. reviewsComplete and commentsComplete are false when the PR has more submitted reviews (reviewsPageSize) or plain comments (commentsPageSize) than were read, so an older post of the viewer's may be missing; a row cached without either field reads as having none of it, complete
+export type ViewerPosts = { posts: ViewerPost[], reviewsComplete: boolean, commentsComplete: boolean }
 
 const reviewForms: Record<RawReviewState, ViewerPost['form'] | null> = {
   APPROVED: 'approve',
@@ -750,11 +756,12 @@ const reviewForms: Record<RawReviewState, ViewerPost['form'] | null> = {
 const sameLogin = (author: RawLogin | null, viewer: string): boolean =>
   author !== null && viewer !== '' && author.login.toLowerCase() === viewer.toLowerCase()
 
-// pure: reads the cached rows, never GitHub. Reviews come from latestReviews and latestOpinionatedReviews, which hold only the newest review per reviewer and the newest approval or change request, so an earlier review of the viewer's is not seen; one in both lists counts once. Comments come from the newest commentsPageSize; a comment by anyone else is never the viewer's post. Nothing here is stored
-export const viewerPosts = (pr: Pick<RawOpenPr, 'url' | 'latestReviews' | 'latestOpinionatedReviews' | 'comments'>, viewer: string): ViewerPosts => {
+// pure: reads the cached rows, never GitHub. Reviews come from the newest reviewsPageSize submitted reviews, which keep a review a re-request or a newer review dropped from latestReviews, and from latestReviews and latestOpinionatedReviews, which add the viewer's newest review and decision when they are older than those; a review in more than one counts once. Comments come from the newest commentsPageSize; a review or a comment by anyone else is never the viewer's post. Nothing here is stored
+export const viewerPosts = (pr: Pick<RawOpenPr, 'url' | 'latestReviews' | 'latestOpinionatedReviews' | 'submittedReviews' | 'comments'>, viewer: string): ViewerPosts => {
   const posts: ViewerPost[] = []
   const seen = new Set<string>()
-  for (const review of [...pr.latestReviews.nodes, ...pr.latestOpinionatedReviews.nodes]) {
+  const submitted = pr.submittedReviews ?? { totalCount: 0, nodes: [] }
+  for (const review of [...submitted.nodes, ...pr.latestReviews.nodes, ...pr.latestOpinionatedReviews.nodes]) {
     const form = reviewForms[review.state]
     if (form === null || review.submittedAt === null || !sameLogin(review.author, viewer)) continue
     const key = review.databaseId == null ? `${review.state}:${review.submittedAt}:${review.commit?.oid ?? ''}` : String(review.databaseId)
@@ -774,7 +781,7 @@ export const viewerPosts = (pr: Pick<RawOpenPr, 'url' | 'latestReviews' | 'lates
     posts.push({ kind: 'comment', form: 'comment', commit: comment.reviewedCommit, at: comment.createdAt, url: comment.url })
   }
   posts.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-  return { posts, commentsComplete: comments.totalCount <= comments.nodes.length }
+  return { posts, reviewsComplete: submitted.totalCount <= submitted.nodes.length, commentsComplete: comments.totalCount <= comments.nodes.length }
 }
 
 const splitRepo = (repo: string): { owner: string, name: string } => {
