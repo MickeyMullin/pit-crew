@@ -116,7 +116,7 @@ test('a store opened over old rows plans its timer from the oldest left', () => 
   notifications.close()
 })
 
-test('a version 22 cache gains the notifications table in place: its PRs and runs stay, and what is stored survives a restart and a rebuild', async () => {
+test('a version 22 cache gains the notifications table, its PRs refetched since version 27 changed what a row holds, and what is stored survives a restart and a rebuild', async () => {
   const { dir, cleanup } = await tempDir()
   try {
     const path = join(dir, 'cache.sqlite')
@@ -129,9 +129,10 @@ test('a version 22 cache gains the notifications table in place: its PRs and run
     old.close()
     // version 23 added the table; any later version keeps it
     assert.ok(schemaVersion >= 23)
-    assert.equal(githubTablesVersion, 21)
+    assert.equal(githubTablesVersion, 27)
     const cache = openCache({ path, clock: time.clock })
-    assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM prs').get()?.n), 1)
+    // version 27 changed what the GitHub tables hold, so a cache from version 22 refetches its PRs; the notifications table is not one of them
+    assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM prs').get()?.n), 0)
     assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, String(schemaVersion))
     openNotifications({ db: cache.db, clock: time.clock }).record(event())
     // an older cache still has its GitHub tables rebuilt, and the notifications are not one of them
