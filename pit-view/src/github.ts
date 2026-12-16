@@ -672,17 +672,12 @@ export const searchTime = (iso: string): string =>
 export const closedSearchQuery = (repo: string, from: string, to: string): string =>
   `repo:${repo} is:pr is:closed closed:${searchTime(from)}..${searchTime(to)}`
 
-// one search covering both Closed ranges; from is the start of Yesterday (Monday rule
-// included) and to is now; resolves once every search page has arrived
-export const fetchClosedPrs = async (
-  gh: Gh,
-  repo: string,
-  from: string,
-  to: string,
-  { pageSize = 100 }: FetchOptions = {},
-): Promise<ClosedResult> => {
-  splitRepo(repo)
-  const query = closedSearchQuery(repo, from, to)
+// the Closed section's own dates: from may be empty for no lower bound. GitHub returns at most 1000 results for a search and has no sort by closing time, so the most recently updated come first, which for closed PRs is close to the most recently closed
+export const closedRangeSearchQuery = (repo: string, from: string, to: string): string =>
+  `repo:${repo} is:pr is:closed closed:${from === '' ? '<=' : `${searchTime(from)}..`}${searchTime(to)} sort:updated-desc`
+
+// every page of one closed search, in order
+const searchClosed = async (gh: Gh, query: string, pageSize: number): Promise<RawClosedResponse[]> => {
   const raw: RawClosedResponse[] = []
   let after: string | null = null
   for (;;) {
@@ -695,7 +690,37 @@ export const fetchClosedPrs = async (
     }
     after = pageInfo.endCursor
   }
-  // search nodes for non-PR results come back empty; keep only PRs
-  const prs = raw.flatMap((response) => response.data.search.nodes).filter((node) => typeof node.number === 'number')
-  return { query, from, to, prs, raw }
+  return raw
+}
+
+// search nodes for non-PR results come back empty; keep only PRs
+const closedNodes = (raw: readonly RawClosedResponse[]): RawClosedPr[] =>
+  raw.flatMap((response) => response.data.search.nodes).filter((node) => typeof node.number === 'number')
+
+// one search covering both Closed ranges; from is the start of Yesterday (Monday rule
+// included) and to is now; resolves once every search page has arrived
+export const fetchClosedPrs = async (
+  gh: Gh,
+  repo: string,
+  from: string,
+  to: string,
+  { pageSize = 100 }: FetchOptions = {},
+): Promise<ClosedResult> => {
+  splitRepo(repo)
+  const query = closedSearchQuery(repo, from, to)
+  const raw = await searchClosed(gh, query, pageSize)
+  return { query, from, to, prs: closedNodes(raw), raw }
+}
+
+// the PRs closed in the Closed section's own dates, read on request and stored nowhere; total is how many GitHub counted, which is more than prs holds once it passes GitHub's 1000-result limit
+export const fetchClosedRange = async (
+  gh: Gh,
+  repo: string,
+  from: string,
+  to: string,
+  { pageSize = 100 }: FetchOptions = {},
+): Promise<{ prs: RawClosedPr[], total: number }> => {
+  splitRepo(repo)
+  const raw = await searchClosed(gh, closedRangeSearchQuery(repo, from, to), pageSize)
+  return { prs: closedNodes(raw), total: raw[0]?.data.search.issueCount ?? 0 }
 }

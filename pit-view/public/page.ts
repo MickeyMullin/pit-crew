@@ -1,8 +1,11 @@
 // public/page.ts
 // the page's controls and its feed: the actions every control calls, the view and the patches taken in order, and the draw that follows each; public/app.ts creates it and adds the browser around it (the stream, the drawers, focus and scroll), and a test drives the same wiring on the fake document
 import type { Patch, View } from '../src/poller.ts'
+import type { ClosedAnswer } from '../src/derive.ts'
+import { customFor, editDates, resolveChoice } from './closed.ts'
+import type { CustomClosed } from './closed.ts'
 import { clearFilters, cycleSort, pressTile, setClosedRange, setFilter, setGrouped, setPageSearch, toggleSection } from './filters.ts'
-import type { ClosedRangeKey, Controls, Filters, TileKey } from './filters.ts'
+import type { ClosedDates, ClosedRangeKey, Controls, Filters, TileKey } from './filters.ts'
 import { shownCounts } from './pagesearch.ts'
 import { closedRangeOf, render } from './render.ts'
 import type { Actions, Settings, UiState } from './render.ts'
@@ -19,6 +22,8 @@ export type PageOptions = {
   around: () => (view: View) => void
   // a step found a gap in the patches: the view is fetched again
   refetch: () => void
+  // reads the Closed section's own dates (GET /api/closed); without it, dates other than Today's and Yesterday's stay loading
+  fetchClosed?: (dates: ClosedDates) => Promise<{ ok: true, answer: ClosedAnswer } | { ok: false, error: string }>
 }
 
 // what the tables and filter bars call, and the header's page search
@@ -29,6 +34,8 @@ export type Page = {
   view: () => View | null
   actions: PageActions
   draw: () => void
+  // the read of the Closed section's own dates, or null
+  custom: () => CustomClosed | null
   // the answer to /api/view
   takeView: (view: View) => void
   // a patch from the event stream, in the order it arrived
@@ -40,25 +47,72 @@ export type Page = {
 export const createPage = (options: PageOptions): Page => {
   const { ui } = options
   let feed = emptyFeed()
+  // the Closed section's own dates as last read; asked numbers each read, so only the newest one's answer is kept
+  let custom: CustomClosed | null = null
+  let asked = 0
+  // when the closed search the view holds was fetched, so a new one re-reads dates that reach today
+  let closedFetched: string | null = null
 
   const draw = (): void => {
     const view = feed.view
     if (view === null) return
     const after = options.around()
-    render({ view, ui, settings: options.settings(), nowMs: options.nowMs() }, actions)
+    render({ view, ui, settings: options.settings(), nowMs: options.nowMs(), custom }, actions)
     after(view)
+  }
+
+  // reads the viewer's own dates when the section shows them and has not read them for this repository, or again when asked
+  // to; a read again keeps the rows it has until it answers, and a read for other dates shows the table loading
+  const readCustom = (again: boolean): void => {
+    const view = feed.view
+    const fetchClosed = options.fetchClosed
+    if (view === null || fetchClosed === undefined) return
+    const resolved = resolveChoice(view.closed, ui.closedRange)
+    if (resolved.key !== 'custom') return
+    const { dates } = resolved
+    const held = customFor(custom, view.repo, dates)
+    if (held !== null && !again) return
+    asked += 1
+    const ticket = asked
+    if (held === null) custom = { repo: view.repo, dates, state: 'loading', answer: null, error: null }
+    const repo = view.repo
+    void fetchClosed(dates).then((result) => {
+      if (ticket !== asked) return
+      custom = result.ok
+        ? { repo: result.answer.repo, dates, state: 'ready', answer: result.answer, error: null }
+        : { repo, dates, state: 'failed', answer: null, error: result.error }
+      draw()
+    })
+  }
+
+  // a new closed search re-reads dates that reach today, since a PR may have closed since they were read
+  const followCycle = (): void => {
+    const view = feed.view
+    if (view === null) return
+    const fetched = view.sync.sections.closed.fetchedAt
+    if (fetched === closedFetched) return
+    closedFetched = fetched
+    const resolved = resolveChoice(view.closed, ui.closedRange)
+    if (resolved.key === 'custom' && (resolved.dates.to === '' || resolved.dates.to >= view.closed.today.fromDay)) readCustom(true)
   }
 
   // a reducer from filters.ts applied to this page's controls, then a redraw
   const update = (next: Controls): void => {
     Object.assign(ui, next)
+    readCustom(false)
     draw()
   }
 
   const actions: PageActions = {
     pressTile: (tile: TileKey): void => update(pressTile(ui, tile)),
-    // switches locally between the two cached ranges; releases a tile only when the range changes
+    // switches locally between the two cached ranges, filling the date fields with their days; releases a tile only when the range changes
     setRange: (range: ClosedRangeKey): void => update(setClosedRange(ui, range)),
+    // a date field changed: the range becomes the dates the two fields hold, read from the server unless they are Today's or Yesterday's days. A date before 1970, which a year being typed digit by digit passes through, changes nothing
+    setDate: (field: 'from' | 'to', value: string): void => {
+      const view = feed.view
+      if (view === null || (value !== '' && !(/^\d{4}-\d{2}-\d{2}$/.test(value) && value >= '1970-01-01'))) return
+      update(setClosedRange(ui, editDates(resolveChoice(view.closed, ui.closedRange).dates, field, value)))
+    },
     setQuery: (table: TableKey, query: string): void => update(setFilter(ui, table, { query })),
     // the select's options come from filters.ts, so its value is one of that field's own
     setSelect: (table: TableKey, field: string, value: string): void => update(setFilter(ui, table, { [field]: value } as Partial<Filters[TableKey]>)),
@@ -70,7 +124,7 @@ export const createPage = (options: PageOptions): Page => {
     // the page search follows the view it was typed against, so sections open for what it finds now
     setPageSearch: (query: string): void => {
       const view = feed.view
-      const counts = view === null ? { mine: 0, others: 0, closed: 0 } : shownCounts(view, closedRangeOf(view, ui), ui.filters, query)
+      const counts = view === null ? { mine: 0, others: 0, closed: 0 } : shownCounts(view, closedRangeOf(view, ui, custom), ui.filters, query)
       update(setPageSearch(ui, query, counts))
     },
     toggleSection: (table: TableKey): void => update(toggleSection(ui, table)),
@@ -84,12 +138,18 @@ export const createPage = (options: PageOptions): Page => {
 
   const take = (step: FeedStep): void => {
     feed = step.feed
-    if (step.render) draw()
+    if (step.render) {
+      // a view of another repository reads the dates again for it, and a new closed search re-reads dates that reach today
+      readCustom(false)
+      followCycle()
+      draw()
+    }
     if (step.refetch) options.refetch()
   }
 
   return {
     view: () => feed.view,
+    custom: () => custom,
     actions,
     draw,
     takeView: (view) => take(receiveView(feed, view)),

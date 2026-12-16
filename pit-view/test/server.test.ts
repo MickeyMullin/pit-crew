@@ -1482,6 +1482,89 @@ for (const [name, reviewed, button] of [['stale', '0123abc', 'Re-review'], ['cur
   })
 }
 
+// the Closed section's own dates (section 3, HTTP API, GET /api/closed)
+const closedSearches = (fake: FakeRunner): string[] =>
+  githubCalls(fake).filter((call) => (field(call.args, 'query') ?? '').includes('query ClosedPullRequests')).map((call) => field(call.args, 'q') ?? '')
+
+type ClosedAnswerBody = { repo: string, range: { from: string, to: string, fromDay: string, toDay: string, rows: { number: number, closedAt: string }[] }, total: number, limited: boolean, source: string, fetchedAt: string }
+
+test('GET /api/closed answers dates inside the cached closed search from it, asking GitHub nothing', async () => {
+  const runner = fixtureRunner()
+  const h = await setup({ runner })
+  try {
+    await filled(h)
+    const searches = closedSearches(runner).length
+    // Saturday and Sunday in New York: 02:30 Saturday through 22:30 Sunday local
+    const weekend = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-24&to=2026-10-25`)
+    assert.equal(weekend.status, 200)
+    assert.deepEqual([weekend.body.source, weekend.body.repo, weekend.body.limited], ['cache', scenario.repo, false])
+    assert.deepEqual([weekend.body.range.from, weekend.body.range.to, weekend.body.range.fromDay, weekend.body.range.toDay], ['2026-10-24T04:00:00Z', '2026-10-26T04:00:00Z', '2026-10-24', '2026-10-25'])
+    assert.deepEqual(weekend.body.range.rows.map((row) => row.closedAt), ['2026-10-26T02:30:00Z', '2026-10-25T21:53:00Z', '2026-10-24T06:30:00Z'])
+    // since Friday, with no end, runs to now and holds every cached row, newest first
+    const since = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-23&to=`)
+    assert.deepEqual([since.body.source, since.body.range.to, since.body.range.toDay, since.body.range.rows.length], ['cache', scenario.now, '', 8])
+    // a range that starts after today is empty, and still asks nothing
+    const ahead = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-11-02&to=2026-11-03`)
+    assert.deepEqual([ahead.body.range.rows.length, ahead.body.total], [0, 0])
+    assert.equal(closedSearches(runner).length, searches)
+    // two days on with no cycle since, the cached search still answers what ended before it was made, but not days after it, which it knows nothing of
+    h.time.advance(2 * 24 * 60 * 60_000)
+    assert.equal((await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-24&to=2026-10-25`)).body.source, 'cache')
+    assert.equal(closedSearches(runner).length, searches)
+    const after = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-24&to=2026-10-28`)
+    assert.equal(after.body.source, 'github')
+    assert.equal(closedSearches(runner).length, searches + 1)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('GET /api/closed searches GitHub for dates the cached search does not cover, keeps only PRs closed inside them, and stores nothing', async () => {
+  const runner = fixtureRunner()
+  const h = await setup({ runner })
+  try {
+    await filled(h)
+    const searches = closedSearches(runner).length
+    const before = (await getJson<View>(`${h.base}/api/view`)).body.closed
+    const earlier = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-01&to=2026-10-23`)
+    assert.equal(earlier.status, 200)
+    assert.deepEqual(closedSearches(runner).slice(searches), [`repo:${scenario.repo} is:pr is:closed closed:2026-10-01T04:00:00+00:00..2026-10-24T04:00:00+00:00 sort:updated-desc`])
+    assert.equal(earlier.body.source, 'github')
+    // the fixture answers every search with the same eight PRs; only Friday's three fall inside these dates
+    assert.deepEqual(earlier.body.range.rows.map((row) => row.closedAt), ['2026-10-23T19:40:00Z', '2026-10-23T15:12:00Z', '2026-10-23T09:00:00Z'])
+    assert.equal(earlier.body.limited, false)
+    // no lower bound searches up to the end of the last day
+    const through = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?to=2026-10-20`)
+    assert.deepEqual([through.body.range.from, through.body.range.fromDay, through.body.range.rows.length], ['', '', 0])
+    assert.equal(closedSearches(runner).at(-1), `repo:${scenario.repo} is:pr is:closed closed:<=2026-10-21T04:00:00+00:00 sort:updated-desc`)
+    // and neither changed the view's Today and Yesterday
+    assert.deepEqual((await getJson<View>(`${h.base}/api/view`)).body.closed, before)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('GET /api/closed refuses dates it cannot read, and says so when GitHub\'s search fails', async () => {
+  let failing = false
+  const base = fixtureRunner()
+  const runner = fakeRunner(async (args) => failing && (field(args, 'query') ?? '').includes('query ClosedPullRequests') ? failed('HTTP 502: Bad Gateway') : base.runner(args))
+  const h = await setup({ runner })
+  try {
+    await filled(h)
+    for (const query of ['from=2026-02-30', 'to=26-10-01', 'from=1969-12-31', 'from=2026-10-25&to=2026-10-24']) {
+      const refused = await getJson<{ error: string }>(`${h.base}/api/closed?${query}`)
+      assert.equal(refused.status, 400, query)
+      assert.match(refused.body.error, /YYYY-MM-DD|after/, query)
+    }
+    failing = true
+    const down = await getJson<{ error: string }>(`${h.base}/api/closed?from=2026-09-01&to=2026-09-30`)
+    assert.equal(down.status, 502)
+    assert.match(down.body.error, /^GitHub's search failed: /)
+  } finally {
+    await h.cleanup()
+  }
+})
+
 // the read-only drawer on a Closed row (section 8, Drawer, Closed PRs): what the server still says of a PR that closed, and that it still refuses every action on it
 
 test('GET /api/prs/<n>/last answers what the cache last held of a closed PR, its review, CI, and merge readings, and asks GitHub nothing', async () => {

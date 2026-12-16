@@ -134,9 +134,9 @@ export const rowFreshness = (row: Pick<OpenRow, 'freshness'>, sync: Pick<Sync, '
   return row.freshness.state
 }
 
-// a Closed row of either range, whichever the table shows
-export const findClosedRow = (view: { closed: ClosedView }, number: number): ClosedRow | undefined =>
-  [...view.closed.today.rows, ...view.closed.yesterday.rows].find((row) => row.number === number)
+// a Closed row of either range, whichever the table shows, or of the viewer's own dates as last read
+export const findClosedRow = (view: { closed: ClosedView }, number: number, custom: { answer: { range: { rows: readonly ClosedRow[] } } | null } | null = null): ClosedRow | undefined =>
+  [...view.closed.today.rows, ...view.closed.yesterday.rows, ...custom?.answer?.range.rows ?? []].find((row) => row.number === number)
 
 export const findOpenRow = (view: View, number: number): OpenRow | undefined =>
   openRows(view).find((row) => row.number === number)

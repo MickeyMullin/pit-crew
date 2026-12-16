@@ -137,6 +137,9 @@ export type ClosedRow = {
 export type ClosedRange = Range & { rows: ClosedRow[] }
 export type ClosedView = { today: ClosedRange, yesterday: ClosedRange }
 
+// GET /api/closed: the Closed section's own dates. limited is true when GitHub counted more PRs in the range (total) than its search returns, which stops at 1000; source says where the rows came from: the cached closed search, a GitHub search just made, or neither, for a range that starts after it ends
+export type ClosedAnswer = { repo: string, range: ClosedRange, total: number, limited: boolean, source: 'cache' | 'github' | 'none', fetchedAt: string }
+
 export type Tiles = {
   yourMove: number
   mineChangesRequested: number

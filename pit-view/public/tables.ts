@@ -5,13 +5,13 @@ import type { View } from '../src/poller.ts'
 import { showsMerge, showsReReview } from './agent.ts'
 import { agentCellNodes, agentCellSig } from './agentcell.ts'
 import { avatar, basedOnChip, chip, icons, issueChip, mergeChip, pip, ticketChip } from './cells.ts'
-import { closedTally, hasTickets } from './closed.ts'
+import { closedTally, hasTickets, showsDate, whenText } from './closed.ts'
 import { copilotNote, copilotRequestsChanges } from './copilot.ts'
 import { h, newTab, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import { closedSortValues, mineSortValues, othersSortValues, shownSelfReview } from './filters.ts'
 import type { Sort, SortValue } from './filters.ts'
-import { formatAge, formatClock, plural, shortSha } from './format.ts'
+import { formatAge, plural, shortSha } from './format.ts'
 import { hiddenHits, highlighted, hitsLine } from './pagesearch.ts'
 import { activityHref, changesRequestedHref, reReviewHref } from './anchors.ts'
 import { safeHref } from './safeurl.ts'
@@ -288,10 +288,11 @@ export const closedColumns = (range: ClosedRange): Column<ClosedRow>[] => [
   {
     key: 'when',
     label: 'When',
-    width: '112px',
+    // a range of days that shows the date needs room for it, the year included
+    width: showsDate(range) ? '176px' : '112px',
     sort: closedSortValues.when,
-    cell: (row) => {
-      const when = formatClock(row.closedAt, range.isMondayRule)
+    cell: (row, { nowMs }) => {
+      const when = whenText(row.closedAt, range, nowMs)
       return { sig: when, build: () => [h('time', { class: 'mono small', datetime: row.closedAt }, when)] }
     },
   },

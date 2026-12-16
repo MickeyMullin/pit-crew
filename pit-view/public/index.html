@@ -153,6 +153,13 @@
         </button>
       </h2>
       <div id="closed-range" class="segmented" role="group" aria-label="Closed range"></div>
+      <div id="closed-dates" class="closed-dates" role="group" aria-label="Closed dates">
+        <label class="date-field" for="closed-from">From</label>
+        <input id="closed-from" class="date-input" type="date" min="1970-01-01" aria-describedby="closed-dates-hint">
+        <label class="date-field" for="closed-to">To</label>
+        <input id="closed-to" class="date-input" type="date" min="1970-01-01" aria-describedby="closed-dates-hint">
+        <span id="closed-dates-hint" class="sr-only">Leave a date empty for no limit on that side.</span>
+      </div>
       <span id="closed-count" class="section-count"></span>
       <span id="closed-fresh" class="section-fresh"></span>
     </div>

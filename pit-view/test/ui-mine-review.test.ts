@@ -109,7 +109,7 @@ test('the Mine table has no Self-review column and its header row matches its co
   assert.deepEqual(othersColumns(true).map((column) => [column.key, column.width]), [
     ['author', '128px'], ['pr', '72px'], ['title', 'auto'], ['review', '200px'], ['issues', '180px'], ['activity', '176px'], ['merge', '120px'], ['agent', '196px'], ['refresh', '52px'],
   ])
-  const range = { label: 'Today', from: scenario.todayFrom, to: scenario.now, isMondayRule: false, rows: [] }
+  const range = { label: 'Today', from: scenario.todayFrom, to: scenario.now, fromDay: '2026-10-26', toDay: '2026-10-26', isMondayRule: false, rows: [] }
   assert.deepEqual(closedColumns(range).map((column) => column.key), ['outcome', 'pr', 'title', 'author', 'closedBy', 'when'])
   assert.equal('selfReview' in mineSortValues, false)
 

@@ -21,9 +21,11 @@ import { createClients, keepsSchedule } from './clients.ts'
 import type { ClientState, Clients } from './clients.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
-import { commandRunner, createGh, fetchViewerLogin } from './github.ts'
-import type { Runner, WriteLimits } from './github.ts'
-import { deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
+import { commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError } from './github.ts'
+import type { RawClosedPr, Runner, WriteLimits } from './github.ts'
+import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
+import type { ClosedAnswer } from './derive.ts'
+import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
 import { chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
 import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, Spawn, StartChoice, StartKind } from './launcher.ts'
 import { modelsSaveProblem, modelsView } from './models.ts'
@@ -940,6 +942,45 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     json(res, 200, { last: held === null ? null : deriveLastReadings(held.pr, held.lastSeenAt, config, cache.readView(config.repo).defaultBranch) })
   }
 
+  // the Closed section's own dates (section 3 of DESIGN.md, HTTP API): from and to are YYYY-MM-DD, either empty for no bound. A range the cached closed search covers is answered from it, asking GitHub nothing; any other is one search, stored nowhere
+  const serveClosed = async (res: ServerResponse, url: URL): Promise<void> => {
+    const config = effective()
+    const fromDay = url.searchParams.get('from') ?? ''
+    const toDay = url.searchParams.get('to') ?? ''
+    for (const day of [fromDay, toDay]) {
+      if (day !== '' && parseDayKey(day) === null) throw new HttpError(400, 'from and to are dates written YYYY-MM-DD, or empty for no bound')
+    }
+    if (fromDay !== '' && toDay !== '' && fromDay > toDay) throw new HttpError(400, 'from is after to')
+    const days = { todayStartsAt: config.todayStartsAt, timeZone: options.timeZone }
+    const range = dayRange(fromDay, toDay, clock, days)
+    const start = range.from === '' ? null : Date.parse(range.from)
+    const end = Date.parse(range.to)
+    const inRange = (closedAt: string): boolean => (start === null || Date.parse(closedAt) >= start) && Date.parse(closedAt) < end
+    const answer = (prs: readonly RawClosedPr[], total: number, source: ClosedAnswer['source'], fetchedAt: string): void => {
+      const rows = prs.filter((pr) => inRange(pr.closedAt)).map((pr) => deriveClosedRow(pr, config)).sort((a, b) => Date.parse(b.closedAt) - Date.parse(a.closedAt))
+      json(res, 200, { repo: config.repo, range: { ...range, rows }, total: Math.max(total, rows.length), limited: total > prs.length, source, fetchedAt } satisfies ClosedAnswer)
+    }
+    // the cached search answers a range it covers whole, or one that begins inside it while it is the current day's search, which the view's Today shows as it is too; an older search knows nothing of what closed after it, so it answers only what ended before it was made
+    const cached = cache.readView(config.repo).closed
+    const current = cached !== null && Date.parse(cached.result.from) >= Date.parse(closedSearchWindow(clock, days).from)
+    if (cached !== null && start !== null && start >= Date.parse(cached.result.from) && (current || end <= Date.parse(cached.result.to))) {
+      const prs = cached.result.prs.filter((pr) => inRange(pr.closedAt))
+      answer(prs, prs.length, 'cache', cached.fetchedAt)
+      return
+    }
+    if (start !== null && start >= end) {
+      answer([], 0, 'none', iso(clock.now()))
+      return
+    }
+    try {
+      const found = await fetchClosedRange(gh, config.repo, range.from, range.to, { pageSize: options.pageSize })
+      answer(found.prs, found.total, 'github', iso(clock.now()))
+    } catch (error) {
+      if (error instanceof GhError) throw new HttpError(502, `GitHub's search failed: ${error.message}`)
+      throw error
+    }
+  }
+
   // one report as rendered HTML and as raw Markdown; never anything outside reportsDir
   const serveReport = async (res: ServerResponse, encoded: string): Promise<void> => {
     let name: string
@@ -1244,6 +1285,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     { method: 'GET', pattern: /^\/api\/prs\/([^/]+)\/runs$/, handle: (_req, res, _url, match) => json(res, 200, cache.runsFor(effective().repo, prNumber(match[1] ?? '')).map(runView)) },
     { method: 'GET', pattern: /^\/api\/prs\/([^/]+)\/reports$/, handle: (_req, res, _url, match) => listReportsFor(res, match[1] ?? '') },
     { method: 'GET', pattern: /^\/api\/prs\/([^/]+)\/last$/, handle: (_req, res, _url, match) => serveLast(res, match[1] ?? '') },
+    { method: 'GET', pattern: /^\/api\/closed$/, handle: (_req, res, url) => serveClosed(res, url) },
     { method: 'GET', pattern: /^\/api\/reports\/([^/]+)$/, handle: (_req, res, _url, match) => serveReport(res, match[1] ?? '') },
     { method: 'POST', pattern: /^\/api\/runs\/([^/]+)\/stop$/, handle: (req, res, _url, match) => stopRun(req, res, match[1] ?? '') },
     { method: 'POST', pattern: /^\/api\/runs\/([^/]+)\/reread$/, handle: (req, res, _url, match) => rereadRun(req, res, match[1] ?? '') },

@@ -42,10 +42,16 @@ export type TileKey = 'yourMove' | 'mineChangesRequested' | 'mineReadyToMerge' |
 
 export type ClosedRangeKey = 'today' | 'yesterday'
 
+// the Closed section's own dates, each YYYY-MM-DD or empty for no bound on that side
+export type ClosedDates = { from: string, to: string }
+
+// what the Closed section shows: Today or Yesterday, which follow the day as it turns, or dates the viewer picked
+export type ClosedChoice = ClosedRangeKey | ClosedDates
+
 // the controls the tiles, filter bars and headers change; all in memory, so a reload starts clean
 export type Controls = {
   expanded: Record<TableKey, boolean>
-  closedRange: ClosedRangeKey
+  closedRange: ClosedChoice
   filters: Filters
   sort: Record<TableKey, Sort>
   grouped: { mine: boolean, others: boolean }
@@ -377,9 +383,12 @@ export const clearFilters = (controls: Controls, table: TableKey): Controls => (
   filters: { ...controls.filters, [table]: noFilters()[table] },
 })
 
+const sameChoice = (a: ClosedChoice, b: ClosedChoice): boolean =>
+  typeof a === 'string' || typeof b === 'string' ? a === b : a.from === b.from && a.to === b.to
+
 // the Closed range is the Closed tile's filter, so changing it by hand releases a tile too
-export const setClosedRange = (controls: Controls, range: ClosedRangeKey): Controls =>
-  range === controls.closedRange ? controls : { ...controls, closedRange: range, tile: null }
+export const setClosedRange = (controls: Controls, range: ClosedChoice): Controls =>
+  sameChoice(range, controls.closedRange) ? controls : { ...controls, closedRange: range, tile: null }
 
 // sorting, grouping and collapsing are not filters: the tile stays
 export const cycleSort = (controls: Controls, table: TableKey, key: string): Controls => ({

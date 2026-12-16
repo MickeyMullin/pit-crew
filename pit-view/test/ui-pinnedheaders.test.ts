@@ -71,7 +71,7 @@ test('a control focused in a row lands below the pinned header too', async () =>
   assert.match(block, /\.prs tbody,\n\s+\.prs tbody \* \{\n\s+scroll-margin-top: calc\(var\(--header-height, 56px\) \+ 44px\);/)
 })
 
-const range: ClosedRange = { label: 'Today', from: '2026-10-26T04:00:00Z', to: '2026-10-26T14:05:38Z', isMondayRule: false, rows: [] }
+const range: ClosedRange = { label: 'Today', from: '2026-10-26T04:00:00Z', to: '2026-10-26T14:05:38Z', fromDay: '2026-10-26', toDay: '2026-10-26', isMondayRule: false, rows: [] }
 
 const tables: [TableKey, Column<never>[]][] = [
   ['mine', mineColumns(true) as unknown as Column<never>[]],

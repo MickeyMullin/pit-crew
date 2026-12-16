@@ -205,7 +205,7 @@ test('every column has a sort key except the phase 2 agent column and the traili
   // the refresh column is last, so revealing its button never moves another column
   assert.equal(mineColumns(true).at(-1)?.key, 'refresh')
   assert.equal(othersColumns(false).at(-1)?.key, 'refresh')
-  const range = { label: 'Today', isMondayRule: false, from: scenario.todayFrom, to: scenario.now, rows: [] }
+  const range = { label: 'Today', isMondayRule: false, from: scenario.todayFrom, to: scenario.now, fromDay: '2026-10-26', toDay: '2026-10-26', rows: [] }
   assert.deepEqual(unsorted(closedColumns(range)), [])
 })
 

@@ -49,7 +49,7 @@ export const setTimeFormat = (format: TimeFormat): void => {
 // anything but 24h is the 12 hour default, as for a config that predates the setting
 export const parseTimeFormat = (value: unknown): TimeFormat => value === '24h' ? '24h' : '12h'
 
-type DateStyle = 'clock' | 'weekdayClock' | 'day'
+type DateStyle = 'clock' | 'weekdayClock' | 'dayClock' | 'yearDayClock' | 'day'
 
 const clockOptions = (): Intl.DateTimeFormatOptions =>
   timeFormat === '24h' ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } : { hour: 'numeric', minute: '2-digit', hourCycle: 'h12' }
@@ -60,6 +60,10 @@ const styleOptions = (style: DateStyle): Intl.DateTimeFormatOptions => {
       return clockOptions()
     case 'weekdayClock':
       return { weekday: 'short', ...clockOptions() }
+    case 'dayClock':
+      return { month: 'short', day: 'numeric', ...clockOptions() }
+    case 'yearDayClock':
+      return { year: 'numeric', month: 'short', day: 'numeric', ...clockOptions() }
     default:
       return { weekday: 'short', month: 'short', day: 'numeric' }
   }
@@ -98,6 +102,16 @@ export const formatWallClock = (hhmm: string): string => {
 // "Mon Oct 26"
 export const formatDay = (at: Instant, timeZone?: string): string =>
   formatOf('day', timeZone).format(dateOf(at)).replace(',', '')
+
+// a calendar day held as YYYY-MM-DD, which names no zone: "Mon Oct 26"; text in any other shape is returned as it is
+export const formatDayKey = (key: string): string => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key)
+  return match === null ? key : formatDay(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12), 'UTC')
+}
+
+// a time on a day that may be any day: "Oct 20, 5:53 PM", with the year when it is not the current one ("Oct 20, 2025, 5:53 PM")
+export const formatDayClock = (at: Instant, nowMs: number, timeZone?: string): string =>
+  formatOf(localDateKey(at, timeZone).slice(0, 4) === localDateKey(nowMs, timeZone).slice(0, 4) ? 'dayClock' : 'yearDayClock', timeZone).format(dateOf(at))
 
 const dateKeys = new Map<string, Intl.DateTimeFormat>()
 

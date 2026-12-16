@@ -6,7 +6,8 @@ import type { View } from '../src/poller.ts'
 import { fixStart } from './agent.ts'
 import { changesRequestedHref } from './anchors.ts'
 import { icons } from './cells.ts'
-import { closedSummary, mondayNote, rangeButtons } from './closed.ts'
+import { closedSummary, customFor, customRange, limitNote, mondayNote, rangeButtons, resolveChoice } from './closed.ts'
+import type { CustomClosed } from './closed.ts'
 import { byId, h, newTab, setText, svg, sync } from './dom.ts'
 import type { Part } from './dom.ts'
 import { renderFilterBar } from './filterbar.ts'
@@ -48,9 +49,12 @@ export type Actions = FilterBarActions & {
   sortBy: (table: TableKey, key: string) => void
   pressTile: (tile: TileKey) => void
   setRange: (range: ClosedRangeKey) => void
+  // a Closed date field changed: YYYY-MM-DD, or empty for no bound on that side
+  setDate: (field: 'from' | 'to', value: string) => void
 }
 
-export type Frame = { view: View, ui: UiState, settings: Settings, nowMs: number }
+// custom is the read of the Closed section's own dates, which the page keeps (public/page.ts)
+export type Frame = { view: View, ui: UiState, settings: Settings, nowMs: number, custom?: CustomClosed | null }
 
 // the sync status as the header shows it: the clock icon and the short words, hidden from screen readers, then the full words for them, which are its tooltip too; rebuilt only when either changes
 const syncSigs = new WeakMap<HTMLElement, string>()
@@ -282,12 +286,19 @@ const filterBar = (table: TableKey, ui: UiState, arranged: Arrangement<unknown>,
   }, actions)
 }
 
-export const closedRangeOf = (view: View, ui: UiState): ClosedRange => ui.closedRange === 'today' ? view.closed.today : view.closed.yesterday
+// the rows the Closed table shows: Today's or Yesterday's from the view, or those of the viewer's own dates once read
+export const closedRangeOf = (view: View, ui: UiState, custom: CustomClosed | null = null): ClosedRange => {
+  const resolved = resolveChoice(view.closed, ui.closedRange)
+  return resolved.key === 'custom' ? customRange(customFor(custom, view.repo, resolved.dates), resolved.dates) : view.closed[resolved.key]
+}
 
-// Today / Yesterday in the Closed heading: a labeled group of toggle buttons; a rebuilt button
-// gets focus back by its data-focus-key
+const datesWired = new WeakSet<HTMLElement>()
+
+// Today / Yesterday in the Closed heading: a labeled group of toggle buttons; a rebuilt button gets focus back by its
+// data-focus-key. Beside it the From and To dates, which show the range's days; a field being edited keeps what is typed
 const renderRange = (frame: Frame, actions: Actions): void => {
-  sync(byId('closed-range'), rangeButtons(frame.view.closed, frame.ui.closedRange).map((button): Part => ({
+  const resolved = resolveChoice(frame.view.closed, frame.ui.closedRange)
+  sync(byId('closed-range'), rangeButtons(frame.view.closed, resolved.key).map((button): Part => ({
     key: button.key,
     sig: JSON.stringify(button),
     build: () => {
@@ -296,10 +307,18 @@ const renderRange = (frame: Frame, actions: Actions): void => {
       return element
     },
   })))
-  const note = mondayNote(frame.view.closed)
+  for (const field of ['from', 'to'] as const) {
+    const input = byId<HTMLInputElement>(`closed-${field}`)
+    if (!datesWired.has(input)) {
+      datesWired.add(input)
+      input.addEventListener('change', () => actions.setDate(field, input.value))
+    }
+    if (document.activeElement !== input && input.value !== resolved.dates[field]) input.value = resolved.dates[field]
+  }
+  const notes = [mondayNote(frame.view.closed), resolved.key === 'custom' ? limitNote(customFor(frame.custom ?? null, frame.view.repo, resolved.dates)) : null].filter((note) => note !== null)
   const slot = byId('closed-note')
-  setText(slot, note ?? '')
-  slot.hidden = note === null
+  setText(slot, notes.join(' '))
+  slot.hidden = notes.length === 0
 }
 
 export const render = (frame: Frame, actions: Actions): void => {
@@ -312,7 +331,9 @@ export const render = (frame: Frame, actions: Actions): void => {
   const searching = terms.length > 0
   const page = matchesPage(terms)
   const ctx = (query: string): CellContext => ({ view, nowMs, paused: ui.paused, terms, queryTerms: queryTerms(query) })
-  const range = closedRangeOf(view, ui)
+  const range = closedRangeOf(view, ui, frame.custom ?? null)
+  const resolved = resolveChoice(view.closed, ui.closedRange)
+  const custom = resolved.key === 'custom' ? customFor(frame.custom ?? null, view.repo, resolved.dates) : null
   const freshness = openFreshness(view)
   const openTable = tableState(view.sync.sections.open, view.sync, ui.paused)
 
@@ -411,8 +432,11 @@ export const render = (frame: Frame, actions: Actions): void => {
     columns: closedCols,
     groups: closed.groups,
     ctx: ctx(closedFilters.query),
-    state: tableState(view.sync.sections.closed, view.sync, ui.paused),
-    emptyText: emptyMessage(closed.total, closed.matched, closedPage, ui.closedRange === 'today' ? 'Nothing merged or closed yet today.' : 'Nothing merged or closed in this range.'),
+    // the viewer's own dates are loading until their read answers, and a failed read says why where the rows would be
+    state: resolved.key !== 'custom' ? tableState(view.sync.sections.closed, view.sync, ui.paused) : custom === null || custom.state === 'loading' ? 'loading' : 'ready',
+    emptyText: custom?.state === 'failed'
+      ? `Could not read these dates: ${custom.error ?? 'no answer'}`
+      : emptyMessage(closed.total, closed.matched, closedPage, resolved.key === 'today' ? 'Nothing merged or closed yet today.' : 'Nothing merged or closed in this range.'),
     numberOf: (row) => row.number,
     rowClass: () => 'row',
     freshnessOf: () => null,
