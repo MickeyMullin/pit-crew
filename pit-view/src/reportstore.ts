@@ -189,6 +189,8 @@ const valueOf = (value: unknown): SQLInputValue => {
 type ReportFileRead = { name: string, mtime: string, text: string }
 
 // the PR, the role, and the draft's suffix a name in the reports folder stands for: PR-<n>.md, PR-<n>-<suffix>.md, and FIX-<n>.md; anything else is not a report this stores
+const codeOf = (error: unknown): string => String((error as NodeJS.ErrnoException | null)?.code ?? '')
+
 type Named = { number: number, kind: 'review' | 'fix', role: ReportRole, suffix: string | null }
 const nameOf = (name: string): Named | null => {
   if (!isReportName(name)) return null
@@ -237,12 +239,13 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
   // a file too large is said once per file and time, not at every cycle
   const toldTooLarge = new Set<string>()
 
-  // one report file read whole, only when it is a regular file directly in the folder: a symbolic link is never followed, and a file over the limit is not read
-  const readFile = async (dir: string, name: string): Promise<ReportFileRead | null> => {
+  // one report file read whole, only when it is a regular file directly in the folder: a symbolic link is never followed, and a file over the limit is not read. A file that exists but cannot be read (a denied permission, an I/O error) is added to unreadable when the caller passes it, so an import can say its reading is incomplete; a file gone since the listing and a symbolic link are no failure
+  const readFile = async (dir: string, name: string, unreadable?: string[]): Promise<ReportFileRead | null> => {
     let handle: Awaited<ReturnType<typeof open>>
     try {
       handle = await open(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW)
-    } catch {
+    } catch (error) {
+      if (!['ENOENT', 'ELOOP', 'EMLINK'].includes(codeOf(error))) unreadable?.push(name)
       return null
     }
     try {
@@ -261,6 +264,7 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
       const { bytesRead } = await handle.read(buffer, 0, info.size, 0)
       return { name, mtime, text: buffer.subarray(0, bytesRead).toString('utf8') }
     } catch {
+      unreadable?.push(name)
       return null
     } finally {
       await handle.close()
@@ -268,10 +272,12 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
   }
 
   // the regular files directly in the folder; a missing folder has none, and a symbolic link is not a file here
-  const listFiles = async (dir: string): Promise<string[]> => {
+  const listFiles = async (dir: string, strict = false): Promise<string[]> => {
     try {
       return (await readdir(dir, { withFileTypes: true })).filter((entry) => entry.isFile()).map((entry) => entry.name).sort()
-    } catch {
+    } catch (error) {
+      // an import reads a folder it cannot list (a denied permission, an I/O error) as a failure, never as an empty folder, so nothing decides from a table that may lack a report on disk
+      if (strict && codeOf(error) !== 'ENOENT') throw new Error(`cannot list ${dir}: ${messageOf(error)}`)
       return []
     }
   }
@@ -405,7 +411,8 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
 
   const importFiles = async (context: IngestContext): Promise<StoredReport[]> => {
     const dir = resolve(context.reportsDir)
-    const names = await listFiles(dir)
+    const names = await listFiles(dir, true)
+    const unreadable: string[] = []
     // branch is set on a branch-named report whose name more than one own PR's branch gives: it is that PR's only when its Reviewed commit line names the PR's branch
     const byPr = new Map<number, { name: string, named: Named, branch: string | null }[]>()
     const add = (name: string, named: Named, branch: string | null = null): void => {
@@ -431,7 +438,7 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
       // finals first, then the drafts by name, then the fix report
       const order = (entry: { named: Named }): number => entry.named.kind === 'fix' ? 2 : entry.named.role === 'consolidator' ? 0 : 1
       entries.sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name))
-      const reads = await Promise.all(entries.map(async (entry) => ({ ...entry, read: await readFile(dir, entry.name) })))
+      const reads = await Promise.all(entries.map(async (entry) => ({ ...entry, read: await readFile(dir, entry.name, unreadable) })))
       const draftNames = entries.filter((entry) => entry.named.role === 'reviewer').map((entry) => entry.name)
       stored.push(...atomically(() => {
         const { repo } = context
@@ -465,6 +472,8 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
         return byIds([...ids.values()].flat().sort((a, b) => a - b))
       }))
     }
+    // every readable file is stored first, so one unreadable file holds nothing else back; the import then fails, so a reader that decides from the table (the duplicate-run guard) knows a report on disk may be missing from it
+    if (unreadable.length > 0) throw new Error(`cannot read ${unreadable.join(', ')} in ${dir}`)
     return stored
   }
 

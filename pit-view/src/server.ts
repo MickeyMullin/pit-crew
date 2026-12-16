@@ -465,16 +465,20 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       },
     }
   }
-  // the files in reportsDir newer than what is stored, imported at server start and at the start of every refresh cycle; a failure is logged and stops nothing
+  // the files in reportsDir newer than what is stored; a folder or a file that cannot be read rejects, after every readable file is stored
+  const importReportsOrFail = async (): Promise<void> => {
+    await reports.importFiles(reportContext(effective().repo))
+  }
+  // the same, imported at server start, at the start of every refresh cycle, and before a post reads a report; a failure is logged and stops nothing
   const importReports = async (): Promise<void> => {
     try {
-      await reports.importFiles(reportContext(effective().repo))
+      await importReportsOrFail()
     } catch (error) {
       log(`reports: cannot import from ${effective().reportsDir}: ${messageOf(error)}`)
     }
   }
-  // what self-review detection and the duplicate-run guard read (sections 5 and 10 of DESIGN.md): the folder imported first, then the stored reviews; the poller and the scheduler both read through it
-  const storedReviews: StoredReviews = { importFiles: importReports, reviews: (repo) => reports.reviews(repo) }
+  // what self-review detection and the duplicate-run guard read (sections 5 and 10 of DESIGN.md): the folder imported first, then the stored reviews; the poller and the scheduler both read through it. The import's failure reaches both: the poller logs it and derives from what is stored, and the scheduler skips the tick, since its guard must not decide from a table that may lack a report on disk
+  const storedReviews: StoredReviews = { importFiles: importReportsOrFail, reviews: (repo) => reports.reviews(repo) }
   // what the cache says now of a repository's PRs, closing times set and cleared on the stored reports; removed are the PRs a cycle found gone from the open list
   const syncReportStates = (repo: string, removed: readonly number[]): void => {
     const view = cache.readView(repo)

@@ -1,7 +1,7 @@
 // test/reportstore.test.ts
 // report storage (section 10 of DESIGN.md, Report storage): the reports table and its migration, the ingest of a run's result and of the files in the reports folder, the supersede rule, the PR's closing time, the weekly sweep on a fake clock, and the posted columns. Every fixture is invented (test/fixtures/reports.ts)
 import assert from 'node:assert/strict'
-import { lstat, mkdir, readdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
@@ -824,6 +824,29 @@ test('a branch-named report whose name two own branches give is the self-review 
     assert.deepEqual(stored.map((row) => [row.prNumber, row.kind, row.fileName]), [[122, 'self', 'feat-invented.md']])
     assert.deepEqual([...w.store.reviews(repo).keys()], [122])
   } finally {
+    await w.cleanup()
+  }
+})
+
+test('an import that cannot read the folder, or a file in it, fails after storing every file it could read, while a folder that does not exist yet has nothing to import', async () => {
+  const w = await world()
+  try {
+    await w.put({ ...reportCases.byHand.files, ...reportCases.builtTandem.files })
+    // a file it cannot read: the others are stored, then the import fails naming it
+    await chmod(join(w.reportsDir, 'PR-113.md'), 0o000)
+    await assert.rejects(w.store.importFiles(w.context()), /cannot read PR-113\.md/)
+    assert.equal(w.store.reviews(repo).has(103), true)
+    assert.equal(w.store.reviews(repo).has(113), false)
+    await chmod(join(w.reportsDir, 'PR-113.md'), 0o644)
+    // a folder it cannot list is a failure, never an empty folder
+    await chmod(w.reportsDir, 0o000)
+    await assert.rejects(w.store.importFiles(w.context()), /cannot list/)
+    await chmod(w.reportsDir, 0o755)
+    assert.equal((await w.store.importFiles(w.context())).some((row) => row.prNumber === 113), true)
+    await rm(w.reportsDir, { recursive: true })
+    assert.deepEqual(await w.store.importFiles(w.context()), [])
+  } finally {
+    await chmod(w.reportsDir, 0o755).catch(() => undefined)
     await w.cleanup()
   }
 })

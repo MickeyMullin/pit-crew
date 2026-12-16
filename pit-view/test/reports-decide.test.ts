@@ -1,7 +1,7 @@
 // test/reports-decide.test.ts
 // what decides from the reports table (sections 5 and 10 of DESIGN.md): self-review detection and the duplicate-run guard read the stored reports, a report written since the last refresh cycle is imported before either reads, and the viewer's comment on GitHub at the head counts for the guard. Driven through the real server, its store, and its scheduler, with a fake gh that never reaches GitHub. Every PR, login, and SHA is the invented scenario's
 import assert from 'node:assert/strict'
-import { mkdir, readdir, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { MineRow, OtherRow } from '../src/derive.ts'
@@ -68,6 +68,27 @@ test('a self-review written since the last cycle is imported by the tick before 
       await other.cleanup()
     }
   } finally {
+    await world.cleanup()
+  }
+})
+
+test('a tick whose import cannot read the reports folder skips, so a report on disk the table may lack never lets the guard queue the PR again', async () => {
+  const world = await setup({ auto: { others: false, own: true } })
+  const dir = join(world.home, 'agents', 'output')
+  try {
+    await listed(world)
+    const draft = pr(world, 103)
+    await put(world, 'PR-103.md', reportText(draft.headRefName, draft.headRefOid))
+    await chmod(dir, 0o000)
+    await runNow(world)
+    assert.deepEqual(autoRuns(world), [])
+    // once the folder reads again, the tick imports the report and the draft stays reviewed at its head
+    await chmod(dir, 0o755)
+    await runNow(world)
+    assert.deepEqual(autoRuns(world).filter((run) => run.number === 103), [])
+    assert.equal((world.server.poller.openRows().find((entry) => entry.number === 103) as MineRow | undefined)?.selfReview.state, 'current')
+  } finally {
+    await chmod(dir, 0o755).catch(() => undefined)
     await world.cleanup()
   }
 })
