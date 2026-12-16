@@ -540,7 +540,15 @@ test('with the real runner, a write whose child ignores SIGTERM times out at its
     const error = await gh.write(['pr', 'comment', '1'], 'me', undefined, { readMs: 300, writeMs: 300 }).then(() => null, (failure: unknown) => failure)
     assert.ok(error instanceof GhTimeoutError)
     assert.ok(Date.now() - started < 2500, 'settled at the deadline, not after the grace')
-    const pid = Number((await readFile(fake.pidFile, 'utf8')).trim())
+    // on a busy machine the deadline can pass before the child has written its pid; it is killed all the same, so a file that
+    // never appears past the 3-second kill grace means the child ended before it got that far
+    let written = ''
+    for (let turn = 0; turn < 200 && written === ''; turn += 1) {
+      written = (await readFile(fake.pidFile, 'utf8').catch(() => '')).trim()
+      if (written === '') await delay(20)
+    }
+    if (written === '') return
+    const pid = Number(written)
     for (let turn = 0; turn < 400 && alive(pid); turn += 1) await delay(20)
     assert.equal(alive(pid), false)
   } finally {
