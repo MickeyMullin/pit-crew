@@ -1,5 +1,7 @@
 // src/sweeps.ts
 import type { Cache, PostRecord, Run, Sweep } from './cache.ts'
+import { commandRefusal, noneMissing } from './commands.ts'
+import type { MissingCommands } from './commands.ts'
 import { isRegistryRunner } from './config.ts'
 import type { Config, RunRunner } from './config.ts'
 import { ciStateOf, isMine, viewerReview } from './derive.ts'
@@ -48,15 +50,18 @@ export type SweepStart = {
   choice: StartChoices
   // why it cannot start right now; null otherwise
   unavailable: string | null
+  // only while Claude's review-dependabot-sweep command is not installed: why a sweep on Claude is refused, which its confirmation shows while Claude is the runner chosen, with Start off (src/commands.ts). The button stays, since Codex can run the sweep
+  commandMissing?: string
   // the button's text and its accessible name, which say queue while a sweep would wait; the page re-derives no part of the rule
   button: string
   name: string
 }
 
 // busy is whether a sweep of the repository is in flight or queued; waits is the launcher's one answer, the review flag of its queueing(); hermes is whether a Hermes model can be chosen now, as the server last read it
-export const sweepStartOf = (config: Config, busy: boolean, waits = false, hermes: HermesState = hermesUnread): SweepStart => {
+export const sweepStartOf = (config: Config, busy: boolean, waits = false, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing): SweepStart => {
   // the sweep command always reads its slot, so there is always a choice
   const chosen = startChoicesFor(config, sweepCommand, sweepArgs(config.repo), ['claude', 'codex'], hermes) as { choice: StartChoices, runners: RunRunner[] }
+  const refused = commandRefusal(missing, sweepCommand, 'claude')
   return {
     heading: `Sweep the open Dependabot PRs in ${config.repo}?`,
     repo: config.repo,
@@ -71,6 +76,7 @@ export const sweepStartOf = (config: Config, busy: boolean, waits = false, herme
     unavailable: busy
       ? `a sweep for ${config.repo} is already in flight`
       : config.cloneDir === undefined ? `set cloneDir in the config to your local clone of ${config.repo} before starting a sweep` : null,
+    ...(refused === null ? {} : { commandMissing: refused }),
     button: waits ? 'Queue sweep' : 'Run sweep',
     name: `${waits ? 'Queue' : 'Run'} a Dependabot sweep of ${config.repo}`,
   }
@@ -299,9 +305,9 @@ export const createSweepMemory = (cache: Cache, keep = 20): SweepMemory => {
 export type SweepsView = { start: SweepStart, items: SweepView[], offers?: SweepOffer[] }
 
 // queueing is the launcher's answer now, which the button says; left out, nothing waits
-export const sweepsView = (config: Config, memory: SweepMemory, queueing: Queueing | null = null, offers: SweepOffer[] = [], hermes: HermesState = hermesUnread): SweepsView => {
+export const sweepsView = (config: Config, memory: SweepMemory, queueing: Queueing | null = null, offers: SweepOffer[] = [], hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing): SweepsView => {
   const items = memory.list(config.repo)
-  return { start: sweepStartOf(config, items.some((sweep) => sweep.status === 'running' || sweep.status === 'queued'), queueing?.review ?? false, hermes), items, offers }
+  return { start: sweepStartOf(config, items.some((sweep) => sweep.status === 'running' || sweep.status === 'queued'), queueing?.review ?? false, hermes, missing), items, offers }
 }
 
 // the offer of every open PR of the repository that one of its sweeps has a row for, by sweepOfferOf, in PR number order: prs holds every open PR the cache has, runs each PR's runs newest first, and posts what Pit View knows of each PR's posts

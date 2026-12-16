@@ -10,6 +10,8 @@ import type { Gh, RawOpenPr } from './github.ts'
 import { agentCell, stackRunCover } from './launcher.ts'
 import type { Queueing } from './launcher.ts'
 import { runDetail } from './notifications.ts'
+import { noneMissing } from './commands.ts'
+import type { MissingCommands } from './commands.ts'
 import { hermesUnread } from './openrouter.ts'
 import type { HermesState } from './openrouter.ts'
 import type { PushedNotification } from './notifications.ts'
@@ -185,6 +187,8 @@ export type PollerOptions = {
   queueing?: () => Queueing
   // whether a Hermes model can be chosen now, as the server last read it; a slot start's confirmation offers a Hermes slot's model only while it can. Unread when left out
   hermes?: () => HermesState
+  // the Claude commands not installed now, read again for every view, so the buttons that start them follow an install without a restart (src/commands.ts). None missing when left out
+  missingCommands?: () => MissingCommands
   // the scheduler's state for the view and its patches; null when left out
   autoReview?: () => AutoReviewView | null
   // reads the reports folder; the real scan when left out, and a test holds it open to pin the order of events around a config save
@@ -313,7 +317,7 @@ export const createPoller = (options: PollerOptions): Poller => {
   // the sweeps as the page holds them, with the post button's offer of every open PR in the cache, rendered or not
   const sweepsNow = (settings: Config, queueing: Queueing): SweepsView => {
     const offers = sweepOffersOf(settings, cache.readView(settings.repo).open.map((row) => row.pr), cache.sweepsFor(settings.repo), cache.runsByPr(settings.repo), cache.postRecords(settings.repo))
-    return sweepsView(settings, sweeps, queueing, offers, options.hermes?.() ?? hermesUnread)
+    return sweepsView(settings, sweeps, queueing, offers, options.hermes?.() ?? hermesUnread, options.missingCommands?.() ?? noneMissing)
   }
 
   // the Actions section from the cache as it is now and the config given; derived on every read, so nothing remembers what any page received
@@ -330,6 +334,8 @@ export const createPoller = (options: PollerOptions): Poller => {
     const posts = cache.postRecords(settings.repo)
     // derived on every read from the runs and the PRs as they are now, so nothing remembers which layers a stack run covered
     const cover = stackRunCover(runs.values(), cached.open.map((row) => row.pr))
+    // one read of the command files for the whole view, so every row's buttons agree
+    const missing = options.missingCommands?.() ?? noneMissing
     const freshness = new Map<number, Freshness>(cached.open.map((row) => [row.number, { state: row.freshness.state, fetchedAt: row.freshness.fetchedAt }]))
     const view = deriveView({
       open: cached.open.map((row) => row.pr),
@@ -342,7 +348,7 @@ export const createPoller = (options: PollerOptions): Poller => {
       reports: reportMap,
       freshness: (number) => freshness.get(number) ?? { state: 'current', fetchedAt: iso(clock.now()) },
       refresh: (number) => rowRefreshes.get(prKey(settings.repo, number)) ?? null,
-      agent: (pr, stack) => agentCell(pr, settings, runs.get(pr.number), reportMap.get(pr.number), stack, queueing, cover.get(pr.number), history.get(pr.number), posts.get(pr.number), options.hermes?.() ?? hermesUnread),
+      agent: (pr, stack) => agentCell(pr, settings, runs.get(pr.number), reportMap.get(pr.number), stack, queueing, cover.get(pr.number), history.get(pr.number), posts.get(pr.number), options.hermes?.() ?? hermesUnread, missing),
     })
     const rows = new Map<number, OpenRow>()
     for (const group of [...view.mine.groups, ...view.others.groups]) {

@@ -701,9 +701,10 @@ test('a clone is recognized by any remote naming the repo, over https or ssh', (
 
 // the launcher, with fake processes and a real temp folder
 
-type HarnessOptions = { config?: Partial<Config>, launch?: FakeLaunch, gh?: FakeRunner, keepRuns?: number }
+// missing holds the Claude commands not installed, which a test may change while the launcher runs; none when left out
+type HarnessOptions = { config?: Partial<Config>, launch?: FakeLaunch, gh?: FakeRunner, keepRuns?: number, missing?: { current: ReadonlySet<string> } }
 
-const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(), keepRuns }: HarnessOptions = {}) => {
+const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(), keepRuns, missing }: HarnessOptions = {}) => {
   const temp = await tempDir()
   // resolved, so the reports folder's real path is still under it on macOS
   const home = await realpath(temp.dir)
@@ -734,6 +735,7 @@ const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(
       stateDir,
       env: launch.deps.env,
       newSessionId: launch.deps.newSessionId,
+      ...(missing === undefined ? {} : { missingCommands: () => missing.current }),
       onWatch: (run) => watched.push(run.id),
       onChange,
       line: createReviewLine({ config: () => settings.current, timers: time.timers, ...(onQueueing === undefined ? {} : { onQueueing }) }),
@@ -2189,6 +2191,52 @@ test('a queued review starts only for the repository and viewer it was confirmed
     await waitFor(() => h.cache.getRun(mismatch.id)?.status === 'failed')
     assert.match(h.cache.getRun(mismatch.id)?.note ?? '', /^spawnFailed: gh is signed in as someone-else, but the viewer is vera-quill/)
     assert.equal(h.launch.children.length, 1)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a Claude start of a command that is not installed is refused before any check or row, a Codex start of it is not, and a review queued meanwhile fails when its turn comes if the file went missing while it waited', async () => {
+  const missing = { current: new Set(['review-stack']) as ReadonlySet<string> }
+  const h = await harness({ config: { maxConcurrentReviews: 1 }, missing })
+  try {
+    const refusal = 'the Claude command /review-stack is not installed: ~/.claude/commands/review-stack.md is missing. Install it with scripts/deploy-reviews.sh --install in pit-crew'
+    await assert.rejects(h.launcher.start(request(106, { command: 'review-stack', label: 'Review stack' })), (error: unknown) => error instanceof LaunchError && error.code === 'commandMissing' && error.message === refusal)
+    await assert.rejects(h.launcher.start(request(106, { command: 'review-stack', label: 'Review stack', runner: 'claude' })), (error: unknown) => error instanceof LaunchError && error.code === 'commandMissing')
+    assert.deepEqual(h.cache.runsFor(scenario.repo, 106), [])
+    assert.equal(h.gh.calls.length, 0)
+    const codex = await h.launcher.start(request(106, { command: 'review-stack', label: 'Review stack', runner: 'codex' }))
+    assert.equal(codex.status, 'running')
+    // review-pr is installed when this review queues behind it, and gone when its turn comes
+    const queued = await h.launcher.start(request(113, { label: 'Review' }))
+    assert.equal(queued.status, 'queued')
+    missing.current = new Set(['review-pr'])
+    h.launch.children[0]!.exit(1)
+    await h.launcher.settled(codex.id)
+    await waitFor(() => h.cache.getRun(queued.id)?.status === 'failed')
+    assert.equal(h.cache.getRun(queued.id)?.note, 'spawnFailed: the Claude command /review-pr is not installed: ~/.claude/commands/review-pr.md is missing. Install it with scripts/deploy-reviews.sh --install in pit-crew')
+    assert.equal(h.launch.children.length, 1)
+    // installed again, with no new launcher: the same review starts
+    missing.current = new Set()
+    assert.equal((await h.launcher.start(request(113, { label: 'Review' }))).status, 'running')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a scheduled run whose Claude command is not installed fails at its start with the reason and spawns nothing', async () => {
+  const missing = { current: new Set(['review-pr']) as ReadonlySet<string> }
+  const h = await harness({ missing })
+  try {
+    const scheduled = request(106, { args: ['106', '--tandem', '--no-post'], runner: 'claude' })
+    // queueing makes no check, so the row waits as any scheduled row does
+    const queued = h.launcher.queueScheduled(scheduled, join(h.home, 'dev', 'orbit'), { tick: h.cache.createTick(scenario.repo).id, reason: 'new', headOid: 'abcdef0', posting: false })
+    const started = await h.launcher.startScheduled(queued.id, scheduled, { args: scheduled.args, posting: false }, async () => join(h.home, 'agents', 'worktrees', `run-${queued.id}`))
+    assert.deepEqual([started?.status, started?.note], ['failed', 'spawnFailed: the Claude command /review-pr is not installed: ~/.claude/commands/review-pr.md is missing. Install it with scripts/deploy-reviews.sh --install in pit-crew'])
+    assert.equal(h.launch.children.length, 0)
+    missing.current = new Set()
+    const again = h.launcher.queueScheduled(scheduled, join(h.home, 'dev', 'orbit'), { tick: h.cache.createTick(scenario.repo).id, reason: 'new', headOid: 'abcdef0', posting: false })
+    assert.equal((await h.launcher.startScheduled(again.id, scheduled, { args: scheduled.args, posting: false }, async () => join(h.home, 'agents', 'worktrees', `run-${again.id}`)))?.status, 'running')
   } finally {
     await h.cleanup()
   }

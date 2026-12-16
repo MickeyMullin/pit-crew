@@ -1,5 +1,6 @@
 // src/server.ts
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { statSync } from 'node:fs'
 import type { Stats } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -19,6 +20,8 @@ import { openCache } from './cache.ts'
 import type { Cache } from './cache.ts'
 import { createClients, keepsSchedule } from './clients.ts'
 import type { ClientState, Clients } from './clients.ts'
+import { readMissingCommands } from './commands.ts'
+import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
 import { commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError } from './github.ts'
@@ -67,9 +70,20 @@ export type LaunchDeps = {
   // the environment the child's few variables are picked from
   env: Readonly<Record<string, string | undefined>>
   newSessionId: () => string
+  // the Claude commands not installed now (src/commands.ts), read at every call; none missing when left out. The real read checks ~/.claude/commands
+  missingCommands?: () => MissingCommands
   pollMs?: number
   watchedPollMs?: number
   stopGraceMs?: number
+}
+
+// whether a regular file is at the path, following a link as Claude does; false for anything that cannot be read
+export const isRegularFile = (path: string): boolean => {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isFile() === true
+  } catch {
+    return false
+  }
 }
 
 // the optional login agent's plist (section 3, Hosting); scripts/service.ts builds the same path, which a test keeps in step
@@ -292,6 +306,7 @@ const launchStatus: Readonly<Record<LaunchErrorCode, number>> = {
   rereadRefused: 422,
   tandemPair: 422,
   notJumpable: 422,
+  commandMissing: 422,
 }
 
 // why a direct action was refused, as an HTTP status
@@ -501,6 +516,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     autoReview: () => schedulerRef?.view() ?? null,
     queueing: () => queueing?.() ?? { review: false, selfReview: false },
     hermes: () => hermesNow,
+    ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     notify: notifier.send,
     gh,
     clock,
@@ -549,6 +565,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     stateDir: options.stateDir,
     env: options.launch.env,
     openRouterKeyFile,
+    ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     newSessionId: options.launch.newSessionId,
     onWatch: (run) => {
       poller.runWatched(run)
@@ -595,6 +612,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     stateDir: options.stateDir,
     env: options.launch.env,
     openRouterKeyFile,
+    ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     newSessionId: options.launch.newSessionId,
     onWatch: (sweep) => sweeps.set(sweep),
     onChange: (sweep) => {
@@ -1510,6 +1528,7 @@ export const main = async (): Promise<void> => {
         // under the launch agent, PATH is the one captured at install
         env: process.env,
         newSessionId: randomUUID,
+        missingCommands: () => readMissingCommands(home, isRegularFile),
       },
       deliver: systemDeliver(process.platform, systemExec),
       log,

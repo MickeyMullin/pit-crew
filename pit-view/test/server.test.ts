@@ -11,7 +11,8 @@ import type { Config } from '../src/config.ts'
 import type { Notice } from '../src/notify.ts'
 import type { Patch, View } from '../src/poller.ts'
 import { keyPrefix } from '../src/openrouter.ts'
-import { hostAllowed, originAllowed, PortInUseError, resolveRuntime, startServer } from '../src/server.ts'
+import { readMissingCommands } from '../src/commands.ts'
+import { hostAllowed, isRegularFile, originAllowed, PortInUseError, resolveRuntime, startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
 import { iso } from '../src/time.ts'
 import { cellModel, showsMerge, showsReReview } from '../public/agent.ts'
@@ -2263,6 +2264,63 @@ test('a fix start is offered and runs as fix-pr with no --source on a PR with on
     assert.deepEqual([started.body.command, started.body.args], ['fix-pr', ['104']])
     assert.match(lastWrite(h), /"\/fix-pr 104 --emit-json=[^"]+"/)
     assert.ok(!lastWrite(h).includes('--source'))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a start whose Claude command file is missing is offered disabled with the reason and refused before anything runs, and the same start runs once the file is installed, with no restart', async () => {
+  // the real read, of command files under the test's own home, which is known only once the harness has made it
+  const where = { home: '' }
+  const launch = fakeLaunch()
+  launch.deps.missingCommands = () => readMissingCommands(where.home, isRegularFile)
+  const h = await setup({ config: { cloneDir: '~/dev/orbit' }, launch })
+  try {
+    where.home = h.home
+    const folder = join(h.home, '.claude', 'commands')
+    await mkdir(folder, { recursive: true })
+    // installed except review-pr, update-pr, and the sweep
+    for (const command of ['review-stack', 'review-dependabot', 'relevancy-pr', 'fix-pr']) await writeFile(join(folder, `${command}.md`), '')
+    await filled(h)
+    const view = async (): Promise<View> => (await getJson<View>(`${h.base}/api/view`)).body
+    const reason = (command: string): string => `the Claude command /${command} is not installed: ~/.claude/commands/${command}.md is missing. Install it with scripts/deploy-reviews.sh --install in pit-crew`
+    const before = await view()
+    const starts = rowIn(before, 106)?.agent?.starts ?? []
+    assert.deepEqual(starts.map((start) => [start.kind, start.unavailable, start.commandMissing ?? null]), [['tandem', reason('review-pr'), reason('review-pr')], ['default', null, reason('review-pr')]])
+    assert.equal(rowIn(before, 101)?.agent?.updateRefusal, reason('update-pr'))
+    assert.equal(before.sweeps.start.commandMissing, reason('review-dependabot-sweep'))
+    // the server refuses every start on Claude, and a Codex start of the same command is not refused
+    for (const body of [{ repo: scenario.repo }, { repo: scenario.repo, kind: 'tandem' }, { repo: scenario.repo, kind: 'default', runner: 'claude' }]) {
+      const refused = await send(`${h.base}/api/prs/106/runs`, 'POST', body, token(h))
+      assert.equal(refused.status, 422, JSON.stringify(body))
+      assert.equal(refused.body.error, reason('review-pr'))
+    }
+    const sha = h.server.cache.readView(scenario.repo).open.find((entry) => entry.number === 101)!.pr.headRefOid
+    const update = { action: 'update', repo: scenario.repo, viewer: scenario.viewer, headSha: sha, base: 'main' }
+    const updateRefused = await send(`${h.base}/api/prs/101/actions`, 'POST', update, { ...token(h), Origin: h.base })
+    assert.equal(updateRefused.status, 422)
+    assert.equal(updateRefused.body.error, reason('update-pr'))
+    const sweepRefused = await send(`${h.base}/api/sweeps`, 'POST', { repo: scenario.repo, viewer: scenario.viewer, runner: 'claude' }, token(h))
+    assert.equal(sweepRefused.status, 422)
+    assert.equal(sweepRefused.body.error, reason('review-dependabot-sweep'))
+    assert.equal(h.launch.children.length, 0)
+    const codex = await send(`${h.base}/api/prs/113/runs`, 'POST', { repo: scenario.repo, kind: 'default', runner: 'codex' }, token(h))
+    assert.equal(codex.status, 200)
+    assert.equal(h.launch.children.length, 1)
+
+    // installed while the server runs: the next view offers the starts, and they run
+    for (const command of ['review-pr', 'update-pr', 'review-dependabot-sweep']) await writeFile(join(folder, `${command}.md`), '')
+    const after = await view()
+    assert.deepEqual((rowIn(after, 106)?.agent?.starts ?? []).map((start) => [start.kind, start.unavailable, start.commandMissing ?? null]), [['tandem', null, null], ['default', null, null]])
+    assert.equal(rowIn(after, 101)?.agent?.updateRefusal, undefined)
+    assert.equal(after.sweeps.start.commandMissing, undefined)
+    const started = await send(`${h.base}/api/prs/106/runs`, 'POST', { repo: scenario.repo }, token(h))
+    assert.equal(started.status, 200)
+    assert.deepEqual([started.body.command, started.body.runner], ['review-pr', 'claude'])
+    assert.match(lastWrite(h), /"\/review-pr 106 --tandem --emit-json=/)
+    const updated = await send(`${h.base}/api/prs/101/actions`, 'POST', update, { ...token(h), Origin: h.base })
+    assert.equal(updated.status, 200, JSON.stringify(updated.body))
+    assert.match(lastWrite(h), /"\/update-pr 101 --head=/)
   } finally {
     await h.cleanup()
   }
