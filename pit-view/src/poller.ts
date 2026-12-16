@@ -358,7 +358,7 @@ export const createPoller = (options: PollerOptions): Poller => {
     return { cached, view, rows }
   }
 
-  // the previous state transitions are compared against, taken from the cache before a fetch changes it; the first load (nothing ever fetched, or no rows) fires nothing. It is kept for one repo and viewer: a change of either rebuilds it silently, and while the viewer is still unresolved (empty) there is none, so nothing compares.
+  // the previous state transitions are compared against, taken from the cache before a fetch changes it; the first load (no successful cycle recorded) fires nothing, while a successful one that found no rows is a baseline like any other, so the next PR to arrive fires. It is kept for one repo and viewer: a change of either rebuilds it silently, and while the viewer is still unresolved (empty) there is none, so nothing compares.
   const ensureBaseline = (settings: Config): void => {
     if (settings.viewer === '') {
       baseline = null

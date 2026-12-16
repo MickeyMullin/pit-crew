@@ -440,7 +440,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // the log of what the scheduler decided, a table of its own in the cache file
   const autoLog = options.autoReviewLog === false ? null : openAutoReviewLog({ db: cache.db, clock })
   // what reached the notifier, a table of its own in the cache file too
-  const notifications = openNotifications({ db: cache.db, clock })
+  const notifications = openNotifications({ db: cache.db, clock, timers, log })
   // the stored reports, and their weekly sweep (section 10 of DESIGN.md, Report storage)
   const reports = openReportStore({ db: cache.db, clock, home, log })
   const reportSweeper = createReportSweeper({ cache, clock, timeZone: options.timeZone, log })
@@ -1474,6 +1474,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       server.closeAllConnections()
     })
     await engines
+    notifications.close()
     cache.close()
   }
 

@@ -286,7 +286,7 @@ test('a PR that arrives in another group, as the viewer\'s own, waiting on a re-
   }
   const mine = baselineOf(scenario.repo, scenario.viewer, [...rows.values()].filter((found) => found.number !== 104), true)
   assert.deepEqual(compareRows(mine, rows), [])
-  const first = baselineOf(scenario.repo, scenario.viewer, [], true)
+  const first = baselineOf(scenario.repo, scenario.viewer, [], false)
   assert.deepEqual(compareRows(first, new Map([...rows, [113, awaiting(other)]])), [])
   assert.deepEqual(compareRows(baselineOf(scenario.repo, scenario.viewer, [], false), new Map([[113, awaiting(other)]]), 113), [])
 })
@@ -315,24 +315,30 @@ test('one change that is both a request and a PR newly awaiting review is the re
   assert.deepEqual(only(compareRows(baseline, new Map([...rows, [113, asked]]))), [['reviewRequested', 113]])
 })
 
-test('an empty baseline stays silent until a nonempty one has been recorded', async () => {
+test('an uninitialized baseline stays silent through its first full comparison, even an empty one, and a PR that arrives after it fires', async () => {
   const { poller } = await harness()
   poller.refresh('manual')
   await poller.idle()
   const view = await poller.view()
   const rows = new Map([...view.mine.groups, ...view.others.groups].flatMap((group) => group.rows.map((row) => [row.number, row] as const)))
-  const baseline = baselineOf(scenario.repo, scenario.viewer, [], true)
-  assert.deepEqual(compareRows(baseline, new Map()), [])
-  assert.deepEqual(compareRows(baseline, new Map()), [])
-  // the first nonempty cycle is the baseline, and fires nothing
-  assert.deepEqual(compareRows(baseline, rows), [])
-  const requested = rows.get(113)! as OtherRow
-  const asked = { ...requested, flags: [{ kind: 'requestedOfYou' as const, label: 'Requested of you' }] }
-  assert.deepEqual(only(compareRows(baseline, new Map([...rows, [113, asked]]))), [['reviewRequested', 113]])
+  // the first load records every row and fires nothing
+  const loaded = baselineOf(scenario.repo, scenario.viewer, [], false)
+  assert.deepEqual(compareRows(loaded, rows), [])
+  assert.equal(loaded.initialized, true)
+  // a successful poll that found no open PRs initializes it as well
+  const empty = baselineOf(scenario.repo, scenario.viewer, [], false)
+  assert.equal(empty.initialized, false)
+  assert.deepEqual(compareRows(empty, new Map()), [])
+  assert.equal(empty.initialized, true)
+  const other = rows.get(113) as OtherRow
+  assert.deepEqual(only(compareRows(empty, new Map([[113, awaiting(other)]]))), [['newForReview', 113]])
+  // so does a cache with a successful cycle recorded and no rows
+  const cached = baselineOf(scenario.repo, scenario.viewer, [], true)
+  assert.deepEqual(only(compareRows(cached, new Map([[113, awaiting(other)]]), 113)), [['newForReview', 113]])
   poller.stop()
 })
 
-test('a baseline that becomes empty again is silent: a one-PR refresh fires nothing, and the next nonempty comparison is a baseline', async () => {
+test('a baseline that becomes empty stays initialized: a PR that arrives later fires on a one-PR refresh or the next comparison', async () => {
   const { poller } = await harness()
   poller.refresh('manual')
   await poller.idle()
@@ -340,15 +346,46 @@ test('a baseline that becomes empty again is silent: a one-PR refresh fires noth
   const rows = new Map([...view.mine.groups, ...view.others.groups].flatMap((group) => group.rows.map((row) => [row.number, row] as const)))
   const baseline = baselineOf(scenario.repo, scenario.viewer, [...rows.values()], true)
   assert.deepEqual(compareRows(baseline, rows), [])
-  // every row removed: the baseline is empty again
+  // every row removed: the baseline is empty, and still initialized
   assert.deepEqual(compareRows(baseline, new Map()), [])
-  const unasked = rows.get(113)! as OtherRow
-  assert.deepEqual(compareRows(baseline, new Map([[113, unasked]]), 113), [])
-  const asked = { ...unasked, flags: [{ kind: 'requestedOfYou' as const, label: 'Requested of you' }] }
-  assert.deepEqual(compareRows(baseline, new Map([...rows, [113, asked]])), [])
-  assert.deepEqual(only(compareRows(baseline, new Map([...rows, [113, unasked]]))), [])
-  assert.deepEqual(only(compareRows(baseline, new Map([...rows, [113, asked]]))), [['reviewRequested', 113]])
+  assert.equal(baseline.initialized, true)
+  const other = rows.get(113) as OtherRow
+  assert.deepEqual(only(compareRows(baseline, new Map([[113, awaiting(other)]]), 113)), [['newForReview', 113]])
+  // each PR is new for review once while the baseline lasts, so #113 coming back again fires nothing
+  assert.deepEqual(compareRows(baseline, new Map()), [])
+  assert.deepEqual(compareRows(baseline, new Map([[113, awaiting(other)]])), [])
   poller.stop()
+})
+
+test('a new PR awaiting the viewer after a successful poll that found no open PRs fires newForReview, and a restart announces nothing', async () => {
+  const { poller, build, cycle, cycleOf, state, events } = await harness()
+  for (const raw of [await openPage1(), await openPage2()]) {
+    for (const pr of raw.data.repository!.pullRequests.nodes) state.omit.add(pr.number)
+  }
+  // the first poll finds no open PRs, and fires nothing
+  assert.deepEqual(await cycle(), [])
+  // #109 asks for the viewer's review: it arrives on the next poll, and fires
+  state.omit.delete(109)
+  assert.deepEqual(only(await cycle()), [['newForReview', 109]])
+  assert.deepEqual(await cycle(), [])
+  // and on a one-PR refresh too, once every row has gone again
+  state.omit.add(109)
+  assert.deepEqual(await cycle(), [])
+  const before = events.length
+  state.single.set(113, asRequested)
+  await poller.refreshPr(113)
+  assert.deepEqual(only(events.slice(before)), [['newForReview', 113]])
+  poller.stop()
+  // a restart announces nothing: its next poll finds no open PRs again, and the next PR to arrive fires
+  const restarted = build()
+  assert.deepEqual(await cycleOf(restarted), [])
+  state.omit.delete(109)
+  assert.deepEqual(only(await cycleOf(restarted)), [['newForReview', 109]])
+  restarted.stop()
+  // a restart over a cache that holds the PR announces it no more
+  const again = build()
+  assert.deepEqual(await cycleOf(again), [])
+  again.stop()
 })
 
 test('while the viewer is unresolved nothing compares, and the first comparison after resolution is a baseline', async () => {

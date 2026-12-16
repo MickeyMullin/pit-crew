@@ -51,6 +51,8 @@ export type NotificationStore = {
   lastId: () => number
   // drops those older than the days kept; answers how many went
   prune: () => number
+  // stops the timer that prunes the oldest when it expires; the store is not used after it
+  close: () => void
 }
 
 type Row = Record<string, unknown>
@@ -74,15 +76,49 @@ const toStored = (row: Row): StoredNotification => {
 
 const dayMs = 24 * 60 * 60_000
 
-// the table is the cache's own (src/cache.ts, version 23); this reads and writes it through the cache's handle. Opening it prunes, and so does every record, so it needs no timer
-export const openNotifications = ({ db, clock }: { db: DatabaseSync, clock: Clock }): NotificationStore => {
+// the longest wait a timer takes; a longer one is planned again when it ends
+const maxWaitMs = 2 ** 31 - 1
+
+export type NotificationStoreOptions = {
+  db: DatabaseSync
+  clock: Clock
+  // with timers, the oldest is pruned the moment it expires, so an idle server keeps none past its days; without them (tests that drive prune themselves) only opening and each record prune
+  timers?: { set: (run: () => void, ms: number) => unknown, clear: (handle: unknown) => void }
+  log?: (line: string) => void
+}
+
+// the table is the cache's own (src/cache.ts, version 23); this reads and writes it through the cache's handle. Opening it prunes, and so does every record, and every prune plans one timer for when the oldest left expires, so a row leaves the table when its days end whether or not anything else happens
+export const openNotifications = ({ db, clock, timers, log }: NotificationStoreOptions): NotificationStore => {
   // times are compared as numbers: iso() leaves the milliseconds off a whole second, so as text a whole second sorts after its own fractions
   const since = (): number => clock.now() - notificationDays * dayMs
+  let timer: unknown = null
+  let closed = false
+
+  // one timer at a time, for the first millisecond the oldest row left is past its days
+  const plan = (rows: readonly Row[]): void => {
+    if (timers === undefined || closed) return
+    if (timer !== null) timers.clear(timer)
+    timer = null
+    const oldest = Math.min(...rows.map((row) => Date.parse(String(row.created_at))).filter((at) => !Number.isNaN(at)))
+    if (!Number.isFinite(oldest)) return
+    const wait = Math.min(maxWaitMs, Math.max(0, oldest + notificationDays * dayMs + 1 - clock.now()))
+    timer = timers.set(() => {
+      timer = null
+      try {
+        prune()
+      } catch (error) {
+        // the next record or start prunes again
+        log?.(`notifications: cannot prune: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }, wait)
+  }
 
   const prune = (): number => {
-    const old = (db.prepare('SELECT id, created_at FROM notifications').all() as Row[]).filter((row) => Date.parse(String(row.created_at)) < since())
+    const rows = db.prepare('SELECT id, created_at FROM notifications').all() as Row[]
+    const old = rows.filter((row) => Date.parse(String(row.created_at)) < since())
     const drop = db.prepare('DELETE FROM notifications WHERE id = $id')
     for (const row of old) drop.run({ id: Number(row.id) })
+    plan(rows.filter((row) => !old.includes(row)))
     return old.length
   }
 
@@ -91,6 +127,8 @@ export const openNotifications = ({ db, clock }: { db: DatabaseSync, clock: Cloc
     const { kind, repo, number, title, run, detail } = event
     const id = Number(db.prepare('INSERT INTO notifications (created_at, kind, repo, number, title, run, detail) VALUES ($at, $kind, $repo, $number, $title, $run, $detail)')
       .run({ at: iso(clock.now()), kind, repo, number, title, run, detail }).lastInsertRowid)
+    // the first stored into an empty table has no timer yet
+    if (timer === null) plan([{ created_at: iso(clock.now()) }])
     return toStored(db.prepare('SELECT * FROM notifications WHERE id = $id').get({ id }) as Row)
   }
 
@@ -99,6 +137,12 @@ export const openNotifications = ({ db, clock }: { db: DatabaseSync, clock: Cloc
 
   const lastId = (): number => Number((db.prepare('SELECT seq FROM sqlite_sequence WHERE name = \'notifications\'').get() as Row | undefined)?.seq ?? 0)
 
+  const close = (): void => {
+    closed = true
+    if (timer !== null) timers?.clear(timer)
+    timer = null
+  }
+
   prune()
-  return { record, list, lastId, prune }
+  return { record, list, lastId, prune, close }
 }
