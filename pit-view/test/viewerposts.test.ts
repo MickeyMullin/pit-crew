@@ -79,6 +79,17 @@ test('a Reviewed commit line inside a quoted block or a fenced code block is not
   assert.equal(commentReviewedCommit(`  > Reviewed commit: \`main\` @ \`c0ffee1\`\n\nReplying to this.`), null)
   assert.equal(commentReviewedCommit('```\nReviewed commit: `main` @ `c0ffee1`\n```\nThe format is above.'), null)
   assert.equal(commentReviewedCommit('~~~md\nReviewed commit: `main` @ `c0ffee1`\n~~~'), null)
+  // a quoted paragraph's unmarked lines are still the quote, up to the blank line that ends it
+  assert.equal(commentReviewedCommit('> Previous report:\nReviewed commit: `main` @ `c0ffee1`'), null)
+  assert.equal(commentReviewedCommit('> Previous report:\nReviewed commit: `main` @ `c0ffee1`\n\nReviewed commit: `main` @ `feed000`'), 'feed000')
+  // a fence closes only on a fence of its own character at least as long: a tilde fence or a shorter one inside does not close it
+  assert.equal(commentReviewedCommit('```\n~~~\nReviewed commit: `main` @ `c0ffee1`\n```'), null)
+  assert.equal(commentReviewedCommit('````\n```\nReviewed commit: `main` @ `c0ffee1`\n````'), null)
+  assert.equal(commentReviewedCommit('```\nReviewed commit: `main` @ `c0ffee1`\n``` not a close\nReviewed commit: `main` @ `feed000`'), null)
+  // inline code that starts with three backticks opens no fence, so the line after it is the comment's own
+  assert.equal(commentReviewedCommit('```x``` is inline\nReviewed commit: `main` @ `feed000`'), 'feed000')
+  // after a fence closes, the comment's own line counts
+  assert.equal(commentReviewedCommit('~~~~\ncode\n~~~~~\nReviewed commit: `main` @ `feed000`'), 'feed000')
   // a quote does not hide the comment's own line after it
   assert.equal(commentReviewedCommit(`> Reviewed commit: \`main\` @ \`c0ffee1\`\n\nReviewed commit: \`main\` @ \`feed000\``), 'feed000')
 })
