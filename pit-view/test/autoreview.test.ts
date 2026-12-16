@@ -10,8 +10,8 @@ import { defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import { deriveOpenRows } from '../src/derive.ts'
 import type { MineRow, OpenRow, OtherRow } from '../src/derive.ts'
-import type { RawOpenPr } from '../src/github.ts'
-import type { ReportInfo } from '../src/reports.ts'
+import type { RawComment, RawOpenPr } from '../src/github.ts'
+import type { StoredReview } from '../src/reportstore.ts'
 import { minute as minuteMs } from '../src/time.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { openPage1, openPage2 } from './helpers.ts'
@@ -52,7 +52,9 @@ const queueInput = (rows: readonly OpenRow[], patch: Partial<QueueInput> = {}): 
 
 const numbers = (items: readonly { kind: string, number?: number }[]): (number | string)[] => items.map((item) => item.number ?? item.kind)
 
-const reportAt = (sha: string): ReportInfo => ({ file: 'PR-1.md', reviewedSha: sha, at: '2026-10-26T12:00:00Z', tandem: false })
+// a stored review of #113 as the reports table gives it, and the guard's evidence holding only it
+const storedAt = (sha: string | null): StoredReview => ({ id: 1, number: 113, kind: 'review', reviewedOid: sha, at: '2026-10-26T12:00:00Z', tandem: false, file: 'PR-113.md' })
+const reportAt = (sha: string | null): { reports: StoredReview[] } => ({ reports: [storedAt(sha)] })
 
 const byNumber = (rows: readonly OpenRow[], number: number): OpenRow => {
   const row = rows.find((candidate) => candidate.number === number)
@@ -309,10 +311,56 @@ test('a PR whose report names the head is already reviewed, whoever ran it', asy
   assert.equal(isReviewedAtHead(row, reportAt(row.headSha.slice(0, 7)), []), true)
   assert.equal(isReviewedAtHead(row, reportAt('deadbee'), []), false)
   assert.equal(isReviewedAtHead(row, undefined, []), false)
-  assert.equal(isReviewedAtHead(row, { ...reportAt(row.headSha.slice(0, 7)), reviewedSha: null }, []), false)
-  const queue = buildQueue(queueInput(rows, { reports: new Map([[113, reportAt(row.headSha.slice(0, 7))]]) }))
+  assert.equal(isReviewedAtHead(row, reportAt(null), []), false)
+  // a full SHA from a run's result and the prefix a file's line carries both name the head; an older stored report beside a newer one still counts
+  assert.equal(isReviewedAtHead(row, reportAt(row.headSha), []), true)
+  assert.equal(isReviewedAtHead(row, { reports: [storedAt('deadbee'), storedAt(row.headSha.slice(0, 7))] }, []), true)
+  const queue = buildQueue(queueInput(rows, { reports: new Map([[113, [storedAt(row.headSha.slice(0, 7))]]]) }))
   assert.ok(!numbers(queue.items).includes(113))
   assert.equal(queue.alreadyCurrent, 1)
+})
+
+// the viewer's posts on GitHub, from the cached PR (viewerPosts): a comment of the viewer's, invented
+const viewerComment = (reviewedCommit: string | null, createdAt = '2026-10-26T12:00:00Z'): RawComment => ({ databaseId: 9101, author: { login: scenario.viewer }, createdAt, url: 'https://github.com/octo-example/orbit/pull/113#issuecomment-9101', reviewedCommit })
+const viewerReviewAt = (oid: string): RawOpenPr['latestReviews']['nodes'][number] => ({ databaseId: 7101, author: { login: scenario.viewer }, state: 'COMMENTED', submittedAt: '2026-10-26T12:00:00Z', commit: { oid } } as RawOpenPr['latestReviews']['nodes'][number])
+
+test('an Others\' PR whose head the viewer\'s comment or review on GitHub names is already reviewed; a comment that names no commit, or another commit, is not', async () => {
+  const head = byNumber(await fixtureRows(), 113).headSha
+  const commented = (reviewedCommit: string | null): RawOpenPr[] => patchPr(113, { comments: { totalCount: 1, nodes: [viewerComment(reviewedCommit)] } })
+  const queueFor = (prs: RawOpenPr[]): ReturnType<typeof buildQueue> => buildQueue(queueInput(rowsOf(prs), { openPrs: prs }))
+  // a plain comment is no GitHub review, so the PR is still the viewer's move after it, and only the guard keeps it from being queued again at the head the comment reviewed
+  const short = commented(head.slice(0, 7))
+  assert.equal((byNumber(rowsOf(short), 113) as OtherRow).group, 'yourMove')
+  const atHead = queueFor(short)
+  assert.ok(!numbers(atHead.items).includes(113))
+  assert.deepEqual(atHead.skipped.find((left) => left.number === 113), { number: 113, reason: 'alreadyReviewed' })
+  assert.ok(!numbers(queueFor(commented(head)).items).includes(113))
+  // a comment whose Reviewed commit line names no commit is at no head, and one about another commit is not at this one
+  assert.ok(numbers(queueFor(commented(null)).items).includes(113))
+  assert.ok(numbers(queueFor(commented('deadbee')).items).includes(113))
+  // a review of the viewer's at the head counts too, read from the PR's submitted reviews
+  const reviewed = patchPr(113, { submittedReviews: { totalCount: 1, nodes: [viewerReviewAt(head)] } })
+  assert.ok(!numbers(buildQueue(queueInput(rowsOf(fixturePrs), { openPrs: reviewed })).items).includes(113))
+  // someone else's comment at the head is not the viewer's
+  const others = patchPr(113, { comments: { totalCount: 1, nodes: [{ ...viewerComment(head.slice(0, 7)), author: { login: 'alex-mendez' } }] } })
+  assert.ok(numbers(queueFor(others).items).includes(113))
+  const row = byNumber(rowsOf(short), 113)
+  assert.equal(isReviewedAtHead(row, { posts: [{ kind: 'comment', form: 'comment', commit: null, at: '2026-10-26T12:00:00Z', url: null }] }, []), false)
+  assert.equal(isReviewedAtHead(row, { posts: [{ kind: 'comment', form: 'comment', commit: head.slice(0, 7), at: '2026-10-26T12:00:00Z', url: null }] }, []), true)
+})
+
+test('an own PR counts only its stored self-review, never the viewer\'s comments on GitHub', async () => {
+  const on = settings({ others: false, own: true })
+  const own = (prs: RawOpenPr[]): (number | string)[] => numbers(buildQueue(queueInput(rowsOf(prs), { openPrs: prs, settings: on })).items)
+  const drafted = patchPr(103, { isDraft: true })
+  const head = drafted.find((pr) => pr.number === 103)!.headRefOid
+  assert.ok(own(drafted).includes(103))
+  // a comment of the viewer's on their own PR naming the head does not mark it reviewed
+  const commented = drafted.map((pr) => pr.number === 103 ? { ...pr, comments: { totalCount: 1, nodes: [viewerComment(head.slice(0, 7))] } } : pr)
+  assert.ok(own(commented).includes(103))
+  // a stored self-review at the head does
+  const stored = buildQueue(queueInput(rowsOf(drafted), { openPrs: drafted, settings: on, reports: new Map([[103, [{ ...storedAt(head), number: 103, kind: 'self' }]]]) }))
+  assert.ok(!numbers(stored.items).includes(103))
 })
 
 test('an auto run at the head that finished, waits for input, or is in flight also marks it reviewed', async () => {
@@ -389,12 +437,12 @@ test('a manual review that finished at the head supersedes the stop, and the ord
   const stopped = run({ id: 1, number: 113, headOid: head, status: 'stopped' })
   const manual = run({ id: 2, number: 113, headOid: head.slice(0, 7), status: 'done', origin: 'manual', startedAt: '2026-10-26T13:00:00Z' })
   // its report names the head, so the PR is already reviewed and waits for the next push
-  const reviewed = buildQueue(queueInput(rows, { runs: [stopped, manual], reports: new Map([[113, reportAt(head.slice(0, 7))]]) }))
+  const reviewed = buildQueue(queueInput(rows, { runs: [stopped, manual], reports: new Map([[113, [storedAt(head.slice(0, 7))]]]) }))
   assert.ok(!numbers(reviewed.items).includes(113))
   assert.equal(reviewed.alreadyCurrent, 1)
   assert.deepEqual(reviewed.leftForOwner, [])
   // the next push qualifies, as any new head does
-  const pushed = buildQueue(queueInput(atNewHead(rows, 113, 'f'.repeat(40)), { runs: [stopped, manual], reports: new Map([[113, reportAt(head.slice(0, 7))]]) }))
+  const pushed = buildQueue(queueInput(atNewHead(rows, 113, 'f'.repeat(40)), { runs: [stopped, manual], reports: new Map([[113, [storedAt(head.slice(0, 7))]]]) }))
   assert.equal(pushed.items.find((item) => item.number === 113)?.retry, false)
   // with no report naming the head the guard does not hold, so the PR is a candidate like any other
   const unreported = buildQueue(queueInput(rows, { runs: [stopped, manual] }))

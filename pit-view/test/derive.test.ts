@@ -1,6 +1,6 @@
 // test/derive.test.ts
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
+import { utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { defaultConfig } from '../src/config.ts'
@@ -11,7 +11,9 @@ import {
 } from '../src/derive.ts'
 import type { DeriveContext, MineRow, OpenRow, OtherRow } from '../src/derive.ts'
 import type { RawCheckContext, RawClosedPr, RawOpenPr, RawTimelineItem } from '../src/github.ts'
-import { scanReports } from '../src/reports.ts'
+import { openCache } from '../src/cache.ts'
+import { openReportStore } from '../src/reportstore.ts'
+import type { StoredReview } from '../src/reportstore.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { closedSearch, openPage1, openPage2, tempDir } from './helpers.ts'
 
@@ -449,22 +451,41 @@ test('the changes-requested banner group and tile count only PRs not yet answere
   assert.deepEqual(groupRows(all).mine.groups[0]?.rows.map((entry) => entry.number), [121])
 })
 
-test('self-review is current, stale or none against the head commit', async () => {
+test('self-review is current, stale or none against the head commit, read from the stored reports', async () => {
   const { dir, cleanup } = await tempDir()
   try {
-    await writeFile(join(dir, 'PR-101.md'), 'Reviewed commit: `fix/webhook-retry` @ `e37eacd`\n', 'utf8')
-    await writeFile(join(dir, 'PR-101-secondary.md'), 'Reviewed commit: `fix/webhook-retry` @ `e37eacd`\n', 'utf8')
-    await writeFile(join(dir, 'chore-flags-to-env.md'), 'Reviewed commit: `chore/flags-to-env` @ `01fb234`\n', 'utf8')
+    const at = new Date('2026-10-26T12:00:00Z')
+    const put = async (name: string, text: string): Promise<void> => {
+      await writeFile(join(dir, name), text, 'utf8')
+      await utimes(join(dir, name), at, at)
+    }
+    await put('PR-101.md', 'Reviewed commit: `fix/webhook-retry` @ `e37eacd`\n')
+    await put('PR-101-secondary.md', 'Reviewed commit: `fix/webhook-retry` @ `e37eacd`\n')
+    await put('chore-flags-to-env.md', 'Reviewed commit: `chore/flags-to-env` @ `01fb234`\n')
     const prs = await allOpen()
-    const reports = await scanReports(dir, prs.filter((pr) => pr.author?.login === scenario.viewer))
+    const clock = { now: () => Date.parse(scenario.now) }
+    const cache = openCache({ path: ':memory:', clock })
+    const store = openReportStore({ db: cache.db, clock, home: dir })
+    const own = prs.filter((pr) => pr.author?.login === scenario.viewer)
+    await store.importFiles({
+      repo: scenario.repo,
+      reportsDir: dir,
+      ownBranches: own.map((pr) => ({ number: pr.number, headRef: pr.headRefName })),
+      facts: (number) => {
+        const pr = prs.find((candidate) => candidate.number === number)
+        return pr === undefined ? { state: 'unknown', closedAt: null, own: false, headRef: null } : { state: 'open', closedAt: null, own: pr.author?.login === scenario.viewer, headRef: pr.headRefName }
+      },
+    })
+    const reports = new Map<number, StoredReview>([...store.reviews(scenario.repo)].map(([number, list]) => [number, list[0]!]))
     const self = async (number: number) => (await mine(number, { reports })).selfReview
     const current = await self(101)
-    assert.deepEqual({ ...current, at: typeof current.at }, {
-      state: 'current', reviewedOid: 'e37eacd', headOid: 'e37eacd', tandem: true, file: 'PR-101.md', at: 'string',
+    assert.deepEqual({ ...current, id: typeof current.id }, {
+      state: 'current', reviewedOid: 'e37eacd', headOid: 'e37eacd', tandem: true, id: 'number', file: 'PR-101.md', at: at.toISOString(),
     })
+    // review-local's branch-named report is imported as the PR's self-review
     const stale = await self(120)
     assert.deepEqual([stale.state, stale.reviewedOid, stale.headOid, stale.tandem, stale.file], ['stale', '01fb234', '982d87f', false, 'chore-flags-to-env.md'])
-    assert.deepEqual(await self(104), { state: 'none', reviewedOid: null, headOid: 'e3baedc', tandem: false, file: null, at: null })
+    assert.deepEqual(await self(104), { state: 'none', reviewedOid: null, headOid: 'e3baedc', tandem: false, id: null, file: null, at: null })
   } finally {
     await cleanup()
   }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, symlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { branchReportName, isReportName, listPrReports, listReports, parseFixHead, parseReviewedCommit, parseVerdict, readHead, readReport, ReportReadError, scanReports } from '../src/reports.ts'
+import { branchReportName, isReportName, listPrReports, listReports, parseFixHead, parseReviewedCommit, parseVerdict, readHead, readReport, ReportReadError } from '../src/reports.ts'
 import { tempDir } from './helpers.ts'
 
 // invented report bodies in the review commands' format
@@ -50,40 +50,6 @@ test('a missing reports folder means no reports', async () => {
   const { dir, cleanup } = await tempDir()
   try {
     assert.equal((await listReports(join(dir, 'absent'))).size, 0)
-    assert.equal((await scanReports(join(dir, 'absent'), [{ number: 101, headRefName: 'fix/webhook-retry' }])).size, 0)
-  } finally {
-    await cleanup()
-  }
-})
-
-test('reports are found by PR number, then by branch, with tandem siblings', async () => {
-  const { dir, cleanup } = await tempDir()
-  try {
-    await write(dir, 'PR-101.md', report('fix/webhook-retry', 'e37eacd'))
-    await write(dir, 'PR-101-secondary.md', report('fix/webhook-retry', 'e37eacd'))
-    // the PR report wins over a branch-named one
-    await write(dir, 'fix-webhook-retry.md', report('fix/webhook-retry', '0000000'))
-    await write(dir, 'feat-sync-status-endpoint.md', report('feat/sync-status-endpoint', 'aaaaaaa'))
-    // a tandem draft alone is not a report
-    await write(dir, 'PR-120-secondary.md', report('chore/flags-to-env', '982d87f'))
-    // PR-10's drafts do not make PR-101 or PR-102 tandem
-    await write(dir, 'PR-102.md', report('docs/local-setup', '59182cb'))
-    await write(dir, 'PR-10-secondary.md', report('other', '1111111'))
-    // a Reviewed commit line past line 20 is not read
-    await write(dir, 'PR-103.md', `${'filler\n'.repeat(20)}Reviewed commit: \`feat/fuzzy-customer-search\` @ \`6d5d12c\`\n`)
-
-    const reports = await scanReports(dir, [
-      { number: 101, headRefName: 'fix/webhook-retry' },
-      { number: 102, headRefName: 'docs/local-setup' },
-      { number: 103, headRefName: 'feat/fuzzy-customer-search' },
-      { number: 104, headRefName: 'feat/sync-status-endpoint' },
-      { number: 120, headRefName: 'chore/flags-to-env' },
-    ])
-    assert.deepEqual([...reports.keys()].sort(), [101, 102, 103, 104])
-    assert.deepEqual(reports.get(101), { file: 'PR-101.md', reviewedSha: 'e37eacd', at: fixedTime.toISOString(), tandem: true })
-    assert.deepEqual(reports.get(102), { file: 'PR-102.md', reviewedSha: '59182cb', at: fixedTime.toISOString(), tandem: false })
-    assert.equal(reports.get(103)?.reviewedSha, null)
-    assert.deepEqual(reports.get(104), { file: 'feat-sync-status-endpoint.md', reviewedSha: 'aaaaaaa', at: fixedTime.toISOString(), tandem: false })
   } finally {
     await cleanup()
   }
@@ -300,17 +266,3 @@ test('a symlinked fix report is never listed, and FIX-<n>.md is read with the sa
   }
 })
 
-test('a fix report never counts as a self-review, even for a branch whose report name it would be', async () => {
-  const { dir, cleanup } = await tempDir()
-  try {
-    await write(dir, 'FIX-101.md', fixReport(101, 'aaaaaaa'))
-    await write(dir, 'FIX-7.md', report('FIX-7', 'abc1234'))
-    const found = await scanReports(dir, [{ number: 101, headRefName: 'fix/webhook-retry' }, { number: 7, headRefName: 'FIX-7' }, { number: 8, headRefName: 'FIX/7' }])
-    assert.equal(found.size, 0)
-    await write(dir, 'PR-101.md', report('fix/webhook-retry', 'abc1234'))
-    const own = (await scanReports(dir, [{ number: 101, headRefName: 'fix/webhook-retry' }])).get(101)
-    assert.deepEqual([own?.file, own?.reviewedSha, own?.tandem], ['PR-101.md', 'abc1234', false])
-  } finally {
-    await cleanup()
-  }
-})

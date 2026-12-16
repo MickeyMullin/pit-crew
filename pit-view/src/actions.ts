@@ -13,7 +13,7 @@ import type { Posted, PostForm, PostGuard, RunView, SweepOffer, UpdateAction } f
 import { namesInText, resolveModels, scanRegistry } from './models.ts'
 import type { ModelRole } from './models.ts'
 import type { PostedTextHit } from './models.ts'
-import { parseReviewedCommit, readReport, reportHash, ReportReadError } from './reports.ts'
+import { parseReviewedCommit, reportHash } from './reports.ts'
 import { sweepOfferOf } from './sweeps.ts'
 import type { SweepView } from './sweeps.ts'
 
@@ -295,9 +295,9 @@ export type ActionsOptions = {
   refreshPr: (repo: string, number: number) => Promise<unknown>
   // starts the Update session through the launcher, labeled for the action that asked for it, which makes the identity, clone, and one-run-per-PR checks and throws LaunchError when one refuses
   startUpdate: (repo: string, number: number, headSha: string, action: UpdateAction) => Promise<RunView>
-  // the folder reportsDir resolves to, read afresh at every post
-  reportsFolder: () => string
-  // where a post's private copy of its report goes
+  // the stored text of a PR's final report whose body has the hash its run or sweep finished with, or null when none is stored (section 10 of DESIGN.md, Report storage): a post sends this text, never the file in reportsDir
+  storedReport: (repo: string, number: number, hash: string) => Promise<string | null>
+  // where a post's private copy of its report goes, the file gh is handed and removed once it has answered
   tempFolder: string
   // puts a run's mark on the record just before gh writes and takes it off when GitHub refused; a failure to put it there stops the post
   markPost: (id: number, posting: boolean) => void
@@ -511,16 +511,10 @@ export const createActions = (options: ActionsOptions): Actions => {
     if (release === null) throw new ActionError('busy', `a post for #${number} is already in progress`)
     inFlight.add(key)
     try {
-      // the report on disk must be the one its run or sweep finished with: a later review of the PR writes the same name. One read: the text checked here is the text posted
-      const folder = options.reportsFolder()
-      let report: string
-      try {
-        report = (await readReport(folder, offer.report)).raw
-      } catch (error) {
-        if (error instanceof ReportReadError) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} cannot be posted (${error.message}); nothing was posted`)
-        throw error
-      }
-      if (reportHash(report) !== posting.hash) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} has changed since ${source} finished, so it is no longer that ${posting.noun}'s review; nothing was posted. Start a new review to post the report as it is now`)
+      // the text posted is the stored report its run or sweep finished with, read from the database by the hash recorded then, so a later rewrite of the file in reportsDir changes nothing here. One read: the text checked here is the text posted
+      const stored = posting.hash === null ? null : await options.storedReport(repo, number, posting.hash)
+      if (stored === null) throw new ActionError('notAllowed', `the report ${source} finished with (${offer.reportPath}) is not stored in Pit View's database, so it is no longer that ${posting.noun}'s review; nothing was posted. Start a new review to post the report as it is now`)
+      const report = stored
       // a posted report does not mention AI involvement: every registry id and full slug, every vendor, runner, and provider name, every term for AI, every phrase that credits a tool, and the review-mode words (postedTextTerms) are looked for in the very text that gets posted, and any found refuses the post before gh is asked anything, with the whole hit set and the report's hash in the refusal. The owner's second click sends exactly that back, and the post goes on only while the scan still finds the same set in a report of the same hash. The Post it path and both post buttons come through here, and nothing that posts unattended sends an override
       const hits = namesInText({ registry: scanRegistry(resolveModels(config.models), config.agent, posting.models) }, report)
       if (hits.length > 0 && !overrides(request.allow, hits.map((hit) => hit.term), reportHash(report))) throw scanRefusal(offer.reportPath, hits, reportHash(report))

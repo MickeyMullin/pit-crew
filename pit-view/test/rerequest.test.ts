@@ -12,7 +12,7 @@ import type { Config } from '../src/config.ts'
 import { deriveOpenRow, deriveOpenRows, viewerRequestedAt } from '../src/derive.ts'
 import type { DeriveContext, OtherRow } from '../src/derive.ts'
 import type { RawOpenPr } from '../src/github.ts'
-import type { ReportInfo } from '../src/reports.ts'
+import type { StoredReview } from '../src/reportstore.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { openPage1, openPage2 } from './helpers.ts'
 import { autoRuns, finish, running, setup, tick } from './scheduler-world.ts'
@@ -198,13 +198,22 @@ test('the guard: a re-request of the viewer after a done auto run at the same he
     assert.equal(isReviewedAtHead(row, undefined, [autoRun({ headOid: pr.headRefOid, startedAt: ranAt, status })], after), true, status)
   }
   // a report at the head counts the same way: written before the request it no longer does, after it it still does
-  const report = (at: string): ReportInfo => ({ file: `PR-${owners}.md`, reviewedSha: pr.headRefOid.slice(0, 7), at, tandem: false })
+  const report = (at: string): { reports: StoredReview[] } => ({ reports: [{ id: 1, number: owners, kind: 'review', reviewedOid: pr.headRefOid.slice(0, 7), at, tandem: false, file: `PR-${owners}.md` }] })
   assert.equal(isReviewedAtHead(row, report(ranAt), [], after), false)
   assert.equal(isReviewedAtHead(row, report('2026-10-26T12:45:00Z'), [], after), true)
   assert.equal(isReviewedAtHead(row, report(ranAt), []), true)
   // both: either one newer than the request still counts
   assert.equal(isReviewedAtHead(row, report('2026-10-26T12:45:00Z'), done, after), true)
   assert.equal(isReviewedAtHead(row, report(ranAt), done, after), false)
+  // the viewer's comment on GitHub at the head counts the same way: made before the request it no longer does, after it it still does
+  const comment = (at: string): { posts: { kind: 'comment', form: 'comment', commit: string, at: string, url: null }[] } => ({ posts: [{ kind: 'comment', form: 'comment', commit: pr.headRefOid.slice(0, 7), at, url: null }] })
+  assert.equal(isReviewedAtHead(row, comment(ranAt), [], after), false)
+  assert.equal(isReviewedAtHead(row, comment('2026-10-26T12:45:00Z'), [], after), true)
+  assert.equal(isReviewedAtHead(row, comment(ranAt), []), true)
+  // a review of the viewer's at the head counts until the viewer is requested again, since submitting it cleared any request then pending
+  const review = { posts: [{ kind: 'review' as const, form: 'comment' as const, commit: pr.headRefOid, at: '2026-10-26T12:45:00Z', url: null }] }
+  assert.equal(isReviewedAtHead(row, review, []), true)
+  assert.equal(isReviewedAtHead(row, review, [], after), false)
 })
 
 const queueOf = (prs: RawOpenPr[], runs: AutoRun[]): ReturnType<typeof buildQueue> => {

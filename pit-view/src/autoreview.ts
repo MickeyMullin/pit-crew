@@ -5,15 +5,14 @@ import { expandHome, tildePath, weekdayNames } from './config.ts'
 import type { ActiveHours, AutoReviewSettings, Clock, Config, WeekdayName } from './config.ts'
 import { logDaysOf, sessionEntry, tickEntry } from './autoreviewlog.ts'
 import type { AutoReviewLog, NewLogEntry } from './autoreviewlog.ts'
-import { attentionOrder, isBotLogin, isMine, isViewersTurn, selfReviewOf, viewerRequestedAt } from './derive.ts'
+import { attentionOrder, isBotLogin, isMine, isViewersTurn, reviewedAtHead, viewerRequestedAt } from './derive.ts'
 import type { OpenRow, OtherRow } from './derive.ts'
-import { fetchViewerLogin, GhError } from './github.ts'
-import type { Gh, RawOpenPr, Runner } from './github.ts'
+import { fetchViewerLogin, GhError, viewerPosts } from './github.ts'
+import type { Gh, RawOpenPr, Runner, ViewerPost } from './github.ts'
 import { defaultRun, gitConfigEnv, isDependabot, LaunchError, mayPost, parseResult, remoteNamesRepo, reviewInstructions, stepsOf, takesExtraInstructions, withExtraInstructions } from './launcher.ts'
 import type { Launcher, LauncherFs, StartRequest } from './launcher.ts'
 import type { Poller, Timers } from './poller.ts'
-import { scanReports } from './reports.ts'
-import type { ReportInfo } from './reports.ts'
+import type { StoredReview } from './reportstore.ts'
 import { sweepCommand, sweepRequest } from './sweeps.ts'
 import { addDays, clockChangeOn, instantAt, iso, localDateOf, minute, minutesOfDay, startOfDate, startOfDay, weekdayOf } from './time.ts'
 import type { LocalDate } from './time.ts'
@@ -137,10 +136,15 @@ export const sameHead = (a: string | null | undefined, b: string | null | undefi
 const autoRunsFor = (runs: readonly AutoRun[], row: { number: number, headSha: string }): AutoRun[] =>
   runs.filter((entry) => entry.origin === 'auto' && entry.number === row.number && sameHead(entry.headOid, row.headSha))
 
-// the duplicate-run guard: the report names the head (section 5's detection, whoever ran it), or an auto run at that head has ended done, is waiting for input, or is already queued or running. A stopped run is not reviewed at its head: stoppedAtHead holds that PR back instead. requestedAt is when the viewer's pending review request was made (viewerRequestedAt), or null: a report written, or a done auto run started, before it no longer counts, so a re-request of the viewer makes the same head eligible again, once, since the run it queues is newer than the request. A description edit is no request and moves nothing here
-export const isReviewedAtHead = (row: { number: number, headSha: string }, report: ReportInfo | undefined, runs: readonly AutoRun[], requestedAt: string | null = null): boolean => {
+// what says a PR was reviewed at a head besides the auto runs: its stored reviews from the reports table, newest first, and, for an Others' PR, the viewer's own reviews and comments on GitHub (viewerPosts)
+export type HeadEvidence = { reports?: readonly StoredReview[], posts?: readonly ViewerPost[] }
+
+// the duplicate-run guard (section 10 of DESIGN.md, What qualifies): a stored report of the PR reviewed the head, whoever ran it (the caller passes only its side's: an Others' PR's reviews, an own PR's self-reviews); the viewer's review or comment on GitHub is at the head (a comment whose Reviewed commit line names no commit is at no head); or an auto run at that head has ended done, is waiting for input, or is already queued or running. A stopped run is not reviewed at its head: stoppedAtHead holds that PR back instead. requestedAt is when the viewer's pending review request was made (viewerRequestedAt), or null: a report written, a comment made, or a done auto run started, before it no longer counts, and no review of the viewer's on GitHub counts while it is pending, so a re-request of the viewer makes the same head eligible again, once, since the run it queues is newer than the request. A description edit is no request and moves nothing here
+export const isReviewedAtHead = (row: { number: number, headSha: string }, evidence: HeadEvidence | undefined, runs: readonly AutoRun[], requestedAt: string | null = null): boolean => {
   const beforeRequest = (at: string | null | undefined): boolean => requestedAt !== null && at != null && Date.parse(at) < Date.parse(requestedAt)
-  return (selfReviewOf(report, row.headSha).state === 'current' && !beforeRequest(report?.at))
+  return (evidence?.reports ?? []).some((report) => reviewedAtHead(report.reviewedOid, row.headSha) && !beforeRequest(report.at))
+    // submitting a review clears the viewer's request, so a request still pending was made after every review of theirs, whatever time viewerRequestedAt could give it; a plain comment clears nothing and is judged by its time
+    || (evidence?.posts ?? []).some((post) => post.commit !== null && sameHead(post.commit, row.headSha) && (post.kind === 'review' ? requestedAt === null : !beforeRequest(post.at)))
     || autoRunsFor(runs, row).some((entry) => (entry.status === 'done' && !beforeRequest(entry.startedAt)) || entry.status === 'needsInput' || entry.status === 'queued' || entry.status === 'running')
 }
 
@@ -177,8 +181,8 @@ export type QueueInput = {
   // every open PR in that cache, whatever the rows hide or however they group it; the sweep reads this
   openPrs: readonly RawOpenPr[]
   settings: AutoReviewSettings
-  // report lookup by PR number (scanReports or findReport), for others' PRs
-  reports: ReadonlyMap<number, ReportInfo>
+  // each PR's stored reviews from the reports table, newest first (ReportStore.reviews): a stored report of an Others' PR, or a stored self-review of an own PR, at its head marks it reviewed there
+  reports: ReadonlyMap<number, readonly StoredReview[]>
   // every recorded run and sweep of the tick's repository that may matter, since PR numbers repeat across repositories. Manual runs count only as what supersedes a stopped auto run; a manual sweep counts as what holds the slot, settles a waiting one, or clears the failure count
   runs: readonly AutoRun[]
   sweeps: readonly AutoSweep[]
@@ -250,7 +254,11 @@ export const buildQueue = ({ rows, openPrs, settings, reports, runs, sweeps, las
   const consider = (row: OpenRow, kind: 'others' | 'own', reason: Exclude<QueueReason, 'dependabot'>): void => {
     qualified += 1
     const pr = openPrs.find((entry) => entry.number === row.number)
-    if (isReviewedAtHead(row, reports.get(row.number), runs, pr === undefined ? null : viewerRequestedAt(pr, viewer))) {
+    // the viewer's reviews and comments on GitHub count for an Others' PR only: a plain comment is no GitHub review, so the PR stays in Your move after one, and without it here the PR would be queued again at the head the comment reviewed
+    const posts = kind === 'others' && pr !== undefined ? viewerPosts(pr, viewer).posts : []
+    // the stored reports of the PR's own side only: an own PR's self-reviews, an Others' PR's reviews, so a report stored while another viewer was in effect never decides
+    const stored = (reports.get(row.number) ?? []).filter((report) => report.kind === (kind === 'own' ? 'self' : 'review'))
+    if (isReviewedAtHead(row, { reports: stored, posts }, runs, pr === undefined ? null : viewerRequestedAt(pr, viewer))) {
       alreadyCurrent += 1
       // an auto run at this head that is only queued or running counts as current too, and the log says which
       skipped.push({ number: row.number, reason: hasLiveAutoRun(row.number, runs) ? 'inFlight' : 'alreadyReviewed' })
@@ -434,6 +442,8 @@ export type AutoReviewView = {
   worktrees: { kept: string[], unlisted: string[] }
 }
 
+export type StoredReviews = { importFiles: () => Promise<void>, reviews: (repo: string) => ReadonlyMap<number, readonly StoredReview[]> }
+
 export type SchedulerOptions = {
   cache: Cache
   gh: Gh
@@ -450,8 +460,8 @@ export type SchedulerOptions = {
   launcher: Launcher
   sweepLauncher: Launcher<Sweep>
   log?: (line: string) => void
-  // reads the reports folder; the real scan when left out
-  scan?: typeof scanReports
+  // the stored reports (section 10 of DESIGN.md, Report storage): importFiles brings in the files of the reports folder newer than what is stored, and reviews reads each PR's stored reviews, newest first. A tick imports and then reads, so a report written since the last refresh cycle is counted; none is read when left out
+  reports?: StoredReviews
   // how long a fetch that failed waits before its one more try
   fetchRetryMs?: number
   // the auto-review log: every decision below is written to it, and it decides nothing; none is written when left out
@@ -557,7 +567,7 @@ const withoutKept = (note: string | null): string | null => note?.replace(new Re
 export const createScheduler = (options: SchedulerOptions): Scheduler => {
   const { cache, gh, git, fs, clock, timers, timeZone, config, home, stateDir, poller, launcher, sweepLauncher } = options
   const log = options.log ?? (() => {})
-  const scan = options.scan ?? scanReports
+  const stored = options.reports ?? null
   const fetchRetryMs = options.fetchRetryMs ?? 5000
   const folder = join(stateDir, 'worktrees')
 
@@ -1055,11 +1065,15 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     if (auto === undefined || !auto.enabled || settings.repo !== repo) return skip('interrupted', { cycle })
     const cached = cache.readView(repo)
     const open = cached.open.map((row) => row.pr)
-    let reports: ReadonlyMap<number, ReportInfo>
+    // the reports folder is imported first, so a report written since the cycle is stored before the guard reads the table; detection and the guard read only what is stored
+    let reports: ReadonlyMap<number, readonly StoredReview[]> = new Map()
     try {
-      reports = await scan(expandHome(settings.reportsDir, home), open.map((pr) => ({ number: pr.number, headRefName: pr.headRefName })))
+      if (stored !== null) {
+        await stored.importFiles()
+        reports = stored.reviews(repo)
+      }
     } catch (error) {
-      log(`auto-review: cannot scan ${settings.reportsDir}: ${messageOf(error)}`)
+      log(`auto-review: cannot read the stored reports: ${messageOf(error)}`)
       return skip('fetchFailed', { cycle })
     }
     if (stopped) return

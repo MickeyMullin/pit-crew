@@ -20,7 +20,6 @@ import { hermesUnread, keyStatus, profileEnvPath, readOpenRouterKey, readProfile
 import type { HermesState, KeyRead } from './openrouter.ts'
 import type { Timers } from './poller.ts'
 import { parseVerdict, prReportName, reportHash } from './reports.ts'
-import type { ReportInfo } from './reports.ts'
 import { iso } from './time.ts'
 
 // starts, watches and stops review sessions (section 8 of DESIGN.md, Launching runs). It needs
@@ -1716,7 +1715,7 @@ export const currentOffers = (pr: RawOpenPr, config: Config, ownRun: Run | undef
   }
 }
 
-export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: ReportInfo | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing): AgentCell => {
+export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: { at: string } | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing): AgentCell => {
   const mine = isMine(pr, config)
   const plan = defaultRun(pr, config)
   // the button's text; the run's own label is unchanged

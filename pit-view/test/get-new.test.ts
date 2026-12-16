@@ -10,7 +10,7 @@ import { fetchNewPrs, GhError, newPrsQuery, openPrsQuery, singlePrQuery } from '
 import { createGh } from '../src/github.ts'
 import { createPoller } from '../src/poller.ts'
 import type { NewPrsResult, Patch, View } from '../src/poller.ts'
-import type { ReportInfo, ReportTarget } from '../src/reports.ts'
+import type { StoredReview } from '../src/reportstore.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { copyOf, createWorld, gate, isQuery, newCalls, openStream, setup } from './get-new-world.ts'
 import type { Harness } from './get-new-world.ts'
@@ -467,27 +467,27 @@ test('the route is checked like every write: Host and Origin, no body or an empt
   }
 })
 
-test('a self-review scan that a newer read of the same PR overtakes keeps the newer read\'s report', async () => {
+test('a self-review import that a newer read of the same PR overtakes leaves the newer read\'s report on the row', async () => {
   const time = fakeTime()
   const world = createWorld()
   const cache = openCache({ path: ':memory:', clock: time.clock })
-  // the reports folder, faked: a report reviewed at the branch's own head for feat/moved, an older one for the branch Get new saw; the scan for the branch Get new saw waits for the test
-  const report = (sha: string): ReportInfo => ({ file: 'PR-121.md', reviewedSha: sha, at: scenario.now, tandem: false })
+  // the stored reports, faked: an import while #121 is cached on feat/moved stores its report reviewed at that branch's head; the import Get new starts while it is on the branch Get new saw waits for the test, then stores an older report
+  const stored: StoredReview[] = []
+  const review = (id: number, sha: string, at: string): StoredReview => ({ id, number: 121, kind: 'self', reviewedOid: sha, at, tandem: false, file: 'PR-121.md' })
   const held = gate()
   let holding = true
-  const scan = async (_dir: string, targets: readonly ReportTarget[]): Promise<Map<number, ReportInfo>> => {
-    const found = new Map<number, ReportInfo>()
-    for (const target of targets) {
-      if (target.number !== 121) continue
-      if (target.headRefName === 'feat/invented-121' && holding) {
+  const reports = {
+    importFiles: async (): Promise<void> => {
+      const branch = cache.readPr(scenario.repo, 121)?.pr.headRefName
+      if (branch === 'feat/invented-121' && holding) {
         holding = false
         await held.hold()
-        found.set(121, report('bbbbbbb'))
-      } else if (target.headRefName === 'feat/moved') {
-        found.set(121, report('ccccccc'))
+        stored.push(review(1, 'bbbbbbb', '2026-10-26T13:00:00.000Z'))
+      } else if (branch === 'feat/moved' && !stored.some((entry) => entry.id === 2)) {
+        stored.push(review(2, 'ccccccc', '2026-10-26T13:30:00.000Z'))
       }
-    }
-    return found
+    },
+    reviews: (): Map<number, StoredReview[]> => new Map(stored.length === 0 ? [] : [[121, [...stored].sort((a, b) => b.at.localeCompare(a.at))]]),
   }
   const poller = createPoller({
     cache,
@@ -499,17 +499,17 @@ test('a self-review scan that a newer read of the same PR overtakes keeps the ne
     timeZone: scenario.timeZone,
     emit: () => undefined,
     pageSize: scenario.pageSize,
-    scan,
+    reports,
   })
   try {
     poller.refresh('manual')
     await poller.idle()
-    // the viewer opens #121 on feat/invented-121, and Get new adds it, then waits on its report scan
+    // the viewer opens #121 on feat/invented-121, and Get new adds it, then waits on its report import
     const opened = { pr: await copyOf(104, 121, '2026-10-26T13:00:00Z', { headRefOid: 'b'.repeat(40) }), listed: false }
     world.opened.push(opened)
     const asked = poller.fetchNew()
     await within(held.reached)
-    // meanwhile the branch moves and the row's own Refresh reads it, with its own scan
+    // meanwhile the branch moves and the row's own Refresh reads it, with its own import
     opened.pr = { ...opened.pr, headRefName: 'feat/moved', headRefOid: 'c'.repeat(40) }
     assert.equal((await poller.refreshPr(121)).outcome, 'open')
     held.release()

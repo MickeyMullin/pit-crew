@@ -11,7 +11,7 @@ import type { Clock } from './config.ts'
 import { isTandemRun } from './launcher.ts'
 import type { FixResult, Posted, ReviewResult } from './launcher.ts'
 import type { RecordedRole, RunModels } from './models.ts'
-import { isReportName, parseFixHead, parseReviewedCommit, parseVerdict, reportHash } from './reports.ts'
+import { branchReportName, isReportName, parseFixHead, parseReviewedBranch, parseReviewedCommit, parseVerdict, reportHash } from './reports.ts'
 import { addDays, day, instantAt, localDateOf, weekdayOf } from './time.ts'
 
 export { reportRetentionDays }
@@ -81,8 +81,11 @@ export type StoredReport = {
 // what the cache knows of one PR when a report of it is stored: whether it is open, closed (with when), or unknown to the cache, whether it is the viewer's own, and its head branch
 export type PrFacts = { state: 'open' | 'closed' | 'unknown', closedAt: string | null, own: boolean, headRef: string | null }
 
-// what one ingest reads against: the repository in effect, the reports folder as an absolute path, and the PRs as the cache has them
-export type IngestContext = { repo: string, reportsDir: string, facts: (number: number) => PrFacts }
+// what one ingest reads against: the repository in effect, the reports folder as an absolute path, the PRs as the cache has them, and the viewer's own open PRs with their head branches, whose branch-named report (review-local's, written before the PR existed) is imported as the PR's self-review
+export type IngestContext = { repo: string, reportsDir: string, facts: (number: number) => PrFacts, ownBranches?: readonly { number: number, headRef: string }[] }
+
+// a PR's stored review as self-review detection and the duplicate-run guard read it (sections 5 and 10 of DESIGN.md): a final report of a review-pr review or self-review, never a draft, a fix report, or a stack or Dependabot review. file is the file it was imported from, and null for a report stored from a run's result
+export type StoredReview = { id: number, number: number, kind: 'review' | 'self', reviewedOid: string | null, at: string, tandem: boolean, file: string | null }
 
 // what a refresh cycle saw: the PRs it listed as open, those the closed search gave a closing time, and those that left the open list with none
 export type SeenPrs = { open: readonly number[], closed: readonly { number: number, closedAt: string }[], gone: readonly number[] }
@@ -99,6 +102,10 @@ export type ReportStore = {
   recordRowPost: (repo: string, number: number, hash: string, posted: Posted) => void
   // a repository's reports, or one PR's, oldest first
   list: (repo: string, number?: number) => StoredReport[]
+  // a repository's stored reviews by PR, each PR's newest first by the report's own time: what self-review detection and the duplicate-run guard read
+  reviews: (repo: string) => Map<number, StoredReview[]>
+  // the text of a PR's stored final report whose body has this hash, or null when none is stored: what a post from Pit View sends
+  bodyOf: (repo: string, number: number, hash: string) => string | null
 }
 
 // how the model is paid for, derived and never observed: a pure function, so a registry setting can replace it later
@@ -399,11 +406,22 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
   const importFiles = async (context: IngestContext): Promise<StoredReport[]> => {
     const dir = resolve(context.reportsDir)
     const names = await listFiles(dir)
-    const byPr = new Map<number, { name: string, named: Named }[]>()
+    // branch is set on a branch-named report whose name more than one own PR's branch gives: it is that PR's only when its Reviewed commit line names the PR's branch
+    const byPr = new Map<number, { name: string, named: Named, branch: string | null }[]>()
+    const add = (name: string, named: Named, branch: string | null = null): void => {
+      byPr.set(named.number, [...byPr.get(named.number) ?? [], { name, named, branch }])
+    }
+    // the branch-named report of each of the viewer's own open PRs: the head branch with every character that is not alphanumeric, - or _ replaced by -, runs collapsed, plus .md, as section 5 names it. A name that is already a PR's or a fix report's is read as that, so a fix report never becomes a self-review
+    const byBranch = new Map<string, { number: number, headRef: string }[]>()
+    for (const own of context.ownBranches ?? []) {
+      const name = branchReportName(own.headRef)
+      if (nameOf(name) === null) byBranch.set(name, [...byBranch.get(name) ?? [], own])
+    }
     for (const name of names) {
       const named = nameOf(name)
-      if (named === null) continue
-      byPr.set(named.number, [...byPr.get(named.number) ?? [], { name, named }])
+      if (named !== null) add(name, named)
+      const owners = byBranch.get(name) ?? []
+      for (const { number, headRef } of owners) add(name, { number, kind: 'review', role: 'consolidator', suffix: null }, owners.length > 1 ? headRef : null)
     }
     const stored: StoredReport[] = []
     for (const number of [...byPr.keys()].sort((a, b) => a - b)) {
@@ -418,8 +436,9 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
       stored.push(...atomically(() => {
         const { repo } = context
         const ids = new Map<ReportKind, number[]>()
-        for (const { name, named, read } of reads) {
+        for (const { name, named, branch, read } of reads) {
           if (read === null) continue
+          if (branch !== null && parseReviewedBranch(read.text.split('\n').slice(0, headLines)) !== branch) continue
           const kind: ReportKind = named.kind === 'fix' ? 'fix' : facts.own ? 'self' : 'review'
           const hash = reportHash(read.text)
           // the import key: the file's name and modification time; and the same text already stored, by any path, for the PR in the same kind and role, and for a draft in the same file, so two drafts with the same text, or a draft and a final report, are each stored
@@ -474,6 +493,25 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
     ? all('SELECT * FROM reports WHERE repo = $repo ORDER BY id', { repo })
     : all('SELECT * FROM reports WHERE repo = $repo AND pr_number = $number ORDER BY id', { repo, number })).map(toReport)
 
+  // only the columns detection and the guard read, never the bodies. Both kinds are read with the kind kept: an own PR's detection and guard count only its self-reviews, an Others' PR's guard only its reviews, so a report stored while another viewer was in effect never counts on the wrong side
+  const reviews = (repo: string): Map<number, StoredReview[]> => {
+    const found = new Map<number, StoredReview[]>()
+    const rows = all('SELECT id, pr_number, kind, reviewed_oid, created_at, tandem, ingest, file_name FROM reports WHERE repo = $repo AND role = \'consolidator\' AND kind IN (\'review\', \'self\') AND command = \'review-pr\' ORDER BY created_at DESC, id DESC', { repo })
+    for (const row of rows) {
+      const number = Number(row.pr_number)
+      const review: StoredReview = { id: Number(row.id), number, kind: row.kind === 'self' ? 'self' : 'review', reviewedOid: text(row, 'reviewed_oid')?.toLowerCase() ?? null, at: String(row.created_at), tandem: Number(row.tandem) === 1, file: row.ingest === 'file' ? text(row, 'file_name') : null }
+      found.set(number, [...found.get(number) ?? [], review])
+    }
+    return found
+  }
+
+  const bodyOf = (repo: string, number: number, hash: string): string | null => {
+    const row = get('SELECT body FROM reports WHERE repo = $repo AND pr_number = $number AND role = \'consolidator\' AND body_hash = $hash ORDER BY id DESC LIMIT 1', { repo, number, hash })
+    const body = row === undefined ? null : text(row, 'body')
+    // the hash is checked again on the text itself, so only the text that hash names is ever handed out
+    return body !== null && reportHash(body) === hash ? body : null
+  }
+
   return {
     ingestRun: async (run, context) => {
       try {
@@ -488,6 +526,8 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
     recordRunPost,
     recordRowPost,
     list,
+    reviews,
+    bodyOf,
   }
 }
 

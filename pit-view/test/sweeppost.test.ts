@@ -713,17 +713,33 @@ test('every refusal writes nothing: another repository or viewer, an unknown swe
   }
 })
 
-test('a report rewritten since the sweep settled, or one that names another commit, is refused with nothing posted', async () => {
+test('a report rewritten before the sweep\'s text was stored, or one that names another commit, is refused with nothing posted; a rewrite after it was stored posts the stored text', async () => {
   const h = await setup()
   try {
     const sweep = await scheduledSweep(h, [row114()])
+    // no import has stored the sweep's report yet, so the click imports the file as it is now, which is not the text the sweep finished with
     await writeFile(join(h.home, 'agents', 'output', 'PR-114.md'), reportText(head114, '- **P1** something new'))
     const changed = await post(h, sweep.id, bodyOf())
     assert.equal(changed.status, 422)
-    assert.match(String(changed.body.error), new RegExp(`has changed since sweep ${sweep.id} finished`))
+    assert.match(String(changed.body.error), new RegExp(`the report sweep ${sweep.id} finished with \\(~/agents/output/PR-114\\.md\\) is not stored in Pit View's database`))
     assert.deepEqual(postsOf(h.runner), [])
   } finally {
     await h.cleanup()
+  }
+  const stored = await setup()
+  try {
+    const sweep = await scheduledSweep(stored, [row114()])
+    const own = await readFile(join(stored.home, 'agents', 'output', 'PR-114.md'), 'utf8')
+    // a refresh cycle imports the folder, storing the report as the sweep finished it
+    stored.server.poller.refresh('manual')
+    await stored.server.poller.idle()
+    await writeFile(join(stored.home, 'agents', 'output', 'PR-114.md'), reportText(head114, '- **P1** something new'))
+    const answer = await post(stored, sweep.id, bodyOf())
+    assert.equal(answer.status, 200, JSON.stringify(answer.body))
+    assert.equal(postsOf(stored.runner).length, 1)
+    assert.ok(stored.server.reports.list(scenario.repo, 114).some((row) => row.bodyHash === reportHash(own) && row.postedForm !== null))
+  } finally {
+    await stored.cleanup()
   }
   const other = await setup()
   try {

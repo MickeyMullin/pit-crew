@@ -14,7 +14,7 @@ import type { Run } from '../src/cache.ts'
 import { agentCell } from '../src/launcher.ts'
 import type { Queueing } from '../src/launcher.ts'
 import type { RawOpenPr } from '../src/github.ts'
-import type { ReportInfo } from '../src/reports.ts'
+import type { StoredReview } from '../src/reportstore.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { openPage1 } from './helpers.ts'
 import { openTable } from './table-model.ts'
@@ -24,14 +24,14 @@ import type { FakeElement } from './fake-dom.ts'
 const config = { ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer }
 const nowMs = Date.parse(scenario.now)
 
-const reportAt = (number: number, sha: string): ReportInfo => ({ number, file: `PR-${number}.md`, reviewedSha: sha, tandem: true, at: '2026-10-25T12:00:00Z' }) as unknown as ReportInfo
+const reportAt = (number: number, sha: string): StoredReview => ({ id: 1, number, kind: 'self', file: `PR-${number}.md`, reviewedOid: sha, tandem: true, at: '2026-10-25T12:00:00Z' })
 
 // one fixture PR's row as the server builds it, with its self-review report at the commit given
 const rowFor = async (number: number, reviewed: 'head' | 'older' | 'none', patch: Partial<RawOpenPr> = {}, { queueing = null, run }: { queueing?: Queueing | null, run?: Run } = {}): Promise<OpenRow> => {
   const base = (await openPage1()).data.repository?.pullRequests.nodes.find((pr) => pr.number === number)
   assert.ok(base)
   const pr = { ...structuredClone(base), ...patch } as RawOpenPr
-  const reports = new Map<number, ReportInfo>()
+  const reports = new Map<number, StoredReview>()
   if (reviewed !== 'none') reports.set(number, reportAt(number, reviewed === 'head' ? pr.headRefOid.slice(0, 7) : '0123abc'))
   const row = deriveOpenRows([pr], scenario.defaultBranch, {
     config, clock: { now: () => nowMs }, timeZone: scenario.timeZone, reports, agent: (raw, stack) => agentCell(raw, config, run, reports.get(number), stack, queueing),

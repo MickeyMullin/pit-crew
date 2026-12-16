@@ -22,7 +22,7 @@ import { agentCell, createLauncher, createReviewLine } from '../src/launcher.ts'
 import type { RunResultJson, StartRequest } from '../src/launcher.ts'
 import { createPoller } from '../src/poller.ts'
 import type { Patch, View } from '../src/poller.ts'
-import type { ReportInfo } from '../src/reports.ts'
+import type { StoredReview } from '../src/reportstore.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { failed, fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, ok, reviewResult, tempDir, waitFor } from './helpers.ts'
 
@@ -68,7 +68,7 @@ const stackRequest = (number = 110): StartRequest => ({ repo: scenario.repo, num
 
 const ownRequest = (number: number): StartRequest => ({ repo: scenario.repo, number, command: 'review-pr', args: [String(number)], label: 'Review' })
 
-type SetupOptions = { config?: Partial<Config>, marks?: Record<number, Partial<RawOpenPr>>, reports?: Map<number, ReportInfo>, absent?: number[] }
+type SetupOptions = { config?: Partial<Config>, marks?: Record<number, Partial<RawOpenPr>>, reports?: Map<number, StoredReview[]>, absent?: number[] }
 
 // the launcher, the line, and the poller wired as src/server.ts wires them, over the invented scenario; marks changes what GitHub answers about a PR, for this and every later read, and absent leaves PRs out of the open list until the test deletes them from the returned set
 const setup = async ({ config = {}, marks = {}, reports = new Map(), absent: absentList = [] }: SetupOptions = {}) => {
@@ -141,7 +141,7 @@ const setup = async ({ config = {}, marks = {}, reports = new Map(), absent: abs
     },
     pageSize: scenario.pageSize,
     queueing: () => engine.launcher.queueing(),
-    scan: async () => new Map(reports),
+    reports: { importFiles: async () => {}, reviews: () => new Map(reports) },
   })
   // every launcher made, a restart's included, so cleanup waits for what each still has in flight
   const made: ReturnType<typeof createLauncher>[] = []
@@ -303,7 +303,7 @@ test('a covered layer keeps its own Start buttons, idle action, and last review:
 
 test('a covered layer of the viewer\'s own keeps the last review its own report gives, with the stack run on show and without', async () => {
   const at = '2026-10-20T10:00:00Z'
-  const h = await setup({ config: { viewer: 'priya-k' }, reports: new Map([[111, { file: 'PR-111.md', reviewedSha: 'a41fb94', at, tandem: false }]]) })
+  const h = await setup({ config: { viewer: 'priya-k' }, reports: new Map([[111, [{ id: 1, number: 111, kind: 'self', file: 'PR-111.md', reviewedOid: 'a41fb94', at, tandem: false }]]]) })
   try {
     h.poller.refresh('manual')
     await h.poller.idle()

@@ -752,6 +752,116 @@ test('a post the post button makes later is recorded on the stored report: a run
   }
 })
 
+// what detection, the guard, and a post read from the table (sections 5 and 10 of DESIGN.md)
+
+test('the stored reviews are each PR\'s final review-pr reports, newest first: a file\'s name kept only for a report imported from a file, tandem from the row, and never a draft, a fix report, or a stack review', async () => {
+  const w = await world()
+  try {
+    const at = w.time.clock.now()
+    // a self-review stored from its run's result, then one imported from a file
+    const built = await w.finish(reportCases.builtTandem)
+    await w.store.ingestRun(built, w.context())
+    // a tandem draft alone is not a review, a fix report is never one, and PR-10's drafts make no other PR tandem
+    await w.put({
+      'PR-120-secondary.md': reviewBody(120, 'chore/flags-to-env', '982d87f0000000000000000000000000000000ff', []),
+      'FIX-101.md': fixBody(101, 'fix/webhook-retry', 'aaaaaaa0000000000000000000000000000000aa'),
+      'PR-102.md': reviewBody(102, 'docs/local-setup', '59182cb0000000000000000000000000000000bb', []),
+      'PR-10-secondary.md': reviewBody(10, 'other', '1111111000000000000000000000000000000011', []),
+      // a Reviewed commit line past line 20 is not read
+      'PR-104.md': `${'filler\n'.repeat(20)}Reviewed commit: \`feat/sync-status-endpoint\` @ \`e3baedc\`\n`,
+    }, at + 5 * 60_000)
+    for (const [number, own, branch] of [[120, true, 'chore/flags-to-env'], [102, true, 'docs/local-setup'], [10, false, 'other'], [104, true, 'feat/sync-status-endpoint']] as const) w.facts.set(number, openFacts(own, branch))
+    await w.store.importFiles(w.context())
+    // a stack review's report is stored under its run, and is no review of the PR here
+    w.cache.db.prepare('UPDATE reports SET command = \'review-stack\' WHERE pr_number = 102').run()
+    const reviews = w.store.reviews(repo)
+    assert.deepEqual([...reviews.keys()].sort((a, b) => a - b), [103, 104])
+    const [self] = reviews.get(103) ?? []
+    assert.ok(self)
+    assert.deepEqual([self.reviewedOid, self.tandem, self.file], [heads[103], true, null])
+    assert.equal(self.id, finals(w.store.list(repo, 103))[0]?.id)
+    assert.deepEqual([reviews.get(104)?.[0]?.reviewedOid, reviews.get(104)?.[0]?.file], [null, 'PR-104.md'])
+    // the newer report of a PR comes first, whatever its path
+    await w.put({ 'PR-103.md': reviewBody(103, reportCases.builtTandem.branch, 'bbbbbbb0000000000000000000000000000000bb', []) }, at + 10 * 60_000)
+    await w.store.importFiles(w.context())
+    assert.deepEqual(w.store.reviews(repo).get(103)?.map((review) => [review.reviewedOid, review.file]), [['bbbbbbb', 'PR-103.md'], [heads[103], null]])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('review-local\'s branch-named report is imported as the self-review of the viewer\'s own open PR on that branch; a fix report\'s name never makes one, and another person\'s PR has none', async () => {
+  const w = await world()
+  try {
+    w.facts.set(120, openFacts(true, 'chore/flags-to-env'))
+    w.facts.set(7, openFacts(true, 'FIX-7'))
+    w.facts.set(118, openFacts(false, 'feat/audit-log-pagination'))
+    await w.put({
+      'chore-flags-to-env.md': reviewBody(120, 'chore/flags-to-env', '01fb2340000000000000000000000000000000cc', []),
+      'FIX-7.md': reviewBody(7, 'FIX-7', 'abc1234000000000000000000000000000000077', []),
+      'feat-audit-log-pagination.md': reviewBody(118, 'feat/audit-log-pagination', '84aed2e000000000000000000000000000000088', []),
+    })
+    const ownBranches = [{ number: 120, headRef: 'chore/flags-to-env' }, { number: 7, headRef: 'FIX-7' }]
+    const stored = await w.store.importFiles({ ...w.context(), ownBranches })
+    assert.deepEqual(stored.map((row) => [row.prNumber, row.kind, row.fileName]), [[7, 'fix', 'FIX-7.md'], [120, 'self', 'chore-flags-to-env.md']])
+    assert.deepEqual([...w.store.reviews(repo).keys()], [120])
+    assert.equal(w.store.reviews(repo).get(120)?.[0]?.reviewedOid, '01fb234')
+    // importing again stores nothing more
+    assert.deepEqual(await w.store.importFiles({ ...w.context(), ownBranches }), [])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a branch-named report whose name two own branches give is the self-review only of the PR whose branch its Reviewed commit line names', async () => {
+  const w = await world()
+  try {
+    w.facts.set(121, openFacts(true, 'feat/invented'))
+    w.facts.set(122, openFacts(true, 'feat-invented'))
+    await w.put({ 'feat-invented.md': reviewBody(122, 'feat-invented', '5ab6c7d000000000000000000000000000000099', []) })
+    const ownBranches = [{ number: 121, headRef: 'feat/invented' }, { number: 122, headRef: 'feat-invented' }]
+    const stored = await w.store.importFiles({ ...w.context(), ownBranches })
+    assert.deepEqual(stored.map((row) => [row.prNumber, row.kind, row.fileName]), [[122, 'self', 'feat-invented.md']])
+    assert.deepEqual([...w.store.reviews(repo).keys()], [122])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a file for a PR outside the 14-day window is never stored, so it decides nothing', async () => {
+  const w = await world()
+  try {
+    const now = w.time.clock.now()
+    w.facts.set(113, { state: 'closed', closedAt: isoOf(now - 20 * day), own: false, headRef: 'fix/sticky-header' })
+    await w.put(reportCases.byHand.files)
+    await w.store.importFiles(w.context())
+    assert.equal(w.store.reviews(repo).has(113), false)
+    assert.equal(w.store.bodyOf(repo, 113, reportHash(reportCases.byHand.files['PR-113.md'])), null)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a stored body is found by its PR and its hash, and only a final report\'s, so a post sends the text its run finished with whatever the file says now', async () => {
+  const w = await world()
+  try {
+    const run = await w.finish(reportCases.degraded)
+    await w.store.ingestRun(run, w.context())
+    const text = reportCases.degraded.files['PR-107.md']
+    assert.ok(text)
+    // the file is rewritten afterward, as a review run by hand would
+    await w.put({ 'PR-107.md': `${text}\nEdited since.\n` })
+    assert.equal(w.store.bodyOf(repo, 107, reportHash(text)), text)
+    assert.equal(w.store.bodyOf(repo, 106, reportHash(text)), null)
+    assert.equal(w.store.bodyOf(repo, 107, 'f'.repeat(64)), null)
+    const draft = drafts(w.store.list(repo, 107))[0]
+    assert.ok(draft)
+    assert.equal(w.store.bodyOf(repo, 107, draft.bodyHash), null)
+  } finally {
+    await w.cleanup()
+  }
+})
+
 // the weekly sweep's clock
 
 test('the scheduled sweep is Monday at 6:00 a.m. local time, across a change of the clocks', () => {

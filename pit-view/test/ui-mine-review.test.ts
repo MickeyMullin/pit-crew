@@ -43,11 +43,11 @@ type SelfCase = { name: string, self: SelfReview, words: [string, string, string
 
 // each self-review state, tandem and not, and what its line reads: the name, the state with its tandem marker, and the SHA detail
 const selfCases: SelfCase[] = [
-  { name: 'current', self: { state: 'current', reviewedOid: headOid, headOid, tandem: false, file: 'PR-101.md', at: scenario.now }, words: ['Self-review', '✓ Current', 'at 9f8e7d6'] },
-  { name: 'current tandem', self: { state: 'current', reviewedOid: headOid, headOid, tandem: true, file: 'PR-101.md', at: scenario.now }, words: ['Self-review', '✓ Current · tandem', 'at 9f8e7d6'] },
-  { name: 'stale', self: { state: 'stale', reviewedOid, headOid, tandem: false, file: 'PR-101.md', at: scenario.now }, words: ['Self-review', 'Stale', '1a2b3c4 → 9f8e7d6'] },
-  { name: 'stale tandem', self: { state: 'stale', reviewedOid, headOid, tandem: true, file: 'PR-101.md', at: scenario.now }, words: ['Self-review', 'Stale · tandem', '1a2b3c4 → 9f8e7d6'] },
-  { name: 'none', self: { state: 'none', reviewedOid: null, headOid, tandem: false, file: null, at: null }, words: ['Self-review', 'None', 'no report found'] },
+  { name: 'current', self: { state: 'current', reviewedOid: headOid, headOid, tandem: false, id: 1, file: 'PR-101.md', at: scenario.now }, words: ['Self-review', '✓ Current', 'at 9f8e7d6'] },
+  { name: 'current tandem', self: { state: 'current', reviewedOid: headOid, headOid, tandem: true, id: 1, file: 'PR-101.md', at: scenario.now }, words: ['Self-review', '✓ Current · tandem', 'at 9f8e7d6'] },
+  { name: 'stale', self: { state: 'stale', reviewedOid, headOid, tandem: false, id: 1, file: 'PR-101.md', at: scenario.now }, words: ['Self-review', 'Stale', '1a2b3c4 → 9f8e7d6'] },
+  { name: 'stale tandem', self: { state: 'stale', reviewedOid, headOid, tandem: true, id: 1, file: 'PR-101.md', at: scenario.now }, words: ['Self-review', 'Stale · tandem', '1a2b3c4 → 9f8e7d6'] },
+  { name: 'none', self: { state: 'none', reviewedOid: null, headOid, tandem: false, id: null, file: null, at: null }, words: ['Self-review', 'None', 'no report found'] },
 ]
 
 // a ready PR's stage follows its reviewers, as section 5 derives it; a draft's is always Draft

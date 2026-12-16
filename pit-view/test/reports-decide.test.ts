@@ -1,0 +1,189 @@
+// test/reports-decide.test.ts
+// what decides from the reports table (sections 5 and 10 of DESIGN.md): self-review detection and the duplicate-run guard read the stored reports, a report written since the last refresh cycle is imported before either reads, and the viewer's comment on GitHub at the head counts for the guard. Driven through the real server, its store, and its scheduler, with a fake gh that never reaches GitHub. Every PR, login, and SHA is the invented scenario's
+import assert from 'node:assert/strict'
+import { mkdir, readdir, utimes, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import type { MineRow, OtherRow } from '../src/derive.ts'
+import type { RawOpenPr } from '../src/github.ts'
+import { scenario } from './fixtures/scenario.ts'
+import { autoRuns, setup } from './scheduler-world.ts'
+import type { World } from './scheduler-world.ts'
+
+const reportText = (branch: string, sha: string): string => `Reviewed commit: \`${branch}\` @ \`${sha.slice(0, 7)}\`\nFix attempts: 0\n\n## Summary\n\nNo actionable findings.\n`
+
+// a report file in the reports folder, written as a review command run by hand would write it
+const put = async (world: World, name: string, text: string): Promise<void> => {
+  const dir = join(world.home, 'agents', 'output')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, name), text, 'utf8')
+  const at = new Date(world.time.clock.now())
+  await utimes(join(dir, name), at, at)
+}
+
+const listed = async (world: World): Promise<void> => {
+  world.server.poller.refresh('manual')
+  await world.server.poller.idle()
+}
+
+const pr = (world: World, number: number): RawOpenPr => {
+  const row = world.server.cache.readView(scenario.repo).open.find((entry) => entry.number === number)
+  assert.ok(row, `#${number} is open`)
+  return row.pr
+}
+
+// Run now, which reuses the cycle that just finished, so only the tick's own import can bring in a file written after it
+const runNow = async (world: World): Promise<void> => {
+  assert.equal(world.server.scheduler.runNow()?.started, true)
+  await world.server.scheduler.idle()
+}
+
+const yourMove = (world: World): number[] => world.server.poller.openRows()
+  .filter((row): row is OtherRow => row.section === 'others' && row.group === 'yourMove' && row.number !== 114 && row.number !== 115)
+  .map((row) => row.number)
+
+test('a self-review written since the last cycle is imported by the tick before the guard reads, so the draft is not queued, and its row reads Current from the stored report', async () => {
+  const world = await setup({ auto: { others: false, own: true } })
+  try {
+    await listed(world)
+    const draft = pr(world, 103)
+    await put(world, 'PR-103.md', reportText(draft.headRefName, draft.headRefOid))
+    await runNow(world)
+    assert.deepEqual(autoRuns(world).filter((run) => run.number === 103), [])
+    const row = world.server.poller.openRows().find((entry) => entry.number === 103) as MineRow | undefined
+    assert.equal(row?.selfReview.state, 'current')
+    assert.equal(row?.selfReview.file, 'PR-103.md')
+    const stored = world.server.reports.list(scenario.repo, 103)
+    assert.equal(stored.length, 1)
+    assert.equal(row?.selfReview.id, stored[0]?.id)
+    // a stale one at an older commit leaves the draft a candidate, and the next tick queues it
+    const other = await setup({ auto: { others: false, own: true } })
+    try {
+      await listed(other)
+      await put(other, 'PR-103.md', reportText(draft.headRefName, '0123abc'))
+      await runNow(other)
+      assert.deepEqual(autoRuns(other).map((run) => run.number), [103])
+      assert.equal((other.server.poller.openRows().find((entry) => entry.number === 103) as MineRow | undefined)?.selfReview.state, 'stale')
+    } finally {
+      await other.cleanup()
+    }
+  } finally {
+    await world.cleanup()
+  }
+})
+
+test('a report stored on the other side, as one stored while another viewer was in effect would be, decides nothing: a review of an own PR is no self-review, and a self-review of an Others\' PR does not mark it reviewed', async () => {
+  const world = await setup({ auto: { others: true, own: true, concurrency: 20, dailyLimit: 100 }, config: { maxConcurrentReviews: 20 } })
+  try {
+    await listed(world)
+    const draft = pr(world, 103)
+    const others = yourMove(world)[0]
+    assert.ok(others !== undefined)
+    const theirs = pr(world, others)
+    await put(world, 'PR-103.md', reportText(draft.headRefName, draft.headRefOid))
+    await put(world, `PR-${others}.md`, reportText(theirs.headRefName, theirs.headRefOid))
+    // stored as the other side's: the draft as another's PR, the Others' PR as the viewer's own
+    const facts = (number: number) => ({ state: 'open' as const, closedAt: null, own: number !== 103, headRef: number === 103 ? draft.headRefName : theirs.headRefName })
+    await world.server.reports.importFiles({ repo: scenario.repo, reportsDir: join(world.home, 'agents', 'output'), facts })
+    assert.deepEqual(world.server.reports.list(scenario.repo, 103).map((report) => report.kind), ['review'])
+    assert.deepEqual(world.server.reports.list(scenario.repo, others).map((report) => report.kind), ['self'])
+    await runNow(world)
+    const queued = autoRuns(world).map((run) => run.number)
+    assert.ok(queued.includes(103))
+    assert.ok(queued.includes(others))
+    assert.equal((world.server.poller.openRows().find((entry) => entry.number === 103) as MineRow | undefined)?.selfReview.state, 'none')
+  } finally {
+    await world.cleanup()
+  }
+})
+
+test('an Others\' PR whose stored report names its head is not queued, and a report on disk for a PR the cache does not know is never stored and decides nothing', async () => {
+  const world = await setup({ auto: { others: true, concurrency: 20, dailyLimit: 100 }, config: { maxConcurrentReviews: 20 } })
+  try {
+    await listed(world)
+    const qualifying = yourMove(world)
+    assert.ok(qualifying.length >= 2)
+    const [reviewed, ...rest] = qualifying as [number, ...number[]]
+    const target = pr(world, reviewed)
+    await put(world, `PR-${reviewed}.md`, reportText(target.headRefName, target.headRefOid))
+    // a PR number the cache has never seen, open or closed
+    await put(world, 'PR-9001.md', reportText('feat/nowhere', 'abcdef0'))
+    await runNow(world)
+    const queued = new Set(autoRuns(world).map((run) => run.number))
+    assert.equal(queued.has(reviewed), false)
+    for (const number of rest) assert.ok(queued.has(number), `#${number} is queued`)
+    assert.deepEqual(world.server.reports.list(scenario.repo, 9001), [])
+    // the folder is only read
+    assert.deepEqual((await readdir(join(world.home, 'agents', 'output'))).sort(), [`PR-${reviewed}.md`, 'PR-9001.md'].sort())
+  } finally {
+    await world.cleanup()
+  }
+})
+
+test('the viewer\'s plain comment at the head keeps an Others\' PR in Your move without it being queued again; a comment that names no commit does not count', async () => {
+  // what GitHub says of the PR's comments can change between answers; every other PR is as the fixture has it
+  const state: { number: number | null, body: string } = { number: null, body: '' }
+  const world = await setup({
+    auto: { others: true, concurrency: 20, dailyLimit: 100 },
+    config: { maxConcurrentReviews: 20 },
+    patch: (node) => {
+      if (node.number !== state.number) return
+      Object.assign(node, { comments: { totalCount: 1, nodes: [{ databaseId: 9301, author: { login: scenario.viewer }, createdAt: '2026-10-26T13:00:00Z', url: `https://github.com/${scenario.repo}/pull/${node.number}#issuecomment-9301`, body: state.body }] } })
+    },
+  })
+  try {
+    await listed(world)
+    const number = yourMove(world)[0]
+    assert.ok(number !== undefined)
+    const target = pr(world, number)
+    state.number = number
+    // a comment whose Reviewed commit line names no SHA after its @ is at no head
+    state.body = `Reviewed commit: \`${target.headRefName}\` @ (not recorded)\n\nLooks fine.\n`
+    await listed(world)
+    await runNow(world)
+    assert.ok(autoRuns(world).some((run) => run.number === number))
+  } finally {
+    await world.cleanup()
+  }
+  const commented = await setup({
+    auto: { others: true, concurrency: 20, dailyLimit: 100 },
+    config: { maxConcurrentReviews: 20 },
+    patch: (node) => {
+      if (node.number !== state.number) return
+      Object.assign(node, { comments: { totalCount: 1, nodes: [{ databaseId: 9301, author: { login: scenario.viewer }, createdAt: '2026-10-26T13:00:00Z', url: `https://github.com/${scenario.repo}/pull/${node.number}#issuecomment-9301`, body: state.body }] } })
+    },
+  })
+  try {
+    const number = state.number
+    assert.ok(number !== null)
+    await listed(commented)
+    const target = pr(commented, number)
+    state.body = `${reportText(target.headRefName, target.headRefOid)}\n- **P3**\n`
+    await listed(commented)
+    // a plain comment is no GitHub review, so the PR is still the viewer's move
+    const row = commented.server.poller.openRows().find((entry) => entry.number === number) as OtherRow | undefined
+    assert.equal(row?.group, 'yourMove')
+    await runNow(commented)
+    assert.deepEqual(autoRuns(commented).filter((run) => run.number === number), [])
+    const log = await (await fetch(`${commented.server.url}/api/auto-review/log`)).json() as { entries: { number: number | null, reason: string | null }[] }
+    assert.ok(log.entries.some((entry) => entry.number === number && entry.reason === 'alreadyReviewed'))
+  } finally {
+    await commented.cleanup()
+  }
+})
+
+test('a one-PR refresh imports the reports folder before the row is derived again, so a self-review written since the cycle reads on the row', async () => {
+  const world = await setup({ auto: { enabled: false } })
+  try {
+    await listed(world)
+    const own = pr(world, 101)
+    const before = world.server.poller.openRows().find((entry) => entry.number === 101) as MineRow | undefined
+    assert.equal(before?.selfReview.state, 'none')
+    await put(world, 'PR-101.md', reportText(own.headRefName, own.headRefOid))
+    assert.equal((await world.server.poller.refreshPr(101)).outcome, 'open')
+    const after = world.server.poller.openRows().find((entry) => entry.number === 101) as MineRow | undefined
+    assert.deepEqual([after?.selfReview.state, after?.selfReview.file, after?.selfReview.reviewedOid], ['current', 'PR-101.md', own.headRefOid.slice(0, 7)])
+  } finally {
+    await world.cleanup()
+  }
+})

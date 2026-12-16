@@ -14,7 +14,7 @@ import {
 import type { Exec, Notice, NotifyEvent } from '../src/notify.ts'
 import { createPoller } from '../src/poller.ts'
 import type { Patch } from '../src/poller.ts'
-import { scanReports } from '../src/reports.ts'
+import type { StoredReviews } from '../src/autoreview.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { closedSearch, failed, fakeRunner, fakeTime, field, gate, ok, openPage1, openPage2, singlePr } from './helpers.ts'
 import type { Gate } from './helpers.ts'
@@ -63,7 +63,7 @@ const harness = async (config: Partial<Config> = {}) => {
   const settings = { current: { ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, ...config } }
   const patches: Patch[] = []
   // a poller over the shared cache; a second one stands for a restarted server
-  const build = (beforeCycle?: () => Promise<void>, scan?: typeof scanReports) => createPoller({
+  const build = (beforeCycle?: () => Promise<void>, reports?: StoredReviews) => createPoller({
     cache,
     gh: createGh(runner.runner),
     clock: time.clock,
@@ -75,7 +75,7 @@ const harness = async (config: Partial<Config> = {}) => {
     pageSize: scenario.pageSize,
     notify: (found) => events.push(...found),
     beforeCycle,
-    scan,
+    reports,
   })
   const poller = build()
   // one finished cycle; the clock moves on so the next is its own
@@ -721,14 +721,19 @@ test('a one-PR refresh started for a repository not on show leaves alone the bas
   h.poller.stop()
 })
 
-test('a one-PR refresh that ends while the switch into its repository is still rescanning leaves a fresh baseline, and the board ends as the view reads', async () => {
+test('a one-PR refresh that ends while the switch into its repository is still importing the reports folder leaves a fresh baseline, and the board ends as the view reads', async () => {
   const { poller, build, cycleOf, cycle, patches, settings, state, events } = await harness()
   await cycle()
   poller.stop()
   let held: Gate | undefined
-  const gated = build(undefined, async (dir, targets) => {
-    await held?.hold()
-    return scanReports(dir, targets)
+  // only the import the switch starts is held; the refresh's own import, once the switch has taken the gate, goes through
+  const gated = build(undefined, {
+    importFiles: async () => {
+      const waiting = held
+      held = undefined
+      await waiting?.hold()
+    },
+    reviews: () => new Map(),
   })
   const home = settings.current
   settings.current = { ...home, repo: otherRepo }
@@ -739,16 +744,16 @@ test('a one-PR refresh that ends while the switch into its repository is still r
   state.singleGate = heldRefresh
   const refreshing = gated.refreshPrAfterWrite(scenario.repo, 113)
   await heldRefresh.reached
-  const rescanning = gate()
-  held = rescanning
+  const importing = gate()
+  held = importing
   const away = settings.current
   settings.current = home
   const saving = gated.configChanged(away)
-  await rescanning.reached
+  await importing.reached
   heldRefresh.release()
   await refreshing
   held = undefined
-  rescanning.release()
+  importing.release()
   // the config cycle starts only after the refresh has ended, and finds a real change
   state.edits.set(120, asFailing)
   await saving

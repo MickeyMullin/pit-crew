@@ -22,7 +22,6 @@ import {
 } from '../src/launcher.ts'
 import type { Launcher, LaunchSpec, ReviewResult, RunResultJson, StartRequest, StepEvent } from '../src/launcher.ts'
 import { createPoller } from '../src/poller.ts'
-import { scanReports } from '../src/reports.ts'
 import type { Patch } from '../src/poller.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { sweepRequest } from '../src/sweeps.ts'
@@ -5357,7 +5356,7 @@ test('every open row\'s buttons follow the cap as reviews start and finish and a
   }
 })
 
-test('a page loaded while a config save is rescanning does not stop the open pages getting the rows the saved cap changes', async () => {
+test('a page loaded while a config save is importing the reports folder does not stop the open pages getting the rows the saved cap changes', async () => {
   const h = await harness({ config: { maxConcurrentReviews: 2 } })
   const patches: Patch[] = []
   let launcher: ReturnType<typeof h.make> | null = null
@@ -5390,7 +5389,7 @@ test('a page loaded while a config save is rescanning does not stop the open pag
     await launcher.flushed()
     // the open pages hold the queue wording
     assert.equal(latest(113), 'Queue tandem review')
-    // a save that raises the cap and moves the reports directory yields during the rescan
+    // a save that raises the cap and moves the reports directory yields during the import
     const before = h.settings.current
     h.settings.current = { ...before, maxConcurrentReviews: 3, reportsDir: join(h.home, 'other-reports') }
     const saving = poller.configChanged(before)
@@ -5410,7 +5409,7 @@ test('a page loaded while a config save is rescanning does not stop the open pag
 // pages as the browser keeps them: the view it loaded, then every later patch applied in order
 const pageRig = async (config: Partial<Config>, fails: (id: number, changes: RunChanges) => boolean = () => false) => {
   const h = await harness({ config })
-  // while set, every read of the reports folder waits for it, so a test decides when a config save's rescan finishes
+  // while set, every import of the reports folder waits for it, so a test decides when a config save's import finishes
   const gate: { hold: Promise<void> | null } = { hold: null }
   const patches: Patch[] = []
   let launcher: ReturnType<typeof h.make> | null = null
@@ -5425,9 +5424,11 @@ const pageRig = async (config: Partial<Config>, fails: (id: number, changes: Run
     emit: (patch) => patches.push(patch),
     pageSize: scenario.pageSize,
     queueing: () => launcher!.queueing(),
-    scan: async (dir, targets) => {
-      if (gate.hold !== null) await gate.hold
-      return scanReports(dir, targets)
+    reports: {
+      importFiles: async () => {
+        if (gate.hold !== null) await gate.hold
+      },
+      reviews: () => new Map(),
     },
   })
   // writes to the runs the test names throw, as an unwritable database's would; the store reads updateRun when the launcher is made
@@ -5458,7 +5459,7 @@ const pageRig = async (config: Partial<Config>, fails: (id: number, changes: Run
   return { h, patches, poller, launcher: launcher, load, labelsOf, gate }
 }
 
-test('a cap saved with a new reports directory, a page loaded during the rescan, and a third review before the save resumes leave every page with the queue wording', async () => {
+test('a cap saved with a new reports directory, a page loaded during the import, and a third review before the save resumes leave every page with the queue wording', async () => {
   const r = await pageRig({ maxConcurrentReviews: 2 })
   try {
     r.poller.refresh('manual')
@@ -5470,7 +5471,7 @@ test('a cap saved with a new reports directory, a page loaded during the rescan,
     assert.equal(open.labels().get(113), 'Queue tandem review')
     const before = r.h.settings.current
     r.h.settings.current = { ...before, maxConcurrentReviews: 3, reportsDir: join(r.h.home, 'other-reports') }
-    // the save's rescan waits on a promise this test resolves, so the order below is the order that happens
+    // the save's import waits on a promise this test resolves, so the order below is the order that happens
     let release: () => void = () => {}
     r.gate.hold = new Promise<void>((resolve) => {
       release = resolve
@@ -5481,7 +5482,7 @@ test('a cap saved with a new reports directory, a page loaded during the rescan,
     })
     const mid = await r.load()
     assert.equal(mid.labels().get(113), 'Tandem review')
-    // a third review fills the raised cap while the save is still waiting on its rescan
+    // a third review fills the raised cap while the save is still waiting on its import
     await r.launcher.start(request(113, { label: 'Review' }))
     assert.equal(saved, false, 'the third review started before the save resumed')
     release()

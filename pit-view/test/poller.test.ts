@@ -3,15 +3,19 @@ import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import type { StoredReviews } from '../src/autoreview.ts'
 import { openCache } from '../src/cache.ts'
+import type { Cache } from '../src/cache.ts'
 import { createClients } from '../src/clients.ts'
 import { defaultConfig, validateConfig } from '../src/config.ts'
-import type { Config } from '../src/config.ts'
+import type { Clock, Config } from '../src/config.ts'
+import { isMine } from '../src/derive.ts'
 import type { ClosedView, Counts, MineRow, OpenRow, Tiles } from '../src/derive.ts'
 import { createGh } from '../src/github.ts'
 import type { RawOpenResponse } from '../src/github.ts'
 import { createPoller } from '../src/poller.ts'
 import type { Patch, Sync, View } from '../src/poller.ts'
+import { openReportStore } from '../src/reportstore.ts'
 import { scenario } from './fixtures/scenario.ts'
 import {
   closedSearch, failed, fakeRunner, fakeTime, field, gatedRunner, githubCalls, ok, openPage1, openPage2, tempDir,
@@ -64,15 +68,16 @@ const asDraft = (number: number) => (raw: RawOpenResponse): RawOpenResponse => {
   return { data: { ...raw.data, repository: { ...repository, pullRequests: { ...repository.pullRequests, nodes } } } }
 }
 
-type HarnessOptions = { runner?: FakeRunner, config?: Partial<Config>, home?: string }
+type HarnessOptions = { runner?: FakeRunner, config?: Partial<Config>, home?: string, reports?: (cache: Cache, settings: () => Config, clock: Clock) => { reports: StoredReviews, beforeCycle: () => Promise<void> } }
 
-const harness = ({ runner = scriptedRunner(), config = {}, home = nowhere }: HarnessOptions = {}) => {
+const harness = ({ runner = scriptedRunner(), config = {}, home = nowhere, reports }: HarnessOptions = {}) => {
   const time = fakeTime()
   const cache = openCache({ path: ':memory:', clock: time.clock })
   const patches: Patch[] = []
   // a view taken inside each emit, as a page fetching /api/view at that moment would get it
   const views: View[] = []
   const settings = { current: { ...baseConfig(), ...config } }
+  const stored = reports?.(cache, () => settings.current, time.clock)
   const poller = createPoller({
     cache,
     gh: createGh(runner.runner),
@@ -86,6 +91,7 @@ const harness = ({ runner = scriptedRunner(), config = {}, home = nowhere }: Har
       void poller.view().then((view) => views.push(view))
     },
     pageSize: scenario.pageSize,
+    ...(stored === undefined ? {} : stored),
   })
   return { time, cache, patches, views, settings, poller, runner }
 }
@@ -472,21 +478,43 @@ test('a cycle that fails removes nothing, even when its first page is short', as
   assert.equal(viewRows(await poller.view()).get(118)?.freshness.state, 'stale')
 })
 
-test('reports are rescanned at the start of every cycle and for own PRs a page brings', async () => {
+test('the rows read the stored reports: a cycle imports before it starts and for the viewer\'s own PRs a page brings, and its rows read what was stored', async () => {
   const { dir, cleanup } = await tempDir()
   try {
-    const reports = join(dir, 'agents', 'output')
-    await mkdir(reports, { recursive: true })
-    await writeFile(join(reports, 'PR-101.md'), 'Reviewed commit: `fix/webhook-retry` @ `e37eacd`\n', 'utf8')
-    const { poller, time } = harness({ home: dir })
+    const folder = join(dir, 'agents', 'output')
+    await mkdir(folder, { recursive: true })
+    await writeFile(join(folder, 'PR-101.md'), 'Reviewed commit: `fix/webhook-retry` @ `e37eacd`\n', 'utf8')
+    // the store wired as src/server.ts wires it: the cycle imports the folder before its first GitHub call, and the rows read the table
+    const { poller, time } = harness({
+      home: dir,
+      reports: (cache, settings, clock) => {
+        const store = openReportStore({ db: cache.db, clock, home: dir })
+        const importFiles = async (): Promise<void> => {
+          const config = settings()
+          const open = cache.readView(config.repo).open
+          await store.importFiles({
+            repo: config.repo,
+            reportsDir: folder,
+            ownBranches: open.filter((row) => isMine(row.pr, config)).map((row) => ({ number: row.number, headRef: row.pr.headRefName })),
+            facts: (number) => {
+              const row = open.find((entry) => entry.number === number)
+              return row === undefined ? { state: 'unknown', closedAt: null, own: false, headRef: null } : { state: 'open', closedAt: null, own: isMine(row.pr, config), headRef: row.pr.headRefName }
+            },
+          })
+        }
+        return { reports: { importFiles, reviews: (repo) => store.reviews(repo) }, beforeCycle: importFiles }
+      },
+    })
+    const mine = (view: View, number: number) => viewRows(view).get(number) as MineRow
+    // the import ahead of the first cycle runs before any PR is cached and stores nothing; the page that brings the viewer's own PRs has the folder imported again, so the first cycle's rows read the report
     poller.refresh('manual')
     await poller.idle()
-    const mine = (view: View, number: number) => viewRows(view).get(number) as MineRow
     let view = await poller.view()
     assert.equal(mine(view, 101).selfReview.state, 'current')
+    assert.equal(mine(view, 101).selfReview.file, 'PR-101.md')
     assert.equal(mine(view, 102).selfReview.state, 'none')
 
-    await writeFile(join(reports, 'PR-102.md'), 'Reviewed commit: `docs/local-setup` @ `0badc0d`\n', 'utf8')
+    await writeFile(join(folder, 'PR-102.md'), 'Reviewed commit: `docs/local-setup` @ `0badc0d`\n', 'utf8')
     time.advance(minute)
     poller.refresh('manual')
     await poller.idle()

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { ActionError, createActions, createUpdateWatch } from './actions.ts'
 import type { ActionErrorCode } from './actions.ts'
 import { createScheduler } from './autoreview.ts'
-import type { Scheduler } from './autoreview.ts'
+import type { Scheduler, StoredReviews } from './autoreview.ts'
 import { logDaysOf, openAutoReviewLog } from './autoreviewlog.ts'
 import type { AutoReviewLog } from './autoreviewlog.ts'
 import { openCache } from './cache.ts'
@@ -453,6 +453,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     return {
       repo,
       reportsDir: expandHome(config.reportsDir, home),
+      ownBranches: view.open.filter((row) => isMine(row.pr, config)).map((row) => ({ number: row.number, headRef: row.pr.headRefName })),
       facts: (number) => {
         const pr = open.get(number)
         if (pr !== undefined) return { state: 'open', closedAt: null, own: isMine(pr, config), headRef: pr.headRefName }
@@ -472,6 +473,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       log(`reports: cannot import from ${effective().reportsDir}: ${messageOf(error)}`)
     }
   }
+  // what self-review detection and the duplicate-run guard read (sections 5 and 10 of DESIGN.md): the folder imported first, then the stored reviews; the poller and the scheduler both read through it
+  const storedReviews: StoredReviews = { importFiles: importReports, reviews: (repo) => reports.reviews(repo) }
   // what the cache says now of a repository's PRs, closing times set and cleared on the stored reports; removed are the PRs a cycle found gone from the open list
   const syncReportStates = (repo: string, removed: readonly number[]): void => {
     const view = cache.readView(repo)
@@ -513,6 +516,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const poller = createPoller({
     cache,
     sweeps,
+    reports: storedReviews,
     autoReview: () => schedulerRef?.view() ?? null,
     queueing: () => queueing?.() ?? { review: false, selfReview: false },
     hermes: () => hermesNow,
@@ -662,6 +666,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     launcher,
     sweepLauncher,
     log,
+    reports: storedReviews,
     ...(autoLog === null ? {} : { autoLog }),
   })
   schedulerRef = scheduler
@@ -919,7 +924,13 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     config: effective,
     refreshPr: (repo, number) => poller.refreshPrAfterWrite(repo, number),
     startUpdate: async (repo, number, headSha, action) => runView(await launcher.start(updateRequest(repo, number, headSha, action))),
-    reportsFolder: () => expandHome(effective().reportsDir, home),
+    // the stored text a post sends, by the hash its run or sweep finished with; a report not stored yet, such as a sweep's before the next cycle imported it, is imported first, and the folder is only ever read
+    storedReport: async (repo, number, hash) => {
+      const found = reports.bodyOf(repo, number, hash)
+      if (found !== null) return found
+      await importReports()
+      return reports.bodyOf(repo, number, hash)
+    },
     tempFolder: tmpdir(),
     markPost: (id, posting) => launcher.markPost(id, posting),
     recordPost: (id, posted) => {

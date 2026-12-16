@@ -4,7 +4,7 @@ import type {
   GhErrorKind, RawCheckContext, RawClosedPr, RawIssueRef, RawOpenPr, RawReview, RawReviewer, RawTimelineItem,
 } from './github.ts'
 import type { AgentCell } from './launcher.ts'
-import type { ReportInfo } from './reports.ts'
+import type { StoredReview } from './reportstore.ts'
 import { mergeOfferedTo, offerableMergeState } from '../public/mergeoffer.ts'
 import type { MergeAuthor } from '../public/mergeoffer.ts'
 import { closedRanges, iso } from './time.ts'
@@ -90,11 +90,13 @@ export type MineGroup = 'changesRequested' | 'readyToMerge' | 'awaitingReview' |
 // reReviewRequested and updatedNotRequested: changes were requested and the viewer has answered
 export type MineStage = 'changesRequested' | 'reReviewRequested' | 'updatedNotRequested' | 'awaitingReview' | 'approved' | 'draft'
 
+// the PR's latest stored self-review (section 5 of DESIGN.md, Self-review detection): id names the stored report, and file the file it was imported from, null for a report stored from a run's result and when there is none
 export type SelfReview = {
   state: 'current' | 'stale' | 'none'
   reviewedOid: string | null
   headOid: string
   tandem: boolean
+  id: number | null
   file: string | null
   at: string | null
 }
@@ -159,8 +161,8 @@ export type DeriveContext = {
   clock: Clock
   // the machine's IANA zone; used when config.todayStartsAt is local
   timeZone: string
-  // self-review reports for the viewer's PRs, from scanReports
-  reports?: ReadonlyMap<number, ReportInfo>
+  // each PR's latest stored review, from the reports table; only a Mine row reads it, as its self-review
+  reports?: ReadonlyMap<number, StoredReview>
   // per-row freshness from the cache; defaults to current as of now
   freshness?: (number: number) => Freshness
   // one-PR refreshes running or failed, from the poller; defaults to none
@@ -568,15 +570,20 @@ export const mineGroupAndStage = (pr: RawOpenPr, merge: MergeState): { group: Mi
 
 // self-review
 
-export const selfReviewOf = (report: ReportInfo | undefined, headRefOid: string): SelfReview => {
+// whether a stored report's reviewed commit, a full SHA or the prefix its Reviewed commit: line carries, is a prefix of the head
+export const reviewedAtHead = (reviewedOid: string | null, headRefOid: string): boolean =>
+  reviewedOid !== null && reviewedOid !== '' && headRefOid.toLowerCase().startsWith(reviewedOid.toLowerCase())
+
+// current when the stored self-review reviewed a prefix of the head, stale otherwise, none when nothing is stored; tandem is the row's own flag
+export const selfReviewOf = (report: StoredReview | undefined, headRefOid: string): SelfReview => {
   const headOid = shortSha(headRefOid)
-  if (report === undefined) return { state: 'none', reviewedOid: null, headOid, tandem: false, file: null, at: null }
-  const current = report.reviewedSha !== null && headRefOid.toLowerCase().startsWith(report.reviewedSha.toLowerCase())
+  if (report === undefined) return { state: 'none', reviewedOid: null, headOid, tandem: false, id: null, file: null, at: null }
   return {
-    state: current ? 'current' : 'stale',
-    reviewedOid: report.reviewedSha,
+    state: reviewedAtHead(report.reviewedOid, headRefOid) ? 'current' : 'stale',
+    reviewedOid: report.reviewedOid === null ? null : shortSha(report.reviewedOid),
     headOid,
     tandem: report.tandem,
+    id: report.id,
     file: report.file,
     at: report.at,
   }
