@@ -612,6 +612,22 @@ test('the based-on rule handles branches, forks named after the default branch, 
   assert.equal(deriveBasedOn([pr(1, 'a', 'main')], 'main', new Map([[1, { position: 1, size: 2 }]])).size, 0)
   assert.equal(deriveBasedOn([pr(2, 'b', 'a')], 'main', new Map([[2, { position: 2, size: 2 }]])).size, 0)
   assert.equal(deriveBasedOn([pr(7, 'p', 'q'), pr(8, 'q', 'p')], 'main', new Map([[7, { position: 1, size: 2 }], [8, { position: 2, size: 2 }]])).size, 0)
+  // with no default branch cached, master and main are the primary branch: a marked PR on either is based on nothing, even when a fork PR's head has that name
+  for (const primary of ['main', 'master']) {
+    assert.equal(deriveBasedOn([pr(5, primary, 'x'), pr(6, 'y', primary)], null, new Map([[6, { position: 1, size: 2 }]])).size, 0, primary)
+  }
+  // and a marked PR on any other branch an open PR has as its head is still based on that PR
+  assert.deepEqual(Object.fromEntries(deriveBasedOn([pr(5, 'release', 'x'), pr(6, 'y', 'release')], null, new Map([[6, { position: 2, size: 2 }]]))), { 6: { number: 5, position: 2, size: 2 } })
+})
+
+test('with no default branch cached, a stacked row on main shows no based-on even when an open fork PR\'s head is main', async () => {
+  const all = await allOpen()
+  const bottom = find(all, 110)
+  assert.equal(bottom.baseRefName, 'main')
+  const fork = { ...structuredClone(find(all, 113)), headRefName: 'main', baseRefName: 'release/next', stack: null, stackEntry: null } as RawOpenPr
+  const rows = deriveOpenRows([...all.filter((pr) => pr.number !== 113), fork], null, ctx())
+  assert.deepEqual([find(rows, 110).stack, find(rows, 110).basedOn], [{ position: 1, size: 3 }, null])
+  assert.deepEqual(find(rows, 111).basedOn, { number: 110, position: 2, size: 3 })
 })
 
 // the fixtures' marked stack (#110 on main, #111 on #110, #112 on #111) and the same branches unmarked, as Others' rows and as the viewer's own
