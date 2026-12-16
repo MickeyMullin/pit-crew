@@ -630,6 +630,13 @@ const notPostedWords: Readonly<Record<string, string>> = {
   headMoved: 'nothing: the head moved since the review',
 }
 
+// an auto-review whose own post GitHub refused (postRefused): the post failed and nothing reached GitHub
+const refusedWords = { fact: 'nothing: the post failed and the report was not posted', column: 'Post failed: the report was not posted' } as const
+
+// whether an auto-review's own post was refused by GitHub, a client copy of the server's postRefused: a finished review that reads ghFailed, posted nothing, and has no post from Pit View begun on it
+export const postRefused = (run: Pick<RunView, 'status' | 'origin' | 'result' | 'postAttemptedAt'>): boolean =>
+  run.status === 'done' && run.origin === 'auto' && run.postAttemptedAt === null && run.result?.schema === 'pit-crew/review-result@1' && run.result.notPostedReason === 'ghFailed' && run.result.posted === null
+
 export type Fact = { label: string, value: string, href: string | null }
 
 type UpdateSummary = Extract<AgentResult, { kind: 'update' }>
@@ -668,6 +675,8 @@ const resultFacts = (cell: AgentCell): Fact[] => {
   if (result.verdict !== null) facts.push({ label: 'Findings', value: `${result.findings} ${result.findings === 1 ? 'finding' : 'findings'}`, href: null })
   if (result.ci !== null) facts.push({ label: 'CI', value: result.ci, href: null })
   if (result.posted !== null) facts.push({ label: 'Posted', value: postedWords[result.posted.form] ?? result.posted.form, href: safeHref(result.posted.url) })
+  // an auto-review whose own post GitHub refused posted nothing, and its report waits on the post button; any other ghFailed post may have landed
+  else if (result.postRefused === true) facts.push({ label: 'Posted', value: refusedWords.fact, href: null })
   else if (result.notPostedReason !== null) facts.push({ label: 'Posted', value: notPostedWords[result.notPostedReason] ?? 'nothing', href: null })
   if (result.report !== null) facts.push({ label: 'Report', value: result.report, href: null })
   return facts
@@ -1039,6 +1048,7 @@ const autoPostedWords = (run: RunView): string => {
   const result = run.result
   if (result?.schema !== 'pit-crew/review-result@1') return 'No'
   if (result.posted !== null) return postedForms[result.posted.form]
+  if (postRefused(run)) return refusedWords.column
   return result.notPostedReason === null ? 'No' : unpostedWords[result.notPostedReason] ?? 'No'
 }
 
@@ -1243,7 +1253,7 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
 const countBy = <K extends string>(keys: readonly K[], values: readonly K[]): Record<K, number> =>
   Object.fromEntries(keys.map((key) => [key, values.filter((value) => value === key).length])) as Record<K, number>
 
-export const summaryOf = (result: RunView['result']): AgentResult | null => {
+export const summaryOf = (result: RunView['result'], refused = false): AgentResult | null => {
   if (result?.schema === 'pit-crew/fix-result@1') {
     return {
       kind: 'fix',
@@ -1291,6 +1301,7 @@ export const summaryOf = (result: RunView['result']): AgentResult | null => {
   return {
     kind: 'review', verdict: result.verdict, recommendation: result.recommendation, findings: result.findings.length, ci: result.ci,
     posted: result.posted, notPostedReason: result.notPostedReason, report: result.report,
+    ...(refused ? { postRefused: true } : {}),
   }
 }
 
@@ -1319,7 +1330,7 @@ export const cellFromRun = (cell: AgentCell, run: RunView): AgentCell => {
     commit: recordedCommit(run.result),
     finishedAt: run.finishedAt,
     text: run.status === 'running' || run.status === 'queued' ? null : runText(run).text,
-    result: summaryOf(run.result),
+    result: summaryOf(run.result, postRefused(run)),
     question: run.status === 'needsInput' ? run.result?.question ?? null : null,
     note: run.note,
     resolvedByHand: run.resolvedByHand,

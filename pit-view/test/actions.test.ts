@@ -3516,6 +3516,118 @@ test('a stored report whose mark is set is not offered again and reads as a post
   }
 })
 
+// an auto-review whose own post GitHub refused (section 10, Posting, Which buttons show): ghFailed with no mark from Pit View, so its stored report gets the post button through the same path; with the mark on, the post's fate is unknown and nothing is offered
+
+const refusedResult = { verdict: 'changesRequested', notPostedReason: 'ghFailed', error: 'gh pr review --request-changes failed: GraphQL: Something went wrong while executing your query' }
+
+test('an auto-review whose own post GitHub refused offers its stored report, and the click posts it once: a second click and a restart post nothing', async () => {
+  const runner = ghWorld({ bodies: [] })
+  let h = await setup({ config: { ...withClone, autoReview: { ...defaultAutoReview(), post: { others: true, dependabot: false } } }, runner })
+  try {
+    const { id, sha } = await storedRun(h, { posting: true, result: refusedResult })
+    assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null)
+    const row = (await rowOf(h, 106))!
+    const agent = row.agent!
+    assert.equal(agent.text, 'Changes requested · post failed')
+    assert.equal(agent.postOffer, null)
+    assert.equal(agent.storedOffer?.runId, id)
+    assert.deepEqual(agent.storedOffer?.forms, ['requestChanges', 'comment'])
+    // the drawer says the post failed and the report was not posted, never that it may have landed or that posting is off
+    const runs = await runsOf(h)
+    assert.equal(autoRunRows(runs).find((entry) => entry.id === id)?.posted, 'Post failed: the report was not posted')
+    const model = JSON.stringify(drawerModel({ row, open: true, runs: { state: 'ready', items: runs }, reports: { state: 'ready', items: [] }, confirm: null }))
+    assert.match(model, /nothing: the post failed and the report was not posted/)
+    assert.doesNotMatch(model, /may have landed|set to not post|told not to post/)
+    // finishing posted nothing; only the click does
+    assert.deepEqual(postsOf(runner), [])
+    const answer = await postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))
+    assert.equal(answer.status, 200)
+    assert.equal(postsOf(runner).length, 1)
+    const after = (await rowOf(h, 106))!.agent!
+    assert.equal(after.text, 'Changes requested')
+    assert.equal(after.storedOffer, null)
+    assert.equal((await postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))).status, 422)
+    assert.equal((await postIt(h, id, storedBody(106, sha, sha, 'comment'))).status, 422)
+    h = await restart(h, runner)
+    assert.equal((await rowOf(h, 106))?.agent?.storedOffer, null)
+    assert.equal((await postIt(h, id, storedBody(106, sha, sha, 'comment'))).status, 422)
+    assert.equal(postsOf(runner).length, 1)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('two clicks on a refused post\'s report at once post it once', async () => {
+  let open: () => void = () => {}
+  const gate = new Promise<void>((resolve) => {
+    open = resolve
+  })
+  const h = await setup({ config: { ...withClone, autoReview: { ...defaultAutoReview(), post: { others: true, dependabot: false } } }, runner: ghWorld({ gate }) })
+  try {
+    const { id, sha } = await storedRun(h, { posting: true, result: refusedResult })
+    const first = postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))
+    await until(() => h.runner.calls.some((call) => call.args[0] === 'pr' && call.args[1] === 'review'))
+    // a second tab's click while the first waits on GitHub
+    const second = await postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))
+    assert.equal(second.status, 409)
+    open()
+    assert.equal((await first).status, 200)
+    assert.equal(postsOf(h.runner).length, 1)
+  } finally {
+    open()
+    await h.cleanup()
+  }
+})
+
+test('a refused post\'s report whose mark is on offers nothing, refuses the click with no gh call, and reads as a post that may have landed', async () => {
+  const h = await setup({ config: { ...withClone, autoReview: { ...defaultAutoReview(), post: { others: true, dependabot: false } } }, runner: ghWorld({ bodies: [] }) })
+  try {
+    const { id, sha } = await storedRun(h, { posting: true, result: refusedResult })
+    h.server.cache.updateRun(id, { postAttemptedAt: '2026-10-26T14:04:00Z' })
+    const row = (await rowOf(h, 106))!
+    const agent = row.agent!
+    assert.equal(agent.storedOffer, null)
+    assert.equal(agent.postOffer, null)
+    assert.equal(agent.text, 'Changes requested · post failed')
+    assert.equal(agent.result?.kind === 'review' && agent.result.postRefused, undefined)
+    const answer = await postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))
+    assert.equal(answer.status, 422)
+    assert.deepEqual(postsOf(h.runner), [])
+    const runs = await runsOf(h)
+    assert.equal(autoRunRows(runs).find((entry) => entry.id === id)?.posted, 'Post failed')
+    const model = JSON.stringify(drawerModel({ row, open: true, runs: { state: 'ready', items: runs }, reports: { state: 'ready', items: [] }, confirm: null }))
+    assert.match(model, /unknown: the post failed and may have landed/)
+    assert.doesNotMatch(model, /the report was not posted/)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a refused post\'s report posted from Pit View keeps its button when GitHub refuses again, and loses it when the post may have landed', async () => {
+  const refused = await setup({ config: withClone, runner: ghWorld({ writeError: 'HTTP 403: Resource not accessible' }) })
+  try {
+    const { id, sha } = await storedRun(refused, { posting: true, result: refusedResult })
+    assert.equal((await postIt(refused, id, storedBody(106, sha, sha, 'requestChanges'))).status, 502)
+    assert.equal(refused.server.cache.getRun(id)?.postAttemptedAt, null)
+    assert.equal((await rowOf(refused, 106))?.agent?.storedOffer?.runId, id)
+  } finally {
+    await refused.cleanup()
+  }
+  const unknown = await setup({ config: withClone, runner: ghWorld({ writeError: 'connection reset by peer' }) })
+  try {
+    const { id, sha } = await storedRun(unknown, { posting: true, result: refusedResult })
+    assert.equal((await postIt(unknown, id, storedBody(106, sha, sha, 'requestChanges'))).status, 502)
+    assert.notEqual(unknown.server.cache.getRun(id)?.postAttemptedAt, null)
+    const agent = (await rowOf(unknown, 106))?.agent
+    assert.equal(agent?.storedOffer, null)
+    assert.equal(agent?.text, 'Changes requested · post failed')
+    assert.equal((await postIt(unknown, id, storedBody(106, sha, sha, 'requestChanges'))).status, 422)
+    assert.equal(postsOf(unknown.runner).length, 1)
+  } finally {
+    await unknown.cleanup()
+  }
+})
+
 // a stopped run over a stored report (section 10, Posting, Which buttons show): the offer falls back to the newest earlier run that finished with a result, and the server judges a click by the same derivation
 
 // a manual review of the PR started over the stored report and stopped before it wrote anything
