@@ -85,7 +85,8 @@ export type PrFacts = { state: 'open' | 'closed' | 'unknown', closedAt: string |
 export type IngestContext = { repo: string, reportsDir: string, facts: (number: number) => PrFacts, ownBranches?: readonly { number: number, headRef: string }[] }
 
 // a PR's stored review as self-review detection and the duplicate-run guard read it (sections 5 and 10 of DESIGN.md): a final report of a review-pr review or self-review, never a draft, a fix report, or a stack or Dependabot review. file is the file it was imported from, and null for a report stored from a run's result
-export type StoredReview = { id: number, number: number, kind: 'review' | 'self', reviewedOid: string | null, at: string, tandem: boolean, file: string | null }
+// at is the report's own time; writtenAt is the latest time its text was written to the reports folder, later than at when an import found the same text written again (a manual review that wrote the same report), which the duplicate-run guard compares with a review request
+export type StoredReview = { id: number, number: number, kind: 'review' | 'self', reviewedOid: string | null, at: string, writtenAt: string, tandem: boolean, file: string | null }
 
 // what a refresh cycle saw: the PRs it listed as open, those the closed search gave a closing time, and those that left the open list with none
 export type SeenPrs = { open: readonly number[], closed: readonly { number: number, closedAt: string }[], gone: readonly number[] }
@@ -449,7 +450,11 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
           const kind: ReportKind = named.kind === 'fix' ? 'fix' : facts.own ? 'self' : 'review'
           const hash = reportHash(read.text)
           // the import key: the file's name and modification time; and the same text already stored, by any path, for the PR in the same kind and role, and for a draft in the same file, so two drafts with the same text, or a draft and a final report, are each stored
-          if (get('SELECT 1 AS found FROM reports WHERE repo = $repo AND pr_number = $number AND ((file_name = $name AND file_mtime = $mtime) OR (body_hash = $hash AND kind = $kind AND role = $role AND ($role = \'consolidator\' OR file_name = $name)))', { repo, number, name, mtime: read.mtime, hash, kind, role: named.role }) !== undefined) continue
+          if (get('SELECT 1 AS found FROM reports WHERE repo = $repo AND pr_number = $number AND ((file_name = $name AND file_mtime = $mtime) OR (body_hash = $hash AND kind = $kind AND role = $role AND ($role = \'consolidator\' OR file_name = $name)))', { repo, number, name, mtime: read.mtime, hash, kind, role: named.role }) !== undefined) {
+            // the same text written again later is no new report, but its row keeps the newer write time, so a review that wrote the same report after a review request still counts as one made since it
+            exec('UPDATE reports SET file_mtime = $mtime WHERE repo = $repo AND pr_number = $number AND body_hash = $hash AND kind = $kind AND role = $role AND ($role = \'consolidator\' OR file_name = $name) AND (file_mtime IS NULL OR file_mtime < $mtime)', { repo, number, name, mtime: read.mtime, hash, kind, role: named.role })
+            continue
+          }
           const head = read.text.split('\n').slice(0, headLines)
           const reviewed = named.kind === 'fix' ? parseFixHead(head) : parseReviewedCommit(head)
           // newer than the stored report for the same PR and commit, or not imported
@@ -505,10 +510,10 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
   // only the columns detection and the guard read, never the bodies. Both kinds are read with the kind kept: an own PR's detection and guard count only its self-reviews, an Others' PR's guard only its reviews, so a report stored while another viewer was in effect never counts on the wrong side
   const reviews = (repo: string): Map<number, StoredReview[]> => {
     const found = new Map<number, StoredReview[]>()
-    const rows = all('SELECT id, pr_number, kind, reviewed_oid, created_at, tandem, ingest, file_name FROM reports WHERE repo = $repo AND role = \'consolidator\' AND kind IN (\'review\', \'self\') AND command = \'review-pr\' ORDER BY created_at DESC, id DESC', { repo })
+    const rows = all('SELECT id, pr_number, kind, reviewed_oid, created_at, file_mtime, tandem, ingest, file_name FROM reports WHERE repo = $repo AND role = \'consolidator\' AND kind IN (\'review\', \'self\') AND command = \'review-pr\' ORDER BY created_at DESC, id DESC', { repo })
     for (const row of rows) {
       const number = Number(row.pr_number)
-      const review: StoredReview = { id: Number(row.id), number, kind: row.kind === 'self' ? 'self' : 'review', reviewedOid: text(row, 'reviewed_oid')?.toLowerCase() ?? null, at: String(row.created_at), tandem: Number(row.tandem) === 1, file: row.ingest === 'file' ? text(row, 'file_name') : null }
+      const review: StoredReview = { id: Number(row.id), number, kind: row.kind === 'self' ? 'self' : 'review', reviewedOid: text(row, 'reviewed_oid')?.toLowerCase() ?? null, at: String(row.created_at), writtenAt: [String(row.created_at), text(row, 'file_mtime') ?? ''].reduce((latest, time) => time > latest ? time : latest), tandem: Number(row.tandem) === 1, file: row.ingest === 'file' ? text(row, 'file_name') : null }
       found.set(number, [...found.get(number) ?? [], review])
     }
     return found

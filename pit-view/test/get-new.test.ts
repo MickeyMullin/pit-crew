@@ -473,7 +473,7 @@ test('a self-review import that a newer read of the same PR overtakes leaves the
   const cache = openCache({ path: ':memory:', clock: time.clock })
   // the stored reports, faked: an import while #121 is cached on feat/moved stores its report reviewed at that branch's head; the import Get new starts while it is on the branch Get new saw waits for the test, then stores an older report
   const stored: StoredReview[] = []
-  const review = (id: number, sha: string, at: string): StoredReview => ({ id, number: 121, kind: 'self', reviewedOid: sha, at, tandem: false, file: 'PR-121.md' })
+  const review = (id: number, sha: string, at: string): StoredReview => ({ id, number: 121, kind: 'self', reviewedOid: sha, at, writtenAt: at, tandem: false, file: 'PR-121.md' })
   const held = gate()
   let holding = true
   const reports = {

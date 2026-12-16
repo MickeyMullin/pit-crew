@@ -5,6 +5,7 @@ import { chmod, lstat, mkdir, readdir, readFile, rm, symlink, utimes, writeFile 
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
+import { isReviewedAtHead } from '../src/autoreview.ts'
 import { githubTablesVersion, openCache, reportSweepQuery, schemaVersion } from '../src/cache.ts'
 import type { Cache, Run } from '../src/cache.ts'
 import { createReportSweeper, lastScheduledSweep, maxStoredReportBytes, modelAccessOf, nextScheduledSweep, openReportStore, reportRetentionDays, reportSweepHour, sweepDue } from '../src/reportstore.ts'
@@ -847,6 +848,34 @@ test('an import that cannot read the folder, or a file in it, fails after storin
     assert.deepEqual(await w.store.importFiles(w.context()), [])
   } finally {
     await chmod(w.reportsDir, 0o755).catch(() => undefined)
+    await w.cleanup()
+  }
+})
+
+test('the same report written again after a review request keeps its row and its time, but the newer write counts for the guard as a review made since the request', async () => {
+  const w = await world()
+  try {
+    const first = w.time.clock.now()
+    await w.put(reportCases.byHand.files, first)
+    assert.equal((await w.store.importFiles(w.context())).length, 1)
+    const row = { number: 113, headSha: heads[113] }
+    w.time.advance(60 * 60_000)
+    const requestedAt = isoOf(w.time.clock.now())
+    const reviewsOf113 = () => w.store.reviews(repo).get(113) ?? []
+    assert.equal(isReviewedAtHead(row, { reports: reviewsOf113() }, [], requestedAt), false)
+    // a manual review after the request writes the very same text: no new row, the report's own time unchanged, the write time newer
+    w.time.advance(60 * 60_000)
+    await w.put(reportCases.byHand.files, w.time.clock.now())
+    assert.deepEqual(await w.store.importFiles(w.context()), [])
+    assert.equal(reviewsOf113().length, 1)
+    assert.equal(reviewsOf113()[0]?.at, isoOf(first))
+    assert.equal(reviewsOf113()[0]?.writtenAt, isoOf(w.time.clock.now()))
+    assert.equal(isReviewedAtHead(row, { reports: reviewsOf113() }, [], requestedAt), true)
+    // an older write of the same text never moves the write time back
+    await w.put(reportCases.byHand.files, first)
+    await w.store.importFiles(w.context())
+    assert.equal(reviewsOf113()[0]?.writtenAt, isoOf(w.time.clock.now()))
+  } finally {
     await w.cleanup()
   }
 })
