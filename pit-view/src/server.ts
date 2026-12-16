@@ -736,6 +736,17 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     json(res, 200, await poller.refreshPr(Number(raw)))
   }
 
+  // Get new: open PRs the cache has never held, added in place; a deliberate one-shot like Refresh, so paused and idle pages may ask, and it reads GitHub only
+  const fetchNew = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    // no body, or an empty JSON object: it takes nothing, so anything more is a mistake
+    const length = Number(req.headers['content-length'] ?? 0)
+    if (length > 0 || req.headers['transfer-encoding'] !== undefined) {
+      const body = await readJson(req)
+      if (body === null || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length > 0) throw new HttpError(400, 'Get new takes no body; send none or {}')
+    }
+    json(res, 200, await poller.fetchNew())
+  }
+
   // run writes need the token from a page this start served, besides the Host and Origin checks
   const requireToken = (req: IncomingMessage): void => {
     if (!tokenMatches(req.headers[tokenHeader], token)) throw new HttpError(403, 'missing or wrong Pit View token; reload the page')
@@ -1281,6 +1292,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     { method: 'GET', pattern: /^\/api\/events$/, handle: (req, res, url, _match, signedIn) => events(req, res, url, signedIn) },
     { method: 'POST', pattern: /^\/api\/clients\/([^/]+)$/, handle: (req, res, _url, match) => updateClient(req, res, match[1] ?? '') },
     { method: 'POST', pattern: /^\/api\/refresh$/, handle: (_req, res) => json(res, 200, poller.refresh('manual')) },
+    { method: 'POST', pattern: /^\/api\/prs\/new$/, handle: (req, res) => fetchNew(req, res) },
     { method: 'POST', pattern: /^\/api\/prs\/([^/]+)\/refresh$/, handle: (req, res, _url, match) => refreshPr(req, res, match[1] ?? '') },
     { method: 'POST', pattern: /^\/api\/prs\/([^/]+)\/actions$/, handle: (req, res, _url, match) => prAction(req, res, match[1] ?? '') },
     { method: 'POST', pattern: /^\/api\/prs\/([^/]+)\/runs$/, handle: (req, res, _url, match) => startRun(req, res, match[1] ?? '') },

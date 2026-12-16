@@ -5,7 +5,7 @@ import { expandHome } from './config.ts'
 import type { Clock, Config } from './config.ts'
 import { deriveView, isMine } from './derive.ts'
 import type { ClosedView, Counts, DerivedView, Freshness, MineSection, OpenRow, OthersSection, PersonView, RowRefresh, Tiles } from './derive.ts'
-import { fetchClosedPrs, fetchOpenPrs, fetchPr, GhError } from './github.ts'
+import { fetchClosedPrs, fetchNewestPrs, fetchOpenPrs, fetchPr, GhError } from './github.ts'
 import type { Gh, RawOpenPr } from './github.ts'
 import { agentCell, stackRunCover } from './launcher.ts'
 import type { Queueing } from './launcher.ts'
@@ -105,6 +105,18 @@ export type PrRefreshResult = {
   errorKind: Extract<RowRefresh, { state: 'failed' }>['errorKind'] | null
 }
 
+// Get new: the PRs it added to the cache, by number and by the table each lands in, or why the query failed; joined when it rode along with a Get new already in flight
+export type NewPrsResult = {
+  repo: string
+  outcome: 'done' | 'failed'
+  found: number[]
+  mine: number[]
+  others: number[]
+  joined: boolean
+  error: string | null
+  errorKind: Extract<RowRefresh, { state: 'failed' }>['errorKind'] | null
+}
+
 export type Poller = {
   // the whole dashboard from the cache, never waiting on GitHub
   view: () => Promise<View>
@@ -112,6 +124,8 @@ export type Poller = {
   refresh: (trigger: Exclude<Trigger, 'active' | 'interval'>) => RefreshResult
   // fetches one PR and patches its row, outside any cycle; joins a refresh of that PR in flight
   refreshPr: (number: number, repo?: string) => Promise<PrRefreshResult>
+  // Get new: one small query for open PRs the cache has never held, added in place and patched, outside any cycle; joins one in flight for the same repo
+  fetchNew: (repo?: string) => Promise<NewPrsResult>
   // the refresh that follows a GitHub write: starts after the write settled, so an earlier one in flight, which may have read before the write, is followed by exactly one more
   refreshPrAfterWrite: (repo: string, number: number) => Promise<PrRefreshResult>
   // the clients changed; returns the cycle started or joined under the active rule, or null
@@ -136,7 +150,7 @@ export type Poller = {
   openRows: () => OpenRow[]
   // resolves once no cycle is running, including any follow-up cycle
   idle: () => Promise<void>
-  // how many cycles and one-PR refreshes hold an open record of what patches carried: one each while in flight, and none once they end or the poller stops
+  // how many cycles, one-PR refreshes, and Get new requests hold an open record of what patches carried: one each while in flight, and none once they end or the poller stops
   patchRecords: () => number
   // clears the timer and fails a running cycle; nothing starts afterward
   stop: () => void
@@ -386,7 +400,7 @@ export const createPoller = (options: PollerOptions): Poller => {
 
   const syncNow = (): Sync => syncOf(cache.readView(config().repo), config())
 
-  // the numbers of the rows every patch carried, kept by each cycle and one-PR refresh for as long as it is in flight: it compares its end against what it knew before an await, and a row another path sent in between can read as that again while the page holds what was sent. Numbers only, so nothing remembers an answer, and each record ends with its owner
+  // the numbers of the rows every patch carried, kept by each cycle, one-PR refresh, and Get new for as long as it is in flight: it compares its end against what it knew before an await, and a row another path sent in between can read as that again while the page holds what was sent. Numbers only, so nothing remembers an answer, and each record ends with its owner
   const records = new Set<Set<number>>()
   const recordingPatches = async <T>(work: (carried: Set<number>) => Promise<T>): Promise<T> => {
     const carried = new Set<number>()
@@ -695,6 +709,70 @@ export const createPoller = (options: PollerOptions): Poller => {
     return job
   }
 
+  // Get new: the newest open PRs by creation, newest first, and every one before the first the cache holds (open or closed) is new. Only those are added, each only while the cache still holds no row for it, so a PR a cycle or a refresh wrote meanwhile is neither written again nor counted; nothing cached is refreshed, rewritten, or reordered, and no cycle is started, joined, or delayed. When it added any, one patch carries the new rows, any other row their arrival changed (based-on indications), and any row another patch carried meanwhile, with tiles and counts; a failure or nothing new sends none and changes nothing in the cache
+  const newJobs = new Map<string, Promise<NewPrsResult>>()
+  const runFetchNew = async (repo: string, carried: ReadonlySet<number>): Promise<NewPrsResult> => {
+    const startedGeneration = generation
+    const shown = (): boolean => !stopped && config().repo === repo
+    const before = shown() ? snapshot(config(), reports) : null
+    if (shown()) ensureBaseline(config())
+    const added: RawOpenPr[] = []
+    let failure: Extract<RowRefresh, { state: 'failed' }> | null = null
+    try {
+      // numbered before the read begins, so a cycle that started later and listed every open PR wins over this older answer
+      const ticket = cache.beginRefresh()
+      const newest = await fetchNewestPrs(gh, repo)
+      const fresh: RawOpenPr[] = []
+      for (const pr of newest.prs) {
+        if (cache.readPr(repo, pr.number) !== null) break
+        fresh.push(pr)
+      }
+      // the viewer's new PRs may already have a self-review report
+      if (fresh.length > 0 && shown()) await scanNew(fresh, config())
+      if (!stopped) {
+        for (const pr of fresh) {
+          if (cache.addPr(repo, pr, newest.defaultBranch, ticket) !== null) added.push(pr)
+        }
+      }
+    } catch (error) {
+      failure = { state: 'failed', at: iso(clock.now()), error: messageOf(error), errorKind: error instanceof GhError ? error.kind : 'internal' }
+      log(`get new: ${repo}: failed: ${failure.error}`)
+    }
+    const numbers = added.map((pr) => pr.number)
+    if (added.length > 0) log(`get new: ${repo}: added ${numbers.map((number) => `#${number}`).join(', ')}`)
+    if (added.length > 0 && shown()) {
+      const next = snapshot(config(), reports)
+      const rows = [...next.rows.values()].filter((row) => numbers.includes(row.number) || carried.has(row.number) || !same(row, before?.rows.get(row.number)))
+      const removed = [...new Set([...(before?.rows.keys() ?? []), ...carried])].filter((known) => !next.rows.has(known))
+      patch({ rows, removed, tiles: next.view.tiles, counts: next.view.counts })
+      if (startedGeneration !== generation) {
+        installEmptyBaseline(config())
+      } else {
+        const known = baselineFor(config())
+        if (known !== null) notify(numbers.flatMap((number) => compareRows(known, next.rows, number)))
+      }
+    }
+    const settings = config()
+    return {
+      repo,
+      outcome: failure === null ? 'done' : 'failed',
+      found: numbers,
+      mine: added.filter((pr) => isMine(pr, settings)).map((pr) => pr.number),
+      others: added.filter((pr) => !isMine(pr, settings)).map((pr) => pr.number),
+      joined: false,
+      error: failure?.error ?? null,
+      errorKind: failure?.errorKind ?? null,
+    }
+  }
+
+  const fetchNew = (repo: string = config().repo): Promise<NewPrsResult> => {
+    const running = newJobs.get(repo)
+    if (running !== undefined) return running.then((result) => ({ ...result, joined: true }))
+    const job = recordingPatches((carried) => runFetchNew(repo, carried)).finally(() => newJobs.delete(repo))
+    newJobs.set(repo, job)
+    return job
+  }
+
   // a refresh in flight may have read GitHub before the write, so joining it could show the old state; one more starts when it ends, and any number of asks meanwhile share that one
   const afterWrite = new Map<string, Promise<PrRefreshResult>>()
   const refreshPrAfterWrite = (repo: string, number: number): Promise<PrRefreshResult> => {
@@ -860,5 +938,5 @@ export const createPoller = (options: PollerOptions): Poller => {
     }
   }
 
-  return { view, refresh, refreshPr, refreshPrAfterWrite, setActive, identityChanged, configChanged, runWatched, runChanged, queueingChanged, sweepsChanged, autoReviewChanged, notified, openRows, idle, patchRecords: () => records.size, stop, version: () => version }
+  return { view, refresh, refreshPr, fetchNew, refreshPrAfterWrite, setActive, identityChanged, configChanged, runWatched, runChanged, queueingChanged, sweepsChanged, autoReviewChanged, notified, openRows, idle, patchRecords: () => records.size, stop, version: () => version }
 }

@@ -15,6 +15,7 @@ import { createDrawer } from './drawer.ts'
 import { closeOnOutsidePress, escapeApplies } from './drawerview.ts'
 import { initialControls } from './filters.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
+import { requestNew } from './getnew.ts'
 import { createHoverCard } from './hovercard.ts'
 import { createIdleTracker } from './idle.ts'
 import { loadInstance, showInstance, showSignOut } from './instance.ts'
@@ -221,6 +222,8 @@ const page = createPage({
     const answer = await getJson<ClosedAnswer>(`/api/closed?from=${encodeURIComponent(dates.from)}&to=${encodeURIComponent(dates.to)}`)
     return answer.ok ? { ok: true, answer: answer.value } : { ok: false, error: answer.error ?? (answer.status === 0 ? 'Pit View did not answer' : `HTTP ${answer.status}`) }
   },
+  // Get new on the Mine and Others' headings, paused, idle, or not; the new rows arrive as a patch on the stream
+  fetchNew: requestNew,
 })
 const draw = page.draw
 const actions = page.actions

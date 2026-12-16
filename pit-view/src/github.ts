@@ -187,6 +187,16 @@ export type RawOpenResponse = {
   }
 }
 
+export type RawNewResponse = {
+  data: {
+    rateLimit: RawRateLimit
+    repository: {
+      defaultBranchRef: { name: string } | null
+      pullRequests: { pageInfo: RawPageInfo, nodes: RawOpenPr[] }
+    } | null
+  }
+}
+
 export type RawPrState = 'OPEN' | 'CLOSED' | 'MERGED'
 
 export type RawSingleResponse = {
@@ -407,6 +417,20 @@ export const singlePrQuery = `query SinglePullRequest($owner: String!, $name: St
     pullRequest(number: $number) {
       state
       ${openPrFields}
+    }
+  }
+}`
+
+// open PRs newest created first, one small page, for Get new: exactly the open query's PR fields, so a PR found here makes a whole row
+export const newPrsQuery = `query NewPullRequests($owner: String!, $name: String!, $first: Int!) {
+  rateLimit { cost remaining resetAt }
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    pullRequests(states: OPEN, orderBy: { field: CREATED_AT, direction: DESC }, first: $first) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        ${openPrFields}
+      }
     }
   }
 }`
@@ -663,6 +687,27 @@ export const fetchPr = async (gh: Gh, repo: string, number: number): Promise<Sin
   if (repository.pullRequest === null) throw new GhError('graphql', `PR #${number} not found in ${repo}`)
   const { state, ...pr } = repository.pullRequest
   return { state, pr, defaultBranch: repository.defaultBranchRef?.name ?? null, rateLimit: raw.data.rateLimit }
+}
+
+// how many of the newest open PRs Get new asks for: ten keep the query at one point of the rate limit
+export const newPrsPageSize = 10
+
+// what fetchNewestPrs resolves with: the newest open PRs, newest created first, in the open-row shape, and whether more open PRs lie past them
+export type NewestPrs = {
+  prs: RawOpenPr[]
+  hasMore: boolean
+  defaultBranch: string | null
+  rateLimit: RawRateLimit
+}
+
+// the newest open PRs by creation, one page and never more, for Get new; which of them are new is the caller's to judge against its cache
+export const fetchNewestPrs = async (gh: Gh, repo: string, first: number = newPrsPageSize): Promise<NewestPrs> => {
+  const { owner, name } = splitRepo(repo)
+  const raw = await gh.graphql<RawNewResponse>(newPrsQuery, { owner, name, first })
+  const repository = raw.data.repository
+  if (repository === null) throw new GhError('graphql', `repository ${repo} not found`)
+  const { pullRequests } = repository
+  return { prs: pullRequests.nodes, hasMore: pullRequests.pageInfo.hasNextPage, defaultBranch: repository.defaultBranchRef?.name ?? null, rateLimit: raw.data.rateLimit }
 }
 
 // GitHub search takes second precision with an explicit offset

@@ -1,16 +1,19 @@
 // public/page.ts
 // the page's controls and its feed: the actions every control calls, the view and the patches taken in order, and the draw that follows each; public/app.ts creates it and adds the browser around it (the stream, the drawers, focus and scroll), and a test drives the same wiring on the fake document
-import type { Patch, View } from '../src/poller.ts'
+import type { NewPrsResult, Patch, View } from '../src/poller.ts'
 import type { ClosedAnswer } from '../src/derive.ts'
 import { customFor, editDates, resolveChoice } from './closed.ts'
 import type { CustomClosed } from './closed.ts'
 import { clearFilters, cycleSort, pressTile, setClosedRange, setFilter, setGrouped, setPageSearch, toggleSection } from './filters.ts'
 import type { ClosedDates, ClosedRangeKey, Controls, Filters, TileKey } from './filters.ts'
+import { getNewResultMs, getNewText, idleGetNew } from './getnew.ts'
+import type { GetNewState, GetNewTable } from './getnew.ts'
 import { shownCounts } from './pagesearch.ts'
 import { closedRangeOf, render } from './render.ts'
 import type { Actions, Settings, UiState } from './render.ts'
 import { emptyFeed, receivePatch, receiveView, restartFeed } from './state.ts'
 import type { FeedStep } from './state.ts'
+import type { Answer } from './runapi.ts'
 import type { TableKey } from './tables.ts'
 
 export type PageOptions = {
@@ -24,6 +27,10 @@ export type PageOptions = {
   refetch: () => void
   // reads the Closed section's own dates (GET /api/closed); without it, dates other than Today's and Yesterday's stay loading
   fetchClosed?: (dates: ClosedDates) => Promise<{ ok: true, answer: ClosedAnswer } | { ok: false, error: string }>
+  // Get new on the Mine and Others' headings (POST /api/prs/new); without it, the buttons do nothing
+  fetchNew?: () => Promise<Answer<NewPrsResult>>
+  // runs once after ms, to take a Get new result away after a moment; setTimeout when left out
+  later?: (run: () => void, ms: number) => void
 }
 
 // what the tables and filter bars call, and the header's page search
@@ -36,6 +43,8 @@ export type Page = {
   draw: () => void
   // the read of the Closed section's own dates for the view's repository, or null
   custom: () => CustomClosed | null
+  // what each Get new button shows now
+  getNew: () => GetNewState
   // the answer to /api/view
   takeView: (view: View) => void
   // a patch from the event stream, in the order it arrived
@@ -50,12 +59,18 @@ export const createPage = (options: PageOptions): Page => {
   // the Closed section's own dates as last read; asked numbers each read, so only the newest one's answer is kept
   let custom: CustomClosed | null = null
   let asked = 0
+  // Get new: each heading's button, and a number per press so only the newest press of a button may take its result away
+  const getNew = idleGetNew()
+  const pressed: Record<GetNewTable, number> = { mine: 0, others: 0 }
+  const later = options.later ?? ((run: () => void, ms: number): void => {
+    setTimeout(run, ms)
+  })
 
   const draw = (): void => {
     const view = feed.view
     if (view === null) return
     const after = options.around()
-    render({ view, ui, settings: options.settings(), nowMs: options.nowMs(), custom }, actions)
+    render({ view, ui, settings: options.settings(), nowMs: options.nowMs(), custom, getNew }, actions)
     after(view)
   }
 
@@ -124,6 +139,26 @@ export const createPage = (options: PageOptions): Page => {
       update(setPageSearch(ui, query, counts))
     },
     toggleSection: (table: TableKey): void => update(toggleSection(ui, table)),
+    // one request for both tables, whatever the page's pause or idle; the rows arrive as a patch on the event stream, so the answer only says how many of this table's PRs were new. A press while this button's own request runs does nothing
+    getNew: (table: GetNewTable): void => {
+      const fetchNew = options.fetchNew
+      if (fetchNew === undefined || getNew[table].running) return
+      pressed[table] += 1
+      const press = pressed[table]
+      getNew[table] = { running: true, result: null }
+      draw()
+      void fetchNew().then((answer) => {
+        const result = getNewText(table, answer)
+        getNew[table] = { running: false, result }
+        draw()
+        if (result.failed) return
+        later(() => {
+          if (pressed[table] !== press || getNew[table].running) return
+          getNew[table] = { running: false, result: null }
+          draw()
+        }, getNewResultMs)
+      })
+    },
     toggleGroup: (table: TableKey, key: string): void => {
       const id = `${table}:${key}`
       if (ui.openGroups.has(id)) ui.openGroups.delete(id)
@@ -146,6 +181,7 @@ export const createPage = (options: PageOptions): Page => {
     view: () => feed.view,
     // a read made for another repository than the view's is not this page's
     custom: () => custom !== null && custom.repo === feed.view?.repo ? custom : null,
+    getNew: () => getNew,
     actions,
     draw,
     takeView: (view) => take(receiveView(feed, view)),

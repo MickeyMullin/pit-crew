@@ -1024,6 +1024,30 @@ button {
   color: var(--muted);
 }
 
+/* Get new on the Mine and Others' headings: a small button beside the counts, outside the disclosure, and its short result */
+.get-new {
+  align-self: center;
+}
+
+.get-new[aria-disabled='true'] {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.get-new-result {
+  align-self: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.get-new-result:empty {
+  display: none;
+}
+
+.get-new-result[data-failed] {
+  color: var(--amber-fg);
+}
+
 .section-body {
   display: flex;
   flex-direction: column;

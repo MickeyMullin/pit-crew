@@ -18,6 +18,7 @@ import {
 } from './filters.ts'
 import type { Arrangement, ClosedRangeKey, Controls, TileKey } from './filters.ts'
 import { formatAge } from './format.ts'
+import type { GetNewState, GetNewTable } from './getnew.ts'
 import { emptyMessage, hiddenHits, highlighted, hitsLine, matchesPage, searchTerms } from './pagesearch.ts'
 import { safeHref } from './safeurl.ts'
 import { countRunsInFlight, openRows } from './state.ts'
@@ -51,10 +52,13 @@ export type Actions = FilterBarActions & {
   setRange: (range: ClosedRangeKey) => void
   // a Closed date field changed: YYYY-MM-DD, or empty for no bound on that side
   setDate: (field: 'from' | 'to', value: string) => void
+  // Get new on the Mine or Others' heading
+  getNew: (table: GetNewTable) => void
 }
 
 // custom is the read of the Closed section's own dates, which the page keeps (public/page.ts)
-export type Frame = { view: View, ui: UiState, settings: Settings, nowMs: number, custom?: CustomClosed | null }
+// getNew is what the Get new buttons show (public/page.ts keeps it); left out, they show nothing running and no result
+export type Frame = { view: View, ui: UiState, settings: Settings, nowMs: number, custom?: CustomClosed | null, getNew?: GetNewState }
 
 // the sync status as the header shows it: the clock icon and the short words, hidden from screen readers, then the full words for them, which are its tooltip too; rebuilt only when either changes
 const syncSigs = new WeakMap<HTMLElement, string>()
@@ -261,6 +265,24 @@ const sectionChrome = (table: TableKey, frame: Frame, count: string, actions: Ac
   setText(byId(`${table}-count`), count)
 }
 
+// Get new beside the Mine or Others' counts: a button of its own, outside the disclosure, so pressing it never collapses the section. While its own request runs it is disabled with aria-disabled and aria-busy, which keep it focusable so focus is not lost, and a press then does nothing (public/page.ts); its result shows beside it in a status region
+const getNewControls = (table: GetNewTable, frame: Frame, actions: Actions): void => {
+  const shown = frame.getNew?.[table] ?? { running: false, result: null }
+  const button = byId<HTMLButtonElement>(`${table}-get-new`)
+  if (button.dataset.wired === undefined) {
+    button.dataset.wired = ''
+    button.addEventListener('click', () => actions.getNew(table))
+  }
+  for (const name of ['aria-disabled', 'aria-busy']) {
+    if (shown.running) button.setAttribute(name, 'true')
+    else button.removeAttribute(name)
+  }
+  const result = byId(`${table}-get-new-result`)
+  setText(result, shown.result?.text ?? '')
+  if (shown.result?.failed === true) result.dataset.failed = ''
+  else delete result.dataset.failed
+}
+
 const tableNames: Record<TableKey, string> = { mine: 'Mine', others: 'Others\'', closed: 'Closed' }
 
 // the sorted column's values, if the sort names a sortable column of this table
@@ -353,6 +375,7 @@ export const render = (frame: Frame, actions: Actions): void => {
   })
   const minePage = searching ? view.mine.groups.flatMap((group) => group.rows).filter(page).length : null
   sectionChrome('mine', frame, searching ? searchCount(mine, minePage ?? 0) : countText('mine', view, range), actions)
+  getNewControls('mine', frame, actions)
   filterBar('mine', ui, mine, [
     { field: 'status', label: 'Filter Mine by status group', value: mineFilters.status, options: statusOptions(view.mine.groups) },
     { field: 'issues', label: 'Filter Mine by issue', value: mineFilters.issues, options: mineIssueOptions },
@@ -387,6 +410,7 @@ export const render = (frame: Frame, actions: Actions): void => {
   })
   const othersPage = searching ? view.others.groups.flatMap((group) => group.rows).filter(page).length : null
   sectionChrome('others', frame, searching ? searchCount(others, othersPage ?? 0) : countText('others', view, range), actions)
+  getNewControls('others', frame, actions)
   filterBar('others', ui, others, [
     { field: 'status', label: 'Filter Others\' by status group', value: othersFilters.status, options: statusOptions(view.others.groups) },
     { field: 'author', label: 'Filter Others\' by author', value: othersFilters.author, options: authorOptions(view.others.groups.flatMap((group) => group.rows), othersFilters.author) },

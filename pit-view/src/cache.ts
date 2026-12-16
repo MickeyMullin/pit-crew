@@ -206,6 +206,8 @@ export type Cache = {
   beginRefresh: () => number
   // stores one PR fetched on its own, outside any cycle, stamped with the repo's latest cycle so it reads as current; returns the row as written. A stale read (section 3 of DESIGN.md, the prs row) writes nothing: it returns the row already there, or null when there is none. ticket is beginRefresh's number; without one the write takes its number now
   writePr: (repo: string, pr: RawOpenPr, defaultBranch: string | null, ticket?: number) => CachedPr | null
+  // stores a PR Get new found, only when the cache holds no row for it at all, open or closed, and the read is not stale; stamped like writePr. Returns the row it added, or null when it added none, so a PR a cycle or a refresh wrote first is never written again. ticket is beginRefresh's number
+  addPr: (repo: string, pr: RawOpenPr, defaultBranch: string | null, ticket: number) => CachedPr | null
   // marks a PR found closed or merged on its own as gone from the open list; false when it was not open or the read is stale
   closePr: (repo: string, number: number, ticket?: number) => boolean
   // stores a failed response, so the section can report the error it hit
@@ -947,6 +949,31 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     }
   })
 
+  const addPr = (repo: string, pr: RawOpenPr, defaultBranch: string | null, ticket: number): CachedPr | null => transaction(() => {
+    // held already, whoever wrote it: nothing is claimed, so the read that wrote it stays the newest
+    if (get('SELECT number FROM prs WHERE repo = $repo AND number = $number', { repo, number: pr.number }) !== undefined) return null
+    if (!claim(repo, pr.number, ticket)) return null
+    const at = now()
+    const latest = latestCycle(repo)
+    const cycleId = latest?.id ?? 0
+    run('INSERT INTO prs (repo, number, state, updated_at, head_oid, fetched_at, cycle, last_seen_at, data) VALUES ($repo, $number, \'open\', $updatedAt, $headOid, $at, $cycle, $at, $data)', {
+      repo, number: pr.number, updatedAt: pr.updatedAt, headOid: pr.headRefOid, at, cycle: cycleId, data: JSON.stringify(pr),
+    })
+    if (defaultBranch !== null && getMeta<string>(metaKey('defaultBranch', repo)) === null) setMeta(metaKey('defaultBranch', repo), defaultBranch)
+    return {
+      repo,
+      number: pr.number,
+      state: 'open',
+      updatedAt: pr.updatedAt,
+      headOid: pr.headRefOid,
+      fetchedAt: at,
+      cycle: cycleId,
+      lastSeenAt: at,
+      pr,
+      freshness: rowFreshness(cycleId, at, latest),
+    }
+  })
+
   const closePr = (repo: string, number: number, ticket: number = beginRefresh()): boolean => {
     if (!claim(repo, number, ticket)) return false
     return run('UPDATE prs SET state = \'closed\', fetched_at = $at WHERE repo = $repo AND number = $number AND state = \'open\'', { repo, number, at: now() }) > 0
@@ -1293,6 +1320,7 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     writeClosed,
     beginRefresh,
     writePr,
+    addPr,
     closePr,
     recordError,
     finishCycle,

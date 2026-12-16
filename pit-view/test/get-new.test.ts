@@ -1,0 +1,378 @@
+// test/get-new.test.ts
+// Get new (POST /api/prs/new): one small query for open PRs the cache has never held, added in place and sent as a patch, outside any cycle. Every case runs against the fake GitHub in test/get-new-world.ts over the invented fixtures; the expected counts and groups are read from the fixtures' own descriptions (test/fixtures/scenario.ts), not from the code under test. Real GitHub and a browser are not exercised
+import assert from 'node:assert/strict'
+import { request } from 'node:http'
+import { test } from 'node:test'
+import type { OpenRow } from '../src/derive.ts'
+import { fetchNewestPrs, GhError, newPrsQuery, openPrsQuery, singlePrQuery } from '../src/github.ts'
+import { createGh } from '../src/github.ts'
+import type { NewPrsResult, Patch, View } from '../src/poller.ts'
+import { scenario } from './fixtures/scenario.ts'
+import { copyOf, gate, isQuery, newCalls, openStream, setup } from './get-new-world.ts'
+import type { Harness } from './get-new-world.ts'
+import { fakeRunner, ok, within } from './helpers.ts'
+
+// the fixtures' cycle, counted by hand from test/fixtures/scenario.ts: Mine holds 101, 102, 103 (a draft), 104, and 120; Others' holds 13 PRs, of which 119 is its one draft and 114 and 115 its two bots, so 12 open
+const fixtureCounts = { mine: { open: 5, drafts: 1 }, others: { open: 12, drafts: 1 } }
+
+const post = async (base: string, body?: string, headers: Record<string, string> = {}): Promise<{ status: number, body: Record<string, unknown> }> => {
+  const response = await fetch(`${base}/api/prs/new`, { method: 'POST', headers, body })
+  return { status: response.status, body: await response.json() as Record<string, unknown> }
+}
+
+const getNew = async (h: Harness): Promise<NewPrsResult> => {
+  const answer = await post(h.base)
+  assert.equal(answer.status, 200)
+  return answer.body as unknown as NewPrsResult
+}
+
+const view = async (h: Harness): Promise<View> => await (await fetch(`${h.base}/api/view`)).json() as View
+
+const rowsOf = (shown: View): OpenRow[] => [...shown.mine.groups, ...shown.others.groups].flatMap((group) => group.rows as OpenRow[])
+
+// where each row sits: its number, section, and group
+const placeOf = (shown: View, number: number): [number, string, string] | undefined => {
+  const row = rowsOf(shown).find((entry) => entry.number === number)
+  return row === undefined ? undefined : [row.number, row.section, row.group]
+}
+
+// what the cache holds of every PR of the repository, open or closed, as it was written
+const cacheRows = (h: Harness): string[] =>
+  h.server.cache.readView(scenario.repo).open.map((row) => JSON.stringify([row.number, row.fetchedAt, row.cycle, row.pr]))
+
+// someone opens a PR and asks the viewer to review it: Your move, by section 5's first Others' rule
+const askingViewer = { reviewRequests: { nodes: [{ requestedReviewer: { __typename: 'User' as const, login: scenario.viewer } }] } }
+
+const done = (found: number[], mine: number[], others: number[]): NewPrsResult =>
+  ({ repo: scenario.repo, outcome: 'done', found, mine, others, joined: false, error: null, errorKind: null })
+
+test('the new-PR query asks for the open PRs newest created first, ten of them, with exactly the open query\'s PR fields', () => {
+  assert.match(newPrsQuery, /^query NewPullRequests\(/)
+  assert.match(newPrsQuery, /pullRequests\(states: OPEN, orderBy: \{ field: CREATED_AT, direction: DESC \}, first: \$first\)/)
+  assert.doesNotMatch(newPrsQuery, /mutation/)
+  // the PR fields, from the first to the last, are the same text in all three queries
+  const fields = (query: string): string => query.slice(query.indexOf('number title url isDraft'), query.lastIndexOf('HeadRefForcePushedEvent'))
+  assert.ok(fields(openPrsQuery).length > 1000)
+  assert.equal(fields(newPrsQuery), fields(openPrsQuery))
+  assert.equal(fields(singlePrQuery), fields(openPrsQuery))
+})
+
+test('fetchNewestPrs reads one page, says whether more lie past it, and refuses a repository GitHub does not show', async () => {
+  const pr = await copyOf(113, 121, '2026-10-26T13:00:00Z')
+  const runner = fakeRunner(async (args) => ok(JSON.stringify(args.includes('owner=octo-example')
+    ? { data: { rateLimit: { cost: 1, remaining: 10, resetAt: '2026-10-26T15:00:00Z' }, repository: { defaultBranchRef: { name: 'main' }, pullRequests: { pageInfo: { hasNextPage: true, endCursor: 'x' }, nodes: [pr] } } } }
+    : { data: { rateLimit: { cost: 1, remaining: 10, resetAt: '2026-10-26T15:00:00Z' }, repository: null } })))
+  const gh = createGh(fakeRunner(async (args) => args[0] === 'auth' ? ok('token\n') : runner.runner(args)).runner)
+  const found = await fetchNewestPrs(gh, scenario.repo)
+  assert.deepEqual([found.prs.map((entry) => entry.number), found.hasMore, found.defaultBranch], [[121], true, 'main'])
+  await assert.rejects(fetchNewestPrs(gh, 'octo-example-gone/orbit'), (error: unknown) => error instanceof GhError && error.kind === 'graphql')
+})
+
+test('the cache adds a PR for Get new only when it holds no row for it, open or closed, and only when no newer read of the whole repository passed it', async () => {
+  const h = await setup()
+  try {
+    const cache = h.server.cache
+    // a PR the cache holds open: nothing is written over it
+    const held = cache.readPr(scenario.repo, 101)
+    assert.equal(cache.addPr(scenario.repo, await copyOf(101, 101, '2026-10-26T13:00:00Z'), 'main', cache.beginRefresh()), null)
+    assert.deepEqual(cache.readPr(scenario.repo, 101), held)
+    // a PR the cache holds closed: it stays closed
+    assert.equal(cache.closePr(scenario.repo, 104), true)
+    assert.equal(cache.addPr(scenario.repo, await copyOf(104, 104, '2026-10-26T13:00:00Z'), 'main', cache.beginRefresh()), null)
+    assert.equal(cache.readPr(scenario.repo, 104)?.state, 'closed')
+    // a read that began before a cycle that listed every open PR loses to it
+    const early = cache.beginRefresh()
+    h.time.advance(60_000)
+    h.server.poller.refresh('manual')
+    await h.server.poller.idle()
+    assert.equal(cache.addPr(scenario.repo, await copyOf(113, 130, '2026-10-26T13:00:00Z'), 'main', early), null)
+    assert.equal(cache.readPr(scenario.repo, 130), null)
+    // a PR it has never held, read after that cycle, is added as current
+    const added = cache.addPr(scenario.repo, await copyOf(113, 131, '2026-10-26T13:00:00Z'), 'main', cache.beginRefresh())
+    assert.deepEqual([added?.number, added?.state, added?.freshness.state], [131, 'open', 'current'])
+    assert.equal(cache.readPr(scenario.repo, 131)?.pr.title, 'invented PR 131')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('with no new PR, Get new answers No new with one read of GitHub, sends no patch, and changes nothing in the cache or the cycles', async () => {
+  const h = await setup()
+  try {
+    const before = cacheRows(h)
+    const version = h.server.poller.version()
+    const calls = h.world.runner.calls.length
+    assert.deepEqual(await getNew(h), done([], [], []))
+    // one call, a read: the new-PR query for ten PRs of the repository
+    const made = h.world.runner.calls.slice(calls).filter((call) => call.args[0] === 'api')
+    assert.equal(made.length, 1)
+    assert.ok(isQuery(made[0]!.args, 'NewPullRequests'))
+    assert.deepEqual(newCalls(h.world).map((args) => [args[1], args.includes('-X') || args.includes('--method')]), [['graphql', false]])
+    assert.ok(made[0]!.args.includes('first=10') && made[0]!.args.includes('owner=octo-example') && made[0]!.args.includes('name=orbit'))
+    assert.equal(h.server.poller.version(), version)
+    assert.deepEqual(cacheRows(h), before)
+    assert.equal(h.server.cache.latestCycle(scenario.repo)?.id, 1)
+    assert.equal(h.server.cache.runningCycle(), null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('one new PR of the viewer\'s lands in Mine, in place, as a patch to a paused page, with no cycle', async () => {
+  const h = await setup()
+  try {
+    // a copy of #104, the viewer's PR with a user and a team requested and no review: Waiting for user action
+    h.world.opened.push({ pr: await copyOf(104, 121, '2026-10-26T13:00:00Z'), listed: true })
+    const paused = await openStream(h.base, 'client=tab-1&visible=true&paused=true')
+    const before = cacheRows(h)
+    assert.deepEqual(await getNew(h), done([121], [121], []))
+    const patch: Patch = await paused.until((next) => next.rows.some((row) => row.number === 121))
+    paused.close()
+    assert.deepEqual(patch.rows.map((row) => [row.number, row.section, row.group, row.title, row.freshness.state]), [[121, 'mine', 'awaitingReview', 'invented PR 121', 'current']])
+    assert.deepEqual(patch.removed, [])
+    assert.deepEqual(patch.counts, { mine: { open: 6, drafts: 1 }, others: fixtureCounts.others })
+    assert.equal(patch.sync, undefined)
+    // every PR cached before is just as it was, and the new one is added beside them
+    assert.deepEqual(cacheRows(h).filter((row) => !row.startsWith('[121,')), before)
+    const shown = await view(h)
+    assert.deepEqual(placeOf(shown, 121), [121, 'mine', 'awaitingReview'])
+    assert.deepEqual(shown.counts, { mine: { open: 6, drafts: 1 }, others: fixtureCounts.others })
+    assert.equal(h.server.cache.latestCycle(scenario.repo)?.id, 1)
+    assert.equal(h.server.cache.runningCycle(), null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('one new PR of someone else\'s lands in Others\', by the same rules as any row', async () => {
+  const h = await setup()
+  try {
+    // a copy of #113, sam-tran's PR with no reviews, now asking the viewer for one
+    h.world.opened.push({ pr: await copyOf(113, 122, '2026-10-26T12:00:00Z', askingViewer), listed: true })
+    assert.deepEqual(await getNew(h), done([122], [], [122]))
+    const shown = await view(h)
+    assert.deepEqual(placeOf(shown, 122), [122, 'others', 'yourMove'])
+    assert.deepEqual(shown.counts, { mine: fixtureCounts.mine, others: { open: 13, drafts: 1 } })
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('several new PRs across both tables are all added, newest first, each to its own table', async () => {
+  const h = await setup()
+  try {
+    h.world.opened.push(
+      { pr: await copyOf(113, 123, '2026-10-26T11:00:00Z', { ...askingViewer, author: { __typename: 'User', login: 'lee-park', avatarUrl: 'https://avatars.example.test/lee-park' } }), listed: true },
+      { pr: await copyOf(104, 121, '2026-10-26T13:00:00Z'), listed: true },
+      { pr: await copyOf(113, 122, '2026-10-26T12:00:00Z', askingViewer), listed: true },
+    )
+    const stream = await openStream(h.base, 'client=tab-1&visible=false&paused=false')
+    assert.deepEqual(await getNew(h), done([121, 122, 123], [121], [122, 123]))
+    // one patch carries all three
+    const patch = await stream.until((next) => next.rows.some((row) => row.number === 121))
+    stream.close()
+    assert.deepEqual(patch.rows.map((row) => row.number).sort(), [121, 122, 123])
+    const shown = await view(h)
+    assert.deepEqual([121, 122, 123].map((number) => placeOf(shown, number)), [[121, 'mine', 'awaitingReview'], [122, 'others', 'yourMove'], [123, 'others', 'yourMove']])
+    assert.deepEqual(shown.counts, { mine: { open: 6, drafts: 1 }, others: { open: 14, drafts: 1 } })
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('the walk stops at the first PR the cache holds, which is never refreshed or rewritten, and nothing past it is added', async () => {
+  const h = await setup()
+  try {
+    // #113, the newest cached PR, has been retitled on GitHub since the cycle; #124 was opened before it was created but never cached
+    h.world.changed.set(113, { title: 'retitled on GitHub', updatedAt: '2026-10-26T13:30:00Z' })
+    h.world.opened.push(
+      { pr: await copyOf(104, 121, '2026-10-26T13:00:00Z'), listed: true },
+      { pr: await copyOf(113, 124, '2026-10-26T09:00:00Z'), listed: false },
+    )
+    const before = cacheRows(h)
+    const stream = await openStream(h.base, 'client=tab-1&visible=false&paused=false')
+    assert.deepEqual(await getNew(h), done([121], [121], []))
+    const patch = await stream.until((next) => next.rows.some((row) => row.number === 121))
+    stream.close()
+    assert.deepEqual(patch.rows.map((row) => row.number), [121])
+    assert.deepEqual(cacheRows(h).filter((row) => !row.startsWith('[121,')), before)
+    const shown = await view(h)
+    assert.equal(rowsOf(shown).find((row) => row.number === 113)?.title, 'fix(ui): keep table header sticky in Safari (orb-433)')
+    assert.equal(placeOf(shown, 124), undefined)
+    // asking again finds nothing new: #121 is cached now
+    assert.deepEqual(await getNew(h), done([], [], []))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a new draft lands in Others\' Drafts and a new bot PR in Bots, each counted as its group is', async () => {
+  const h = await setup()
+  try {
+    // a copy of #119, sam-tran's draft, and of #114, a dependabot PR
+    h.world.opened.push(
+      { pr: await copyOf(119, 125, '2026-10-26T13:00:00Z'), listed: true },
+      { pr: await copyOf(114, 126, '2026-10-26T12:00:00Z'), listed: true },
+    )
+    assert.deepEqual(await getNew(h), done([125, 126], [], [125, 126]))
+    const shown = await view(h)
+    assert.deepEqual(placeOf(shown, 125), [125, 'others', 'drafts'])
+    assert.deepEqual(placeOf(shown, 126), [126, 'others', 'bots'])
+    // the draft adds to the drafts count only; the bot PR is open
+    assert.deepEqual(shown.counts, { mine: fixtureCounts.mine, others: { open: 13, drafts: 2 } })
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a failed query answers failed with GitHub\'s reason and leaves the cache, the cycles, and the board as they were', async () => {
+  const h = await setup()
+  try {
+    h.world.opened.push({ pr: await copyOf(104, 121, '2026-10-26T13:00:00Z'), listed: true })
+    h.world.failNew = 'error connecting to api.github.com'
+    const before = cacheRows(h)
+    const version = h.server.poller.version()
+    const result = await getNew(h)
+    assert.deepEqual({ ...result, error: null }, { ...done([], [], []), outcome: 'failed', errorKind: 'network' })
+    assert.match(result.error ?? '', /error connecting to api\.github\.com/)
+    assert.equal(h.server.poller.version(), version)
+    assert.deepEqual(cacheRows(h), before)
+    const shown = await view(h)
+    assert.equal(placeOf(shown, 121), undefined)
+    // the board never reads offline over it: the cycle and the sections are as the last cycle left them
+    assert.deepEqual([shown.sync.cycle?.id, shown.sync.cycle?.state, shown.sync.cycle?.error, shown.sync.sections.open.state], [1, 'finished', null, 'current'])
+    // the next ask, once GitHub answers, finds the PR
+    h.world.failNew = null
+    assert.deepEqual(await getNew(h), done([121], [121], []))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a cycle that writes the PR while Get new waits for GitHub wins: the PR is added once and Get new reports nothing new', async () => {
+  const h = await setup()
+  try {
+    h.world.opened.push({ pr: await copyOf(104, 121, '2026-10-26T13:00:00Z'), listed: true })
+    const held = gate()
+    h.world.holdNew = held
+    const asked = getNew(h)
+    await within(held.reached)
+    // Get new holds no cycle: one starts at once and finishes while Get new still waits
+    h.time.advance(60_000)
+    assert.deepEqual(h.server.poller.refresh('manual'), { started: true, cycle: 2 })
+    await h.server.poller.idle()
+    assert.deepEqual(placeOf(await view(h), 121), [121, 'mine', 'awaitingReview'])
+    held.release()
+    assert.deepEqual(await asked, done([], [], []))
+    const shown = await view(h)
+    assert.equal(rowsOf(shown).filter((row) => row.number === 121).length, 1)
+    assert.equal(h.server.cache.readView(scenario.repo).open.filter((row) => row.number === 121).length, 1)
+    assert.equal(h.server.cache.readPr(scenario.repo, 121)?.cycle, 2)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('Get new does not wait for a cycle in flight, and the cycle that lists the same PR later neither adds it again nor removes it', async () => {
+  const h = await setup()
+  try {
+    h.world.opened.push({ pr: await copyOf(104, 121, '2026-10-26T13:00:00Z'), listed: true })
+    const held = gate()
+    h.world.holdOpen = held
+    h.time.advance(60_000)
+    assert.equal(h.server.poller.refresh('manual').cycle, 2)
+    await within(held.reached)
+    const stream = await openStream(h.base, 'client=tab-1&visible=false&paused=false')
+    // answered while the cycle is still held at its first page
+    assert.deepEqual(await getNew(h), done([121], [121], []))
+    assert.equal(h.server.cache.runningCycle()?.id, 2)
+    held.release()
+    await h.server.poller.idle()
+    // the end of the cycle sends the row again, since Get new's patch carried it while the cycle ran
+    const end = await stream.until((next) => next.sync?.cycle?.id === 2 && next.sync.cycle.state === 'finished')
+    stream.close()
+    assert.deepEqual(end.removed, [])
+    assert.ok(end.rows.some((row) => row.number === 121))
+    const shown = await view(h)
+    assert.equal(rowsOf(shown).filter((row) => row.number === 121).length, 1)
+    assert.deepEqual(shown.counts, { mine: { open: 6, drafts: 1 }, others: fixtureCounts.others })
+    // a later ask finds nothing new
+    assert.deepEqual(await getNew(h), done([], [], []))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a PR that a cycle begun after the click listed every open PR without is not added: that cycle\'s read is the newer', async () => {
+  const h = await setup()
+  try {
+    // GitHub's newest-created answer still holds #121, which was closed before the cycle listed the open PRs
+    h.world.opened.push({ pr: await copyOf(104, 121, '2026-10-26T13:00:00Z'), listed: false })
+    const held = gate()
+    h.world.holdNew = held
+    const asked = getNew(h)
+    await within(held.reached)
+    h.time.advance(60_000)
+    h.server.poller.refresh('manual')
+    await h.server.poller.idle()
+    held.release()
+    assert.deepEqual(await asked, done([], [], []))
+    assert.equal(placeOf(await view(h), 121), undefined)
+    assert.equal(h.server.cache.readPr(scenario.repo, 121), null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('presses in flight together share one query, and the next press asks again', async () => {
+  const h = await setup()
+  try {
+    h.world.opened.push({ pr: await copyOf(104, 121, '2026-10-26T13:00:00Z'), listed: true })
+    const held = gate()
+    h.world.holdNew = held
+    const first = getNew(h)
+    await within(held.reached)
+    const second = getNew(h)
+    held.release()
+    const answers = await Promise.all([first, second])
+    assert.deepEqual(answers.map((answer) => answer.joined), [false, true])
+    assert.deepEqual(answers.map((answer) => answer.found), [[121], [121]])
+    assert.equal(newCalls(h.world).length, 1)
+    assert.equal((await getNew(h)).joined, false)
+    assert.equal(newCalls(h.world).length, 2)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+// a raw request, for a Host header fetch will not let a test set
+const rawPost = (port: number, headers: Record<string, string>): Promise<number> =>
+  new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, path: '/api/prs/new', method: 'POST', headers }, (res) => {
+      res.resume()
+      res.on('end', () => resolve(res.statusCode ?? 0))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+test('the route is checked like every write: Host and Origin, no body or an empty JSON one, and POST only', async () => {
+  const h = await setup()
+  try {
+    const before = newCalls(h.world).length
+    assert.equal((await post(h.base, undefined, { Origin: 'http://attacker.test' })).status, 403)
+    assert.equal(await rawPost(h.server.port, { Host: 'pit-view.attacker.test' }), 403)
+    assert.equal((await post(h.base, 'please', { 'Content-Type': 'text/plain' })).status, 415)
+    assert.equal((await post(h.base, '{"repo":"octo-example/other"}', { 'Content-Type': 'application/json' })).status, 400)
+    assert.equal((await post(h.base, '[]', { 'Content-Type': 'application/json' })).status, 400)
+    assert.equal((await post(h.base, 'not json', { 'Content-Type': 'application/json' })).status, 400)
+    assert.equal((await fetch(`${h.base}/api/prs/new`)).status, 405)
+    assert.equal(newCalls(h.world).length, before)
+    // the page's own origin, with no body or an empty JSON object
+    assert.equal((await post(h.base, undefined, { Origin: h.base })).status, 200)
+    assert.equal((await post(h.base, '{}', { 'Content-Type': 'application/json' })).status, 200)
+    assert.equal(newCalls(h.world).length, before + 2)
+  } finally {
+    await h.cleanup()
+  }
+})
