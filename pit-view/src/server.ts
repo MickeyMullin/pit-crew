@@ -963,7 +963,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // the cached search answers a range it covers whole, or one that begins inside it while it is the current day's search, which the view's Today shows as it is too; an older search knows nothing of what closed after it, so it answers only what ended before it was made
     const cached = cache.readView(config.repo).closed
     const current = cached !== null && Date.parse(cached.result.from) >= Date.parse(closedSearchWindow(clock, days).from)
-    if (cached !== null && start !== null && start >= Date.parse(cached.result.from) && (current || end <= Date.parse(cached.result.to))) {
+    // a search GitHub cut short at its 1000-result limit cannot say what it left out, so it answers nothing
+    const whole = cached !== null && (cached.result.raw[0]?.data.search.issueCount ?? 0) <= cached.result.prs.length
+    if (cached !== null && whole && start !== null && start >= Date.parse(cached.result.from) && (current || end <= Date.parse(cached.result.to))) {
       const prs = cached.result.prs.filter((pr) => inRange(pr.closedAt))
       answer(prs, prs.length, 'cache', cached.fetchedAt)
       return

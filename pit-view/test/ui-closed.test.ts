@@ -190,7 +190,7 @@ test('a read of the viewer\'s own dates counts only for those dates and that rep
   const closed = await fixtureClosed()
   const dates = { from: '2026-10-19', to: '2026-10-25' }
   const answer = { repo: scenario.repo, range: { ...closed.yesterday, label: 'Dates', fromDay: dates.from, toDay: dates.to }, total: 6, limited: false, source: 'github' as const, fetchedAt: scenario.now }
-  const custom: CustomClosed = { repo: scenario.repo, dates, state: 'ready', answer, error: null }
+  const custom: CustomClosed = { repo: scenario.repo, dates, searched: scenario.now, state: 'ready', answer, error: null }
   assert.equal(customFor(custom, scenario.repo, dates), custom)
   assert.equal(customFor(custom, 'octo-example/other', dates), null)
   assert.equal(customFor(custom, scenario.repo, { ...dates, to: '' }), null)

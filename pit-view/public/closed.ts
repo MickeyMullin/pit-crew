@@ -67,8 +67,9 @@ export const mondayNote = (closed: ClosedView): string | null =>
   closed.yesterday.isMondayRule ? '* On Mondays, Yesterday covers Friday through Sunday.' : null
 
 // the read of the viewer's own dates (GET /api/closed): loading until it answers; an answer for other dates or another
-// repository is not this one's
-export type CustomClosed = { repo: string, dates: ClosedDates, state: 'loading' | 'ready' | 'failed', answer: ClosedAnswer | null, error: string | null }
+// repository is not this one's. searched is when the closed search the view held as it was asked was fetched, so dates that
+// reach today are read again after a newer one
+export type CustomClosed = { repo: string, dates: ClosedDates, searched: string | null, state: 'loading' | 'ready' | 'failed', answer: ClosedAnswer | null, error: string | null }
 
 export const customFor = (custom: CustomClosed | null, repo: string, dates: ClosedDates): CustomClosed | null =>
   custom !== null && custom.repo === repo && custom.dates.from === dates.from && custom.dates.to === dates.to ? custom : null

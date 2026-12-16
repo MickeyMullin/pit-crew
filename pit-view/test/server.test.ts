@@ -19,7 +19,7 @@ import { scenario } from './fixtures/scenario.ts'
 import { ciStateOf } from '../src/derive.ts'
 import type { LastReadings, MineRow, OpenRow } from '../src/derive.ts'
 import type { RawOpenPr, RunResult } from '../src/github.ts'
-import { emptySweepResult, failed, fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, gate, gatedRunner, githubCalls, ok, openPage1, openPage2, reviewResult, singlePr, sweepResult, tempDir, waitFor } from './helpers.ts'
+import { closedSearch, emptySweepResult, failed, fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, gate, gatedRunner, githubCalls, ok, openPage1, openPage2, reviewResult, singlePr, sweepResult, tempDir, waitFor } from './helpers.ts'
 import type { FakeLaunch, FakeRunner, FakeTime, Gate } from './helpers.ts'
 
 type Harness = { server: PitServer, time: FakeTime, runner: FakeRunner, launch: FakeLaunch, home: string, configPath: string, base: string, cleanup: () => Promise<void> }
@@ -1539,6 +1539,27 @@ test('GET /api/closed searches GitHub for dates the cached search does not cover
     assert.equal(closedSearches(runner).at(-1), `repo:${scenario.repo} is:pr is:closed closed:<=2026-10-21T04:00:00+00:00 sort:updated-desc`)
     // and neither changed the view's Today and Yesterday
     assert.deepEqual((await getJson<View>(`${h.base}/api/view`)).body.closed, before)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('GET /api/closed does not answer from a cached closed search GitHub cut short at its limit', async () => {
+  const base = fixtureRunner()
+  // the cycle's search counts more PRs than it returns
+  const runner = fakeRunner(async (args) => {
+    if (!(field(args, 'query') ?? '').includes('query ClosedPullRequests')) return base.runner(args)
+    const answer = await closedSearch()
+    return ok(JSON.stringify({ ...answer, data: { ...answer.data, search: { ...answer.data.search, issueCount: 1200 } } }))
+  })
+  const h = await setup({ runner })
+  try {
+    await filled(h)
+    const searches = closedSearches(runner).length
+    const weekend = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-24&to=2026-10-25`)
+    assert.equal(weekend.body.source, 'github')
+    assert.equal(closedSearches(runner).length, searches + 1)
+    assert.deepEqual([weekend.body.total, weekend.body.limited], [1200, true])
   } finally {
     await h.cleanup()
   }
