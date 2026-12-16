@@ -1561,6 +1561,36 @@ test('GET /api/closed does not answer from a cached closed search GitHub cut sho
     assert.equal(weekend.body.source, 'github')
     assert.equal(closedSearches(runner).length, searches + 1)
     assert.deepEqual([weekend.body.total, weekend.body.limited], [1200, true])
+    // and the view's Today and Yesterday say the same search was cut short
+    assert.equal((await getJson<View>(`${h.base}/api/view`)).body.closed.limited, true)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a PR the cycle\'s closed search finds only because it was updated in the range reaches neither the view nor GET /api/closed, which still answers from the cache', async () => {
+  const base = fixtureRunner()
+  // GitHub's answer to the updated: search adds a PR that closed the Thursday before Yesterday* began
+  const runner = fakeRunner(async (args) => {
+    if (!(field(args, 'query') ?? '').includes('query ClosedPullRequests')) return base.runner(args)
+    const answer = await closedSearch()
+    const [first] = answer.data.search.nodes
+    assert.ok(first)
+    const nodes = [...answer.data.search.nodes, { ...first, number: 90, closedAt: '2026-10-22T18:00:00Z' }]
+    return ok(JSON.stringify({ ...answer, data: { ...answer.data, search: { ...answer.data.search, issueCount: nodes.length, nodes } } }))
+  })
+  const h = await setup({ runner })
+  try {
+    await filled(h)
+    const view = (await getJson<View>(`${h.base}/api/view`)).body
+    const numbers = [...view.closed.today.rows, ...view.closed.yesterday.rows].map((row) => row.number)
+    assert.deepEqual(numbers.toSorted((a, b) => a - b), [93, 94, 95, 96, 97, 98, 99, 100])
+    assert.equal(view.closed.limited, false)
+    assert.equal(view.tiles.closedPrevious.count, 6)
+    const searches = closedSearches(runner).length
+    const since = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-23&to=`)
+    assert.deepEqual([since.body.source, since.body.range.rows.length, since.body.total, since.body.limited], ['cache', 8, 8, false])
+    assert.equal(closedSearches(runner).length, searches)
   } finally {
     await h.cleanup()
   }

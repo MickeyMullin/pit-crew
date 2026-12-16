@@ -24,7 +24,7 @@ import { readMissingCommands } from './commands.ts'
 import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
-import { commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError } from './github.ts'
+import { closedSearchLimited, commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError } from './github.ts'
 import type { RawClosedPr, Runner, WriteLimits } from './github.ts'
 import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
 import type { ClosedAnswer } from './derive.ts'
@@ -993,7 +993,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const cached = cache.readView(config.repo).closed
     const current = cached !== null && Date.parse(cached.result.from) >= Date.parse(closedSearchWindow(clock, days).from)
     // a search GitHub cut short at its 1000-result limit cannot say what it left out, so it answers nothing
-    const whole = cached !== null && (cached.result.raw[0]?.data.search.issueCount ?? 0) <= cached.result.prs.length
+    const whole = cached !== null && !closedSearchLimited(cached.result)
     if (cached !== null && whole && start !== null && start >= Date.parse(cached.result.from) && (current || end <= Date.parse(cached.result.to))) {
       const prs = cached.result.prs.filter((pr) => inRange(pr.closedAt))
       answer(prs, prs.length, 'cache', cached.fetchedAt)

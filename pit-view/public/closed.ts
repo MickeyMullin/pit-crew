@@ -85,6 +85,13 @@ export const limitNote = (custom: CustomClosed | null): string | null => {
   return `GitHub's search returns at most 1,000 PRs. This range holds ${answer.total}, and the ${answer.range.rows.length} listed are the most recently updated; narrow the range to see the rest.`
 }
 
+// under Today or Yesterday when the cycle's closed search reached GitHub's cap: it finds PRs updated since Yesterday began, so
+// more than 1,000 of those leaves out some that closed in either range
+export const cycleLimitNote = (closed: ClosedView, key: ResolvedRange['key']): string | null =>
+  key !== 'custom' && closed.limited
+    ? 'GitHub\'s search returns at most 1,000 PRs, and more closed PRs than that were updated since Yesterday began, so Today and Yesterday may be missing some.'
+    : null
+
 // the When column: the clock alone across one day, with the weekday across Friday to Sunday on a Monday, and with the date
 // across any other range of days
 export const showsDate = (range: Pick<ClosedRange, 'fromDay' | 'toDay' | 'isMondayRule'>): boolean =>

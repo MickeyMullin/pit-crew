@@ -8,7 +8,7 @@ import type { Config } from '../src/config.ts'
 import { deriveClosed } from '../src/derive.ts'
 import type { ClosedRange, ClosedRow, ClosedView } from '../src/derive.ts'
 import { closedRanges } from '../src/time.ts'
-import { closedSummary, customFor, customRange, editDates, hasTickets, limitNote, mondayNote, rangeButtons, rangeDays, resolveChoice, showsDate, whenText } from '../public/closed.ts'
+import { closedSummary, customFor, customRange, cycleLimitNote, editDates, hasTickets, limitNote, mondayNote, rangeButtons, rangeDays, resolveChoice, showsDate, whenText } from '../public/closed.ts'
 import type { CustomClosed } from '../public/closed.ts'
 import { closedSortValues, comparator, initialControls, setClosedRange } from '../public/filters.ts'
 import { formatClock, setTimeFormat } from '../public/format.ts'
@@ -23,7 +23,7 @@ const config = (change: Partial<Config> = {}): Config => ({ ...defaultConfig(), 
 // both ranges as the server computes them at an instant, with no rows
 const rangesAt = (now: string, todayStartsAt: Config['todayStartsAt'] = 'local'): ClosedView => {
   const { today, yesterday } = closedRanges(fakeTime(now).clock, { todayStartsAt, timeZone: zone })
-  return { today: { ...today, rows: [] }, yesterday: { ...yesterday, rows: [] } }
+  return { today: { ...today, rows: [] }, yesterday: { ...yesterday, rows: [] }, limited: false }
 }
 
 const fixtureClosed = async (change: Partial<Config> = {}): Promise<ClosedView> =>
@@ -200,4 +200,15 @@ test('a read of the viewer\'s own dates counts only for those dates and that rep
   assert.equal(limitNote(custom), null)
   assert.equal(limitNote({ ...custom, answer: { ...answer, total: 2345, limited: true } }),
     'GitHub\'s search returns at most 1,000 PRs. This range holds 2345, and the 6 listed are the most recently updated; narrow the range to see the rest.')
+})
+
+test('Today and Yesterday say so when the closed search behind them reached GitHub\'s cap, and dates of the viewer\'s own leave it to their own note', async () => {
+  const closed = await fixtureClosed()
+  assert.equal(closed.limited, false)
+  assert.equal(cycleLimitNote(closed, 'today'), null)
+  const capped = { ...closed, limited: true }
+  const words = 'GitHub\'s search returns at most 1,000 PRs, and more closed PRs than that were updated since Yesterday began, so Today and Yesterday may be missing some.'
+  assert.equal(cycleLimitNote(capped, 'today'), words)
+  assert.equal(cycleLimitNote(capped, 'yesterday'), words)
+  assert.equal(cycleLimitNote(capped, 'custom'), null)
 })

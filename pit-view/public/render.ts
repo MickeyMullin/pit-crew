@@ -6,7 +6,7 @@ import type { View } from '../src/poller.ts'
 import { fixStart } from './agent.ts'
 import { changesRequestedHref } from './anchors.ts'
 import { icons } from './cells.ts'
-import { closedSummary, customFor, customRange, limitNote, mondayNote, rangeButtons, resolveChoice } from './closed.ts'
+import { closedSummary, customFor, customRange, cycleLimitNote, limitNote, mondayNote, rangeButtons, resolveChoice } from './closed.ts'
 import type { CustomClosed } from './closed.ts'
 import { byId, h, newTab, setText, svg, sync } from './dom.ts'
 import type { Part } from './dom.ts'
@@ -337,7 +337,10 @@ const renderRange = (frame: Frame, actions: Actions): void => {
     }
     if (document.activeElement !== input && input.value !== resolved.dates[field]) input.value = resolved.dates[field]
   }
-  const notes = [mondayNote(frame.view.closed), resolved.key === 'custom' ? limitNote(customFor(frame.custom ?? null, frame.view.repo, resolved.dates)) : null].filter((note) => note !== null)
+  const notes = [
+    mondayNote(frame.view.closed),
+    resolved.key === 'custom' ? limitNote(customFor(frame.custom ?? null, frame.view.repo, resolved.dates)) : cycleLimitNote(frame.view.closed, resolved.key),
+  ].filter((note) => note !== null)
   const slot = byId('closed-note')
   setText(slot, notes.join(' '))
   slot.hidden = notes.length === 0

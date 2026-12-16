@@ -135,7 +135,8 @@ export type ClosedRow = {
 }
 
 export type ClosedRange = Range & { rows: ClosedRow[] }
-export type ClosedView = { today: ClosedRange, yesterday: ClosedRange }
+// limited is true when the closed search behind both ranges reached GitHub's 1000-result cap, so either may be missing PRs
+export type ClosedView = { today: ClosedRange, yesterday: ClosedRange, limited: boolean }
 
 // GET /api/closed: the Closed section's own dates. limited is true when GitHub counted more PRs in the range (total) than its search returns, which stops at 1000; source says where the rows came from: the cached closed search, a GitHub search just made, or neither, for a range that starts after it ends
 export type ClosedAnswer = { repo: string, range: ClosedRange, total: number, limited: boolean, source: 'cache' | 'github' | 'none', fetchedAt: string }
@@ -957,7 +958,7 @@ export const deriveLastReadings = (pr: RawOpenPr, asOf: string, config: Config, 
 })
 
 // splits the closed search into Today and Yesterday, newest first; search order is not closedAt order
-export const deriveClosed = (prs: readonly RawClosedPr[], ctx: DeriveContext): ClosedView => {
+export const deriveClosed = (prs: readonly RawClosedPr[], ctx: DeriveContext, limited: boolean = false): ClosedView => {
   const { today, yesterday } = closedRanges(ctx.clock, { todayStartsAt: ctx.config.todayStartsAt, timeZone: ctx.timeZone })
   const rows = prs.map((pr) => deriveClosedRow(pr, ctx.config)).sort((a, b) => Date.parse(b.closedAt) - Date.parse(a.closedAt))
   const todayFrom = Date.parse(today.from)
@@ -968,6 +969,7 @@ export const deriveClosed = (prs: readonly RawClosedPr[], ctx: DeriveContext): C
       ...yesterday,
       rows: rows.filter((row) => Date.parse(row.closedAt) >= yesterdayFrom && Date.parse(row.closedAt) < todayFrom),
     },
+    limited,
   }
 }
 
@@ -1024,11 +1026,13 @@ export type ViewInput = {
   open: readonly RawOpenPr[]
   defaultBranch: string | null
   closed: readonly RawClosedPr[]
+  // the closed search reached GitHub's 1000-result cap
+  closedLimited?: boolean
 }
 
-export const deriveView = ({ open, defaultBranch, closed }: ViewInput, ctx: DeriveContext): DerivedView => {
+export const deriveView = ({ open, defaultBranch, closed, closedLimited = false }: ViewInput, ctx: DeriveContext): DerivedView => {
   const rows = deriveOpenRows(open, defaultBranch, ctx)
-  const closedView = deriveClosed(closed, ctx)
+  const closedView = deriveClosed(closed, ctx, closedLimited)
   return {
     viewer: viewerView(ctx.config),
     now: iso(ctx.clock.now()),

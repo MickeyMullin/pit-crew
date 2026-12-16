@@ -5,7 +5,7 @@ import { expandHome } from './config.ts'
 import type { Clock, Config } from './config.ts'
 import { deriveView, isMine } from './derive.ts'
 import type { ClosedView, Counts, DerivedView, Freshness, MineSection, OpenRow, OthersSection, PersonView, RowRefresh, Tiles } from './derive.ts'
-import { fetchClosedPrs, fetchNewPrs, fetchOpenPrs, fetchPr, GhError } from './github.ts'
+import { closedSearchLimited, fetchClosedPrs, fetchNewPrs, fetchOpenPrs, fetchPr, GhError } from './github.ts'
 import type { Gh, RawOpenPr } from './github.ts'
 import { agentCell, stackRunCover } from './launcher.ts'
 import type { Queueing } from './launcher.ts'
@@ -341,6 +341,7 @@ export const createPoller = (options: PollerOptions): Poller => {
       open: cached.open.map((row) => row.pr),
       defaultBranch: cached.defaultBranch,
       closed: cached.closed?.result.prs ?? [],
+      closedLimited: cached.closed !== null && closedSearchLimited(cached.closed.result),
     }, {
       config: settings,
       clock,
