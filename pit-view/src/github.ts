@@ -731,9 +731,9 @@ export const fetchNewPrs = async (gh: Gh, repo: string, known: (number: number) 
 export const searchTime = (iso: string): string =>
   new Date(iso).toISOString().replace(/\.\d{3}Z$/, '+00:00')
 
-// the cycle's closed search finds PRs by when they were last updated, not when they closed: GitHub's search index can hold a closed PR without a date for the closed: qualifier, which then never matches it while updated: does, and closing a PR updates it, so every PR closed in the range was updated in it too. The PRs it also finds that closed before the range and were updated in it since are dropped by fetchClosedPrs
-export const closedSearchQuery = (repo: string, from: string, to: string): string =>
-  `repo:${repo} is:pr is:closed updated:${searchTime(from)}..${searchTime(to)}`
+// the cycle's closed search finds PRs by when they were last updated, not when they closed: GitHub's search index can hold a closed PR without a date for the closed: qualifier, which then never matches it while updated: does, and closing a PR updates it, so every PR closed in the range was updated at or after its start. It has no upper bound: a PR that closed in the range and was updated again after its end, or after a GitHub clock a little ahead of this one, still matches. The PRs it also finds that closed outside the range are dropped by fetchClosedPrs
+export const closedSearchQuery = (repo: string, from: string): string =>
+  `repo:${repo} is:pr is:closed updated:>=${searchTime(from)}`
 
 // the Closed section's own dates: from may be empty for no lower bound, and to is the range's exclusive end. The search's bounds are inclusive and in whole seconds, so it ends at the second holding the last millisecond before to: a second before a midnight, and the current second when to is now, part of which is in the range (the server keeps only rows closed before to). GitHub returns at most 1000 results for a search and has no sort by closing time, so the most recently updated come first, which for closed PRs is close to the most recently closed
 export const closedRangeSearchQuery = (repo: string, from: string, to: string): string => {
@@ -776,7 +776,7 @@ export const closedWithin = (prs: readonly RawClosedPr[], from: string, to: stri
 export const closedSearchLimited = (result: Pick<ClosedResult, 'raw'>): boolean =>
   (result.raw[0]?.data.search.issueCount ?? 0) > result.raw.reduce((count, response) => count + response.data.search.nodes.length, 0)
 
-// one search covering both Closed ranges; from is the start of Yesterday (Monday rule included) and to is now; resolves once every search page has arrived. prs holds only the PRs that closed within from..to, so nothing that reads the result sees a PR the search found only because it was updated in the range; raw keeps every page as GitHub sent it
+// one search covering both Closed ranges; from is the start of Yesterday (Monday rule included) and to is now; resolves once every search page has arrived. prs holds only the PRs that closed within from..to, so nothing that reads the result sees a PR the search found only because it was updated since from; raw keeps every page as GitHub sent it
 export const fetchClosedPrs = async (
   gh: Gh,
   repo: string,
@@ -785,7 +785,7 @@ export const fetchClosedPrs = async (
   { pageSize = 100 }: FetchOptions = {},
 ): Promise<ClosedResult> => {
   splitRepo(repo)
-  const query = closedSearchQuery(repo, from, to)
+  const query = closedSearchQuery(repo, from)
   const raw = await searchClosed(gh, query, pageSize)
   return { query, from, to, prs: closedWithin(closedNodes(raw), from, to), raw }
 }
