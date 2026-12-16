@@ -390,7 +390,7 @@ export const validateForm = (form: Form): FieldError[] => {
   // the same rule as isReviewCap in src/config.ts, which a test keeps in step
   const cap = parseMaxReviews(form.maxConcurrentReviews)
   if (!(Number.isSafeInteger(cap) && cap >= 1)) errors.push({ field: 'maxConcurrentReviews', message: 'Use a whole number of 1 or more.' })
-  // the same rule as toCloneDir in src/config.ts, which a test keeps in step; the field is in the Agent card
+  // the same rule as toCloneDir in src/config.ts, which a test keeps in step; the field is in the Reviews pane
   const clone = form.cloneDir.trim()
   if (clone !== '' && clone !== '~' && !clone.startsWith('~/') && !clone.startsWith('/')) {
     errors.push({ field: 'cloneDir', message: 'Give an absolute path or a path under ~, such as ~/dev/orbit.' })
@@ -404,12 +404,12 @@ export const validateForm = (form: Form): FieldError[] => {
   return errors
 }
 
-// Concurrent auto-reviews share the review cap, so they may not exceed the Agent card's Concurrent reviews; checked whenever both are whole numbers of 1 or more, so the existing whole-number checks come first, and run as either number is typed. The server applies the same rule on save only
+// Concurrent auto-reviews share the review cap, so they may not exceed Concurrent reviews, which sits beside them in the Reviews pane; checked whenever both are whole numbers of 1 or more, so the existing whole-number checks come first, and run as either number is typed. The server applies the same rule on save only
 export const autoCapError = (form: Pick<Form, 'autoConcurrency' | 'maxConcurrentReviews'>): FieldError | null => {
   const cap = parseMaxReviews(form.maxConcurrentReviews)
   const runs = parseWhole(form.autoConcurrency)
   if (!(Number.isSafeInteger(cap) && cap >= 1 && Number.isSafeInteger(runs) && runs >= 1)) return null
-  return runs > cap ? { field: 'autoConcurrency', message: `Must be no more than Concurrent reviews in Agent, which is now ${form.maxConcurrentReviews.trim()}.` } : null
+  return runs > cap ? { field: 'autoConcurrency', message: `Must be no more than Concurrent reviews, which is now ${form.maxConcurrentReviews.trim()}.` } : null
 }
 
 // the same rules as toAutoReview in src/config.ts, which a test keeps in step
@@ -788,35 +788,64 @@ export const sourceChoices: Choice<TicketSystem['source']>[] = [
   { value: 'linked-issues', label: 'Issues the PR links' },
 ]
 
-// Reset to Defaults: the form fields each section holds, and a reset that sets only those to the defaults
+// Reset to defaults: each pane that has defaults, the form fields it resets, and a reset that sets only those to the defaults. Nothing is saved. Repository, Viewing as, and the Clone folder have no useful default and are never reset; nor is the auto-review switch itself, so a reset never turns auto-review on or off
 
-export type AutoSection = 'schedule' | 'what' | 'post' | 'limits'
+export type ResetPane = 'general' | 'reviews' | 'models' | 'auto-review' | 'notifications'
 
-type AutoKey = keyof ReturnType<typeof autoForm>
-
-const sectionKeys: Readonly<Record<AutoSection, readonly AutoKey[]>> = {
-  schedule: ['autoDays', 'autoFrom', 'autoTo', 'autoInterval'],
-  what: ['autoOthers', 'autoOwn', 'autoDependabot'],
-  post: ['autoPostOthers', 'autoPostDependabot'],
-  limits: ['autoConcurrency', 'autoDailyLimit'],
+// the defaults of the settings outside autoReview that a reset sets, a copy of defaultConfig in src/config.ts, which a test keeps in step (the page cannot import that module's code)
+export const configDefaults: Pick<Config, 'refreshSeconds' | 'idleMinutes' | 'todayStartsAt' | 'density' | 'timeFormat' | 'reportsDir' | 'showAgentColumn' | 'maxConcurrentReviews' | 'selfReviewOverCap' | 'extraReviewInstructions'> = {
+  refreshSeconds: 300,
+  idleMinutes: 90,
+  todayStartsAt: 'local',
+  density: 'comfortable',
+  timeFormat: '12h',
+  reportsDir: '~/agents/output',
+  showAgentColumn: false,
+  maxConcurrentReviews: 2,
+  selfReviewOverCap: false,
+  extraReviewInstructions: '',
 }
 
-// a copy with the section's fields at the defaults; nothing is saved, and the shipped defaults have posting off, so a reset can never turn it on
-export const resetSection = (form: Form, section: AutoSection): Form => {
-  const defaults = autoForm(autoDefaults)
-  const next: Form = { ...form, autoDays: [...form.autoDays] }
-  for (const key of sectionKeys[section]) Object.assign(next, { [key]: Array.isArray(defaults[key]) ? [...defaults[key]] : defaults[key] })
+type ResetKey = Exclude<keyof Form, 'models'>
+
+export const paneResetKeys: Readonly<Record<ResetPane, readonly ResetKey[]>> = {
+  general: ['refreshSeconds', 'idleMinutes', 'todayStartsAt', 'density', 'timeFormat'],
+  reviews: ['showAgentColumn', 'reportsDir', 'maxConcurrentReviews', 'autoConcurrency', 'selfReviewOverCap', 'extraReviewInstructions'],
+  // the models setting is reset as a whole, below
+  models: [],
+  'auto-review': ['autoDays', 'autoFrom', 'autoTo', 'autoInterval', 'autoOthers', 'autoOwn', 'autoDependabot', 'autoPostOthers', 'autoPostDependabot', 'autoDailyLimit'],
+  notifications: ['notifyEnabled', 'notifyKinds', 'notifyToasts'],
+}
+
+// the form as the defaults fill it, for the fields a reset sets
+const defaultForm = (makeId: MakeId): Form => ({
+  ...toForm({ repo: '', viewer: '', people: [], tickets: [], bots: [], actionsWorkflows: [], allowedHosts: [], agent: { runner: 'claude', claudeModel: '' }, ...configDefaults } as Config, makeId),
+  ...autoForm(autoDefaults),
+  notifyEnabled: false,
+  notifyKinds: [...allKinds],
+  notifyToasts: [...toastDefaults],
+  models: toModelsForm(undefined, makeId),
+})
+
+const copied = <T>(value: T): T => Array.isArray(value) ? [...value] as T : value
+
+// a copy with the pane's fields at the defaults; the shipped defaults have posting off, so a reset can never turn posting on
+export const resetPane = (form: Form, pane: ResetPane, makeId: MakeId): Form => {
+  const defaults = defaultForm(makeId)
+  const next: Form = { ...form, autoDays: [...form.autoDays], notifyKinds: [...form.notifyKinds], notifyToasts: [...form.notifyToasts] }
+  for (const key of paneResetKeys[pane]) Object.assign(next, { [key]: copied(defaults[key]) })
+  if (pane === 'models') next.models = defaults.models
   return next
 }
 
-const comparable = (form: Pick<Form, AutoKey>, key: AutoKey): string => {
-  const value = form[key]
-  return JSON.stringify(Array.isArray(value) ? inWeekOrder(value) : typeof value === 'string' ? value.trim() : value)
-}
+// lists compare as sets, since their order is not saved as typed, and text as trimmed
+const comparable = (value: unknown): string =>
+  JSON.stringify(Array.isArray(value) ? [...value as string[]].sort() : typeof value === 'string' ? value.trim() : value)
 
-export const atSectionDefaults = (form: Form, section: AutoSection): boolean => {
-  const defaults = autoForm(autoDefaults)
-  return sectionKeys[section].every((key) => comparable(form, key) === comparable(defaults, key))
+export const atPaneDefaults = (form: Form, pane: ResetPane): boolean => {
+  if (pane === 'models') return modelsSetting(form.models) === undefined
+  const defaults = defaultForm(() => '')
+  return paneResetKeys[pane].every((key) => comparable(form[key]) === comparable(defaults[key]))
 }
 
 // the words the card derives from the form
@@ -849,19 +878,9 @@ export const scheduleSummary = (form: Pick<Form, 'autoInterval' | 'autoDays' | '
   return `Checks ${minutes === 60 ? 'every hour' : `every ${minutes} minutes`}, ${dayWords(form.autoDays)}, from ${start} until ${end}, in this computer's time zone (${timeZone}). The last check starts before ${end}.`
 }
 
-export const limitsSummary = (form: Pick<Form, 'autoConcurrency' | 'autoDailyLimit'>): string => {
-  const runs = form.autoConcurrency.trim()
-  const daily = form.autoDailyLimit.trim()
-  const dailyWords = daily === '0' ? 'no daily limit' : `${daily === '' || !Number.isSafeInteger(parseWhole(daily)) ? '?' : daily} ${daily === '1' ? 'run' : 'runs'} a day`
-  return `${runs === '' || !Number.isSafeInteger(parseWhole(runs)) ? '?' : runs} concurrent auto-review${runs === '1' ? '' : 's'} \u00b7 ${dailyWords}`
-}
-
-// the Limits disclosure opens for an error on either of its fields
-export const opensLimits = (field: FieldKey | null): boolean => field === 'autoConcurrency' || field === 'autoDailyLimit'
-
 export type PostingAs = { before: string, login: string, after: string, link: string }
 
-// the line under Post auto-reviews? that follows the Viewing as field as typed; text only until its link is used
+// the line above the Review and Post table that follows the Viewing as field as typed; text only until its link is used
 export const postingAsLine = (viewer: string): PostingAs => {
   const login = postingLoginOf(viewer)
   return login === ''
@@ -876,10 +895,10 @@ export const inertPostKinds = (form: Pick<Form, 'autoPostOthers' | 'autoPostDepe
 ]
 
 export const inertPostNote = (kind: PostKind): string => kind === 'others'
-  ? 'Other people\'s PRs is not ticked under What to review, so nothing posts until it is.'
-  : 'Dependabot PRs is not ticked under What to review, so no scheduled sweep runs to post.'
+  ? 'Review is not ticked for other people\'s PRs, so nothing posts until it is.'
+  : 'Review is not ticked for Dependabot PRs, so no scheduled sweep runs to post.'
 
-// the line under What to review; its link ("Edit in Agent") follows
+// the line under the Review and Post table; its link ("Edit in Reviews") follows
 export const instructionsLine = (extra: string): string => {
   const text = normalizeExtra(extra)
   const shown = [...text].length > 60 ? `${[...text].slice(0, 60).join('')}\u2026` : text
@@ -918,7 +937,7 @@ export const nowLine = ({ saved, view, viewer, reading }: NowInput): NowLine => 
   const posting = kinds.length === 0 ? 'posting off' : `posts ${listWords(kinds)} as ${login === '' ? 'the account gh is signed in as' : `@${login}`}`
   const last = view.lastTick
   const fix = words.tone === 'warn' && last?.skipReason === 'identityMismatch' ? `Every check skips until gh is signed in as @${login}.`
-    : words.tone === 'warn' && last?.skipReason === 'noClone' ? 'Set the Clone folder in Agent.'
+    : words.tone === 'warn' && last?.skipReason === 'noClone' ? 'Set the Clone folder in Reviews.'
       : words.tone === 'warn' && last?.skipReason === 'dailyLimit' ? 'Runs started today have reached the daily limit; it starts over tomorrow.'
         : null
   return { tone: words.tone, text, meta: `${today} \u00b7 ${posting} \u00b7 as of ${formatClock(reading.nowMs, false, reading.timeZone)}`, fix }

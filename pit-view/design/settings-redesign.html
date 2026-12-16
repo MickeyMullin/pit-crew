@@ -1,0 +1,825 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Settings redesign (mockup) · Pit View</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@500;600&amp;display=swap">
+<style>
+/* Tokens lifted from pit-view/public/styles.css */
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#F6F6F3, #141517);
+  --surface: light-dark(#FFFFFF, #1C1D20);
+  --ink: light-dark(#17181A, #ECECE8);
+  --muted: light-dark(#5B5F66, #A4A8AF);
+  --line: light-dark(#E4E4E0, #2F3135);
+  --line-row: light-dark(#ECECE8, #27292C);
+  --line-control: light-dark(#D9D9D4, #43464C);
+  --focus: light-dark(#1D4ED8, #8AB4FF);
+  --blue-fg: light-dark(#1D4ED8, #8AB4FF);
+  --blue-bg: light-dark(#E3ECFD, #1B2B4B);
+  --red-fg: light-dark(#9F1D1D, #FF9E9E);
+  --red-bg: light-dark(#FDE7E7, #3E1C1C);
+  --amber-fg: light-dark(#7A4106, #F2C46D);
+  --amber-bg: light-dark(#FCEFD2, #3A2A0F);
+  --green-fg: light-dark(#14632F, #7ED79A);
+  --green-bg: light-dark(#DDF5E3, #15301F);
+  --gray-fg: light-dark(#4A4E55, #C3C6CB);
+  --gray-bg: light-dark(#EEEEEB, #2B2D31);
+  --shadow: light-dark(#17181A29, #00000099);
+  --font-ui: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --header-h: 56px;
+}
+:root[data-theme='light'] { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }
+* { box-sizing: border-box; }
+html { scroll-padding-top: calc(var(--header-h) + 16px); }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 14px/1.45 var(--font-ui); }
+.mono, code { font-family: var(--font-mono); font-size: 12.5px; }
+code { background: var(--gray-bg); padding: 1px 4px; border-radius: 4px; }
+a { color: var(--blue-fg); }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+[hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Header (unchanged from today's, plus the mockup tag) */
+.site-header { position: sticky; top: 0; z-index: 20; height: var(--header-h); display: flex; align-items: center; gap: 14px; padding: 0 20px; background: var(--surface); box-shadow: 0 1px 0 var(--line); }
+.back-link { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); text-decoration: none; font-weight: 500; }
+.back-link:hover { color: var(--ink); }
+.page-title { font-size: 17px; font-weight: 700; margin: 0; }
+.spacer { flex: 1; }
+.config-path { color: var(--muted); }
+.mock-tag { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--amber-fg); background: var(--amber-bg); padding: 2px 8px; border-radius: 999px; }
+.icon-button { width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid var(--line-control); border-radius: 8px; background: var(--surface); cursor: pointer; }
+.icon-button:hover { background: var(--gray-bg); }
+
+/* Shell */
+.shell { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 28px; max-width: 1180px; margin: 0 auto; padding: 24px 20px 120px; }
+.side { position: sticky; top: calc(var(--header-h) + 24px); align-self: start; display: flex; flex-direction: column; gap: 10px; }
+.filter { position: relative; }
+.filter input { width: 100%; height: 34px; padding: 0 10px 0 30px; border: 1px solid var(--line-control); border-radius: 8px; background: var(--surface); }
+.filter svg { position: absolute; left: 9px; top: 10px; color: var(--muted); }
+.filter kbd { position: absolute; right: 8px; top: 8px; font: 11px var(--font-mono); color: var(--muted); border: 1px solid var(--line-control); border-radius: 4px; padding: 0 4px; }
+.nav { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.nav a { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 7px; color: var(--ink); text-decoration: none; font-weight: 500; }
+.nav a:hover { background: var(--gray-bg); }
+.nav a[aria-current='page'] { background: var(--blue-bg); color: var(--blue-fg); }
+.nav .grow { flex: 1; }
+.nav .group-sep { margin: 8px 10px 2px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--blue-fg); }
+.count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--red-fg); color: var(--surface); font-size: 11px; font-weight: 700; display: grid; place-items: center; }
+.results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.results a { display: block; padding: 6px 10px; border-radius: 7px; text-decoration: none; color: var(--ink); }
+.results a:hover, .results a:focus-visible { background: var(--gray-bg); }
+.results small { display: block; color: var(--muted); }
+.results .none { padding: 6px 10px; color: var(--muted); }
+.mobile-nav { display: none; }
+main { min-width: 0; }
+.scroll-x { position: relative; }
+
+/* Panes */
+.pane-head { display: flex; align-items: baseline; gap: 12px; margin: 0 0 4px; }
+.pane-head h2 { font-size: 22px; font-weight: 700; margin: 0; letter-spacing: -.01em; }
+.pane-lede { color: var(--muted); margin: 0 0 18px; max-width: 70ch; }
+.link-button { background: none; border: 0; padding: 0; color: var(--blue-fg); cursor: pointer; font-size: 13px; }
+.link-button:hover { text-decoration: underline; }
+.pane-head .link-button { margin-left: auto; color: var(--muted); }
+
+.group { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 16px; }
+.group > h3 { margin: 0; padding: 14px 18px 0; font-size: 13px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); display: flex; gap: 10px; align-items: baseline; }
+.group > h3 .sub { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.group-body { padding: 6px 18px 16px; }
+
+/* Field rows: label column + control column */
+.field { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 4px 20px; padding: 12px 0; border-top: 1px solid var(--line-row); align-items: start; }
+.group-body > .field:first-child { border-top: 0; }
+.field > .lbl { font-weight: 600; padding-top: 7px; }
+.field > .ctl { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field.flash { animation: flash 1.4s ease-out; border-radius: 8px; }
+@keyframes flash { 0% { background: var(--blue-bg); } 100% { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .field.flash { animation: none; outline: 2px solid var(--focus); } }
+.input { height: 34px; padding: 0 10px; border: 1px solid var(--line-control); border-radius: 8px; background: var(--surface); max-width: 100%; }
+textarea.input { height: auto; padding: 8px 10px; resize: vertical; width: 100%; }
+.input.w-s { width: 90px; } .input.w-m { width: 260px; } .input.w-l { width: 100%; max-width: 520px; }
+.input[aria-invalid='true'] { border-color: var(--red-fg); box-shadow: 0 0 0 1px var(--red-fg); }
+.hint { margin: 0; color: var(--muted); font-size: 13px; max-width: 72ch; }
+.more-btn { background: none; border: 0; padding: 0; color: var(--blue-fg); cursor: pointer; font-size: 13px; }
+.more-btn:hover { text-decoration: underline; }
+.more-text { display: block; margin-top: 4px; }
+.more-text[hidden] { display: none !important; }
+.field-error { margin: 0; color: var(--red-fg); font-size: 13px; font-weight: 500; }
+.check { display: inline-flex; gap: 8px; align-items: center; cursor: pointer; }
+.check input { width: 16px; height: 16px; margin: 0; accent-color: var(--blue-fg); }
+.inline { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.unit { color: var(--muted); }
+.counter { font: 12px var(--font-mono); color: var(--muted); align-self: flex-end; }
+
+/* Capacity mini-grid */
+.cap { display: grid; grid-template-columns: repeat(2, minmax(0, 220px)); gap: 12px; }
+.cap label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.cap .input { width: 100%; }
+
+/* Status (read-only) styling, distinct from inputs */
+.status { background: var(--gray-bg); border-radius: 10px; padding: 10px 14px; display: grid; grid-template-columns: 160px 1fr; gap: 6px 16px; font-size: 13px; }
+.status dt { color: var(--muted); }
+.status dd { margin: 0; }
+.pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; }
+.pill.ok { background: var(--green-bg); color: var(--green-fg); }
+.pill.warn { background: var(--amber-bg); color: var(--amber-fg); }
+.pill.off { background: var(--gray-bg); color: var(--gray-fg); }
+.pill.info { background: var(--blue-bg); color: var(--blue-fg); }
+.readonly-tag { font-size: 11px; font-weight: 600; color: var(--muted); border: 1px solid var(--line-control); border-radius: 4px; padding: 0 5px; text-transform: uppercase; letter-spacing: .04em; }
+
+/* Tables */
+table.grid { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.grid th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+table.grid td { padding: 6px 8px; border-bottom: 1px solid var(--line-row); vertical-align: middle; }
+table.grid tr:last-child td { border-bottom: 0; }
+table.grid .input { height: 30px; width: 100%; }
+#slots select.input { min-width: 190px; }
+table.grid td.c { text-align: center; }
+.avatar { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 11px; font-weight: 700; }
+.icon-x { width: 28px; height: 28px; border: 0; background: none; border-radius: 6px; color: var(--muted); cursor: pointer; }
+.icon-x:hover { background: var(--red-bg); color: var(--red-fg); }
+.button { height: 32px; padding: 0 12px; border: 1px solid var(--line-control); border-radius: 8px; background: var(--surface); cursor: pointer; font-weight: 500; }
+.button:hover { background: var(--gray-bg); }
+.button:disabled { opacity: .5; cursor: not-allowed; }
+.button-primary { background: var(--blue-fg); border-color: var(--blue-fg); color: var(--surface); }
+.button-primary:hover { background: var(--blue-fg); filter: brightness(1.08); }
+.button-add { border-style: dashed; color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--line-control); background: var(--surface); border-radius: 999px; padding: 2px 10px; font-size: 12.5px; cursor: pointer; }
+.chip:hover { background: var(--gray-bg); }
+.ticket-chip { font: 12px var(--font-mono); background: var(--blue-bg); color: var(--blue-fg); padding: 1px 6px; border-radius: 4px; }
+
+/* Ticket cards */
+.ticket { border: 1px solid var(--line-row); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; display: grid; grid-template-columns: auto 140px 1fr 190px auto; gap: 8px 10px; align-items: center; }
+.ticket .more { grid-column: 2 / -1; display: grid; grid-template-columns: 1fr 1fr 1.2fr; gap: 8px; }
+.ticket .more label, .ticket > label.stack { display: flex; flex-direction: column; font-size: 11.5px; color: var(--muted); gap: 2px; }
+.ticket .input { height: 30px; width: 100%; }
+
+/* Day chips (schedule) */
+.days { display: flex; gap: 4px; }
+.days label { position: relative; }
+.days input { position: absolute; opacity: 0; }
+.days span { display: grid; place-items: center; width: 40px; height: 30px; border: 1px solid var(--line-control); border-radius: 7px; font-size: 12.5px; font-weight: 600; cursor: pointer; color: var(--muted); }
+.days input:checked + span { background: var(--blue-bg); color: var(--blue-fg); border-color: transparent; }
+.days input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.now { display: flex; gap: 12px; align-items: center; background: var(--green-bg); color: var(--green-fg); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; font-size: 13px; }
+.now b { font-size: 11px; letter-spacing: .06em; }
+.now .meta { color: var(--ink); opacity: .75; }
+
+details.disclose { border-top: 1px solid var(--line-row); }
+details.disclose > summary { cursor: pointer; padding: 12px 0; font-weight: 600; display: flex; gap: 10px; align-items: center; list-style: none; }
+details.disclose > summary::-webkit-details-marker { display: none; }
+details.disclose > summary::before { content: ''; width: 7px; height: 7px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg); transition: transform .15s; }
+details.disclose[open] > summary::before { transform: rotate(45deg); }
+details.disclose > summary .sum { font-weight: 400; color: var(--muted); }
+
+.warn-line { font-size: 13px; color: var(--amber-fg); background: var(--amber-bg); border-radius: 8px; padding: 6px 10px; margin: 0; }
+.maint-item { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; padding: 14px 0; border-top: 1px solid var(--line-row); }
+.group-body > .maint-item:first-child { border-top: 0; }
+.maint-item h4 { margin: 0; font-size: 14px; }
+.maint-item .actions { display: flex; gap: 8px; align-items: start; }
+.maint-panel { grid-column: 1 / -1; background: var(--amber-bg); border-radius: 10px; padding: 12px 14px; font-size: 13px; }
+.maint-panel ul { margin: 6px 0 0; padding-left: 18px; }
+
+/* Save bar: appears only with changes */
+.save-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; background: var(--surface); box-shadow: 0 -1px 0 var(--line), 0 -6px 20px var(--shadow); transform: translateY(110%); transition: transform .18s ease-out; }
+.save-bar:not(.show) { visibility: hidden; }
+.save-bar.show { transform: none; }
+@media (prefers-reduced-motion: reduce) { .save-bar { transition: none; } }
+.save-inner { max-width: 1180px; margin: 0 auto; padding: 12px 20px; display: flex; align-items: center; gap: 12px; }
+.save-status { margin: 0; font-size: 13px; }
+.save-status a { font-weight: 600; }
+.save-status .err { color: var(--red-fg); font-weight: 600; }
+.toast { position: fixed; bottom: 18px; right: 20px; z-index: 40; background: var(--ink); color: var(--surface); padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 500; opacity: 0; transition: opacity .2s; pointer-events: none; }
+.toast.show { opacity: 1; }
+
+@media (max-width: 820px) {
+  .shell { grid-template-columns: minmax(0, 1fr); gap: 12px; padding-top: 12px; }
+  .now { flex-wrap: wrap; gap: 4px 12px; }
+  .group > h3 { flex-wrap: wrap; }
+  .side { display: none; }
+  .mobile-nav { display: flex; gap: 8px; position: sticky; top: var(--header-h); z-index: 10; background: var(--ground); padding: 8px 0; }
+  .mobile-nav select { flex: 1; }
+  .field { grid-template-columns: 1fr; }
+  .field > .lbl { padding-top: 0; }
+  .config-path { display: none; }
+  .ticket { grid-template-columns: minmax(0, 1fr) auto; }
+  .ticket > label.stack, .ticket .more { grid-column: 1 / -1; }
+  .ticket .more { grid-template-columns: minmax(0, 1fr); }
+  .ticket > .icon-x { grid-row: 1; grid-column: 2; }
+  .status { grid-template-columns: 1fr; }
+  .scroll-x { overflow-x: auto; }
+}
+</style>
+</head>
+<body>
+<header class="site-header">
+  <a class="back-link" href="#" onclick="return false">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg>
+    Dashboard
+  </a>
+  <h1 class="page-title">Settings</h1>
+  <span class="mock-tag" title="A clickable mockup. Nothing is read from or written to Pit View.">Mockup</span>
+  <div class="spacer"></div>
+  <span class="config-path mono" title="The settings file this page reads and writes">~/.config/pit-view/config.json</span>
+  <button id="theme" type="button" class="icon-button" aria-label="Theme: System. Switch to light" title="Theme: System">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg>
+  </button>
+</header>
+
+<form id="form" class="shell" novalidate>
+  <nav class="side" aria-label="Settings sections">
+    <div class="filter">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      <label class="sr-only" for="filter">Find a setting</label>
+      <input id="filter" type="search" placeholder="Find a setting" autocomplete="off">
+      <kbd aria-hidden="true">/</kbd>
+    </div>
+    <ul id="nav" class="nav"></ul>
+    <ul id="results" class="results" hidden aria-live="polite"></ul>
+  </nav>
+
+  <div class="mobile-nav">
+    <label class="sr-only" for="mnav">Section</label>
+    <select id="mnav" class="input"></select>
+  </div>
+
+  <main id="main">
+    <!-- GENERAL -->
+    <section class="pane" id="p-general" data-title="General" data-aliases="repository">
+      <div class="pane-head"><h2>General</h2><button type="button" class="link-button reset">Reset to defaults</button></div>
+      <p class="pane-lede">What Pit View tracks, as whom, and how the pages look and refresh.</p>
+      <div class="group"><h3>Repository</h3><div class="group-body">
+        <div class="field" id="fld-repo"><label class="lbl" for="f-repo">Repository</label><div class="ctl">
+          <input id="f-repo" class="input mono w-m" value="Port-City/meridian" spellcheck="false">
+          <p class="hint">The one GitHub repository tracked, as owner/name.</p></div></div>
+        <div class="field"><label class="lbl" for="f-viewer">Viewing as</label><div class="ctl">
+          <input id="f-viewer" class="input mono w-m" value="MickeyMullin" placeholder="the account gh is signed in as" spellcheck="false">
+          <p class="hint">Empty uses gh's account and token. <button type="button" class="more-btn" aria-expanded="false" aria-controls="more-1">More</button><span class="more-text" id="more-1" hidden>Changing it ends every proxied sign-in session, and changing it back does not restore them.</span></p></div></div>
+      </div></div>
+      <div class="group"><h3>Display</h3><div class="group-body">
+        <div class="field"><label class="lbl" for="f-density">Row density</label><div class="ctl">
+          <select id="f-density" class="input w-m" data-default="comfortable"><option value="comfortable" selected>Comfortable (default)</option><option value="compact">Compact</option></select></div></div>
+        <div class="field"><label class="lbl" for="f-timeFormat">Time format</label><div class="ctl">
+          <select id="f-timeFormat" class="input w-m" data-default="12h"><option value="12h">12 hour, 2:45 PM (default)</option><option value="24h" selected>24 hour, 14:45</option></select></div></div>
+      </div></div>
+      <div class="group"><h3>Refresh</h3><div class="group-body">
+        <div class="field"><label class="lbl" for="f-refresh">Refresh every</label><div class="ctl">
+          <select id="f-refresh" class="input w-m" data-default="300"><option value="60">60 seconds</option><option value="120">2 minutes</option><option value="300" selected>5 minutes (default)</option><option value="900">15 minutes</option></select>
+          <p class="hint">Only while a page is open, visible, not paused and not idle.</p></div></div>
+        <div class="field" id="fld-idle"><label class="lbl" for="f-idle">Stop when idle after</label><div class="ctl">
+          <div class="inline"><input id="f-idle" class="input mono w-s" type="number" min="0" max="1440" value="90" data-default="90"><span class="unit">minutes</span></div>
+          <p class="hint">0 means never. Otherwise 5 to 1,440.</p></div></div>
+        <div class="field"><label class="lbl" for="f-today">“Today” starts at</label><div class="ctl">
+          <select id="f-today" class="input w-m" data-default="local"><option value="local" selected>Local midnight (America/New_York)</option><option value="utc">UTC midnight</option></select>
+          <p class="hint">Where the Closed section's Today and Yesterday begin.</p></div></div>
+      </div></div>
+    </section>
+
+    <!-- PEOPLE -->
+    <section class="pane" id="p-people" data-title="People and tickets" data-aliases="people tickets">
+      <div class="pane-head"><h2>People and tickets</h2></div>
+      <p class="pane-lede">How authors, reviewers, bots and ticket keys show on the dashboard.</p>
+      <div class="group"><h3>People <span class="sub">alias and avatar shown in place of the GitHub login</span></h3><div class="group-body">
+        <div class="scroll-x"><table class="grid" id="people-table">
+          <thead><tr><th>GitHub login</th><th>Alias</th><th>Initials</th><th>Avatar</th><th>Color</th><th>Preview</th><th><span class="sr-only">Remove</span></th></tr></thead>
+          <tbody id="people-rows"></tbody>
+        </table></div>
+        <div class="inline" style="margin-top:10px"><button type="button" class="button button-add" id="add-person">+ Add person</button></div>
+        <div style="margin-top:14px">
+          <p class="hint" style="margin-bottom:6px">Seen in PRs, not listed yet:</p>
+          <div class="chips" id="suggestions"><button type="button" class="chip" data-login="tnguyen">tnguyen</button><button type="button" class="chip" data-login="mbecker">mbecker</button></div>
+        </div>
+        <p class="hint" style="margin-top:10px">Anyone not listed gets their GitHub avatar and login. You always show as You.</p>
+      </div></div>
+      <div class="group"><h3>Bots</h3><div class="group-body">
+        <div class="field"><label class="lbl" for="f-bots">Bot logins</label><div class="ctl">
+          <input id="f-bots" class="input mono w-l" value="dependabot, renovate" spellcheck="false">
+          <p class="hint">Parts of a login, comma-separated. Their PRs collapse into a bot group.</p></div></div>
+      </div></div>
+      <div class="group"><h3>Ticket systems <span class="sub">tried in this order; a PR can carry several</span></h3><div class="group-body">
+        <div id="tickets"></div>
+        <div class="inline"><button type="button" class="button button-add" id="add-ticket">+ Add ticket system</button></div>
+        <p class="hint" style="margin-top:10px">Patterns look in the title, then the branch, ignoring case. <button type="button" class="more-btn" aria-expanded="false" aria-controls="more-2">More</button><span class="more-text" id="more-2" hidden>Never the description, except for the “no-ticket” marker. <code>{key}</code> and <code>{n}</code> fill in from the ticket, <code>{repo}</code> from the repository and <code>{baseUrl}</code> from the base URL; leave the base URL empty to show keys without links.</span></p>
+      </div></div>
+    </section>
+
+    <!-- DASHBOARD -->
+    <section class="pane" id="p-dashboard" data-title="Dashboard" data-aliases="actions">
+      <div class="pane-head"><h2>Dashboard</h2></div>
+      <p class="pane-lede">What the dashboard shows besides the PR tables.</p>
+      <div class="group"><h3>Actions workflows</h3><div class="group-body">
+        <div class="field" id="fld-workflows"><label class="lbl" for="f-workflows">Workflows</label><div class="ctl">
+          <textarea id="f-workflows" class="input mono" rows="5" spellcheck="false">Deploy Main to Dev
+Apply Azure Infrastructure
+Deploy Version to QA
+Promote Tested QA Digests to Production</textarea>
+          <p class="hint">One per line, as the Actions tab names them, in display order. At most 12. <button type="button" class="more-btn" aria-expanded="false" aria-controls="more-3">More</button><span class="more-text" id="more-3" hidden>Matched in any case. Each shows its latest run, and its latest success too while the latest failed, was canceled, or timed out. Pit View only reads them. Each name is at most 100 characters.</span></p></div></div>
+      </div></div>
+    </section>
+
+    <!-- REVIEWS -->
+    <section class="pane" id="p-reviews" data-title="Reviews" data-aliases="agent">
+      <div class="pane-head"><h2>Reviews</h2><button type="button" class="link-button reset">Reset to defaults</button></div>
+      <p class="pane-lede">Where review sessions run, how many at once, and what they're always told.</p>
+      <div class="group"><h3>Agent</h3><div class="group-body">
+        <div class="field"><span class="lbl">Agent column</span><div class="ctl">
+          <label class="check"><input id="f-agentCol" type="checkbox" checked data-default="false"> Show the Agent column</label>
+          <p class="hint">Starts, follows, and stops a review session for each open PR. A start asks first.</p></div></div>
+        <div class="field" id="fld-clone"><label class="lbl" for="f-clone">Clone folder</label><div class="ctl">
+          <input id="f-clone" class="input mono w-l" value="~/dev/resultstack/meridian" spellcheck="false">
+          <p class="hint">Your local clone of the repository. Empty means no run can start. <button type="button" class="more-btn" aria-expanded="false" aria-controls="more-4">More</button><span class="more-text" id="more-4" hidden>An absolute path or one under <code>~</code>. Reviews you start and Dependabot sweeps run in it; auto-review runs each use their own worktree of it, never the checkout itself. Whether it is a clone of the repository is checked at every start.</span></p></div></div>
+        <div class="field"><label class="lbl" for="f-reports">Reports folder</label><div class="ctl">
+          <input id="f-reports" class="input mono w-l" value="~/agents/output" spellcheck="false" data-default="~/agents/output">
+          <p class="hint">Where self-review reports are read from, never written to. <em>Moved here from Behavior.</em></p></div></div>
+      </div></div>
+      <div class="group"><h3>Capacity <span class="sub">one shared pool for every review</span></h3><div class="group-body">
+        <div class="field" id="fld-cap"><span class="lbl">Running at once</span><div class="ctl">
+          <div class="cap">
+            <label>All reviews<input id="f-maxReviews" class="input mono" type="number" min="1" value="2" data-default="2"></label>
+            <label>Of which auto-reviews<input id="f-autoConc" class="input mono" type="number" min="1" value="2" data-default="2"></label>
+          </div>
+          <p class="hint">A tandem review or a sweep you start counts as one; more wait in a queue. Auto-reviews can't exceed the total. <button type="button" class="more-btn" aria-expanded="false" aria-controls="more-5">More</button><span class="more-text" id="more-5" hidden>Fix and update sessions are not counted. Start immediately (jump queue) on a confirmation may take the count over the limit. <em>Concurrent auto-reviews moved here from Auto-review → Limits, so the rule that ties the two is visible.</em></span></p></div></div>
+        <div class="field"><span class="lbl">Self-reviews</span><div class="ctl">
+          <label class="check"><input id="f-selfOver" type="checkbox" data-default="false"> Let one self-review run over the limit</label>
+          <p class="hint">Once everything queued before it has started. Never more than one.</p></div></div>
+      </div></div>
+      <div class="group"><h3>Standing instructions</h3><div class="group-body">
+        <div class="field" id="fld-standing"><label class="lbl" for="f-standing">Instructions</label><div class="ctl">
+          <textarea id="f-standing" class="input" rows="4" placeholder="e.g. Pay extra attention to migrations and anything under infra/." data-default=""></textarea>
+          <span class="counter" id="standing-count">0 / 2,000</span>
+          <p class="hint">Added to every review of a human-authored PR, manual or automatic. <button type="button" class="more-btn" aria-expanded="false" aria-controls="more-6">More</button><span class="more-text" id="more-6" hidden>Covers a review, re-review, self-review, tandem review, or stack review. Never a Dependabot review or sweep, a Fix, or an Update session. A start's confirmation shows them with a box to omit them for that run; its Special instructions apply after them and win where they disagree. They can narrow what the reviewer reads and add emphasis, but never lift <code>--no-post</code>, add a GitHub write, change the report's format or the commit reviewed, or ask for a command to be run.</span></p></div></div>
+      </div></div>
+    </section>
+
+    <!-- MODELS -->
+    <section class="pane" id="p-models" data-title="Models" data-aliases="models">
+      <div class="pane-head"><h2>Models</h2><button type="button" class="link-button reset">Reset to defaults</button></div>
+      <p class="pane-lede">Which model each kind of run uses. A pick on a start's confirmation overrides it for that run.</p>
+      <div class="group"><h3>Slots</h3><div class="group-body">
+        <div class="scroll-x"><table class="grid" id="slots">
+          <thead><tr><th>Slot</th><th>Used by</th><th>Primary</th><th>Secondary</th><th>Runs on</th></tr></thead>
+          <tbody>
+            <tr data-slot="review"><td><b>Review</b></td><td class="hint">Review, re-review, self-review</td><td><select class="input model" id="f-slot-review-0" data-default="sonnet"></select></td><td><select class="input model" id="f-slot-review-1" data-default="gpt-6.1-terra"></select></td><td class="runs"></td></tr>
+            <tr data-slot="stack"><td><b>Stack</b></td><td class="hint">Stack review</td><td><select class="input model" id="f-slot-stack" data-default="sonnet"></select></td><td class="hint">—</td><td class="runs"></td></tr>
+            <tr data-slot="sweep"><td><b>Sweep</b></td><td class="hint">Dependabot sweep you start</td><td><select class="input model" id="f-slot-sweep" data-default="sonnet"></select></td><td class="hint">—</td><td class="runs"></td></tr>
+            <tr data-slot="autoHuman"><td><b>Auto-review, people</b></td><td class="hint">Scheduled reviews of human PRs</td><td><select class="input model" id="f-slot-autoHuman-0" data-default="sonnet"></select></td><td><select class="input model" id="f-slot-autoHuman-1" data-default="gpt-6.1-terra"></select></td><td class="runs"></td></tr>
+            <tr data-slot="autoBot"><td><b>Auto-review, bots</b></td><td class="hint">Scheduled Dependabot reviews</td><td><select class="input model" id="f-slot-autoBot" data-default="sonnet"></select></td><td class="hint">—</td><td class="runs"></td></tr>
+          </tbody>
+        </table></div>
+        <p class="field-error" id="slot-error" hidden></p>
+        <p class="hint" style="margin-top:10px">A tandem's secondary runs on the tandem launcher's default; the Review secondary is recorded, not passed. <button type="button" class="more-btn" aria-expanded="false" aria-controls="more-7">More</button><span class="more-text" id="more-7" hidden>An unset or unusable slot leaves a manual start on the fallbacks below and says why. Every other start (Fix, Update, Dependabot review, relevancy check, scheduled sweep) takes no model from a slot. Auto-review of people must have a primary on Claude and two different models, or the run is refused.</span></p>
+      </div></div>
+
+      <div class="group"><div class="group-body" style="padding-top:2px">
+        <details class="disclose" id="registry" style="border-top:0">
+          <summary>Registry <span class="sum" id="registry-sum"></span></summary>
+          <p class="hint" style="margin-bottom:8px">Built-in models ship with Pit View and can't be edited or removed; a custom row may restate one exactly.</p>
+          <div class="scroll-x"><table class="grid"><thead><tr><th>Id</th><th>Runner</th><th>Provider</th><th>Model</th><th></th></tr></thead><tbody id="registry-rows"></tbody></table></div>
+          <div class="inline" style="margin:10px 0 6px"><button type="button" class="button button-add" id="add-model">+ Add model</button></div>
+        </details>
+        <details class="disclose" id="howchosen">
+          <summary>How a model is chosen <span class="sum">pinned fallback, fallbacks, and the name check on posts</span></summary>
+          <div class="field" style="border-top:0"><label class="lbl" for="f-pinned">Pinned fallback</label><div class="ctl">
+            <select id="f-pinned" class="input model w-m" data-default=""><option value="" selected>Built-in default (kimi-code)</option></select>
+            <p class="hint">As read: kimi-code · hermes · openrouter · <span class="mono">moonshotai/kimi-k2.7-code</span></p></div></div>
+          <div class="field"><span class="lbl">Fallbacks <span class="readonly-tag">read-only</span></span><div class="ctl">
+            <dl class="status" style="grid-template-columns:120px 1fr"><dt>Runner</dt><dd class="mono">claude</dd><dt>Claude model</dt><dd class="mono">sonnet</dd><dt>Codex model</dt><dd class="mono">(unset)</dd></dl>
+            <p class="hint">What a start uses when its slot names nothing usable. Edited in the config file.</p></div></div>
+          <div class="field"><span class="lbl">Name check on posts</span><div class="ctl">
+            <p class="hint">The first Post click on dashboard-posted text stops if it names any model here, a vendor or runner, a term for AI, or a review mode; a second click posts it. A review that posts for itself follows its prompt instead.</p></div></div>
+        </details>
+      </div></div>
+    </section>
+
+    <!-- AUTO-REVIEW -->
+    <section class="pane" id="p-auto" data-title="Auto-review" data-aliases="auto-review">
+      <div class="pane-head"><h2>Auto-review</h2><button type="button" class="link-button reset">Reset to defaults</button></div>
+      <p class="pane-lede">Reviews new and updated PRs on a schedule, whenever Pit View is running, with or without a page open.</p>
+      <div class="now" role="status"><b>NOW</b><span><strong>On</strong> · 1 running · next 14:15</span><span class="meta">53 of 100 runs today · as of 14:02</span></div>
+      <div class="group"><div class="group-body">
+        <div class="field" style="border-top:0"><span class="lbl">Auto-review</span><div class="ctl">
+          <label class="check"><input id="f-autoOn" type="checkbox" checked data-default="false"> <b>Review PRs automatically</b></label>
+          <p class="hint">Only affects scheduled runs; reviews you start are unchanged.</p></div></div>
+      </div></div>
+      <div class="group"><h3>Schedule</h3><div class="group-body">
+        <div class="field"><span class="lbl">Days</span><div class="ctl"><div class="days" id="days"></div></div></div>
+        <div class="field"><span class="lbl">Hours</span><div class="ctl"><div class="inline">
+          <span class="unit">from</span><label class="sr-only" for="f-from">Hours, from</label><input id="f-from" class="input mono" type="time" value="08:00" data-default="09:00">
+          <span class="unit">to</span><label class="sr-only" for="f-to">Hours, until</label><input id="f-to" class="input mono" type="time" value="18:00" data-default="17:00"></div></div></div>
+        <div class="field"><label class="lbl" for="f-interval">Check every</label><div class="ctl">
+          <select id="f-interval" class="input w-m" data-default="15"><option value="5">5 minutes</option><option value="15" selected>15 minutes (default)</option><option value="30">30 minutes</option><option value="60">1 hour</option></select>
+          <p class="hint" id="schedule-summary"></p></div></div>
+      </div></div>
+      <div class="group"><h3>What to review, and whether to post</h3><div class="group-body">
+        <div class="scroll-x"><table class="grid">
+          <thead><tr><th>PRs</th><th class="c">Review</th><th class="c">Post to GitHub</th><th>What happens</th></tr></thead>
+          <tbody>
+            <tr><td><b>Other people's</b></td><td class="c"><input type="checkbox" id="f-autoOthers" checked data-default="true" aria-label="Review other people's PRs"></td><td class="c"><input type="checkbox" id="f-postOthers" checked data-default="false" aria-label="Post reviews of other people's PRs"></td><td class="hint">Ready PRs that request your review, and pushes since your last review. Posting approves, requests changes, or comments as <b>@MickeyMullin</b>; off leaves the report in the drawer.</td></tr>
+            <tr><td><b>My own</b></td><td class="c"><input type="checkbox" id="f-autoOwn" checked data-default="true" aria-label="Review my own PRs"></td><td class="c"><span class="pill off" title="Your own PRs never post">never</span></td><td class="hint">A self-review of your drafts when the head moves. Never posts or fixes anything.</td></tr>
+            <tr><td><b>Dependabot</b></td><td class="c"><input type="checkbox" id="f-autoDep" data-default="false" aria-label="Review Dependabot PRs"></td><td class="c"><input type="checkbox" id="f-postDep" data-default="false" aria-label="Post scheduled Dependabot sweeps"></td><td class="hint">The sweep over open bot PRs, one at a time. Sweeps you start always post.</td></tr>
+          </tbody>
+        </table></div>
+        <p class="hint" style="margin-top:8px">People's PRs use your standing instructions: <i>none set</i>. <a href="#reviews/f-standing">Edit</a></p>
+      </div></div>
+      <div class="group"><h3>Limits</h3><div class="group-body">
+        <div class="field" id="fld-daily"><label class="lbl" for="f-daily">Daily limit</label><div class="ctl">
+          <div class="inline"><input id="f-daily" class="input mono w-s" type="number" min="0" value="100" data-default="10"><span class="unit">runs a day</span></div>
+          <p class="hint">Runs you start don't count. 0 means no limit.</p></div></div>
+        <div class="field"><span class="lbl">Running at once</span><div class="ctl">
+          <p class="hint"><span id="auto-conc-echo">2</span> of <span id="max-echo">2</span> review slots. <a href="#reviews/f-autoConc">Change in Reviews → Capacity</a></p></div></div>
+      </div></div>
+    </section>
+
+    <!-- NOTIFICATIONS -->
+    <section class="pane" id="p-notify" data-title="Notifications" data-aliases="notifications">
+      <div class="pane-head"><h2>Notifications</h2><button type="button" class="link-button reset">Reset to defaults</button></div>
+      <p class="pane-lede">The bell's panel always lists every kind. Choose which also toast in the page or banner on macOS.</p>
+      <div class="group"><div class="group-body">
+        <div class="field" style="border-top:0"><span class="lbl">Desktop banners</span><div class="ctl">
+          <label class="check"><input id="f-banners" type="checkbox" data-default="false"> Show macOS banners</label>
+          <p class="hint">macOS only. A banner names the PR, but clicking it opens nothing.</p></div></div>
+        <div class="scroll-x"><table class="grid" id="kinds"><thead><tr><th>Kind</th><th class="c">Toast</th><th class="c">Banner</th></tr></thead><tbody></tbody></table></div>
+      </div></div>
+    </section>
+
+    <!-- STATUS -->
+    <section class="pane" id="p-status" data-title="Keys and status" data-aliases="status openrouter">
+      <div class="pane-head"><h2>Keys and status</h2><span class="readonly-tag">read-only</span></div>
+      <p class="pane-lede">What Pit View reads from outside this page. Nothing here is saved by Save.</p>
+      <div class="group"><h3>OpenRouter key</h3><div class="group-body">
+        <dl class="status"><dt>Key file</dt><dd><span class="pill ok">set</span></dd><dt>Profile .env</dt><dd><span class="pill ok">set</span></dd><dt>Sync</dt><dd><span class="pill ok">in sync</span></dd></dl>
+        <p class="hint" style="margin-top:8px">To change it, edit <code>~/.config/pit-view/openrouter.json</code> and the <code>OPENROUTER_API_KEY</code> line in the Hermes profile's <code>.env</code> by hand.</p>
+      </div></div>
+      <div class="group"><h3>This instance</h3><div class="group-body">
+        <dl class="status"><dt>Config file</dt><dd class="mono">~/.config/pit-view/config.json</dd><dt>Start at login</dt><dd><span class="pill ok">installed</span> <span class="hint">via <code>pnpm service:install</code></span></dd><dt>Proxy hosts</dt><dd class="mono">pit-view.home.vorheim.com</dd><dt>Auto-review log</dt><dd>keeps 14 days <span class="hint">(edited in the config file)</span></dd></dl>
+      </div></div>
+    </section>
+
+    <!-- MAINTENANCE -->
+    <section class="pane" id="p-maint" data-title="Maintenance" data-aliases="maintenance cleanup">
+      <div class="pane-head"><h2>Maintenance</h2></div>
+      <p class="pane-lede">One-off housekeeping. Nothing here runs on Save, and each item previews before it acts.</p>
+      <div class="group"><div class="group-body">
+        <div class="maint-item" id="maint-clean">
+          <div><h4>Clean stale reviews, branches, worktrees and sessions</h4>
+            <p class="hint">Not defined yet: what counts as stale is still to be decided (Dispatch #878).</p></div>
+          <div class="actions"><button type="button" class="button" id="maint-preview">Preview</button><button type="button" class="button" disabled title="Disabled until the cleanup is defined">Clean up…</button></div>
+          <div class="maint-panel" id="maint-panel" hidden>
+            <b>Nothing to preview yet.</b> Before this item does anything, the owner decides:
+            <ul>
+              <li>What counts as stale for review reports (and rows, if reports move to SQLite).</li>
+              <li>Which branches are in scope, and whether any unpushed work is ever removed.</li>
+              <li>Which worktrees: <code>~/agents/worktrees/</code>, Pit View's own <code>~/.local/state/pit-view/worktrees/</code>, or both.</li>
+              <li>Which sessions, and whether a preview is always shown before acting.</li>
+            </ul>
+          </div>
+        </div>
+      </div></div>
+    </section>
+  </main>
+
+  <div class="save-bar" id="save-bar" role="region" aria-label="Unsaved changes">
+    <div class="save-inner">
+      <p class="save-status" id="save-status" role="status"></p>
+      <div class="spacer"></div>
+      <button type="button" class="button" id="discard">Discard changes</button>
+      <button type="submit" class="button button-primary" id="save">Save</button>
+    </div>
+  </div>
+</form>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+(() => {
+  const $ = (s, r = document) => r.querySelector(s)
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)]
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+
+  // ---- Data (people invented; models and kinds as Pit View ships them) ----
+  const REGISTRY = [
+    ['sonnet', 'claude', 'anthropic', 'sonnet'], ['opus', 'claude', 'anthropic', 'opus'],
+    ['gpt-6.1-terra', 'codex', 'openai', 'gpt-6.1-terra'], ['gpt-6.1-sol', 'codex', 'openai', 'gpt-6.1-sol'],
+    ['deepseek-flash', 'hermes', 'openrouter', '~deepseek/deepseek-flash-latest'], ['kimi-code', 'hermes', 'openrouter', 'moonshotai/kimi-k2.7-code'],
+    ['qwen-coder-flash', 'hermes', 'openrouter', 'qwen/qwen3-coder-flash'], ['gemini-4-neon-medium', 'agy', 'google', 'gemini-4-neon-medium'],
+    ['gemini-4-carbon-medium', 'agy', 'google', 'gemini-4-carbon-medium'], ['gemini-4-hydrogen-medium', 'agy', 'google', 'gemini-4-hydrogen-medium'],
+  ]
+  const SLOTS = { 'f-slot-review-0': 'sonnet', 'f-slot-review-1': 'gpt-6.1-terra', 'f-slot-stack': '', 'f-slot-sweep': '', 'f-slot-autoHuman-0': 'sonnet', 'f-slot-autoHuman-1': 'deepseek-flash', 'f-slot-autoBot': 'deepseek-flash' }
+  const KINDS = [
+    ['Changes requested on your PR', 'A PR of yours moves to Changes requested.', false, true],
+    ['Your PR is ready to merge', 'A PR of yours reaches Ready to merge.', false, true],
+    ['Review requested of you', "Someone else's PR newly asks for your review.", false, true],
+    ['PR awaiting your review', "An unreviewed PR arrives in, or first moves to, Your move.", false, null],
+    ['CI failing on your PR', 'A PR of yours starts failing checks.', false, true],
+    ['Review session finished', 'Finished, posted or not, or failed. Its banner covers the three below.', false, true],
+    ['Review session waiting for input', 'A session stops with a question for you.', true, true],
+    ['Review done, post blocked', 'A permission check refused its post; the drawer offers Post it.', false, null],
+    ['Review done, post failed', 'Its post to GitHub failed; nothing retries it.', true, null],
+    ['Command denied in a session', 'A tool call other than a lone post was denied.', true, null],
+  ]
+  const PEOPLE = [['jrivera', 'Jo', 'JR', 'initials', '#2F6B4F'], ['pkaur', 'Priya', 'PK', 'github', '#6B3FA0']]
+  const TICKETS = [
+    { on: true, kind: 'jira', name: 'Jira', source: 'title-then-branch', pattern: '\\bres-\\d+\\b', base: '', link: '{baseUrl}/browse/{key}' },
+    { on: true, kind: 'github', name: 'GitHub', source: 'linked', pattern: '', base: '', link: 'https://github.com/{repo}/issues/{n}' },
+  ]
+  const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+  let uid = 0
+
+  // ---- Build dynamic bits ----
+  const modelOptions = (def) => `<option value="">Built-in default (${def})</option>` + REGISTRY.map((r) => `<option value="${r[0]}">${r[0]}</option>`).join('')
+  for (const sel of $$('#slots select.model')) {
+    sel.innerHTML = modelOptions(sel.dataset.default)
+    sel.value = SLOTS[sel.id]
+    sel.dataset.default = ''
+  }
+  $('#f-pinned').innerHTML = modelOptions('kimi-code')
+
+  const regRow = (r, builtin) => builtin
+    ? `<tr><td class="mono">${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td class="mono">${esc(r[3])}</td><td><span class="pill off">built-in</span></td></tr>`
+    : `<tr data-row data-added><td><input class="input mono" id="f-m-${++uid}-id" aria-label="Id" placeholder="my-model"></td><td><select class="input" id="f-m-${uid}-runner" aria-label="Runner"><option>claude</option><option>codex</option><option selected>hermes</option><option>agy</option></select></td><td><input class="input" id="f-m-${uid}-prov" aria-label="Provider" value="openrouter"></td><td><input class="input mono" id="f-m-${uid}-model" aria-label="Model" placeholder="vendor/model-slug"></td><td><button type="button" class="icon-x" aria-label="Remove model">✕</button></td></tr>`
+  $('#registry-rows').innerHTML = REGISTRY.map((r) => regRow(r, true)).join('')
+  const regSum = () => { const custom = $$('#registry-rows tr[data-row]:not([data-removed])').length; $('#registry-sum').textContent = `${REGISTRY.length + custom} models · ${REGISTRY.length} built-in, ${custom} custom` }
+  regSum()
+
+  const personRow = (p, added) => {
+    const i = ++uid
+    return `<tr data-row ${added ? 'data-added' : ''}>
+      <td><input class="input mono" id="f-p-${i}-login" aria-label="GitHub login" value="${esc(p[0])}"></td>
+      <td><input class="input" id="f-p-${i}-alias" aria-label="Alias" value="${esc(p[1])}"></td>
+      <td><input class="input mono" id="f-p-${i}-init" aria-label="Initials" value="${esc(p[2])}" maxlength="2" style="width:56px"></td>
+      <td><select class="input" id="f-p-${i}-av" aria-label="Avatar"><option value="initials"${p[3] === 'initials' ? ' selected' : ''}>Initials</option><option value="github"${p[3] === 'github' ? ' selected' : ''}>GitHub avatar</option><option value="file">Image file</option></select></td>
+      <td><input type="color" id="f-p-${i}-color" aria-label="Color" value="${p[4]}"></td>
+      <td><span class="avatar" style="background:${p[4]}">${esc(p[2])}</span></td>
+      <td><button type="button" class="icon-x" aria-label="Remove ${esc(p[0])}">✕</button></td></tr>`
+  }
+  $('#people-rows').innerHTML = PEOPLE.map((p) => personRow(p)).join('')
+
+  const ticketCard = (t, added) => {
+    const i = ++uid
+    const sample = t.kind === 'jira' ? 'RES-1042' : t.kind === 'github' ? '#318' : 'KEY-1'
+    return `<div class="ticket" data-row ${added ? 'data-added' : ''}>
+      <label class="check" title="On"><input type="checkbox" id="f-t-${i}-on" ${t.on ? 'checked' : ''}><span class="sr-only">On</span></label>
+      <label class="stack">Kind<select class="input" id="f-t-${i}-kind"><option value="jira"${t.kind === 'jira' ? ' selected' : ''}>Jira</option><option value="github"${t.kind === 'github' ? ' selected' : ''}>GitHub issues</option><option value="linear">Linear</option><option value="other">Other (URL template)</option></select></label>
+      <label class="stack">Name<input class="input" id="f-t-${i}-name" value="${esc(t.name)}"></label>
+      <label class="stack">Shows as<span><span class="ticket-chip">${sample}</span></span></label>
+      <button type="button" class="icon-x" aria-label="Remove ${esc(t.name)}">✕</button>
+      <div class="more">
+        <label>Found in<select class="input" id="f-t-${i}-src"><option value="title-then-branch"${t.source !== 'linked' ? ' selected' : ''}>Title, then branch</option><option value="linked"${t.source === 'linked' ? ' selected' : ''}>Issues the PR links</option></select></label>
+        <label>Key pattern<input class="input mono" id="f-t-${i}-pat" value="${esc(t.pattern)}" ${t.source === 'linked' ? 'disabled placeholder="not used for linked issues"' : ''}></label>
+        <label>Link template<input class="input mono" id="f-t-${i}-link" value="${esc(t.link)}"></label>
+      </div></div>`
+  }
+  $('#tickets').innerHTML = TICKETS.map((t) => ticketCard(t)).join('')
+
+  $('#days').innerHTML = DAYS.map((d, i) => `<label><input type="checkbox" id="f-day-${i}" checked data-default="${i > 0 && i < 6}" aria-label="${d}"><span>${d}</span></label>`).join('')
+
+  const defToast = [false, false, false, false, false, false, true, false, true, true]
+  $('#kinds tbody').innerHTML = KINDS.map((k, i) => `<tr><td><b>${k[0]}</b><div class="hint">${k[1]}</div></td>
+    <td class="c"><input type="checkbox" id="f-k-${i}-toast" ${k[2] ? 'checked' : ''} data-default="${defToast[i]}" aria-label="Toast: ${k[0]}"></td>
+    <td class="c">${k[3] === null ? '<span class="hint" title="No macOS banner for this kind">—</span>' : `<input type="checkbox" class="banner" id="f-k-${i}-banner" checked data-default="true" aria-label="Banner: ${k[0]}">`}</td></tr>`).join('')
+
+  // "More" on a hint: an inline button that reveals the rest
+  for (const btn of $$('.more-btn')) btn.addEventListener('click', () => {
+    const span = document.getElementById(btn.getAttribute('aria-controls')), open = span.hidden
+    span.hidden = !open; btn.textContent = open ? 'Less' : 'More'; btn.setAttribute('aria-expanded', String(open))
+  })
+
+  // ---- Panes and navigation ----
+  const panes = $$('.pane')
+  const slug = (p) => p.id.slice(2)
+  const ROUTES = { general: 'p-general', people: 'p-people', dashboard: 'p-dashboard', reviews: 'p-reviews', models: 'p-models', auto: 'p-auto', notify: 'p-notify', status: 'p-status', maint: 'p-maint' }
+  // Old anchors the dashboard links to keep working
+  const LEGACY = { repository: ['general', 'f-repo'], actions: ['dashboard', 'f-workflows'], 'auto-review': ['auto', 'f-autoOn'], agent: ['reviews', 'f-agentCol'], people: ['people'], tickets: ['people'], behavior: ['general'], notifications: ['notify'], openrouter: ['status'] }
+  const navGroups = [['general', 'people', 'dashboard'], ['reviews', 'models', 'auto'], ['notify'], ['status', 'maint']]
+  const sepLabel = ['', 'Agent', '', '']
+  $('#nav').innerHTML = navGroups.map((g, gi) => (sepLabel[gi] ? `<li class="group-sep" aria-hidden="true">${sepLabel[gi]}</li>` : gi ? '<li style="height:8px" aria-hidden="true"></li>' : '') +
+    g.map((s) => { const p = $('#' + ROUTES[s]); return `<li><a href="#${s}" data-pane="${s}"><span class="grow">${p.dataset.title}</span><span class="dot" hidden title="Unsaved changes"></span><span class="count" hidden></span></a></li>` }).join('')).join('')
+  $('#mnav').innerHTML = Object.keys(ROUTES).map((s) => `<option value="${s}">${$('#' + ROUTES[s]).dataset.title}</option>`).join('')
+
+  function route() {
+    let [name, field] = decodeURIComponent(location.hash.slice(1)).split('/')
+    if (LEGACY[name] && !ROUTES[name]) { [name, field = field] = [LEGACY[name][0], field || LEGACY[name][1]] }
+    else if (LEGACY[name] && ROUTES[name] && !field && LEGACY[name][1]) field = LEGACY[name][1]
+    if (!ROUTES[name]) name = 'general'
+    for (const p of panes) p.hidden = p.id !== ROUTES[name]
+    for (const a of $$('#nav a')) { if (a.dataset.pane === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current') }
+    $('#mnav').value = name
+    document.title = `${$('#' + ROUTES[name]).dataset.title} · Settings (mockup) · Pit View`
+    if (field) focusField(field); else window.scrollTo(0, 0)
+  }
+  function focusField(id) {
+    const el = document.getElementById(id)
+    if (!el) return
+    const d = el.closest('details'); if (d) d.open = true
+    const f = el.closest('.field') || el.closest('tr') || el
+    f.classList.remove('flash'); void f.offsetWidth; f.classList.add('flash')
+    el.focus({ preventScroll: true })
+    const y = f.getBoundingClientRect().top + window.scrollY - 90
+    window.scrollTo({ top: Math.max(0, y), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  }
+  addEventListener('hashchange', route)
+  $('#mnav').addEventListener('change', (e) => { location.hash = e.target.value })
+
+  // ---- Dirty tracking ----
+  const fields = () => $$('main input[id], main select[id], main textarea[id]').filter((el) => !el.closest('[data-removed]'))
+  const val = (el) => (el.type === 'checkbox' ? el.checked : el.value)
+  let baseline = new Map()
+  const capture = () => { baseline = new Map(fields().map((el) => [el.id, val(el)])) }
+  function dirtyPanes() {
+    const dirty = new Set()
+    const live = new Set()
+    for (const el of fields()) {
+      live.add(el.id)
+      if (!baseline.has(el.id) || baseline.get(el.id) !== val(el)) dirty.add(el.closest('.pane').id)
+    }
+    for (const id of baseline.keys()) if (!live.has(id)) { const el = document.getElementById(id); if (el) dirty.add(el.closest('.pane').id) }
+    return dirty
+  }
+
+  // ---- Validation (same rules the page and server apply today) ----
+  let attempted = false
+  function validate() {
+    const errs = []
+    const add = (id, msg) => errs.push({ id, msg, pane: document.getElementById(id).closest('.pane').id })
+    if (!/^[\w.-]+\/[\w.-]+$/.test($('#f-repo').value.trim())) add('f-repo', 'Write the repository as owner/name.')
+    const idle = Number($('#f-idle').value)
+    if (!Number.isInteger(idle) || (idle !== 0 && (idle < 5 || idle > 1440))) add('f-idle', 'Use 0 for never, or a whole number from 5 to 1,440.')
+    const maxR = Number($('#f-maxReviews').value), autoC = Number($('#f-autoConc').value)
+    if (!Number.isInteger(maxR) || maxR < 1) add('f-maxReviews', 'All reviews must be a whole number of 1 or more.')
+    else if (!Number.isInteger(autoC) || autoC < 1) add('f-autoConc', 'Auto-reviews must be a whole number of 1 or more.')
+    else if (autoC > maxR) add('f-autoConc', `Auto-reviews can't exceed all reviews (${maxR}).`)
+    const wf = $('#f-workflows').value.split('\n').map((s) => s.trim()).filter(Boolean)
+    if (wf.length > 12) add('f-workflows', `At most 12 workflows; this has ${wf.length}.`)
+    const dup = wf.find((w, i) => wf.findIndex((x) => x.toLowerCase() === w.toLowerCase()) !== i)
+    if (dup) add('f-workflows', `“${dup}” is listed twice.`)
+    if ($('#f-standing').value.length > 2000) add('f-standing', 'At most 2,000 characters.')
+    const daily = Number($('#f-daily').value)
+    if (!Number.isInteger(daily) || daily < 0) add('f-daily', 'A whole number, 0 or more.')
+    if (!$$('#days input').some((d) => d.checked)) add('f-day-0', 'Pick at least one day.')
+    for (const inp of $$('#registry-rows input[id$="-id"]')) if (!inp.closest('[data-removed]') && !/^[\w.-]+$/.test(inp.value)) add(inp.id, 'Id: letters, digits, dots, underscores and dashes.')
+    return errs
+  }
+  function showErrors(errs) {
+    for (const p of $$('.field-error.dyn')) p.remove()
+    for (const el of $$('[aria-invalid]')) el.removeAttribute('aria-invalid')
+    if (!attempted) return
+    for (const e of errs) {
+      const el = document.getElementById(e.id)
+      el.setAttribute('aria-invalid', 'true')
+      const host = el.closest('.ctl') || el.closest('td') || el.parentElement
+      const p = document.createElement('p'); p.className = 'field-error dyn'; p.textContent = e.msg; p.id = e.id + '-err'
+      host.appendChild(p); el.setAttribute('aria-describedby', p.id)
+    }
+  }
+
+  // ---- Derived displays ----
+  const runnerOf = (id) => (REGISTRY.find((r) => r[0] === id) || [])[1]
+  function derived() {
+    // slots "runs on"
+    for (const tr of $$('#slots tbody tr')) {
+      const sels = $$('select', tr)
+      const ids = sels.map((s) => s.value || (s.options[0].textContent.match(/\((.+)\)/) || [])[1])
+      tr.querySelector('.runs').innerHTML = ids.map((id) => `<span class="pill info">${runnerOf(id) || '?'}</span>`).join(' ')
+    }
+    const h0 = $('#f-slot-autoHuman-0'), h1 = $('#f-slot-autoHuman-1')
+    const p = h0.value || 'sonnet', s = h1.value || 'gpt-6.1-terra'
+    const msg = runnerOf(p) !== 'claude' ? 'Auto-review, people: the primary must run on Claude, or every scheduled review of a human PR is refused.' : p === s ? 'Auto-review, people: primary and secondary must be two different models.' : ''
+    $('#slot-error').hidden = !msg; $('#slot-error').textContent = msg
+    // schedule summary
+    const days = $$('#days input').map((d, i) => d.checked && DAYS[i]).filter(Boolean)
+    const dtext = days.length === 7 ? 'every day' : days.length ? days.join(', ') : 'no days'
+    $('#schedule-summary').textContent = `Checks every ${$('#f-interval').selectedOptions[0].textContent.replace(' (default)', '')}, ${dtext}, ${$('#f-from').value}–${$('#f-to').value}, America/New_York.`
+    $('#auto-conc-echo').textContent = $('#f-autoConc').value; $('#max-echo').textContent = $('#f-maxReviews').value
+    $('#standing-count').textContent = `${$('#f-standing').value.length.toLocaleString()} / 2,000`
+    const bOn = $('#f-banners').checked
+    for (const b of $$('#kinds .banner')) b.closest('td').style.opacity = bOn ? 1 : 0.45
+    for (const tr of $$('#people-rows tr')) {
+      const [init, color] = [tr.querySelector('[id$="-init"]').value, tr.querySelector('[type=color]').value]
+      const av = tr.querySelector('.avatar'); av.textContent = init; av.style.background = color
+    }
+    regSum()
+  }
+
+  // ---- Refresh everything after any edit ----
+  function refresh() {
+    derived()
+    const errs = validate()
+    showErrors(errs)
+    const dirty = dirtyPanes()
+    const errBy = {}
+    if (attempted) for (const e of errs) errBy[e.pane] = (errBy[e.pane] || 0) + 1
+    for (const a of $$('#nav a')) {
+      const id = ROUTES[a.dataset.pane]
+      a.querySelector('.dot').hidden = !dirty.has(id) || !!errBy[id]
+      const c = a.querySelector('.count'); c.hidden = !errBy[id]; c.textContent = errBy[id] || ''
+      a.title = errBy[id] ? `${errBy[id]} to fix` : dirty.has(id) ? 'Unsaved changes' : ''
+    }
+    const names = [...dirty].map((id) => `<a href="#${slug($('#' + id))}">${$('#' + id).dataset.title}</a>`)
+    const nErr = attempted ? errs.length : 0
+    $('#save-status').innerHTML = nErr
+      ? `<span class="err">${nErr} ${nErr === 1 ? 'problem' : 'problems'} to fix:</span> ` + errs.map((e) => `<a href="#${slug($('#' + e.pane))}/${e.id}">${esc(e.msg)}</a>`).slice(0, 2).join(' · ') + (errs.length > 2 ? ' …' : '')
+      : `Unsaved changes in ${names.join(', ')}`
+    $('#save-bar').classList.toggle('show', dirty.size > 0 || nErr > 0)
+    return { errs, dirty }
+  }
+  document.addEventListener('input', (e) => { if (e.target.closest('main')) refresh() })
+  document.addEventListener('change', (e) => { if (e.target.closest('main')) refresh() })
+
+  // ---- Rows: add / remove / suggestions ----
+  document.addEventListener('click', (e) => {
+    const x = e.target.closest('.icon-x')
+    if (x) {
+      const row = x.closest('[data-row]')
+      if (row.hasAttribute('data-added')) row.remove(); else { row.setAttribute('data-removed', ''); row.hidden = true }
+      refresh(); return
+    }
+    const chip = e.target.closest('#suggestions .chip')
+    if (chip) {
+      const l = chip.dataset.login
+      $('#people-rows').insertAdjacentHTML('beforeend', personRow([l, l[0].toUpperCase() + l.slice(1), l.slice(0, 2).toUpperCase(), 'github', '#3E5C8A'], true))
+      chip.hidden = true; chip.dataset.used = ''; refresh(); return
+    }
+  })
+  $('#add-person').addEventListener('click', () => { $('#people-rows').insertAdjacentHTML('beforeend', personRow(['', '', '', 'initials', '#5B5F66'], true)); $('#people-rows tr:last-child input').focus(); refresh() })
+  $('#add-ticket').addEventListener('click', () => { $('#tickets').insertAdjacentHTML('beforeend', ticketCard({ on: true, kind: 'linear', name: 'Linear', source: 'title-then-branch', pattern: '\\b[a-z]{2,5}-\\d+\\b', base: '', link: '{baseUrl}/issue/{key}' }, true)); refresh() })
+  $('#add-model').addEventListener('click', () => { $('#registry-rows').insertAdjacentHTML('beforeend', regRow(null, false)); $('#registry-rows tr:last-child input').focus(); refresh() })
+  $('#maint-preview').addEventListener('click', (e) => { const p = $('#maint-panel'); p.hidden = !p.hidden; e.target.textContent = p.hidden ? 'Preview' : 'Hide' })
+
+  // ---- Reset a pane to defaults ----
+  for (const b of $$('.reset')) b.addEventListener('click', () => {
+    const pane = b.closest('.pane')
+    for (const el of $$('[data-default]', pane)) {
+      if (el.type === 'checkbox') el.checked = el.dataset.default === 'true'; else el.value = el.dataset.default
+    }
+    toast(`${pane.dataset.title}: reset to defaults. Not saved yet.`); refresh()
+  })
+
+  // ---- Save / discard ----
+  function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2200) }
+  $('#form').addEventListener('submit', (e) => {
+    e.preventDefault()
+    attempted = true
+    const { errs } = refresh()
+    if (errs.length) { location.hash = `${slug($('#' + errs[0].pane))}/${errs[0].id}`; return }
+    for (const r of $$('[data-removed], #suggestions [data-used]')) r.remove()
+    for (const r of $$('[data-added]')) r.removeAttribute('data-added')
+    capture(); attempted = false; refresh()
+    const d = new Date(); toast(`Saved at ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} (mockup: nothing written)`)
+  })
+  $('#discard').addEventListener('click', () => {
+    for (const r of $$('[data-added]')) r.remove()
+    for (const r of $$('[data-removed]')) { r.removeAttribute('data-removed'); r.hidden = false }
+    for (const c of $$('#suggestions [data-used]')) { c.hidden = false; delete c.dataset.used }
+    for (const el of fields()) if (baseline.has(el.id)) { if (el.type === 'checkbox') el.checked = baseline.get(el.id); else el.value = baseline.get(el.id) }
+    attempted = false; refresh(); toast('Changes discarded')
+  })
+
+  // ---- Filter ----
+  const index = () => $$('main .field, main #slots tbody tr, main #kinds tbody tr, main .maint-item').map((f) => {
+    const pane = f.closest('.pane')
+    const label = (f.querySelector('.lbl, td b, h4') || {}).textContent || ''
+    const ctl = f.querySelector('input[id], select[id], textarea[id], button')
+    return { pane, label: label.replace(/read-only/i, '').trim(), text: (f.textContent + ' ' + (pane.dataset.aliases || '')).toLowerCase(), target: ctl && ctl.id }
+  }).filter((x) => x.label)
+  $('#filter').addEventListener('input', (e) => {
+    const q = e.target.value.trim().toLowerCase()
+    $('#nav').hidden = !!q; $('#results').hidden = !q
+    if (!q) return
+    const words = q.split(/\s+/)
+    const hits = index().filter((x) => words.every((w) => x.text.includes(w)))
+      .sort((a, b) => (b.label.toLowerCase().includes(q) ? 1 : 0) - (a.label.toLowerCase().includes(q) ? 1 : 0))
+    $('#results').innerHTML = hits.length
+      ? hits.slice(0, 12).map((h) => `<li><a href="#${slug(h.pane)}${h.target ? '/' + h.target : ''}">${esc(h.label)}<small>${h.pane.dataset.title}</small></a></li>`).join('')
+      : '<li class="none">No setting matches.</li>'
+  })
+  $('#filter').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); const a = $('#results a'); if (a) { location.hash = a.getAttribute('href').slice(1); e.target.value = ''; e.target.dispatchEvent(new Event('input')) } }
+    if (e.key === 'Escape') { e.target.value = ''; e.target.dispatchEvent(new Event('input')) }
+  })
+  $('#results').addEventListener('click', (e) => { if (e.target.closest('a')) setTimeout(() => { $('#filter').value = ''; $('#filter').dispatchEvent(new Event('input')) }, 0) })
+  addEventListener('keydown', (e) => { if (e.key === '/' && !e.target.closest('input, textarea, select')) { e.preventDefault(); $('#filter').focus() } })
+
+  // ---- Theme toggle (system → light → dark) ----
+  $('#theme').addEventListener('click', () => {
+    const r = document.documentElement, order = ['system', 'light', 'dark']
+    const next = order[(order.indexOf(r.dataset.theme) + 1) % 3]
+    r.dataset.theme = next
+    $('#theme').title = `Theme: ${next[0].toUpperCase() + next.slice(1)}`
+  })
+
+  capture(); refresh(); route()
+  window.__mock = { refresh, validate, dirtyPanes, route }
+})()
+</script>
+</body>
+</html>
