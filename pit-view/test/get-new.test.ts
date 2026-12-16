@@ -3,14 +3,18 @@
 import assert from 'node:assert/strict'
 import { request } from 'node:http'
 import { test } from 'node:test'
-import type { OpenRow } from '../src/derive.ts'
+import { openCache } from '../src/cache.ts'
+import { defaultConfig } from '../src/config.ts'
+import type { MineRow, OpenRow } from '../src/derive.ts'
 import { fetchNewestPrs, GhError, newPrsQuery, openPrsQuery, singlePrQuery } from '../src/github.ts'
 import { createGh } from '../src/github.ts'
+import { createPoller } from '../src/poller.ts'
 import type { NewPrsResult, Patch, View } from '../src/poller.ts'
+import type { ReportInfo, ReportTarget } from '../src/reports.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { copyOf, gate, isQuery, newCalls, openStream, setup } from './get-new-world.ts'
+import { copyOf, createWorld, gate, isQuery, newCalls, openStream, setup } from './get-new-world.ts'
 import type { Harness } from './get-new-world.ts'
-import { fakeRunner, ok, within } from './helpers.ts'
+import { fakeRunner, fakeTime, ok, within } from './helpers.ts'
 
 // the fixtures' cycle, counted by hand from test/fixtures/scenario.ts: Mine holds 101, 102, 103 (a draft), 104, and 120; Others' holds 13 PRs, of which 119 is its one draft and 114 and 115 its two bots, so 12 open
 const fixtureCounts = { mine: { open: 5, drafts: 1 }, others: { open: 12, drafts: 1 } }
@@ -374,5 +378,59 @@ test('the route is checked like every write: Host and Origin, no body or an empt
     assert.equal(newCalls(h.world).length, before + 2)
   } finally {
     await h.cleanup()
+  }
+})
+
+test('a self-review scan that a newer read of the same PR overtakes keeps the newer read\'s report', async () => {
+  const time = fakeTime()
+  const world = createWorld()
+  const cache = openCache({ path: ':memory:', clock: time.clock })
+  // the reports folder, faked: a report reviewed at the branch's own head for feat/moved, an older one for the branch Get new saw; the scan for the branch Get new saw waits for the test
+  const report = (sha: string): ReportInfo => ({ file: 'PR-121.md', reviewedSha: sha, at: scenario.now, tandem: false })
+  const held = gate()
+  let holding = true
+  const scan = async (_dir: string, targets: readonly ReportTarget[]): Promise<Map<number, ReportInfo>> => {
+    const found = new Map<number, ReportInfo>()
+    for (const target of targets) {
+      if (target.number !== 121) continue
+      if (target.headRefName === 'feat/invented-121' && holding) {
+        holding = false
+        await held.hold()
+        found.set(121, report('bbbbbbb'))
+      } else if (target.headRefName === 'feat/moved') {
+        found.set(121, report('ccccccc'))
+      }
+    }
+    return found
+  }
+  const poller = createPoller({
+    cache,
+    gh: createGh(world.runner.runner),
+    clock: time.clock,
+    timers: time.timers,
+    config: () => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer }),
+    home: '/nonexistent/pit-view-test-home',
+    timeZone: scenario.timeZone,
+    emit: () => undefined,
+    pageSize: scenario.pageSize,
+    scan,
+  })
+  try {
+    poller.refresh('manual')
+    await poller.idle()
+    // the viewer opens #121 on feat/invented-121, and Get new adds it, then waits on its report scan
+    const opened = { pr: await copyOf(104, 121, '2026-10-26T13:00:00Z', { headRefOid: 'b'.repeat(40) }), listed: false }
+    world.opened.push(opened)
+    const asked = poller.fetchNew()
+    await within(held.reached)
+    // meanwhile the branch moves and the row's own Refresh reads it, with its own scan
+    opened.pr = { ...opened.pr, headRefName: 'feat/moved', headRefOid: 'c'.repeat(40) }
+    assert.equal((await poller.refreshPr(121)).outcome, 'open')
+    held.release()
+    assert.deepEqual((await asked).found, [121])
+    const row = poller.openRows().find((entry) => entry.number === 121) as MineRow | undefined
+    assert.deepEqual([row?.headRef, row?.selfReview.state, row?.selfReview.reviewedOid], ['feat/moved', 'current', 'ccccccc'])
+  } finally {
+    poller.stop()
   }
 })

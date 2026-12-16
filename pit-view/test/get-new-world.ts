@@ -76,6 +76,11 @@ export const createWorld = (): World => {
         page.data.repository!.pullRequests.nodes = [...listed, ...page.data.repository!.pullRequests.nodes]
         return ok(JSON.stringify(page))
       }
+      // an opened PR read on its own, as a row's Refresh reads it
+      const single = isQuery(args, 'SinglePullRequest') ? world.opened.find((entry) => entry.pr.number === Number(field(args, 'number'))) : undefined
+      if (single !== undefined) {
+        return ok(JSON.stringify({ data: { rateLimit: { cost: 1, remaining: 4990, resetAt: '2026-10-26T15:00:00Z' }, repository: { defaultBranchRef: { name: scenario.defaultBranch }, pullRequest: { ...single.pr, state: 'OPEN' } } } }))
+      }
       return base.runner(args)
     }),
   }

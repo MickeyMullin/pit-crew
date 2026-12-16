@@ -278,14 +278,15 @@ export const createPoller = (options: PollerOptions): Poller => {
   }
 
   // own PRs a page brings that the cycle's scan did not cover (new, or on a new branch), or with
-  // force every own PR given, since a one-PR refresh may be after a new report
-  const scanNew = async (prs: readonly RawOpenPr[], settings: Config, force = false): Promise<void> => {
+  // force every own PR given, since a one-PR refresh may be after a new report; keep, checked once the scan answers, drops a target a newer read has moved on from
+  const scanNew = async (prs: readonly RawOpenPr[], settings: Config, force = false, keep: (target: ReportTarget) => boolean = () => true): Promise<void> => {
     const known = scanned ?? new Map<number, string>()
     const targets = ownTargets(prs, settings).filter((target) => force || known.get(target.number) !== target.headRefName)
     if (targets.length === 0) return
     try {
       const found = await scan(reportsDir(settings), targets)
       for (const target of targets) {
+        if (!keep(target)) continue
         known.set(target.number, target.headRefName)
         const report = found.get(target.number)
         if (report === undefined) {
@@ -709,7 +710,7 @@ export const createPoller = (options: PollerOptions): Poller => {
     return job
   }
 
-  // Get new: the newest open PRs by creation, newest first, and every one before the first the cache holds (open or closed) is new. Only those are added, each only while the cache still holds no row for it, so a PR a cycle or a refresh wrote meanwhile is neither written again nor counted; nothing cached is refreshed, rewritten, or reordered, and no cycle is started, joined, or delayed. When it added any, one patch carries the new rows, any other row their arrival changed (based-on indications), and any row another patch carried meanwhile, with tiles and counts; a failure or nothing new sends none and changes nothing in the cache
+  // Get new (section 3 of DESIGN.md, POST /api/prs/new): every PR before the first one the cache holds is new, and only those are added, each only while the cache holds no row for it. No cycle is started, joined, or delayed; one patch carries what it added, and a failure or nothing new sends none
   const newJobs = new Map<string, Promise<NewPrsResult>>()
   const runFetchNew = async (repo: string, carried: ReadonlySet<number>): Promise<NewPrsResult> => {
     const startedGeneration = generation
@@ -727,13 +728,13 @@ export const createPoller = (options: PollerOptions): Poller => {
         if (cache.readPr(repo, pr.number) !== null) break
         fresh.push(pr)
       }
-      // the viewer's new PRs may already have a self-review report
-      if (fresh.length > 0 && shown()) await scanNew(fresh, config())
       if (!stopped) {
         for (const pr of fresh) {
           if (cache.addPr(repo, pr, newest.defaultBranch, ticket) !== null) added.push(pr)
         }
       }
+      // the viewer's new PRs may already have a self-review report; a newer read that moved one to another branch while the scan ran keeps its own
+      if (added.length > 0 && shown()) await scanNew(added, config(), false, (target) => cache.readPr(repo, target.number)?.pr.headRefName === target.headRefName)
     } catch (error) {
       failure = { state: 'failed', at: iso(clock.now()), error: messageOf(error), errorKind: error instanceof GhError ? error.kind : 'internal' }
       log(`get new: ${repo}: failed: ${failure.error}`)
