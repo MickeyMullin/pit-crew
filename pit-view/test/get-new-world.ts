@@ -35,8 +35,9 @@ export type World = {
   opened: Opened[]
   // a cached PR as the newest-created query answers it, changed, to show that Get new never writes it
   changed: Map<number, Partial<RawOpenPr>>
-  // while set, the newest-created query fails with this stderr
+  // while set, the newest-created query fails with this stderr: on every page, or with failNewAfterFirst only on the pages after the first
   failNew: string | null
+  failNewAfterFirst: boolean
   // while set, the next newest-created query, or the next first open page, waits at the gate
   holdNew: Gate | null
   holdOpen: Gate | null
@@ -48,6 +49,7 @@ export const createWorld = (): World => {
     opened: [],
     changed: new Map(),
     failNew: null,
+    failNewAfterFirst: false,
     holdNew: null,
     holdOpen: null,
     runner: fakeRunner(async (args) => {
@@ -55,14 +57,18 @@ export const createWorld = (): World => {
         const held = world.holdNew
         world.holdNew = null
         if (held !== null) await held.hold()
-        if (world.failNew !== null) return failed(world.failNew)
+        const after = field(args, 'after')
+        // fails every page while set, or only pages past the first while failNewAfterFirst is
+        if (world.failNew !== null && (!world.failNewAfterFirst || after !== undefined)) return failed(world.failNew)
         const first = Number(field(args, 'first'))
+        const offset = after === undefined ? 0 : Number(after.replace('new:', ''))
         const all = [...world.opened.map((entry) => entry.pr), ...(await fixtureNodes()).map((node) => ({ ...node, ...world.changed.get(node.number) }))]
           .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+        const more = all.length > offset + first
         const answer: RawNewResponse = {
           data: {
             rateLimit: { cost: 1, remaining: 4990, resetAt: '2026-10-26T15:00:00Z' },
-            repository: { defaultBranchRef: { name: scenario.defaultBranch }, pullRequests: { pageInfo: { hasNextPage: all.length > first, endCursor: null }, nodes: all.slice(0, first) } },
+            repository: { defaultBranchRef: { name: scenario.defaultBranch }, pullRequests: { pageInfo: { hasNextPage: more, endCursor: more ? `new:${offset + first}` : null }, nodes: all.slice(offset, offset + first) } },
           },
         }
         return ok(JSON.stringify(answer))

@@ -5,7 +5,7 @@ import { expandHome } from './config.ts'
 import type { Clock, Config } from './config.ts'
 import { deriveView, isMine } from './derive.ts'
 import type { ClosedView, Counts, DerivedView, Freshness, MineSection, OpenRow, OthersSection, PersonView, RowRefresh, Tiles } from './derive.ts'
-import { fetchClosedPrs, fetchNewestPrs, fetchOpenPrs, fetchPr, GhError } from './github.ts'
+import { fetchClosedPrs, fetchNewPrs, fetchOpenPrs, fetchPr, GhError } from './github.ts'
 import type { Gh, RawOpenPr } from './github.ts'
 import { agentCell, stackRunCover } from './launcher.ts'
 import type { Queueing } from './launcher.ts'
@@ -710,7 +710,7 @@ export const createPoller = (options: PollerOptions): Poller => {
     return job
   }
 
-  // Get new (section 3 of DESIGN.md, POST /api/prs/new): every PR before the first one the cache holds is new, and only those are added, each only while the cache holds no row for it. No cycle is started, joined, or delayed; one patch carries what it added, and a failure or nothing new sends none
+  // Get new (section 3 of DESIGN.md, POST /api/prs/new): every PR created after the newest one the cache holds is new, read page by page, and only those are added, each only while the cache holds no row for it. No cycle is started, joined, or delayed; one patch carries what it added, and a failure or nothing new sends none
   const newJobs = new Map<string, Promise<NewPrsResult>>()
   const runFetchNew = async (repo: string, carried: ReadonlySet<number>): Promise<NewPrsResult> => {
     const startedGeneration = generation
@@ -722,12 +722,9 @@ export const createPoller = (options: PollerOptions): Poller => {
     try {
       // numbered before the read begins, so a cycle that started later and listed every open PR wins over this older answer
       const ticket = cache.beginRefresh()
-      const newest = await fetchNewestPrs(gh, repo)
-      const fresh: RawOpenPr[] = []
-      for (const pr of newest.prs) {
-        if (cache.readPr(repo, pr.number) !== null) break
-        fresh.push(pr)
-      }
+      // every page answers before anything is added, so a failure partway leaves the cache as it was and the next press finds them all again
+      const newest = await fetchNewPrs(gh, repo, (number) => cache.readPr(repo, number) !== null)
+      const fresh = newest.prs
       if (!stopped) {
         for (const pr of fresh) {
           if (cache.addPr(repo, pr, newest.defaultBranch, ticket) !== null) added.push(pr)

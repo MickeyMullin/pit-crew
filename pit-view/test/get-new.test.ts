@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { openCache } from '../src/cache.ts'
 import { defaultConfig } from '../src/config.ts'
 import type { MineRow, OpenRow } from '../src/derive.ts'
-import { fetchNewestPrs, GhError, newPrsQuery, openPrsQuery, singlePrQuery } from '../src/github.ts'
+import { fetchNewPrs, GhError, newPrsQuery, openPrsQuery, singlePrQuery } from '../src/github.ts'
 import { createGh } from '../src/github.ts'
 import { createPoller } from '../src/poller.ts'
 import type { NewPrsResult, Patch, View } from '../src/poller.ts'
@@ -50,9 +50,9 @@ const askingViewer = { reviewRequests: { nodes: [{ requestedReviewer: { __typena
 const done = (found: number[], mine: number[], others: number[]): NewPrsResult =>
   ({ repo: scenario.repo, outcome: 'done', found, mine, others, joined: false, error: null, errorKind: null })
 
-test('the new-PR query asks for the open PRs newest created first, ten of them, with exactly the open query\'s PR fields', () => {
+test('the new-PR query asks for the open PRs newest created first, a page of ten at a time, with exactly the open query\'s PR fields', () => {
   assert.match(newPrsQuery, /^query NewPullRequests\(/)
-  assert.match(newPrsQuery, /pullRequests\(states: OPEN, orderBy: \{ field: CREATED_AT, direction: DESC \}, first: \$first\)/)
+  assert.match(newPrsQuery, /pullRequests\(states: OPEN, orderBy: \{ field: CREATED_AT, direction: DESC \}, first: \$first, after: \$after\)/)
   assert.doesNotMatch(newPrsQuery, /mutation/)
   // the PR fields, from the first to the last, are the same text in all three queries
   const fields = (query: string): string => query.slice(query.indexOf('number title url isDraft'), query.lastIndexOf('HeadRefForcePushedEvent'))
@@ -61,15 +61,31 @@ test('the new-PR query asks for the open PRs newest created first, ten of them, 
   assert.equal(fields(singlePrQuery), fields(openPrsQuery))
 })
 
-test('fetchNewestPrs reads one page, says whether more lie past it, and refuses a repository GitHub does not show', async () => {
-  const pr = await copyOf(113, 121, '2026-10-26T13:00:00Z')
-  const runner = fakeRunner(async (args) => ok(JSON.stringify(args.includes('owner=octo-example')
-    ? { data: { rateLimit: { cost: 1, remaining: 10, resetAt: '2026-10-26T15:00:00Z' }, repository: { defaultBranchRef: { name: 'main' }, pullRequests: { pageInfo: { hasNextPage: true, endCursor: 'x' }, nodes: [pr] } } } }
-    : { data: { rateLimit: { cost: 1, remaining: 10, resetAt: '2026-10-26T15:00:00Z' }, repository: null } })))
-  const gh = createGh(fakeRunner(async (args) => args[0] === 'auth' ? ok('token\n') : runner.runner(args)).runner)
-  const found = await fetchNewestPrs(gh, scenario.repo)
-  assert.deepEqual([found.prs.map((entry) => entry.number), found.hasMore, found.defaultBranch], [[121], true, 'main'])
-  await assert.rejects(fetchNewestPrs(gh, 'octo-example-gone/orbit'), (error: unknown) => error instanceof GhError && error.kind === 'graphql')
+test('fetchNewPrs reads page after page up to the first PR it knows, skips a PR a page repeats, and refuses a repository GitHub does not show', async () => {
+  // three pages of two, newest created first: 125 and 124, then 124 again (a PR opened meanwhile moved the list down) and 123, then 122 and 113, which is known
+  const pages: Record<string, { numbers: number[], next: string | null }> = {
+    start: { numbers: [125, 124], next: 'p2' },
+    p2: { numbers: [124, 123], next: 'p3' },
+    p3: { numbers: [122, 113], next: 'p4' },
+  }
+  const nodes = async (numbers: number[]) => Promise.all(numbers.map((number) => copyOf(113, number, '2026-10-26T13:00:00Z')))
+  const asked: (string | undefined)[] = []
+  const runner = fakeRunner(async (args) => {
+    if (args[0] === 'auth') return ok('token\n')
+    if (!args.includes('owner=octo-example')) return ok(JSON.stringify({ data: { rateLimit: { cost: 1, remaining: 10, resetAt: '2026-10-26T15:00:00Z' }, repository: null } }))
+    const after = args.find((arg) => arg.startsWith('after='))?.slice(6)
+    asked.push(after)
+    const page = pages[after ?? 'start']!
+    return ok(JSON.stringify({ data: { rateLimit: { cost: 1, remaining: 10, resetAt: '2026-10-26T15:00:00Z' }, repository: { defaultBranchRef: { name: 'main' }, pullRequests: { pageInfo: { hasNextPage: page.next !== null, endCursor: page.next }, nodes: await nodes(page.numbers) } } } }))
+  })
+  const gh = createGh(runner.runner)
+  const found = await fetchNewPrs(gh, scenario.repo, (number) => number === 113, 2)
+  assert.deepEqual([found.prs.map((entry) => entry.number), found.pages, found.defaultBranch], [[125, 124, 123, 122], 3, 'main'])
+  assert.deepEqual(asked, [undefined, 'p2', 'p3'])
+  // a list with nothing known ends at its last page
+  pages.p3 = { numbers: [122], next: null }
+  assert.deepEqual((await fetchNewPrs(gh, scenario.repo, () => false, 2)).prs.map((entry) => entry.number), [125, 124, 123, 122])
+  await assert.rejects(fetchNewPrs(gh, 'octo-example-gone/orbit', () => false), (error: unknown) => error instanceof GhError && error.kind === 'graphql')
 })
 
 test('the cache adds a PR for Get new only when it holds no row for it, open or closed, and only when no newer read of the whole repository passed it', async () => {
@@ -248,6 +264,51 @@ test('a failed query answers failed with GitHub\'s reason and leaves the cache, 
     // the next ask, once GitHub answers, finds the PR
     h.world.failNew = null
     assert.deepEqual(await getNew(h), done([121], [121], []))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('more new PRs than one page holds are all added, the query paging on to the first PR the cache holds', async () => {
+  const h = await setup()
+  try {
+    // twelve PRs opened since the cycle, half the viewer's and half sam-tran's asking the viewer, one an hour apart going back from 13:00 on Monday; the cached #113 was created at 09:50, before all of them
+    const numbers = [121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132]
+    for (const [index, number] of numbers.entries()) {
+      const createdAt = new Date(Date.parse('2026-10-26T13:00:00Z') - index * 15 * 60_000).toISOString()
+      h.world.opened.push({ pr: number % 2 === 1 ? await copyOf(104, number, createdAt) : await copyOf(113, number, createdAt, askingViewer), listed: true })
+    }
+    assert.deepEqual(await getNew(h), done(numbers, [121, 123, 125, 127, 129, 131], [122, 124, 126, 128, 130, 132]))
+    // two pages of ten: the second goes on from the first's cursor and ends at #113
+    assert.deepEqual(newCalls(h.world).map((args) => args.find((arg) => arg.startsWith('after=')) ?? null), [null, 'after=new:10'])
+    const shown = await view(h)
+    assert.ok(numbers.every((number) => placeOf(shown, number) !== undefined))
+    assert.deepEqual(shown.counts, { mine: { open: 11, drafts: 1 }, others: { open: 18, drafts: 1 } })
+    // nothing is left for a second press
+    assert.deepEqual(await getNew(h), done([], [], []))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a query that fails on a later page adds nothing, so the next press still finds every new PR', async () => {
+  const h = await setup()
+  try {
+    const numbers = [121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132]
+    for (const [index, number] of numbers.entries()) {
+      h.world.opened.push({ pr: await copyOf(104, number, new Date(Date.parse('2026-10-26T13:00:00Z') - index * 15 * 60_000).toISOString()), listed: true })
+    }
+    h.world.failNew = 'error connecting to api.github.com'
+    h.world.failNewAfterFirst = true
+    const before = cacheRows(h)
+    const version = h.server.poller.version()
+    const failed = await getNew(h)
+    assert.deepEqual([failed.outcome, failed.found, failed.errorKind], ['failed', [], 'network'])
+    assert.equal(newCalls(h.world).length, 2)
+    assert.deepEqual(cacheRows(h), before)
+    assert.equal(h.server.poller.version(), version)
+    h.world.failNew = null
+    assert.deepEqual((await getNew(h)).found, numbers)
   } finally {
     await h.cleanup()
   }

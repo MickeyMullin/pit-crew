@@ -421,12 +421,12 @@ export const singlePrQuery = `query SinglePullRequest($owner: String!, $name: St
   }
 }`
 
-// open PRs newest created first, one small page, for Get new: exactly the open query's PR fields, so a PR found here makes a whole row
-export const newPrsQuery = `query NewPullRequests($owner: String!, $name: String!, $first: Int!) {
+// open PRs newest created first, one small page at a time, for Get new: exactly the open query's PR fields, so a PR found here makes a whole row
+export const newPrsQuery = `query NewPullRequests($owner: String!, $name: String!, $first: Int!, $after: String) {
   rateLimit { cost remaining resetAt }
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name }
-    pullRequests(states: OPEN, orderBy: { field: CREATED_AT, direction: DESC }, first: $first) {
+    pullRequests(states: OPEN, orderBy: { field: CREATED_AT, direction: DESC }, first: $first, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
         ${openPrFields}
@@ -689,25 +689,41 @@ export const fetchPr = async (gh: Gh, repo: string, number: number): Promise<Sin
   return { state, pr, defaultBranch: repository.defaultBranchRef?.name ?? null, rateLimit: raw.data.rateLimit }
 }
 
-// how many of the newest open PRs Get new asks for: ten keep the query at one point of the rate limit
+// how many open PRs each of Get new's pages asks for: ten keep a page at one point of the rate limit
 export const newPrsPageSize = 10
 
-// what fetchNewestPrs resolves with: the newest open PRs, newest created first, in the open-row shape, and whether more open PRs lie past them
-export type NewestPrs = {
+// what fetchNewPrs resolves with: the open PRs created after the newest one known, newest created first, in the open-row shape, and how many pages it read
+export type NewPrs = {
   prs: RawOpenPr[]
-  hasMore: boolean
+  pages: number
   defaultBranch: string | null
-  rateLimit: RawRateLimit
 }
 
-// the newest open PRs by creation, one page and never more, for Get new; which of them are new is the caller's to judge against its cache
-export const fetchNewestPrs = async (gh: Gh, repo: string, first: number = newPrsPageSize): Promise<NewestPrs> => {
+// the open PRs newest created first, page by page, up to the first one known says it already holds, or the end of the list; creation times never change, so a PR on a later page was created before every PR on an earlier one. Nothing is handed over until every page has answered, so a failure on any page throws and returns none
+export const fetchNewPrs = async (gh: Gh, repo: string, known: (number: number) => boolean, first: number = newPrsPageSize): Promise<NewPrs> => {
   const { owner, name } = splitRepo(repo)
-  const raw = await gh.graphql<RawNewResponse>(newPrsQuery, { owner, name, first })
-  const repository = raw.data.repository
-  if (repository === null) throw new GhError('graphql', `repository ${repo} not found`)
-  const { pullRequests } = repository
-  return { prs: pullRequests.nodes, hasMore: pullRequests.pageInfo.hasNextPage, defaultBranch: repository.defaultBranchRef?.name ?? null, rateLimit: raw.data.rateLimit }
+  const found = new Map<number, RawOpenPr>()
+  let after: string | null = null
+  let pages = 0
+  let defaultBranch: string | null = null
+  for (;;) {
+    const raw: RawNewResponse = await gh.graphql<RawNewResponse>(newPrsQuery, { owner, name, first, after })
+    const repository = raw.data.repository
+    if (repository === null) throw new GhError('graphql', `repository ${repo} not found`)
+    pages += 1
+    defaultBranch = repository.defaultBranchRef?.name ?? defaultBranch
+    const { pullRequests } = repository
+    for (const pr of pullRequests.nodes) {
+      if (known(pr.number)) return { prs: [...found.values()], pages, defaultBranch }
+      // a PR opened while the pages are read moves the rest down by one, so a page can repeat the last PR of the one before
+      if (!found.has(pr.number)) found.set(pr.number, pr)
+    }
+    if (!pullRequests.pageInfo.hasNextPage) return { prs: [...found.values()], pages, defaultBranch }
+    if (pullRequests.pageInfo.endCursor === null || pullRequests.pageInfo.endCursor === after) {
+      throw new GhError('parse', 'new PR pagination did not advance')
+    }
+    after = pullRequests.pageInfo.endCursor
+  }
 }
 
 // GitHub search takes second precision with an explicit offset
