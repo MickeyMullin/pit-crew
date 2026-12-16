@@ -25,10 +25,10 @@ const arrangeMine = (source: ArrangeInput<MineRow>['groups'], change: Partial<Ar
 const arrangeOthers = (source: ArrangeInput<OtherRow>['groups'], change: Partial<ArrangeInput<OtherRow>> = {}) =>
   arrange<OtherRow>({ table: 'others', groups: source, match: () => true, sortValue: null, dir: 'asc', grouped: true, filtered: false, openGroups: new Set(), attention: openAttention, ...change })
 
-test('only Mine\'s Drafts and Others\' bots collapse; every other group is always open', async () => {
+test('only Mine\'s Drafts, Others\' bots, and Others\' Drafts collapse; every other group is always open', async () => {
   const { mine, others } = await groups()
   assert.deepEqual(mine.groups.map((group) => [group.key, group.collapsible]), [['changesRequested', false], ['readyToMerge', false], ['awaitingReview', false], ['drafts', true]])
-  assert.deepEqual(others.groups.map((group) => [group.key, group.collapsible]), [['yourMove', false], ['readyToMerge', false], ['waitingOnAuthor', false], ['bots', true]])
+  assert.deepEqual(others.groups.map((group) => [group.key, group.collapsible]), [['yourMove', false], ['readyToMerge', false], ['waitingOnAuthor', false], ['bots', true], ['drafts', true]])
   for (const group of [...arrangeMine(mine.groups).groups, ...arrangeOthers(others.groups).groups]) {
     assert.equal(group.open, !group.collapsible)
   }
@@ -38,13 +38,18 @@ test('Drafts and the bot group start collapsed, and open only when the viewer op
   const { mine, others } = await groups()
   const drafts = (input: Partial<ArrangeInput<MineRow>>) => arrangeMine(mine.groups, input).groups.find((group) => group.key === 'drafts')!
   const bots = (input: Partial<ArrangeInput<OtherRow>>) => arrangeOthers(others.groups, input).groups.find((group) => group.key === 'bots')!
+  const otherDrafts = (input: Partial<ArrangeInput<OtherRow>>) => arrangeOthers(others.groups, input).groups.find((group) => group.key === 'drafts')!
   assert.deepEqual([drafts({}).collapsible, drafts({}).open], [true, false])
   assert.deepEqual([bots({}).collapsible, bots({}).open], [true, false])
+  assert.deepEqual([otherDrafts({}).collapsible, otherDrafts({}).open], [true, false])
   assert.equal(drafts({ openGroups: new Set(['mine:drafts']) }).open, true)
   assert.equal(bots({ openGroups: new Set(['others:bots']) }).open, true)
+  assert.equal(otherDrafts({ openGroups: new Set(['others:drafts']) }).open, true)
   // opening one does not open the other, and a key for the other table does nothing
   assert.equal(drafts({ openGroups: new Set(['others:bots']) }).open, false)
   assert.equal(bots({ openGroups: new Set(['mine:drafts']) }).open, false)
+  assert.equal(drafts({ openGroups: new Set(['others:drafts']) }).open, false)
+  assert.equal(otherDrafts({ openGroups: new Set(['mine:drafts', 'others:bots']) }).open, false)
 })
 
 test('Drafts and the bot group open without a toggle while a filter or the page search is set', async () => {

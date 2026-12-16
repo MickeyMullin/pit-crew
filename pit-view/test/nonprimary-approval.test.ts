@@ -65,11 +65,11 @@ const expectedMerge = (cell: Cell): { state: string, label: string } => {
 
 const readsReady = (cell: Cell): boolean => ['ready', 'checking'].includes(expectedMerge(cell).state)
 
-// the viewer's own: Drafts, Ready to merge, or Waiting for user action (awaitingReview). Someone else's: hidden while a draft, Ready to merge, Waiting on author while it conflicts, and otherwise Your move only when it is requested of the viewer, since the viewer has not reviewed it; unrequested, it is Waiting on author. A bot's: always the bots group
+// the viewer's own: Drafts, Ready to merge, or Waiting for user action (awaitingReview). Someone else's: Drafts while a draft, Ready to merge, Waiting on author while it conflicts, and otherwise Your move only when it is requested of the viewer, since the viewer has not reviewed it; unrequested, it is Waiting on author. A bot's: always the bots group
 const expectedGroup = (cell: Cell): string | null => {
   if (cell.owner === 'bot') return 'bots'
   if (cell.owner === 'mine') return cell.draft ? 'drafts' : readsReady(cell) ? 'readyToMerge' : 'awaitingReview'
-  if (cell.draft) return null
+  if (cell.draft) return 'drafts'
   if (readsReady(cell)) return 'readyToMerge'
   if (cell.chip === 'conflicts') return 'waitingOnAuthor'
   return cell.owner === 'asked' ? 'yourMove' : 'waitingOnAuthor'
@@ -141,7 +141,7 @@ const prOf = (base: RawOpenPr, cell: Cell): RawOpenPr => {
   } as RawOpenPr, decisionOf[cell.history], reviewsOf(cell.history, base.headRefOid))
 }
 
-// a stacked PR's parent sits in the same list, so its base really is another PR's branch. The parent is someone else's draft, which is hidden, so it adds no row, tile, or queue item of its own
+// a stacked PR's parent sits in the same list, so its base really is another PR's branch. The parent is someone else's draft, which is in Others' Drafts, so it adds a row there and no tile or queue item of its own
 const parentOf = (base: RawOpenPr): RawOpenPr => ({ ...base, number: 900, headRefName: baseRefs.stacked, isDraft: true, author: { ...base.author, login: elsewhere } } as RawOpenPr)
 
 const prsOf = (base: RawOpenPr, cell: Cell): RawOpenPr[] => cell.base === 'stacked' ? [prOf(base, cell), parentOf(base)] : [prOf(base, cell)]
@@ -357,8 +357,10 @@ test('a draft reads the draft state on every base and under every history, and k
       const offers = actionOffers(row, true).map((each) => each.action)
       assert.ok(offers.includes('markReady'), name)
       assert.ok(!offers.includes('merge'), name)
-      // someone else's draft stays hidden
-      assert.equal(rowIn(viewOf(prsOf(base, { base: kind, history, draft: true, status: 'CLEAN', chip: 'none', owner: 'other' })), 102), undefined, name)
+      // someone else's draft is in Others' Drafts, with the draft state and no Merge
+      const other = rowIn(viewOf(prsOf(base, { base: kind, history, draft: true, status: 'CLEAN', chip: 'none', owner: 'other' })), 102)
+      assert.ok(other?.section === 'others', name)
+      assert.deepEqual([other.group, other.merge.state, showsMerge(other)], ['drafts', 'draft', false], name)
     }
   }
 })

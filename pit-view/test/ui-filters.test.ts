@@ -217,7 +217,7 @@ const arrangeOthers = (groups: ArrangeInput<OtherRow>['groups'], change: Partial
 test('grouped output keeps every group in order, filtered and sorted within each; the bots group stays shut until opened or filtered', async () => {
   const { others } = await fixtureView()
   const plain = arrangeOthers(others.groups, {})
-  assert.deepEqual(plain.groups.map((group) => group.key), ['yourMove', 'readyToMerge', 'waitingOnAuthor', 'bots'])
+  assert.deepEqual(plain.groups.map((group) => group.key), ['yourMove', 'readyToMerge', 'waitingOnAuthor', 'bots', 'drafts'])
   assert.deepEqual(plain.groups.map((group) => group.rows), others.groups.map((group) => group.rows))
   assert.equal(plain.total, others.groups.flatMap((group) => group.rows).length)
   assert.equal(plain.matched, plain.total)
@@ -237,7 +237,7 @@ test('grouped output keeps every group in order, filtered and sorted within each
   })
   // a match narrows each group and the counts
   const yourMove = arrangeOthers(others.groups, { match: othersFilter({ status: 'yourMove' }), filtered: true })
-  assert.deepEqual(yourMove.groups.map((group) => group.rows.length > 0), [true, false, false, false])
+  assert.deepEqual(yourMove.groups.map((group) => group.rows.length > 0), [true, false, false, false, false])
   assert.equal(yourMove.matched, others.groups[0]!.rows.length)
   assert.equal(yourMove.total, plain.total)
 })

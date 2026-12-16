@@ -448,7 +448,7 @@ export const createPoller = (options: PollerOptions): Poller => {
     }, Math.max(0, due - clock.now()))
   }
 
-  // one patch per arrived open-PR page: its rows (or their removal when now hidden), tiles, counts, sync
+  // one patch per arrived open-PR page: its rows (or their removal when the snapshot holds no row for one), tiles, counts, sync
   const applyPage = (numbers: readonly number[], sent: Map<number, string>, carried: Set<number>): void => {
     const settings = config()
     const snap = snapshot(settings, reports)

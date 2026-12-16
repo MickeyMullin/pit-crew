@@ -1569,7 +1569,7 @@ export type StoredOffer = {
   commands: Partial<Record<PostForm, string>>
 }
 
-// what the post button on a sweep row would do for the stored report a scheduled Dependabot sweep that ran with --no-post wrote for one PR (section 10, Posting). It reaches the page with the sweeps, never on a row, so a PR the open tables hide still gets it; the drawer and the server at click time both judge it by sweepOfferOf in sweeps.ts, against the cache as it is then
+// what the post button on a sweep row would do for the stored report a scheduled Dependabot sweep that ran with --no-post wrote for one PR (section 10, Posting). It reaches the page with the sweeps, never on a row, so it does not depend on the PR's row; the drawer and the server at click time both judge it by sweepOfferOf in sweeps.ts, against the cache as it is then
 export type SweepOffer = {
   sweepId: number
   number: number

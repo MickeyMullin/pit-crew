@@ -1519,11 +1519,11 @@ test('a sweep row\'s offer reaches the page with the sweeps, so a settle shows t
 const row119 = (patch: Record<string, unknown> = {}): Record<string, unknown> =>
   row114({ number: 119, url: `https://github.com/${repo}/pull/119`, title: 'Draft: rework the exporter', head: head119, bump: '', report: '~/agents/output/PR-119.md', ...patch })
 
-test('someone else\'s draft, which the open tables hide, gets its offer with the sweeps all the same, and its button posts the stored report', async () => {
+test('someone else\'s draft, in Others\' Drafts, gets its offer with the sweeps, and its button posts the stored report', async () => {
   const h = await setup()
   try {
     const sweep = await scheduledSweep(h, [row119()], { 119: reportText(head119) })
-    assert.equal(await rowOf(h, 119), undefined, 'the draft has no row on the page')
+    assert.equal((await rowOf(h, 119))?.group, 'drafts', 'the draft is in Others\' Drafts')
     const offer = await offerOf(h, 119)
     assert.equal(offer?.sweepId, sweep.id)
     // a draft is never approved: its recommendation posts as a comment
@@ -1553,7 +1553,7 @@ test('the viewer\'s own draft that a sweep reviewed gets no offer, and a post fo
   }
 })
 
-test('a change that touches no sweep still reaches the page with the sweeps when it changes an offer: a hidden draft\'s post that may have landed takes its button away in the next patch', async () => {
+test('a change that touches no sweep still reaches the page with the sweeps when it changes an offer: an Others\' draft\'s post that may have landed takes its button away in the next patch', async () => {
   const h = await setup({ writeError: 'read tcp: connection reset by peer' })
   try {
     const sweep = await scheduledSweep(h, [row119()], { 119: reportText(head119) })

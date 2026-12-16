@@ -63,7 +63,7 @@ const reviewedAt = (pr: RawOpenPr, oid: string): RawOpenPr => {
   return { ...pr, latestReviews: { nodes: [review] } }
 }
 
-const groupOf = (pr: RawOpenPr): OtherGroup | null => {
+const groupOf = (pr: RawOpenPr): OtherGroup => {
   const issues = deriveIssues(pr)
   return otherGroup(pr, issues, deriveMerge(pr, issues, true), config)
 }
@@ -77,7 +77,7 @@ const rowOf = (view: DerivedView, number: number): OtherRow | undefined => other
 const queueOf = (view: DerivedView, prs: RawOpenPr[]) =>
   buildQueue({ rows: othersRows(view), openPrs: prs, settings: { ...defaultAutoReview(), enabled: true, others: true }, reports: new Map(), runs: [], sweeps: [], lastSweepRows: null, viewer: scenario.viewer })
 
-type Expected = { group: OtherGroup | null, flags: string[], reason: 'requested' | 'pushed' | null }
+type Expected = { group: OtherGroup, flags: string[], reason: 'requested' | 'pushed' | null }
 
 const requestedFlag = { kind: 'requestedOfYou', label: 'Requested of you' }
 const onePush = { kind: 'reReview', label: 'Re-review · 1 push since yours', count: 1, sinceSha: head }
@@ -94,8 +94,8 @@ const cases: [string, (base: RawOpenPr) => RawOpenPr, Expected][] = [
   ['reviewed by the viewer, with a commit since, not requested', (pr) => reviewedAt(pr, older), { group: 'yourMove', flags: ['reReview'], reason: 'pushed' }],
   ['reviewed by the viewer, with a commit since, requested of a team only', (pr) => requested(reviewedAt(pr, older), team('platform-reviewers')), { group: 'yourMove', flags: ['reReview'], reason: 'pushed' }],
   ['reviewed by the viewer, with a commit since, and requested again', (pr) => requested(reviewedAt(pr, older), user(scenario.viewer)), { group: 'yourMove', flags: ['reReview', 'requestedOfYou'], reason: 'requested' }],
-  ['a draft, never reviewed and not requested', (pr) => ({ ...pr, isDraft: true }), { group: null, flags: [], reason: null }],
-  ['a draft requested of the viewer', (pr) => requested({ ...pr, isDraft: true }, user(scenario.viewer)), { group: null, flags: [], reason: null }],
+  ['a draft, never reviewed and not requested', (pr) => ({ ...pr, isDraft: true }), { group: 'drafts', flags: [], reason: null }],
+  ['a draft requested of the viewer', (pr) => requested({ ...pr, isDraft: true }, user(scenario.viewer)), { group: 'drafts', flags: ['requestedOfYou'], reason: null }],
 ]
 
 test('the pure group helper: only a request of the viewer\'s login, or a commit since the viewer\'s review, makes an unrequested, unreviewed PR the viewer\'s move', async () => {
@@ -109,14 +109,15 @@ test('the real row builder: group, flags, tiles, the Status filter, notification
     const pr = make(base)
     const view = viewOf([pr])
     const row = rowOf(view, 4102)
-    if (expected.group === null) {
-      // others' drafts are hidden: no row, no tile, nothing queued
-      assert.equal(row, undefined, name)
+    assert.ok(row, name)
+    if (expected.group === 'drafts') {
+      // others' drafts are in Drafts: no tile, nothing queued, and only the Requested of you flag when it applies
+      assert.equal(row.group, 'drafts', name)
+      assert.deepEqual(row.flags.map((flag) => flag.kind), expected.flags, name)
       assert.deepEqual([view.tiles.yourMove, view.tiles.waitingOnAuthor], [0, 0], name)
       assert.deepEqual(queueOf(view, [pr]).items, [], name)
       continue
     }
-    assert.ok(row, name)
     assert.equal(row.group, expected.group, name)
     assert.deepEqual(row.flags.map((flag) => flag.kind), expected.flags, name)
     assert.deepEqual([view.tiles.yourMove, view.tiles.waitingOnAuthor], expected.group === 'yourMove' ? [1, 0] : [0, 1], name)

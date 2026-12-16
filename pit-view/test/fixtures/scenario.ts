@@ -41,7 +41,7 @@ export const openCases: Record<number, string> = {
   116: 'others; viewer commented on the head commit, nothing since, not requested; body has the no-ticket marker',
   114: 'bot (dependabot); branch name contains lodash-4, which the default Jira pattern matches',
   115: 'bot (renovate); only canceled checks: CI canceled · 2',
-  119: 'others; draft: hidden in v1',
+  119: 'others; draft: in Others\' Drafts',
   120: 'mine; approved but BEHIND: Waiting for user action group, stage approved, merge blocked with a Behind chip; pending Bot reviewer request',
   104: 'mine; no reviews, a user and a team requested: Waiting for user action group, merge needs review',
 }

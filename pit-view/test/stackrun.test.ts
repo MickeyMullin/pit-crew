@@ -68,10 +68,10 @@ const stackRequest = (number = 110): StartRequest => ({ repo: scenario.repo, num
 
 const ownRequest = (number: number): StartRequest => ({ repo: scenario.repo, number, command: 'review-pr', args: [String(number)], label: 'Review' })
 
-type SetupOptions = { config?: Partial<Config>, marks?: Record<number, Partial<RawOpenPr>>, reports?: Map<number, ReportInfo> }
+type SetupOptions = { config?: Partial<Config>, marks?: Record<number, Partial<RawOpenPr>>, reports?: Map<number, ReportInfo>, absent?: number[] }
 
-// the launcher, the line, and the poller wired as src/server.ts wires them, over the invented scenario; marks changes what GitHub answers about a PR, for this and every later read
-const setup = async ({ config = {}, marks = {}, reports = new Map() }: SetupOptions = {}) => {
+// the launcher, the line, and the poller wired as src/server.ts wires them, over the invented scenario; marks changes what GitHub answers about a PR, for this and every later read, and absent leaves PRs out of the open list until the test deletes them from the returned set
+const setup = async ({ config = {}, marks = {}, reports = new Map(), absent: absentList = [] }: SetupOptions = {}) => {
   const temp = await tempDir()
   const home = await realpath(temp.dir)
   await mkdir(join(home, 'agents', 'output'), { recursive: true })
@@ -81,6 +81,7 @@ const setup = async ({ config = {}, marks = {}, reports = new Map() }: SetupOpti
   const cache = openCache({ path: ':memory:', clock: time.clock })
   const settings: { current: Config } = { current: { ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit', ...config } }
   const answers = new Map<number, Partial<RawOpenPr> & { state?: RawPrState }>(Object.entries(marks).map(([number, patch]) => [Number(number), patch]))
+  const absent = new Set(absentList)
   const fixtures = fixtureRunner()
   // reads the test is holding open, each answered as GitHub stands when it is let go; refused PRs answer with an error
   const holds = new Set<{ matches: (args: string[]) => boolean, gate: Promise<void> }>()
@@ -106,6 +107,7 @@ const setup = async ({ config = {}, marks = {}, reports = new Map() }: SetupOpti
     if (args[1] !== 'graphql') return answer
     const body = JSON.parse(answer.stdout) as { data?: { repository?: { pullRequests?: { nodes: RawOpenPr[] }, pullRequest?: RawOpenPr | null } } }
     const repository = body.data?.repository
+    if (repository?.pullRequests != null) repository.pullRequests.nodes = repository.pullRequests.nodes.filter((node) => !absent.has(node.number))
     for (const node of repository?.pullRequests?.nodes ?? []) Object.assign(node, answers.get(node.number) ?? {})
     if (repository?.pullRequest != null) Object.assign(repository.pullRequest, answers.get(repository.pullRequest.number) ?? {})
     return ok(JSON.stringify(body))
@@ -197,7 +199,7 @@ const setup = async ({ config = {}, marks = {}, reports = new Map() }: SetupOpti
     const shows = (view: View): OpenRow[] => rowsOf(view).sort((a, b) => a.number - b.number)
     return async () => assert.deepEqual(shows(patches.slice(from).reduce((view, patch) => applyPatch(view, patch), loaded)), shows(await poller.view()), 'the open page shows what a reload would')
   }
-  return { home, time, cache, settings, answers, refused, holdPr, holdOpenPage, launch, patches, emits, writes, engine, poller, makeLauncher, rowOf, sent, flushed, openPage, cleanup }
+  return { home, time, cache, settings, answers, absent, refused, holdPr, holdOpenPage, launch, patches, emits, writes, engine, poller, makeLauncher, rowOf, sent, flushed, openPage, cleanup }
 }
 
 // a run row written directly, in the shape the launcher writes it
@@ -603,11 +605,11 @@ test('a PR only based on another PR\'s branch gets nothing: not above a marked s
   }
 })
 
-test('layers are followed through every open PR the cache holds, a hidden one included', async () => {
-  // #111 is a draft of someone else's, so its row is hidden, and it still joins #112 to the PR the run started from
+test('layers are followed through every open PR the cache holds, a draft in Others\' Drafts included', async () => {
+  // #111 is a draft of someone else's, so its row is in Others' Drafts, and it still joins #112 to the PR the run started from
   const h = await setup({ marks: { 111: { isDraft: true } } })
   try {
-    assert.equal(await h.rowOf(111), undefined)
+    assert.equal((await h.rowOf(111))?.group, 'drafts')
     seed(h.cache, 110, 'review-stack')
     assert.equal((await h.rowOf(112))!.agent?.state, 'running')
   } finally {
@@ -1065,8 +1067,8 @@ test('a cycle that sends a layer while a one-PR refresh is pending: the refresh,
 })
 
 test('a PR the refresh never saw on the board, sent by a cycle while the read was pending and then found merged, is removed by the refresh', async () => {
-  // #119 is a draft of someone else's, so its row is hidden when the refresh starts
-  const h = await setup()
+  // #119 is left out of the open list, so it has no row when the refresh starts
+  const h = await setup({ absent: [119] })
   try {
     const page = await h.openPage()
     assert.equal(await h.rowOf(119), undefined)
@@ -1074,7 +1076,7 @@ test('a PR the refresh never saw on the board, sent by a cycle while the read wa
     h.poller.refresh('manual')
     const releasePr = h.holdPr(119)
     const refresh = h.poller.refreshPr(119)
-    h.answers.set(119, { isDraft: false })
+    h.absent.delete(119)
     releasePage()
     await h.poller.idle()
     assert.ok(h.sent(119) !== undefined, 'the cycle put it on the board')

@@ -369,7 +369,7 @@ test('with GitHub unreachable the view still answers from the cache with the fai
     assert.equal(end.sync?.cycle?.state, 'failed')
     assert.match(end.sync?.cycle?.error ?? '', /error connecting/)
     // the end patch re-sends every row the cycle never reached, now stale
-    assert.equal(end.rows.length, before.counts.mine.open + before.counts.others.open)
+    assert.equal(end.rows.length, before.counts.mine.open + before.counts.others.open + before.counts.others.drafts)
     assert.ok(end.rows.every((row) => row.freshness.state === 'stale'))
 
     const { status, body: down } = await getJson<View>(`${h.base}/api/view`)

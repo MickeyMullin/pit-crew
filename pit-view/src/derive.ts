@@ -83,7 +83,7 @@ export type Flag =
   | { kind: 'reReview', label: string, count?: number, sinceSha?: string }
   | { kind: 'requestedOfYou', label: string }
 
-export type OtherGroup = 'yourMove' | 'readyToMerge' | 'waitingOnAuthor' | 'bots'
+export type OtherGroup = 'yourMove' | 'readyToMerge' | 'waitingOnAuthor' | 'bots' | 'drafts'
 export type OtherRow = PrBase & { section: 'others', group: OtherGroup, flags: Flag[] }
 
 export type MineGroup = 'changesRequested' | 'readyToMerge' | 'awaitingReview' | 'drafts'
@@ -150,7 +150,7 @@ export type Tiles = {
   closedPrevious: { count: number, merged: number, closed: number, label: string }
 }
 
-export type Counts = { mine: { open: number, drafts: number }, others: { open: number } }
+export type Counts = { mine: { open: number, drafts: number }, others: { open: number, drafts: number } }
 
 // everything a derivation reads besides the PRs themselves
 export type DeriveContext = {
@@ -540,10 +540,10 @@ const groupsAsReady = (merge: MergeState): boolean =>
 export const offersMerge = (pr: RawOpenPr, merge: MergeState, issues: readonly Issue[], primaryBase: boolean, author: MergeAuthor = 'viewer'): boolean =>
   mergeOfferedTo(author, { merge, group: author === 'viewer' ? mineGroupAndStage(pr, merge).group : author === 'bot' ? 'bots' : '', issues, primaryBase })
 
-// Others' groups, in precedence order; null means hidden (others' drafts in v1)
-export const otherGroup = (pr: RawOpenPr, issues: readonly Issue[], merge: MergeState, config: Config): OtherGroup | null => {
+// Others' groups, in precedence order. A bot's draft stays in Bots; any other draft is in Drafts whatever was requested of the viewer or reviewed by them, so it is never Your move and never qualifies for auto-review
+export const otherGroup = (pr: RawOpenPr, issues: readonly Issue[], merge: MergeState, config: Config): OtherGroup => {
   if (isBotLogin(pr.author?.login, config)) return 'bots'
-  if (pr.isDraft) return null
+  if (pr.isDraft) return 'drafts'
   if (groupsAsReady(merge)) return 'readyToMerge'
   const has = (kind: IssueKind): boolean => issues.some((issue) => issue.kind === kind)
   // Conflicts here is the chip's own old test, mergeable CONFLICTING: the Conflicts chip a DIRTY status raises, like Behind and Blocked by GitHub, moves no Others row
@@ -837,8 +837,8 @@ const prBase = (pr: RawOpenPr, ctx: DeriveContext, stacks: ReadonlyMap<number, S
   agent: ctx.agent?.(pr, stacks.get(pr.number) ?? null) ?? null,
 })
 
-// one open PR as a Mine or Others' row; null for rows hidden in v1 (others' drafts)
-export const deriveOpenRow = (pr: RawOpenPr, ctx: DeriveContext, stacks: ReadonlyMap<number, Stack>, defaultBranch: string | null = null, basedOn: ReadonlyMap<number, BasedOn> = new Map()): OpenRow | null => {
+// one open PR as a Mine or Others' row
+export const deriveOpenRow = (pr: RawOpenPr, ctx: DeriveContext, stacks: ReadonlyMap<number, Stack>, defaultBranch: string | null = null, basedOn: ReadonlyMap<number, BasedOn> = new Map()): OpenRow => {
   const issues = deriveIssues(pr)
   const merge = deriveMerge(pr, issues, isPrimaryBase(pr.baseRefName, defaultBranch))
   if (isMine(pr, ctx.config)) {
@@ -851,20 +851,22 @@ export const deriveOpenRow = (pr: RawOpenPr, ctx: DeriveContext, stacks: Readonl
     }
   }
   const group = otherGroup(pr, issues, merge, ctx.config)
-  if (group === null) return null
-  return { ...prBase(pr, ctx, stacks, basedOn, issues, merge, defaultBranch), section: 'others', group, flags: deriveFlags(pr, ctx.config) }
+  // a draft in Drafts keeps Requested of you but never takes Re-review, which asks for a review the author has not made ready
+  const flags = deriveFlags(pr, ctx.config).filter((flag) => group !== 'drafts' || flag.kind !== 'reReview')
+  return { ...prBase(pr, ctx, stacks, basedOn, issues, merge, defaultBranch), section: 'others', group, flags }
 }
 
 // every open PR, with the stacks GitHub marks and the based-on indications computed across all of them
 export const deriveOpenRows = (prs: readonly RawOpenPr[], defaultBranch: string | null, ctx: DeriveContext): OpenRow[] => {
   const stacks = deriveStacks(prs)
   const basedOn = deriveBasedOn(prs, defaultBranch, stacks)
-  return prs.map((pr) => deriveOpenRow(pr, ctx, stacks, defaultBranch, basedOn)).filter((row) => row !== null)
+  return prs.map((pr) => deriveOpenRow(pr, ctx, stacks, defaultBranch, basedOn))
 }
 
-// attention order. Others' Your move: Re-review first, then the rest of the group (the PRs only requested of the viewer), each oldest activity first, so the PR that has waited longest is on top. Every other group keeps Re-review, then Requested of you, then most recent activity first. Across groups, which only the flat list shows, tiers keep this a total order: Re-review in Your move, Re-review elsewhere, the rest of Your move, Requested of you elsewhere, everything else. Ties go to the higher number
+// attention order. Others' Your move: Re-review first, then the rest of the group (the PRs only requested of the viewer), each oldest activity first, so the PR that has waited longest is on top. Every other group keeps Re-review, then Requested of you, then most recent activity first. Across groups, which only the flat list shows, tiers keep this a total order: Re-review in Your move, Re-review elsewhere, the rest of Your move, Requested of you elsewhere, everything else, then Others' Drafts last (Requested of you first inside it). Ties go to the higher number
 const attentionTier = (row: OpenRow): number => {
   if (row.section !== 'others') return 4
+  if (row.group === 'drafts') return row.flags.some((flag) => flag.kind === 'requestedOfYou') ? 5 : 6
   const reReview = row.flags.some((flag) => flag.kind === 'reReview')
   if (row.group === 'yourMove') return reReview ? 0 : 2
   if (reReview) return 1
@@ -889,6 +891,7 @@ const otherGroups: Omit<Group<OtherGroup, OtherRow>, 'rows'>[] = [
   { key: 'readyToMerge', label: 'Ready to merge', sub: 'only the author can act', collapsible: false },
   { key: 'waitingOnAuthor', label: 'Waiting on author', sub: 'conflicts, changes requested, no push since your review, or not requested of you', collapsible: false },
   { key: 'bots', label: 'Bots', sub: 'dependency updates', collapsible: true },
+  { key: 'drafts', label: 'Drafts', sub: 'not ready for review', collapsible: true },
 ]
 
 // the bot group takes the bot's alias when only one bot appears
@@ -995,12 +998,14 @@ export const deriveTiles = (rows: readonly OpenRow[], closed: ClosedView): Tiles
   }
 }
 
-// "12 open · 4 drafts": open counts every row in the section, drafts included
+// "12 open · 4 drafts": Mine's open counts every row in the section, drafts included; Others' open leaves out its Drafts group, which is not waiting on anyone's review, while a bot's draft, in Bots, counts as open
 export const deriveCounts = (rows: readonly OpenRow[]): Counts => {
   const mine = rows.filter((row) => row.section === 'mine')
+  const others = rows.filter((row) => row.section === 'others')
+  const otherDrafts = others.filter((row) => row.group === 'drafts').length
   return {
     mine: { open: mine.length, drafts: mine.filter((row) => row.group === 'drafts').length },
-    others: { open: rows.length - mine.length },
+    others: { open: others.length - otherDrafts, drafts: otherDrafts },
   }
 }
 

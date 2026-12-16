@@ -307,6 +307,7 @@ const groupTone: Record<string, string> = {
   'others:readyToMerge': 'green',
   'others:waitingOnAuthor': 'gray',
   'others:bots': 'gray',
+  'others:drafts': 'gray',
 }
 
 const cellParts = <R>(columns: readonly Column<R>[], row: R, ctx: CellContext): Part[] =>
@@ -509,10 +510,12 @@ export const countText = (table: TableKey, view: View, range: ClosedRange): stri
   if (table === 'others') {
     const bots = view.others.groups.find((group) => group.key === 'bots')
     const botCount = bots?.rows.length ?? 0
-    const open = view.counts.others.open
-    if (bots === undefined || botCount === 0) return `${open} open`
+    // open leaves out Others' Drafts, which follow as their own count, as Mine's do
+    const { open, drafts } = view.counts.others
+    const draftText = drafts > 0 ? ` · ${plural(drafts, 'draft', 'drafts')}` : ''
+    if (bots === undefined || botCount === 0) return `${open} open${draftText}`
     const botLabel = bots.label === 'Bots' ? 'bots' : bots.label
-    return `${open} open · ${open - botCount} people's, ${botCount} ${botLabel}`
+    return `${open} open · ${open - botCount} people's, ${botCount} ${botLabel}${draftText}`
   }
   return closedTally(range.rows)
 }

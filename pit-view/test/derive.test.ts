@@ -72,7 +72,7 @@ const mine = async (number: number, overrides: Partial<DeriveContext> = {}): Pro
   return found as MineRow
 }
 
-test('every open PR lands in its section and group; others\' drafts are hidden', async () => {
+test('every open PR lands in its section and group; an Others\' draft is in Drafts', async () => {
   const placed = Object.fromEntries((await rows()).map((entry) => [entry.number, `${entry.section}/${entry.group}`]))
   assert.deepEqual(placed, {
     101: 'mine/changesRequested',
@@ -92,6 +92,7 @@ test('every open PR lands in its section and group; others\' drafts are hidden',
     118: 'others/waitingOnAuthor',
     114: 'others/bots',
     115: 'others/bots',
+    119: 'others/drafts',
   })
 })
 
@@ -769,7 +770,7 @@ test('tiles and counts agree with the tables', async () => {
     closedToday: 2,
     closedPrevious: { count: 6, merged: 4, closed: 2, label: 'Fri–Sun*' },
   })
-  assert.deepEqual(deriveCounts(all), { mine: { open: 5, drafts: 1 }, others: { open: 12 } })
+  assert.deepEqual(deriveCounts(all), { mine: { open: 5, drafts: 1 }, others: { open: 12, drafts: 1 } })
   const tuesday = deriveClosed(await closedPrs(), ctx({ clock: { now: () => Date.parse('2026-10-27T14:00:00Z') } }))
   assert.equal(deriveTiles(all, tuesday).closedPrevious.label, 'yesterday')
 })
@@ -786,6 +787,7 @@ test('groups keep display order, hold rows in attention order, and name a lone b
     // Requested of you first (#108), then newest activity first: #118 (Oct 26 13:50), #113 (10:05), #111 (09:14), #112 (Oct 24 14:58), #116 (13:00)
     ['waitingOnAuthor', 'Waiting on author', [108, 118, 113, 111, 112, 116]],
     ['bots', 'Bots', [114, 115]],
+    ['drafts', 'Drafts', [119]],
   ])
   assert.equal(others.groups.find((group) => group.key === 'yourMove')?.sub, 'requested of you or pushed since your review')
   assert.equal(others.groups.find((group) => group.key === 'waitingOnAuthor')?.sub, 'conflicts, changes requested, no push since your review, or not requested of you')
@@ -802,7 +804,7 @@ test('the derived view has the API shape, with injected freshness', async () => 
   assert.equal(view.now, scenario.now)
   assert.deepEqual(view.viewer, { login: 'vera-quill', alias: 'You', initials: 'VQ', color: '#1D4ED8', avatarUrl: null })
   const shown = [...view.mine.groups, ...view.others.groups].flatMap((group) => group.rows as OpenRow[])
-  assert.equal(shown.length, 17)
+  assert.equal(shown.length, 18)
   assert.deepEqual(find(shown, 113).freshness, { state: 'stale', fetchedAt: '2026-10-26T14:00:00Z' })
   const sample = find(shown, 110)
   assert.deepEqual(Object.keys(sample).sort(), [

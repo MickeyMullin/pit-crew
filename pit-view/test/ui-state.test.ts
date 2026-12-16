@@ -160,7 +160,7 @@ test('regrouping matches the server for every row set, and the bots label follow
   // every group stays present, empty or not, in display order
   const empty = regroup(server, [])
   assert.deepEqual(empty.mine.groups.map((group) => group.key), ['changesRequested', 'readyToMerge', 'awaitingReview', 'drafts'])
-  assert.deepEqual(empty.others.groups.map((group) => [group.key, group.rows.length]), [['yourMove', 0], ['readyToMerge', 0], ['waitingOnAuthor', 0], ['bots', 0]])
+  assert.deepEqual(empty.others.groups.map((group) => [group.key, group.rows.length]), [['yourMove', 0], ['readyToMerge', 0], ['waitingOnAuthor', 0], ['bots', 0], ['drafts', 0]])
 })
 
 test('a patch carries autoReview whole and the page replaces its own, and a patch without it leaves it alone', async () => {
@@ -344,7 +344,7 @@ test('the client regroups Your move in the server\'s order, whatever order the r
     move(4, '2026-10-21T10:00:00Z', 'reReview'), move(5, '2026-10-25T10:00:00Z', 'reReview', 'waitingOnAuthor'), move(6, '2026-10-24T10:00:00Z', null, 'waitingOnAuthor'),
   ]
   const regrouped = regroup(groupRows(rows), input)
-  assert.deepEqual(regrouped.others.groups.map((group) => group.rows.map((row) => row.number)), [[4, 2, 3, 1], [], [5, 6], []])
+  assert.deepEqual(regrouped.others.groups.map((group) => group.rows.map((row) => row.number)), [[4, 2, 3, 1], [], [5, 6], [], []])
   assert.deepEqual(regroup(groupRows(rows), [...input].reverse()), regrouped)
   assert.deepEqual(regrouped, groupRows(input))
 })

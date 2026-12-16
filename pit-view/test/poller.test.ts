@@ -90,7 +90,7 @@ const harness = ({ runner = scriptedRunner(), config = {}, home = nowhere }: Har
   return { time, cache, patches, views, settings, poller, runner }
 }
 
-const visibleRows = 17
+const visibleRows = 18
 
 const viewRows = (view: View): Map<number, OpenRow> => {
   const rows: OpenRow[] = [...view.mine.groups.flatMap((group) => group.rows), ...view.others.groups.flatMap((group) => group.rows)]
@@ -159,7 +159,7 @@ test('nothing runs at start, and no GitHub call happens while no client is activ
   assert.deepEqual(view.sync.ui, { activeClients: 0, nextCycleAt: null })
   assert.deepEqual(view.sync.sections.open, { state: 'loading', fetchedAt: null, error: null })
   assert.equal(view.closed.today.label, 'Today')
-  assert.deepEqual(view.counts, { mine: { open: 0, drafts: 0 }, others: { open: 0 } })
+  assert.deepEqual(view.counts, { mine: { open: 0, drafts: 0 }, others: { open: 0, drafts: 0 } })
 
   // a hidden page connects; nothing becomes active
   assert.equal(poller.setActive(0, false), null)
@@ -188,12 +188,13 @@ test('a client becoming active starts a cycle whose patches arrive in order and 
   assert.equal(start?.tiles, undefined)
   assert.deepEqual(start?.sync?.cycle, { id: 1, trigger: 'active', state: 'running', startedAt: scenario.now, finishedAt: null, error: null, errorKind: null, prsUpdated: 0, prsTotal: null })
 
-  // one patch per open page (9 PRs each, one of them a hidden draft), one for the closed search, one at the end
+  // one patch per open page (9 PRs each, one of them someone else's draft), one for the closed search, one at the end
   const pagePatches = rest.filter((patch) => patch.rows.length > 0 && patch.counts !== undefined && patch !== rest[rest.length - 1])
   assert.deepEqual(pagePatches.map((patch) => patch.rows.length + patch.removed.length), [9, 9])
   assert.ok(pagePatches.every((patch) => patch.rows.every((row) => row.freshness.state === 'current')))
-  // the hidden draft is removed rather than upserted
-  assert.deepEqual(pagePatches[1]?.removed, [119])
+  // someone else's draft is upserted into Others' Drafts, never removed
+  assert.deepEqual(pagePatches[1]?.removed, [])
+  assert.equal(pagePatches[1]?.rows.find((row) => row.number === 119)?.group, 'drafts')
   const closedPatch = rest.find((patch) => patch.closed !== null)
   assert.equal(closedPatch?.closed?.yesterday.label, 'Yesterday*')
   assert.ok((closedPatch?.closed?.today.rows.length ?? 0) > 0)
@@ -393,7 +394,7 @@ test('a cycle failing partway keeps reached rows current, marks the rest stale a
   const { time, poller, patches, views } = harness({ runner })
   poller.refresh('manual')
   await poller.idle()
-  const page2 = (await openPage2()).data.repository!.pullRequests.nodes.map((pr) => pr.number).filter((number) => number !== 119)
+  const page2 = (await openPage2()).data.repository!.pullRequests.nodes.map((pr) => pr.number)
 
   time.advance(10 * minute)
   runner.edits.failPage2 = 'Post "https://api.github.com/graphql": dial tcp: lookup api.github.com: no such host'
@@ -434,7 +435,7 @@ test('a cycle failing partway keeps reached rows current, marks the rest stale a
   assertConsecutive(patches)
 })
 
-test('PRs that leave the open list are removed when the cycle completes; a row turning hidden goes at its page', async () => {
+test('PRs that leave the open list are removed when the cycle completes; a row turning draft moves to Others\' Drafts at its page', async () => {
   const runner = scriptedRunner()
   const { poller, patches, views } = harness({ runner })
   poller.refresh('manual')
@@ -445,14 +446,16 @@ test('PRs that leave the open list are removed when the cycle completes; a row t
   poller.refresh('manual')
   await poller.idle()
   const cycle = patches.slice(from + 1)
-  const pagePatch = cycle.find((patch) => patch.removed.includes(113))
+  const pagePatch = cycle.find((patch) => patch.rows.some((row) => row.number === 113 && row.group === 'drafts'))
   assert.ok(pagePatch !== undefined && pagePatch.counts !== undefined)
+  assert.ok(!pagePatch.removed.includes(113))
   const end = cycle[cycle.length - 1]!
   assert.deepEqual(end.removed, [104])
   const view = await poller.view()
   assert.equal(viewRows(view).has(104), false)
-  assert.equal(viewRows(view).has(113), false)
-  assert.deepEqual(view.counts, { mine: { open: 4, drafts: 1 }, others: { open: 11 } })
+  assert.equal(viewRows(view).get(113)?.group, 'drafts')
+  // #113 leaves the open count for the drafts count, beside #119
+  assert.deepEqual(view.counts, { mine: { open: 4, drafts: 1 }, others: { open: 11, drafts: 2 } })
   assertCatchesUp(viewAt(views, from), patches, view)
 })
 

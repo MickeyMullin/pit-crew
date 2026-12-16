@@ -172,7 +172,7 @@ export type QueueItem =
   | { kind: 'dependabot', reason: 'dependabot', prs: number[], number?: never, retry?: never, headSha?: never }
 
 export type QueueInput = {
-  // the open rows the tick derived from the cache it just brought up to date, which qualify others' and own PRs; a PR missing here may still be open, since others' drafts are hidden
+  // the open rows the tick derived from the cache it just brought up to date, which qualify others' and own PRs (an Others' draft is a row in Drafts and never qualifies)
   rows: readonly OpenRow[]
   // every open PR in that cache, whatever the rows hide or however they group it; the sweep reads this
   openPrs: readonly RawOpenPr[]
@@ -300,8 +300,8 @@ export const sweepHoldOf = (sweeps: readonly AutoSweep[]): 'needsInput' | 'faile
   return sweepFailures(sweeps) >= 2 ? 'failedTwice' : null
 }
 
-// the check before a queued run starts: a PR that left the open list closed and is dropped, and one still there, a draft included, runs and records the head it is at now, which may have moved. It moves that one run to the new head and asks for no other, so it never gives a PR a second live run. A queued self-review whose PR has since been marked ready no longer qualifies and is dropped as ready, and a queued review of a human's PR in Others that is no longer the viewer's turn by request and review (isViewersTurn: not requested of the viewer's login, and never reviewed by them or reviewed at its head) is dropped as notRequested, as when the request it was queued on is removed before it starts; neither is a start tried. A Re-review, commits since the viewer's latest review, still starts whatever was requested, and nothing else in its group is read again here: a PR that took conflicts or a change request while it waited starts as before. A bot's PR, Dependabot's included, and the viewer's own are not read by that rule, as otherGroup does not read it for them. A run already started is not recalled
-export type Recheck = { action: 'start', headSha: string | null } | { action: 'drop', note: 'closed' | 'ready' | 'notRequested' }
+// the check before a queued run starts: a PR that left the open list closed and is dropped, and one still there, an own draft included, runs and records the head it is at now, which may have moved. It moves that one run to the new head and asks for no other, so it never gives a PR a second live run. A queued self-review whose PR has since been marked ready no longer qualifies and is dropped as ready, a queued review of a human's PR in Others that has since been converted to a draft is dropped as draft, since Others' Drafts never qualify, and a queued review of a human's PR in Others that is no longer the viewer's turn by request and review (isViewersTurn: not requested of the viewer's login, and never reviewed by them or reviewed at its head) is dropped as notRequested, as when the request it was queued on is removed before it starts; neither is a start tried. A Re-review, commits since the viewer's latest review, still starts whatever was requested, and nothing else in its group is read again here: a PR that took conflicts or a change request while it waited starts as before. A bot's PR, Dependabot's included, and the viewer's own are not read by that rule, as otherGroup does not read it for them. A run already started is not recalled
+export type Recheck = { action: 'start', headSha: string | null } | { action: 'drop', note: 'closed' | 'ready' | 'draft' | 'notRequested' }
 
 export const recheckQueued = (item: QueueItem, openPrs: readonly RawOpenPr[], config: Config): Recheck => {
   if (item.kind === 'dependabot') return { action: 'start', headSha: null }
@@ -309,6 +309,7 @@ export const recheckQueued = (item: QueueItem, openPrs: readonly RawOpenPr[], co
   if (pr === undefined) return { action: 'drop', note: 'closed' }
   if (item.kind === 'own' && !pr.isDraft) return { action: 'drop', note: 'ready' }
   const human = !isMine(pr, config) && !isBotLogin(pr.author?.login, config) && !isDependabot(pr)
+  if (item.kind === 'others' && human && pr.isDraft) return { action: 'drop', note: 'draft' }
   if (item.kind === 'others' && human && !isViewersTurn(pr, config.viewer)) return { action: 'drop', note: 'notRequested' }
   return { action: 'start', headSha: pr.headRefOid }
 }

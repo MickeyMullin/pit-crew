@@ -36,7 +36,7 @@ export type Settings = { density: Density, showAgentColumn: boolean, idleMinutes
 // this page's own state: none of it is part of the view, and only paused outlives a reload, idle
 // never; filters, sort, grouping and the active tile live in memory (Controls in filters.ts)
 export type UiState = Controls & {
-  // collapsible groups the viewer opened, as 'mine:drafts' and 'others:bots'
+  // collapsible groups the viewer opened, as 'mine:drafts', 'others:bots', and 'others:drafts'
   openGroups: Set<string>
   paused: boolean
   // no user activity for idleMinutes; the server counts the page as not active
