@@ -633,9 +633,8 @@ const notPostedWords: Readonly<Record<string, string>> = {
 // an auto-review whose own post GitHub refused (postRefused): the post failed and nothing reached GitHub
 const refusedWords = { fact: 'nothing: the post failed and the report was not posted', column: 'Post failed: the report was not posted' } as const
 
-// whether an auto-review's own post was refused by GitHub, a client copy of the server's postRefused: a finished review that reads ghFailed, posted nothing, and has no post from Pit View begun on it
-export const postRefused = (run: Pick<RunView, 'status' | 'origin' | 'result' | 'postAttemptedAt'>): boolean =>
-  run.status === 'done' && run.origin === 'auto' && run.postAttemptedAt === null && run.result?.schema === 'pit-crew/review-result@1' && run.result.notPostedReason === 'ghFailed' && run.result.posted === null
+// whether an auto-review's own post was refused by GitHub, as the server decided it: the page never reads the error itself
+const postRefused = (run: Pick<RunView, 'postRefused'>): boolean => run.postRefused === true
 
 export type Fact = { label: string, value: string, href: string | null }
 

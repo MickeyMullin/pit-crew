@@ -6672,6 +6672,43 @@ test('an auto-review whose own post GitHub refused offers its stored report, as 
   assert.equal(agentCell(hold.pr, config, hold.row, undefined).storedOffer?.ci, ciStateOf(hold.pr))
 })
 
+test('a ghFailed report is offered only when the error the worker recorded shows GitHub refused the post, by the post guard\'s own rule', async () => {
+  const config = baseConfig()
+  const offered = async (error: string | null): Promise<{ offer: unknown, refused: boolean, posted: unknown }> => {
+    const { pr, row } = await storedRow({ notPostedReason: 'ghFailed', error }, allowedToPost)
+    const cell = agentCell(pr, config, row, undefined)
+    return { offer: cell.storedOffer, refused: postRefused(row), posted: cell.result?.kind === 'review' ? cell.result.postRefused : null }
+  }
+  const refusals = [
+    'gh pr review --request-changes failed: GraphQL: Something went wrong while executing your query. (request id 0000:0000)',
+    'gh pr review 106 --approve failed: HTTP 422: Unprocessable Entity',
+    'gh: HTTP 401: Bad credentials',
+    'gh pr comment failed: API rate limit exceeded',
+  ]
+  for (const error of refusals) {
+    const seen = await offered(error)
+    assert.ok(seen.offer !== null, error)
+    assert.equal(seen.refused, true, error)
+    assert.equal(seen.posted, true, error)
+  }
+  // anything that does not show GitHub answering with a refusal may have landed: a timeout, a lost connection, a 5xx, words gh never says, or no error at all
+  const unknown = [
+    'gh pr review --request-changes timed out after 60s',
+    'gh pr comment failed: dial tcp 192.0.2.1:443: connection reset by peer',
+    'gh pr review failed: HTTP 502: Bad Gateway',
+    'gh pr review failed: HTTP 500: Internal Server Error',
+    'the post did not go through',
+    '',
+    null,
+  ]
+  for (const error of unknown) {
+    const seen = await offered(error)
+    assert.equal(seen.offer, null, String(error))
+    assert.equal(seen.refused, false, String(error))
+    assert.equal(seen.posted, undefined, String(error))
+  }
+})
+
 test('a refused post\'s report whose head moved is offered with the confirmation that names both heads, Post anyway, and a fresh review', async () => {
   const config = baseConfig()
   const reviewed = '0123456789abcdef0123456789abcdef01234567'

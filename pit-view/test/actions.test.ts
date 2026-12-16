@@ -3603,6 +3603,30 @@ test('a refused post\'s report whose mark is on offers nothing, refuses the clic
   }
 })
 
+test('an auto-review whose own post failed with an error that does not show a refusal offers nothing, refuses the click with no gh call, and reads as a post that may have landed', async () => {
+  for (const error of ['gh pr review --request-changes failed: Post "https://api.github.com/graphql": net/http: request canceled (Client.Timeout exceeded)', 'gh pr review failed: HTTP 502: Bad Gateway', null]) {
+    const h = await setup({ config: { ...withClone, autoReview: { ...defaultAutoReview(), post: { others: true, dependabot: false } } }, runner: ghWorld({ bodies: [] }) })
+    try {
+      const { id, sha } = await storedRun(h, { posting: true, result: { ...refusedResult, error } })
+      assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null, String(error))
+      const row = (await rowOf(h, 106))!
+      const agent = row.agent!
+      assert.equal(agent.storedOffer, null, String(error))
+      assert.equal(agent.text, 'Changes requested · post failed', String(error))
+      assert.equal((await postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))).status, 422, String(error))
+      assert.deepEqual(postsOf(h.runner), [], String(error))
+      const runs = await runsOf(h)
+      assert.equal(runs.find((entry) => entry.id === id)?.postRefused, undefined, String(error))
+      assert.equal(autoRunRows(runs).find((entry) => entry.id === id)?.posted, 'Post failed', String(error))
+      const model = JSON.stringify(drawerModel({ row, open: true, runs: { state: 'ready', items: runs }, reports: { state: 'ready', items: [] }, confirm: null }))
+      assert.match(model, /unknown: the post failed and may have landed/, String(error))
+      assert.doesNotMatch(model, /the report was not posted/, String(error))
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
 test('a refused post\'s report posted from Pit View keeps its button when GitHub refuses again, and loses it when the post may have landed', async () => {
   const refused = await setup({ config: withClone, runner: ghWorld({ writeError: 'HTTP 403: Resource not accessible' }) })
   try {
