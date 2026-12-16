@@ -659,12 +659,16 @@ export const commentHeadLines = 20
 const reviewedLine = /^\s*(?:[*_#-]+\s*)?Reviewed commit:/
 // a code fence as Markdown reads one: three or more backticks or tildes, indented at most three spaces, and the rest of the line
 const fenceLine = /^ {0,3}(`{3,}|~{3,})(.*)$/
-const quotedLine = /^ {0,3}>/
+// a quote marker, or several nested, and the text after them
+const quoteMarkers = /^(?: {0,3}> ?)+/
+// a line that starts a block of its own, so it ends a quoted paragraph rather than continuing it: a heading, a list item, a thematic break, or a fence
+const interruptLine = /^ {0,3}(?:#{1,6}(?:\s|$)|[-*+]\s|1[.)]\s|(?:[-*_][ \t]*){3,}$|```|~~~)/
 
-// the SHA on the first Reviewed commit line among a comment's first commentHeadLines lines, null when there is none or that line names no SHA. A line in a quoted block or a fenced code block is someone else's text, not the comment's own, so it is never that line: a quote runs from a > line to the next blank line, its unmarked lines included, as Markdown continues a quoted paragraph, and a fence closes only on a fence of its own character at least as long with nothing after it. A later Reviewed commit line never stands in for the first. Only the head is split off, so a long body is not split whole
+// the SHA on the first Reviewed commit line in a comment's first commentHeadLines lines, null when there is none or that line names no SHA; quoted and fenced text is never the comment's own (section 10 of DESIGN.md, The viewer's posts on GitHub)
 export const commentReviewedCommit = (body: string): string | null => {
   let fence: string | null = null
-  let quoted = false
+  // a quoted paragraph is open, so an unmarked line that starts no block of its own continues it
+  let quotedParagraph = false
   let start = 0
   for (let read = 0; read < commentHeadLines && start <= body.length; read += 1) {
     const end = body.indexOf('\n', start)
@@ -675,12 +679,17 @@ export const commentReviewedCommit = (body: string): string | null => {
       if (marker?.[1] !== undefined && marker[1][0] === fence[0] && marker[1].length >= fence.length && (marker[2] ?? '').trim() === '') fence = null
       continue
     }
-    if (line.trim() === '') {
-      quoted = false
+    const quote = quoteMarkers.exec(line)
+    if (quote !== null) {
+      quotedParagraph = line.slice(quote[0].length).trim() !== ''
       continue
     }
-    if (quotedLine.test(line)) quoted = true
-    if (quoted) continue
+    if (line.trim() === '') {
+      quotedParagraph = false
+      continue
+    }
+    if (quotedParagraph && !interruptLine.test(line)) continue
+    quotedParagraph = false
     // a backtick fence's info string holds no backtick, so a line like that is inline code, not a fence
     if (marker?.[1] !== undefined && !(marker[1][0] === '`' && (marker[2] ?? '').includes('`'))) {
       fence = marker[1]

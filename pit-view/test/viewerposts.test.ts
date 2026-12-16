@@ -82,6 +82,14 @@ test('a Reviewed commit line inside a quoted block or a fenced code block is not
   // a quoted paragraph's unmarked lines are still the quote, up to the blank line that ends it
   assert.equal(commentReviewedCommit('> Previous report:\nReviewed commit: `main` @ `c0ffee1`'), null)
   assert.equal(commentReviewedCommit('> Previous report:\nReviewed commit: `main` @ `c0ffee1`\n\nReviewed commit: `main` @ `feed000`'), 'feed000')
+  // an empty quoted line or a block that interrupts the paragraph ends it, so the comment's own line after it counts
+  assert.equal(commentReviewedCommit('> Earlier review\n>\nReviewed commit: `main` @ `feed000`'), 'feed000')
+  assert.equal(commentReviewedCommit('> Earlier review\n## Reviewed commit: `main` @ `feed000`'), 'feed000')
+  assert.equal(commentReviewedCommit('> Earlier review\n- Reviewed commit: `main` @ `feed000`'), 'feed000')
+  // emphasis does not interrupt, so a bold line right after a quote is still the quote
+  assert.equal(commentReviewedCommit('> Earlier review\n**Reviewed commit:** `main` @ `c0ffee1`'), null)
+  // nested quote markers are a quote too
+  assert.equal(commentReviewedCommit('> > Reviewed commit: `main` @ `c0ffee1`'), null)
   // a fence closes only on a fence of its own character at least as long: a tilde fence or a shorter one inside does not close it
   assert.equal(commentReviewedCommit('```\n~~~\nReviewed commit: `main` @ `c0ffee1`\n```'), null)
   assert.equal(commentReviewedCommit('````\n```\nReviewed commit: `main` @ `c0ffee1`\n````'), null)
