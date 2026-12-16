@@ -178,7 +178,7 @@ export type SweepChanges = RunChanges &{ rowReports?: Record<string, SweepRowRep
 
 // one scheduler tick (section 10 of DESIGN.md, Recording). state and finishedAt are null while it runs; interrupted is a tick the server stopped under or that failed on its own, and the rest are the spec's reasons to skip
 export type TickState = 'ran' | 'skipped'
-export type TickSkip = 'identityMismatch' | 'noClone' | 'fetchFailed' | 'dailyLimit' | 'interrupted'
+export type TickSkip = 'identityMismatch' | 'githubUnreachable' | 'noClone' | 'fetchFailed' | 'dailyLimit' | 'interrupted'
 export type Tick = {
   id: number
   repo: string

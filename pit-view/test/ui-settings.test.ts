@@ -1104,8 +1104,14 @@ test('the Now line reads the saved settings and the scheduler\'s view in the hea
   assert.equal(line({}, posting).meta, '3 of 10 runs started today \u00b7 posts other people\'s PRs and Dependabot sweeps as @vera-quill \u00b7 as of 2:31 PM')
   assert.equal(line({}, { ...posting, post: { others: true, dependabot: false } }, '').meta, '3 of 10 runs started today \u00b7 posts other people\'s PRs as the account gh is signed in as \u00b7 as of 2:31 PM')
   // a skip is amber and names what to fix
-  const skipped = (skipReason: 'identityMismatch' | 'noClone' | 'dailyLimit') => line({ state: 'blocked', lastTick: { at: '2026-10-30T14:30:00Z', state: 'skipped', skipReason, queued: null } })
+  const skipped = (skipReason: 'identityMismatch' | 'githubUnreachable' | 'noClone' | 'dailyLimit') => line({ state: 'blocked', lastTick: { at: '2026-10-30T14:30:00Z', state: 'skipped', skipReason, queued: null } })
   assert.deepEqual(skipped('identityMismatch'), { tone: 'warn', text: 'Skipped: gh login differs from viewer', meta: '3 of 10 runs started today \u00b7 posting off \u00b7 as of 2:31 PM', fix: 'Every check skips until gh is signed in as @vera-quill.' })
+  // a check that could not reach GitHub names neither a different login nor an account to post as, whatever the posting switches
+  const unreachable = { tone: 'warn', text: 'Skipped: GitHub could not be reached', meta: '3 of 10 runs started today \u00b7 as of 2:31 PM', fix: 'Nothing starts until a check reaches GitHub again.' }
+  assert.deepEqual(skipped('githubUnreachable'), unreachable)
+  assert.deepEqual(line({ state: 'blocked', lastTick: { at: '2026-10-30T14:30:00Z', state: 'skipped', skipReason: 'githubUnreachable', queued: null } }, posting), unreachable)
+  // a real mismatch keeps naming the account it posts as
+  assert.equal(line({ state: 'blocked', lastTick: { at: '2026-10-30T14:30:00Z', state: 'skipped', skipReason: 'identityMismatch', queued: null } }, posting).meta, '3 of 10 runs started today \u00b7 posts other people\'s PRs and Dependabot sweeps as @vera-quill \u00b7 as of 2:31 PM')
   assert.equal(skipped('noClone').text, 'Skipped: no usable clone folder')
   assert.equal(skipped('noClone').fix, 'Set the Clone folder in Agent.')
   assert.equal(skipped('dailyLimit').text, 'Skipped: daily limit reached')

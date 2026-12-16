@@ -13,6 +13,7 @@ export type Indicator = { text: string, tone: 'normal' | 'warn' }
 // why a tick did not run, in the owner's words
 export const skipWords: Readonly<Record<TickSkip, string>> = {
   identityMismatch: 'gh login differs from viewer',
+  githubUnreachable: 'GitHub could not be reached',
   noClone: 'no usable clone folder',
   fetchFailed: 'GitHub fetch failed',
   dailyLimit: 'daily limit reached',

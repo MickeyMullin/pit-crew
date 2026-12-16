@@ -91,7 +91,7 @@ type World = {
   time: FakeTime
   launch: FakeLaunch
   git: ReturnType<typeof fakeGit>
-  gh: { login: string | null, failCycle: boolean, hold: Promise<void> | null, holdUser: Promise<void> | null, calls: string[][] }
+  gh: { login: string | null, unreachable: boolean, failCycle: boolean, hold: Promise<void> | null, holdUser: Promise<void> | null, calls: string[][] }
   home: string
   clone: string
   worktrees: string
@@ -136,10 +136,12 @@ const setup = async ({ auto = {}, config = {}, now = insideHours, noKey = false,
   const launch = fakeLaunch()
   launch.deps.git = git.runner
   const base = fixtureRunner()
-  const gh = { login: scenario.viewer as string | null, failCycle: false, hold: null as Promise<void> | null, holdUser: null as Promise<void> | null, calls: [] as string[][] }
+  const gh = { login: scenario.viewer as string | null, unreachable: false, failCycle: false, hold: null as Promise<void> | null, holdUser: null as Promise<void> | null, calls: [] as string[][] }
   const runner: Runner = async (args, options) => {
     gh.calls.push(args)
     if (args[0] === 'api' && args[1] === 'user' && gh.holdUser !== null) await gh.holdUser
+    // the account lookup as gh answers it with the network down: it never touches GitHub
+    if (args[0] === 'api' && args[1] === 'user' && gh.unreachable) return failed('error connecting to api.github.com')
     if (args[0] === 'api' && args[1] === 'user') return gh.login === null ? failed('gh: not logged in') : ok(`${gh.login}\n`)
     if (args[0] === 'api' && args[1] === 'graphql' && gh.hold !== null) await gh.hold
     if (args[0] === 'api' && args[1] === 'graphql' && gh.failCycle) return failed('HTTP 502: Bad Gateway')
@@ -328,7 +330,7 @@ test('pages opening, pausing, and going idle never start, stop, or move a tick',
 
 // the tick's checks
 
-test('a gh login that differs from the viewer skips the tick as identityMismatch, and so does a gh that cannot answer; nothing starts until they match', async () => {
+test('a gh login that differs from the viewer skips the tick as identityMismatch, and so does a gh signed in as nobody; nothing starts until they match', async () => {
   const world = await setup()
   try {
     world.gh.login = 'somebody-else'
@@ -344,6 +346,34 @@ test('a gh login that differs from the viewer skips the tick as identityMismatch
     assert.deepEqual(world.git.verbs('worktree', 'add'), [])
     // letter case does not matter, as in the launcher's own check
     world.gh.login = scenario.viewer.toUpperCase()
+    await tick(world)
+    assert.equal(ticks(world)[0]?.state, 'ran')
+    assert.equal(world.launch.children.length, 1)
+  } finally {
+    await world.cleanup()
+  }
+})
+
+
+test('a gh that cannot reach GitHub to look up its account skips the tick as githubUnreachable, not identityMismatch; nothing starts until a tick confirms the login', async () => {
+  const world = await setup()
+  try {
+    world.gh.unreachable = true
+    await tick(world)
+    assert.equal(ticks(world)[0]?.state, 'skipped')
+    assert.equal(ticks(world)[0]?.skipReason, 'githubUnreachable')
+    assert.equal(ticks(world)[0]?.qualified, null)
+    assert.equal(world.server.scheduler.view()?.state, 'blocked')
+    assert.equal(world.server.scheduler.view()?.lastTick?.skipReason, 'githubUnreachable')
+    assert.equal(world.launch.children.length, 0)
+    assert.deepEqual(world.git.verbs('worktree', 'add'), [])
+    // the network comes back with a different account in use: the next tick tells the two apart
+    world.gh.unreachable = false
+    world.gh.login = 'somebody-else'
+    await tick(world)
+    assert.equal(ticks(world)[0]?.skipReason, 'identityMismatch')
+    assert.equal(world.launch.children.length, 0)
+    world.gh.login = scenario.viewer
     await tick(world)
     assert.equal(ticks(world)[0]?.state, 'ran')
     assert.equal(world.launch.children.length, 1)
@@ -2708,8 +2738,8 @@ test('a run ending and a config save during a tick start nothing until that tick
   }
 })
 
-test('after a tick that skipped as identityMismatch or noClone, and a trigger that arrived during it, a run ending starts nothing', async () => {
-  for (const reason of ['identityMismatch', 'noClone'] as const) {
+test('after a tick that skipped as identityMismatch, githubUnreachable, or noClone, and a trigger that arrived during it, a run ending starts nothing', async () => {
+  for (const reason of ['identityMismatch', 'githubUnreachable', 'noClone'] as const) {
     const world = await setup({ auto: { concurrency: 1 }, config: { maxConcurrentReviews: 3 } })
     try {
       await tick(world)
@@ -2717,6 +2747,7 @@ test('after a tick that skipped as identityMismatch or noClone, and a trigger th
       assert.ok(line.length >= 2)
       const first = running(world)[0]!
       if (reason === 'identityMismatch') world.gh.login = 'somebody-else'
+      else if (reason === 'githubUnreachable') world.gh.unreachable = true
       else world.git.state.remotes = null
       const release = holdUserCheck(world)
       world.time.advance(15 * minute)
@@ -2940,8 +2971,8 @@ test('a between-ticks drain that finds a tick has begun and already ended withou
   }
 })
 
-test('a between-ticks drain suspended in a start, when a tick begins and skips as identityMismatch or noClone and the problem then clears, starts no further row: only a successful tick lifts the block', async () => {
-  for (const reason of ['identityMismatch', 'noClone'] as const) {
+test('a between-ticks drain suspended in a start, when a tick begins and skips as identityMismatch, githubUnreachable, or noClone and the problem then clears, starts no further row: only a successful tick lifts the block', async () => {
+  for (const reason of ['identityMismatch', 'githubUnreachable', 'noClone'] as const) {
     const world = await setup({ asked: unaskedOthers, auto: { concurrency: 2 }, config: { maxConcurrentReviews: 5 } })
     try {
       await tick(world)
@@ -2959,12 +2990,14 @@ test('a between-ticks drain suspended in a start, when a tick begins and skips a
       // a tick begins while the start waits, and records the blocking skip
       const remotes = world.git.state.remotes
       if (reason === 'identityMismatch') world.gh.login = 'somebody-else'
+      else if (reason === 'githubUnreachable') world.gh.unreachable = true
       else world.git.state.remotes = null
       world.time.advance(15 * minute)
       await waitFor(() => ticks(world).length === 2 && ticks(world)[0]?.finishedAt !== null)
       assert.equal(ticks(world)[0]?.skipReason, reason)
       // the problem was transient: the launcher's own checks would now succeed
       world.gh.login = scenario.viewer
+      world.gh.unreachable = false
       world.git.state.remotes = remotes
       const children = world.launch.children.length
       world.git.state.holdAdd = null
