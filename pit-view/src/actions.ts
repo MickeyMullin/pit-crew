@@ -6,7 +6,7 @@ import { isHeadNotOnRecord } from './cache.ts'
 import type { Config } from './config.ts'
 import { deriveIssues, deriveMerge, isBotLogin, isPrimaryBase, offersMerge } from './derive.ts'
 import type { MergeAuthor } from '../public/mergeoffer.ts'
-import { GhError, GhTimeoutError, refusedByGitHubText, WriteIdentityError } from './github.ts'
+import { GhError, GhTimeoutError, WriteIdentityError } from './github.ts'
 import type { Gh, GhErrorKind, RawOpenPr, WriteLimits } from './github.ts'
 import { currentOffers, isHttpUrl, offersFix, postArgs, relevancyCheckOf, stackRunCover } from './launcher.ts'
 import type { Posted, PostForm, PostGuard, RunView, SweepOffer, UpdateAction } from './launcher.ts'
@@ -266,7 +266,8 @@ export const reviewedHead = (lines: string, viewer: string, headSha: string): bo
   })
 
 // GitHub answered and refused, so nothing landed; a lost connection, a 5xx, or anything else gh says leaves the post's fate unknown
-const refusedByGitHub = (error: unknown): boolean => error instanceof GhError && refusedByGitHubText(error.kind, error.stderr)
+const refusedByGitHub = (error: unknown): boolean =>
+  error instanceof GhError && error.kind !== 'network' && (error.kind === 'auth' || error.kind === 'rateLimit' || /HTTP 4\d\d|GraphQL:/.test(error.stderr))
 
 // how long the post path waits for gh: a read (the token, the account lookup, a read before the write) and the write itself. Applied to the post only; every other gh call keeps the runner's own behavior
 export const postReadDeadlineMs = 30_000

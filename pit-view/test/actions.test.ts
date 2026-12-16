@@ -3603,24 +3603,20 @@ test('a refused post\'s report whose mark is on offers nothing, refuses the clic
   }
 })
 
-test('an auto-review whose own post failed with an error that does not show a refusal offers nothing, refuses the click with no gh call, and reads as a post that may have landed', async () => {
-  for (const error of ['gh pr review --request-changes failed: Post "https://api.github.com/graphql": net/http: request canceled (Client.Timeout exceeded)', 'gh pr review failed: HTTP 502: Bad Gateway', null]) {
+test('an auto-review whose own post failed is offered by its mark, with missing or differently worded error text too, and the click posts it once', async () => {
+  for (const error of [null, 'gh pr review --request-chan', 'the post did not go through']) {
     const h = await setup({ config: { ...withClone, autoReview: { ...defaultAutoReview(), post: { others: true, dependabot: false } } }, runner: ghWorld({ bodies: [] }) })
     try {
       const { id, sha } = await storedRun(h, { posting: true, result: { ...refusedResult, error } })
       assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null, String(error))
-      const row = (await rowOf(h, 106))!
-      const agent = row.agent!
-      assert.equal(agent.storedOffer, null, String(error))
-      assert.equal(agent.text, 'Changes requested · post failed', String(error))
-      assert.equal((await postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))).status, 422, String(error))
-      assert.deepEqual(postsOf(h.runner), [], String(error))
+      const agent = (await rowOf(h, 106))!.agent!
+      assert.equal(agent.storedOffer?.runId, id, String(error))
       const runs = await runsOf(h)
-      assert.equal(runs.find((entry) => entry.id === id)?.postRefused, undefined, String(error))
-      assert.equal(autoRunRows(runs).find((entry) => entry.id === id)?.posted, 'Post failed', String(error))
-      const model = JSON.stringify(drawerModel({ row, open: true, runs: { state: 'ready', items: runs }, reports: { state: 'ready', items: [] }, confirm: null }))
-      assert.match(model, /unknown: the post failed and may have landed/, String(error))
-      assert.doesNotMatch(model, /the report was not posted/, String(error))
+      assert.equal(runs.find((entry) => entry.id === id)?.postRefused, true, String(error))
+      assert.equal(autoRunRows(runs).find((entry) => entry.id === id)?.posted, 'Post failed: the report was not posted', String(error))
+      assert.equal((await postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))).status, 200, String(error))
+      assert.equal((await postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))).status, 422, String(error))
+      assert.equal(postsOf(h.runner).length, 1, String(error))
     } finally {
       await h.cleanup()
     }

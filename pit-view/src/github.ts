@@ -463,13 +463,6 @@ const classify = (stderr: string): GhErrorKind => {
 
 const firstLine = (text: string): string => text.trim().split('\n')[0] ?? ''
 
-// whether gh's error says GitHub answered and refused, so nothing landed: an authentication or rate-limit failure, an HTTP 4xx, or a GraphQL error, never a network failure. A lost connection, a timeout, a 5xx, or anything else gh says leaves the outcome unknown. kind is the error's own kind, which classify gave it from the same text unless the caller knew better
-export const refusedByGitHubText = (kind: GhErrorKind, stderr: string): boolean =>
-  kind !== 'network' && (kind === 'auth' || kind === 'rateLimit' || /HTTP 4\d\d|GraphQL:/.test(stderr))
-
-// the same reading of an error a worker recorded in words, such as a review's own failed post, which has no kind of its own: the text is classified as gh's stderr is
-export const refusedByGitHubWords = (text: string): boolean => refusedByGitHubText(classify(text), text)
-
 export type Gh = {
   // runs gh with the cached token, refreshing it once on a 401
   run: (args: string[]) => Promise<string>
