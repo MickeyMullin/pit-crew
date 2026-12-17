@@ -63,7 +63,12 @@ const audit: Record<string, boolean> = {
   runNow: true,
   configSave: true,
   signOut: false,
+  intakePost: false,
+  registerPatch: false,
 }
+
+// the writes a write token may call: the intake's, which write to the work store and never to GitHub
+const bearerWrites = ['intakePost', 'registerPatch']
 
 test('the audit: every POST, PUT, PATCH, and DELETE route is classified, and exactly these write to GitHub and take no token', () => {
   const writes = routeTable.filter((entry) => entry.method !== 'GET')
@@ -76,8 +81,8 @@ test('the audit: every POST, PUT, PATCH, and DELETE route is classified, and exa
   assert.deepEqual(routeTable.filter((entry) => entry.writesGithub).map((entry) => entry.id).sort(), [...githubWrites].sort())
   for (const entry of routeTable) {
     if (entry.writesGithub) assert.equal(entry.bearer, 'none', `${entry.method} ${entry.path}`)
-    // in A1 no existing write takes a bearer token: every one stays the page's
-    if (entry.scope === 'write') assert.equal(entry.bearer, 'none', `${entry.method} ${entry.path}`)
+    // no write that was there before the intake takes a bearer token: every one stays the page's
+    if (entry.scope === 'write') assert.equal(entry.bearer, bearerWrites.includes(entry.id) ? 'write' : 'none', `${entry.method} ${entry.path}`)
   }
 })
 

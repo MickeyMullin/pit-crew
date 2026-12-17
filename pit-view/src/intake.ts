@@ -1,0 +1,463 @@
+// src/intake.ts
+// intake and the register (section 16 of DESIGN.md): a pit-view/intake@1 batch checked as plain data, its lines numbered for good in the work store, its ranking and ticket snapshot stored beside them, and the reads the API answers from. Nothing in a batch is run or obeyed: every string is stored as given and handed back as JSON
+import { createHash } from 'node:crypto'
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+import type { Clock } from './config.ts'
+
+export const intakeSchema = 'pit-view/intake@1'
+export const sourceKinds = ['meeting', 'sow', 'jira', 'research', 'planner'] as const
+export type SourceKind = typeof sourceKinds[number]
+
+// a batch that is not a pit-view/intake@1 batch, a line that does not exist, or a request that cannot be applied: the message says which and where, and nothing was written
+export class IntakeError extends Error {
+  override name = 'IntakeError'
+  status: number
+  constructor (message: string, status = 400) {
+    super(message)
+    this.status = status
+  }
+}
+
+export type IntakeItem = {
+  key: string
+  number: number | null
+  // each field below is absent when the item leaves it out, which keeps what the line holds; null clears it
+  text?: string | null
+  owner?: string | null
+  askedBy?: string | null
+  due?: string | null
+  status?: string | null
+  verdict?: string | null
+  evidence?: string | null
+  sourceUrl?: string | null
+  group?: string | null
+  detail?: string | null
+  weeks?: string | null
+  tickets?: string[]
+  prs?: number[]
+}
+
+export type IntakeTicket = { key: string, summary: string | null, status: string | null, statusCategory: string | null, assignee: string | null, parent: string | null, url: string | null, updated: string | null }
+
+export type IntakeBatch = {
+  source: { kind: SourceKind, id: string, title: string | null, url: string | null, date: string | null }
+  window: { from: string | null, to: string | null }
+  items: IntakeItem[]
+  today: { key: string | null, number: number | null, why: string | null }[] | null
+  tickets: IntakeTicket[]
+}
+
+// what a batch answers: its id, whether it was a repeat, every item's key with its number, and which numbers it added and which it updated
+export type BatchResult = { batch: number, repeat: boolean, numbers: Record<string, number>, added: number[], updated: number[], tickets: number }
+
+export type RegisterLine = {
+  number: number
+  sourceKind: string
+  key: string
+  text: string | null
+  owner: string | null
+  askedBy: string | null
+  due: string | null
+  status: string | null
+  verdict: string | null
+  evidence: string | null
+  sourceUrl: string | null
+  group: string | null
+  detail: string | null
+  weeks: string | null
+  tickets: string[]
+  prs: number[]
+  firstBatch: number | null
+  lastBatch: number | null
+  dismissedAt: string | null
+  dismissedWhy: string | null
+  dismissedBy: string | null
+}
+
+export type BatchSummary = { id: number, sourceKind: string, sourceId: string, title: string | null, url: string | null, windowFrom: string | null, windowTo: string | null, receivedAt: string | null, actor: string | null, payloadSha: string, items: number, numbers: Record<string, number> }
+
+export type StoredTicket = IntakeTicket & { fetchedAt: string | null, source: string | null }
+
+export type RegisterFilter = { source?: string, status?: string, dismissed?: boolean }
+
+export type Intake = {
+  // stores a batch, or answers the stored result of the same one; actor is who sent it: a token's name, page, or inbox
+  importBatch: (body: unknown, actor: string) => BatchResult
+  listBatches: (limit: number) => BatchSummary[]
+  register: (filter: RegisterFilter) => { lines: RegisterLine[], today: { batch: number, items: { rank: number, number: number, why: string | null }[] } | null }
+  patchLine: (number: number, body: unknown, actor: string) => RegisterLine
+  tickets: () => StoredTicket[]
+}
+
+const maxKey = 200
+const maxText = 20_000
+const maxItems = 5_000
+const maxList = 100
+
+type Fields = Record<string, unknown>
+
+const isObject = (value: unknown): value is Fields => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+// an object with no key beyond those named, or the error naming the first that is not
+const objectAt = (value: unknown, where: string, allowed: readonly string[]): Fields => {
+  if (!isObject(value)) throw new IntakeError(`${where} must be an object`)
+  const extra = Object.keys(value).find((key) => !allowed.includes(key))
+  if (extra !== undefined) throw new IntakeError(`${where} has a field this schema does not know: ${JSON.stringify(extra.slice(0, maxKey))}`)
+  return value
+}
+
+const stringAt = (value: unknown, where: string, max = maxText): string => {
+  if (typeof value !== 'string') throw new IntakeError(`${where} must be a string`)
+  if (value.length > max) throw new IntakeError(`${where} is longer than ${max} characters`)
+  return value
+}
+
+const keyAt = (value: unknown, where: string): string => {
+  const key = stringAt(value, where, maxKey)
+  if (key.trim() === '') throw new IntakeError(`${where} must not be empty`)
+  return key
+}
+
+const optionalString = (value: unknown, where: string, max = maxText): string | null => value === undefined || value === null ? null : stringAt(value, where, max)
+
+// a link the page may later render: http or https, and nothing else, so no javascript: or data: address is ever stored
+const urlAt = (value: unknown, where: string): string | null => {
+  const text = optionalString(value, where, 2_000)
+  if (text === null) return null
+  let parsed: URL
+  try {
+    parsed = new URL(text)
+  } catch {
+    throw new IntakeError(`${where} is not a URL`)
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new IntakeError(`${where} must be an http or https URL`)
+  return text
+}
+
+const numberAt = (value: unknown, where: string): number | null => {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new IntakeError(`${where} must be a positive whole number or null`)
+  return value
+}
+
+const listAt = <T>(value: unknown, where: string, each: (item: unknown, at: string) => T, max: number): T[] => {
+  if (!Array.isArray(value)) throw new IntakeError(`${where} must be a list`)
+  if (value.length > max) throw new IntakeError(`${where} has more than ${max} entries`)
+  return value.map((item, index) => each(item, `${where}[${index}]`))
+}
+
+const itemFields = ['key', 'number', 'text', 'owner', 'askedBy', 'due', 'status', 'verdict', 'evidence', 'sourceUrl', 'group', 'detail', 'weeks', 'tickets', 'prs'] as const
+const textFields = ['text', 'owner', 'askedBy', 'due', 'status', 'verdict', 'evidence', 'group', 'detail'] as const
+
+const parseItem = (value: unknown, where: string): IntakeItem => {
+  const raw = objectAt(value, where, itemFields)
+  const item: IntakeItem = { key: keyAt(raw.key, `${where}.key`), number: numberAt(raw.number, `${where}.number`) }
+  for (const field of textFields) {
+    if (field in raw) item[field] = optionalString(raw[field], `${where}.${field}`)
+  }
+  if ('sourceUrl' in raw) item.sourceUrl = urlAt(raw.sourceUrl, `${where}.sourceUrl`)
+  if ('weeks' in raw) {
+    // a sheet's Week(s) cell is text such as 3-4, or a bare number
+    item.weeks = typeof raw.weeks === 'number' && Number.isFinite(raw.weeks) ? String(raw.weeks) : optionalString(raw.weeks, `${where}.weeks`, maxKey)
+  }
+  if ('tickets' in raw) item.tickets = raw.tickets === null ? [] : listAt(raw.tickets, `${where}.tickets`, (key, at) => keyAt(key, at), maxList)
+  if ('prs' in raw) {
+    item.prs = raw.prs === null ? [] : listAt(raw.prs, `${where}.prs`, (number, at) => {
+      const parsed = numberAt(number, at)
+      if (parsed === null) throw new IntakeError(`${at} must be a PR number`)
+      return parsed
+    }, maxList)
+  }
+  return item
+}
+
+const parseTicket = (value: unknown, where: string): IntakeTicket => {
+  const raw = objectAt(value, where, ['key', 'summary', 'status', 'statusCategory', 'assignee', 'parent', 'url', 'updated'])
+  return {
+    key: keyAt(raw.key, `${where}.key`),
+    summary: optionalString(raw.summary, `${where}.summary`),
+    status: optionalString(raw.status, `${where}.status`, maxKey),
+    statusCategory: optionalString(raw.statusCategory, `${where}.statusCategory`, maxKey),
+    assignee: optionalString(raw.assignee, `${where}.assignee`, maxKey),
+    parent: raw.parent === undefined || raw.parent === null ? null : keyAt(raw.parent, `${where}.parent`),
+    url: urlAt(raw.url, `${where}.url`),
+    updated: optionalString(raw.updated, `${where}.updated`, maxKey),
+  }
+}
+
+// a pit-view/intake@1 batch, checked field by field; anything else is refused whole with the path of the first problem
+export const parseBatch = (body: unknown): IntakeBatch => {
+  const raw = objectAt(body, 'the batch', ['schema', 'source', 'window', 'items', 'today', 'tickets'])
+  if (raw.schema !== intakeSchema) throw new IntakeError(`the batch's schema must be ${JSON.stringify(intakeSchema)}`)
+  const source = objectAt(raw.source, 'source', ['kind', 'id', 'title', 'url', 'date'])
+  if (!sourceKinds.includes(source.kind as SourceKind)) throw new IntakeError(`source.kind must be one of ${sourceKinds.join(', ')}`)
+  const window = raw.window === undefined || raw.window === null ? {} : objectAt(raw.window, 'window', ['from', 'to'])
+  const items = raw.items === undefined ? [] : listAt(raw.items, 'items', parseItem, maxItems)
+  const keys = new Set<string>()
+  const numbers = new Set<number>()
+  items.forEach((item, index) => {
+    if (keys.has(item.key)) throw new IntakeError(`items[${index}].key repeats a key earlier in the batch`)
+    keys.add(item.key)
+    if (item.number !== null && numbers.has(item.number)) throw new IntakeError(`items[${index}].number repeats a number earlier in the batch`)
+    if (item.number !== null) numbers.add(item.number)
+  })
+  const today = raw.today === undefined || raw.today === null ? null : listAt(raw.today, 'today', (entry, where) => {
+    const fields = objectAt(entry, where, ['key', 'number', 'why'])
+    const key = fields.key === undefined || fields.key === null ? null : keyAt(fields.key, `${where}.key`)
+    const number = numberAt(fields.number, `${where}.number`)
+    if (key === null && number === null) throw new IntakeError(`${where} must name a key or a number`)
+    return { key, number, why: optionalString(fields.why, `${where}.why`) }
+  }, maxItems)
+  const tickets = raw.tickets === undefined || raw.tickets === null ? [] : listAt(raw.tickets, 'tickets', parseTicket, maxItems)
+  const ticketKeys = new Set<string>()
+  tickets.forEach((ticket, index) => {
+    if (ticketKeys.has(ticket.key)) throw new IntakeError(`tickets[${index}].key repeats a ticket earlier in the batch`)
+    ticketKeys.add(ticket.key)
+  })
+  return {
+    source: { kind: source.kind as SourceKind, id: keyAt(source.id, 'source.id'), title: optionalString(source.title, 'source.title'), url: urlAt(source.url, 'source.url'), date: optionalString(source.date, 'source.date', maxKey) },
+    window: { from: optionalString(window.from, 'window.from', maxKey), to: optionalString(window.to, 'window.to', maxKey) },
+    items,
+    today,
+    tickets,
+  }
+}
+
+// JSON with every object's keys in order, so the same batch hashes the same however its keys were ordered or spaced
+const canonical = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
+  if (isObject(value)) return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`
+  return JSON.stringify(value)
+}
+
+export const payloadShaOf = (body: unknown): string => createHash('sha256').update(canonical(body)).digest('hex')
+
+const columnOf: Record<typeof textFields[number] | 'sourceUrl' | 'weeks', string> = {
+  text: 'text',
+  owner: 'owner',
+  askedBy: 'asked_by',
+  due: 'due',
+  status: 'status',
+  verdict: 'verdict',
+  evidence: 'evidence',
+  sourceUrl: 'source_url',
+  group: 'group_name',
+  detail: 'detail',
+  weeks: 'weeks',
+}
+
+const text = (value: unknown): string | null => value === null || value === undefined ? null : String(value)
+const integer = (value: unknown): number | null => value === null || value === undefined ? null : Number(value)
+
+const jsonList = <T>(value: unknown): T[] => {
+  if (typeof value !== 'string') return []
+  try {
+    const parsed = JSON.parse(value) as unknown
+    return Array.isArray(parsed) ? parsed as T[] : []
+  } catch {
+    return []
+  }
+}
+
+const lineOf = (row: Fields): RegisterLine => ({
+  number: Number(row.number),
+  sourceKind: String(row.source_kind),
+  key: String(row.ext_key),
+  text: text(row.text),
+  owner: text(row.owner),
+  askedBy: text(row.asked_by),
+  due: text(row.due),
+  status: text(row.status),
+  verdict: text(row.verdict),
+  evidence: text(row.evidence),
+  sourceUrl: text(row.source_url),
+  group: text(row.group_name),
+  detail: text(row.detail),
+  weeks: text(row.weeks),
+  tickets: jsonList<string>(row.tickets),
+  prs: jsonList<number>(row.prs),
+  firstBatch: integer(row.first_batch),
+  lastBatch: integer(row.last_batch),
+  dismissedAt: text(row.dismissed_at),
+  dismissedWhy: text(row.dismissed_why),
+  dismissedBy: text(row.dismissed_by),
+})
+
+const transaction = <T>(db: DatabaseSync, work: () => T): T => {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const result = work()
+    db.exec('COMMIT')
+    return result
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+// the item's fields that were given, as columns and values
+const assignments = (item: IntakeItem): [string, SQLInputValue][] => {
+  const pairs: [string, SQLInputValue][] = []
+  for (const field of [...textFields, 'sourceUrl', 'weeks'] as const) {
+    const value = item[field]
+    if (value !== undefined) pairs.push([columnOf[field], value])
+  }
+  if (item.tickets !== undefined) pairs.push(['tickets', JSON.stringify(item.tickets)])
+  if (item.prs !== undefined) pairs.push(['prs', JSON.stringify(item.prs)])
+  return pairs
+}
+
+export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): Intake => {
+  const byNumber = db.prepare('SELECT * FROM register WHERE number = ?')
+  const byKey = db.prepare('SELECT * FROM register WHERE source_kind = ? AND ext_key = ?')
+  const repeatOf = db.prepare('SELECT id, result FROM intake_batches WHERE source_kind = ? AND source_id = ? AND payload_sha = ?')
+
+  const updateLine = (number: number, item: IntakeItem, batch: number): void => {
+    const pairs = assignments(item)
+    pairs.push(['last_batch', batch])
+    db.prepare(`UPDATE register SET ${pairs.map(([column]) => `${column} = ?`).join(', ')} WHERE number = ?`).run(...pairs.map(([, value]) => value), number)
+  }
+
+  // a new line under the number given, or under the next number the store has never assigned when none is
+  const insertLine = (kind: SourceKind, item: IntakeItem, batch: number, sourceUrl: string | null): number => {
+    const pairs = assignments(item)
+    if (item.sourceUrl === undefined && sourceUrl !== null) pairs.push(['source_url', sourceUrl])
+    if (item.status === undefined) pairs.push(['status', 'open'])
+    pairs.push(['source_kind', kind], ['ext_key', item.key], ['first_batch', batch], ['last_batch', batch])
+    if (item.number !== null) pairs.push(['number', item.number])
+    const result = db.prepare(`INSERT INTO register (${pairs.map(([column]) => column).join(', ')}) VALUES (${pairs.map(() => '?').join(', ')})`).run(...pairs.map(([, value]) => value))
+    return Number(result.lastInsertRowid)
+  }
+
+  const importBatch = (body: unknown, actor: string): BatchResult => {
+    const batch = parseBatch(body)
+    const sha = payloadShaOf(body)
+    const { kind } = batch.source
+    return transaction(db, () => {
+      const seen = repeatOf.get(kind, batch.source.id, sha)
+      if (seen !== undefined) return { ...JSON.parse(String(seen.result)) as Omit<BatchResult, 'repeat'>, repeat: true }
+      const receivedAt = new Date(clock.now()).toISOString()
+      const inserted = db.prepare('INSERT INTO intake_batches (source_kind, source_id, title, url, window_from, window_to, received_at, actor, payload_sha, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(kind, batch.source.id, batch.source.title, batch.source.url, batch.window.from, batch.window.to, receivedAt, actor, sha, JSON.stringify(body))
+      const id = Number(inserted.lastInsertRowid)
+      const numbers: Record<string, number> = {}
+      const added: number[] = []
+      const updated: number[] = []
+      batch.items.forEach((item, index) => {
+        const keyed = byKey.get(kind, item.key)
+        let number: number
+        if (item.number !== null) {
+          // the number decides the line; the key must not name a different one of this source
+          if (keyed !== undefined && Number(keyed.number) !== item.number) throw new IntakeError(`items[${index}] names number ${item.number}, but its key is line ${Number(keyed.number)}`)
+          if (byNumber.get(item.number) !== undefined) {
+            updateLine(item.number, item, id)
+            updated.push(item.number)
+            number = item.number
+          } else {
+            number = insertLine(kind, item, id, batch.source.url)
+            added.push(number)
+          }
+        } else if (keyed !== undefined) {
+          number = Number(keyed.number)
+          updateLine(number, item, id)
+          updated.push(number)
+        } else {
+          number = insertLine(kind, item, id, batch.source.url)
+          added.push(number)
+        }
+        numbers[item.key] = number
+      })
+      if (batch.today !== null) {
+        const rank = db.prepare('INSERT INTO today (batch_id, rank, number, why) VALUES (?, ?, ?, ?)')
+        batch.today.forEach((entry, index) => {
+          const number = entry.number ?? (entry.key === null ? undefined : numbers[entry.key] ?? integer(byKey.get(kind, entry.key)?.number) ?? undefined)
+          if (number === undefined || byNumber.get(number) === undefined) throw new IntakeError(`today[${index}] names no line in the register or in this batch`)
+          rank.run(id, index + 1, number, entry.why)
+        })
+      }
+      // the snapshot of each ticket named, replaced whole
+      const ticket = db.prepare('INSERT OR REPLACE INTO tickets (key, summary, status, status_category, assignee, parent_key, url, updated, fetched_at, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      for (const entry of batch.tickets) ticket.run(entry.key, entry.summary, entry.status, entry.statusCategory, entry.assignee, entry.parent, entry.url, entry.updated, receivedAt, kind)
+      const result = { batch: id, numbers, added, updated, tickets: batch.tickets.length }
+      db.prepare('UPDATE intake_batches SET result = ? WHERE id = ?').run(JSON.stringify(result), id)
+      return { ...result, repeat: false }
+    })
+  }
+
+  const listBatches = (limit: number): BatchSummary[] => db.prepare('SELECT id, source_kind, source_id, title, url, window_from, window_to, received_at, actor, payload_sha, result FROM intake_batches ORDER BY id DESC LIMIT ?').all(limit).map((row) => {
+    const result = JSON.parse(String(row.result ?? '{}')) as Partial<BatchResult>
+    return {
+      id: Number(row.id),
+      sourceKind: String(row.source_kind),
+      sourceId: String(row.source_id),
+      title: text(row.title),
+      url: text(row.url),
+      windowFrom: text(row.window_from),
+      windowTo: text(row.window_to),
+      receivedAt: text(row.received_at),
+      actor: text(row.actor),
+      payloadSha: String(row.payload_sha),
+      items: Object.keys(result.numbers ?? {}).length,
+      numbers: result.numbers ?? {},
+    }
+  })
+
+  const register: Intake['register'] = (filter) => {
+    const where: string[] = []
+    const values: SQLInputValue[] = []
+    if (filter.source !== undefined) {
+      where.push('source_kind = ?')
+      values.push(filter.source)
+    }
+    if (filter.status !== undefined) {
+      where.push('status = ?')
+      values.push(filter.status)
+    }
+    if (filter.dismissed !== undefined) where.push(filter.dismissed ? 'dismissed_at IS NOT NULL' : 'dismissed_at IS NULL')
+    const lines = db.prepare(`SELECT * FROM register${where.length === 0 ? '' : ` WHERE ${where.join(' AND ')}`} ORDER BY number`).all(...values).map(lineOf)
+    // the ranking of the newest batch that sent one
+    const newest = db.prepare('SELECT MAX(batch_id) AS batch FROM today').get()?.batch
+    const today = newest === null || newest === undefined ? null : {
+      batch: Number(newest),
+      items: db.prepare('SELECT rank, number, why FROM today WHERE batch_id = ? ORDER BY rank').all(newest).map((row) => ({ rank: Number(row.rank), number: Number(row.number), why: text(row.why) })),
+    }
+    return { lines, today }
+  }
+
+  // dismiss a line with why, or take the dismissal back; the status may be set beside either
+  const patchLine = (number: number, body: unknown, actor: string): RegisterLine => {
+    const raw = objectAt(body, 'the body', ['dismissed', 'why', 'status'])
+    if (raw.dismissed !== undefined && typeof raw.dismissed !== 'boolean') throw new IntakeError('dismissed must be true or false')
+    if (raw.why !== undefined && raw.dismissed !== true) throw new IntakeError('why goes with dismissed: true')
+    const why = optionalString(raw.why, 'why')
+    const status = raw.status === undefined ? undefined : optionalString(raw.status, 'status', maxKey)
+    if (raw.dismissed === undefined && status === undefined) throw new IntakeError('send dismissed, status, or both')
+    return transaction(db, () => {
+      const row = byNumber.get(number)
+      if (row === undefined) throw new IntakeError(`register line ${number} does not exist`, 404)
+      if (raw.dismissed === true) {
+        // a line already dismissed keeps when it was; the reason and who can be restated
+        db.prepare('UPDATE register SET dismissed_at = COALESCE(dismissed_at, ?), dismissed_why = ?, dismissed_by = ? WHERE number = ?').run(new Date(clock.now()).toISOString(), why, actor, number)
+      } else if (raw.dismissed === false) {
+        db.prepare('UPDATE register SET dismissed_at = NULL, dismissed_why = NULL, dismissed_by = NULL WHERE number = ?').run(number)
+      }
+      if (status !== undefined) db.prepare('UPDATE register SET status = ? WHERE number = ?').run(status, number)
+      return lineOf(byNumber.get(number) as Fields)
+    })
+  }
+
+  const tickets = (): StoredTicket[] => db.prepare('SELECT * FROM tickets ORDER BY key').all().map((row) => ({
+    key: String(row.key),
+    summary: text(row.summary),
+    status: text(row.status),
+    statusCategory: text(row.status_category),
+    assignee: text(row.assignee),
+    parent: text(row.parent_key),
+    url: text(row.url),
+    updated: text(row.updated),
+    fetchedAt: text(row.fetched_at),
+    source: text(row.source),
+  }))
+
+  return { importBatch, listBatches, register, patchLine, tickets }
+}

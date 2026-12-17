@@ -53,6 +53,12 @@ import type { OAuthEndpoints } from './signin.ts'
 import { createSweepMemory, sweepRequest, sweepView } from './sweeps.ts'
 import type { SweepMemory } from './sweeps.ts'
 import { createTokenStore, tokensFileName } from './tokens.ts'
+import { importInbox, inboxDir } from './inbox.ts'
+import { openIntake } from './intake.ts'
+import type { Intake } from './intake.ts'
+import { intakeHandlers } from './intakeroutes.ts'
+import { openWorkStore } from './workstore.ts'
+import type { WorkStore } from './workstore.ts'
 import type { Run, Session, Sweep } from './cache.ts'
 
 export const defaultPort = 4791
@@ -152,6 +158,8 @@ export type PitServer = {
   autoLog: AutoReviewLog | null
   // the stored reports, in the cache file too (section 10 of DESIGN.md, Report storage)
   reports: ReportStore
+  // the intake over work.sqlite (section 16 of DESIGN.md); null when the work store could not be opened, which the server logs and its intake routes answer with 503
+  intake: Intake | null
   // the token this start injected into its pages
   token: string
   // closes the streams, fails a running cycle, stops watching runs (which keep going), stops
@@ -456,6 +464,27 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     server.close()
     throw error
   }
+  // the durable work store beside the cache (section 13 of DESIGN.md). A store that cannot be opened (a later version, or not a work store) is logged and left as it is; the PR page works without it, and the intake's routes say it is not open
+  let workStore: WorkStore | null = null
+  let intake: Intake | null = null
+  try {
+    workStore = openWorkStore({ stateDir: options.stateDir })
+    intake = openIntake({ db: workStore.db, clock })
+  } catch (error) {
+    log(`work store: cannot open it: ${messageOf(error)}`)
+  }
+  // the inbox folder, imported at server start and at the start of every refresh cycle; one pass at a time, and a failure is logged and stops nothing
+  let inboxPass: Promise<void> | null = null
+  const importInboxNow = async (): Promise<void> => {
+    const store = intake
+    if (store === null) return
+    inboxPass ??= importInbox({ dir: inboxDir(options.stateDir), intake: store, log }).then(() => undefined, (error: unknown) => {
+      log(`inbox: cannot read ${tildePath(inboxDir(options.stateDir), home)}: ${messageOf(error)}`)
+    }).finally(() => {
+      inboxPass = null
+    })
+    await inboxPass
+  }
   // the log of what the scheduler decided, a table of its own in the cache file
   const autoLog = options.autoReviewLog === false ? null : openAutoReviewLog({ db: cache.db, clock })
   // what reached the notifier, a table of its own in the cache file too
@@ -549,6 +578,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // the start of every refresh cycle, before its first GitHub call: the reports folder is imported (section 10 of DESIGN.md, Report storage); then, only when gh's config named no account, the viewer is asked for at the first cycle, never at startup
     beforeCycle: async () => {
       await importReports()
+      await importInboxNow()
       if (effective().viewer !== '') return
       ghLogin = await fetchViewerLogin(gh)
       poller.identityChanged()
@@ -662,6 +692,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // at server start, before anything reads the stored reports: the folder is imported and the closing times follow the cache; local only, no GitHub call. No sweep runs here: the cached states may be stale, so a sweep the server was not running for waits for the first finished cycle
   await importReports()
+  await importInboxNow()
   try {
     syncReportStates(effective().repo, [])
   } catch (error) {
@@ -1367,6 +1398,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     signIn: (req, res) => startSignIn(req, res),
     signInCallback: (req, res, url) => finishSignIn(req, res, url),
     signOut: (req, res) => signOut(req, res),
+    ...intakeHandlers({ intake: () => intake, readJson, json }),
   }
   const extraHandlers = new Map((options.extraRoutes ?? []).map((route) => [route.entry.id, route.handle]))
   const handlerOf = (entry: RouteEntry): Handler => (handlers as Record<string, Handler>)[entry.id] ?? extraHandlers.get(entry.id) ?? (() => {
@@ -1508,9 +1540,12 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     await engines
     notifications.close()
     cache.close()
+    // an inbox pass a cycle began finishes its file before the store closes under it
+    await inboxPass
+    workStore?.close()
   }
 
-  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, token, close }
+  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, intake, token, close }
 }
 
 export type Runtime = { instance: string, port: number, configPath: string, cachePath: string, stateDir: string }

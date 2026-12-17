@@ -18,7 +18,10 @@ export type WorkStoreOptions = {
 export class WorkStoreError extends Error {}
 
 // add one entry per version, in order; never edit or remove one that has shipped
-const migrationList: readonly Migration[] = []
+const migrationList: readonly Migration[] = [
+  // intake (section 16 of DESIGN.md): a line's optional group, acceptance text, weeks, ticket keys and PR numbers, and why and by whom it was dismissed; a batch's stored answer, so a repeat answers the same numbers; and the ranking read by batch
+  { from: 1, to: 2, sql: 'ALTER TABLE register ADD COLUMN group_name TEXT; ALTER TABLE register ADD COLUMN detail TEXT; ALTER TABLE register ADD COLUMN weeks TEXT; ALTER TABLE register ADD COLUMN tickets TEXT; ALTER TABLE register ADD COLUMN prs TEXT; ALTER TABLE register ADD COLUMN dismissed_why TEXT; ALTER TABLE register ADD COLUMN dismissed_by TEXT; ALTER TABLE intake_batches ADD COLUMN result TEXT; CREATE INDEX today_batch ON today (batch_id)' },
+]
 
 export const schemaVersion = 1 + migrationList.length
 

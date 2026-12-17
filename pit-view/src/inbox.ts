@@ -1,0 +1,114 @@
+// src/inbox.ts
+// the intake's second door (section 16 of DESIGN.md): a pit-view/intake@1 batch written as a .json file into the instance's inbox folder is imported at the next refresh cycle, as the API would import it, and moved to inbox/done/; one that is not a batch is moved to inbox/failed/ with the reason beside it
+import { constants } from 'node:fs'
+import { lstat, mkdir, open, readdir, rename, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { IntakeError } from './intake.ts'
+import type { BatchResult, Intake } from './intake.ts'
+
+// the same limit as a request's body
+export const maxInboxFile = 1024 * 1024
+// the actor a batch from the folder is recorded under
+export const inboxActor = 'inbox'
+
+export const inboxDir = (stateDir: string): string => join(stateDir, 'inbox')
+
+export type InboxOutcome = { name: string, outcome: 'imported', result: BatchResult } | { name: string, outcome: 'failed', reason: string } | { name: string, outcome: 'kept', reason: string }
+
+const exists = async (path: string): Promise<boolean> => {
+  try {
+    await lstat(path)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
+// a name in the folder that no earlier file took: name.json, then name-2.json, and so on
+const freeName = async (dir: string, name: string): Promise<string> => {
+  const stem = name.replace(/\.json$/, '')
+  for (let attempt = 1; ; attempt += 1) {
+    const candidate = attempt === 1 ? name : `${stem}-${attempt}.json`
+    if (!await exists(join(dir, candidate))) return candidate
+  }
+}
+
+const moveInto = async (dir: string, from: string, name: string): Promise<string> => {
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  const target = await freeName(dir, name)
+  await rename(from, join(dir, target))
+  return target
+}
+
+// the file's text, read through the descriptor that was checked: never through a symbolic link, never blocking on a FIFO, only a plain file of the owner's no larger than a request's body
+const readPlain = async (path: string): Promise<{ text: string } | { refused: string }> => {
+  let handle
+  try {
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ELOOP') return { refused: 'it is a symbolic link; write the file itself' }
+    throw error
+  }
+  try {
+    const info = await handle.stat()
+    const uid = process.getuid?.()
+    if (!info.isFile()) return { refused: 'it is not a plain file' }
+    if (uid !== undefined && info.uid !== uid) return { refused: 'it belongs to another user' }
+    if (info.size > maxInboxFile) return { refused: `it is larger than ${maxInboxFile} bytes` }
+    return { text: await handle.readFile('utf8') }
+  } finally {
+    await handle.close()
+  }
+}
+
+// one pass over the folder: every file whose name ends in .json and does not start with a dot, in name order. A writer that writes elsewhere first and renames into the folder is never read half-written. A file that cannot be read or stored for a reason of the store's or the disk's is kept, and tried again at the next pass
+export const importInbox = async ({ dir, intake, log }: { dir: string, intake: Intake, log: (line: string) => void }): Promise<InboxOutcome[]> => {
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  const names = (await readdir(dir)).filter((name) => name.endsWith('.json') && !name.startsWith('.')).sort()
+  const outcomes: InboxOutcome[] = []
+  for (const name of names) {
+    const path = join(dir, name)
+    try {
+      const read = await readPlain(path)
+      let failure: string | null = null
+      let result: BatchResult | null = null
+      if ('refused' in read) {
+        failure = read.refused
+      } else {
+        let body: unknown
+        try {
+          body = JSON.parse(read.text)
+        } catch {
+          failure = 'it is not valid JSON'
+        }
+        if (failure === null) {
+          try {
+            result = intake.importBatch(body, inboxActor)
+          } catch (error) {
+            if (!(error instanceof IntakeError)) throw error
+            failure = error.message
+          }
+        }
+      }
+      if (result !== null) {
+        const moved = await moveInto(join(dir, 'done'), path, name)
+        log(`inbox: imported ${name} as batch ${result.batch}${result.repeat ? ' (a repeat; nothing changed)' : ''}, moved to done/${moved}`)
+        outcomes.push({ name, outcome: 'imported', result })
+      } else {
+        const reason = failure ?? 'unknown'
+        const failed = join(dir, 'failed')
+        const moved = await moveInto(failed, path, name)
+        await writeFile(join(failed, `${moved}.error.txt`), `${reason}\n`, { mode: 0o600 })
+        log(`inbox: ${name} is not imported, moved to failed/${moved}: ${reason}`)
+        outcomes.push({ name, outcome: 'failed', reason })
+      }
+    } catch (error) {
+      const reason = (error as NodeJS.ErrnoException).code ?? (error instanceof Error ? error.message : String(error))
+      log(`inbox: ${name} is kept for the next pass: ${reason}`)
+      outcomes.push({ name, outcome: 'kept', reason })
+    }
+  }
+  return outcomes
+}

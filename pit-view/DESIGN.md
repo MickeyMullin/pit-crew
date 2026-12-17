@@ -127,6 +127,9 @@ pit-view/
     commands.ts          phase 2: whether the Claude commands Pit View starts are installed (section 8, Launching runs, Installed commands): the files read, and the refusal a missing one gives
     cache.ts             SQLite schema and access
     workstore.ts         the work store (section 13, Storage): its tables, its version, its migrations, and the backup before each
+    intake.ts            intake and the register (section 16): the pit-view/intake@1 check, the numbering, the ranking and the ticket snapshot, and the reads
+    intakeroutes.ts      the intake's routes, registered in server.ts by their table ids (section 16, Routes)
+    inbox.ts             the inbox folder: one pass that imports each batch file and moves it to done/ or failed/ (section 16, The inbox folder)
     derive.ts            every rule in section 5, pure functions
     workflows.ts         the Actions section's GitHub side: the read-only REST calls for the configured workflows' runs, the cached snapshot's shape and format version, and the check a cached snapshot passes before it is read
     workflowrows.ts      the Actions section's rows (section 5, Actions), pure: the latest run of each configured workflow, its latest success when one is wanted, and the empty states
@@ -175,6 +178,9 @@ pit-view/
     reportstore-server.test.ts   report storage through the real server: the import at start, which sweeps nothing, the import before a cycle's first GitHub call, the closing times and the sweep of the cycle's repository after it, a reopened PR kept, and a run's end through the real launcher
     cache.test.ts
     workstore.test.ts    the work store: its tables and file modes, each refusal, migrations and backups with invented rows, and its bytes through a cache rebuild
+    intake.test.ts       the intake over a real work store: a repeat that changes nothing, numbers never used twice, updates by number and by key, the ranking, the ticket snapshot, each refusal, and a dismissal
+    inbox.test.ts        the inbox folder: imported once and moved to done/, a repeat, name order and the names left alone, failed/ with the reason, and a file kept when the store fails
+    intake-server.test.ts   the intake's routes on a started server: a write token's batch and its actor, the refusals, the reads, a dismissal, the inbox at the next refresh cycle, and a work store that cannot be opened
     poller.test.ts
     clients.test.ts
     server.test.ts       HTTP on an ephemeral port, temp home, config and cache
@@ -1809,12 +1815,12 @@ The work store is `work.sqlite` in the instance's state folder, beside `cache.sq
 | `sessions` | `key` (`claude:<uuid>`), `provider`, `session_id`, `origin` (`discovered` or `pitview`), `entrypoint`, `cwd`, `repo`, `branch`, `title`, `pr_numbers`, `parent_key`, `run_id`, `first_at`, `last_at`, `file_path`, `file_size`, `file_mtime`, `scan_offset` | `key` |
 | `handoffs` | `id`, `repo`, `pr_number`, `dispatch_id`, `head_sha`, `session_key`, `kind` (`session` or `generated`), `path`, `sha256`, `created_at` | |
 | `attention` | `id`, `repo`, `pr_number`, `kind` (`conflict`, `ci`, `changesRequested`, `selfReview`, or `question`), `head_sha`, `source_ref`, `state` (`open`, `routed`, `fixed`, `skipped`, `needsYou`, or `gone`), `round`, `mode` (`resume`, `fork`, `handoff`, or `fresh`), `run_id`, `session_key`, `note`, `created_at`, `updated_at` | `repo`, `pr_number`, `kind`, `head_sha`, `source_ref` |
-| `intake_batches` | `id`, `source_kind`, `source_id`, `title`, `url`, `window_from`, `window_to`, `received_at`, `actor`, `payload_sha`, `payload` | `source_kind`, `source_id`, `payload_sha` |
-| `register` | `number`, `source_kind`, `ext_key`, `text`, `owner`, `asked_by`, `due`, `status`, `verdict`, `evidence`, `source_url`, `first_batch`, `last_batch`, `dismissed_at` | `source_kind`, `ext_key` |
-| `today` | `batch_id`, `rank`, `number`, `why` | |
+| `intake_batches` | `id`, `source_kind`, `source_id`, `title`, `url`, `window_from`, `window_to`, `received_at`, `actor`, `payload_sha`, `payload`, and from version 2 `result` | `source_kind`, `source_id`, `payload_sha` |
+| `register` | `number`, `source_kind`, `ext_key`, `text`, `owner`, `asked_by`, `due`, `status`, `verdict`, `evidence`, `source_url`, `first_batch`, `last_batch`, `dismissed_at`, and from version 2 `group_name`, `detail`, `weeks`, `tickets`, `prs`, `dismissed_why`, `dismissed_by` | `source_kind`, `ext_key` |
+| `today` | `batch_id`, `rank`, `number`, `why`; from version 2 indexed by `batch_id` (`today_batch`) | |
 | `tickets` | `key`, `summary`, `status`, `status_category`, `assignee`, `parent_key`, `url`, `updated`, `fetched_at`, `source` | `key` |
 
-Timestamps are ISO-8601 text, and `blockers`, `pr_numbers`, and `payload` are JSON text. Every column of a unique constraint is `NOT NULL`, since SQLite counts every NULL as distinct; `attention.source_ref` is the empty string when a record has no source. `register.number` is a line's permanent number: it is `AUTOINCREMENT`, so a number is never reused.
+Timestamps are ISO-8601 text, and `blockers`, `pr_numbers`, `payload`, `result`, and the register's `tickets` and `prs` are JSON text. Every column of a unique constraint is `NOT NULL`, since SQLite counts every NULL as distinct; `attention.source_ref` is the empty string when a record has no source. `register.number` is a line's permanent number: it is `AUTOINCREMENT`, so a number is never reused.
 
 - **Version**: the file's `PRAGMA user_version`, which changes in the same transaction as the schema and needs no table of its own. It is separate from the cache's version, which is a row of the cache's `meta` table. A new or empty file is given every table at the code's version, with no backup. A file at version 0 that already has tables is some other database, and is refused.
 - **Forward only**: a file from a later version is refused with an error naming both versions, and a file that is not a SQLite database is refused. Neither is written to, repaired, or deleted.
@@ -1822,6 +1828,8 @@ Timestamps are ISO-8601 text, and `blockers`, `pr_numbers`, and `payload` are JS
 - **Nothing is dropped**: a migration is rolled back unless every table, column, index, and `AUTOINCREMENT` counter that was there before it is still there, and every row reads the same through the columns it had.
 - **Backup**: before each migration, `VACUUM INTO` writes a copy of the database beside it as `work.sqlite.pre-v<N>.bak`, `N` the version being left, mode 0600 and synced to disk. An existing backup is never overwritten: the next is `work.sqlite.pre-v<N>-2.bak`, and so on. A migration whose backup cannot be written does not start. Old backups are never pruned automatically.
 - **Independent of the cache**: nothing in `src/cache.ts` reads, writes, or deletes the work store or its backups. A cache schema bump or rebuild drops tables inside `cache.sqlite` only, and removing the cache file leaves the work store as it is.
+- **Versions so far**: version 1 is the tables above without the columns marked version 2. Version 2 (section 16) is one additive SQL migration: the register's `group_name`, `detail`, `weeks`, `tickets`, `prs`, `dismissed_why`, and `dismissed_by`, the batch's `result`, and the `today_batch` index.
+- **In the server**: the server opens the store at start, after the cache, and closes it last. A store it cannot open (a later version, or a file that is not a work store) is logged as `work store: cannot open it: <why>` and left exactly as it is; the PR page works without it, and the routes that need it answer 503 with "the work store is not open; the server's log says why".
 
 ## 14. Sessions and the context rule
 
@@ -1878,6 +1886,82 @@ The totals both tools report are running totals that include the parent's earlie
 - A cold-cache turn on Codex.
 - Continuing a session while another process is writing to it.
 
+## 16. Intake and the register
+
+Meeting notes, the statement of work, Jira, research, and the planner arrive as JSON batches, through the API or through a folder, and become **register lines**: each one numbered once and for good, with its text, who asked, when it is due, and where it came from. The register is not a task store; a line is a source that later becomes a work item when it is promoted (a later task, with the Inbox tab). Everything here lives in the work store (section 13), never in the cache.
+
+### The batch
+
+`POST /api/intake/batches` takes one `pit-view/intake@1` batch:
+
+```json
+{
+  "schema": "pit-view/intake@1",
+  "source": { "kind": "meeting", "id": "standup-2026-12-16", "title": "Standup", "url": "https://notes.example.test/standup", "date": "2026-12-16" },
+  "window": { "from": "2026-12-15T15:12:00Z", "to": "2026-12-16T15:12:00Z" },
+  "items": [
+    { "key": "standup-2026-12-16/3", "number": null, "text": "Explain why the invented report shows two totals", "owner": "viewer", "askedBy": "Pat",
+      "due": "2026-12-17", "tickets": ["ABC-12"], "prs": [], "status": "open", "verdict": null, "evidence": null, "sourceUrl": "https://notes.example.test/standup#3",
+      "group": "Track A", "detail": "Acceptance text", "weeks": "3-4" }
+  ],
+  "today": [ { "key": "standup-2026-12-16/3", "why": "question from client staff, newest" } ],
+  "tickets": [ { "key": "ABC-12", "summary": "...", "status": "In Progress", "statusCategory": "indeterminate", "assignee": "viewer", "parent": null, "updated": "...", "url": "https://tickets.example.test/ABC-12" } ]
+}
+```
+
+- `schema` must be `pit-view/intake@1`. `source.kind` is `meeting`, `sow`, `jira`, `research`, or `planner`, and `source.id` is a non-empty string. `source.title`, `source.url`, `source.date`, `window`, `items`, `today`, and `tickets` may be left out.
+- An item needs `key` (1 to 200 characters). `number` is a positive whole number or null. Every other field is optional: `text`, `owner`, `askedBy`, `due`, `status`, `verdict`, `evidence`, `group`, and `detail` are strings or null; `sourceUrl` is an http or https URL or null; `weeks` is a string or a number (kept as text); `tickets` is a list of keys and `prs` a list of PR numbers.
+- The check is strict, so a typo is caught rather than lost: a field the schema does not know, at any level, refuses the whole batch, as do a wrong type, a repeated item key or number, a repeated ticket key, a URL that is not http or https (so no `javascript:` or `data:` address is ever stored), a text field over 20,000 characters, and more than 5,000 items or tickets. The answer is 400 with the path of the first problem (`items[3] has a field this schema does not know: "askedby"`), and nothing of the batch is written.
+
+### Numbering and updates
+
+A batch is applied in one transaction, item by item in order:
+
+- **An item with a `number` on file** updates that line, whatever its source. Its key is mapped to that number in the answer, and the line keeps its own key and source; this is how a `research` batch sets the verdict of a `meeting` line.
+- **An item with a `number` not on file** becomes a new line under that number. This is how the first import carries over the numbers of the review that came before the store: the next number continues after the highest one given.
+- **An item with no number** whose key is already on file for the batch's source kind updates that line. A new key gets the next number.
+- An item whose number and key name two different lines of the same source is refused, and the batch with it.
+- An update writes only the fields the item gives: a field left out keeps what the line holds, and a null clears it. `last_batch` becomes this batch. A new line with no `status` is `open`, and one with no `sourceUrl` takes the batch's `source.url`.
+- **Numbers are never used twice.** `register.number` is `AUTOINCREMENT` and no line is ever deleted, so a new key never gets a number that was ever assigned, a dismissed line's included. A batch that is refused partway is rolled back whole, the counter with it, so it spends no number.
+- `today`, when given, is the ranking: one row per entry, ranked in list order, each naming a `key` (this batch's, or one on file for its source kind) or a `number`; an entry that names no line refuses the batch. An absent or empty `today` leaves the ranking as it was. The register answers the ranking of the newest batch that sent one.
+- `tickets` replaces the stored snapshot of each key it names, whole (a field left out is stored as null), with `fetched_at` the batch's receipt time and `source` its kind. Tickets it does not name are left as they are.
+
+### Idempotency
+
+A batch is stored with the SHA-256 of its canonical JSON (every object's keys sorted, no spacing), so the same batch hashes the same however its keys are ordered or spaced. A batch whose source kind, source id, and hash are already on file changes nothing, not even a receipt time, and answers 200 with the answer it got the first time and `repeat: true`. A new batch answers 201. The answer is `{ "batch", "repeat", "numbers": { "<key>": <number> }, "added": [...], "updated": [...], "tickets": <count> }`, so the Co-work run can write the numbers into its next prompt. The same source id with a different payload is a new batch.
+
+### Text is data
+
+Nothing in a batch is run, obeyed, or interpreted: every string is checked for type and length, stored as given, and answered as JSON. A text that holds markup, a shell command, or an instruction to an agent is a text. A page that shows a line (the Inbox tab, a later task) escapes it, as every page escapes data, and renders a link only through the page's URL check.
+
+### The inbox folder
+
+A caller that cannot reach the port writes the same JSON as a file in the instance's `inbox/` state folder: `~/.local/state/pit-view/inbox/` for the app, `~/.local/state/pit-view-dev/inbox/` for dev. The server creates the folder (mode 0700) and imports from it at start and at the start of every refresh cycle, just after the reports folder, before the cycle's first GitHub call; with no page open there is no cycle, so a file waits for the next one.
+
+- A pass takes every file whose name ends in `.json` and does not start with a dot, in name order. A writer writes under another name (`standup.json.tmp`) and renames into place, so a pass never reads half a file. Other names are left alone.
+- The file is opened without following a symbolic link and without blocking, and read only when it is a plain file of the owner's no larger than 1 MiB.
+- A batch is imported as the API would import it, with actor `inbox`, and the file is moved to `inbox/done/`. A repeat is moved there too and changes nothing. A name already in `done/` gets `-2`, `-3`, and so on before `.json`.
+- A file that is not a batch (not JSON, refused by the check, a symbolic link, a folder, another user's, too large) is moved to `inbox/failed/`, with the reason in `failed/<name>.error.txt` (mode 0600), and logged once.
+- A file that fails for a reason of the store's or the disk's (a locked database, a move that fails) is left where it is, logged, and tried again at the next pass.
+
+### Routes
+
+| Method and path | Scope | Bearer | Page | Answer |
+| --- | --- | --- | --- | --- |
+| `POST /api/intake/batches` | write | write | token and Origin | The batch's answer above; 201, or 200 for a repeat; 400 for a refused batch. |
+| `GET /api/intake/batches` | read | read | none | `{ "batches": [ { "id", "sourceKind", "sourceId", "title", "url", "windowFrom", "windowTo", "receivedAt", "actor", "payloadSha", "items", "numbers" } ] }`, newest first; query `limit` (1 to 500, default 50). |
+| `GET /api/register` | read | read | none | `{ "lines": [...], "today": { "batch", "items": [ { "rank", "number", "why" } ] } or null }`, lines by number; query `source` (a source kind), `status`, and `dismissed` (`true` or `false`). |
+| `PATCH /api/register/{number}` | write | write | token and Origin | `{ "dismissed": true, "why": "..." }` dismisses a line, `{ "dismissed": false }` takes it back, and `status` may be set beside either or alone; answers the line, 404 for a number not on file. |
+| `GET /api/tickets` | read | read | none | `{ "tickets": [ { "key", "summary", "status", "statusCategory", "assignee", "parent", "url", "updated", "fetchedAt", "source" } ] }`, by key. |
+
+A line is `{ "number", "sourceKind", "key", "text", "owner", "askedBy", "due", "status", "verdict", "evidence", "sourceUrl", "group", "detail", "weeks", "tickets", "prs", "firstBatch", "lastBatch", "dismissedAt", "dismissedWhy", "dismissedBy" }`. The two writes are the first routes a write token may call (section 17); neither writes to GitHub. The actor recorded on a batch and on a dismissal is the token's name, `page` for the page's own request, or `inbox`. A dismissal keeps its first time when restated, and a later batch that updates a dismissed line leaves it dismissed.
+
+### Not in this task
+
+- Promote and Attach (making a Dispatch task from a line, and linking a line to a work item), automatic attachment by ticket key, and the Inbox tab that shows the lines are the next task's, which needs the Dispatch client. `PATCH /api/register/{number}` does only dismissal and status.
+- `GET /api/tickets` answers the snapshot only. The mismatch flags (every PR merged but the ticket still in progress, and the rest) and the direct Jira read are a later task's.
+- The statement-of-work CSV script and the research run post batches through this route; each is a later task.
+
 ## 17. API suite
 
 Agents and the Co-work runs need a door that is not the page. The API suite is that door: one table of every route the server answers, a catalog printed from it, a front door that says how to use it, and bearer tokens for callers other than the page. The page keeps working exactly as before; a request that carries no bearer token gets the answer it got before the table existed. `test/api-characterization.test.ts` pins that answer. On loopback, for every route with no credentials, with the page token and Origin, and with a foreign Origin, it compares the status, every header the server sets (all but `Date`, `Content-Length`, and the connection's own), and the whole body, JSON parsed and anything else as exact text, with `test/fixtures/api-characterization.json`, which was recorded against the server without the table. Only four things are placeholders there: the port, the page token, the temp home's path, and `GET /api/instance`'s `pid`. The event stream's body is not compared, since it never ends. Through the proxy with no session it pins each route's status, each API route's error body, and the type of the pages and sign-in's routes.
@@ -1915,7 +1999,7 @@ Every request gets the `Host` check and, through the proxy, the viewer's session
 - A bearer token never stands in for the viewer's session through the proxy: a proxied request needs the session whether or not it carries one. Nor does a session stand in for a token: a proxied request with a valid session and a bearer token is judged by the token as on loopback, so a known read token reads, an unknown one is 401, and a route that takes no token refuses it with 403, though the session alone would have passed.
 - A page in another site cannot use a token it does not hold, and one that holds a token still cannot send it from a browser: `Authorization` makes the request need a CORS preflight, and the server answers no `OPTIONS`.
 
-In this build the entries with `bearer: 'read'` are the reads under `/api/` (the event stream included) and the two routes below; every write is `bearer: 'none'`, so every write stays the page's. The static fallback is `bearer: 'none'` too, though it is a read: every page carries this start's page token, so a page served to a bearer token would hand it every page-only write, merges included. A later task opens a route to write tokens by setting its `bearer` to `write` in the table, which the table's rules refuse on any route with `writesGithub`; the mechanism is tested on a route the test server alone adds (`extraRoutes` in `ServerOptions`, which nothing but a test sets).
+In this build the entries with `bearer: 'read'` are the reads under `/api/` (the event stream included) and the two routes below. The only writes with `bearer: 'write'` are the intake's two, `POST /api/intake/batches` and `PATCH /api/register/{number}` (section 16), which write to the work store alone; every other write is `bearer: 'none'` and stays the page's. The static fallback is `bearer: 'none'` too, though it is a read: every page carries this start's page token, so a page served to a bearer token would hand it every page-only write, merges included. A later task opens a route to write tokens by setting its `bearer` to `write` in the table, which the table's rules refuse on any route with `writesGithub`; the mechanism is tested on a route the test server alone adds (`extraRoutes` in `ServerOptions`, which nothing but a test sets).
 
 ### The audit
 
@@ -1938,6 +2022,8 @@ A route writes to GitHub when it, or anything it starts, can write there: a merg
 | `POST /api/auto-review/run` | Yes | A tick's runs post when auto-review's posting is on. |
 | `PUT /api/config` | Yes | A save can turn on auto-review and its posting. |
 | `POST /auth/sign-out` | No | Ends the sessions; asks GitHub nothing. |
+| `POST /api/intake/batches` | No | Writes intake batches, register lines, and tickets to the work store. |
+| `PATCH /api/register/{number}` | No | Writes one register line's dismissal or status to the work store. |
 
 `GET /auth/callback` is a `GET` that is a write (it makes a session) and asks GitHub for a token and a login, writing nothing there.
 
@@ -1957,7 +2043,7 @@ A route writes to GitHub when it, or anything it starts, can write there: a merg
 
 ### What is not covered
 
-- No route accepts a write token yet; the routes that will (work items, sessions, intake, and usage) are later tasks', each registered in this table.
+- The intake's two writes accept a write token (section 16); the other routes that will (work items, sessions, and usage) are later tasks', each registered in this table.
 - A bearer token is not a way in through the proxy. Whether an agent off this machine may call the API with a token alone is not decided.
 - Tokens do not expire and are not rate-limited. Two `pnpm token:new` runs at the same moment can lose one of the two entries.
-- Nothing records the actor yet, since nothing writes with a bearer token.
+- The actor is recorded on an intake batch and on a register line's dismissal (section 16); nothing else writes with a bearer token yet.
