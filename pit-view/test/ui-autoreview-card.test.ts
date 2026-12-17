@@ -1,5 +1,5 @@
 // test/ui-autoreview-card.test.ts
-// the Auto-review card on the Settings page, driven through the real public/settings.ts against the fake document in test/fake-dom.ts: the posting confirmations and the rule that the same box again dismisses one, Reset to Defaults, the cap rule as either number is typed, the saved check interval that is not a listed choice, a daily limit of 0, the clone folder in the Agent card, and the words the card derives. Every expected value is a literal written out here, not taken from the code under test
+// the Auto-review pane on the Settings page, driven through the real public/settings.ts against test/fake-dom.ts: posting confirmations, Reset to defaults, the cap rule (Concurrent auto-reviews lives in Reviews), the check interval, a daily limit of 0, the clone folder, and the derived words. Expected values are literals written here
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -81,10 +81,12 @@ const buttonsIn = (slot: FakeElement): FakeElement[] => slot.querySelectorAll('b
 
 // the posting confirmations and the rule that the same box again dismisses one
 
+// each posting box sits in the Review and Post table with a label of its own, for it, so a click on the label is a click on the box
+const labelledBox = (id: string, text: string): RegExp => new RegExp(`<label class="sr-only" for="${id}">${text}</label><input id="${id}" type="checkbox"`)
+
 test('clicking the checkbox again while its posting question is open dismisses it exactly as Cancel does, for both switches, and never confirms', async () => {
-  // the label wraps its box, so a click on the label is a click on the box
-  assert.match(settingsHtml, /<label class="check"><input id="f-autoPostOthers" type="checkbox"/)
-  assert.match(settingsHtml, /<label class="check"><input id="f-autoPostDependabot" type="checkbox"/)
+  assert.match(settingsHtml, labelledBox('f-autoPostOthers', 'Post reviews of other people\'s PRs'))
+  assert.match(settingsHtml, labelledBox('f-autoPostDependabot', 'Post scheduled Dependabot sweeps'))
   for (const [kind, id] of [['others', 'f-autoPostOthers'], ['dependabot', 'f-autoPostDependabot']] as const) {
     await withCard(config(), async (page) => {
       const box = page.by(id)
@@ -111,15 +113,15 @@ test('clicking the checkbox again while its posting question is open dismisses i
   }
 })
 
-// a click on a label, as far as the fake document can tell it: it loads each element of settings.html flat, so it has no label to click and no activation behavior. The markup is proved from the HTML text (the box sits inside its label, so a click on the label is a click on the box), and what a browser then does (a click fires on the control, which toggles it and fires change) is written out here; only the page's own handlers are the real code under test
+// a click on a label, as far as the fake document can tell it: it loads each element of settings.html flat, so it has no label to click and no activation behavior. The markup is proved from the HTML text (the label is for the box, so a click on the label is a click on the box), and what a browser then does (a click fires on the control, which toggles it and fires change) is written out here; only the page's own handlers are the real code under test
 const clickLabelOf = (box: FakeElement): void => {
   box.dispatch('click')
   tick(box)
 }
 
 test('clicking the LABEL of an open posting question\'s checkbox dismisses it exactly as Cancel does, for both switches, and never confirms', async () => {
-  assert.match(settingsHtml, /<label class="check"><input id="f-autoPostOthers" type="checkbox"/)
-  assert.match(settingsHtml, /<label class="check"><input id="f-autoPostDependabot" type="checkbox"/)
+  assert.match(settingsHtml, labelledBox('f-autoPostOthers', 'Post reviews of other people\'s PRs'))
+  assert.match(settingsHtml, labelledBox('f-autoPostDependabot', 'Post scheduled Dependabot sweeps'))
   for (const [kind, id] of [['others', 'f-autoPostOthers'], ['dependabot', 'f-autoPostDependabot']] as const) {
     // the reference: what Cancel leaves behind
     let afterCancel: unknown = null
@@ -162,7 +164,7 @@ test('Cancel and the confirm button behave as before, and a click on the box aft
     press(buttonsIn(slot)[0] as FakeElement)
     assert.equal(slot.hidden, true)
     assert.equal(box.checked, true)
-    assert.equal(page.by('save-status').textContent, 'Unsaved changes')
+    assert.equal(page.by('save-status').textContent, 'Unsaved changes in Auto-review.')
     // turning it off asks nothing
     tick(box)
     assert.equal(slot.hidden, true)
@@ -202,42 +204,29 @@ test('an empty viewer opens no question: the switch stays off, the notice gains 
   })
 })
 
-// Reset to Defaults
+// Reset to defaults
 
-test('Reset to Defaults in each section sets only that section in the form, saves nothing, is disabled at the defaults, moves focus to the section\'s first control, and Discard undoes it', async () => {
+test('Reset to defaults in Auto-review sets the schedule, what to review, posting, and the daily limit, saves nothing, is disabled at the defaults, moves focus to the first day, and Discard undoes it', async () => {
   const away = auto({
     enabled: true, intervalMinutes: 30, activeHours: { days: ['sat', 'sun'], from: '07:30', to: '20:00' }, others: false, own: true, dependabot: true,
     concurrency: 2, dailyLimit: 25, post: { others: false, dependabot: false },
   })
   await withCard(config({}, away), async (page) => {
-    for (const id of ['reset-schedule', 'reset-what', 'reset-post', 'reset-limits']) assert.equal(page.by(id).disabled, id === 'reset-post', id)
-    assert.equal(page.by('reset-limits').hidden, true, 'Limits\' button shows only while Limits is open')
-    page.by('limits-toggle').dispatch('click')
-    assert.equal(page.by('limits-body').hidden, false)
-    assert.equal(page.by('reset-limits').hidden, false)
-    // Schedule
-    press(page.by('reset-schedule'))
+    const reset = page.by('reset-auto-review')
+    assert.equal(reset.disabled, false)
+    press(reset)
     assert.equal(page.by('f-autoInterval').value, '15')
     assert.equal(page.by('f-autoFrom').value, '09:00')
     assert.equal(page.by('f-autoTo').value, '18:00')
     assert.deepEqual(page.by('auto-days').children.map((chip) => chip.querySelector('input')?.checked), [false, true, true, true, true, true, false])
-    assert.equal(page.by('reset-schedule').disabled, true)
-    assert.equal(page.by('f-autoDay-sun').checked, false)
-    assert.equal(page.focused(), 'f-autoDay-sun')
-    assert.equal(page.by('save-status').textContent, 'Unsaved changes')
-    // the other sections are untouched
-    assert.equal(page.by('f-autoOwn').checked, true)
-    assert.equal(page.by('f-autoConcurrency').value, '2')
-    assert.equal(page.by('f-autoDailyLimit').value, '25')
-    // What to review
-    press(page.by('reset-what'))
     assert.deepEqual([page.by('f-autoOthers').checked, page.by('f-autoOwn').checked, page.by('f-autoDependabot').checked], [true, false, false])
-    assert.equal(page.focused(), 'f-autoOthers')
-    // Limits
-    press(page.by('reset-limits'))
-    assert.deepEqual([page.by('f-autoConcurrency').value, page.by('f-autoDailyLimit').value], ['1', '10'])
-    assert.equal(page.focused(), 'f-autoConcurrency')
-    assert.equal(page.by('f-autoEnabled').checked, true, 'the master switch has no Reset and is never reset')
+    assert.equal(page.by('f-autoDailyLimit').value, '10')
+    assert.equal(reset.disabled, true)
+    assert.equal(page.focused(), 'f-autoDay-sun')
+    assert.equal(page.by('save-status').textContent, 'Unsaved changes in Auto-review.')
+    // Concurrent auto-reviews is in Reviews, so this pane's reset leaves it, and the master switch has no default to go back to
+    assert.equal(page.by('f-autoConcurrency').value, '2')
+    assert.equal(page.by('f-autoEnabled').checked, true, 'the master switch is never reset')
     assert.equal(page.by('f-cloneDir').value, '~/dev/orbit')
     assert.deepEqual(page.puts, [], 'nothing is saved until Save')
     // Discard returns every field to what is saved
@@ -249,74 +238,90 @@ test('Reset to Defaults in each section sets only that section in the form, save
   })
 })
 
-test('Reset to Defaults saves only through Save, and then writes the section\'s defaults with everything else as it was', async () => {
+test('Reset to defaults in Reviews sets Concurrent auto-reviews with the other review settings, and never the clone folder', async () => {
+  await withCard(config({ maxConcurrentReviews: 4, showAgentColumn: true, extraReviewInstructions: 'Skip generated files.' }, auto({ concurrency: 3 })), async (page) => {
+    press(page.by('reset-reviews'))
+    assert.deepEqual([page.by('f-maxConcurrentReviews').value, page.by('f-autoConcurrency').value, page.by('f-showAgentColumn').checked, page.by('f-extraReviewInstructions').value], ['2', '1', false, ''])
+    assert.equal(page.by('f-cloneDir').value, '~/dev/orbit')
+    assert.equal(page.by('reset-reviews').disabled, true)
+    assert.equal(page.focused(), 'f-showAgentColumn')
+    assert.equal(page.by('f-autoInterval').value, '15', 'the Auto-review pane is untouched')
+    assert.equal(page.by('save-status').textContent, 'Unsaved changes in Reviews.')
+  })
+})
+
+test('Reset to defaults saves only through Save, and then writes the pane\'s defaults with everything else as it was', async () => {
   await withCard(config({}, auto({ intervalMinutes: 30, dailyLimit: 25, concurrency: 2 })), async (page) => {
-    press(page.by('reset-schedule'))
+    press(page.by('reset-auto-review'))
     await page.save()
     assert.equal(page.puts.length, 1)
     const sent = page.puts[0]?.autoReview as Auto
     assert.equal(sent.intervalMinutes, 15)
-    assert.equal(sent.dailyLimit, 25)
+    assert.equal(sent.dailyLimit, 10)
     assert.equal(sent.concurrency, 2)
+    assert.equal(sent.enabled, true)
   })
 })
 
-test('Reset to Defaults in Post auto-reviews? turns both switches off without a question, closes an open one, clears the notices, and can never turn one on', async () => {
+test('Reset to defaults in Auto-review turns both posting switches off without a question, closes an open one, clears the notices, and can never turn one on', async () => {
   await withCard(config({}, auto({ post: { others: true, dependabot: true } })), async (page) => {
-    assert.equal(page.by('reset-post').disabled, false)
-    press(page.by('reset-post'))
+    assert.equal(page.by('reset-auto-review').disabled, false)
+    press(page.by('reset-auto-review'))
     assert.deepEqual([page.by('f-autoPostOthers').checked, page.by('f-autoPostDependabot').checked], [false, false])
     assert.equal(page.by('auto-post-ask-others').hidden, true)
     assert.equal(page.by('auto-post-ask-dependabot').hidden, true)
-    assert.equal(page.by('reset-post').disabled, true)
-    assert.equal(page.focused(), 'f-autoPostOthers')
-    assert.equal(page.by('save-status').textContent, 'Unsaved changes')
+    assert.equal(page.by('reset-auto-review').disabled, true)
+    assert.equal(page.by('save-status').textContent, 'Unsaved changes in Auto-review.')
   })
   // with a question open for one switch and the other saved on, Reset closes the question and leaves both off
   await withCard(config({}, auto({ post: { others: false, dependabot: true } })), async (page) => {
     tick(page.by('f-autoPostOthers'))
     assert.equal(page.by('auto-post-ask-others').hidden, false)
-    assert.equal(page.by('reset-post').disabled, false)
-    press(page.by('reset-post'))
+    press(page.by('reset-auto-review'))
     assert.equal(page.by('auto-post-ask-others').hidden, true)
     assert.deepEqual([page.by('f-autoPostOthers').checked, page.by('f-autoPostDependabot').checked], [false, false])
   })
-  // a form at the defaults has nothing to reset in any section
-  await withCard(config({}, null), async (page) => {
-    for (const id of ['reset-schedule', 'reset-what', 'reset-post', 'reset-limits']) assert.equal(page.by(id).disabled, true, id)
+  // a form at the defaults has nothing to reset in any pane that has defaults
+  // (the invented config's notifications name no banner kinds, which is not the default, so they are left out here)
+  await withCard(config({ idleMinutes: 90, showAgentColumn: false, notifications: undefined }, null), async (page) => {
+    for (const id of ['reset-general', 'reset-reviews', 'reset-models', 'reset-auto-review', 'reset-notifications']) assert.equal(page.by(id).disabled, true, id)
   })
 })
 
 // the cap rule
 
-test('the cap rule shows on Concurrent auto-reviews as either number is typed, opens Limits, waits for Save for everything else, and refuses a Save', async () => {
+test('the cap rule shows on Concurrent auto-reviews as either number is typed, counts on the Reviews pane in the sidebar, waits for Save for everything else, and refuses a Save', async () => {
   await withCard(config(), async (page) => {
-    assert.equal(page.by('limits-body').hidden, true)
+    const reviewsCount = (): FakeElement | null => page.document.querySelector('.nav-link[data-pane="reviews"] .nav-count')
+    assert.equal(reviewsCount()?.hidden, true)
     typeInto(page.by('f-autoConcurrency'), '3')
     const slot = page.by('f-autoConcurrency-error')
     assert.equal(slot.hidden, false)
-    assert.equal(slot.textContent, 'Must be no more than Concurrent reviews in Agent, which is now 2.')
+    assert.equal(slot.textContent, 'Must be no more than Concurrent reviews, which is now 2.')
     assert.equal(page.by('f-autoConcurrency').getAttribute('aria-invalid'), 'true')
-    assert.equal(page.by('limits-body').hidden, false, 'Limits opens for the error')
+    assert.equal(reviewsCount()?.hidden, false, 'the Reviews pane counts the error')
+    assert.equal(reviewsCount()?.textContent, '1 problem')
     assert.equal(page.by('form-errors').hidden, true, 'no summary before a Save')
-    // it stays open while the error stands
-    page.by('limits-toggle').dispatch('click')
-    assert.equal(page.by('limits-body').hidden, false)
+    // the save bar shows for the error, and links it
+    assert.equal(page.by('save-bar').hidden, false)
+    assert.match(page.by('save-errors').textContent, /^One problem: /)
     // every other check still waits for the first Save
     typeInto(page.by('f-autoFrom'), 'late')
     assert.equal(page.by('f-autoFrom-error').hidden, true)
     typeInto(page.by('f-autoFrom'), '09:00')
-    // raising the Agent number clears it, and lowering it brings it back with the value typed
+    // raising Concurrent reviews clears it, and lowering it brings it back with the value typed
     typeInto(page.by('f-maxConcurrentReviews'), '3')
     assert.equal(slot.hidden, true)
     assert.equal(page.by('f-autoConcurrency').getAttribute('aria-invalid'), null)
+    assert.equal(reviewsCount()?.hidden, true)
+    assert.equal(page.by('save-errors').hidden, true)
     typeInto(page.by('f-maxConcurrentReviews'), '2')
-    assert.equal(slot.textContent, 'Must be no more than Concurrent reviews in Agent, which is now 2.')
+    assert.equal(slot.textContent, 'Must be no more than Concurrent reviews, which is now 2.')
     await page.save()
     assert.deepEqual(page.puts, [])
     assert.equal(page.by('form-errors').hidden, false)
     // the fake page holds only elements with an id, so the summary names the field by its key here; the real label is pinned in ui-settings.test.ts
-    assert.match(page.by('form-errors').textContent, /: Must be no more than Concurrent reviews in Agent, which is now 2\./)
+    assert.match(page.by('form-errors').textContent, /: Must be no more than Concurrent reviews, which is now 2\./)
     assert.equal(page.by('save-status').textContent, 'Nothing saved yet: fix the fields marked above.')
     // fixing the number lets the Save through
     typeInto(page.by('f-autoConcurrency'), '2')
@@ -327,12 +332,12 @@ test('the cap rule shows on Concurrent auto-reviews as either number is typed, o
   })
 })
 
-test('a Concurrent auto-reviews value saved above the cap shows the error as the page loads, with Limits open and the number kept, is not an unsaved change, and refuses a Save until fixed', async () => {
+test('a Concurrent auto-reviews value saved above the cap shows the error as the page loads, with the number kept, is not an unsaved change, and refuses a Save until fixed', async () => {
   await withCard(config({}, auto({ concurrency: 3 })), async (page) => {
     assert.equal(page.by('f-autoConcurrency').value, '3')
-    assert.equal(page.by('f-autoConcurrency-error').textContent, 'Must be no more than Concurrent reviews in Agent, which is now 2.')
-    assert.equal(page.by('limits-body').hidden, false)
+    assert.equal(page.by('f-autoConcurrency-error').textContent, 'Must be no more than Concurrent reviews, which is now 2.')
     assert.equal(page.by('save-status').textContent, '', 'not an unsaved change')
+    assert.equal(page.document.querySelector('.nav-link[data-pane="reviews"] .nav-dirty')?.hidden, true, 'no unsaved dot')
     assert.equal(page.by('revert').disabled, true)
     await page.save()
     assert.deepEqual(page.puts, [], 'Save is refused until the person fixes it')
@@ -345,32 +350,34 @@ test('a Concurrent auto-reviews value saved above the cap shows the error as the
   })
 })
 
-test('the server\'s refusal of the cap rule lands on Concurrent auto-reviews and opens Limits', async () => {
+test('the server\'s refusal of the cap rule lands on Concurrent auto-reviews, and its link in the summary opens the Reviews pane at the field', async () => {
   const refusal = { status: 400, body: { error: 'autoReview.concurrency must be no more than maxConcurrentReviews (2)' } }
-  // a refusal on a field inside the closed disclosure opens it
   await withCard(config(), async (page) => {
     typeInto(page.by('f-autoDailyLimit'), '5')
     await page.save()
     assert.equal(page.by('f-autoConcurrency-error').textContent, 'Must be no more than maxConcurrentReviews (2).')
-    assert.equal(page.by('limits-body').hidden, false)
     assert.equal(page.by('save-status').textContent, 'Nothing saved: Pit View refused the settings.')
     assert.equal(page.by('f-autoConcurrency').getAttribute('aria-invalid'), 'true')
+    const link = page.by('form-errors').querySelector('a') as FakeElement
+    assert.equal(link.getAttribute('href'), '#reviews/f-autoConcurrency')
+    link.dispatch('click')
+    assert.equal(page.by('pane-reviews').hidden, false)
+    assert.equal(page.by('pane-auto-review').hidden, true)
+    assert.equal(page.focused(), 'f-autoConcurrency')
   }, { put: refusal })
   await withCard(config(), async (page) => {
     typeInto(page.by('f-autoDailyLimit'), '5')
-    assert.equal(page.by('limits-body').hidden, true)
     await page.save()
     assert.equal(page.by('f-autoDailyLimit-error').textContent, 'Must be a whole number of 0 or more.')
-    assert.equal(page.by('limits-body').hidden, false)
+    assert.equal(page.document.querySelector('.nav-link[data-pane="auto-review"] .nav-count')?.textContent, '1 problem')
   }, { put: { status: 400, body: { error: 'autoReview.dailyLimit must be a whole number of 0 or more' } } })
 })
 
 // the daily limit
 
-test('a daily limit of 0 is valid, saves as 0, and reads no daily limit in the Limits summary and the Now line', async () => {
+test('a daily limit of 0 is valid, saves as 0, and reads no daily limit in the Now line', async () => {
   await withCard(config({}, auto({ dailyLimit: 0 })), async (page) => {
     assert.equal(page.by('f-autoDailyLimit').value, '0')
-    assert.equal(page.by('limits-summary').textContent, '1 concurrent auto-review · no daily limit')
     assert.equal(page.by('auto-now-meta').textContent.startsWith('3 runs started today · no daily limit · posting off'), true)
     assert.equal(page.by('save-status').textContent, '')
     typeInto(page.by('f-autoConcurrency'), '2')
@@ -380,7 +387,6 @@ test('a daily limit of 0 is valid, saves as 0, and reads no daily limit in the L
   }, { view: emptyView(running()) })
   await withCard(config(), async (page) => {
     typeInto(page.by('f-autoDailyLimit'), '0')
-    assert.equal(page.by('limits-summary').textContent, '1 concurrent auto-review · no daily limit')
     await page.save()
     assert.equal((page.puts[0]?.autoReview as Auto).dailyLimit, 0)
     typeInto(page.by('f-autoDailyLimit'), '-1')
@@ -457,11 +463,12 @@ test('the days are seven chips, Sunday first, each named by its full day, and th
   })
 })
 
-// the clone folder in the Agent card
+// the clone folder in the Reviews pane
 
-test('a clone folder error reaches the field in the Agent card, from the page\'s check and from the server, and the Auto-review footer shows the path or an amber warning', async () => {
+test('a clone folder error reaches the field in the Reviews pane, from the page\'s check and from the server, and the Auto-review pane shows the path or an amber warning', async () => {
   await withCard(config(), async (page) => {
-    assert.match(page.by('clone-ref').textContent, /^Each run works in its own worktree of ~\/dev\/orbit, never in the checkout itself\. Change in Agent$/)
+    assert.match(page.by('clone-ref').textContent, /^Each run works in its own worktree of ~\/dev\/orbit, never in the checkout itself\. Change in Reviews$/)
+    assert.equal(page.by('clone-ref').querySelector('a')?.getAttribute('href'), '#reviews/f-cloneDir')
     typeInto(page.by('f-cloneDir'), 'dev/orbit')
     assert.match(page.by('clone-ref').textContent, /dev\/orbit/)
     await page.save()
@@ -470,8 +477,10 @@ test('a clone folder error reaches the field in the Agent card, from the page\'s
     assert.equal(page.by('f-cloneDir').getAttribute('aria-invalid'), 'true')
     assert.match(page.by('form-errors').textContent, /: Give an absolute path or a path under ~, such as ~\/dev\/orbit\./)
     typeInto(page.by('f-cloneDir'), '')
-    assert.equal(page.by('clone-ref').textContent, 'No clone folder is set, so no auto-review run can start. Set it in Agent')
+    assert.equal(page.by('clone-ref').textContent, 'No clone folder is set, so no auto-review run can start. Set it in Reviews')
+    page.by('pane-auto-review').hidden = true
     page.by('clone-ref').querySelector('a')?.dispatch('click')
+    assert.equal(page.by('pane-reviews').hidden, false, 'the link opens Reviews')
     assert.equal(page.focused(), 'f-cloneDir')
   })
   await withCard(config(), async (page) => {
@@ -494,8 +503,9 @@ test('Posts as follows the Viewing as field as typed, the link moves focus only 
     assert.notEqual(page.focused(), 'f-viewer')
     posting.querySelector('a')?.dispatch('click')
     assert.equal(page.focused(), 'f-viewer')
+    assert.equal(page.by('pane-general').hidden, false, 'Viewing as is in General')
     assert.equal(page.by('f-autoPostOthers-inert').hidden, false)
-    assert.equal(page.by('f-autoPostOthers-inert').textContent, 'Other people\'s PRs is not ticked under What to review, so nothing posts until it is.')
+    assert.equal(page.by('f-autoPostOthers-inert').textContent, 'Review is not ticked for other people\'s PRs, so nothing posts until it is.')
     assert.equal(page.by('f-autoPostDependabot-inert').hidden, true)
     tick(page.by('f-autoOthers'))
     assert.equal(page.by('f-autoPostOthers-inert').hidden, true)
@@ -505,9 +515,10 @@ test('Posts as follows the Viewing as field as typed, the link moves focus only 
 test('the instructions reference line follows the Standing instructions field and links to it', async () => {
   await withCard(config(), async (page) => {
     const line = page.by('instructions-ref')
-    assert.equal(line.textContent, 'Reviews of people\'s PRs use your standing instructions: none set. The Dependabot sweep never does. Edit in Agent')
+    assert.equal(line.textContent, 'Reviews of people\'s PRs use your standing instructions: none set. The Dependabot sweep never does. Edit in Reviews')
     typeInto(page.by('f-extraReviewInstructions'), 'Skip generated files.')
-    assert.equal(line.textContent, 'Reviews of people\'s PRs use your standing instructions: “Skip generated files.”. The Dependabot sweep never does. Edit in Agent')
+    assert.equal(line.textContent, 'Reviews of people\'s PRs use your standing instructions: “Skip generated files.”. The Dependabot sweep never does. Edit in Reviews')
+    assert.equal(line.querySelector('a')?.getAttribute('href'), '#reviews/f-extraReviewInstructions')
     line.querySelector('a')?.dispatch('click')
     assert.equal(page.focused(), 'f-extraReviewInstructions')
   })
@@ -566,7 +577,7 @@ test('a saved 24 hour format is read as the page loads, so the Now line and the 
   }, { view: emptyView(running()) })
 })
 
-test('the Now line is not a live region, and the card does not store whether Limits is open', () => {
+test('the Now line is not a live region, and the page stores nothing in the browser, not even which pane is open', () => {
   assert.doesNotMatch(settingsHtml.slice(settingsHtml.indexOf('id="auto-now"'), settingsHtml.indexOf('Review PRs automatically')), /aria-live|role="status"/)
   const source = readFileSync(new URL('../public/settings.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /localStorage|sessionStorage/)

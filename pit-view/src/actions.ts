@@ -421,7 +421,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     if (request.action === 'convertToDraft' && row.pr.isDraft) throw new ActionError('notAllowed', `#${number} is already a draft`)
     if (request.action === 'requestReview') {
       const person = config.people.find((entry) => sameLogin(entry.login, request.reviewer))
-      if (person === undefined) throw new ActionError('notAllowed', `${request.reviewer} is not in people; choose a reviewer from Settings, People`)
+      if (person === undefined) throw new ActionError('notAllowed', `${request.reviewer} is not in people; choose a reviewer from Settings, People and tickets`)
       if (sameLogin(person.login, viewer) || sameLogin(person.login, author)) throw new ActionError('notAllowed', 'you cannot request a review from the PR author')
       reviewer = person.login
     }

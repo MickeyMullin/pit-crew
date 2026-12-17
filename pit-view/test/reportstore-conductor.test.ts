@@ -71,8 +71,8 @@ const finishConductor = async (w: World, roles: ConductorRole[], drafts: Record<
 
 const twoReviewers = [role(1, 1, 'sonnet', 'claude', 'done'), role(2, 1, 'gpt-6.1-terra', 'codex', 'done'), role(null, 1, 'opus', 'claude', 'done')]
 
-test('cache version 28 adds the consolidations table and the indexes the sweep reads, and changes no GitHub table', () => {
-  assert.equal(schemaVersion, 28)
+test('cache version 29 adds the consolidations table and the indexes the sweep reads, and changes no GitHub table', () => {
+  assert.equal(schemaVersion, 29)
   assert.equal(githubTablesVersion, 27)
   const cache = openCache({ path: ':memory:', clock: fakeTime(monday).clock })
   assert.deepEqual(cache.db.prepare('PRAGMA table_info(consolidations)').all().map((column) => String(column.name)), ['id', 'repo', 'run_id', 'group_id', 'record', 'created_at'])
@@ -100,10 +100,49 @@ test('a version 27 cache gains the consolidations table and both indexes in plac
     old.close()
     for (let open = 0; open < 2; open += 1) {
       const cache = openCache({ path, clock: time.clock })
-      assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, '28')
+      assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, String(schemaVersion))
       assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM reports').get()?.n), 1)
       assert.match(plan(cache.db), /SEARCH consolidations USING (COVERING )?INDEX consolidations_by_group \(repo=\?\)/)
       assert.match(plan(cache.db), /SEARCH reports USING (COVERING )?INDEX reports_by_group \(repo=\? AND group_id=\?\)/)
+      cache.close()
+    }
+  } finally {
+    await cleanup()
+  }
+})
+
+// version 28 is runs.session_start, which a live cache on master may hold, and an earlier build of this table numbered it 28 too: either shape gains what it lacks and keeps what it has
+test('a version 28 cache gains the consolidations table and both indexes in place, keeping its runs\' session starts and its reports, and one that already has the table gains runs.session_start', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const time = fakeTime(monday)
+    for (const shape of ['session start', 'consolidations'] as const) {
+      const path = join(dir, `cache-${shape.replace(' ', '-')}.sqlite`)
+      const first = openCache({ path, clock: time.clock })
+      const start = { mode: 'fresh' as const, reason: 'session file not found', fromRun: null }
+      const created = first.createRun({
+        repo, number: 106, command: 'review-pr', args: ['106'], label: 'Re-review', runner: 'claude', cwd: '~/dev/orbit', sessionId: null, pid: null, pidStartedAt: null,
+        startedAt: monday, lastStepAt: null, step: null, stepState: null, finishedAt: null, status: 'done', result: null, note: null, costUsd: null, resume: null, sessionStart: shape === 'session start' ? start : null,
+      }, (id) => `~/.local/state/pit-view/runs/${id}`)
+      first.close()
+      const old = new DatabaseSync(path)
+      if (shape === 'session start') {
+        old.exec('DROP TABLE consolidations')
+        old.exec('DROP INDEX reports_by_group')
+      } else {
+        old.exec('ALTER TABLE runs DROP COLUMN session_start')
+        old.exec('INSERT INTO consolidations (repo, run_id, group_id, record, created_at) VALUES (\'octo-example/orbit\', 7, \'run-7\', \'{}\', \'2026-11-02T20:00:00.000Z\')')
+      }
+      old.exec('INSERT INTO reports (repo, pr_number, group_id, kind, command, role, outcome, ingest, body_hash, body, created_at, ingested_at) VALUES (\'octo-example/orbit\', 113, \'run-7\', \'review\', \'review-pr\', \'consolidator\', \'done\', \'file\', \'h\', \'body\', \'2026-11-02T20:00:00.000Z\', \'2026-11-02T20:00:00.000Z\')')
+      old.exec('UPDATE meta SET value = \'28\' WHERE key = \'schemaVersion\'')
+      old.close()
+      const cache = openCache({ path, clock: time.clock })
+      assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, String(schemaVersion), shape)
+      assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM reports').get()?.n), 1, shape)
+      assert.deepEqual(cache.getRun(created.id)?.sessionStart, shape === 'session start' ? start : null, shape)
+      assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM consolidations').get()?.n), shape === 'session start' ? 0 : 1, shape)
+      assert.deepEqual(cache.db.prepare('PRAGMA index_info(reports_by_group)').all().map((column) => String(column.name)), ['repo', 'group_id'], shape)
+      assert.deepEqual(cache.updateRun(created.id, { sessionStart: start }).sessionStart, start, shape)
       cache.close()
     }
   } finally {

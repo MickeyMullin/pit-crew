@@ -320,6 +320,19 @@ export const asReadLine = (form: ModelsForm, field: string, agent: Pick<AgentSet
   return entry === null ? `${value} is not in the registry as edited, so ${startReads ? agentFallback(agent) : byDefault}` : describedEntry(entry)
 }
 
+// the runner a control's As read line ends on, for the slots table's Runs on column: the runner of the registry entry it names as the form now reads it, the fallbacks' runner where the As read line says a start uses the fallbacks, and otherwise the built-in default's runner; the same reading as asReadLine
+export const runsOn = (form: ModelsForm, field: string, agent: Pick<AgentSettings, 'runner'> | undefined): string => {
+  const control = slotControls.find((candidate) => candidate.field === field)
+  const value = control === undefined ? form.fallback : slotOf(form, control)
+  const entry = value === '' ? null : keptEntry(form, value)
+  if (entry !== null) return entry.runner
+  const startReads = control !== undefined && readByStart(control) !== null
+  const fallsBack = startReads && (value !== '' || unsetLabel(form, control) !== `Built-in default (${control.defaultId})`)
+  if (fallsBack) return agent?.runner ?? 'the fallbacks'
+  const defaultId = control?.defaultId ?? builtInFallbackId
+  return builtInEntries.find((entry) => entry.id === defaultId)?.runner ?? ''
+}
+
 // the line that says why no Hermes model can be chosen for a slot; null while one can, and before the server has said
 export const hermesLine = (view: ModelsRead | null): string | null => {
   const hermes = view?.hermes

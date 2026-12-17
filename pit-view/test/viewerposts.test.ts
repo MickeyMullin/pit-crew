@@ -277,7 +277,7 @@ test('every read of the open-PR query drops each comment\'s body and keeps the c
 // the cache schema
 
 test('version 27 added the submitted reviews and the comments to the open-PR query, so a cache from version 26 has its cached PRs refetched and keeps its runs', async () => {
-  assert.equal(schemaVersion, 28)
+  assert.equal(schemaVersion, 29)
   assert.equal(githubTablesVersion, 27)
   const { dir, cleanup } = await tempDir()
   try {
@@ -291,7 +291,7 @@ test('version 27 added the submitted reviews and the comments to the open-PR que
     const cache = openCache({ path, clock: fakeTime().clock })
     assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM prs').get()?.n), 0)
     assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM runs').get()?.n), 1)
-    assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, '28')
+    assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, String(schemaVersion))
     cache.close()
   } finally {
     await cleanup()

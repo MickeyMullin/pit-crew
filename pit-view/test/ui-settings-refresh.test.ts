@@ -64,7 +64,7 @@ test('Refresh every offers 60 seconds, 2 minutes, 5 minutes (default), and 15 mi
     assert.equal(select.value, '300')
     select.value = '900'
     select.dispatch('change')
-    assert.equal(page.by('save-status').textContent, 'Unsaved changes')
+    assert.equal(page.by('save-status').textContent, 'Unsaved changes in General.')
     await page.save()
     assert.equal(page.puts.length, 1)
     assert.equal(page.puts[0]?.refreshSeconds, 900)

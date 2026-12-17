@@ -2256,6 +2256,38 @@ test('a stale jump is the ordinary start, and the server refuses a jump on a Fix
   }
 })
 
+test('Start in a fresh session: the server offers it on a review-pr start of a PR with an earlier review session, passes it to the launcher, and refuses one that is not true or false, or on a start that is not review-pr', async () => {
+  const h = await setup({ config: { cloneDir: '~/dev/orbit', maxConcurrentReviews: 3 } })
+  try {
+    await filled(h)
+    const url = (number: number): string => `${h.base}/api/prs/${number}/runs`
+    const earlier = (number: number) => h.server.cache.createRun({
+      repo: scenario.repo, number, command: 'review-pr', args: [String(number)], label: 'Re-review', runner: 'claude', cwd: '~/dev/orbit', sessionId: `earlier-${number}`, pid: null, pidStartedAt: null,
+      startedAt: '2026-10-26T14:00:00Z', lastStepAt: null, step: null, stepState: null, finishedAt: '2026-10-26T14:30:00Z', status: 'done', note: null, costUsd: null, resume: `cd ~/dev/orbit && claude --resume earlier-${number}`,
+      result: reviewResult({ target: { repo: scenario.repo, pr: number } }) as never,
+    }, (runId) => `~/runs/${runId}`)
+    const first = earlier(106)
+    const second = earlier(118)
+    h.server.poller.runChanged(scenario.repo, 106)
+    const starts = rowIn((await getJson<View>(`${h.base}/api/view`)).body, 106)?.agent?.starts ?? []
+    assert.equal(starts.find((start) => start.kind === 'default')?.resumable?.runId, first.id)
+    assert.equal((await send(url(106), 'POST', { repo: scenario.repo, kind: 'default', freshSession: 'yes' }, token(h))).status, 400)
+    const fix = await send(url(101), 'POST', { repo: scenario.repo, kind: 'fix', freshSession: true }, token(h))
+    assert.equal(fix.status, 422)
+    assert.match(String(fix.body.error), /Start in a fresh session is offered only on/)
+    assert.equal(h.launch.children.length, 0)
+    const fresh = await send(url(106), 'POST', { repo: scenario.repo, kind: 'default', freshSession: true }, token(h))
+    assert.equal(fresh.status, 200)
+    assert.deepEqual(fresh.body.sessionStart, { mode: 'fresh', reason: 'fresh session chosen', fromRun: first.id })
+    // a server given no session-file lookup finds no session to resume, and says so
+    const missing = await send(url(118), 'POST', { repo: scenario.repo, kind: 'default' }, token(h))
+    assert.deepEqual(missing.body.sessionStart, { mode: 'fresh', reason: 'session file not found', fromRun: second.id })
+    assert.equal(h.launch.children.length, 2)
+  } finally {
+    await h.cleanup()
+  }
+})
+
 test('a fix start reads the self-review that finished last, not the one created last: an earlier-created run that finished later and is clean refuses it with a 422', async () => {
   const h = await setup({ config: { cloneDir: '~/dev/orbit' } })
   try {
