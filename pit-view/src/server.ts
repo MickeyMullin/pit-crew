@@ -31,7 +31,7 @@ import type { ClosedAnswer } from './derive.ts'
 import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
 import { chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
 import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, Spawn, StartChoice, StartKind } from './launcher.ts'
-import { modelsSaveProblem, modelsView } from './models.ts'
+import { modelsSaveProblem, modelsView, resolveModels } from './models.ts'
 import { hermesUnread, keyStatus, openRouterFileName, profileEnvPath, readHermesState, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
 import type { HermesState } from './openrouter.ts'
 import type { OpenRouterStatus } from './openrouter.ts'
@@ -305,6 +305,7 @@ const launchStatus: Readonly<Record<LaunchErrorCode, number>> = {
   notRereadable: 409,
   rereadRefused: 422,
   tandemPair: 422,
+  tandemPin: 422,
   notJumpable: 422,
   commandMissing: 422,
 }
@@ -823,8 +824,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const boxProblem = box === undefined ? null : extraInstructionsProblem(box as string)
     if (boxProblem !== null) throw new HttpError(400, `extraInstructions ${boxProblem}`)
     const handed = fixPromptOf(fixPrompt)
-    // a tandem primary launches its secondary in the background, which only Claude can do
-    if (askedKind === 'tandem' && (asked === 'codex' || isRegistryRunner(asked))) throw new HttpError(400, 'Review in tandem runs with Claude only; send runner claude or leave it out')
     if (askedKind === 'fix' && (asked === 'codex' || isRegistryRunner(asked))) throw new HttpError(400, 'Fix session runs with Claude only; send runner claude or leave it out')
     const config = effective()
     // the repository the viewer confirmed must still be the one in effect: a run posts or pushes on GitHub, and a PR number means another PR in another repository
@@ -837,9 +836,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const stack = markedStack(row.pr)
     // a Fix session's offer reads the PR's runs, the latest finished self-review among them
     const runs = cache.runsFor(config.repo, number)
-    // a start that names no kind is the first one offered, the tandem review, except that a runner that cannot run a tandem takes the plain review
+    // a start that names no kind is the first one offered, the tandem review, on whatever runner it names
     const offered = startOptions(row.pr, config, stack, false, null, runs)
-    const kind = (askedKind ?? (asked === 'codex' || isRegistryRunner(asked) ? 'default' : offered[0]?.kind ?? 'default')) as StartKind
+    const kind = (askedKind ?? offered[0]?.kind ?? 'default') as StartKind
     const refusal = notOffered(kind, row.pr, config, stack, runs)
     if (refusal !== null) throw new HttpError(422, refusal)
     const option = offered.find((candidate) => candidate.kind === kind)
@@ -874,15 +873,16 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (slot !== null) {
       const hermes = await readHermes()
       try {
-        choice = chooseStartModel(config, slot, { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, hermes, tandem)
+        choice = chooseStartModel(config, slot, { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, hermes)
       } catch (error) {
         launchFailure(error)
       }
     }
-    // a tandem or fix start without a runner is Claude's, whatever the configured default is
-    const runner = choice?.runner ?? asked as RunRunner | undefined ?? (kind === 'tandem' || kind === 'fix' ? 'claude' : undefined)
-    // a slot start names its hermes or agy model by registry id, as every hermes or agy start does, and passes a Claude or Codex model through its choice
-    const model = choice === null ? askedModel as string | undefined : isRegistryRunner(choice.runner) ? choice.id ?? undefined : undefined
+    // a fix start without a runner is Claude's, whatever the configured default is. A review in tandem's row runs on its consolidator's runner, so its resume command opens the consolidator's session, and its choice carries the first reviewer's runner
+    const consolidator = tandem ? resolveModels(config.models).slots.consolidator : null
+    const runner = consolidator?.runner ?? choice?.runner ?? asked as RunRunner | undefined ?? (kind === 'fix' ? 'claude' : undefined)
+    // a slot start names its hermes or agy model by registry id, as every hermes or agy start does, and passes a Claude or Codex model through its choice; a review in tandem names every model in its choice and its slots
+    const model = tandem ? undefined : choice === null ? askedModel as string | undefined : isRegistryRunner(choice.runner) ? choice.id ?? undefined : undefined
     try {
       const run = await launcher.start(withExtraInstructions({
         repo: config.repo,
@@ -892,7 +892,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         label: option.label,
         ...(runner === undefined ? {} : { runner }),
         ...(model === undefined ? {} : { model }),
-        ...(choice === null ? {} : { choice: { source: choice.source, notice: choice.notice, id: choice.id, provider: choice.provider, model: choice.model, ...(tandem ? { secondary: tandemSecondaryOf(config) } : {}) } }),
+        ...(choice === null ? {} : { choice: { source: choice.source, notice: choice.notice, id: choice.id, provider: choice.provider, model: choice.model, ...(tandem ? { secondary: tandemSecondaryOf(config), runner: choice.runner } : {}) } }),
+        // the commit every reviewer of a review in tandem pins: the PR's head as Pit View last fetched it
+        ...(tandem ? { head: row.pr.headRefOid } : {}),
         // the launcher reads its own answer again as it decides the start, so a jump whose start would no longer wait is the ordinary start, and one on a Fix session is refused
         ...(jump === true ? { jump: true } : {}),
       }, extra))

@@ -276,10 +276,9 @@ export const resolveModels = (raw: unknown): ResolvedModels => {
   return { registry, fallback, slots: { ...pairs, ...ones }, warnings }
 }
 
-// why the Human auto-review pair cannot run a tandem, or null when it can. A tandem primary runs on Claude only (it holds its stdin open and waits for the secondary's background-task notification), and the two reviewers must be different models, so a pair whose primary is not a Claude entry, or whose two entries name the same model, is refused at start and never run as a single review
+// why the Human auto-review pair cannot run a tandem, or null when it can. Either reviewer may be on any runner, but the two must be different models, so a pair whose two entries name the same model is refused at start and never run as a single review
 export const tandemPairProblem = (resolved: Pick<ResolvedModels, 'slots'>): string | null => {
   const [primary, secondary] = resolved.slots.autoReviewHuman
-  if (primary.runner !== 'claude') return `the Human auto-review primary ${primary.id} runs on ${primary.runner}, and a tandem primary runs on Claude only`
   if (primary.id === secondary.id || (primary.runner === secondary.runner && primary.model === secondary.model)) return `the Human auto-review pair names ${primary.id} twice, and a tandem needs two different models`
   return null
 }
@@ -456,8 +455,9 @@ export const scanRegistry = (resolved: Pick<ResolvedModels, 'registry'>, agent: 
 // where a manual start's model came from (section 8 of DESIGN.md, Launching runs, Model): a per-run override, the command's slot, or the fallback in the agent settings. A start that reads no slot records none
 export type ModelSource = 'override' | 'slot' | 'fallback'
 // choice and notice are recorded only by a start that read a slot: where its model came from, and why its slot was not used when it named nothing usable (null when it was used or unset). A run recorded before them, and a start that reads no slot, has neither
-// a manual tandem's secondary records launcher: its primary starts it with the tandem launcher's default, which no slot or override chooses
-export type ModelRole = { role: string, id: string | null, runner: ModelRunner, provider: string, model: string | null, fallback: boolean, choice?: ModelSource | 'launcher', notice?: string | null }
+// a row from before the conductor may hold a manual tandem's secondary with launcher: its primary started it with the old tandem launcher's default, which no slot or override chose; nothing records launcher now
+// a review in tandem's roles also carry their reviewer slot (null for the consolidator) and attempt (2 for the retry on the pinned fallback)
+export type ModelRole = { role: string, id: string | null, runner: ModelRunner, provider: string, model: string | null, fallback: boolean, slot?: number | null, attempt?: number, choice?: ModelSource | 'launcher', notice?: string | null }
 export type RecordedRole = ModelRole & { outcome: string | null }
 
 // request.json carries the roles as they started; the row adds each role's outcome. degraded is whether the review ended on one surviving draft, which never posts

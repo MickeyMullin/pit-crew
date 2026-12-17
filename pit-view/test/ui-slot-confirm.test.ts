@@ -156,21 +156,19 @@ test('with Hermes available a picked Hermes model runs review only: the confirma
   assert.deepEqual(confirmOf(cell, 'default', 'claude')?.runners.map((runner) => runner.name), ['claude', 'codex'])
 })
 
-test('a review in tandem names its primary, read from the review pair, and its secondary as the tandem launcher runs it, with a notice when the pair names another secondary; its picker offers Claude models alone', async () => {
+test('a review in tandem names its first reviewer, read from the review pair, its second reviewer, and its consolidator, each with its slot; its picker offers every model it can run', async () => {
   const cell = await cellOf(config({ models: { slots: { review: ['opus', 'gpt-6.1-sol'] } } }))
   const ask = confirmOf(cell, 'tandem', 'claude')
   assert.equal(ask?.model, 'Primary: Opus (Claude Code), from the review slot')
-  assert.equal(ask?.secondary, 'Secondary: gpt-6.1-terra (Codex), the tandem launcher\'s default')
-  assert.equal(ask?.secondaryNotice, 'The review slot\'s secondary, gpt-6.1-sol, is not what the secondary runs on: the primary starts it through the tandem launcher, which runs its own default, gpt-6.1-terra on Codex.')
+  assert.equal(ask?.secondary, 'Secondary: gpt-6.1-sol (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot')
+  assert.equal(ask?.secondaryNotice, null)
   assert.equal(ask?.modelNotice, null)
-  assert.deepEqual(ask?.picks?.filter((pick) => !pick.disabled).map((pick) => pick.value), ['', 'sonnet', 'opus'])
-  assert.equal(ask?.picks?.find((pick) => pick.value === 'gpt-6.1-sol')?.label, 'gpt-6.1-sol (Codex, gpt-6.1-sol): a review in tandem runs its primary on Claude only')
+  assert.deepEqual(ask?.picks?.filter((pick) => !pick.disabled).map((pick) => pick.value), ['', 'sonnet', 'opus', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium'])
   assert.equal(confirmOf(cell, 'tandem', 'claude', 'sonnet')?.model, 'Primary: Sonnet (Claude Code), a per-run override')
-  // a primary on another runner cannot lead a tandem, so it falls back one step and says why
-  const fell = confirmOf(await cellOf(config({ models: { slots: { review: ['gpt-6.1-sol', 'gpt-6.1-terra'] } } })), 'tandem', 'claude')
-  assert.equal(fell?.model, 'Primary: Haiku (Claude Code), the fallback in the agent settings')
-  assert.equal(fell?.modelNotice, 'The review slot\'s primary, gpt-6.1-sol, runs on Codex, and a review in tandem runs its primary on Claude only, so a tandem start does not use it.')
-  assert.equal(fell?.secondaryNotice, null)
+  // a primary on Codex leads the tandem as it is
+  const codex = confirmOf(await cellOf(config({ models: { slots: { review: ['gpt-6.1-sol', 'gpt-6.1-terra'] } } })), 'tandem', 'codex')
+  assert.equal(codex?.model, 'Primary: gpt-6.1-sol (Codex), from the review slot')
+  assert.equal(codex?.modelNotice, null)
   // a single-runner start has no secondary
   assert.equal(confirmOf(cell, 'default', 'claude')?.secondary, null)
 })

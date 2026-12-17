@@ -219,7 +219,7 @@ test('agy starts only for an agy entry in the registry: no model, a model that i
   }
 })
 
-test('the fix session, the update session, and a review in tandem never run under agy, whoever asks', async () => {
+test('the fix session, the update session, and a review in tandem whose consolidator is on another runner never run under agy, whoever asks', async () => {
   const h = await setup()
   try {
     const cases: [string, string[], string][] = [['fix-pr', ['104'], 'fixRunner'], ['update-pr', ['104', '--head=f00dfacecafebeefdeadbeef0123456789abcdef'], 'updateRunner'], ['review-pr', ['104', '--tandem'], 'tandemRunner']]

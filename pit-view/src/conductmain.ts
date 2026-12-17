@@ -110,7 +110,9 @@ const main = async (): Promise<number> => {
   }
   process.on('SIGTERM', () => ending('SIGTERM'))
   process.on('SIGINT', () => ending('SIGINT'))
-  const end = await runTandem(plan, {
+  // the launcher passes --no-post when its spawn gate took the run's leave to post away after the plan was written
+  const posting = plan.posting && !process.argv.slice(3).includes('--no-post')
+  const end = await runTandem({ ...plan, posting }, {
     clock: { now: () => Date.now() },
     timers: systemTimers,
     fs: systemTandemFs,

@@ -430,7 +430,7 @@ test('a model on a Claude or Codex start is refused, so a registry id never pick
   }
 })
 
-test('the fix session, the update session, and a review in tandem never run under hermes, whoever asks', async () => {
+test('the fix session, the update session, and a review in tandem whose consolidator is on another runner never run under hermes, whoever asks', async () => {
   const h = await setup()
   try {
     const cases: [string, string[], string][] = [['fix-pr', ['104'], 'fixRunner'], ['update-pr', ['104', '--head=f00dfacecafebeefdeadbeef0123456789abcdef'], 'updateRunner'], ['review-pr', ['104', '--tandem'], 'tandemRunner']]
@@ -657,7 +657,7 @@ test('every hermes start of review-pr, review-stack, review-dependabot, and the 
   }
 })
 
-test('the fix session, the update session, and a tandem review stay refused under hermes after the review-only flag is added', async () => {
+test('the fix session, the update session, and a tandem stack review stay refused under hermes after the review-only flag is added', async () => {
   const h = await setup()
   try {
     for (const [command, args, code] of [['fix-pr', ['104'], 'fixRunner'], ['update-pr', ['104'], 'updateRunner'], ['review-stack', ['106', '--tandem'], 'tandemRunner']] as const) {

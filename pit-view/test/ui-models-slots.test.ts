@@ -19,7 +19,7 @@ const ids = (): (() => string) => {
 const control = (field: string) => slotControls.find((candidate) => candidate.field === field) as (typeof slotControls)[number]
 const unavailable = { available: false, reason: 'the Hermes profile\'s .env, ~/.hermes/profiles/pitview/.env, does not set the OpenRouter credential' }
 const available = { available: true, reason: null }
-const primaryNote = 'What a review, re-review, or self-review uses, on one runner or as the primary of a review in tandem, which runs it on Claude only. A tandem\'s secondary runs on the tandem launcher\'s default, not on the secondary below.'
+const primaryNote = 'What a review, re-review, or self-review uses, on one runner, or as the two reviewers of a review in tandem you start, the primary as the first and the secondary below as the second, on any runner.'
 
 test('while Hermes is unavailable a slot cannot be set to a Hermes model: each is offered disabled and marked, except one the slot already holds, which stays chosen so a save keeps it', () => {
   const form = toModelsForm(undefined, ids())
@@ -101,13 +101,13 @@ test('beside the review primary and the stack slot is what a start would use now
       review: { text: 'Haiku (Claude Code), the fallback in the agent settings', source: 'fallback', notice: 'The review slot names ghost, which is not in the model registry, so a start does not use it.' },
       stack: { text: 'Opus (Claude Code), from the stack review slot', source: 'slot', notice: null },
       sweep: { text: 'gpt-6.1-sol (Codex), from the Dependabot sweep slot', source: 'slot', notice: null },
-      tandem: { text: 'Primary: Haiku (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), the tandem launcher\'s default', source: 'fallback', notice: 'The review slot names ghost, which is not in the model registry, so a start does not use it.' },
+      tandem: { text: 'Primary: Haiku (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot', source: 'fallback', notice: 'The review slot names ghost, which is not in the model registry, so a start does not use it.' },
     },
   } as unknown as ModelsRead
   assert.deepEqual(slotNotes(control('models.slots.review.0'), view), {
     note: primaryNote,
     uses: 'A start uses: Haiku (Claude Code), the fallback in the agent settings',
-    tandem: 'A tandem start uses: Primary: Haiku (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), the tandem launcher\'s default',
+    tandem: 'A tandem start uses: Primary: Haiku (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot',
     notice: 'The review slot names ghost, which is not in the model registry, so a start does not use it.',
   })
   assert.deepEqual(slotNotes(control('models.slots.stack'), view), { note: 'What a stack review uses.', uses: 'A start uses: Opus (Claude Code), from the stack review slot', tandem: null, notice: null })
@@ -186,7 +186,7 @@ test('the Models card says beside the registry what a Built-in row is', async ()
 test('the review primary\'s notes put what a tandem start would use on a line of its own, between what a start would use and the amber notice', () => {
   const fake = installFakeBrowser((async () => new Response('{}')) as typeof fetch)
   try {
-    const notes = { note: 'What it reads.', uses: 'A start uses: Opus (Claude Code), from the review slot', tandem: 'A tandem start uses: Primary: Opus (Claude Code), from the review slot · Secondary: gpt-6.1-terra (Codex), the tandem launcher\'s default', notice: 'Why not.' }
+    const notes = { note: 'What it reads.', uses: 'A start uses: Opus (Claude Code), from the review slot', tandem: 'A tandem start uses: Primary: Opus (Claude Code), from the review slot · Secondary: gpt-6.1-terra (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot', notice: 'Why not.' }
     const lines = slotNoteElements(notes) as unknown as FakeElement[]
     assert.deepEqual(lines.map((line) => [line.className, line.textContent]), [
       ['hint', 'What it reads.'], ['hint mono', notes.uses], ['hint mono', notes.tandem], ['hint warn-text', 'Why not.'],

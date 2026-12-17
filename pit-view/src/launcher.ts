@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { closeSync, constants, openSync, watch as watchDir } from 'node:fs'
 import { chmod, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { Cache, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, Sweep, SweepChanges, SweepRowReport } from './cache.ts'
 import { defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, registryRunners, tildePath } from './config.ts'
 import type { AgentSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
@@ -12,8 +13,8 @@ import type { CiReading } from './derive.ts'
 import type { Stack } from './derive.ts'
 import { fetchViewerLogin } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
-import { modelRunners, projectModels, resolveModels, roleFor, slotShapeProblem, tandemPairProblem } from './models.ts'
-import type { ModelEntry, ModelSource, RequestModels, RunModels } from './models.ts'
+import { builtInRegistry, modelRunners, projectModels, resolveModels, roleFor, scanRegistry, slotShapeProblem, tandemPairProblem } from './models.ts'
+import type { ModelEntry, ModelRole, ModelSource, RecordedRole, RequestModels, RunModels } from './models.ts'
 import { commandRefusal, noneMissing } from './commands.ts'
 import type { MissingCommands } from './commands.ts'
 import { hermesUnread, keyStatus, profileEnvPath, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
@@ -21,6 +22,10 @@ import type { HermesState, KeyRead } from './openrouter.ts'
 import type { Timers } from './poller.ts'
 import { parseVerdict, prReportName, reportHash } from './reports.ts'
 import type { ReportInfo } from './reports.ts'
+import { conductorSettingsOf } from './tandem.ts'
+import type { ConductorRecord, TandemPlan } from './tandem.ts'
+import { tandemPlan } from './tandemplan.ts'
+import type { PlanEntry } from './tandemplan.ts'
 import { iso } from './time.ts'
 
 // starts, watches and stops review sessions (section 8 of DESIGN.md, Launching runs). It needs
@@ -573,8 +578,8 @@ export const modelText = (runner: RunRunner, id: string | null, model: string | 
 export const sourceText = (source: ModelSource, slot: StartSlot): string =>
   source === 'slot' ? `from the ${slotNouns[slot]}` : source === 'override' ? 'a per-run override' : 'the fallback in the agent settings'
 
-// what a slot gives a start: the entry it names, nothing when it is unset, or why what it names cannot be used. The setting is read as stored (projectModels), so an unset slot is told apart from one the registry cannot resolve, which resolveModels would quietly give its built-in default. A review in tandem runs its primary on Claude only, so for it a primary on another runner cannot be used either
-const slotEntryOf = (config: Pick<Config, 'models'>, slot: StartSlot, hermes: HermesState, tandem = false): { entry: ModelEntry } | { notice: string } | null => {
+// what a slot gives a start: the entry it names, nothing when it is unset, or why what it names cannot be used. The setting is read as stored (projectModels), so an unset slot is told apart from one the registry cannot resolve, which resolveModels would quietly give its built-in default. A review in tandem's first reviewer is read the same way, on any runner
+const slotEntryOf = (config: Pick<Config, 'models'>, slot: StartSlot, hermes: HermesState): { entry: ModelEntry } | { notice: string } | null => {
   const noun = slotNouns[slot]
   // a value of the wrong shape, which the read set aside, is not an unset slot: the start falls back and says so
   const shape = slotShapeProblem(config.models, slot)
@@ -585,7 +590,6 @@ const slotEntryOf = (config: Pick<Config, 'models'>, slot: StartSlot, hermes: He
   if (id === null) return { notice: `The ${noun} holds one model where it takes a pair, primary and secondary, so a start does not use it.` }
   const entry = resolveModels(config.models).registry.find((candidate) => candidate.id === id)
   if (entry === undefined) return { notice: `The ${noun} names ${clip(id, 60)}, which is not in the model registry, so a start does not use it.` }
-  if (tandem && entry.runner !== 'claude') return { notice: `The ${noun}'s primary, ${entry.id}, runs on ${runnerWords[entry.runner]}, and a review in tandem runs its primary on Claude only, so a tandem start does not use it.` }
   if (entry.runner === 'hermes' && !hermes.available) return { notice: `The ${noun} names ${entry.id}, a Hermes model, while Hermes is unavailable (${hermes.reason ?? 'unknown'}), so a start does not use it.` }
   return { entry }
 }
@@ -594,13 +598,13 @@ const slotEntryOf = (config: Pick<Config, 'models'>, slot: StartSlot, hermes: He
 const registryModelError = (picked: RunRunner | undefined, asked: RunRunner | undefined): LaunchErrorCode =>
   picked === 'hermes' || asked === 'hermes' ? 'hermesModel' : picked === 'agy' || asked === 'agy' ? 'agyModel' : 'modelRunner'
 
-// the model a manual start of a slot runs on: a per-run override (a model the start names, or a runner other than the slot's), then the slot, then the fallback in the agent settings. A named model must be a registry entry of the runner the start names, so a registry id never picks a runner, and naming the slot's own model is the slot. A start that asks for hermes with no usable Hermes model is refused rather than run under another runner, since a hermes run is review only and the others may post. A review in tandem (tandem) chooses its primary this way, always on Claude: its fallback is the agent settings' Claude model, and a model it names must be a Claude model
+// the model a manual start of a slot runs on: a per-run override (a model the start names, or a runner other than the slot's), then the slot, then the fallback in the agent settings. A named model must be a registry entry of the runner the start names, so a registry id never picks a runner, and naming the slot's own model is the slot. A start that asks for hermes with no usable Hermes model is refused rather than run under another runner, since a hermes run is review only and the others may post. A review in tandem chooses its first reviewer this way, on any runner
 // id and provider are the entry chosen, carried to the launch so the run records that entry even when another lists the same runner and model, or the registry changes while the start waits in the queue
 export type StartChoice = { runner: RunRunner, id: string | null, provider: string, model: string | null, source: ModelSource, notice: string | null }
 
-export const chooseStartModel = (config: Pick<Config, 'models' | 'agent'>, slot: StartSlot, asked: { runner?: RunRunner, model?: string }, hermes: HermesState, tandem = false): StartChoice => {
+export const chooseStartModel = (config: Pick<Config, 'models' | 'agent'>, slot: StartSlot, asked: { runner?: RunRunner, model?: string }, hermes: HermesState): StartChoice => {
   const registry = resolveModels(config.models).registry
-  const found = slotEntryOf(config, slot, hermes, tandem)
+  const found = slotEntryOf(config, slot, hermes)
   const entry = found !== null && 'entry' in found ? found.entry : null
   if (asked.model !== undefined) {
     const picked = registry.find((candidate) => candidate.id === asked.model)
@@ -609,12 +613,11 @@ export const chooseStartModel = (config: Pick<Config, 'models' | 'agent'>, slot:
       const why = picked === undefined ? `${clip(asked.model, 60)} is not in the model registry` : runner === undefined ? 'no runner was named with it' : `${picked.id} runs on ${picked.runner}, not ${runner}`
       throw new LaunchError(registryModelError(picked?.runner, runner), `A model named on a start must be a registry entry of the runner the start names; ${why}`)
     }
-    if (tandem && picked.runner !== 'claude') throw new LaunchError('tandemRunner', `Review in tandem runs its primary on Claude only, and ${picked.id} runs on ${runnerWords[picked.runner]}`)
     if (picked.runner === 'hermes' && !hermes.available) throw new LaunchError('hermesModel', `Hermes is unavailable: ${hermes.reason ?? 'unknown'}. Nothing was started`)
     return { runner, id: picked.id, provider: picked.provider, model: picked.model, source: entry?.id === picked.id ? 'slot' : 'override', notice: null }
   }
   if (entry !== null && (asked.runner === undefined || asked.runner === entry.runner)) return { runner: entry.runner, id: entry.id, provider: entry.provider, model: entry.model, source: 'slot', notice: null }
-  const runner = tandem ? 'claude' : asked.runner ?? config.agent.runner
+  const runner = asked.runner ?? config.agent.runner
   if (runner === 'hermes') {
     const why = found !== null && 'notice' in found ? found.notice : `the ${slotNouns[slot]} names no Hermes model`
     throw new LaunchError('hermesModel', hermes.available ? `Hermes starts only for a Hermes model in the model registry; ${why}` : `Hermes is unavailable: ${hermes.reason ?? 'unknown'}. Nothing was started; ${why}`)
@@ -624,7 +627,7 @@ export const chooseStartModel = (config: Pick<Config, 'models' | 'agent'>, slot:
     throw new LaunchError('agyModel', `agy starts only for an agy model in the model registry; ${why}`)
   }
   const model = runner === 'claude' ? config.agent.claudeModel : config.agent.codexModel ?? null
-  const overridden = !tandem && (entry !== null || (asked.runner !== undefined && asked.runner !== config.agent.runner))
+  const overridden = entry !== null || (asked.runner !== undefined && asked.runner !== config.agent.runner)
   const role = roleFor({ registry }, 'reviewer', runner, model)
   return {
     runner,
@@ -636,27 +639,18 @@ export const chooseStartModel = (config: Pick<Config, 'models' | 'agent'>, slot:
   }
 }
 
-// what a tandem's secondary runs on. Its primary starts it through bin/tandem-secondary with a bare --tandem and no --entry, so that launcher's default entry runs, and the child's environment, built from scratch, never carries TANDEM_SECONDARY to pick another. Pit View passes nothing to the secondary, so the review pair's secondary is not what it runs on; this mirrors the launcher's default entry, which a test keeps in step with bin/tandem-secondary
-export const tandemSecondaryModel: { runner: RunRunner, model: string } = { runner: 'codex', model: 'gpt-6.1-terra' }
-
-// the secondary a review in tandem records and its confirmation shows: the launcher's default entry, named by the registry id that lists it, and why the review pair's secondary is not it when the pair names another model
+// a review in tandem's second reviewer and its consolidator, as a confirmation shows them and the start records them: the review pair's secondary and the consolidator slot, each on any runner (section 8 of DESIGN.md, Launching runs, Tandem)
 export type SecondaryChoice = { id: string | null, runner: RunRunner, provider: string, model: string, notice: string | null }
 
 export const tandemSecondaryOf = (config: Pick<Config, 'models'>): SecondaryChoice => {
-  const resolved = resolveModels(config.models)
-  const { runner, model } = tandemSecondaryModel
-  const role = roleFor(resolved, 'secondary', runner, model)
-  const stored = (projectModels(config.models).slots as Record<string, unknown> | undefined)?.review
-  const named = Array.isArray(stored) ? stored[1] as string : undefined
-  const entry = named === undefined ? undefined : resolved.registry.find((candidate) => candidate.id === named)
-  const same = entry !== undefined && entry.runner === runner && entry.model === model
-  return {
-    id: role.id, runner, provider: role.provider, model,
-    notice: named === undefined || same ? null : `The review slot's secondary, ${clip(named, 60)}, is not what the secondary runs on: the primary starts it through the tandem launcher, which runs its own default, ${model} on ${runnerWords[runner]}.`,
-  }
+  const entry = resolveModels(config.models).slots.review[1]
+  return { id: entry.id, runner: entry.runner, provider: entry.provider, model: entry.model, notice: null }
 }
 
-const secondaryText = (secondary: SecondaryChoice): string => `${modelText(secondary.runner, secondary.id, secondary.model)} (${runnerWords[secondary.runner]}), the tandem launcher's default`
+const secondaryText = (config: Pick<Config, 'models'>, secondary: SecondaryChoice): string => {
+  const consolidator = resolveModels(config.models).slots.consolidator
+  return `${modelText(secondary.runner, secondary.id, secondary.model)} (${runnerWords[secondary.runner]}), from the review slot · Consolidator: ${modelText(consolidator.runner, consolidator.id, consolidator.model)} (${runnerWords[consolidator.runner]}), from the consolidator slot`
+}
 
 // what a slot start's confirmation offers: the runner it opens with; for each runner it offers, the model that runner would start with, where it comes from, and the command and post line it would run with, since a hermes run is review only (text is null for a runner offered only through a picked model, such as Hermes when the slot names none); every registry model as a per-run pick, each disabled with the reason when this start cannot run it; and, for a review in tandem, the secondary
 export type ChoiceByRunner = { text: string | null, source: ModelSource | null, args: string[], posts: StartPosts }
@@ -665,12 +659,11 @@ export type StartChoices = { slot: StartSlot, runner: RunRunner, byRunner: Parti
 
 const choiceText = (choice: StartChoice, slot: StartSlot): string => `${modelText(choice.runner, choice.id, choice.model)} (${runnerWords[choice.runner]}), ${sourceText(choice.source, slot)}`
 
-// every registry model as a per-run pick, with the words the confirmation shows for it; a pick of the slot's own model is the slot. A model this start cannot run is disabled with the reason: any but Claude for a tandem primary, a runner the start does not run on, and a Hermes model while Hermes is unavailable
-const picksFor = (config: Pick<Config, 'models'>, slot: StartSlot, supported: readonly RunRunner[], hermes: HermesState, tandem: boolean, slotId: string | null): ModelPick[] =>
+// every registry model as a per-run pick, with the words the confirmation shows for it; a pick of the slot's own model is the slot. A model this start cannot run is disabled with the reason: a runner the start does not run on, and a Hermes model while Hermes is unavailable
+const picksFor = (config: Pick<Config, 'models'>, slot: StartSlot, supported: readonly RunRunner[], hermes: HermesState, slotId: string | null): ModelPick[] =>
   resolveModels(config.models).registry.map((entry): ModelPick => {
     const source: ModelSource = entry.id === slotId ? 'slot' : 'override'
-    const disabled = tandem && entry.runner !== 'claude' ? 'a review in tandem runs its primary on Claude only'
-      : !supported.includes(entry.runner) ? `this start does not run on ${runnerWords[entry.runner]}`
+    const disabled = !supported.includes(entry.runner) ? `this start does not run on ${runnerWords[entry.runner]}`
         : entry.runner === 'hermes' && !hermes.available ? 'Hermes is unavailable' : null
     return {
       id: entry.id, runner: entry.runner, label: `${entry.id} (${runnerWords[entry.runner]}, ${entry.model})`,
@@ -686,12 +679,12 @@ export const slotStartsView = (config: Pick<Config, 'models' | 'agent'>, hermes:
     const choice = chooseStartModel(config, slot, {}, hermes)
     return { text: choiceText(choice, slot), source: choice.source, notice: choice.notice }
   }
-  const primary = chooseStartModel(config, 'review', {}, hermes, true)
+  const primary = chooseStartModel(config, 'review', {}, hermes)
   const secondary = tandemSecondaryOf(config)
   const notices = [primary.notice, secondary.notice].filter((notice): notice is string => notice !== null)
   return {
     review: view('review'), stack: view('stack'), sweep: view('sweep'),
-    tandem: { text: `Primary: ${choiceText(primary, 'review')} · Secondary: ${secondaryText(secondary)}`, source: primary.source, notice: notices.length === 0 ? null : notices.join(' ') },
+    tandem: { text: `Primary: ${choiceText(primary, 'review')} · Secondary: ${secondaryText(config, secondary)}`, source: primary.source, notice: notices.length === 0 ? null : notices.join(' ') },
   }
 }
 
@@ -806,6 +799,16 @@ export const agyInvocation = (spec: LaunchSpec): Invocation => {
     stdin: null,
   }
 }
+
+// the conductor process's entry, run with this server's own Node (section 8 of DESIGN.md, Launching runs, The conductor)
+export const conductorFile = fileURLToPath(new URL('./conductmain.ts', import.meta.url))
+
+// a review in tandem's process: the conductor, given its run folder, where the plan is, and --no-post when the run may not post, which the spawn gate can add after the plan was written
+export const conductorInvocation = (spec: Pick<LaunchSpec, 'runDir' | 'args'>): Invocation => ({
+  command: process.execPath,
+  args: [conductorFile, spec.runDir, ...(mayPost('review-pr', spec.args) ? [] : ['--no-post'])],
+  stdin: null,
+})
 
 // a word the shell reads back as itself: bare when safe, single-quoted otherwise
 export const shellWord = (word: string): string =>
@@ -949,7 +952,7 @@ export const withExtraInstructions = (request: StartRequest, extra: ExtraInstruc
 const argsUnderText = (args: readonly string[], extra: ExtraInstructions | null): string[] =>
   [...args.filter((arg) => arg !== extraInstructionsFlag), ...(extra === null ? [] : [extraInstructionsFlag])]
 
-// the starts the drawer offers (section 8 of DESIGN.md, Drawer): the row's default run, the same review in tandem (Claude only), a review of the whole stack, and on the viewer's own PRs a relevancy check, which reads the PR and its base and changes nothing, and a fix session (Claude only), which acts on the changes reviewers requested and pushes its fixes
+// the starts the drawer offers (section 8 of DESIGN.md, Drawer): the row's default run, the same review in tandem, a review of the whole stack, and on the viewer's own PRs a relevancy check, which reads the PR and its base and changes nothing, and a fix session (Claude only), which acts on the changes reviewers requested and pushes its fixes
 
 export type StartKind = 'default' | 'tandem' | 'stack' | 'relevancy' | 'fix'
 export const startKinds: readonly StartKind[] = ['default', 'tandem', 'stack', 'relevancy', 'fix']
@@ -968,7 +971,7 @@ export type StartOption = {
   command: string
   // without --emit-json, which the launcher adds
   args: string[]
-  // the runners this start works with; tandem and fix are Claude only, and hermes is offered only by a slot start whose slot names a Hermes model that can run
+  // the runners this start works with; fix is Claude only, and hermes is offered only by a slot start whose slot names a Hermes model that can run
   runners: RunRunner[]
   posts: StartPosts
   // the repository and viewer the confirmation names, which the start request carries back so the server refuses it when either is no longer the one in effect
@@ -1053,8 +1056,8 @@ export const fixOfferOf = (pr: RawOpenPr, runs: readonly Run[]): FixOffer => {
   }
 }
 
-// the commands that only Claude can run: a tandem primary, the fix session, and the update session
-export const claudeOnly = (command: string, args: readonly string[]): boolean => isTandemRun(args) || command === 'fix-pr' || command === 'update-pr'
+// the commands that only Claude can run: the fix session and the update session. A review in tandem runs its reviewers and its consolidator on any runner
+export const claudeOnly = (command: string, _args: readonly string[]): boolean => command === 'fix-pr' || command === 'update-pr'
 
 // null when the kind is offered for this PR, otherwise why it is not
 export const notOffered = (kind: StartKind, pr: RawOpenPr, config: Config, stack: Stack | null, runs: readonly Run[] = []): string | null => {
@@ -1089,25 +1092,26 @@ export const startChoicesFor = (config: Config, command: string, args: readonly 
   const slot = slotOfStart(command)
   if (slot === null) return null
   const tandem = isTandemRun(args)
-  const opening = chooseStartModel(config, slot, {}, hermes, tandem)
+  const opening = chooseStartModel(config, slot, {}, hermes)
   const offered: RunRunner[] = runners.includes(opening.runner) ? [...runners] : [...runners, opening.runner]
+  // a review in tandem keeps its own flags whatever runner its first reviewer is on: no reviewer posts, and only the consolidator's post phase may
   const runs = (runner: RunRunner): Pick<ChoiceByRunner, 'args' | 'posts'> => ({
-    args: isRegistryRunner(runner) ? reviewOnlyArgs(command, args) : [...args],
-    posts: isRegistryRunner(runner) ? { kind: 'nothing', text: `Posts nothing; writes the report only, since ${runner === 'agy' ? 'an agy' : 'a Hermes'} run is review only.` } : postsFor(command, args, config.viewer),
+    args: isRegistryRunner(runner) && !tandem ? reviewOnlyArgs(command, args) : [...args],
+    posts: isRegistryRunner(runner) && !tandem ? { kind: 'nothing', text: `Posts nothing; writes the report only, since ${runner === 'agy' ? 'an agy' : 'a Hermes'} run is review only.` } : postsFor(command, args, config.viewer),
   })
   const byRunner: Partial<Record<RunRunner, ChoiceByRunner>> = {}
   for (const runner of offered) {
-    const choice = runner === opening.runner ? opening : chooseStartModel(config, slot, { runner }, hermes, tandem)
+    const choice = runner === opening.runner ? opening : chooseStartModel(config, slot, { runner }, hermes)
     byRunner[runner] = { text: choiceText(choice, slot), source: choice.source, ...runs(runner) }
   }
   // a Hermes model can be picked while Hermes can run, and an agy model always, though the slot names none, so each one's command and post line are there for it
-  const supported: RunRunner[] = tandem ? ['claude'] : registryReviews.includes(command) ? [...new Set<RunRunner>([...offered, ...registryRunners])] : offered
+  const supported: RunRunner[] = registryReviews.includes(command) ? [...new Set<RunRunner>([...offered, ...registryRunners])] : offered
   if (supported.includes('hermes') && hermes.available && byRunner.hermes === undefined) byRunner.hermes = { text: null, source: null, ...runs('hermes') }
   if (supported.includes('agy') && byRunner.agy === undefined) byRunner.agy = { text: null, source: null, ...runs('agy') }
-  const picks = picksFor(config, slot, supported, hermes, tandem, opening.source === 'slot' ? opening.id : null)
+  const picks = picksFor(config, slot, supported, hermes, opening.source === 'slot' ? opening.id : null)
   const secondary = tandem ? tandemSecondaryOf(config) : null
   return {
-    choice: { slot, runner: opening.runner, byRunner, notice: opening.notice, picks, ...(secondary === null ? {} : { secondary: { text: secondaryText(secondary), notice: secondary.notice } }) },
+    choice: { slot, runner: opening.runner, byRunner, notice: opening.notice, picks, ...(secondary === null ? {} : { secondary: { text: secondaryText(config, secondary), notice: secondary.notice } }) },
     runners: offered,
   }
 }
@@ -1172,7 +1176,7 @@ export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null,
     const plan = defaultRun(pr, config)
     options.push({
       kind: 'tandem', label: plan.label, button: reviewButton(`${buttons[plan.kind].replace(/ PR$/, '')} in tandem`), command: 'review-pr', args: plan.args,
-      ...chosen('review-pr', plan.args, ['claude']), posts: postsFor('review-pr', plan.args, viewer), repo, viewer, unavailable, ...extraBox('review-pr'), ...jump, ...replacing,
+      ...chosen('review-pr', plan.args, ['claude', 'codex']), posts: postsFor('review-pr', plan.args, viewer), repo, viewer, unavailable, ...extraBox('review-pr'), ...jump, ...replacing,
     })
   }
   options.push({
@@ -1215,14 +1219,17 @@ export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null,
       ...replacing,
     })
   }
-  return options.map((option) => withCommandCheck(option, missing))
+  return options.map((option) => withCommandCheck(option, missing, option.kind === 'tandem' ? tandemFixedRunners(config) : []))
 }
 
-// a start whose Claude command is not installed says so (section 8 of DESIGN.md, Launching runs, Installed commands): one that runs on Claude alone cannot start, and its button says why, unless something else already stops it; one that another runner can run keeps its button and carries the reason for its confirmation
-export const withCommandCheck = <O extends Pick<StartOption, 'command' | 'runners' | 'unavailable'>>(option: O, missing: MissingCommands): O & Pick<StartOption, 'commandMissing'> => {
+// the runners a review in tandem runs on whatever its confirmation picks: its second reviewer's and its consolidator's
+const tandemFixedRunners = (config: Pick<Config, 'models'>): RunRunner[] => [tandemSecondaryOf(config).runner, resolveModels(config.models).slots.consolidator.runner]
+
+// a start whose Claude command is not installed says so (section 8 of DESIGN.md, Launching runs, Installed commands): one that runs on Claude alone, or a review in tandem with a role on Claude whatever is picked, cannot start, and its button says why, unless something else already stops it; one that another runner can run keeps its button and carries the reason for its confirmation
+export const withCommandCheck = <O extends Pick<StartOption, 'command' | 'runners' | 'unavailable'>>(option: O, missing: MissingCommands, always: readonly RunRunner[] = []): O & Pick<StartOption, 'commandMissing'> => {
   const refused = commandRefusal(missing, option.command, 'claude')
   if (refused === null) return option
-  const claudeAlone = option.runners.every((runner) => runner === 'claude')
+  const claudeAlone = always.includes('claude') || option.runners.every((runner) => runner === 'claude')
   return { ...option, commandMissing: refused, ...(claudeAlone && option.unavailable === null ? { unavailable: refused } : {}) }
 }
 
@@ -2810,7 +2817,7 @@ export const createPostGuard = (onRelease: () => void = () => {}): PostGuard => 
 // the launcher
 
 export type LaunchErrorCode =
-  | 'noClone' | 'notAClone' | 'identityMismatch' | 'identityUnknown' | 'busy' | 'unknownRun' | 'notRunning' | 'tandemRunner' | 'fixRunner' | 'updateRunner' | 'hermesModel' | 'agyModel' | 'modelRunner' | 'notRereadable' | 'rereadRefused' | 'tandemPair' | 'notJumpable' | 'commandMissing'
+  | 'noClone' | 'notAClone' | 'identityMismatch' | 'identityUnknown' | 'busy' | 'unknownRun' | 'notRunning' | 'tandemRunner' | 'fixRunner' | 'updateRunner' | 'hermesModel' | 'agyModel' | 'modelRunner' | 'notRereadable' | 'rereadRefused' | 'tandemPair' | 'notJumpable' | 'commandMissing' | 'tandemPin'
 
 export class LaunchError extends Error {
   override name = 'LaunchError'
@@ -2839,7 +2846,9 @@ export type StartRequest = {
   // the owner's Start immediately (jump queue), on a review started by hand: when the start would wait, it starts at once instead, ahead of the queue and past the cap. A start that would not wait ignores it, and a sweep, a Fix session, or an Update session that carries it is refused
   jump?: boolean
   // set by the server's manual start of a slot (chooseStartModel) alone: where the model came from, why the slot was not used when it named nothing usable, and, for Claude or Codex, the model the command line passes in place of the agent settings' (null is Codex's own default). A hermes start names its model by registry id in model instead, as every hermes start does. A review in tandem also carries the secondary its primary will start (tandemSecondaryOf), which Pit View records but does not pass
-  choice?: { source: ModelSource, notice: string | null, id: string | null, provider: string, model: string | null, secondary?: SecondaryChoice }
+  choice?: { source: ModelSource, notice: string | null, id: string | null, provider: string, model: string | null, secondary?: SecondaryChoice, runner?: RunRunner }
+  // a manual review in tandem's pinned commit: the PR's head as Pit View last fetched it, which every reviewer reviews (a scheduled run's is its headOid)
+  head?: string
 }
 
 // the actions that start the Update session, and the label each run carries: Resolve conflicts is the same session, asked for on a conflicting PR
@@ -3300,8 +3309,20 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
 
   // a start on Claude of a command whose file is missing is refused, read again at each check, so an install made meanwhile counts and a removal made meanwhile is caught (section 8 of DESIGN.md, Launching runs, Installed commands)
   const checkCommand = (request: StartRequest, config: Config): void => {
-    const refused = commandRefusal(options.missingCommands?.() ?? noneMissing, request.command, request.runner ?? config.agent.runner)
-    if (refused !== null) throw new LaunchError('commandMissing', refused)
+    const missing = options.missingCommands?.() ?? noneMissing
+    for (const runner of startRunners(request, config)) {
+      const refused = commandRefusal(missing, request.command, runner)
+      if (refused !== null) throw new LaunchError('commandMissing', refused)
+    }
+  }
+
+  // every runner a start runs a command on: the one runner of a single run, and each role of a review in tandem, its reviewers as confirmed or, for a start the scheduler makes, the Human auto-review pair's
+  const startRunners = (request: StartRequest, config: Config): RunRunner[] => {
+    const runner = request.runner ?? config.agent.runner
+    if (request.command !== 'review-pr' || !isTandemRun(request.args)) return [runner]
+    const pair = resolveModels(config.models).slots.autoReviewHuman
+    const reviewers = request.choice === undefined ? pair.map((entry) => entry.runner) : [request.choice.runner ?? runner, request.choice.secondary?.runner ?? pair[1].runner]
+    return [...new Set<RunRunner>([...reviewers, runner])]
   }
 
   // --add-dir refuses a path with a symlink in it
@@ -3623,6 +3644,13 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       unattended: started?.origin === 'auto' && started.args !== undefined && isTandemRun(started.args),
       lastEvent,
     })
+    // a review in tandem records each role as it ended, on its row and in request.json
+    const conducted = store.schema === null && store.recordsModels && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args) ? await conductedModels(entry) : null
+    if (conducted !== null) {
+      const requestText = await ownText(join(entry.dir, 'request.json'))
+      const requestRecord = requestText === null ? null : JSON.parse(requestText) as Record<string, unknown>
+      if (requestRecord !== null) await writeRequest(entry.id, entry.dir, { ...requestRecord, models: conducted })
+    }
     // from when a scheduled run's outcome is recorded as done or stopped, its resume command names the clone, whether or not its worktree then goes
     const leaving = (judgement.status === 'done' || judgement.status === 'stopped') && started?.origin === 'auto' && started.worktree !== null
     const resume = leaving ? await cloneResume(started as unknown as T).catch((error: unknown): RunChanges => {
@@ -3633,7 +3661,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (entry.stdinOpen && entry.child?.stdin != null) entry.child.stdin.end()
     entry.stdinOpen = false
     // the process has ended, so the run ends here even when the database refuses the write: whoever awaits it is woken and its slot is freed
-    const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: judgement.note ?? warnings.get(entry.id) ?? null, ...finished, ...resume, finishedAt: now() }, `settled as ${judgement.status}`)
+    const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: judgement.note ?? warnings.get(entry.id) ?? null, ...finished, ...resume, ...(conducted === null ? {} : { models: conducted }), finishedAt: now() }, `settled as ${judgement.status}`)
     warnings.delete(entry.id)
     heldKeys.delete(entry.id)
     log(`${noun} ${run.id} (${run.command} ${run.args.join(' ')}) ${run.status}${run.note === null ? '' : `: ${run.note}`}`)
@@ -3837,6 +3865,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         queuedAt: now(),
         ...(scheduled.headOid === null ? {} : { headOid: scheduled.headOid }),
       }),
+      ...(scheduled === null && request.head !== undefined && isTandemRun(request.args) ? { headOid: request.head } : {}),
     }, (id) => tildePath(join(runsDir, String(id)), home))
   }
 
@@ -3875,6 +3904,75 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return tracked(launchNow(request, config, cwd, queued, admitted, queuedSince))
   }
 
+  // a review in tandem's plan and the models it records (section 8 of DESIGN.md, Launching runs, Tandem): its reviewers are the review pair for a start by hand, its primary replaced by the start's own choice, and the Human auto-review pair for a scheduled run, on any runner; the consolidator is its slot's, and the retry the pinned fallback. Every reviewer reviews the commit the run pinned, the PR's head as Pit View last fetched it
+  const tandemLaunch = (run: T, request: StartRequest, spec: LaunchSpec, extra: ExtraInstructions | null, config: Config): { plan: TandemPlan, models: RequestModels } => {
+    const commit = (run as unknown as Partial<Run>).headOid ?? request.head ?? null
+    if (commit === null || !isFullSha(commit)) throw new LaunchError('tandemPin', `a review in tandem pins the PR's head commit, and Pit View has no head for #${request.number}; refresh, then start it again`)
+    const resolved = resolveModels(config.models)
+    const [primary, secondary] = run.origin === 'auto' ? resolved.slots.autoReviewHuman : resolved.slots.review
+    const chosen = request.choice
+    // a start by hand runs its first reviewer on what its confirmation chose: a registry entry, a model no entry lists, or Codex's own default
+    const picked: PlanEntry | null = chosen === undefined || run.origin === 'auto'
+      ? null
+      : resolved.registry.find((entry) => entry.id === chosen.id) ?? { id: chosen.id, runner: chosen.runner ?? request.runner ?? 'claude', provider: chosen.provider, model: chosen.model }
+    const confirmed = chosen?.secondary === undefined || run.origin === 'auto' ? undefined : resolved.registry.find((entry) => entry.id === chosen.secondary?.id)
+    const reviewers = [picked ?? primary, confirmed ?? secondary]
+    const known = [...resolved.registry, ...builtInRegistry]
+    const number = request.number
+    const plan = tandemPlan({
+      repo: run.repo,
+      number,
+      commit,
+      runDir: spec.runDir,
+      report: `~/agents/output/${prReportName(number)}`,
+      reportFile: join(home, 'agents', 'output', prReportName(number)),
+      // a consolidator on hermes or agy never posts, as no hermes or agy run does
+      posting: mayPost('review-pr', spec.args) && !isRegistryRunner(resolved.slots.consolidator.runner),
+      checkComments: run.args.includes('--check-comments'),
+      extraText: extra === null ? null : extraInstructionsText(extra),
+      reviewers,
+      fallback: resolved.fallback,
+      consolidator: resolved.slots.consolidator,
+      consolidatorSession: resolved.slots.consolidator.runner === 'claude' ? run.sessionId : null,
+      unavailable: (entry) => entry === picked || known.some((candidate) => candidate.id === entry.id && candidate.runner === entry.runner && candidate.model === entry.model) ? null : `${entry.id} is not in the model registry`,
+      base: { cwd: spec.cwd, home, claudeModel: spec.claudeModel, reportsDir: spec.reportsDir, worktreesDir: spec.worktreesDir, ...(spec.gitRoots === undefined ? {} : { gitRoots: spec.gitRoots }), hermesProfile: config.agent.hermesProfile ?? defaultHermesProfile },
+      env: childEnv(options.env, home, 'review-pr'),
+      newSessionId: options.newSessionId,
+      invocationOf: (runner, built) => runners[runner].invocation(built),
+      settings: conductorSettingsOf(config),
+      names: [],
+    })
+    const roleOf = (launch: TandemPlan['consolidator'], role: 'reviewer' | 'consolidator', slot: number | null): ModelRole => ({ role, id: launch.id, runner: launch.runner, provider: launch.provider, model: launch.model, fallback: false, slot, attempt: 1 })
+    const roles = [
+      // the first reviewer of a start by hand records the entry its confirmation chose, by the id it was confirmed with (null for a model no registry entry lists), and where it came from
+      ...plan.reviewers.map((reviewer) => ({ ...roleOf(reviewer.first, 'reviewer', reviewer.slot), ...(reviewer.slot === 1 && picked !== null && chosen !== undefined ? { id: chosen.id, provider: chosen.provider, choice: chosen.source, notice: chosen.notice } : {}) })),
+      roleOf(plan.consolidator, 'consolidator', null),
+    ]
+    // the pre-post scan looks for every registry name, the agent settings' models, and every model this run may start, the fallback included
+    const names = scanRegistry(resolved, config.agent, { roles: [...roles, ...plan.reviewers.flatMap((reviewer) => reviewer.fallback === null ? [] : [roleOf(reviewer.fallback, 'reviewer', reviewer.slot)])] })
+    return { plan: { ...plan, names }, models: { roles, degraded: false } }
+  }
+
+  // a review in tandem's models as it ended, from the conductor's record: each role's every attempt with its outcome, and whether the review ended degraded; null when the conductor left no record it can read. A Hermes child's files are cleared of every key first, as a single Hermes run's are
+  const conductedModels = async (entry: Live): Promise<RunModels | null> => {
+    const text = await ownText(join(entry.dir, 'conductor.json'))
+    if (text === null) return null
+    let record: ConductorRecord
+    try {
+      record = JSON.parse(text) as ConductorRecord
+    } catch {
+      return null
+    }
+    if (record.schema !== 'pit-view/conductor@1' || !Array.isArray(record.roles)) return null
+    const roles: RecordedRole[] = record.roles.map((role) => ({ role: role.role, slot: role.slot, attempt: role.attempt, id: role.id, runner: role.runner, provider: role.provider, model: role.model, fallback: role.fallback, outcome: role.outcome }))
+    if (roles.some((role) => role.runner === 'hermes')) {
+      const secrets = await hermesSecrets(entry.id)
+      const folders = record.roles.map((role) => role.role === 'consolidator' ? join(entry.dir, 'consolidator') : join(entry.dir, 'reviewers', `${role.slot}-${role.attempt}`))
+      for (const folder of new Set(folders)) await clearLogs({ dir: folder, id: entry.id }, secrets, ['stderr.log', 'stream.jsonl', 'result.json', 'events.jsonl', 'draft.md', 'consolidation.json'])
+    }
+    return { roles, degraded: record.degraded === true }
+  }
+
   const launchNow = async (request: StartRequest, config: Config, cwd: string, queued: T | null, admitted: Admitted | null, queuedSince: string | null): Promise<T> => {
     let run = queued ?? newRow(request, config, cwd, 'running', null, admitted?.jump === true)
     const runner = run.runner
@@ -3902,13 +4000,16 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       // a server that closed meanwhile has the launch end here, before it writes anything into the folder
       if (closed) throw closedError()
       spec = await specFor(run, dir)
+      // a review in tandem runs the conductor in its place, which starts every reviewer and the consolidator on the models its plan names; the row's own runner is the consolidator's, which no command line here uses
+      const tandem = store.schema === null && run.command === 'review-pr' && isTandemRun(run.args)
+      const invocationOf = (built: LaunchSpec): Invocation => tandem ? conductorInvocation(built) : runners[runner].invocation(built)
       // a slot start's Claude or Codex model, chosen when it was asked for, replaces the agent settings' on the command line; a queued start keeps the choice it was confirmed with
       if (request.choice !== undefined && runner === 'claude' && request.choice.model !== null) spec = { ...spec, claudeModel: request.choice.model }
       if (request.choice !== undefined && runner === 'codex') {
         const { codexModel: _, ...rest } = spec
         spec = request.choice.model === null ? rest : { ...rest, codexModel: request.choice.model }
       }
-      if (runner === 'hermes') {
+      if (runner === 'hermes' && !tandem) {
         // a slot start runs on the provider and model it was confirmed with, as a Claude or Codex start does, so an edit of the registry while it waits in the queue changes nothing it runs; any other hermes start reads its entry now
         const entry = request.choice !== undefined && request.choice.model !== null ? { provider: request.choice.provider, model: request.choice.model } : hermesEntry(config, request.model)
         spec = { ...spec, hermes: { provider: entry.provider, model: entry.model } }
@@ -3920,7 +4021,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         }
       }
       // an agy start runs on the model it was confirmed with, or reads its entry now, as a hermes start does
-      if (runner === 'agy') spec = { ...spec, agyModel: request.choice !== undefined && request.choice.model !== null ? request.choice.model : registryEntry(config, request.model, 'agy').model }
+      if (runner === 'agy' && !tandem) spec = { ...spec, agyModel: request.choice !== undefined && request.choice.model !== null ? request.choice.model : registryEntry(config, request.model, 'agy').model }
       // made before the spawn, so nothing that builds it can throw once a process exists; Codex's is written once its session id is read from the stream, so it is left out here
       resume = sessionId === null ? null : resumeFor(run, sessionId, spec)
       // a manual start keeps the instructions confirmed for it and answers to no later save. A scheduled review answers to the standing instructions in effect at its spawn, whatever it was built with, and this launch is the one place every scheduled start passes through
@@ -3934,17 +4035,16 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       do {
         extra = textNow()
         spec = { ...spec, args: scheduledText ? argsUnderText(run.args, extra) : run.args }
-        invocation = runners[runner].invocation(spec)
+        invocation = invocationOf(spec)
         stdin = invocation.stdin
-        // the models the command line above was built from, read from the same spec, so the record cannot disagree with the run
-        models = {
+        const planned = tandem ? tandemLaunch(run, request, spec, extra, options.config()) : null
+        // the models the command line above was built from, read from the same spec, so the record cannot disagree with the run; a review in tandem's are its plan's
+        models = planned !== null ? planned.models : {
           roles: [
             {
-              ...roleFor(resolveModels(options.config().models), request.choice?.secondary !== undefined ? 'primary' : run.command.startsWith('review-') ? 'reviewer' : 'session', runner, runner === 'claude' ? spec.claudeModel : runner === 'hermes' ? spec.hermes?.model ?? null : runner === 'agy' ? spec.agyModel ?? null : spec.codexModel ?? null, request.choice === undefined ? undefined : { id: request.choice.id, provider: request.choice.provider }),
+              ...roleFor(resolveModels(options.config().models), run.command.startsWith('review-') ? 'reviewer' : 'session', runner, runner === 'claude' ? spec.claudeModel : runner === 'hermes' ? spec.hermes?.model ?? null : runner === 'agy' ? spec.agyModel ?? null : spec.codexModel ?? null, request.choice === undefined ? undefined : { id: request.choice.id, provider: request.choice.provider }),
               ...(request.choice === undefined ? {} : { choice: request.choice.source, notice: request.choice.notice }),
             },
-            // a manual tandem's secondary, which its primary starts with the tandem launcher's default: recorded as what it runs on, never passed
-            ...(request.choice?.secondary === undefined ? [] : [{ role: 'secondary', id: request.choice.secondary.id, runner: request.choice.secondary.runner, provider: request.choice.secondary.provider, model: request.choice.secondary.model, fallback: false, choice: 'launcher' as const, notice: request.choice.secondary.notice }]),
           ],
           degraded: false,
         }
@@ -3964,6 +4064,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         if (extra !== null) await fs.writeFile(join(dir, extraInstructionsFile), `${extraInstructionsText(extra)}\n`)
         else if (scheduledText) await fs.rm(join(dir, extraInstructionsFile))
         if (invocation.promptFile !== undefined) await fs.writeFile(invocation.promptFile.path, `${invocation.promptFile.text}\n`)
+        if (planned !== null) await fs.writeFile(join(dir, 'plan.json'), `${JSON.stringify(planned.plan, null, 2)}\n`)
         await fs.writeFile(join(dir, 'request.json'), `${JSON.stringify({ ...record, pid: null, pidStartedAt: null }, null, 2)}\n`)
       } while (fileTextOf(textNow()) !== fileTextOf(extra))
       // the spawn gate, with nothing awaited between this reading and the spawn: a server that closed during the awaits above gets no process, so nothing is watched, polled, or read for this run after the close
@@ -3984,7 +4085,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
           const args = argsUnderText([...run.args, '--no-post'], extra)
           run = store.update(run.id, { args, posting: false })
           spec = { ...spec, args }
-          invocation = runners[runner].invocation(spec)
+          invocation = invocationOf(spec)
           stdin = invocation.stdin
           record = { ...record, args, argv: [invocation.command, ...invocation.args] }
         }
@@ -4072,6 +4173,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
 
   // a hermes or agy start is made review only here, where every start passes: its --no-post goes before the extra-instructions flag, which stays last. Whatever is not a hermes or agy start passes unchanged, but a model named on one is refused, so a registry id never picks a runner by accident
   const registryRequest = (asked: StartRequest, config: Config): StartRequest => {
+    // a review in tandem names its models in its choice and its slots, and keeps its own flags: no reviewer posts, and its consolidator's post phase may
+    if (asked.command === 'review-pr' && isTandemRun(asked.args)) return asked
     const runner = asked.runner ?? config.agent.runner
     if (runner !== 'hermes' && runner !== 'agy') {
       if (asked.model !== undefined) throw new LaunchError('hermesModel', 'A model is named only for a hermes or agy start')
@@ -4088,12 +4191,17 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const config = options.config()
     // the jump is read here and nowhere else: the request a start queues or launches never carries the flag, and a jump reaches its launch through its admission, so a start that does not jump records nothing of it
     const { jump, ...plain } = registryRequest(asked, config)
-    const request: StartRequest = plain
+    // a review in tandem's row is its consolidator's, so a start that names no runner takes the consolidator slot's, and one that names another is refused: the runner a caller asks for never changes who writes and posts the report
+    // Pit View runs a tandem only as review-pr's conductor, so the flag on any other command is refused rather than left to the command's own launcher
+    if (isTandemRun(plain.args) && plain.command !== 'review-pr') throw new LaunchError('tandemRunner', `a review in tandem is offered for review-pr alone, and ${plain.command} is not it`)
+    const tandem = store.schema === null && plain.command === 'review-pr' && isTandemRun(plain.args)
+    const consolidating = tandem ? resolveModels(config.models).slots.consolidator.runner : null
+    const request: StartRequest = consolidating !== null && plain.runner === undefined ? { ...plain, runner: consolidating } : plain
+    if (consolidating !== null && request.runner !== consolidating) throw new LaunchError('tandemRunner', `a review in tandem runs as its consolidator, on ${runnerWords[consolidating]}; send runner ${consolidating} or leave it out`)
     // a review the owner starts by hand may jump; a sweep is never started past the cap, and a Fix session and an Update session stand in no line, so none of the three jumps
     if (jump === true && !reviewCommands.includes(request.command)) throw new LaunchError('notJumpable', `Start immediately (jump queue) is offered only on a review, a re-review, a self-review, a tandem review, or a stack review, and ${request.command} is not one`)
-    // a tandem primary launches its secondary in the background, and the fix and update sessions are pinned to Claude; the runner is the one asked for or the configured default, so no caller gets around this
+    // the fix and update sessions are pinned to Claude; the runner is the one asked for or the configured default, so no caller gets around this
     if (claudeOnly(request.command, request.args) && (request.runner ?? config.agent.runner) !== 'claude') {
-      if (isTandemRun(request.args)) throw new LaunchError('tandemRunner', 'Review in tandem runs with Claude only; send runner claude or leave it out')
       if (request.command === 'update-pr') throw new LaunchError('updateRunner', 'Update session runs with Claude only')
       throw new LaunchError('fixRunner', 'Fix session runs with Claude only; send runner claude or leave it out')
     }
@@ -4509,7 +4617,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   // why a scheduled tandem cannot run on the pair in this config, as the note its row carries, or null when it can run or is no scheduled tandem. Read twice: when its start begins, and again as the last thing before its spawn, after the awaits between them
   const tandemRefusal = (run: Pick<Session, 'origin' | 'runner'>, request: StartRequest, at: Config): string | null => {
     if (run.origin !== 'auto' || !isTandemRun(request.args)) return null
-    const problem = run.runner !== 'claude' ? 'a tandem primary runs on Claude only' : tandemPairProblem(resolveModels(at.models))
+    const problem = tandemPairProblem(resolveModels(at.models))
     return problem === null ? null : `tandemPair: ${problem}`
   }
 

@@ -185,7 +185,7 @@ export type StartConfirmModel = {
   // a slot start's model picker and the value it shows (empty for no pick); null for a start that reads no slot
   picks: PickChoice[] | null
   pick: string
-  // a review in tandem names its secondary as the tandem launcher runs it, and says why the review pair's secondary is not it; both null for every other start
+  // a review in tandem names its second reviewer and its consolidator, each from its slot, with a notice when one of them cannot run; both null for every other start
   secondary: string | null
   secondaryNotice: string | null
   // the Self-review's box; null for a start that does not offer it

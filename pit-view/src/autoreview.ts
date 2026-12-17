@@ -9,8 +9,9 @@ import { attentionOrder, isBotLogin, isMine, isViewersTurn, selfReviewOf, viewer
 import type { OpenRow, OtherRow } from './derive.ts'
 import { fetchViewerLogin, GhError } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
-import { defaultRun, gitConfigEnv, isDependabot, LaunchError, mayPost, parseResult, remoteNamesRepo, reviewInstructions, stepsOf, takesExtraInstructions, withExtraInstructions } from './launcher.ts'
+import { defaultRun, gitConfigEnv, isDependabot, isTandemRun, LaunchError, mayPost, parseResult, remoteNamesRepo, reviewInstructions, stepsOf, takesExtraInstructions, withExtraInstructions } from './launcher.ts'
 import type { Launcher, LauncherFs, StartRequest } from './launcher.ts'
+import { resolveModels } from './models.ts'
 import type { Poller, Timers } from './poller.ts'
 import { scanReports } from './reports.ts'
 import type { ReportInfo } from './reports.ts'
@@ -795,8 +796,9 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
       const pr = open.find((candidate) => candidate.number === item.number)
       if (pr === undefined) continue
       const args = runArgs(pr, item.number, item.reason, settings)
-      // a tandem primary runs on Claude only, whatever runner is configured
-      const request = underStandingText({ repo: settings.repo, number: item.number, command: 'review-pr', args, label: defaultRun(pr, settings).label, runner: 'claude' }, settings)
+      // a review in tandem's row runs on its consolidator's runner, and its reviewers on the Human auto-review pair; a Dependabot review runs on Claude, whatever runner is configured
+      const runner = isTandemRun(args) ? resolveModels(settings.models).slots.consolidator.runner : 'claude'
+      const request = underStandingText({ repo: settings.repo, number: item.number, command: 'review-pr', args, label: defaultRun(pr, settings).label, runner }, settings)
       // a post in flight for the PR refuses the row; nothing is lost, since the next tick derives what to queue from the board again and finds the PR as it then stands
       try {
         const run = launcher.queueScheduled(request, clone, { tick, reason: item.reason, headOid: item.headSha, posting: mayPost('review-pr', args) })

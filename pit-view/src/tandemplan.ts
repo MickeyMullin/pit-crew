@@ -6,6 +6,9 @@ import type { ModelEntry, ModelRunner } from './models.ts'
 import { planSchema, statusCheckModel } from './tandem.ts'
 import type { ChildLaunch, ChildRole, TandemPlan } from './tandem.ts'
 
+// a model a child runs on: a registry entry, or a start's own pick, which names no registry id when it is a model no entry lists, and no model when Codex runs its own default
+export type PlanEntry = { id: string | null, runner: ModelRunner, provider: string, model: string | null }
+
 // what the server knows when it starts a review in tandem (section 8 of DESIGN.md, Launching runs, Tandem): the PR and its pinned commit, the run's folder and report, the models each role runs on, and how the launcher builds a runner's command line, passed in so this module never imports the launcher's values
 export type TandemPlanInput = {
   repo: string
@@ -20,13 +23,13 @@ export type TandemPlanInput = {
   // the run's instructions as extra-instructions.txt holds them, or null
   extraText: string | null
   // reviewer 1 first; two for the review pair, any number the caller gives
-  reviewers: readonly ModelEntry[]
+  reviewers: readonly PlanEntry[]
   fallback: ModelEntry
   consolidator: ModelEntry
   // the run's own Claude session, so the row's resume command opens the consolidator's session; null when the consolidator is not on Claude
   consolidatorSession: string | null
   // why a model cannot run now (a Hermes model while Hermes is not set up, say), or null
-  unavailable: (entry: ModelEntry) => string | null
+  unavailable: (entry: PlanEntry) => string | null
   base: Pick<LaunchSpec, 'cwd' | 'home' | 'claudeModel' | 'reportsDir' | 'worktreesDir' | 'gitRoots' | 'hermesProfile'>
   env: Record<string, string>
   newSessionId: () => string
@@ -36,7 +39,7 @@ export type TandemPlanInput = {
 }
 
 // one child's launch through its runner's own command line, as a single run on that runner is started: the request is review-pr with the child's flags, and its --emit-json folder is the child's own
-const childLaunch = (input: TandemPlanInput, label: string, role: ChildRole, entry: ModelEntry, dir: string, flags: readonly string[], instructions: boolean, sessionId: string | null): ChildLaunch => {
+const childLaunch = (input: TandemPlanInput, label: string, role: ChildRole, entry: PlanEntry, dir: string, flags: readonly string[], instructions: boolean, sessionId: string | null): ChildLaunch => {
   const args = [String(input.number), ...flags, ...(instructions ? ['--extra-instructions'] : [])]
   const spec: LaunchSpec = {
     ...input.base,
@@ -44,10 +47,10 @@ const childLaunch = (input: TandemPlanInput, label: string, role: ChildRole, ent
     args,
     runDir: dir,
     sessionId: entry.runner === 'claude' ? sessionId ?? input.newSessionId() : null,
-    claudeModel: entry.runner === 'claude' ? entry.model : input.base.claudeModel,
-    ...(entry.runner === 'codex' ? { codexModel: entry.model } : {}),
-    ...(entry.runner === 'hermes' ? { hermes: { provider: entry.provider, model: entry.model } } : {}),
-    ...(entry.runner === 'agy' ? { agyModel: entry.model } : {}),
+    claudeModel: entry.runner === 'claude' ? entry.model ?? input.base.claudeModel : input.base.claudeModel,
+    ...(entry.runner === 'codex' && entry.model !== null ? { codexModel: entry.model } : {}),
+    ...(entry.runner === 'hermes' ? { hermes: { provider: entry.provider, model: entry.model ?? '' } } : {}),
+    ...(entry.runner === 'agy' ? { agyModel: entry.model ?? '' } : {}),
   }
   const invocation = input.invocationOf(entry.runner, spec)
   return {
@@ -73,7 +76,7 @@ const childLaunch = (input: TandemPlanInput, label: string, role: ChildRole, ent
 // every launch the conductor may make for one review in tandem: each reviewer read only on the pinned commit with --no-post (never --check-comments), its one retry on the pinned fallback, the consolidator's write phase with --no-post, its post phase, and the status check
 export const tandemPlan = (input: TandemPlanInput): TandemPlan => {
   const instructions = input.extraText !== null
-  const reviewer = (slot: number, attempt: number, entry: ModelEntry): ChildLaunch => {
+  const reviewer = (slot: number, attempt: number, entry: PlanEntry): ChildLaunch => {
     const dir = join(input.runDir, 'reviewers', `${slot}-${attempt}`)
     return childLaunch(input, attempt === 1 ? `Reviewer ${slot}` : `Reviewer ${slot} fallback`, 'reviewer', entry, dir, [`--reviewer=${dir}@${input.commit}`, '--no-post'], instructions, null)
   }

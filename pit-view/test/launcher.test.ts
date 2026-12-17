@@ -26,7 +26,7 @@ import { scanReports } from '../src/reports.ts'
 import type { Patch } from '../src/poller.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { sweepRequest } from '../src/sweeps.ts'
-import { fakeLaunch, fakeRemotes, fakeRunner, fakeTime, fixCommits, armedGate as gate, gatedGh, githubCalls, quiet, refusableClone, waitFor, within, fixHead, fixPushedHead, fixRequest, fixResult, fixtureRunner, ok, openPage1, openPage2, reviewResult, tempDir, updateHead, updateResult } from './helpers.ts'
+import { conductorCall, fakeLaunch, fakeRemotes, fakeRunner, fakeTime, fixCommits, armedGate as gate, gatedGh, githubCalls, quiet, refusableClone, waitFor, within, fixHead, fixPushedHead, fixRequest, fixResult, fixtureRunner, ok, openPage1, openPage2, reviewResult, tempDir, updateHead, updateResult } from './helpers.ts'
 import type { FakeLaunch, FakeRunner } from './helpers.ts'
 
 const second = 1000
@@ -429,11 +429,11 @@ test('each start says which runners it works with and what it does on GitHub', a
   const posts = async (number: number) => Object.fromEntries(startOptions(await prOf(number), config, stacked, false, null, number === 104 ? [selfReviewRun(await prOf(104))] : []).map((option) => [option.kind, [option.runners, option.posts]]))
   const review = { kind: 'review', text: 'Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings.' }
   const stack = { kind: 'offer', text: 'Posts nothing; writes the report only. It stops to offer posting it on the top PR, and you answer in the session.' }
-  assert.deepEqual(await posts(113), { default: [['claude', 'codex'], review], tandem: [['claude'], review], stack: [['claude', 'codex'], stack] })
+  assert.deepEqual(await posts(113), { default: [['claude', 'codex'], review], tandem: [['claude', 'codex'], review], stack: [['claude', 'codex'], stack] })
   const nothing = { kind: 'nothing', text: 'Posts nothing; writes the report only.' }
   const push = { kind: 'push', text: 'Pushes new commits to feat/sync-status-endpoint on GitHub. It posts no replies or reviews, and stops to ask when a request needs judgment.' }
   const reads = { kind: 'nothing', text: 'Posts nothing and changes nothing: it reads the PR and its base branch and says whether the PR is still needed and whether it needs updates.' }
-  assert.deepEqual(await posts(104), { default: [['claude', 'codex'], nothing], tandem: [['claude'], nothing], stack: [['claude', 'codex'], stack], relevancy: [['claude', 'codex'], reads], fix: [['claude'], push] })
+  assert.deepEqual(await posts(104), { default: [['claude', 'codex'], nothing], tandem: [['claude', 'codex'], nothing], stack: [['claude', 'codex'], stack], relevancy: [['claude', 'codex'], reads], fix: [['claude'], push] })
   assert.deepEqual((await posts(114)).default, [['claude', 'codex'], { kind: 'autoApprove', text: 'Posts its report to the PR as @vera-quill and may approve the PR automatically.' }])
 })
 
@@ -753,8 +753,9 @@ const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(
   return { home, time, cache, launcher, make, changes, watched, settings, stateDir, launch, gh, report, cleanup }
 }
 
+// a review in tandem pins the PR's head, which the server's start passes as head
 const request = (number = 106, patch: Partial<StartRequest> = {}): StartRequest =>
-  ({ repo: scenario.repo, number, command: 'review-pr', args: [String(number)], label: 'Re-review', ...patch })
+  ({ repo: scenario.repo, number, command: 'review-pr', args: [String(number)], label: 'Re-review', ...(patch.args?.includes('--tandem') === true ? { head: 'f00dfacecafebeefdeadbeef0123456789abcdef' } : {}), ...patch })
 
 const step = (name: string, state: string, at = '2026-10-26T14:06:00Z', note: string | null = null) => ({ at, step: name, state, note })
 
@@ -873,20 +874,24 @@ test('a start checks gh\'s account, spawns Claude in cloneDir with a clean envir
   }
 })
 
-test('a tandem start is refused for Codex, asked for or configured, before anything runs', async () => {
+test('a tandem start is no longer Claude only: with Codex configured it runs the conductor as its consolidator, its first reviewer goes on Codex through its choice, another runner for the run itself is refused, and a Fix session stays refused', async () => {
   const h = await harness({ config: { agent: { runner: 'codex', claudeModel: 'sonnet' } } })
   try {
     const tandem = request(106, { args: ['106', '--tandem'], label: 'Tandem review' })
-    const refused = (error: unknown): boolean => error instanceof LaunchError && error.code === 'tandemRunner' && /tandem runs with Claude only/.test(error.message)
-    // the configured default is Codex, and no runner was asked for
-    await assert.rejects(h.launcher.start(tandem), refused)
-    await assert.rejects(h.launcher.start({ ...tandem, runner: 'codex' }), refused)
-    assert.equal(h.launch.children.length, 0)
-    assert.deepEqual(h.cache.runsFor(scenario.repo, 106), [])
-    // Claude is fine, and a start that is not a tandem is unaffected
-    const run = await h.launcher.start({ ...tandem, runner: 'claude' })
-    assert.equal(run.runner, 'claude')
-    assert.equal((await h.launcher.start(request(113, { label: 'Review' }))).runner, 'codex')
+    // the configured default is Codex, and no runner was asked for: the row is the consolidator's, on Claude by its slot's default
+    const run = await h.launcher.start(tandem)
+    assert.deepEqual([run.status, run.runner], ['running', 'claude'])
+    const child = h.launch.children.at(-1)!
+    assert.equal(child.request.command, process.execPath)
+    assert.ok(conductorCall(child.request))
+    child.exit(0)
+    await h.launcher.settled(run.id)
+    const picked = await h.launcher.start({ ...tandem, runner: 'claude', choice: { source: 'override', notice: null, id: 'gpt-6.1-terra', provider: 'openai', model: 'gpt-6.1-terra', runner: 'codex' } })
+    assert.equal(conductorCall(h.launch.children.at(-1)!.request)?.plan.reviewers[0]?.first.runner, 'codex')
+    h.launch.children.at(-1)!.exit(0)
+    await h.launcher.settled(picked.id)
+    await assert.rejects(h.launcher.start({ ...tandem, runner: 'codex' }), (error: unknown) => error instanceof LaunchError && error.code === 'tandemRunner')
+    await assert.rejects(h.launcher.start(request(106, { command: 'fix-pr', args: ['106'], label: 'Fix', runner: 'codex' })), (error: unknown) => error instanceof LaunchError && error.code === 'fixRunner')
   } finally {
     await h.cleanup()
   }
@@ -1063,7 +1068,7 @@ test('a scheduled tandem whose reviewer stops to ask settles as failed with the 
   try {
     const stop = reviewResult({ status: 'needsInput', question: 'The secondary failed: consolidate without it?', reviewed: null, verdict: null, findings: [], report: null })
     const scheduled = request(106, { args: ['106', '--tandem', '--no-post'] })
-    const queued = h.launcher.queueScheduled(scheduled, join(h.home, 'dev', 'orbit'), { tick: h.cache.createTick(scenario.repo).id, reason: 'new', headOid: 'abcdef0', posting: false })
+    const queued = h.launcher.queueScheduled(scheduled, join(h.home, 'dev', 'orbit'), { tick: h.cache.createTick(scenario.repo).id, reason: 'new', headOid: 'f00dfacecafebeefdeadbeef0123456789abcdef', posting: false })
     const started = await h.launcher.startScheduled(queued.id, scheduled, { args: scheduled.args, posting: false }, async () => join(h.home, 'agents', 'worktrees', `run-${queued.id}`))
     assert.equal(started?.status, 'running')
     const child = h.launch.children[0]!
@@ -2230,12 +2235,12 @@ test('a scheduled run whose Claude command is not installed fails at its start w
   try {
     const scheduled = request(106, { args: ['106', '--tandem', '--no-post'], runner: 'claude' })
     // queueing makes no check, so the row waits as any scheduled row does
-    const queued = h.launcher.queueScheduled(scheduled, join(h.home, 'dev', 'orbit'), { tick: h.cache.createTick(scenario.repo).id, reason: 'new', headOid: 'abcdef0', posting: false })
+    const queued = h.launcher.queueScheduled(scheduled, join(h.home, 'dev', 'orbit'), { tick: h.cache.createTick(scenario.repo).id, reason: 'new', headOid: 'f00dfacecafebeefdeadbeef0123456789abcdef', posting: false })
     const started = await h.launcher.startScheduled(queued.id, scheduled, { args: scheduled.args, posting: false }, async () => join(h.home, 'agents', 'worktrees', `run-${queued.id}`))
     assert.deepEqual([started?.status, started?.note], ['failed', 'spawnFailed: the Claude command /review-pr is not installed: ~/.claude/commands/review-pr.md is missing. Install it with scripts/deploy-reviews.sh --install in pit-crew'])
     assert.equal(h.launch.children.length, 0)
     missing.current = new Set()
-    const again = h.launcher.queueScheduled(scheduled, join(h.home, 'dev', 'orbit'), { tick: h.cache.createTick(scenario.repo).id, reason: 'new', headOid: 'abcdef0', posting: false })
+    const again = h.launcher.queueScheduled(scheduled, join(h.home, 'dev', 'orbit'), { tick: h.cache.createTick(scenario.repo).id, reason: 'new', headOid: 'f00dfacecafebeefdeadbeef0123456789abcdef', posting: false })
     assert.equal((await h.launcher.startScheduled(again.id, scheduled, { args: scheduled.args, posting: false }, async () => join(h.home, 'agents', 'worktrees', `run-${again.id}`)))?.status, 'running')
   } finally {
     await h.cleanup()

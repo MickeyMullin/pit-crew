@@ -278,7 +278,7 @@ export const unsetLabel = (form: ModelsForm, control: SlotControl): string => {
 export type SlotNotes = { note: string | null, uses: string | null, tandem: string | null, notice: string | null }
 
 const slotNoteTexts: Readonly<Record<'review' | 'stack' | 'sweep', string>> = {
-  review: 'What a review, re-review, or self-review uses, on one runner or as the primary of a review in tandem, which runs it on Claude only. A tandem\'s secondary runs on the tandem launcher\'s default, not on the secondary below.',
+  review: 'What a review, re-review, or self-review uses, on one runner, or as the two reviewers of a review in tandem you start, the primary as the first and the secondary below as the second, on any runner.',
   stack: 'What a stack review uses.',
   sweep: 'What a Dependabot sweep you start uses. A sweep the scheduler starts does not read this slot.',
 }
