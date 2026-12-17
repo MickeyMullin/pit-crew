@@ -1768,3 +1768,58 @@ Decided:
 1. From `pit-crew/pit-view/`, run `pnpm install` (once, for the dev-only type checker), then `pnpm test` and `pnpm check` to confirm the current state, then `pnpm dev` and open http://127.0.0.1:4792 (the deployed app keeps 4791).
 1. Before committing, run `git grep -I "$HOME" -- pit-view` and confirm it prints nothing.
 1. When work lands, record it as notes on its Dispatch task, and change this file only for behavior changes.
+
+## 14. Sessions and the context rule
+
+Measured behavior of continuing an agent session headless, on Claude Code 2.1.346 (`claude -p`) and codex-cli 0.166.0 (`codex exec`), on macOS. Every session was a throwaway one made for the measurement. "Parent unchanged" compares the SHA-256 of the original session file before and after.
+
+### Resume and fork
+
+`claude -p --resume <id>` continues a session, and adding `--fork-session` copies it under a new id. The Codex forms are `codex exec resume <id> <prompt>` and `codex exec fork <id> <prompt>`. Each fork below answered a question that only the parent's history could answer.
+
+| Run from | Claude resume | Claude fork | Codex resume | Codex fork | Parent unchanged |
+| --- | --- | --- | --- | --- | --- |
+| The session's directory | Works | Works | Works | Works | Fork: yes. Resume: no, it appends. |
+| A subdirectory of it | Not tested | Works | Not tested | Not tested | Fork: yes. |
+| The main checkout of the same repository | Works | Works | Not tested | Not tested | Fork: yes. Resume: no. |
+| An unrelated directory | Works | Works | Works | Works | Fork: yes. Resume: no. |
+| The same path after `git worktree remove` and `git worktree add` | Works | Works | Works | Works | Fork: yes. Resume: no. |
+| Elsewhere, after the session's directory was deleted | Works | Works | Works | Works | Fork: yes. Resume: no. |
+
+An id that no session has fails on both tools with a non-zero exit. `claude -p --resume <id> --fork-session --session-id <new-uuid>` gives the fork the chosen id. `--resume` also accepted the path of a session file in place of the id (tested with `--fork-session`).
+
+### The working-directory rule
+
+Finding a session by id did not depend on the working directory on either tool. The working directory still decides where the continued session works: it runs in the directory of the caller, not the one the session ran in before. A caller that wants the session's own tree must start it there.
+
+A Claude session file is `~/.claude/projects/<directory>/<id>.jsonl`, where `<directory>` is the working directory with every non-alphanumeric character replaced by a hyphen. A resume appends to the original file wherever it is run from. A fork's file lands in the project folder of the directory the fork ran in.
+
+A Codex session file (rollout) is `~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`, and a fork writes a new rollout under its own id. A Codex fork does not copy the history: that file points into the parent's rollout by byte offset. With the parent's rollout moved away, resuming the fork failed with `missing source rollout`.
+
+`-C`, `-s`, and `--add-dir` are rejected after `codex exec resume` or `codex exec fork` and accepted between `exec` and the subcommand (`codex exec -C <dir> -s workspace-write --add-dir <dir> fork <id> <prompt>`), and both the working root and the sandbox took effect. `-c sandbox_mode=...` and `-c sandbox_workspace_write.writable_roots=...` are accepted after the subcommand and took effect on a resume. The sandbox does not carry over: after a `workspace-write` turn, a resume with no sandbox flag ran `read-only`.
+
+### First-turn cost
+
+"Warm" means the parent's last turn was seconds earlier, so its prompt cache was still live. "Cold" was simulated on Claude with `--system-prompt-snapshot off` and a unique `--append-system-prompt`, which makes the history miss the cache. Claude ran `claude-sonnet-5-5`, and Codex ran `gpt-6.1-terra`. The cost column is the list-price figure for that one turn.
+
+| Parent | Turn | Input | Cache written | Cache read | Output | `duration_ms` | Wall time | Cost (USD) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Claude, 1.9 MB, not compacted | Fork, warm | 4 | 38 | 283,928 | 8 | 1,296 | 4 s | 0.029 |
+| Claude, 1.9 MB, not compacted | Fork, cold | 4 | 271,948 | 12,055 | 22 | 4,585 | 6 s | 1.089 |
+| Claude, 3.2 MB, compacted | Fork, warm | 2 | 1,047 | 164,061 | 7 | 1,094 | 5 s | 0.021 |
+| Claude, 3.2 MB, compacted | Fork, cold | 2 | 152,613 | 12,055 | 7 | 904 | 3 s | 0.612 |
+| Claude, 3.2 MB, compacted | Resume, warm | 2 | 558 | 164,065 | 7 | 1,092 | 3 s | 0.019 |
+| Codex, 1.4 MB | Fork, warm | 145,949 (145,792 cached) | 0 | Counted in input | 8 | Not reported | 4 s | Not reported |
+| Codex, 1.4 MB | Resume, warm | 145,949 (145,918 cached) | 0 | Counted in input | 8 | Not reported | 5 s | Not reported |
+
+The 3.2 MB Claude session auto-compacted at about 359,000 tokens although the model's context window is 1,000,000, and a fork or resume of it carried only the compacted context. Context tokens, not file size, set the cost.
+
+The totals both tools report are running totals that include the parent's earlier turns: `total_cost_usd` and `modelUsage` in a Claude result, and `usage` in Codex's `turn.completed` event. The cost of one turn is the difference from the parent's total. The `usage` object of a Claude result covers only that run.
+
+### What was not tested
+
+- Forking a session that is open in the Claude desktop app, and continuing any session that either desktop app created.
+- Resuming or forking a session more than 7 days old.
+- A real long session of 12 MB.
+- A cold-cache turn on Codex.
+- Continuing a session while another process is writing to it.
