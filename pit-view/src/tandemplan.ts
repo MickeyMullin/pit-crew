@@ -4,7 +4,7 @@ import type { ConductorSettings } from './conductor.ts'
 import type { Invocation, LaunchSpec } from './launcher.ts'
 import type { ModelEntry, ModelRunner } from './models.ts'
 import { planSchema, statusCheckModel } from './tandem.ts'
-import type { ChildLaunch, ChildRole, TandemPlan } from './tandem.ts'
+import type { ChildLaunch, ChildRole, Reuse, TandemPlan } from './tandem.ts'
 
 // a model a child runs on: a registry entry, or a start's own pick, which names no registry id when it is a model no entry lists, and no model when Codex runs its own default
 export type PlanEntry = { id: string | null, runner: ModelRunner, provider: string, model: string | null }
@@ -36,8 +36,8 @@ export type TandemPlanInput = {
   invocationOf: (runner: ModelRunner, spec: LaunchSpec) => Invocation
   settings: ConductorSettings
   names: ModelEntry[]
-  // for a retry of a degraded review: each surviving reviewer's draft in the run it retries, by slot
-  reuse?: Readonly<Record<number, string>>
+  // for a retry of a degraded review: each surviving reviewer's draft in the run it retries, with the provenance of the attempt that wrote it, by slot
+  reuse?: Readonly<Record<number, Reuse>>
 }
 
 // one child's launch through its runner's own command line, as a single run on that runner is started: the request is review-pr with the child's flags, and its --emit-json folder is the child's own

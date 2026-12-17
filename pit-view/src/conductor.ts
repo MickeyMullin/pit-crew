@@ -7,8 +7,8 @@ import type { Timers } from './poller.ts'
 // how a child ended: its exit code, the signal that ended it, or the error that kept it from running
 export type ChildExit = { code: number | null, signal: string | null, error: string | null }
 
-// a spawned child: its end, and a way to signal its process group
-export type Child = { exited: Promise<ChildExit>, kill: (signal: 'SIGTERM' | 'SIGKILL') => void }
+// a spawned child: its end, a way to signal its process group, and that group's id when it has one, which the activity probe may read the group's processes by
+export type Child = { exited: Promise<ChildExit>, kill: (signal: 'SIGTERM' | 'SIGKILL') => void, pid?: number | null }
 
 // one attempt's launch, or why it cannot start (a model no longer in the registry, a runner that cannot run now)
 export type Attempt<L> = { launch: L | null, unavailable: string | null }
@@ -58,8 +58,8 @@ export type ConductorDeps<L> = {
   clock: Clock
   timers: Timers
   spawn: (launch: L) => Child
-  // a number that grows while the child works: its output and its draft, read on every wake
-  activity: (launch: L) => Promise<number>
+  // a reading that changes while the child works (its output, its draft, and its processes' CPU time), read once at the spawn and then on every wake; a child whose reading has not changed for the stall window is stalled
+  activity: (launch: L, child: Child) => Promise<number | string>
   // whether what the ended child left is usable
   judge: (launch: L, exit: ChildExit) => Promise<Judged>
   // the status check for a stalled child: one line, starting with working, stuck, or asking
@@ -75,7 +75,7 @@ export const statusAnswerOf = (line: string): StatusAnswer => {
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
-// one attempt from spawn to end: the child's own exit judged by the caller, the timeout, or a stall the status check calls stuck or asking. The watcher wakes on its interval and never overlaps one wake with the next
+// one attempt from spawn to end: the child's own exit judged by the caller, the timeout, or a stall the status check calls stuck or asking. The watcher wakes on its interval and never overlaps one wake with the next. A status check runs beside the wakes rather than inside one, so the timeout is still decided on schedule while a check is out, and the stall window counts from the spawn, against a reading taken then
 const attemptOnce = <L>(run: StepRun<L>, launch: L, attempt: number, fallback: boolean, deps: ConductorDeps<L>): Promise<{ end: AttemptEnd, detail: string | null, startedAt: string }> => {
   const { clock, timers, settings } = deps
   const startedAt = new Date(clock.now()).toISOString()
@@ -90,11 +90,17 @@ const attemptOnce = <L>(run: StepRun<L>, launch: L, attempt: number, fallback: b
   return new Promise((resolveAttempt) => {
     const spawnedAt = clock.now()
     let lastActivity = spawnedAt
-    let seen: number | null = null
+    let seen: number | string | null = null
     let ended = false
     let wake: unknown = null
     let killTimer: unknown = null
     let exited = false
+    // a status check that is out: no second one starts until it answers, and the wakes go on meanwhile
+    let checking = false
+    // the reading at the spawn, which the first wake compares against, so a child silent from its start is stalled when the stall window has passed since its spawn
+    void deps.activity(launch, child).then((reading) => {
+      if (seen === null) seen = reading
+    }, () => {})
     const finish = (end: AttemptEnd, detail: string | null): void => {
       if (ended) return
       ended = true
@@ -121,20 +127,12 @@ const attemptOnce = <L>(run: StepRun<L>, launch: L, attempt: number, fallback: b
       const judged = await deps.judge(launch, exit).catch((error: unknown): Judged => ({ ok: false, end: 'failed', detail: `cannot read its end: ${messageOf(error)}` }))
       finish(judged.ok ? 'succeeded' : judged.end, judged.ok ? null : judged.detail)
     })
-    const tick = async (): Promise<void> => {
-      wake = null
-      if (ended) return
-      if (clock.now() - spawnedAt >= settings.timeoutMs) {
-        stop('timedOut', `ran past ${Math.round(settings.timeoutMs / 60_000)} minutes`)
-        return
-      }
-      const now = await deps.activity(launch).catch(() => seen ?? 0)
-      if (ended) return
-      if (seen === null || now !== seen) lastActivity = clock.now()
-      seen = now
-      if (clock.now() - lastActivity >= settings.stallMs) {
-        deps.onEvent({ kind: 'stalled', ...ids })
-        const line = await deps.statusCheck(run, launch).catch((error: unknown) => `unknown: the status check failed: ${messageOf(error)}`)
+    // the status check of a stall, beside the wakes: its answer is acted on when it comes, unless the attempt has ended by then
+    const check = (): void => {
+      checking = true
+      deps.onEvent({ kind: 'stalled', ...ids })
+      void deps.statusCheck(run, launch).catch((error: unknown) => `unknown: the status check failed: ${messageOf(error)}`).then((line) => {
+        checking = false
         if (ended) return
         const answer = statusAnswerOf(line)
         deps.onEvent({ kind: 'statusChecked', ...ids, answer, line })
@@ -144,7 +142,20 @@ const attemptOnce = <L>(run: StepRun<L>, launch: L, attempt: number, fallback: b
         }
         // working, or an answer that says nothing: a new stall window starts, and the timeout still bounds the attempt
         lastActivity = clock.now()
+      })
+    }
+    const tick = async (): Promise<void> => {
+      wake = null
+      if (ended) return
+      if (clock.now() - spawnedAt >= settings.timeoutMs) {
+        stop('timedOut', `ran past ${Math.round(settings.timeoutMs / 60_000)} minutes`)
+        return
       }
+      const now = await deps.activity(launch, child).catch(() => seen ?? 0)
+      if (ended) return
+      if (seen !== null && now !== seen) lastActivity = clock.now()
+      seen = now
+      if (!checking && clock.now() - lastActivity >= settings.stallMs) check()
       if (!ended) wake = timers.set(() => void tick(), settings.wakeMs)
     }
     wake = timers.set(() => void tick(), settings.wakeMs)

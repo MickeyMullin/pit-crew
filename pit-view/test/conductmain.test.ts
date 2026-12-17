@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { appendFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { childSpawner, gitFileAt } from '../src/conductmain.ts'
+import { childSpawner, gitFileAt, groupCpuTime, parseCpuSeconds, stopGroups } from '../src/conductmain.ts'
 import type { Exit, SpawnRequest } from '../src/launcher.ts'
 import { systemTandemFs } from '../src/tandem.ts'
 import type { ChildLaunch } from '../src/tandem.ts'
@@ -82,4 +82,64 @@ test('a refutation\'s file is looked up at the pinned commit only as a plain rel
   assert.equal(await at('../outside.ts'), false)
   assert.equal(await at('/etc/passwd'), false)
   assert.equal(await at(''), false)
+})
+
+test('a spawned child carries its process group\'s id, so the watcher can read the group\'s CPU time', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const fake = fakeSpawn()
+    const child = childSpawner(fake.spawn, systemTandemFs, () => {}, new Set(), 5)(launchIn(dir, { runner: 'codex', command: 'codex', stdin: null }))
+    assert.equal(child.pid, 4242)
+    fake.finish({ code: 0, signal: null, error: null })
+    await child.exited
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a group\'s CPU time is read from ps under LC_ALL=C and summed over the group\'s processes, in the time formats of macOS and Linux both', async () => {
+  assert.equal(parseCpuSeconds('0:01.50'), 1.5)
+  assert.equal(parseCpuSeconds('12:30.25'), 750.25)
+  assert.equal(parseCpuSeconds('01:02:03'), 3723)
+  assert.equal(parseCpuSeconds('2-00:00:01'), 172801)
+  assert.equal(parseCpuSeconds('n/a'), null)
+  const calls: { command: string, args: string[], env: Record<string, string | undefined> }[] = []
+  const read = groupCpuTime(async (command, args, env) => {
+    calls.push({ command, args, env })
+    return '  101   0:01.50\n  4242   0:02.00\n 4242  1:00.25\n  999 01:00:00\n'
+  })
+  assert.equal(await read(4242), 62.25)
+  assert.equal(await read(5555), null, 'a group with no process left reads as nothing')
+  assert.deepEqual(calls[0]?.command, 'ps')
+  assert.deepEqual(calls[0]?.args, ['-A', '-o', 'pgid=', '-o', 'time='])
+  assert.equal(calls[0]?.env.LC_ALL, 'C')
+  const failing = groupCpuTime(async () => {
+    throw new Error('ps: not found')
+  })
+  assert.equal(await failing(4242), null)
+})
+
+test('Stop signals every child group and waits until each is gone, escalating to SIGKILL after the grace for a group that ignores SIGTERM', async () => {
+  const sent: [number, string][] = []
+  // group 11 ends on SIGTERM; group 12 ignores it and ends only on SIGKILL
+  const alive = new Set([11, 12])
+  let clock = 0
+  const left = await stopGroups([11, 12], {
+    signal: (pgid, name) => {
+      sent.push([pgid, name])
+      if (name === 'SIGKILL' || pgid === 11) alive.delete(pgid)
+    },
+    alive: (pgid) => alive.has(pgid),
+    sleep: async (ms) => {
+      clock += ms
+    },
+  }, 5_000, 100)
+  assert.deepEqual(left, [])
+  assert.deepEqual(sent, [[11, 'SIGTERM'], [12, 'SIGTERM'], [12, 'SIGKILL']])
+  assert.ok(clock >= 5_000, 'SIGKILL only after the grace')
+})
+
+test('Stop answers which groups outlived even SIGKILL, once its bound has passed, so it never waits forever', async () => {
+  const left = await stopGroups([21], { signal: () => {}, alive: () => true, sleep: async () => {} }, 1_000, 100)
+  assert.deepEqual(left, [21])
 })

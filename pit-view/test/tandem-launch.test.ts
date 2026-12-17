@@ -10,6 +10,7 @@ import { defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import { commandRunner, createGh } from '../src/github.ts'
 import { createLauncher, createReviewLine, LaunchError, procsFrom, systemFs, systemSpawn } from '../src/launcher.ts'
+import { openReportStore } from '../src/reportstore.ts'
 import { systemTimers } from '../src/poller.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { fakeRemotes, fixtureRunner, ok, tempDir } from './helpers.ts'
@@ -33,6 +34,15 @@ const handle = (request) => {
   const reviewer = /--reviewer=(\\S+)@([0-9a-f]+)/.exec(request)
   if (reviewer !== null) {
     if (fs.existsSync(path.join(process.env.HOME, 'fail-' + path.basename(process.argv[1], '.cjs')))) process.exit(3)
+    // fail-dir-<slot>-<attempt> fails that one attempt, whatever its runner
+    if (fs.existsSync(path.join(process.env.HOME, 'fail-dir-' + path.basename(dir)))) process.exit(3)
+    // hang-dir-<slot>-<attempt> leaves that attempt running forever, deaf to SIGTERM, with its pid on record
+    if (fs.existsSync(path.join(process.env.HOME, 'hang-dir-' + path.basename(dir)))) {
+      process.on('SIGTERM', () => {})
+      fs.writeFileSync(path.join(process.env.HOME, 'hung-' + path.basename(dir) + '.pid'), String(process.pid))
+      setInterval(() => {}, 1000)
+      return 'hang'
+    }
     fs.writeFileSync(path.join(dir, 'draft.md'), 'Reviewed commit: \`feat/x\` @ \`' + reviewer[2].slice(0, 7) + '\`\\n\\n## Summary\\n\\nNo actionable findings.\\n')
     result({ report: null })
     return
@@ -58,7 +68,7 @@ process.stdin.on('data', (chunk) => {
   if (done || end < 0) return
   done = true
   out({ type: 'system', subtype: 'init', session_id: process.argv[process.argv.indexOf('--session-id') + 1] })
-  handle(JSON.parse(buffer.slice(0, end)).message.content)
+  if (handle(JSON.parse(buffer.slice(0, end)).message.content) === 'hang') return
   out({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.1, permission_denials: [] })
 })
 process.stdin.on('end', () => process.exit(0))
@@ -76,7 +86,7 @@ const install = async (bin: string, name: string, script: string): Promise<void>
   await chmod(join(bin, name), 0o755)
 }
 
-const setup = async (config: Partial<Config> = {}, failing: readonly string[] = []) => {
+const setup = async (config: Partial<Config> = {}, failing: readonly string[] = [], marks: readonly string[] = []) => {
   const temp = await tempDir()
   const home = await realpath(temp.dir)
   const bin = join(home, 'bin')
@@ -85,6 +95,7 @@ const setup = async (config: Partial<Config> = {}, failing: readonly string[] = 
   await install(bin, 'claude', fakeClaude)
   await install(bin, 'codex', fakeCodex)
   for (const runner of failing) await writeFile(join(home, `fail-${runner}`), '')
+  for (const mark of marks) await writeFile(join(home, mark), '')
   const cache = openCache({ path: ':memory:', clock: { now: () => Date.now() } })
   const changes: Run[] = []
   const lineConfig = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit', conductorWakeSeconds: 5, ...config })
@@ -205,6 +216,67 @@ test('Retry on a degraded review\'s failed reviewer runs only that reviewer on t
     // a review that is not degraded has nothing to retry, and a head that moved needs a new review
     await assert.rejects(h.launcher.start({ ...tandemRequest, runner: 'claude', retryOf: retry.id }), (error: unknown) => error instanceof LaunchError && error.code === 'notRetryable')
     await assert.rejects(h.launcher.start({ ...tandemRequest, runner: 'claude', retryOf: degraded.id, head: 'ab'.repeat(20) }), (error: unknown) => error instanceof LaunchError && error.code === 'notRetryable')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+const isAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+test('Stop on a review in tandem leaves no reviewer behind: the conductor waits for every child group, killing one that ignores SIGTERM, before it ends', { timeout: 60_000 }, async () => {
+  const h = await setup({ models: { slots: { review: ['sonnet', 'gpt-6.1-terra'] } } }, [], ['hang-dir-1-1'])
+  let hung: number | null = null
+  try {
+    const run = await h.launcher.start({ ...tandemRequest, runner: 'claude' })
+    const pidFile = join(h.home, 'hung-1-1.pid')
+    for (let waited = 0; hung === null && waited < 20_000; waited += 50) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 50))
+      hung = await readFile(pidFile, 'utf8').then(Number, () => null)
+    }
+    assert.ok(hung !== null && isAlive(hung), 'the deaf reviewer is running')
+    h.launcher.stop(run.id)
+    const settled = await h.launcher.settled(run.id)
+    assert.equal(settled.status, 'stopped')
+    // the conductor ended only once its children had, so nothing it started outlives the run or its slot
+    assert.equal(isAlive(hung), false, 'the reviewer that ignored SIGTERM is gone')
+  } finally {
+    if (hung !== null && isAlive(hung)) process.kill(hung, 'SIGKILL')
+    await h.cleanup()
+  }
+})
+
+test('Retry after a fallback keeps the reused draft\'s provenance: the attempt, the fallback flag, and the model that wrote it, in request.json, the run\'s models, and its reports row', { timeout: 60_000 }, async () => {
+  // reviewer 1 fails on its own model and its retry on the pinned fallback (opus, here) writes its draft; reviewer 2 fails twice, so the review is degraded
+  const h = await setup({ models: { fallback: 'opus', slots: { review: ['sonnet', 'gpt-6.1-terra'] } } }, [], ['fail-dir-1-1', 'fail-dir-2-1', 'fail-dir-2-2'])
+  try {
+    const degraded = await h.launcher.start({ ...tandemRequest, runner: 'claude' })
+    await h.launcher.settled(degraded.id)
+    const before = h.cache.getRun(degraded.id)?.models
+    assert.equal(before?.degraded, true)
+    assert.deepEqual(before?.roles.filter((role) => role.slot === 1).map((role) => [role.attempt, role.id, role.fallback, role.outcome]), [[1, 'sonnet', false, 'failed'], [2, 'opus', true, 'done']])
+    // reviewer 2 works again, and the owner retries it
+    await rm(join(h.home, 'fail-dir-2-1'))
+    const retry = await h.launcher.start({ ...tandemRequest, runner: 'claude', retryOf: degraded.id })
+    const settled = await h.launcher.settled(retry.id)
+    assert.equal(settled.status, 'done', settled.note ?? '')
+    const dir = h.runDir(retry.id)
+    const reused = ['reviewer', 1, 2, 'opus', 'claude', 'opus', true]
+    const models = h.cache.getRun(retry.id)?.models
+    assert.deepEqual(models?.roles.map((role) => [role.role, role.slot, role.attempt, role.id, role.runner, role.model, role.fallback]), [reused, ['reviewer', 2, 1, 'gpt-6.1-terra', 'codex', 'gpt-6.1-terra', false], ['consolidator', null, 1, 'sonnet', 'claude', 'sonnet', false]])
+    const request = JSON.parse(await readFile(join(dir, 'request.json'), 'utf8')) as { models: { roles: { role: string, slot: number | null, attempt: number, id: string, runner: string, model: string, fallback: boolean }[] } }
+    assert.deepEqual(request.models.roles.filter((role) => role.slot === 1).map((role) => [role.role, role.slot, role.attempt, role.id, role.runner, role.model, role.fallback]), [reused])
+    assert.equal(await readFile(join(dir, 'reviewers', '1-2', 'draft.md'), 'utf8'), await readFile(join(h.runDir(degraded.id), 'reviewers', '1-2', 'draft.md'), 'utf8'))
+    const store = openReportStore({ db: h.cache.db, clock: { now: () => Date.now() }, home: h.home })
+    const rows = await store.ingestRun(h.cache.getRun(retry.id)!, { repo: scenario.repo, reportsDir: join(h.home, 'agents', 'output'), facts: () => ({ state: 'open', closedAt: null, own: true, headRef: 'feat/x' }) })
+    const draft = rows.find((row) => row.role === 'reviewer' && row.slot === 1)
+    assert.deepEqual([draft?.attempt, draft?.fallback, draft?.modelId, draft?.runner, draft?.fileName], [2, true, 'opus', 'claude', 'reviewers/1-2/draft.md'])
   } finally {
     await h.cleanup()
   }

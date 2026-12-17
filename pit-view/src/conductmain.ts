@@ -14,8 +14,12 @@ import type { ChildLaunch, TandemFs, TandemPlan } from './tandem.ts'
 // how often a Claude child's stream is read for its result event, after which its stdin is closed as a single Claude run's is
 const streamReadMs = 2_000
 
-// a child spawned detached in a group of its own, its output in its folder; Kill signals the whole group, so whatever it started goes with it
-export const childSpawner = (spawn: Spawn, fs: TandemFs, signal: (pid: number, name: 'SIGTERM' | 'SIGKILL') => void, live: Set<number>, readEveryMs = streamReadMs) => (launch: ChildLaunch): Child => {
+// how long Stop gives the children's groups after SIGTERM before it sends SIGKILL, and then how long it waits for them to go: together less than the launcher's own grace before it escalates (10 seconds), so the conductor is still alive, and its children still its descendants, should the launcher escalate anyway
+const stopGraceMs = 5_000
+const stopPollMs = 100
+
+// a child spawned detached in a group of its own, its output in its folder; Kill signals the whole group, so whatever it started goes with it. live holds every group the job has started and that may still have a process in it: a group stays in it after its leader exits while anything it started is left, so Stop reaches that too
+export const childSpawner = (spawn: Spawn, fs: TandemFs, signal: (pid: number, name: 'SIGTERM' | 'SIGKILL') => void, live: Set<number>, readEveryMs = streamReadMs, alive: (pgid: number) => boolean = () => false) => (launch: ChildLaunch): Child => {
   const held = launch.runner === 'claude' && launch.role !== 'statusCheck'
   const spawned: SpawnedProcess = spawn({
     command: launch.command,
@@ -60,11 +64,12 @@ export const childSpawner = (spawn: Spawn, fs: TandemFs, signal: (pid: number, n
   }
   const exited = spawned.exited.then((exit) => {
     if (reader !== null) clearInterval(reader)
-    if (pid !== null) live.delete(pid)
+    if (pid !== null && !alive(pid)) live.delete(pid)
     return exit
   })
   return {
     exited,
+    pid,
     kill: (name) => {
       if (pid !== null) signal(pid, name)
     },
@@ -78,6 +83,68 @@ export const gitFileAt = (cwd: string, commit: string) => (path: string): Promis
     return
   }
   execFile('git', ['-C', cwd, 'cat-file', '-e', `${commit}:${path}`], (error) => resolveAt(error === null))
+})
+
+// what Stop needs of the system: a signal to a whole group, whether any process of a group is left, and a pause
+export type GroupOps = { signal: (pgid: number, name: 'SIGTERM' | 'SIGKILL') => void, alive: (pgid: number) => boolean, sleep: (ms: number) => Promise<void> }
+
+// Stop's part in the conductor: SIGTERM to every child group, then SIGKILL to each still there after the grace, and a wait until each is gone, bounded by the grace again. It answers the groups still there at the end, which is none unless even SIGKILL did not end them
+export const stopGroups = async (groups: Iterable<number>, ops: GroupOps, graceMs = stopGraceMs, pollMs = stopPollMs): Promise<number[]> => {
+  const all = [...groups]
+  for (const pgid of all) ops.signal(pgid, 'SIGTERM')
+  const waitGone = async (): Promise<number[]> => {
+    let left = all.filter((pgid) => ops.alive(pgid))
+    for (let waited = 0; left.length > 0 && waited < graceMs; waited += pollMs) {
+      await ops.sleep(pollMs)
+      left = left.filter((pgid) => ops.alive(pgid))
+    }
+    return left
+  }
+  const stubborn = await waitGone()
+  if (stubborn.length === 0) return []
+  for (const pgid of stubborn) ops.signal(pgid, 'SIGKILL')
+  return waitGone()
+}
+
+// whether any process of a group is left, asked with signal 0, which sends nothing; a group the conductor may not signal still counts as there
+export const groupAlive = (pgid: number): boolean => {
+  try {
+    process.kill(-pgid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+// a CPU time as ps prints it, in seconds: [[DD-]HH:]MM:SS[.ss], which covers macOS (MMM:SS.ss) and Linux ([DD-]HH:MM:SS); null for anything else
+export const parseCpuSeconds = (text: string): number | null => {
+  const match = /^(?:(\d+)-)?((?:\d+:)*\d+(?:\.\d+)?)$/.exec(text.trim())
+  if (match === null) return null
+  const seconds = match[2]!.split(':').reduce((sum, part) => sum * 60 + Number(part), 0)
+  return Number(match[1] ?? 0) * 86_400 + seconds
+}
+
+// the CPU time, in seconds, of every process in one group, from one ps listing of every process's group and time under LC_ALL=C (so the format is the C locale's); null when ps cannot be read or no process of the group is left. exec is the seam tests replace
+export type Exec = (command: string, args: string[], env: Record<string, string | undefined>) => Promise<string>
+export const groupCpuTime = (exec: Exec) => async (pgid: number): Promise<number | null> => {
+  let listing: string
+  try {
+    listing = await exec('ps', ['-A', '-o', 'pgid=', '-o', 'time='], { ...process.env, LC_ALL: 'C' })
+  } catch {
+    return null
+  }
+  let total: number | null = null
+  for (const line of listing.split('\n')) {
+    const [group, time] = line.trim().split(/\s+/)
+    if (Number(group) !== pgid || time === undefined) continue
+    const seconds = parseCpuSeconds(time)
+    if (seconds !== null) total = (total ?? 0) + seconds
+  }
+  return total
+}
+
+const systemExec: Exec = (command, args, env) => new Promise((resolveExec, rejectExec) => {
+  execFile(command, args, { env, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => error === null ? resolveExec(stdout) : rejectExec(error))
 })
 
 const readPlan = async (runDir: string): Promise<TandemPlan> => {
@@ -102,11 +169,16 @@ const main = async (): Promise<number> => {
       // the group has already gone
     }
   }
-  // a Stop reaches the conductor first: every child's group is signaled before it exits, and the launcher's escalation reaches any that outlives it
+  // a Stop reaches the conductor first: it signals every child's group and does not exit until each is gone, sending SIGKILL to any that outlives the grace, so no reviewer it started outlives the run or its slot. While it waits it is alive, so the launcher's own escalation still finds its children among its descendants
+  let stopping = false
   const ending = (name: 'SIGTERM' | 'SIGINT'): void => {
-    for (const pid of live) signal(pid, 'SIGTERM')
+    if (stopping) return
+    stopping = true
     console.log(`conductor: ${name}: stopping every child`)
-    process.exit(name === 'SIGTERM' ? 143 : 130)
+    void stopGroups(live, { signal, alive: groupAlive, sleep: (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)) }).then((left) => {
+      if (left.length > 0) console.error(`conductor: ${left.length} child group${left.length === 1 ? '' : 's'} still running after SIGKILL`)
+      process.exit(name === 'SIGTERM' ? 143 : 130)
+    })
   }
   process.on('SIGTERM', () => ending('SIGTERM'))
   process.on('SIGINT', () => ending('SIGINT'))
@@ -116,8 +188,9 @@ const main = async (): Promise<number> => {
     clock: { now: () => Date.now() },
     timers: systemTimers,
     fs: systemTandemFs,
-    spawn: childSpawner(systemSpawn, systemTandemFs, signal, live),
+    spawn: childSpawner(systemSpawn, systemTandemFs, signal, live, streamReadMs, groupAlive),
     fileAt: gitFileAt(plan.consolidator.cwd, plan.commit),
+    cpuTime: groupCpuTime(systemExec),
     log: (line) => console.log(`conductor: ${line}`),
   })
   console.log(`conductor: ended ${end.status}`)

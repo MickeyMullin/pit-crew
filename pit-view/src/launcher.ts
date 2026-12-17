@@ -23,7 +23,7 @@ import type { Timers } from './poller.ts'
 import { parseVerdict, prReportName, reportHash } from './reports.ts'
 import type { ReportInfo } from './reports.ts'
 import { conductorSettingsOf } from './tandem.ts'
-import type { ConductorRecord, ConsolidationRecord, TandemPlan } from './tandem.ts'
+import type { ConductorRecord, ConsolidationRecord, Reuse, TandemPlan } from './tandem.ts'
 import { tandemPlan } from './tandemplan.ts'
 import type { PlanEntry } from './tandemplan.ts'
 import { iso } from './time.ts'
@@ -4117,8 +4117,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return null
   }
 
-  // what a retry takes from the run it retries, read from that run's conductor.json: its pinned commit; each reviewer slot's model, the one whose draft survived or, for the missing reviewer, the one it first ran on; and each surviving draft
-  type Retry = { commit: string, reviewers: PlanEntry[], reuse: Record<number, string> }
+  // what a retry takes from the run it retries, read from that run's conductor.json: its pinned commit; each reviewer slot's own model, the one its first attempt ran on, which a reviewer started again runs on; and each surviving draft with the provenance of the attempt that wrote it (its attempt number, whether it was the pinned fallback, and its model), which the retry records as it is
+  type Retry = { commit: string, reviewers: PlanEntry[], reuse: Record<number, Reuse> }
   const retryFrom = async (id: number): Promise<Retry> => {
     const earlier = store.get(id) as Run | null
     const dir = earlier === null ? null : expandHome(earlier.dir, home)
@@ -4132,12 +4132,12 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (dir === null || record === null || record.schema !== 'pit-view/conductor@1' || !isFullSha(record.commit)) throw new LaunchError('notRetryable', `run ${id} left no conductor record to retry from`)
     const roles = record.roles
     const slots = [...new Set(roles.filter((role) => role.role === 'reviewer' && role.slot !== null).map((role) => role.slot as number))].sort((a, b) => a - b)
-    const reuse: Record<number, string> = {}
+    const reuse: Record<number, Reuse> = {}
     const reviewers = slots.map((slot): PlanEntry => {
       const attempts = roles.filter((role) => role.role === 'reviewer' && role.slot === slot)
       const done = attempts.find((role) => role.outcome === 'done')
-      if (done !== undefined) reuse[slot] = join(dir, 'reviewers', `${slot}-${done.attempt}`, 'draft.md')
-      const entry = done ?? attempts.find((role) => role.attempt === 1) ?? attempts[0]!
+      if (done !== undefined) reuse[slot] = { path: join(dir, 'reviewers', `${slot}-${done.attempt}`, 'draft.md'), attempt: done.attempt, fallback: done.fallback, id: done.id, runner: done.runner, provider: done.provider, model: done.model }
+      const entry = attempts.find((role) => role.attempt === 1 && !role.fallback) ?? done ?? attempts[0]!
       return { id: entry.id, runner: entry.runner, provider: entry.provider, model: entry.model }
     })
     return { commit: record.commit, reviewers, reuse }
@@ -4186,7 +4186,10 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const roleOf = (launch: TandemPlan['consolidator'], role: 'reviewer' | 'consolidator', slot: number | null): ModelRole => ({ role, id: launch.id, runner: launch.runner, provider: launch.provider, model: launch.model, fallback: false, slot, attempt: 1 })
     const roles = [
       // the first reviewer of a start by hand records the entry its confirmation chose, by the id it was confirmed with (null for a model no registry entry lists), and where it came from
-      ...plan.reviewers.map((reviewer) => ({ ...roleOf(reviewer.first, 'reviewer', reviewer.slot), ...(reviewer.slot === 1 && picked !== null && chosen !== undefined ? { id: chosen.id, provider: chosen.provider, choice: chosen.source, notice: chosen.notice } : {}) })),
+      ...plan.reviewers.map((reviewer) => reviewer.reuse != null
+        // a draft a retry reuses is recorded as the attempt that wrote it, on its model
+        ? { role: 'reviewer' as const, id: reviewer.reuse.id, runner: reviewer.reuse.runner, provider: reviewer.reuse.provider, model: reviewer.reuse.model, fallback: reviewer.reuse.fallback, slot: reviewer.slot, attempt: reviewer.reuse.attempt }
+        : { ...roleOf(reviewer.first, 'reviewer', reviewer.slot), ...(reviewer.slot === 1 && picked !== null && chosen !== undefined ? { id: chosen.id, provider: chosen.provider, choice: chosen.source, notice: chosen.notice } : {}) }),
       roleOf(plan.consolidator, 'consolidator', null),
     ]
     // the pre-post scan looks for every registry name, the agent settings' models, and every model this run may start, the fallback included

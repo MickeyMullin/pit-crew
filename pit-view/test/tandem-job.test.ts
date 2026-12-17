@@ -53,8 +53,8 @@ const planFor = (runDir: string, reportFile: string, reviewers: number, patch: P
   ...patch,
 })
 
-// what one fake child does: when it exits, what it writes then, and whether its output grows meanwhile
-type Behavior = { exitAfterMs: number | null, files: Record<string, string>, grows: boolean }
+// what one fake child does: when it exits, what it writes then, whether its output grows meanwhile, how it exits (code 0 unless said), and whether its process group's CPU time rises while it runs
+type Behavior = { exitAfterMs: number | null, files: Record<string, string>, grows: boolean, exit?: Partial<ChildExit>, cpu?: 'rising' | 'flat' }
 
 const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, patch: Partial<TandemPlan> = {}) => {
   const { dir, cleanup } = await tempDir()
@@ -66,6 +66,9 @@ const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, p
   const spawned: ChildLaunch[] = []
   // the conductor's own log lines, which the conductor process writes to its output, the run folder's stream.jsonl
   const logged: string[] = []
+  // each fake child's process group, by its fake pid, and how often its CPU time was read
+  const groups = new Map<number, { behavior: Behavior, seconds: number, reads: number }>()
+  let nextPid = 7000
   const fs = systemTandemFs
   const plan = planFor(runDir, reportFile, reviewers, patch)
   const deps = {
@@ -76,9 +79,19 @@ const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, p
     log: (line: string) => {
       logged.push(line)
     },
+    cpuTime: async (pid: number): Promise<number | null> => {
+      const group = groups.get(pid)
+      if (group === undefined) return null
+      group.reads += 1
+      if (group.behavior.cpu === 'rising') group.seconds += 1
+      return group.seconds
+    },
     spawn: (child: ChildLaunch): Child => {
       spawned.push(child)
       const behavior = behave(child)
+      const pid = nextPid
+      nextPid += 1
+      groups.set(pid, { behavior, seconds: 0, reads: 0 })
       let finish: (exit: ChildExit) => void = () => {}
       const exited = new Promise<ChildExit>((resolveExit) => {
         finish = resolveExit
@@ -98,11 +111,11 @@ const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, p
           void (async () => {
             ended = true
             for (const [name, text] of Object.entries(behavior.files)) await fs.write(name === '@report' ? reportFile : join(child.dir, name), text)
-            finish({ code: 0, signal: null, error: null })
+            finish({ code: 0, signal: null, error: null, ...behavior.exit })
           })()
         }, behavior.exitAfterMs)
       }
-      return { exited, kill: (signal) => {
+      return { exited, pid, kill: (signal) => {
         ended = true
         finish({ code: null, signal, error: null })
       } }
@@ -123,7 +136,7 @@ const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, p
   }
   const json = async (name: string): Promise<Record<string, unknown>> => JSON.parse(await readFile(join(runDir, name), 'utf8')) as Record<string, unknown>
   const events = async (): Promise<{ step: string, state: string, note: string | null }[]> => (await readFile(join(runDir, 'events.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
-  return { plan, deps, spawned, logged, settle, json, events, runDir, reportFile, cleanup }
+  return { plan, deps, spawned, logged, groups, settle, json, events, runDir, reportFile, cleanup }
 }
 
 const finalReport = '## Summary\n\n- **P2**\n  - Timeout is not configurable (src/config.ts)\n\n## Findings\n\n**[P2] Timeout is not configurable**\n'
@@ -327,7 +340,7 @@ test('a retry reuses the surviving draft of the degraded run it retries: that re
   await writeFile(kept, draftText([]), 'utf8')
   const w = await world(healthy())
   try {
-    const plan = { ...w.plan, reviewers: w.plan.reviewers.map((reviewer) => reviewer.slot === 1 ? { ...reviewer, reuse: kept } : reviewer) }
+    const plan = { ...w.plan, reviewers: w.plan.reviewers.map((reviewer) => reviewer.slot === 1 ? { ...reviewer, reuse: { path: kept, attempt: 1, fallback: false, id: 'sonnet', runner: 'claude' as const, provider: 'anthropic', model: 'sonnet' } } : reviewer) }
     const end = await w.settle(runTandem(plan, w.deps))
     assert.equal(end.status, 'done')
     assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 2', 'Consolidator'])
@@ -349,9 +362,102 @@ test('a reused draft that no longer passes its checks is not trusted: that revie
   await writeFile(kept, '# not a draft\n', 'utf8')
   const w = await world(healthy())
   try {
-    const plan = { ...w.plan, reviewers: w.plan.reviewers.map((reviewer) => reviewer.slot === 1 ? { ...reviewer, reuse: kept } : reviewer) }
+    const plan = { ...w.plan, reviewers: w.plan.reviewers.map((reviewer) => reviewer.slot === 1 ? { ...reviewer, reuse: { path: kept, attempt: 1, fallback: false, id: 'sonnet', runner: 'claude' as const, provider: 'anthropic', model: 'sonnet' } } : reviewer) }
     await w.settle(runTandem(plan, w.deps))
     assert.deepEqual(w.spawned.map((child) => child.label).sort(), ['Consolidator', 'Reviewer 1', 'Reviewer 2'])
+  } finally {
+    await w.cleanup()
+    await removeEarlier()
+  }
+})
+
+const roleRows = async (w: { json: (name: string) => Promise<Record<string, unknown>> }): Promise<unknown[][]> =>
+  ((await w.json('conductor.json')).roles as { role: string, slot: number | null, attempt: number, fallback: boolean, outcome: string, detail: string | null }[]).map((role) => [role.role, role.slot, role.attempt, role.fallback, role.outcome, role.detail])
+
+test('a reviewer that leaves a valid draft but exits nonzero has failed: it is retried on the pinned fallback', async () => {
+  const valid = { 'draft.md': draftText([]), 'result.json': reviewResult({ findings: [] }) }
+  const w = await world(healthy({ 'Reviewer 2': { exitAfterMs: 2 * minute, grows: true, files: valid, exit: { code: 1 } } }))
+  try {
+    assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'done')
+    assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Reviewer 2 fallback', 'Consolidator'])
+    assert.deepEqual((await roleRows(w)).filter((row) => row[1] === 2), [['reviewer', 2, 1, false, 'failed', 'it exited with code 1'], ['reviewer', 2, 2, true, 'done', null]])
+    assert.deepEqual((await w.json('drafts.json')).drafts, [{ slot: 1, path: join(w.runDir, 'reviewers/1-1/draft.md') }, { slot: 2, path: join(w.runDir, 'reviewers/2-2/draft.md') }])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a reviewer killed by a signal after writing a valid draft has failed too, and two such attempts leave the review degraded', async () => {
+  const valid = { 'draft.md': draftText([]), 'result.json': reviewResult({ findings: [] }) }
+  const killed: Behavior = { exitAfterMs: 2 * minute, grows: true, files: valid, exit: { code: null, signal: 'SIGKILL' } }
+  const w = await world(healthy({ 'Reviewer 2': killed, 'Reviewer 2 fallback': killed }), 2, { posting: true })
+  try {
+    assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'done')
+    assert.deepEqual((await roleRows(w)).filter((row) => row[1] === 2), [['reviewer', 2, 1, false, 'failed', 'it was killed by SIGKILL'], ['reviewer', 2, 2, true, 'failed', 'it was killed by SIGKILL']])
+    assert.equal((await w.json('conductor.json')).degraded, true)
+    assert.equal((await w.json('result.json')).notPostedReason, 'degraded')
+    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a consolidator that writes its result and the report but exits nonzero has failed: nothing is posted and the run fails', async () => {
+  const w = await world((child) => child.role === 'consolidator'
+    ? { exitAfterMs: 2 * minute, grows: true, files: { '@report': finalReport, 'result.json': reviewResult({}), 'consolidation.json': record([]) }, exit: { code: 2 } }
+    : healthy()(child), 2, { posting: true })
+  try {
+    assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'failed')
+    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.match(String((await w.json('result.json')).error), /^consolidationFailed: it failed \(it exited with code 2\)/)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a reviewer that writes nothing for five minutes while its process group\'s CPU time keeps rising is working, so no status check is started', async () => {
+  const thinking: Behavior = { exitAfterMs: 9 * minute, grows: false, cpu: 'rising', files: { 'draft.md': draftText([]), 'result.json': reviewResult({ findings: [] }) } }
+  const w = await world(healthy({ 'Reviewer 2': thinking }))
+  try {
+    assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'done')
+    assert.equal(w.spawned.some((child) => child.role === 'statusCheck'), false)
+    const group = [...w.groups.values()].find((entry) => entry.behavior === thinking)
+    assert.ok((group?.reads ?? 0) > 10, 'the group\'s CPU time is read on every wake')
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a reviewer with no draft growth, no output, and flat CPU time for five minutes is stalled, and the status check starts', async () => {
+  const idle: Behavior = { exitAfterMs: 9 * minute, grows: false, cpu: 'flat', files: { 'draft.md': draftText([]), 'result.json': reviewResult({ findings: [] }) } }
+  const w = await world(healthy({ 'Reviewer 2': idle }))
+  try {
+    await w.settle(runTandem(w.plan, w.deps))
+    assert.equal(w.spawned.filter((child) => child.role === 'statusCheck').length, 1)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a reused draft keeps the provenance of the attempt that wrote it: a draft the pinned fallback wrote stays attempt 2, on the fallback, on the fallback\'s model, in its own attempt\'s folder', async () => {
+  const { dir: earlier, cleanup: removeEarlier } = await tempDir()
+  const kept = join(earlier, 'reviewers', '1-2', 'draft.md')
+  await mkdir(join(earlier, 'reviewers', '1-2'), { recursive: true })
+  await writeFile(kept, draftText([]), 'utf8')
+  const w = await world(healthy())
+  try {
+    const reuse = { path: kept, attempt: 2, fallback: true, id: 'kimi-code', runner: 'hermes' as const, provider: 'openrouter', model: 'moonshotai/kimi-k2.7-code' }
+    const plan = { ...w.plan, reviewers: w.plan.reviewers.map((reviewer) => reviewer.slot === 1 ? { ...reviewer, reuse } : reviewer) }
+    assert.equal((await w.settle(runTandem(plan, w.deps))).status, 'done')
+    assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 2', 'Consolidator'])
+    assert.equal(await readFile(join(w.runDir, 'reviewers/1-2/draft.md'), 'utf8'), draftText([]))
+    assert.deepEqual((await w.json('drafts.json')).drafts, [{ slot: 1, path: join(w.runDir, 'reviewers/1-2/draft.md') }, { slot: 2, path: join(w.runDir, 'reviewers/2-1/draft.md') }])
+    const roles = (await w.json('conductor.json')).roles as { slot: number | null, attempt: number, fallback: boolean, id: string, runner: string, model: string, outcome: string }[]
+    assert.deepEqual(roles.map((role) => [role.slot, role.attempt, role.fallback, role.id, role.runner, role.model, role.outcome]), [
+      [1, 2, true, 'kimi-code', 'hermes', 'moonshotai/kimi-k2.7-code', 'done'],
+      [2, 1, false, 'gpt-6.1-terra', 'codex', 'gpt-6.1-terra', 'done'],
+      [null, 1, false, 'sonnet', 'claude', 'sonnet', 'done'],
+    ])
   } finally {
     await w.cleanup()
     await removeEarlier()

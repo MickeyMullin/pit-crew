@@ -102,8 +102,8 @@ test('the watcher wakes on its interval: a reviewer that runs two minutes is pro
   const w = world()
   const done = runStep([run('reviewer-1', 1, healthy('one', 2 * minute + 1000))], w.deps)
   await w.pass(2 * minute)
-  // four wakes in two minutes, each reading the activity once
-  assert.equal(w.probes.get('one'), 4)
+  // one reading at the spawn, then four wakes in two minutes, each reading the activity once
+  assert.equal(w.probes.get('one'), 5)
   await w.pass(30_000)
   await done
 })
@@ -217,4 +217,69 @@ test('every event names the reviewer by key and slot, in order', async () => {
   await done
   assert.deepEqual(w.events.map((event) => event.kind), ['started', 'stalled', 'statusChecked', 'ended', 'started', 'ended'])
   assert.ok(w.events.every((event) => event.key === 'reviewer-1' && event.slot === 1))
+})
+
+test('a status check that never answers does not hold the timeout: the attempt is still ended at 30 minutes on the clock', async () => {
+  const w = world()
+  const quiet: FakeLaunch = { name: 'quiet', exitAfterMs: null, grows: false, valid: true }
+  // the check is started at the stall and never answers
+  const deps = { ...w.deps, statusCheck: (checked: StepRun<FakeLaunch>): Promise<string> => {
+    w.checks.push(checked.key)
+    return new Promise<string>(() => {})
+  } }
+  const done = runStep([run('reviewer-1', 1, quiet)], deps)
+  await w.pass(29 * minute + 30_000)
+  assert.deepEqual(w.checks, ['reviewer-1'], 'one check, still unanswered')
+  assert.deepEqual(w.kills, [], 'not ended before the timeout')
+  await w.pass(30_000)
+  assert.deepEqual(w.kills, [{ name: 'quiet', signal: 'SIGTERM' }], 'ended on schedule, with the check still out')
+  const [outcome] = await done
+  assert.deepEqual(outcome!.attempts.map((attempt) => [attempt.end, attempt.detail]), [['timedOut', 'ran past 30 minutes']])
+})
+
+test('while a status check is out the watcher keeps waking, and starts no second check for the same stall', async () => {
+  const w = world()
+  const quiet: FakeLaunch = { name: 'quiet', exitAfterMs: 12 * minute, grows: false, valid: true }
+  let reads = 0
+  // the check answers working three minutes after it starts
+  const deps = { ...w.deps, activity: async (launch: FakeLaunch): Promise<number> => {
+    reads += 1
+    return w.deps.activity(launch)
+  }, statusCheck: (checked: StepRun<FakeLaunch>): Promise<string> => {
+    w.checks.push(checked.key)
+    return new Promise<string>((answer) => w.time.timers.set(() => answer('working: running the tests'), 3 * minute))
+  } }
+  const done = runStep([run('reviewer-1', 1, quiet)], deps)
+  await w.pass(5 * minute)
+  const probed = reads
+  await w.pass(2 * minute)
+  assert.equal(reads - probed, 4, 'the activity is still read on every wake while the check is out')
+  assert.deepEqual(w.checks, ['reviewer-1'])
+  await w.pass(5 * minute)
+  assert.equal((await done)[0]!.state, 'succeeded')
+})
+
+test('the stall window counts from the attempt\'s start: a reviewer silent from its spawn is stalled at five minutes, not five minutes after the first wake', async () => {
+  const w = world(['working: thinking'])
+  const quiet: FakeLaunch = { name: 'quiet', exitAfterMs: 6 * minute, grows: false, valid: true }
+  const done = runStep([run('reviewer-1', 1, quiet)], w.deps)
+  await w.pass(5 * minute - 30_000)
+  assert.deepEqual(w.checks, [])
+  await w.pass(30_000)
+  assert.deepEqual(w.checks, ['reviewer-1'], 'stalled at 5:00 from its spawn')
+  await w.pass(2 * minute)
+  await done
+})
+
+test('the activity probe is handed the spawned child, so its caller can read the child\'s process as well as its files', async () => {
+  const w = world()
+  const seen: (Child | undefined)[] = []
+  const deps = { ...w.deps, activity: async (launch: FakeLaunch, child?: Child): Promise<number> => {
+    seen.push(child)
+    return w.deps.activity(launch)
+  } }
+  const done = runStep([run('reviewer-1', 1, healthy('one', minute))], deps)
+  await w.pass(2 * minute)
+  await done
+  assert.ok(seen.length > 0 && seen.every((child) => child !== undefined && typeof child.kill === 'function'))
 })

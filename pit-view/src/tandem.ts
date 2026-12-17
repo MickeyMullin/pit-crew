@@ -205,8 +205,9 @@ export type ChildLaunch = {
 }
 
 // one reviewer: its first launch and its one retry on the pinned fallback, each with why it cannot run now when it cannot
-// reuse is, for a retry of a degraded review, the draft this reviewer left in the run it retries, on the same commit: it is copied in and checked, and the reviewer is not started again unless the copy fails its checks
-export type ReviewerPlan = { slot: number, first: ChildLaunch, unavailable: string | null, fallback: ChildLaunch | null, fallbackUnavailable: string | null, reuse?: string | null }
+// reuse is, for a retry of a degraded review, the draft this reviewer left in the run it retries, on the same commit, with the provenance of the attempt that wrote it there (its attempt number, whether it was the pinned fallback, and its model): it is copied into that attempt's folder and checked, recorded under that provenance, and the reviewer is not started again unless the copy fails its checks
+export type Reuse = { path: string, attempt: number, fallback: boolean, id: string | null, runner: ModelRunner, provider: string, model: string | null }
+export type ReviewerPlan = { slot: number, first: ChildLaunch, unavailable: string | null, fallback: ChildLaunch | null, fallbackUnavailable: string | null, reuse?: Reuse | null }
 
 export const planSchema = 'pit-view/tandem-plan@1'
 export type TandemPlan = {
@@ -263,7 +264,18 @@ export type TandemDeps = {
   spawn: (launch: ChildLaunch) => Child
   // whether a path is present at the pinned commit
   fileAt: (path: string) => Promise<boolean>
+  // the CPU time, in seconds, of every process in a child's process group, or null when it cannot be read; the watcher counts a rise as the child working
+  cpuTime: (pgid: number) => Promise<number | null>
   log: (line: string) => void
+}
+
+// why a child's exit is not a clean one, or null for exit code 0 with no signal: a part succeeds only on a clean exit and a valid output both, so a draft or a result left behind by a process that failed or was killed is not used
+export const exitProblem = (exit: ChildExit): string | null => {
+  if (exit.error !== null) return `cannot start: ${exit.error}`
+  if (exit.signal !== null) return `it was killed by ${exit.signal}`
+  if (exit.code === null) return 'it ended with no exit code'
+  if (exit.code !== 0) return `it exited with code ${exit.code}`
+  return null
 }
 
 // how each role ended, as conductor.json, request.json, and the run row's models record it
@@ -374,9 +386,11 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
     clock: deps.clock,
     timers: deps.timers,
     spawn: deps.spawn,
-    activity: async (launch) => {
+    // the child's files (its output, its events, and its draft) and its process group's CPU time: a child is stalled only when none of them has moved for the stall window, so one that thinks or runs a quiet command for minutes is not
+    activity: async (launch, child) => {
       const sizes = await Promise.all(['stream.jsonl', 'stderr.log', 'events.jsonl', 'draft.md'].map((name) => fs.size(join(launch.dir, name))))
-      return sizes.reduce((sum, size) => sum + size, 0)
+      const cpu = child.pid == null ? null : await deps.cpuTime(child.pid).catch(() => null)
+      return `${sizes.reduce((sum, size) => sum + size, 0)}:${cpu ?? '-'}`
     },
     judge,
     statusCheck: async (run, launch) => {
@@ -427,18 +441,21 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
   await event('resolveBase', 'done', `pinned ${plan.commit.slice(0, 7)}`)
   await event('review', 'started', `${plan.reviewers.length} reviewers`)
 
-  // a retry's surviving drafts, copied in from the run it retries once each passes its checks again
-  const reused = new Map<number, RunOutcome<ChildLaunch>>()
+  // a retry's surviving drafts, copied in from the run it retries once each passes its checks again: each into the folder of the attempt that wrote it, and recorded as that attempt, on the model that ran it, so the run's record says what actually produced the draft
+  const reused = new Map<number, { outcome: RunOutcome<ChildLaunch>, launch: ChildLaunch }>()
   for (const reviewer of plan.reviewers) {
-    if (reviewer.reuse == null) continue
-    const text = await fs.read(reviewer.reuse)
+    const reuse = reviewer.reuse
+    if (reuse == null) continue
+    const text = await fs.read(reuse.path)
     if (text === null || !validateDraft(text, plan.commit).ok) continue
-    await fs.write(draftOf(reviewer.first), text)
-    reused.set(reviewer.slot, { key: `reviewer-${reviewer.slot}`, role: 'reviewer', slot: reviewer.slot, state: 'succeeded', launch: reviewer.first, attempts: [{ attempt: 1, fallback: false, end: 'succeeded', detail: 'reused from the run it retries', startedAt: null, endedAt: now() }] })
+    const launch: ChildLaunch = { ...reviewer.first, label: reuse.attempt === 1 ? `Reviewer ${reviewer.slot}` : `Reviewer ${reviewer.slot} fallback`, id: reuse.id, runner: reuse.runner, provider: reuse.provider, model: reuse.model, dir: join(plan.runDir, 'reviewers', `${reviewer.slot}-${reuse.attempt}`) }
+    await fs.mkdir(launch.dir)
+    await fs.write(draftOf(launch), text)
+    reused.set(reviewer.slot, { launch, outcome: { key: `reviewer-${reviewer.slot}`, role: 'reviewer', slot: reviewer.slot, state: 'succeeded', launch, attempts: [{ attempt: reuse.attempt, fallback: reuse.fallback, end: 'succeeded', detail: 'reused from the run it retries', startedAt: null, endedAt: now() }] } })
   }
   const running = plan.reviewers.filter((reviewer) => !reused.has(reviewer.slot))
 
-  // the reviewers: a draft that exists and passes the checks bin/tandem-secondary made is a success
+  // the reviewers: an attempt succeeds only with a clean exit (code 0, no signal) and a draft that exists and passes the checks bin/tandem-secondary made
   const ran = await runStep(running.map((reviewer): StepRun<ChildLaunch> => ({
     key: `reviewer-${reviewer.slot}`,
     role: 'reviewer',
@@ -447,14 +464,19 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
     first: { launch: reviewer.unavailable === null ? reviewer.first : null, unavailable: reviewer.unavailable },
     fallback: reviewer.fallback === null ? null : { launch: reviewer.fallbackUnavailable === null ? reviewer.fallback : null, unavailable: reviewer.fallbackUnavailable },
   })), conductorDeps('review', async (launch, exit) => {
-    if (exit.error !== null) return { ok: false, end: 'failed', detail: `cannot start: ${exit.error}` }
+    const unclean = exitProblem(exit)
+    if (unclean !== null) return { ok: false, end: 'failed', detail: unclean }
     const text = await fs.read(draftOf(launch))
     if (text === null || text.trim() === '') return { ok: false, end: 'failed', detail: 'it wrote no draft' }
     const checked = validateDraft(text, plan.commit)
     return checked.ok ? { ok: true } : { ok: false, end: 'invalid', detail: checked.reason }
   }))
-  const reviewed = plan.reviewers.map((reviewer) => reused.get(reviewer.slot) ?? ran[running.indexOf(reviewer)]!)
-  for (const [index, outcome] of reviewed.entries()) roles.push(...rolesOf(outcome, plan.reviewers[index]!, 'reviewer'))
+  const reviewed = plan.reviewers.map((reviewer) => reused.get(reviewer.slot)?.outcome ?? ran[running.indexOf(reviewer)]!)
+  for (const [index, outcome] of reviewed.entries()) {
+    const reviewer = plan.reviewers[index]!
+    const own = reused.get(reviewer.slot)?.launch
+    roles.push(...rolesOf(outcome, own === undefined ? reviewer : { first: own, fallback: own }, 'reviewer'))
+  }
   const surviving = reviewed.filter((outcome) => outcome.state === 'succeeded')
   const missing = reviewed.filter((outcome) => outcome.state === 'missing')
   record.degraded = missing.length > 0
@@ -474,8 +496,10 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
     missing: missing.map((outcome) => ({ slot: outcome.slot, why: clip(scrubbed(missingWhy(outcome.attempts)), 600) })),
   }, null, 2)}\n`)
   await event('consolidate', 'started', surviving.length === 1 ? 'one draft' : `${surviving.length} drafts`)
+  // the consolidator succeeds, as a reviewer does, only on a clean exit with its result written
   const [consolidated] = await runStep([{ key: 'consolidator', role: 'consolidator', slot: 0, commit: plan.commit, first: { launch: plan.consolidator, unavailable: null }, fallback: null }], conductorDeps('consolidate', async (launch, exit) => {
-    if (exit.error !== null) return { ok: false, end: 'failed', detail: `cannot start: ${exit.error}` }
+    const unclean = exitProblem(exit)
+    if (unclean !== null) return { ok: false, end: 'failed', detail: unclean }
     return (await reviewResultIn(fs, launch.dir)) === null ? { ok: false, end: 'failed', detail: 'it wrote no result' } : { ok: true }
   }))
   roles.push(...rolesOf(consolidated!, { first: plan.consolidator, fallback: null }, 'consolidator'))
