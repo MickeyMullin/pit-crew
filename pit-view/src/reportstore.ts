@@ -11,6 +11,8 @@ import type { Clock } from './config.ts'
 import { isTandemRun } from './launcher.ts'
 import type { FixResult, Posted, ReviewResult } from './launcher.ts'
 import type { RecordedRole, RunModels } from './models.ts'
+import { conductorSchema } from './tandem.ts'
+import type { ConductorRecord, ConsolidationRecord } from './tandem.ts'
 import { isReportName, parseFixHead, parseReviewedCommit, parseVerdict, reportHash } from './reports.ts'
 import { addDays, day, instantAt, localDateOf, weekdayOf } from './time.ts'
 
@@ -28,8 +30,8 @@ const headLines = 20
 
 export type ReportKind = 'review' | 'self' | 'fix'
 export type ReportRole = 'consolidator' | 'reviewer'
-export type ReportOutcome = 'done' | 'failed' | 'timedOut' | 'invalidDraft'
-const reviewerOutcomes: readonly string[] = ['done', 'failed', 'timedOut', 'invalidDraft']
+export type ReportOutcome = 'done' | 'failed' | 'timedOut' | 'stalled' | 'invalidDraft'
+const reviewerOutcomes: readonly string[] = ['done', 'failed', 'timedOut', 'stalled', 'invalidDraft']
 export type ModelAccess = 'claudeSubscription' | 'codexSubscription' | 'googleSubscription' | 'openrouter' | 'api'
 
 // the commands whose reports are stored; an update and a relevancy check write none, and a sweep's summary is not a report
@@ -99,6 +101,8 @@ export type ReportStore = {
   recordRowPost: (repo: string, number: number, hash: string, posted: Posted) => void
   // a repository's reports, or one PR's, oldest first
   list: (repo: string, number?: number) => StoredReport[]
+  // the consolidation record of a review in tandem the conductor ran, by its reports' group; null when none is stored
+  consolidation: (repo: string, groupId: string) => ConsolidationRecord | null
 }
 
 // how the model is paid for, derived and never observed: a pure function, so a registry setting can replace it later
@@ -269,6 +273,29 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
     }
   }
 
+  // a conductor run's conductor.json, read from its run folder without following a link, or null when the run has none or it is not one
+  const readConductor = async (run: Run): Promise<{ dir: string, record: ConductorRecord } | null> => {
+    const dir = resolve(expandHome(run.dir, home))
+    const read = await readFile(dir, 'conductor.json')
+    if (read === null) return null
+    try {
+      const record = JSON.parse(read.text) as ConductorRecord
+      return record.schema === conductorSchema && Array.isArray(record.roles) ? { dir, record } : null
+    } catch {
+      return null
+    }
+  }
+
+  const consolidation = (repo: string, groupId: string): ConsolidationRecord | null => {
+    const row = get('SELECT record FROM consolidations WHERE repo = $repo AND group_id = $group ORDER BY id DESC LIMIT 1', { repo, group: groupId })
+    if (row === undefined) return null
+    try {
+      return JSON.parse(String(row.record)) as ConsolidationRecord
+    } catch {
+      return null
+    }
+  }
+
   const insert = (report: NewReport): number => {
     const keys = Object.keys(columnOf) as (keyof NewReport)[]
     const params = Object.fromEntries(keys.map((key) => [key, valueOf(report[key])]))
@@ -319,10 +346,16 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
     const finalName = basename(path)
     const final = await readFile(dir, finalName)
     if (final === null) return []
-    // a tandem's drafts are the files named after its report with a reviewer's id before .md, written since the run started
+    // a review in tandem the conductor ran left conductor.json in its run folder: each reviewer attempt's draft is in that attempt's own folder, and the consolidation record is in conductor.json as Pit View read it
+    const conductor = isTandemRun(run.args) ? await readConductor(run) : null
+    const conductorDrafts = conductor === null ? [] : (await Promise.all(conductor.record.roles.filter((role) => role.role === 'reviewer' && role.slot !== null).map(async (role) => {
+      const read = await readFile(join(conductor.dir, 'reviewers', `${role.slot}-${role.attempt}`), 'draft.md')
+      return read === null ? null : { read, role }
+    }))).filter((draft) => draft !== null)
+    // an older tandem's drafts are the files named after its report with a reviewer's id before .md, written since the run started
     const base = finalName.replace(/\.md$/, '')
     const startedAt = Date.parse(run.startedAt)
-    const draftNames = isTandemRun(run.args) ? (await listFiles(dir)).filter((name) => name.startsWith(`${base}-`) && name.endsWith('.md') && name.length > base.length + 4 && isReportName(name)) : []
+    const draftNames = isTandemRun(run.args) && conductor === null ? (await listFiles(dir)).filter((name) => name.startsWith(`${base}-`) && name.endsWith('.md') && name.length > base.length + 4 && isReportName(name)) : []
     const draftReads = (await Promise.all(draftNames.map((name) => readFile(dir, name)))).filter((read): read is ReportFileRead => read !== null && !(Date.parse(read.mtime) < startedAt))
 
     return atomically(() => {
@@ -367,6 +400,17 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
         takeOver(twin, finalReport)
         ids.push(twin)
       }
+      // a conductor's draft is stored under the run folder's own name for it, with the slot, attempt, fallback, outcome, and model conductor.json gives its attempt
+      for (const { read, role } of conductorDrafts) {
+        const draftHead = read.text.split('\n').slice(0, headLines)
+        const draft: NewReport = {
+          ...shared, ...modelOf({ ...role, choice: undefined, notice: undefined, outcome: role.outcome }), role: 'reviewer', slot: role.slot, attempt: role.attempt, outcome: reviewerOutcomes.includes(role.outcome) ? role.outcome as ReportOutcome : 'failed',
+          reviewedOid: parseReviewedCommit(draftHead) ?? reviewed, verdict: parseVerdict(read.text.slice(0, verdictBytes)), findings: null, fixAttempts: null, ci: null,
+          postedForm: null, postedUrl: null, postedAt: null, notPostedReason: null, fileName: `reviewers/${role.slot}-${role.attempt}/draft.md`, fileMtime: read.mtime, bodyHash: reportHash(read.text), body: read.text, createdAt: read.mtime,
+        }
+        ids.push(insert(draft))
+      }
+      if (conductor?.record.checked != null) exec('INSERT INTO consolidations (repo, run_id, group_id, record, created_at) VALUES ($repo, $runId, $group, $record, $at)', { repo, runId: run.id, group: shared.groupId, record: JSON.stringify(conductor.record.checked), at: ingestedAt })
       draftReads.forEach((read, index) => {
         const suffix = read.name.slice(base.length + 1, -3)
         const role = reviewerRoles.find((candidate) => candidate.id === suffix) ?? null
@@ -488,6 +532,7 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
     recordRunPost,
     recordRowPost,
     list,
+    consolidation,
   }
 }
 
