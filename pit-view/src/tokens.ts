@@ -14,6 +14,9 @@ export type TokenEntry = { name: string, scope: TokenScope, sha256: string, crea
 export const tokenPrefix = 'pv_'
 export const tokenNamePattern = /^[A-Za-z0-9._-]{1,64}$/
 const hashPattern = /^[0-9a-f]{64}$/
+// an ISO 8601 time as toISOString writes it, or with an offset in place of Z, with or without milliseconds; Date.parse alone also reads forms such as an HTTP date, so the form is checked first and the value second
+const isoTimePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/
+const isIsoTime = (value: unknown): value is string => typeof value === 'string' && isoTimePattern.test(value) && Number.isFinite(Date.parse(value))
 const tokenBytes = 32
 // a minted token's body: 32 bytes as base64url are 43 characters
 const tokenBodyPattern = /^[A-Za-z0-9_-]{43}$/
@@ -61,7 +64,7 @@ export const parseTokens = (text: string, shown: string): { entries: TokenEntry[
     if (typeof name !== 'string' || !tokenNamePattern.test(name)) return { problem: `${place} has a bad name; a name is 1 to 64 letters, digits, ., _, and -` }
     if (!isScope(scope)) return { problem: `${place} has an unknown scope; a scope is read or write` }
     if (typeof sha256 !== 'string' || !hashPattern.test(sha256)) return { problem: `${place} has a bad sha256; it is 64 lowercase hex characters` }
-    if (typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) return { problem: `${place} has a bad createdAt; it is an ISO 8601 time` }
+    if (!isIsoTime(createdAt)) return { problem: `${place} has a bad createdAt; it is an ISO 8601 time` }
     if (names.has(name.toLowerCase())) return { problem: `${place} repeats the name of an earlier entry` }
     if (hashes.has(sha256)) return { problem: `${place} repeats another entry's token` }
     names.add(name.toLowerCase())

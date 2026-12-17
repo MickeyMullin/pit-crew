@@ -1,15 +1,18 @@
 // test/api.test.ts
 // the API suite on a started server: the route table and its rules, the catalog against an independent reading of the server's code and DESIGN.md, the front door, a read token's view, a write token refused on every route that writes to GitHub, and a fake bearer-writable route that carries its token's name as the actor
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { chmod, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { catalogOf, patternOf, routeTable as realTable, tableProblems } from '../src/api.ts'
 import type { ExtraRoute, RouteEntry } from '../src/api.ts'
+import { mintSession, sessionCookieName } from '../src/signin.ts'
 import { hashToken } from '../src/tokens.ts'
 import { ask, proxyHost, startPlain } from './api-world.ts'
 import { scenario } from './fixtures/scenario.ts'
+import { fakeTime } from './helpers.ts'
 
 const appDir = fileURLToPath(new URL('..', import.meta.url))
 // the real table, read as plain entries
@@ -20,6 +23,7 @@ const tokensFile = `${JSON.stringify([
   { name: 'reader', scope: 'read', sha256: hashToken(readToken), createdAt: '2026-12-01T09:00:00.000Z' },
   { name: 'builder', scope: 'write', sha256: hashToken(writeToken), createdAt: '2026-12-01T09:00:00.000Z' },
 ], null, 2)}\n`
+const unknownToken = 'pv_invented-unknown-token-for-the-api-tests-003'
 const bearer = (token: string): Record<string, string> => ({ Authorization: `Bearer ${token}` })
 
 // a sample path for an entry: each parameter filled with a value its handler accepts the shape of
@@ -290,6 +294,32 @@ test('through the proxy a bearer token does not stand in for the viewer\'s sessi
     const answer = await ask(server.port, 'GET', '/api/view', { ...bearer(readToken), Host: proxyHost, 'X-Forwarded-Proto': 'https' })
     assert.equal(answer.status, 401)
     assert.match(JSON.parse(answer.body).error as string, /^sign-in is not available/)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('through the proxy with a valid session, a bearer token is still judged by its route: a known read token reads, an unknown one is 401, and a route that takes no token refuses it though the session would have passed', async () => {
+  const key = randomBytes(32)
+  const time = fakeTime()
+  const files = { 'tokens.json': tokensFile, 'oauth.json': JSON.stringify({ clientId: 'Ov23liFAKEapitests0001', clientSecret: 'fake-secret-for-the-api-tests-0123456789abcdef' }), 'session.key': `${key.toString('base64url')}\n` }
+  const { server, cleanup } = await startPlain({ allowedHosts: [proxyHost], files, extra: { clock: time.clock, timers: time.timers } })
+  try {
+    const proxied = { Host: proxyHost, 'X-Forwarded-Proto': 'https', Cookie: `${sessionCookieName}=${mintSession(key, scenario.viewer, time.clock.now())}` }
+    const page = await ask(server.port, 'GET', '/api/view', proxied)
+    assert.equal(page.status, 200, page.body)
+    const read = await ask(server.port, 'GET', '/api/view', { ...proxied, ...bearer(readToken) })
+    assert.equal(read.status, 200, read.body)
+    assert.deepEqual(JSON.parse(read.body), JSON.parse(page.body))
+    const unknown = await ask(server.port, 'GET', '/api/view', { ...proxied, ...bearer(unknownToken) })
+    assert.equal(unknown.status, 401, 'the session does not rescue a token Pit View does not know')
+    assert.equal(unknown.wwwAuthenticate, 'Bearer')
+    assert.deepEqual(JSON.parse(unknown.body), { error: 'bearer token refused: Pit View does not know it' })
+    const origin = `https://${proxyHost}`
+    assert.equal((await ask(server.port, 'POST', '/api/refresh', { ...proxied, Origin: origin })).status, 200, 'the session alone may refresh')
+    const refused = await ask(server.port, 'POST', '/api/refresh', { ...proxied, Origin: origin, ...bearer(writeToken) })
+    assert.equal(refused.status, 403, 'a route that takes no token refuses one beside a valid session')
+    assert.match(JSON.parse(refused.body).error as string, /takes no bearer token/)
   } finally {
     await cleanup()
   }

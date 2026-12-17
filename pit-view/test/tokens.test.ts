@@ -49,6 +49,12 @@ test('parseTokens: any bad entry refuses the whole file, naming the file and the
     [fileOf({ ...good, scope: undefined }), `${shown} entry 1 has an unknown scope; a scope is read or write`],
     [fileOf({ ...good, sha256: hashToken(readToken).toUpperCase() }), `${shown} entry 1 has a bad sha256; it is 64 lowercase hex characters`],
     [fileOf({ ...good, createdAt: 'yesterday' }), `${shown} entry 1 has a bad createdAt; it is an ISO 8601 time`],
+    // Date.parse reads each of these, and none is the ISO 8601 form the file holds
+    [fileOf({ ...good, createdAt: 'Tue, 01 Dec 2026 09:00:00 GMT' }), `${shown} entry 1 has a bad createdAt; it is an ISO 8601 time`],
+    [fileOf({ ...good, createdAt: '2026-12-01' }), `${shown} entry 1 has a bad createdAt; it is an ISO 8601 time`],
+    [fileOf({ ...good, createdAt: '2026-12-01 09:00:00Z' }), `${shown} entry 1 has a bad createdAt; it is an ISO 8601 time`],
+    [fileOf({ ...good, createdAt: 'December 1, 2026 09:00' }), `${shown} entry 1 has a bad createdAt; it is an ISO 8601 time`],
+    [fileOf({ ...good, createdAt: '2026-13-01T09:00:00Z' }), `${shown} entry 1 has a bad createdAt; it is an ISO 8601 time`],
     [fileOf({ ...good, name: tokenShaped }), `${shown} entry 1 has a name that looks like a token; a name never starts with ${tokenPrefix} and is never a token's length`],
     [fileOf(good, entry('READER', 'write', writeToken)), `${shown} entry 2 repeats the name of an earlier entry`],
     [fileOf(good, entry('other', 'write', readToken)), `${shown} entry 2 repeats another entry's token`],
@@ -153,6 +159,13 @@ test('the token store reads the file only when it changed: one lstat per check o
   }
 })
 
+test('parseTokens: createdAt is read in the ISO 8601 form, with Z or an offset and with or without milliseconds', () => {
+  for (const createdAt of ['2026-12-01T09:00:00Z', '2026-12-01T09:00:00.000Z', '2026-12-01T09:00:00.5Z', '2026-12-01T09:00:00+05:30', '2026-12-01T09:00:00.123-08:00']) {
+    const parsed = parseTokens(fileOf({ ...entry('reader', 'read', readToken), createdAt }), shown)
+    assert.ok('entries' in parsed, `${createdAt}: ${JSON.stringify(parsed)}`)
+  }
+})
+
 test('parseTokens: a name shaped like a token refuses the whole file, and a repeated name is told by place; no problem string holds any part of a name', () => {
   const good = entry('reader', 'read', readToken)
   for (const name of [tokenShaped, tokenBody, shortShaped, 'PV_upper', `${tokenBody.slice(0, 40)}abc`]) {
@@ -183,7 +196,8 @@ test('the token store: a file holding a token-shaped name refuses every bearer, 
     await writeFile(path, fileOf(entry('builder-agent', 'read', readToken), entry('BUILDER-AGENT', 'write', writeToken)), { mode: 0o600 })
     assert.equal((await store.verify(readToken)).ok, false)
     assert.equal(logs.length, 2)
-    assert.ok(!logs[1]!.toLowerCase().includes('builder'), logs[1])
+    const repeatLine = logs[1] ?? ''
+    assert.ok(!repeatLine.toLowerCase().includes('builder'), repeatLine)
   } finally {
     await cleanup()
   }
@@ -286,12 +300,16 @@ test('token:new follows PIT_VIEW_INSTANCE to the instance\'s own config folder, 
   }
 })
 
-test('pnpm token:new runs src/token-new.ts, which prints only the token on stdout as its own process', async () => {
+test('pnpm token:new runs the command line package.json gives it, which prints the token and one newline on stdout and nothing else', async () => {
   const pkg = JSON.parse(await readFile(join(appDir, 'package.json'), 'utf8')) as { scripts: Record<string, string> }
-  assert.equal(pkg.scripts['token:new'], 'node src/token-new.ts')
+  const script = pkg.scripts['token:new'] ?? ''
+  assert.equal(script, 'node src/token-new.ts')
+  // the script's own words, run as pnpm runs them from the package folder, with this node for node
+  const [command, ...words] = script.split(' ')
+  assert.equal(command, 'node')
   const { dir: home, cleanup } = await tempDir()
   try {
-    const child = spawn(process.execPath, ['src/token-new.ts', 'agent', 'read'], { cwd: appDir, env: { PATH: process.env.PATH ?? '', HOME: home } })
+    const child = spawn(process.execPath, [...words, 'agent', 'read'], { cwd: appDir, env: { PATH: process.env.PATH ?? '', HOME: home } })
     let out = ''
     let err = ''
     child.stdout.on('data', (chunk: Buffer) => { out += chunk.toString() })
@@ -299,6 +317,8 @@ test('pnpm token:new runs src/token-new.ts, which prints only the token on stdou
     const code = await new Promise<number | null>((resolveExit) => child.on('close', resolveExit))
     assert.equal(code, 0, err)
     assert.match(out, /^pv_[A-Za-z0-9_-]{43}\n$/)
+    assert.equal(out, `${out.slice(0, tokenPrefix.length + 43)}\n`, 'the token and one newline, and nothing else')
+    assert.ok(!err.includes(out.trim()), 'stderr never holds the token')
     const stored = JSON.parse(await readFile(join(home, '.config', 'pit-view', 'tokens.json'), 'utf8')) as TokenEntry[]
     assert.equal(stored[0]?.sha256, hashToken(out.trim()))
   } finally {
