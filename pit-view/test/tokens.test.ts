@@ -325,3 +325,19 @@ test('pnpm token:new runs the command line package.json gives it, which prints t
     await cleanup()
   }
 })
+
+test('token:new refuses a scope that is not read or write without echoing it, even when it is a token pasted in the wrong place', async () => {
+  const { dir: home, cleanup } = await tempDir()
+  try {
+    for (const scope of [tokenShaped, readToken, 'admin']) {
+      const refused = await runTokenNew(home, ['builder', scope])
+      assert.equal(refused.code, 2)
+      assert.equal(refused.out, '')
+      assert.ok(!refused.err.includes(scope), scope)
+      if (scope === tokenShaped) assert.equal(leaksPartOf(refused.err, scope), null, scope)
+      assert.ok(refused.err.includes('the scope is not one of read or write'), refused.err)
+    }
+  } finally {
+    await cleanup()
+  }
+})

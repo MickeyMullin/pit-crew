@@ -140,7 +140,7 @@ export const createTokenStore = ({ path, shown, log, opener }: { path: string, s
 export const addToken = async ({ dir, path, shown, name, scope, now, random }: { dir: string, path: string, shown: string, name: string, scope: string, now: number, random?: (size: number) => Buffer }): Promise<{ token: string, entry: TokenEntry }> => {
   if (looksLikeToken(name)) throw new TokenError('usage', `the name looks like a token, so it was not stored; ${tokenShapedName}`)
   if (!tokenNamePattern.test(name)) throw new TokenError('usage', 'the name is not allowed; a name is 1 to 64 letters, digits, ., _, and -')
-  if (!isScope(scope)) throw new TokenError('usage', `the scope ${JSON.stringify(scope)} is not one of read or write`)
+  if (!isScope(scope)) throw new TokenError('usage', 'the scope is not one of read or write; the value is not shown, since it may be a token pasted in the wrong place')
   await mkdir(dir, { recursive: true, mode: 0o700 })
   const read = await readTokens(path, shown)
   if ('problem' in read) throw new TokenError('refused', `${read.problem}; nothing was written`)
