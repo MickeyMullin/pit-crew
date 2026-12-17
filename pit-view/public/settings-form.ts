@@ -778,8 +778,8 @@ export const timeFormatChoices: Choice<Config['timeFormat']>[] = [
 ]
 
 export const avatarChoices: Choice<AvatarMode>[] = [
-  { value: 'initials', label: 'Initials' },
   { value: 'github', label: 'GitHub avatar' },
+  { value: 'initials', label: 'Initials' },
   { value: 'image', label: 'Image file' },
 ]
 
