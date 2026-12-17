@@ -42,3 +42,17 @@ export const showSignOut = (doc: Document): void => {
   form.title = `Sign out ${login}`
   form.hidden = false
 }
+
+// the release this server is running, from <meta name="pit-view-version">, which the server writes from the top entry of the committed release log; null when it could not read one
+export const runningVersion = (doc: Document): string | null =>
+  doc.querySelector('meta[name="pit-view-version"]')?.getAttribute('content') ?? null
+
+// the header's version label, beside the repository's name on the dashboard and the title on Settings; it stays hidden without a version
+export const showVersion = (doc: Document): void => {
+  const version = runningVersion(doc)
+  const label = doc.getElementById('version')
+  if (label === null || version === null || version === '') return
+  label.textContent = version
+  label.title = `Pit View ${version}, the release this server is running`
+  label.hidden = false
+}

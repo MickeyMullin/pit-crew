@@ -9,6 +9,7 @@ import { defaultAutoReview } from '../src/autoreview.ts'
 import { openCache } from '../src/cache.ts'
 import type { Config } from '../src/config.ts'
 import type { Notice } from '../src/notify.ts'
+import { serializeReleaseLog } from '../src/releaselog.ts'
 import type { Patch, View } from '../src/poller.ts'
 import { keyPrefix } from '../src/openrouter.ts'
 import { readMissingCommands } from '../src/commands.ts'
@@ -25,7 +26,7 @@ import type { FakeLaunch, FakeRunner, FakeTime, Gate } from './helpers.ts'
 
 type Harness = { server: PitServer, time: FakeTime, runner: FakeRunner, launch: FakeLaunch, home: string, configPath: string, base: string, cleanup: () => Promise<void> }
 
-const setup = async ({ config = {}, runner = fixtureRunner(), files = {}, launch = fakeLaunch(), deliver }: {
+const setup = async ({ config = {}, runner = fixtureRunner(), files = {}, launch = fakeLaunch(), deliver, releaseLog, log = () => {} }: {
   config?: Partial<Config>
   runner?: FakeRunner
   launch?: FakeLaunch
@@ -33,6 +34,9 @@ const setup = async ({ config = {}, runner = fixtureRunner(), files = {}, launch
   deliver?: (notice: Notice) => Promise<void>
   // files under the temp home, path to contents
   files?: Record<string, string | Buffer>
+  // a path under the temp home for the release log the version label reads; no label when left out
+  releaseLog?: string
+  log?: (line: string) => void
 } = {}): Promise<Harness> => {
   const { dir: home, cleanup: removeHome } = await tempDir()
   for (const [path, contents] of Object.entries(files)) {
@@ -54,8 +58,9 @@ const setup = async ({ config = {}, runner = fixtureRunner(), files = {}, launch
     cachePath: join(home, '.local', 'state', 'pit-view', 'cache.sqlite'),
     stateDir: join(home, '.local', 'state', 'pit-view'),
     publicDir: join(home, 'public'),
+    ...(releaseLog === undefined ? {} : { releaseLogPath: join(home, releaseLog) }),
     launch: launch.deps,
-    log: () => {},
+    log,
     pageSize: scenario.pageSize,
     deliver,
   })
@@ -1282,6 +1287,43 @@ test('each served page carries this start\'s token in a meta tag, added at serve
     assert.ok(!(await (await fetch(`${h.base}/app.ts`)).text()).includes(h.server.token))
   } finally {
     await h.cleanup()
+  }
+})
+
+test('each served page carries the release log\'s top version in a meta tag, read once a start, and none when the log is missing or cannot be read', async () => {
+  const files = { 'public/index.html': page('index'), 'public/settings.html': page('settings'), 'release-log.json': serializeReleaseLog({ entries: [
+    { key: 2, version: 'v 2026 Dec 15 (2)', date: '2026-12-15', branch: 'night-crew/b', tasks: [] },
+    { key: 1, version: 'v 2026 Dec 15', date: '2026-12-15', branch: 'night-crew/a', tasks: [] },
+  ] }) }
+  const h = await setup({ files, releaseLog: 'release-log.json' })
+  try {
+    for (const path of ['/', '/settings.html']) {
+      const body = await (await fetch(`${h.base}${path}`)).text()
+      assert.ok(body.includes('<meta name="pit-view-version" content="v 2026 Dec 15 (2)">\n</head>'), `${path} carries the version`)
+      assert.ok(body.includes(`<meta name="pit-view-token" content="${h.server.token}">`), `${path} still carries the token`)
+    }
+    // a change to the file waits for the next start
+    await writeFile(join(h.home, 'release-log.json'), serializeReleaseLog({ entries: [] }))
+    assert.ok((await (await fetch(`${h.base}/`)).text()).includes('content="v 2026 Dec 15 (2)"'))
+  } finally {
+    await h.cleanup()
+  }
+  for (const [contents, problem] of [[null, /ENOENT/], ['{ broken', /JSON/], [serializeReleaseLog({ entries: [] }), /no entries/]] as const) {
+    const lines: string[] = []
+    const broken = await setup({ files: { 'public/index.html': page('index'), ...(contents === null ? {} : { 'release-log.json': contents }) }, releaseLog: 'release-log.json', log: (line) => lines.push(line) })
+    try {
+      assert.ok(!(await (await fetch(`${broken.base}/`)).text()).includes('pit-view-version'))
+      assert.ok(lines.some((line) => line.startsWith('version label off: ') && problem.test(line)), lines.join('\n'))
+    } finally {
+      await broken.cleanup()
+    }
+  }
+  // a server started without a log, as every other test here starts one, shows no label and says nothing
+  const none = await setup({ files: { 'public/index.html': page('index') } })
+  try {
+    assert.ok(!(await (await fetch(`${none.base}/`)).text()).includes('pit-view-version'))
+  } finally {
+    await none.cleanup()
   }
 })
 

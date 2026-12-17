@@ -221,6 +221,27 @@ button {
   display: none;
 }
 
+/* the repository's link and the version label just right of it, one unit that wraps together and
+   follows the name's length */
+.repo-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* the release this server is running, from the top entry of the release log: just right of the
+   repository's name (after the title and instance badge on Settings), a size under it and in the
+   secondary text color, so it reads as a note on the name rather than a control */
+.version-label {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.version-label[hidden] {
+  display: none;
+}
+
 /* the header's Sign out, a form so it posts without script; only a page served through the proxy shows it */
 .sign-out {
   display: contents;

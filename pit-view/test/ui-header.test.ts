@@ -11,7 +11,7 @@ import type { Sync } from '../src/poller.ts'
 import { accountLabel, createAccountMenu } from '../public/accountmenu.ts'
 import { popoverModel, robotState } from '../public/autoreviewbar.ts'
 import { setTimeFormat } from '../public/format.ts'
-import { showSignOut } from '../public/instance.ts'
+import { runningVersion, showSignOut, showVersion } from '../public/instance.ts'
 import { drawSyncStatus } from '../public/render.ts'
 import { syncStatus } from '../public/status.ts'
 import { installFakeBrowser } from './fake-dom.ts'
@@ -256,14 +256,14 @@ for (const [name, signedIn, entries] of [
 // the header's elements in document order, each by the id or class that marks it
 const headerOrder = (html: string): string[] => {
   const header = html.slice(html.indexOf('<header id="site-header"'), html.indexOf('</header>'))
-  const marks = ['class="brand"', 'class="control repo"', 'class="spacer"', 'class="sync-group"', 'id="sync-status"', 'id="sync-live"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"', 'class="page-search"', 'id="auto-review"', 'id="notifications"', 'id="theme"', 'id="account"']
+  const marks = ['class="brand"', 'class="control repo"', 'id="version"', 'class="spacer"', 'class="sync-group"', 'id="sync-status"', 'id="sync-live"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"', 'class="page-search"', 'id="auto-review"', 'id="notifications"', 'id="theme"', 'id="account"']
   for (const mark of marks) assert.ok(header.includes(mark), `the header holds ${mark}`)
   return [...marks].sort((a, b) => header.indexOf(a) - header.indexOf(b))
 }
 
-test('the header reads brand, repository, then, from the spacer on, search, sync status with the Refresh and Pause pair right after it, robot, bell, theme, and the portrait last, so the tab order follows what is seen', async () => {
+test('the header reads brand, repository, its version, then, from the spacer on, search, sync status with the Refresh and Pause pair right after it, robot, bell, theme, and the portrait last, so the tab order follows what is seen', async () => {
   const html = await read('index.html')
-  assert.deepEqual(headerOrder(html), ['class="brand"', 'class="control repo"', 'class="spacer"', 'class="page-search"', 'class="sync-group"', 'id="sync-status"', 'id="sync-live"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"', 'id="auto-review"', 'id="notifications"', 'id="theme"', 'id="account"'])
+  assert.deepEqual(headerOrder(html), ['class="brand"', 'class="control repo"', 'id="version"', 'class="spacer"', 'class="page-search"', 'class="sync-group"', 'id="sync-status"', 'id="sync-live"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"', 'id="auto-review"', 'id="notifications"', 'id="theme"', 'id="account"'])
   const header = html.slice(html.indexOf('<header id="site-header"'), html.indexOf('</header>'))
   // the portrait's block closes the header
   assert.match(header, /<div id="account" class="account">[\s\S]*<\/div>\n\s*<\/div>\n$/)
@@ -431,4 +431,59 @@ test('the stylesheet plays the animation only while working and never under redu
   assert.match(rule('.sync-clock'), /vertical-align:/)
   // the old text-only button and the viewing-as styles are gone
   assert.doesNotMatch(css, /\.viewing-as|\.viewer-login|\.auto-review-button\[data-tone/)
+})
+
+test('the version label sits just right of the repository link, outside it, and on Settings after the title and instance badge, hidden until the page reads a version', async () => {
+  const html = await read('index.html')
+  // the link and the label are one group, so they wrap together; the label is not part of the link
+  assert.match(html, /<div class="repo-group">\n\s*<a class="control repo" href="\/settings\.html#general\/f-repo" title="Change the repository in Settings">\n\s*<span id="repo-name">…<\/span>\n\s*<\/a>\n\s*<span id="version" class="version-label" hidden><\/span>\n\s*<\/div>\n\s*<div class="spacer"><\/div>/)
+  const settings = await read('settings.html')
+  assert.match(settings, /<h1 class="page-title">Settings<\/h1>\n\s*<span id="instance" class="instance-badge mono"[^>]*hidden><\/span>\n\s*<span id="version" class="version-label" hidden><\/span>\n\s*<div class="spacer"><\/div>/)
+  for (const [name, page] of [['index.html', html], ['settings.html', settings]] as const) assert.equal(page.split('id="version"').length, 2, name)
+  // each page fills it at load
+  for (const name of ['app.ts', 'settings.ts']) {
+    const source = await read(name)
+    assert.match(source, /import \{[^}]*\bshowVersion\b[^}]*\} from '\.\/instance\.ts'/, name)
+    assert.match(source, /^showVersion\(document\)$/m, name)
+  }
+  // main hands the server the committed log beside src/
+  const server = await readFile(join(import.meta.dirname, '..', 'src', 'server.ts'), 'utf8')
+  assert.match(server, /releaseLogPath: fileURLToPath\(new URL\(`\.\.\/\$\{releaseLogName\}`, import\.meta\.url\)\)/)
+})
+
+test('the version label is smaller than the repository name and in the secondary text token, which has a light and a dark half', async () => {
+  const css = await read('styles.css')
+  const rule = (selector: string, from = 0): string => {
+    const at = css.indexOf(`${selector} {`, from)
+    assert.ok(at >= 0, selector)
+    return css.slice(at, css.indexOf('}', at))
+  }
+  const label = rule('.version-label')
+  assert.match(label, /color: var\(--muted\);/)
+  assert.match(label, /font-size: 12px;/)
+  assert.doesNotMatch(label, /#|rgb|hsl/)
+  // the repository's name is the control's 13px
+  assert.match(rule('.control,\n.icon-button,\n.button'), /font: 500 13px var\(--font-ui\);/)
+  assert.match(css, /--muted: light-dark\(#[0-9A-F]{6}, #[0-9A-F]{6}\);/)
+  assert.match(css, /\.version-label\[hidden\] \{\s*display: none;\s*\}/)
+  // the group holds them 8px apart at every width and never lets the label wrap away from the name
+  assert.match(rule('.repo-group'), /display: flex;\s*align-items: center;\s*gap: 8px;/)
+  assert.doesNotMatch(css, /\.repo-group \{[^}]*flex-wrap: wrap/)
+  assert.doesNotMatch(label, /margin/)
+})
+
+test('the label shows the version the server wrote into the page, with a tooltip, and stays hidden without one', () => {
+  const label = { hidden: true, title: '', textContent: '' }
+  const doc = (content: string | null) => ({
+    querySelector: (selector: string) => selector === 'meta[name="pit-view-version"]' && content !== null ? { getAttribute: (name: string) => name === 'content' ? content : null } : null,
+    getElementById: (id: string) => id === 'version' ? label : null,
+  }) as unknown as Document
+  assert.equal(runningVersion(doc(null)), null)
+  showVersion(doc(null))
+  assert.deepEqual(label, { hidden: true, title: '', textContent: '' })
+  showVersion(doc(''))
+  assert.equal(label.hidden, true)
+  assert.equal(runningVersion(doc('v 2026 Dec 15 (2)')), 'v 2026 Dec 15 (2)')
+  showVersion(doc('v 2026 Dec 15 (2)'))
+  assert.deepEqual(label, { hidden: false, title: 'Pit View v 2026 Dec 15 (2), the release this server is running', textContent: 'v 2026 Dec 15 (2)' })
 })

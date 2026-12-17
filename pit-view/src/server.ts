@@ -46,6 +46,7 @@ import { createPoller, systemTimers } from './poller.ts'
 import type { Patch, Poller, Timers } from './poller.ts'
 import { listPrReports, readReport, ReportReadError } from './reports.ts'
 import { createReportSweeper, openReportStore } from './reportstore.ts'
+import { readReleaseVersion, releaseLogName } from './releaselog.ts'
 import type { IngestContext, ReportStore } from './reportstore.ts'
 import type { ReportReadErrorCode } from './reports.ts'
 import { clearCookie, createSignIn, githubEndpoints, loopbackNames, openLoopback, sessionCookieName, stateCookieName } from './signin.ts'
@@ -136,6 +137,8 @@ export type ServerOptions = {
   autoReviewLog?: boolean
   // what GET /api names as the version; package.json's when absent
   version?: string
+  // the committed release log whose top entry the header's version label shows; main passes pit-view/release-log.json, and a server started without one shows no label
+  releaseLogPath?: string
   // routes a test adds after the real table, with their handlers, to show the bearer rules on a route no real entry has yet; never set outside tests
   extraRoutes?: readonly ExtraRoute[]
 }
@@ -270,6 +273,9 @@ export const injectToken = (html: string, token: string): string => injectMeta(h
 
 // a page served through the proxy names who signed in, so it can offer Sign out
 export const signedInMeta = 'pit-view-signed-in'
+
+// the release this start is running, the top entry of the committed release log, for the header's version label
+export const versionMeta = 'pit-view-version'
 
 // the sign-in pages are the server's own: no script, no outside request, no token, and no referrer, since the callback's address holds GitHub's code
 const authPage = (res: ServerResponse, status: number, title: string, message: string, { cookies = [], refresh = false, signInLink = true }: { cookies?: string[], refresh?: boolean, signInLink?: boolean } = {}): void => {
@@ -422,6 +428,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // the one table the server dispatches from (section 17 of DESIGN.md), checked before anything starts: a route that writes to GitHub and takes a token is refused here
   const table: CompiledRoute[] = compileRoutes([...routeTable, ...(options.extraRoutes ?? []).map((route) => route.entry)])
   const version = options.version ?? await packageVersion()
+  // read once a start: a deploy restarts the server, so a running server's release never changes; a log that cannot be read leaves the label off
+  const release = options.releaseLogPath === undefined ? { version: null, problem: null } : await readReleaseVersion(options.releaseLogPath)
+  if (release.problem !== null) log(`version label off: ${options.releaseLogPath}: ${release.problem}`)
   const token = options.token ?? randomBytes(32).toString('base64url')
   const keepaliveMs = options.keepaliveMs ?? 30_000
   const publicDir = resolve(options.publicDir)
@@ -1319,7 +1328,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     let body: Buffer | string
     if (extension === '.html') {
       // through the proxy a page is served only to a session, so the token reaches signed-in pages alone
-      const page = injectToken(await readFile(file, 'utf8'), token)
+      const tokened = injectToken(await readFile(file, 'utf8'), token)
+      const page = release.version === null ? tokened : injectMeta(tokened, versionMeta, release.version)
       body = signedIn === null ? page : injectMeta(page, signedInMeta, signedIn)
     } else if (extension === '.ts') {
       const hit = stripped.get(file)
@@ -1587,6 +1597,7 @@ export const main = async (): Promise<void> => {
       cachePath: runtime.cachePath,
       stateDir: runtime.stateDir,
       publicDir: fileURLToPath(new URL('../public', import.meta.url)),
+      releaseLogPath: fileURLToPath(new URL(`../${releaseLogName}`, import.meta.url)),
       launch: {
         spawn: systemSpawn,
         fs: systemFs,
