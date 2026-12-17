@@ -1655,6 +1655,29 @@ test('the daily limit stops new starts, leaves what waits queued, skips ticks as
   }
 })
 
+test('a review in tandem counts as one auto-review started today and one running now, for the daily limit and the popover alike, however many reviewers its conductor runs', async () => {
+  const world = await setup({ auto: { dailyLimit: 1, concurrency: 1 } })
+  try {
+    await tick(world)
+    const started = running(world)[0]
+    assert.ok(started)
+    assert.ok(started.args.includes('--tandem'))
+    // one process, the conductor, which runs both reviewers and the consolidator itself: none of them is a run of its own
+    assert.equal(world.launch.children.length, 1)
+    assert.equal(tandemOf(world.launch.children[0]!).reviewers.length, 2)
+    assert.equal(autoRuns(world).filter((run) => run.status !== 'queued').length, 1)
+    const during = world.server.scheduler.view()
+    assert.deepEqual([during?.startedToday, during?.running], [1, 1])
+    // a limit of 1 is used up by the one tandem, so what waits stays queued
+    await finish(world, started)
+    const after = world.server.scheduler.view()
+    assert.deepEqual([after?.startedToday, after?.running], [1, 0])
+    assert.ok(autoRuns(world).some((run) => run.status === 'queued'))
+  } finally {
+    await world.cleanup()
+  }
+})
+
 // the header's words and the Settings Now line, read from the scheduler's own view as the page reads them
 const pageWords = async (world: World): Promise<{ header: string | undefined, now: string, fix: string | null }> => {
   const stored = await (await fetch(`${world.server.url}/api/config`)).json() as Config
