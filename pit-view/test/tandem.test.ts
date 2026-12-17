@@ -47,6 +47,34 @@ test('a draft\'s findings are read from its Findings headings, in order', () => 
   assert.deepEqual(draftFindings(draft()), [])
 })
 
+test('a draft\'s findings section must parse under the draft format: a heading in another form, no section at all, or nothing readable under a verdict that is not clean is a problem, and a clean draft is none', () => {
+  const problem = (tandem as unknown as { draftFindingsProblem: (text: string, verdict: 'clean' | 'changesRequested' | null) => string | null }).draftFindingsProblem
+  const cannotRead = (line: string): string => `its ## Findings section has a finding heading Pit View cannot read: "${line}"; a finding is written **[P1] Title**`
+  const withFindings = (body: string, summary = '- **P1**\n  - Retry loop never backs off (src/retry.ts)'): string => `Reviewed commit: \`feature/retry\` @ \`abc1234\`\n\n## Summary\n\n${summary}\n\n## Findings\n\n${body}\n`
+  // clean, in each form the format allows
+  assert.equal(problem(draft(), null), null)
+  assert.equal(problem(draft(), 'clean'), null)
+  assert.equal(problem(withFindings('No actionable findings.', 'No actionable findings.'), null), null)
+  assert.equal(problem(`${withFindings('No actionable findings.', 'No actionable findings.')}\n---\n\n- Merge recommendation: approve\n`, null), null)
+  // findings that parse, with explanations, citations, and a later section that mentions a priority
+  assert.equal(problem(`${draft(['P1 Retry loop never backs off', 'P3 Typo in a log line'])}\n- [/src/P1.ts#L3](https://example.test/src/P1.ts#L3)\n\n## Comments check\n\n### [P2] a comment point\n`, 'changesRequested'), null)
+  // a heading in another form, alone or beside one that parses
+  for (const line of ['### [P1] Retry loop never backs off', '**P1: Retry loop never backs off**', '**[P1]** Retry loop never backs off', '- [P1] Retry loop never backs off', '1. **[P1] Retry loop never backs off**', '[P1] Retry loop never backs off', '**Retry loop never backs off** (P1)', 'P1 - Retry loop never backs off']) {
+    assert.equal(problem(withFindings(`${line}\n\nExplanation.`), null), cannotRead(line), line)
+    assert.equal(problem(withFindings(`**[P2] Timeout is not configurable**\n\nExplanation.\n\n${line}\n\nExplanation.`), null), cannotRead(line), line)
+  }
+  // a rule before the closing notes hides nothing: a heading in another form after it is still read
+  assert.equal(problem(withFindings('No actionable findings.\n\n---\n\n### [P1] Retry loop never backs off', 'No actionable findings.'), null), cannotRead('### [P1] Retry loop never backs off'))
+  assert.equal(problem('Reviewed commit: `feature/retry` @ `abc1234`\n\n## Summary\n\nNo actionable findings.\n', null), 'the draft has no ## Findings section')
+  // nothing readable, under a verdict that is not clean
+  const notClean = 'its ## Findings section holds no finding Pit View can read, but the draft is not clean'
+  assert.equal(problem(withFindings('The retry loop never backs off, which is a P1.'), null), `${notClean}: its ## Findings section does not say No actionable findings.`)
+  assert.equal(problem(withFindings(''), null), `${notClean}: its ## Summary does not say No actionable findings.`)
+  assert.equal(problem(`${withFindings('No actionable findings.', 'No actionable findings.')}\n---\n\n- Merge recommendation: fix before merge\n`, null), `${notClean}: its merge recommendation is "fix before merge"`)
+  assert.equal(problem(`${withFindings('No actionable findings.', 'No actionable findings.')}\n---\n\n- Merge recommendation: do not merge\n`, null), `${notClean}: its merge recommendation is "do not merge"`)
+  assert.equal(problem(draft(), 'changesRequested'), `${notClean}: its result.json gives the verdict changesRequested`)
+})
+
 const finding = (patch: Partial<RecordFinding>): RecordFinding => ({
   slot: 1, summary: 'A finding', original: 'P2', final: 'P2', disposition: 'kept', mergedInto: null, refutation: null, ...patch,
 })

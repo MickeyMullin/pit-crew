@@ -43,7 +43,7 @@ const handle = (request) => {
       setInterval(() => {}, 1000)
       return 'hang'
     }
-    fs.writeFileSync(path.join(dir, 'draft.md'), 'Reviewed commit: \`feat/x\` @ \`' + reviewer[2].slice(0, 7) + '\`\\n\\n## Summary\\n\\nNo actionable findings.\\n')
+    fs.writeFileSync(path.join(dir, 'draft.md'), 'Reviewed commit: \`feat/x\` @ \`' + reviewer[2].slice(0, 7) + '\`\\n\\n## Summary\\n\\nNo actionable findings.\\n\\n## Findings\\n\\nNo actionable findings.\\n')
     result({ report: null })
     return
   }

@@ -52,14 +52,57 @@ export const validateDraft = (text: string | null, commit: string): DraftCheck =
 
 export type DraftFinding = { priority: Priority, summary: string }
 
+// the text of a draft's or a report's ## <name> section, up to the next ## heading, or null when it has none
+const sectionOf = (text: string, name: string): string | null => {
+  const start = text.search(new RegExp(`^## ${name}`, 'm'))
+  if (start < 0) return null
+  const rest = text.slice(start).replace(new RegExp(`^## ${name}[^\\n]*\\n?`), '')
+  const next = rest.search(/^## /m)
+  return next < 0 ? rest : rest.slice(0, next)
+}
+
+// the draft format's finding heading, alone on its line: **[P1] Title**
+const findingHeading = /^\*\*\[(P[0-3])\]\s+(.+?)\*\*\s*$/
+
 // a draft's or a report's findings, from the headings of its ## Findings section (**[P1] Title**) in order, up to the next ## heading: what a reviewer raised, read from its draft itself, and what the consolidated report holds
 export const draftFindings = (text: string): DraftFinding[] => {
-  const start = text.search(/^## Findings/m)
-  if (start < 0) return []
-  const rest = text.slice(start).replace(/^## Findings[^\n]*\n?/, '')
-  const next = rest.search(/^## /m)
-  const section = next < 0 ? rest : rest.slice(0, next)
-  return [...section.matchAll(/^\*\*\[(P[0-3])\]\s+(.+?)\*\*\s*$/gm)].map((match) => ({ priority: match[1] as Priority, summary: match[2]!.trim() }))
+  const section = sectionOf(text, 'Findings')
+  if (section === null) return []
+  return section.split('\n').flatMap((line) => {
+    const match = findingHeading.exec(line)
+    return match === null ? [] : [{ priority: match[1] as Priority, summary: match[2]!.trim() }]
+  })
+}
+
+// a line that is not the draft format's heading but reads as a finding's: a Markdown heading that names a priority, a line (or a list item) that opens with one, bold, bracketed, or bare, or a bold line that ends with one in brackets
+const looksLikeFinding = (line: string): boolean => {
+  const text = line.trim()
+  if (findingHeading.test(text) || !/\bP[0-3](?![\w-])/i.test(text)) return false
+  if (text.startsWith('#')) return true
+  if (/^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__|\*|_)?\s*[[(]?\s*P[0-3](?![\w-])/i.test(text)) return true
+  return /^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)[^*_]+(?:\*\*|__)\s*[[(]P[0-3][\])]\s*$/i.test(text)
+}
+
+// whether a section says, and says only, the format's sentence for a review with no findings
+const saysNoFindings = (section: string): boolean => /^no actionable findings\.?$/i.test(section.trim().replace(/\s+/g, ' '))
+
+// why a reviewer's draft does not hold findings Pit View can read, or null when it does: its ## Findings section must parse under the draft format, so a heading in another form, no section at all, or no finding read from a draft that is not clean is a problem, never a draft with no findings. A draft with no findings is clean only when its ## Findings section is empty or says No actionable findings., its ## Summary says so, its merge recommendation (when it gives one) is neither fix before merge nor do not merge, and its result.json's verdict, when it has one, is not changesRequested
+export const draftFindingsProblem = (text: string, verdict: ReviewResult['verdict'] | null): string | null => {
+  const section = sectionOf(text, 'Findings')
+  if (section === null) return 'the draft has no ## Findings section'
+  const unread = section.split('\n').find(looksLikeFinding)
+  if (unread !== undefined) return `its ## Findings section has a finding heading Pit View cannot read: "${clip(unread.trim(), 80)}"; a finding is written **[P1] Title**`
+  if (draftFindings(text).length > 0) return null
+  const notClean = 'its ## Findings section holds no finding Pit View can read, but the draft is not clean'
+  // the closing notes follow the findings after a --- rule, with no heading between; every line of the section was scanned for a heading above, so a rule hides nothing
+  const findingsText = section.split(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/m)[0] ?? ''
+  if (findingsText.trim() !== '' && !saysNoFindings(findingsText)) return `${notClean}: its ## Findings section does not say No actionable findings.`
+  if (!saysNoFindings(sectionOf(text, 'Summary') ?? '')) return `${notClean}: its ## Summary does not say No actionable findings.`
+  const recommendation = /^\s*(?:[-*]\s+)?(?:\*\*)?Merge recommendation:?(?:\*\*)?:?\s*(.*)$/im.exec(text)?.[1] ?? ''
+  const against = /fix before merge|do not merge/i.exec(recommendation)?.[0]
+  if (against !== undefined) return `${notClean}: its merge recommendation is "${against.toLowerCase()}"`
+  if (verdict === 'changesRequested') return `${notClean}: its result.json gives the verdict changesRequested`
+  return null
 }
 
 // a list of findings in words, for a problem or a reason: P1 "Title", or none
@@ -515,6 +558,16 @@ const finalResult = (plan: TandemPlan, patch: Partial<ReviewResult>): ReviewResu
   ...patch,
 })
 
+// a reviewer's result.json: none, a review result, or one that is there but cannot be read, which makes the attempt invalid as a draft that fails its checks does, since a reviewer under --emit-json always writes one
+const reviewerResultIn = async (fs: TandemFs, dir: string): Promise<{ ok: true, value: ReviewResult | null } | { ok: false, reason: string }> => {
+  const text = await fs.read(join(dir, 'result.json'))
+  if (text === null) return { ok: true, value: null }
+  const parsed = parseResult(text)
+  if (!parsed.ok) return { ok: false, reason: `its result.json cannot be read: ${parsed.error}` }
+  if (parsed.value.schema !== 'pit-crew/review-result@1') return { ok: false, reason: `its result.json cannot be read: it is a ${parsed.value.schema}, not a review result` }
+  return { ok: true, value: parsed.value }
+}
+
 const reviewResultIn = async (fs: TandemFs, dir: string): Promise<ReviewResult | null> => {
   const text = await fs.read(join(dir, 'result.json'))
   if (text === null) return null
@@ -618,7 +671,7 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
     const reuse = reviewer.reuse
     if (reuse == null) continue
     const text = await fs.read(reuse.path)
-    if (text === null || !validateDraft(text, plan.commit).ok) continue
+    if (text === null || !validateDraft(text, plan.commit).ok || draftFindingsProblem(text, null) !== null) continue
     const launch: ChildLaunch = { ...reviewer.first, label: reuse.attempt === 1 ? `Reviewer ${reviewer.slot}` : `Reviewer ${reviewer.slot} fallback`, id: reuse.id, runner: reuse.runner, provider: reuse.provider, model: reuse.model, dir: join(plan.runDir, 'reviewers', `${reviewer.slot}-${reuse.attempt}`) }
     await fs.mkdir(launch.dir)
     await fs.write(draftOf(launch), text)
@@ -626,7 +679,7 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
   }
   const running = plan.reviewers.filter((reviewer) => !reused.has(reviewer.slot))
 
-  // the reviewers: an attempt succeeds only with a clean exit (code 0, no signal), a draft that exists and passes Pit View's draft checks (validateDraft), and no result.json that lists other findings than the draft (resultDisagrees)
+  // the reviewers: an attempt succeeds only with a clean exit (code 0, no signal), a draft that exists and passes Pit View's draft checks (validateDraft), a result.json that is absent or can be read, a ## Findings section that parses under the draft format (draftFindingsProblem), and no result.json that lists other findings than the draft (resultDisagrees)
   const ran = await runStep(running.map((reviewer): StepRun<ChildLaunch> => ({
     key: `reviewer-${reviewer.slot}`,
     role: 'reviewer',
@@ -641,8 +694,14 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
     if (text === null || text.trim() === '') return { ok: false, end: 'failed', detail: 'it wrote no draft' }
     const checked = validateDraft(text, plan.commit)
     if (!checked.ok) return { ok: false, end: 'invalid', detail: checked.reason }
+    // a result.json that is there but cannot be read is an invalid output, never one that is ignored
+    const result = await reviewerResultIn(fs, launch.dir)
+    if (!result.ok) return { ok: false, end: 'invalid', detail: result.reason }
+    // a draft whose findings cannot be read is not a draft with no findings
+    const unreadable = draftFindingsProblem(text, result.value?.verdict ?? null)
+    if (unreadable !== null) return { ok: false, end: 'invalid', detail: unreadable }
     // the draft is the source of the reviewer's findings: a result.json beside it that lists others is an invalid output, retried on the fallback as any other
-    const disagrees = resultDisagrees(text, await reviewResultIn(fs, launch.dir))
+    const disagrees = resultDisagrees(text, result.value)
     return disagrees === null ? { ok: true } : { ok: false, end: 'invalid', detail: disagrees }
   }))
   const reviewed = plan.reviewers.map((reviewer) => reused.get(reviewer.slot)?.outcome ?? ran[running.indexOf(reviewer)]!)

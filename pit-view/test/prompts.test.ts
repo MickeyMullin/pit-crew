@@ -575,6 +575,13 @@ test('a reviewer\'s result.json lists exactly its draft\'s findings, which Pit V
   assert.match(reviewer, /Pit View reads your findings from the draft itself, and a `result\.json` that lists other findings than the draft makes the draft unusable, as a draft that fails a check is\./)
 })
 
+test('a reviewer writes each finding in the draft format, says No actionable findings. in both sections of a clean draft, and is told a draft whose findings cannot be read is unusable', async () => {
+  const prompt = await read(conductorFile)
+  const reviewer = prompt.slice(prompt.indexOf('Reviewer (`--reviewer=<dir>@<sha>`):'), prompt.indexOf('Consolidator (`--consolidate=<run-dir>`):'))
+  assert.match(reviewer, /It has a `## Findings` section, each finding headed exactly `\*\*\[P1\] Title\*\*` on a line of its own, as `review-pr\.md`'s format shows; a draft with no findings says `No actionable findings\.` in both `## Summary` and `## Findings`\./)
+  assert.match(reviewer, /hold a `## Summary` section and a `## Findings` section that Pit View can read: a finding headed in any other form, a draft that is not clean but holds no finding Pit View can read, and a `result\.json` that cannot be read each make the draft unusable\./)
+})
+
 test('the consolidated report holds each finding the record keeps or reranks under its summary at its final priority, and its result.json lists the report\'s own findings', async () => {
   const prompt = await read(conductorFile)
   const consolidator = prompt.slice(prompt.indexOf('Consolidator (`--consolidate=<run-dir>`):'), prompt.indexOf('Post (`--post-checked=<run-dir>`):'))

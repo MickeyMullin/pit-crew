@@ -627,6 +627,91 @@ test('a draft reused on Retry is matched by the same parse of draft.md: a P1 it 
   }
 })
 
+// a draft whose findings cannot be read is not a draft with no findings (section 8 of DESIGN.md, Launching runs, Tandem, One retry, then degraded): its findings section must parse under the draft format, or the attempt is invalid, retried on the fallback, and then missing
+const otherHeadings = [
+  `Reviewed commit: \`feature/retry\` @ \`${short}\``, '', '## Summary', '', '- **P1**', '  - Retry loop never backs off (src/retry.ts)', '', '## Findings', '',
+  '### [P1] Retry loop never backs off', '', 'Explanation.', '',
+].join('\n')
+const boldColon = otherHeadings.replace('### [P1] Retry loop never backs off', '**P1: Retry loop never backs off**')
+const summaryOnly = [
+  `Reviewed commit: \`feature/retry\` @ \`${short}\``, '', '## Summary', '', '- **P1**', '  - Retry loop never backs off (src/retry.ts)', '', '## Findings', '',
+].join('\n')
+
+test('a reviewer whose draft writes its findings under another heading format, with no result.json, leaves an invalid draft: it is retried on the fallback, and two such attempts leave the review degraded with nothing posted', async () => {
+  const w = await world(healthy({ 'Reviewer 2': { exitAfterMs: 4 * minute, grows: true, files: { 'draft.md': otherHeadings } }, 'Reviewer 2 fallback': { exitAfterMs: 4 * minute, grows: true, files: { 'draft.md': boldColon } } }), 2, { posting: true })
+  try {
+    assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'done')
+    assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Reviewer 2 fallback', 'Consolidator'])
+    const rows = (await roleRows(w)).filter((row) => row[1] === 2)
+    assert.deepEqual(rows.map((row) => row.slice(0, 5)), [['reviewer', 2, 1, false, 'invalidDraft'], ['reviewer', 2, 2, true, 'invalidDraft']])
+    assert.equal(rows[0]![5], 'its ## Findings section has a finding heading Pit View cannot read: "### [P1] Retry loop never backs off"; a finding is written **[P1] Title**')
+    assert.equal(rows[1]![5], 'its ## Findings section has a finding heading Pit View cannot read: "**P1: Retry loop never backs off**"; a finding is written **[P1] Title**')
+    assert.equal((await w.json('conductor.json')).degraded, true)
+    assert.equal((await w.json('result.json')).notPostedReason, 'degraded')
+    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a reviewer whose draft is not clean but yields no finding Pit View can read, here a summary that lists a P1 over an empty findings section and a result.json that requests changes with findings: [], leaves an invalid draft and is retried on the fallback', async () => {
+  const w = await world(healthy({ 'Reviewer 2': { exitAfterMs: 4 * minute, grows: true, files: { 'draft.md': summaryOnly, 'result.json': reviewResult({ verdict: 'changesRequested', findings: [] }) } } }), 2, { posting: true })
+  try {
+    assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'done')
+    assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Reviewer 2 fallback', 'Consolidator', 'Poster'])
+    const rows = (await roleRows(w)).filter((row) => row[1] === 2)
+    assert.deepEqual(rows.map((row) => row.slice(0, 5)), [['reviewer', 2, 1, false, 'invalidDraft'], ['reviewer', 2, 2, true, 'done']])
+    assert.equal(rows[0]![5], 'its ## Findings section holds no finding Pit View can read, but the draft is not clean: its ## Summary does not say No actionable findings.')
+    assert.deepEqual((await w.json('drafts.json')).drafts, [{ slot: 1, path: join(w.runDir, 'reviewers/1-1/draft.md') }, { slot: 2, path: join(w.runDir, 'reviewers/2-2/draft.md') }])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a reviewer whose result.json is present but cannot be read, as JSON or as a review result, leaves an invalid output even beside a draft that parses: it is retried on the fallback, and two such attempts leave the review degraded', async () => {
+  const w = await world(healthy({ 'Reviewer 2': { exitAfterMs: 4 * minute, grows: true, files: { 'draft.md': raisesP1, 'result.json': '{"schema": "pit-crew/review-result@1", "findings": [' } }, 'Reviewer 2 fallback': { exitAfterMs: 4 * minute, grows: true, files: { 'draft.md': raisesP1, 'result.json': reviewResult({ findings: 'none' }) } } }), 2, { posting: true })
+  try {
+    assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'done')
+    assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Reviewer 2 fallback', 'Consolidator'])
+    const rows = (await roleRows(w)).filter((row) => row[1] === 2)
+    assert.deepEqual(rows.map((row) => row.slice(0, 5)), [['reviewer', 2, 1, false, 'invalidDraft'], ['reviewer', 2, 2, true, 'invalidDraft']])
+    assert.equal(rows[0]![5], 'its result.json cannot be read: result.json is not valid JSON')
+    assert.match(String(rows[1]![5]), /^its result\.json cannot be read: .*findings/)
+    assert.equal((await w.json('conductor.json')).degraded, true)
+    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a clean draft with no findings stays valid, whether its findings section is empty or says No actionable findings., with or without a clean result.json', async () => {
+  const saysSo = `${draftText([])}No actionable findings.\n\n---\n\n- Merge recommendation: approve\n`
+  const w = await world(healthy({ 'Reviewer 1': { exitAfterMs: 4 * minute, grows: true, files: { 'draft.md': saysSo } }, 'Reviewer 2': { exitAfterMs: 4 * minute, grows: true, files: { 'draft.md': draftText([]), 'result.json': reviewResult({ verdict: 'clean', findings: [] }) } } }), 2, { posting: true })
+  try {
+    assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'done')
+    assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Consolidator', 'Poster'])
+    assert.deepEqual((await roleRows(w)).filter((row) => row[0] === 'reviewer').map((row) => row.slice(0, 5)), [['reviewer', 1, 1, false, 'done'], ['reviewer', 2, 1, false, 'done']])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a draft reused on Retry whose findings cannot be read is not reused: that reviewer runs again', async () => {
+  const { dir: earlier, cleanup: removeEarlier } = await tempDir()
+  const kept = join(earlier, 'reviewers', '1-1', 'draft.md')
+  await mkdir(join(earlier, 'reviewers', '1-1'), { recursive: true })
+  await writeFile(kept, otherHeadings, 'utf8')
+  const w = await world(healthy())
+  try {
+    const plan = { ...w.plan, reviewers: w.plan.reviewers.map((reviewer) => reviewer.slot === 1 ? { ...reviewer, reuse: { path: kept, attempt: 1, fallback: false, id: 'sonnet', runner: 'claude' as const, provider: 'anthropic', model: 'sonnet' } } : reviewer) }
+    await w.settle(runTandem(plan, w.deps))
+    assert.deepEqual(w.spawned.map((child) => child.label).sort(), ['Consolidator', 'Reviewer 1', 'Reviewer 2'])
+  } finally {
+    await w.cleanup()
+    await removeEarlier()
+  }
+})
+
 // the record agrees with the report (section 8 of DESIGN.md, Launching runs, Tandem, The record check): every finding the record keeps, reranks, or merges into is in the report at the record's final priority, and the result.json beside the report lists the report's own findings
 const raisesOther = draftText(['P1 Retries never wait between attempts'])
 const mergedRecord = record([
