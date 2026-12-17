@@ -217,18 +217,23 @@ test('fixture session files of each provider produce the expected rows and PR li
     assert.equal(stored.length, expected.length)
     for (const leftOut of [id.sibling, id.elsewhere, id.pending, id.codexOther, 'h_elsewhere']) assert.ok(!stored.some((row) => String(row.key).endsWith(`:${leftOut}`)), leftOut)
     assert.ok(!stored.some((row) => String(row.pr_numbers).includes('99')))
-    assert.deepEqual({ kept: stats.kept, other: stats.other }, { kept: 9, other: 2 })
+    // judged another repository's: the sibling's and the unrelated folder's Claude sessions, and the other repository's Codex session
+    assert.deepEqual({ kept: stats.kept, other: stats.other }, { kept: 9, other: 3 })
   } finally {
     store.close()
   }
 }))
 
-test('a session from another repository is not stored, and a file in a folder of no place of the repository is never opened', () => withWorld(async (world, stateDir) => {
+test('a session from another repository is not stored, and its file is read once, no further than its head', () => withWorld(async (world, stateDir) => {
   const store = openWorkStore({ stateDir })
   try {
     const { io, reads } = counting()
     await scannerFor(world, store.db, io).scan()
-    assert.equal(reads.has(world.paths.elsewhere), false, 'the unrelated folder is never read')
+    // the unrelated folder's file is read for where its session started, a 64 KB chunk at most, and never again
+    assert.ok((reads.get(world.paths.elsewhere) ?? 0) <= 64 * 1024)
+    reads.clear()
+    await scannerFor(world, store.db, io).scan()
+    assert.equal(reads.has(world.paths.elsewhere), false, 'not read a second time')
     const keys = store.db.prepare('SELECT key FROM sessions').all().map((row) => String(row.key))
     assert.ok(!keys.includes(`claude:${id.sibling}`), 'a sibling folder whose session started outside the repository')
     assert.ok(!keys.includes(`claude:${id.elsewhere}`))
@@ -354,6 +359,91 @@ test('a file judged another repository\'s is judged again when it becomes one of
     await writeFile(world.paths.pending, replaced)
     await scan(world.clone, runs).scan()
     assert.equal(scan(world.clone, runs).get(repo, `claude:${id.pending}`)?.title, 'Invented two')
+  } finally {
+    store.close()
+  }
+}))
+
+test('a session in a separate clone of the repository, or in a worktree of that clone, is kept by the clone\'s remote; one in a clone of another repository is not', () => withWorld(async (world, stateDir) => {
+  // a second clone of the same repository, its own worktree, and a clone of another repository, written as git writes them
+  const copy = join(world.home, 'src', 'orbit-copy')
+  const copyWorktree = join(world.home, 'src', 'orbit-copy-fix')
+  const tools = join(world.home, 'dev', 'orbit-tools')
+  await mkdir(join(copy, '.git', 'worktrees', 'fix'), { recursive: true })
+  await writeFile(join(copy, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+  await writeFile(join(copy, '.git', 'config'), '[core]\n\tbare = false\n[remote "origin"]\n\turl = git@github.com:octo-example/orbit.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n')
+  await writeFile(join(copy, '.git', 'worktrees', 'fix', 'HEAD'), 'ref: refs/heads/feature/nine\n')
+  await writeFile(join(copy, '.git', 'worktrees', 'fix', 'commondir'), '../..\n')
+  await mkdir(copyWorktree, { recursive: true })
+  await writeFile(join(copyWorktree, '.git'), `gitdir: ${join(copy, '.git', 'worktrees', 'fix')}\n`)
+  await mkdir(join(tools, '.git'), { recursive: true })
+  await writeFile(join(tools, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+  await writeFile(join(tools, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/octo-example/orbit-tools.git\n')
+  const inCopy = 'c0000000-0000-4000-8000-000000000011'
+  const inCopyWorktree = 'c0000000-0000-4000-8000-000000000012'
+  // a session whose directory is gone, under the separate clone, which is still there
+  const inGone = 'c0000000-0000-4000-8000-000000000013'
+  const gone = join(copy, '.claude', 'worktrees', 'removed')
+  const claudePath = (cwd: string, session: string): string => join(world.home, '.claude', 'projects', claudeProjectName(cwd), `${session}.jsonl`)
+  for (const [cwd, session, branch] of [[join(copy, 'src'), inCopy, 'feature/seven'], [copyWorktree, inCopyWorktree, 'feature/nine'], [gone, inGone, 'feature/gone']] as const) {
+    await mkdir(join(claudePath(cwd, session), '..'), { recursive: true })
+    await writeFile(claudePath(cwd, session), jsonl({ type: 'user', cwd, gitBranch: branch, sessionId: session, timestamp: '2026-11-02T09:00:00.000Z' }))
+  }
+  const hermesDb = join(world.home, '.hermes', 'profiles', 'pitview', 'state.db')
+  const db = new DatabaseSync(hermesDb)
+  db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run('h_copy', 'cli', copy, null, null, 'Invented copy session', 1793614000, null, null)
+  // a session on another volume, which is never looked at: a drive that does not answer would hold the read forever
+  db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run('h_volume', 'cli', '/invented-volume/orbit', null, null, 'Invented volume session', 1793614000, null, null)
+  db.close()
+  const store = openWorkStore({ stateDir })
+  try {
+    const { io: base } = counting()
+    const small: string[] = []
+    const io: ScanIo = { ...base, readSmall: (path) => {
+      small.push(path)
+      return base.readSmall(path)
+    } }
+    const scanner = scannerFor(world, store.db, io)
+    await scanner.scan()
+    const keys = scanner.list(repo).map((row) => row.key)
+    for (const key of [`claude:${inCopy}`, `claude:${inCopyWorktree}`, `claude:${inGone}`, 'hermes:h_copy']) assert.ok(keys.includes(key), key)
+    assert.deepEqual(scanner.get(repo, `claude:${inCopyWorktree}`)?.prNumbers, [9], 'linked by its branch')
+    // the clone of another repository keeps nothing here, though its folder's name starts like the clone's
+    assert.ok(!keys.includes(`claude:${id.sibling}`))
+    assert.ok(!keys.includes('hermes:h_volume'))
+    assert.deepEqual(small.filter((path) => !path.startsWith(`${world.home}/`)), [], 'no git file outside the home folder is read')
+  } finally {
+    store.close()
+  }
+}))
+
+test('a session judged another repository\'s is kept once a worktree of the clone is registered where it started, with nothing else read', () => withWorld(async (world, stateDir) => {
+  const beta = join(world.home, 'worktrees', 'beta')
+  await mkdir(beta, { recursive: true })
+  const claudeId = 'c0000000-0000-4000-8000-000000000021'
+  const codexId = '0190a000-0000-7000-8000-000000000021'
+  const claudePath = join(world.home, '.claude', 'projects', claudeProjectName(beta), `${claudeId}.jsonl`)
+  const codexPath = join(world.home, '.codex', 'sessions', '2026', '11', '02', `rollout-2026-11-02T10-00-00-${codexId}.jsonl`)
+  await mkdir(join(claudePath, '..'), { recursive: true })
+  await writeFile(claudePath, jsonl({ type: 'user', cwd: beta, sessionId: claudeId, timestamp: '2026-11-02T10:00:00.000Z' }))
+  await writeFile(codexPath, jsonl({ timestamp: '2026-11-02T10:00:00.000Z', type: 'session_meta', payload: { id: codexId, timestamp: '2026-11-02T10:00:00.000Z', cwd: beta, originator: 'codex_exec', git: {} } }))
+  const store = openWorkStore({ stateDir })
+  try {
+    const { io, reads, reset } = counting()
+    await scannerFor(world, store.db, io).scan()
+    assert.equal(scannerFor(world, store.db, io).get(repo, `claude:${claudeId}`), null)
+    assert.equal(scannerFor(world, store.db, io).get(repo, `codex:${codexId}`), null)
+    // the same clone, a worktree registered at that directory
+    await mkdir(join(world.clone, '.git', 'worktrees', 'beta'), { recursive: true })
+    await writeFile(join(world.clone, '.git', 'worktrees', 'beta', 'gitdir'), `${join(beta, '.git')}\n`)
+    await writeFile(join(world.clone, '.git', 'worktrees', 'beta', 'HEAD'), 'ref: refs/heads/feature/nine\n')
+    reset()
+    const scanner = scannerFor(world, store.db, io)
+    await scanner.scan()
+    assert.equal(scanner.get(repo, `claude:${claudeId}`)?.cwd, beta)
+    assert.deepEqual(scanner.get(repo, `codex:${codexId}`)?.prNumbers, [9])
+    // and Codex's small title index, read again for the newly kept Codex session's title
+    assert.deepEqual([...reads.keys()].sort(), [claudePath, codexPath, join(world.home, '.codex', 'session_index.jsonl')].sort(), 'only the two files judged again are read')
   } finally {
     store.close()
   }

@@ -5,7 +5,6 @@ import { open, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Clock } from './config.ts'
-import { claudeProjectName } from './sessionfiles.ts'
 
 export type Provider = 'claude' | 'codex' | 'hermes'
 export type SessionOrigin = 'discovered' | 'pitview'
@@ -87,6 +86,8 @@ export type SessionScanner = {
 }
 
 const chunkBytes = 1 << 20
+// a file's head, read only to learn where its session started, a smaller chunk at a time
+const headChunkBytes = 64 << 10
 // a Claude file that names no working directory within this many bytes is not a session of any repository
 const claudeHeadLimit = 1 << 20
 // a Codex rollout whose first line is longer than this is not read further
@@ -205,11 +206,11 @@ export const worktreesOf = async (io: ScanIo, clone: string): Promise<Worktree[]
 
 const inside = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`)
 
-// the repository's places on disk for one scan: every worktree under each name it is known by, the literal one and the one with links resolved
-type Places = { roots: Worktree[], slugs: string[] }
+// the repository's places on disk for one scan: every worktree of the configured clone under each name it is known by, the literal one and the one with links resolved
+type Places = { roots: Worktree[] }
 
 const placesOf = async (io: ScanIo, home: string, cloneDir: string | undefined): Promise<Places> => {
-  if (cloneDir === undefined || cloneDir === '') return { roots: [], slugs: [] }
+  if (cloneDir === undefined || cloneDir === '') return { roots: [] }
   const clone = cloneDir === '~' ? home : cloneDir.startsWith('~/') ? join(home, cloneDir.slice(2)) : cloneDir
   const roots: Worktree[] = []
   for (const worktree of await worktreesOf(io, clone)) {
@@ -217,7 +218,33 @@ const placesOf = async (io: ScanIo, home: string, cloneDir: string | undefined):
     const real = await io.realpath(worktree.path)
     if (real !== null && real !== worktree.path) roots.push({ path: real, branch: worktree.branch })
   }
-  return { roots, slugs: [...new Set(roots.map((root) => claudeProjectName(root.path)))] }
+  return { roots }
+}
+
+// the git folder of a checkout at exactly this directory: .git itself, or where a .git file points
+const gitDirAt = async (io: ScanIo, level: string): Promise<string | null> => {
+  const dotGit = join(level, '.git')
+  const pointer = await io.readSmall(dotGit)
+  if (pointer !== null) {
+    const target = /^gitdir: (.+)$/m.exec(pointer)?.[1]?.trim()
+    return target === undefined ? null : resolve(level, target)
+  }
+  return await io.readSmall(join(dotGit, 'HEAD')) === null ? null : dotGit
+}
+
+// the remote URLs of the checkout a directory is in: the nearest checkout at or above it, past levels that no longer exist, read from its repository's config (a linked worktree's through its commondir) without running git. Null when no checkout holds it. Only levels inside within are looked at: a directory on another volume is never touched, since a read from a drive that does not answer never returns, and the few threads Node reads files on would all end up waiting on it
+export const remotesAt = async (io: ScanIo, dir: string, within: string): Promise<string[] | null> => {
+  const top = resolve(within)
+  for (let level = resolve(dir); inside(level, top); level = dirname(level)) {
+    const gitDir = await gitDirAt(io, level)
+    if (gitDir !== null) {
+      const common = (await io.readSmall(join(gitDir, 'commondir')))?.trim()
+      const config = await io.readSmall(join(common === undefined || common === '' ? gitDir : resolve(gitDir, common), 'config')) ?? ''
+      return [...config.matchAll(/^\s*url\s*=\s*(.+?)\s*$/gm)].map((match) => match[1] ?? '')
+    }
+    if (dirname(level) === level) return null
+  }
+  return null
 }
 
 const inRepo = (places: Places, ...paths: (string | null)[]): boolean => paths.some((path) => path !== null && places.roots.some((root) => inside(path, root.path)))
@@ -277,8 +304,9 @@ const valuesOf = (record: SessionRecord): (string | number | null)[] => [
   JSON.stringify(record.prNumbers), record.prVia, JSON.stringify(record.prLinks), record.parentKey, record.runId, record.firstAt, record.lastAt, record.filePath, record.fileSize, record.fileMtime, record.scanOffset,
 ]
 
-type FileState = 'kept' | 'other' | 'pending' | 'index' | 'db' | 'places'
-type FileRow = { provider: Provider, state: FileState, sessionKey: string | null, size: number, mtime: string, scanOffset: number }
+type FileState = 'kept' | 'other' | 'pending' | 'index' | 'db'
+// cwd is where the file's session started, kept for a file judged another repository's so a later scan can judge it again without reading it
+type FileRow = { provider: Provider, state: FileState, sessionKey: string | null, size: number, mtime: string, scanOffset: number, cwd?: string | null }
 
 const viaRank: Record<PrVia, number> = { prLink: 0, run: 1, branch: 2, worktree: 3 }
 const sameList = (a: readonly number[], b: readonly number[]): boolean => a.length === b.length && a.every((value, index) => value === b[index])
@@ -304,12 +332,12 @@ export const linkPrs = (record: Pick<SessionRecord, 'prLinks' | 'branch' | 'cwd'
 
 // lines of a file from an offset, a chunk at a time; consumed is the offset just past the last whole line handed over, so a line still being written is read again next time
 // keepGoing is asked before each chunk with the bytes read so far, and ends the read when it answers false
-const readLines = async (io: ScanIo, path: string, from: number, size: number, onLine: (line: string) => boolean, count: (bytes: number) => void, keepGoing: (read: number) => boolean = () => true): Promise<{ consumed: number, stopped: boolean }> => {
+const readLines = async (io: ScanIo, path: string, from: number, size: number, onLine: (line: string) => boolean, count: (bytes: number) => void, keepGoing: (read: number) => boolean = () => true, chunkSize = chunkBytes): Promise<{ consumed: number, stopped: boolean }> => {
   let position = from
   let consumed = from
   let carry: Buffer = Buffer.alloc(0)
   while (position < size && keepGoing(position - from)) {
-    const chunk = await io.read(path, position, Math.min(chunkBytes, size - position))
+    const chunk = await io.read(path, position, Math.min(chunkSize, size - position))
     count(chunk.length)
     if (chunk.length === 0) break
     position += chunk.length
@@ -346,7 +374,7 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
   const select = db.prepare('SELECT * FROM sessions WHERE key = ?')
   const upsert = db.prepare(`INSERT INTO sessions (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')}) ON CONFLICT (key) DO UPDATE SET ${columns.filter((column) => column !== 'key').map((column) => `${column} = excluded.${column}`).join(', ')}`)
   const fileSelect = db.prepare('SELECT * FROM session_files WHERE repo = ? AND path = ?')
-  const fileUpsert = db.prepare('INSERT INTO session_files (repo, path, provider, state, session_key, size, mtime, scan_offset, scanned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (repo, path) DO UPDATE SET provider = excluded.provider, state = excluded.state, session_key = excluded.session_key, size = excluded.size, mtime = excluded.mtime, scan_offset = excluded.scan_offset, scanned_at = excluded.scanned_at')
+  const fileUpsert = db.prepare('INSERT INTO session_files (repo, path, provider, state, session_key, size, mtime, scan_offset, scanned_at, cwd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (repo, path) DO UPDATE SET provider = excluded.provider, state = excluded.state, session_key = excluded.session_key, size = excluded.size, mtime = excluded.mtime, scan_offset = excluded.scan_offset, scanned_at = excluded.scanned_at, cwd = excluded.cwd')
   const listRows = db.prepare('SELECT * FROM sessions WHERE repo = ? ORDER BY last_at DESC, key')
   const oneRow = db.prepare('SELECT * FROM sessions WHERE repo = ? AND key = ?')
 
@@ -360,10 +388,10 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
   const fileOf = (repo: string, path: string): FileRow | null => {
     const row = fileSelect.get(repo, path)
     if (row === undefined) return null
-    return { provider: String(row.provider) as Provider, state: String(row.state) as FileState, sessionKey: str(row.session_key), size: int(row.size) ?? -1, mtime: String(row.mtime), scanOffset: int(row.scan_offset) ?? 0 }
+    return { provider: String(row.provider) as Provider, state: String(row.state) as FileState, sessionKey: str(row.session_key), size: int(row.size) ?? -1, mtime: String(row.mtime), scanOffset: int(row.scan_offset) ?? 0, cwd: str(row.cwd) }
   }
   const putFile = (repo: string, path: string, file: FileRow): void => {
-    fileUpsert.run(repo, path, file.provider, file.state, file.sessionKey, file.size, file.mtime, file.scanOffset, iso(clock.now()))
+    fileUpsert.run(repo, path, file.provider, file.state, file.sessionKey, file.size, file.mtime, file.scanOffset, iso(clock.now()), file.cwd ?? null)
   }
 
   // every Codex title this process has read from the index, by session id, so a session kept after its title line was read still gets it
@@ -387,11 +415,24 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
       runsBySession.set(key, [...(runsBySession.get(key) ?? []), run])
     }
     const codexRunIds = [...runsBySession.keys()].filter((key) => key.startsWith('codex:')).map((key) => key.slice('codex:'.length))
-    // the clone the last scan judged files against, kept as a row of its own; when it changes, every file judged another repository's is judged again
-    const clonePlace = places.roots[0]?.path ?? ''
-    const placesRow = fileOf(repo, '')
-    const placesChanged = placesRow !== null && placesRow.mtime !== clonePlace
     const touched = new Set<string>()
+    // whether sessions that started in these directories are the repository's: in the configured clone or one of its worktrees, or in any other checkout under the home folder whose remote is the repository on github.com, a separate clone included. Remotes are read once per directory per scan
+    const remoteVerdicts = new Map<string, Promise<boolean>>()
+    const ofRepo = (dir: string): Promise<boolean> => {
+      let verdict = remoteVerdicts.get(dir)
+      if (verdict === undefined) {
+        verdict = remotesAt(io, dir, home).then((urls) => (urls ?? []).some((url) => urlNamesRepo(url, repo)))
+        remoteVerdicts.set(dir, verdict)
+      }
+      return verdict
+    }
+    const belongs = async (...dirs: (string | null)[]): Promise<boolean> => {
+      for (const dir of dirs) {
+        if (dir === null) continue
+        if (inRepo(places, dir) || await ofRepo(dir)) return true
+      }
+      return false
+    }
 
     // origin and run from Pit View's runs; called for every record written
     const stamp = (record: SessionRecord): SessionRecord => {
@@ -404,27 +445,43 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     const claudeFile = async (path: string, id: string, file: FileStat): Promise<void> => {
       const key = `claude:${id}`
       const known = fileOf(repo, path)
-      // a file whose session started outside the repository stays out, since where a session started cannot change, unless the clone moved or it has since become one of Pit View's runs
+      // a file whose session started outside the repository stays out, since where a session started cannot change, unless that directory is now in one of the clone's worktrees or the session has since become one of Pit View's runs; judged with nothing read
       if (known?.state === 'other') {
-        if (!placesChanged && !runsBySession.has(key)) return
+        if (!runsBySession.has(key) && !inRepo(places, known.cwd ?? null)) return
       } else if (known !== null && known.size === file.size && known.mtime === mtimeOf(file)) return
       stats.files++
       const stored = known?.state === 'kept' ? readRecord(key) : null
       // a kept file read on from where it stopped, unless it shrank; anything else from its start
       const from = stored !== null && known !== null && file.size >= known.size ? known.scanOffset : 0
       let record = stored !== null && from > 0 ? stored : blank('claude', id, repo)
-      let decided = (stored !== null || runsBySession.has(key) ? true : null) as boolean | null
+      if (stored === null && !runsBySession.has(key)) {
+        // where the session started, from the file's head alone
+        let started: string | null = null
+        await readLines(io, path, 0, file.size, (line) => {
+          started = text(parse(line)?.cwd)
+          return started === null
+        }, count, (read) => read < claudeHeadLimit, headChunkBytes)
+        const cwd = started as string | null
+        if (cwd === null) {
+          // no working directory yet: read again from the start when it grows, unless it is past its head
+          const past = file.size > claudeHeadLimit
+          putFile(repo, path, { provider: 'claude', state: past ? 'other' : 'pending', sessionKey: null, size: file.size, mtime: mtimeOf(file), scanOffset: 0 })
+          if (past) stats.other++
+          return
+        }
+        if (!(await belongs(cwd))) {
+          putFile(repo, path, { provider: 'claude', state: 'other', sessionKey: null, size: file.size, mtime: mtimeOf(file), scanOffset: 0, cwd })
+          stats.other++
+          return
+        }
+      }
       const onLine = (line: string): boolean => {
         const entry = parse(line)
         if (entry === null) return true
         const at = text(entry.timestamp)
         if (at !== null && !Number.isNaN(Date.parse(at))) record = { ...record, firstAt: earlier(record.firstAt, at), lastAt: later(record.lastAt, at) }
         const cwd = text(entry.cwd)
-        if (cwd !== null && record.cwd === null) {
-          record = { ...record, cwd }
-          if (decided === null) decided = inRepo(places, cwd)
-          if (decided === false) return false
-        }
+        if (cwd !== null && record.cwd === null) record = { ...record, cwd }
         const branch = text(entry.gitBranch)
         if (branch !== null) record = { ...record, branch }
         const entrypoint = text(entry.entrypoint)
@@ -436,21 +493,9 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
         if (entry.type === 'custom-title' && custom !== null) record = { ...record, title: custom, titleSource: 'custom' }
         const ai = text(entry.aiTitle)
         if (entry.type === 'ai-title' && ai !== null && record.titleSource !== 'custom') record = { ...record, title: ai, titleSource: 'ai' }
-        // undecided past the head: no working directory in sight
         return true
       }
-      // an undecided file is read no further than its head; once its directory says it is the repository's, to its end
-      const { consumed } = await readLines(io, path, from, file.size, onLine, count, (read) => decided !== null || read < claudeHeadLimit)
-      if (decided === false || (decided === null && file.size > claudeHeadLimit)) {
-        putFile(repo, path, { provider: 'claude', state: 'other', sessionKey: null, size: file.size, mtime: mtimeOf(file), scanOffset: 0 })
-        stats.other++
-        return
-      }
-      if (decided === null) {
-        // no working directory yet: read again from the start when it grows
-        putFile(repo, path, { provider: 'claude', state: 'pending', sessionKey: null, size: file.size, mtime: mtimeOf(file), scanOffset: 0 })
-        return
-      }
+      const { consumed } = await readLines(io, path, from, file.size, onLine, count)
       record = { ...record, lastAt: later(record.lastAt, mtimeOf(file)), filePath: path, fileSize: file.size, fileMtime: mtimeOf(file), scanOffset: consumed }
       write(stamp(record))
       putFile(repo, path, { provider: 'claude', state: 'kept', sessionKey: key, size: file.size, mtime: mtimeOf(file), scanOffset: consumed })
@@ -459,15 +504,12 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
 
     const projects = join(home, '.claude', 'projects')
     for (const folder of (await io.list(projects)).sort()) {
-      const candidate = places.slugs.some((slug) => folder === slug || folder.startsWith(`${slug}-`))
       const names = await io.list(join(projects, folder))
       for (const name of names.sort()) {
         if (!name.endsWith('.jsonl')) continue
         const id = name.slice(0, -'.jsonl'.length)
         if (!idPattern.test(id)) continue
         const path = join(projects, folder, name)
-        // a folder named for no place of the repository is opened only for a file already known or one of Pit View's runs
-        if (!candidate && !runsBySession.has(`claude:${id}`) && fileOf(repo, path) === null) continue
         const file = await io.stat(path)
         if (file === null) continue
         await claudeFile(path, id, file)
@@ -479,8 +521,8 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     const codexFile = async (path: string, file: FileStat): Promise<void> => {
       const known = fileOf(repo, path)
       if (known?.state === 'other') {
-        // its id ends its name: looked at again only when the clone moved or that id has since become one of Pit View's runs
-        if (!placesChanged && !codexRunIds.some((runId) => path.endsWith(`-${runId}.jsonl`))) return
+        // looked at again only when where it started is now in one of the clone's worktrees, or its id, which ends its name, has since become one of Pit View's runs
+        if (!inRepo(places, known.cwd ?? null) && !codexRunIds.some((runId) => path.endsWith(`-${runId}.jsonl`))) return
       } else if (known !== null && known.size === file.size && known.mtime === mtimeOf(file)) return
       if (known?.state === 'kept' && known.sessionKey !== null) {
         // the first line is already read: the rest of a rollout says nothing the scanner keeps, so only its size and time move
@@ -513,9 +555,9 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
       const cwd = text(payload.cwd)
       const git = isRecord(payload.git) ? payload.git : null
       const url = text(git?.repository_url)
-      const kept = runsBySession.has(key) || inRepo(places, cwd) || (url !== null && urlNamesRepo(url, repo))
+      const kept = runsBySession.has(key) || (url !== null && urlNamesRepo(url, repo)) || await belongs(cwd)
       if (!kept) {
-        putFile(repo, path, { provider: 'codex', state: 'other', sessionKey: null, size: file.size, mtime: mtimeOf(file), scanOffset: 0 })
+        putFile(repo, path, { provider: 'codex', state: 'other', sessionKey: null, size: file.size, mtime: mtimeOf(file), scanOffset: 0, cwd })
         stats.other++
         return
       }
@@ -598,7 +640,8 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
       const file = await io.stat(path)
       if (file === null) continue
       const wal = await io.stat(`${path}-wal`)
-      const signature = `${mtimeOf(file)} ${wal === null ? '-' : `${wal.size}@${mtimeOf(wal)}`}`
+      // the clone's worktrees are part of what a row is judged against, so a worktree added or removed queries the database again
+      const signature = `${mtimeOf(file)} ${wal === null ? '-' : `${wal.size}@${mtimeOf(wal)}`} ${places.roots.map((root) => root.path).join('|')}`
       const known = fileOf(repo, path)
       if (known !== null && known.size === file.size && known.mtime === signature) continue
       stats.files++
@@ -608,7 +651,7 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
       for (const row of rows) {
         if (!idPattern.test(row.id)) continue
         const key = `hermes:${row.id}`
-        if (!runsBySession.has(key) && !inRepo(places, row.cwd, row.gitRepoRoot)) continue
+        if (!runsBySession.has(key) && !(await belongs(row.cwd, row.gitRepoRoot))) continue
         const base = readRecord(key) ?? blank('hermes', row.id, repo)
         const last = epochIso(row.lastActivityAt) ?? epochIso(row.startedAt)
         write(stamp({
@@ -630,8 +673,6 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
       }
       putFile(repo, path, { provider: 'hermes', state: 'db', sessionKey: null, size: file.size, mtime: signature, scanOffset: 0 })
     }
-
-    if (placesRow === null || placesChanged) putFile(repo, '', { provider: 'claude', state: 'places', sessionKey: null, size: 0, mtime: clonePlace, scanOffset: 0 })
 
     // ---- links: every session of the repository, read or not, against the PRs as they stand now; nothing is written when nothing moved
     const refs = options.prs()

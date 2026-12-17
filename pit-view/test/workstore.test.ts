@@ -29,7 +29,7 @@ const tableColumns: Record<string, string[]> = {
 // what the migrations in src/workstore.ts add to version 1, in order: version 2's session scanners
 const addedColumns: Record<string, string[]> = {
   sessions: ['pr_links', 'pr_via', 'title_source'],
-  session_files: ['repo', 'path', 'provider', 'state', 'session_key', 'size', 'mtime', 'scan_offset', 'scanned_at'],
+  session_files: ['repo', 'path', 'provider', 'state', 'session_key', 'size', 'mtime', 'scan_offset', 'scanned_at', 'cwd'],
 }
 
 // invented rows, two per table
