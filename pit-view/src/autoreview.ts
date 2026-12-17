@@ -210,9 +210,6 @@ const isOthersCandidate = (row: OpenRow): row is OtherRow => row.section === 'ot
 const isOwnCandidate = (row: OpenRow): boolean =>
   row.section === 'mine' && row.stage === 'draft' && (row.selfReview.state === 'none' || row.selfReview.state === 'stale')
 
-// others' PRs are queued flags first and then most recent activity, which is section 5's rule for every group but Your move; the group is overridden so the shared comparator applies it
-const queueOrder = (a: OtherRow, b: OtherRow): number => attentionOrder({ ...a, group: 'bots' }, { ...b, group: 'bots' })
-
 // a Your move row is requested of the viewer or has commits since the viewer's latest review, which is what the Re-review flag reads, so the reason is one of the two; `new` is never given now that an unrequested PR the viewer never reviewed waits on its author
 const othersReason = (row: OtherRow): 'requested' | 'pushed' =>
   row.flags.some((flag) => flag.kind === 'requestedOfYou') ? 'requested' : 'pushed'
@@ -273,9 +270,11 @@ export const buildQueue = ({ rows, openPrs, settings, reports, runs, sweeps, las
     items.push({ kind, number: row.number, reason, retry: failures.length > 0, headSha: row.headSha })
   }
   if (settings.others) {
-    for (const row of reviewable.filter(isOthersCandidate).sort(queueOrder)) consider(row, 'others', othersReason(row))
+    // others' PRs queue in the order the Others table shows Your move (section 5): Re-review first, then the rest, each oldest last activity first
+    for (const row of reviewable.filter(isOthersCandidate).sort(attentionOrder)) consider(row, 'others', othersReason(row))
   }
   if (settings.own) {
+    // own drafts keep Mine's order: flags first, then most recent activity first
     for (const row of reviewable.filter(isOwnCandidate).sort(attentionOrder)) consider(row, 'own', 'selfReview')
   }
   // a sweep reviews the whole set, one attempt and one retry

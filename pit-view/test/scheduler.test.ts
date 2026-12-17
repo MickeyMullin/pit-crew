@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { indicatorWords } from '../public/autoreviewbar.ts'
 import { nowLine } from '../public/settings-form.ts'
 import { defaultAutoReview, toAutoRun, toAutoSweep } from '../src/autoreview.ts'
+import { groupRows } from '../src/derive.ts'
 import type { AutoReviewSettings } from '../src/autoreview.ts'
 import type { Run, Sweep } from '../src/cache.ts'
 import type { Config } from '../src/config.ts'
@@ -2517,6 +2518,25 @@ test('a scheduled run that ends starts the next queued one at once, in queue ord
     // one worktree and one process per started row
     assert.equal(world.git.verbs('worktree', 'add').length, 3)
     assert.equal(new Set(world.launch.children.map((child) => child.request.cwd)).size, 3)
+  } finally {
+    await world.cleanup()
+  }
+})
+
+test('a tick queues others\' PRs in the order the Others table shows Your move, and they start in that order', async () => {
+  const world = await setup({ auto: { concurrency: 1 }, config: { maxConcurrentReviews: 3 }, asked: [113] })
+  try {
+    await tick(world)
+    const table = groupRows(world.server.poller.openRows()).others.groups.find((group) => group.key === 'yourMove')!.rows.map((row) => row.number)
+    // Re-review first, oldest last activity first (107, then 106), then the rest, oldest first (113, then 109)
+    assert.deepEqual(table, [107, 106, 113, 109])
+    assert.deepEqual(autoRuns(world).sort((a, b) => a.id - b.id).map((run) => run.number), table)
+    const started: number[] = []
+    for (let next = running(world)[0]; next !== undefined; next = running(world)[0]) {
+      started.push(next.number)
+      await finish(world, next)
+    }
+    assert.deepEqual(started, table)
   } finally {
     await world.cleanup()
   }
