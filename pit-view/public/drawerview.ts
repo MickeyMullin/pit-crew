@@ -721,6 +721,7 @@ const notPostedWords: Readonly<Record<string, string>> = {
   ciPending: 'nothing: CI had not finished',
   headMoved: 'nothing: the head moved since the review',
   degraded: 'nothing: a reviewer is missing, so the review is degraded',
+  reportRefused: 'nothing: Pit View\'s check before any post refused the report',
 }
 
 export const notPostedText = (reason: string): string => notPostedWords[reason] ?? 'nothing'
@@ -1161,6 +1162,7 @@ const unpostedWords: Readonly<Record<string, string>> = {
   ciPending: 'Not posted: CI had not finished',
   headMoved: 'Not posted: the head moved',
   degraded: 'Not posted: degraded, a reviewer is missing',
+  reportRefused: 'Not posted: Pit View\'s check refused the report',
 }
 
 export const autoPostedText = (reason: string): string => unpostedWords[reason] ?? 'No'

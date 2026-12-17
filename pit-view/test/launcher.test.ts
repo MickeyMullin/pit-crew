@@ -6624,7 +6624,7 @@ test('review-result@1 accepts ciPending and headMoved as notPostedReason beside 
   for (const bad of ['ciRunning', 'ci_pending', 'CIPending', 'headmoved', 'moved', '', 7, false]) {
     const parsed = parseResult(JSON.stringify(reviewResult({ posted: null, notPostedReason: bad })))
     assert.equal(parsed.ok, false, String(bad))
-    assert.match(parsed.ok ? '' : parsed.error, /notPostedReason must be one of the seven or null/)
+    assert.match(parsed.ok ? '' : parsed.error, /notPostedReason must be one of the nine or null/)
   }
   // a sweep's own reason is about the whole sweep, never one review's CI or head, so it takes neither
   const sweep = { schema: 'pit-crew/sweep-result@1', command: 'review-dependabot-sweep', status: 'done', repo: scenario.repo, counts: { swept: 0, fresh: 0, reused: 0, failed: 0 }, notPostedReason: null, rows: [], mergeOrder: [], summary: null, question: null, error: null }

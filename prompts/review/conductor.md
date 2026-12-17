@@ -58,7 +58,7 @@ You merge the reviewers' drafts into the one report. `<run-dir>` is the review's
     - `file` and `line` name a line that exists in that file at `commit`.
     - `quote`: the code at that line, copied exactly as the pinned commit has it (the whole line; for a refutation that spans lines, each of them in full, in order, from `line` on). Pit View reads the line at `commit` and compares it with `quote`, whitespace aside; a quote that differs, or a line past the end of the file, stops the run for the owner.
     - `reason` argues from that code. A P1 or P2 dropped with a reason that argues severity ("covered by", "the weekly sweep", "low risk", "unlikely", "out of scope", "not important", or "minor") is refused, whatever code it cites.
-- **The record never reaches GitHub.** Nothing of it, no reason, no file and line, and no disposition, appears in the report. Pit View stores it beside the report for the owner and checks that the report does not repeat a reason from it.
+- **The record never reaches GitHub.** Nothing of it, no reason, no file and line, no disposition, no reviewer label, and no heading or table of it, appears in the report, in its words or in yours. Pit View stores it beside the report for the owner, and a report that repeats a reason from it, cites a refutation's file and line beside a disposition word (kept, merged, dropped, or reranked), names a reviewer by its label, or holds the record's heading or table is not posted.
 - **Post nothing, and never enter fix mode.** `--no-post` already says so. Whether the report is posted is decided afterward by Pit View, which posts it through a separate run (`--post-checked`, below) only when every check passes.
 - **With `--emit-json`**, write `result.json` in your own folder with the report's path, the verdict, and the findings, and `posted` null with `notPostedReason` `noPost`, as `emit-json.md` says for a run under `--no-post`. Record the steps there as it says.
 - Tell the user in chat which findings came from which reviewer slot, which were merged, and which were dropped or reranked and why. Chat is where that belongs; the report is not.
@@ -67,9 +67,9 @@ Post (`--post-checked=<run-dir>`):
 
 Pit View has checked the consolidated report and the record, and asks you to post the report. You review nothing.
 
-- **Read `<run-dir>/post-check.json`.** It holds `report`, the report's path; `sha256`, the hex SHA-256 of that file as Pit View checked it; and `commit`, the full SHA the review pinned.
-- **The file must be exactly what was checked.** Compute the SHA-256 of the file at `report` (`shasum -a 256 <path>`). If it differs from `sha256`, or the file is missing, post nothing, and say so.
+- **Read `<run-dir>/post-check.json`.** It holds `report`, the report's path; `body`, the path of the copy of that report Pit View checked, in your own folder; `sha256`, the hex SHA-256 of that copy; and `commit`, the full SHA the review pinned.
+- **The copy must be exactly what was checked.** Compute the SHA-256 of the file at `body` (`shasum -a 256 <path>`). If it differs from `sha256`, or the file is missing, post nothing, and say so. Never write to that file.
 - **The PR's head must still be `commit`.** Read it with `gh` as `review-pr.md` does before posting. If it has moved, post nothing, and say so, as `review-pr.md` does for a head that moved.
-- **Post the report as `review-pr.md` posts a report**: the form its findings select, the authorship checks, the CI check, and the single write it permits. Post the file's text as it is; never edit it, add to it, or re-review.
+- **Post that copy as `review-pr.md` posts a report**: the form its findings select, the authorship checks, the CI check, and the single write it permits, with `--body-file <body>`, the path from `post-check.json`. Never post the file at `report`, which may have changed since Pit View checked it, and never pass the text any other way (`--body`, a heredoc, or a copy of your own). Post it as it is; never edit it, add to it, or re-review. Pit View hashes the copy again when you exit.
 - **Never enter fix mode**, whatever the findings or the PR's author. That is the owner's to start.
 - **With `--emit-json`**, write `result.json` in your own folder as `emit-json.md` says, with `posted` or `notPostedReason`, and the same `report`, verdict, and findings the report carries.

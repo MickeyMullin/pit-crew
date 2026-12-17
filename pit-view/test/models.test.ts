@@ -252,12 +252,13 @@ test('the review-mode word tandem is refused as a whole word anywhere, and nothi
   assert.ok(postedTextTerms.some((entry) => entry.term === 'tandem' && entry.kind === 'reviewMode'))
 })
 
-test('degraded is ordinary review prose and is not a posted-text term, while the other review-mode words still are', () => {
+test('degraded is a review-mode word like tandem and consolidator: a posted report that holds it is refused on the first click', () => {
   const resolved = resolveModels(undefined)
-  assert.equal(nameInText(resolved, 'Several degraded paths were traced to their readers.'), null)
-  assert.deepEqual(namesInText(resolved, 'A degraded path, a Degraded one, DEGRADED.'), [])
-  assert.ok(!postedTextTerms.some((entry) => entry.term === 'degraded'))
-  for (const term of ['tandem', 'consolidator']) assert.ok(postedTextTerms.some((entry) => entry.term === term && entry.kind === 'reviewMode'), term)
+  assert.equal(nameInText(resolved, 'The review is degraded.')?.term, 'degraded')
+  assert.deepEqual(namesInText(resolved, 'A degraded path, a Degraded one, DEGRADED.').map((hit) => hit.term), ['degraded'])
+  // a whole word only
+  assert.equal(nameInText(resolved, 'nondegraded paths'), null)
+  for (const term of ['tandem', 'consolidator', 'degraded']) assert.ok(postedTextTerms.some((entry) => entry.term === term && entry.kind === 'reviewMode'), term)
 })
 
 test('namesInText returns every distinct term once, in the order first found, each with its own context, and nothing for a clean report', () => {

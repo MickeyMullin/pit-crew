@@ -938,6 +938,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     startUpdate: async (repo, number, headSha, action) => runView(await launcher.start(updateRequest(repo, number, headSha, action))),
     reportsFolder: () => expandHome(effective().reportsDir, home),
     tempFolder: tmpdir(),
+    tandemFacts: (run) => reports.runGateFacts(run),
     markPost: (id, posting) => launcher.markPost(id, posting),
     recordPost: (id, posted) => {
       const run = launcher.recordPost(id, posted)

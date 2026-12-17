@@ -1,10 +1,13 @@
 // test/tandem-job.test.ts
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import { builtInRegistry } from '../src/models.ts'
+import { dirname, join } from 'node:path'
+import { builtInRegistry, namesInText } from '../src/models.ts'
 import { runTandem, systemTandemFs } from '../src/tandem.ts'
+import * as tandemModule from '../src/tandem.ts'
 import type { ChildLaunch, TandemPlan } from '../src/tandem.ts'
 import type { Child, ChildExit } from '../src/conductor.ts'
 import { fakeTime, tempDir } from './helpers.ts'
@@ -311,9 +314,75 @@ test('a report that names a registry model is not posted: the scan runs before t
     const done = runTandem(w.plan, w.deps)
     assert.equal((await w.settle(done)).status, 'done')
     assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
-    assert.equal((await w.json('result.json')).notPostedReason, 'postBlocked')
+    assert.equal((await w.json('result.json')).notPostedReason, 'reportRefused')
   } finally {
     await w.cleanup()
+  }
+})
+
+// the body the fake post phase was handed: post-check.json and the file it names, read the moment the post is spawned
+const capturing = (into: { check?: Record<string, unknown>, body?: string }, poster?: Behavior) => (child: ChildLaunch): Behavior | null => {
+  if (child.role !== 'poster') return null
+  const check = JSON.parse(readFileSync(join(dirname(child.dir), 'post-check.json'), 'utf8')) as Record<string, unknown>
+  into.check = check
+  into.body = typeof check.body === 'string' ? readFileSync(check.body, 'utf8') : readFileSync(join(dirname(child.dir), String(check.report).replace(/^~\/agents\/output\//, '../../output/')), 'utf8')
+  return poster ?? null
+}
+
+test('the post phase is handed the very body the check approved, byte for byte: a copy in its own folder whose hash post-check.json carries, holding no name, no review-mode word, and nothing of the record', async () => {
+  const seen: { check?: Record<string, unknown>, body?: string } = {}
+  const capture = capturing(seen)
+  const w = await world((child) => capture(child) ?? healthy({ 'Reviewer 2': reviewer2Raises }, twoDropped(true))(child), 2, { posting: true })
+  try {
+    const done = runTandem(w.plan, w.deps)
+    assert.equal((await w.settle(done)).status, 'done')
+    assert.equal(seen.check?.body, join(w.runDir, 'post', 'body.md'))
+    assert.equal(seen.body, finalReport)
+    assert.equal(seen.check?.sha256, createHash('sha256').update(finalReport).digest('hex'))
+    assert.equal(seen.check?.schema, 'pit-view/post-check@2')
+    // the body handed over is scanned as the check scans it: no registry id or slug, no review-mode word, and none of the record
+    const recorded = JSON.parse(await readFile(join(w.runDir, 'consolidator', 'consolidation.json'), 'utf8')) as { findings: { refutation: { reason: string } | null }[] }
+    assert.deepEqual(namesInText({ registry: [...builtInRegistry] }, seen.body!), [])
+    for (const word of ['tandem', 'degraded', 'consolidator', 'Reviewer 1', 'Reviewer 2']) assert.ok(!seen.body!.toLowerCase().includes(word.toLowerCase()), word)
+    for (const entry of recorded.findings) assert.ok(entry.refutation === null || !seen.body!.includes(entry.refutation.reason))
+    const scan = (tandemModule as { recordInText?: (report: string, record: unknown) => string | null }).recordInText
+    assert.equal(scan?.(seen.body!, recorded), null)
+    assert.equal((await w.json('result.json')).error, null)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a copy that changes while the post runs is said plainly in the result: what was posted may not be the checked text', async () => {
+  const seen: { check?: Record<string, unknown>, body?: string } = {}
+  const tampering: Behavior = { exitAfterMs: minute, grows: true, files: { 'body.md': `${finalReport}\nAn added line.\n`, 'result.json': reviewResult({ posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/101' }, notPostedReason: null, ci: 'green' }) } }
+  const capture = capturing(seen, tampering)
+  const w = await world((child) => capture(child) ?? healthy()(child), 2, { posting: true })
+  try {
+    const done = runTandem(w.plan, w.deps)
+    assert.equal((await w.settle(done)).status, 'done')
+    const result = await w.json('result.json')
+    assert.match(String(result.error), /^bodyChanged: the copy of the checked report changed while the post ran, so what was posted may not be the checked text$/)
+    assert.ok(w.logged.includes('the copy of the checked report changed while the post ran'))
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a report that repeats the record in other words, or uses the word degraded, is refused before the post phase and ends reportRefused, a run told not to post included', async () => {
+  const paraphrased = `${finalReport}\nThe backoff at src/retry.ts:42 waits first, so the retry finding was dropped.\n`
+  for (const [report, posting] of [[paraphrased, true], [`${finalReport}\nThis review is degraded.\n`, true], [paraphrased, false]] as const) {
+    const w = await world((child) => child.role === 'consolidator' ? { exitAfterMs: minute, grows: true, files: { '@report': report, 'result.json': reviewResult({}), 'consolidation.json': twoDropped(true) } } : healthy({ 'Reviewer 2': reviewer2Raises })(child), 2, { posting })
+    try {
+      const done = runTandem(w.plan, w.deps)
+      assert.equal((await w.settle(done)).status, 'done')
+      assert.equal(w.spawned.some((child) => child.role === 'poster'), false, report)
+      assert.equal((await w.json('result.json')).notPostedReason, 'reportRefused', report)
+      // the stored report is the file as written
+      assert.equal(await readFile(w.reportFile, 'utf8'), report)
+    } finally {
+      await w.cleanup()
+    }
   }
 })
 

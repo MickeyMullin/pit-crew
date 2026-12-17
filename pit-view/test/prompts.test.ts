@@ -531,7 +531,8 @@ test('a degraded report says so in its summary, and the record has every finding
   assert.match(prompt, /`quote`: the code at that line, copied exactly as the pinned commit has it/)
   assert.match(prompt, /A merge into a finding of lower priority lowers the merged finding, and needs a refutation as a rerank does\./)
   assert.match(prompt, /A P1 or P2 dropped with a reason that argues severity \("covered by", "the weekly sweep", "low risk", "unlikely", "out of scope", "not important", or "minor"\) is refused/)
-  assert.match(prompt, /The record never reaches GitHub\.\*\* Nothing of it, no reason, no file and line, and no disposition, appears in the report\./)
+  assert.match(prompt, /The record never reaches GitHub\.\*\* Nothing of it, no reason, no file and line, no disposition, no reviewer label, and no heading or table of it, appears in the report, in its words or in yours\./)
+  assert.match(prompt, /cites a refutation's file and line beside a disposition word \(kept, merged, dropped, or reranked\), names a reviewer by its label, or holds the record's heading or table is not posted\./)
 })
 
 test('no file a part writes names a model, a runner, or the review mode', async () => {
@@ -546,7 +547,11 @@ test('the post part posts only the file Pit View checked, only on the pinned hea
   assert.match(post, /Read `<run-dir>\/post-check\.json`\./)
   assert.match(post, /If it differs from `sha256`, or the file is missing, post nothing/)
   assert.match(post, /The PR's head must still be `commit`\./)
-  assert.match(post, /Post the file's text as it is; never edit it, add to it, or re-review\./)
+  // the post is handed the copy Pit View checked, and posts that file and nothing else
+  assert.match(post, /`body`, the path of the copy of that report Pit View checked, in your own folder; `sha256`, the hex SHA-256 of that copy/)
+  assert.match(post, /Compute the SHA-256 of the file at `body`/)
+  assert.match(post, /with `--body-file <body>`, the path from `post-check\.json`\. Never post the file at `report`, which may have changed since Pit View checked it, and never pass the text any other way/)
+  assert.match(post, /Post it as it is; never edit it, add to it, or re-review\. Pit View hashes the copy again when you exit\./)
   assert.match(post, /Never enter fix mode\*\*, whatever the findings or the PR's author\./)
 })
 

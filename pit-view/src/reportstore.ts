@@ -12,7 +12,7 @@ import { isTandemRun } from './launcher.ts'
 import type { FixResult, Posted, ReviewResult } from './launcher.ts'
 import type { RecordedRole, RunModels } from './models.ts'
 import { conductorSchema } from './tandem.ts'
-import type { ConductorRecord, ConsolidationRecord } from './tandem.ts'
+import type { ConductorRecord, ConsolidationRecord, GateFacts } from './tandem.ts'
 import { isReportName, parseFixHead, parseReviewedCommit, parseVerdict, reportHash } from './reports.ts'
 import { addDays, day, instantAt, localDateOf, weekdayOf } from './time.ts'
 
@@ -105,6 +105,8 @@ export type ReportStore = {
   consolidation: (repo: string, groupId: string) => ConsolidationRecord | null
   // a run's consolidation record: the stored one, or for a run whose reports are not stored (one that stopped to ask, say) the one its conductor.json holds; null for any other run
   runConsolidation: (run: Run) => Promise<ConsolidationRecord | null>
+  // what a review in tandem's conductor left for the check before any post (postGate in src/tandem.ts): whether it ended degraded, the record as checked, and the record's problems, from its conductor.json; null for a run that left none it can read, a tandem from before the conductor included
+  runGateFacts: (run: Run) => Promise<GateFacts | null>
 }
 
 // how the model is paid for, derived and never observed: a pure function, so a registry setting can replace it later
@@ -535,6 +537,13 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
     recordRowPost,
     list,
     consolidation,
+    runGateFacts: async (run) => {
+      if (!isTandemRun(run.args)) return null
+      const conductor = await readConductor(run)
+      if (conductor === null) return null
+      const { degraded, checked, problems } = conductor.record
+      return { degraded: degraded === true, record: checked ?? null, problems: Array.isArray(problems) ? problems.map(String) : ['the conductor recorded no list of the record\'s problems'] }
+    },
     runConsolidation: async (run) => {
       if (!isTandemRun(run.args)) return null
       const stored = consolidation(run.repo, `run-${run.id}`)

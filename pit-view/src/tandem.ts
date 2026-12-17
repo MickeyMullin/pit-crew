@@ -5,7 +5,7 @@ import type { Clock, Config } from './config.ts'
 import { runStep } from './conductor.ts'
 import type { AttemptEnd, AttemptRecord, Child, ChildExit, ConductorDeps, ConductorEvent, ConductorSettings, Judged, RunOutcome, StepRun } from './conductor.ts'
 import type { ModelEntry, ModelRunner } from './models.ts'
-import { namesInText } from './models.ts'
+import { namesInText, normalizeForScan } from './models.ts'
 import { parseResult } from './launcher.ts'
 import type { Finding, NotPostedReason, Parsed, Posted, Priority, ReviewResult, StepName, StepState } from './launcher.ts'
 import type { Timers } from './poller.ts'
@@ -237,19 +237,58 @@ export const checkRecord = async (record: ConsolidationRecord, raised: readonly 
 
 export type PostDecision = { post: true } | { post: false, reason: NotPostedReason, note: string }
 
-// the reviewers, by the number the record and the drafts use for them: never a name a posted report may carry
-const reviewerNumber = /\breviewer\s+\d+\b/i
+// the reviewers by the labels the record, the drafts, and the drawer use for them (Reviewer 2, reviewer #2, or Reviewer two): never words a posted report may carry
+const reviewerLabel = /(?<![\p{L}\p{N}_])reviewer\s*#?\s*(?:\d+|one|two|three|four|five)(?![\p{L}\p{N}_])/iu
+const dispositionWord = /(?<![\p{L}\p{N}_])(?:kept|merged|dropped|reranked)(?![\p{L}\p{N}_])/iu
+const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+// text as the record scan compares it: entities decoded, Markdown markers and every other mark that is not a letter or a digit dropped, whitespace collapsed, in any case, so a reason is found however it is quoted, emphasized, or punctuated
+const scanWords = (text: string): string => ` ${normalizeForScan(text).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
 
-// whether the consolidated report may go to the consolidator's post phase, decided by Pit View before any post: a degraded review never posts, a run that may not post does not, and a report that names a model, a runner, a provider, a registry id or slug, a review-mode word, a reviewer by number, or a reason from the consolidation record is not posted, since the record never reaches GitHub
-export const prePostDecision = (input: { degraded: boolean, posting: boolean, report: string, names: readonly ModelEntry[], record: ConsolidationRecord | null }): PostDecision => {
-  if (input.degraded) return { post: false, reason: 'degraded', note: 'a reviewer is missing, so nothing is posted' }
+// where a posted body repeats the consolidation record, in words for a refusal, or null (section 8 of DESIGN.md, Launching runs, Tandem). The record never leaves Pit View, and the scan does not depend on the consolidator copying it exactly: it finds any reason of four words or more however it is punctuated or emphasized, a refutation's file and line (by its path or its file name, as file:line, file#Lline, or file line n) in the same paragraph as a disposition word (kept, merged, dropped, or reranked), a reviewer by its label, and the record's own heading, table, schema, or fields. A paraphrase that keeps none of these is not found
+export const recordInText = (report: string, record: ConsolidationRecord | null): string | null => {
+  if (reviewerLabel.test(normalizeForScan(report))) return 'it names a reviewer by its label'
+  if (/pit-view\/consolidation@1|consolidation\s+record|"(?:disposition|mergedInto|refutation)"\s*:/i.test(report)) return 'it holds the consolidation record'
+  const lines = report.split('\n')
+  if (lines.some((line) => /^\s{0,3}#{1,6}\s.*(?:consolidation|disposition)/i.test(line))) return 'it holds the consolidation record\'s heading'
+  if (lines.some((line) => /^\s*\|/.test(line) && (/(?<![\p{L}])disposition(?![\p{L}])/iu.test(line) || (/(?<![\p{L}])original(?![\p{L}])/iu.test(line) && /(?<![\p{L}])final(?![\p{L}])/iu.test(line))))) return 'it holds the consolidation record\'s table'
+  const findings = record?.findings ?? []
+  const body = scanWords(report)
+  for (const entry of findings) {
+    const reason = entry.refutation === null ? '' : scanWords(entry.refutation.reason)
+    if (reason.trim().split(' ').length >= 4 && body.includes(reason)) return 'it repeats a reason from the consolidation record'
+  }
+  const paragraphs = report.split(/\n\s*\n/)
+  for (const entry of findings) {
+    const refutation = entry.refutation
+    if (refutation === null || refutation.file.trim() === '') continue
+    const name = refutation.file.split('/').pop() ?? refutation.file
+    const cited = new RegExp(`(?<![\\w.-])(?:[\\w.-]+/)*${escapeRegex(name)}(?:\\s*:\\s*|#L|,?\\s+line\\s+)${refutation.line}(?!\\d)`, 'i')
+    if (paragraphs.some((paragraph) => cited.test(paragraph) && dispositionWord.test(paragraph))) return `it cites ${refutation.file}:${refutation.line} beside a disposition from the consolidation record`
+  }
+  return null
+}
+
+// what Pit View knows of a review in tandem when it judges its report for a post: whether it ended degraded, its consolidation record as checked (null when there is none), and what the record check could not accept
+export type GateFacts = { degraded: boolean, record: ConsolidationRecord | null, problems: readonly string[] }
+export type GateRefusal = { reason: 'degraded' | 'reportRefused', note: string }
+
+// the one check before any post of a review in tandem's report, on every path that can send one to GitHub: the conductor's own post, Post it, the stored report's post button, a Retry's, and a scheduled run's (section 8 of DESIGN.md, Launching runs, Tandem). A degraded review never posts; a record that is missing or did not pass Pit View's check refuses the post; and so does a report that names any registry id or full slug, a model the run may start, a provider, a runner, a vendor, a term for AI, a review-mode word (tandem, consolidator, or degraded), a reviewer by its label, or anything of the consolidation record. Null when the report may go. No click overrides it
+export const postGate = (report: string, names: readonly ModelEntry[], facts: GateFacts): GateRefusal | null => {
+  if (facts.degraded) return { reason: 'degraded', note: 'a reviewer is missing, so nothing is posted' }
+  if (facts.record === null) return { reason: 'reportRefused', note: 'there is no consolidation record Pit View accepted: nothing is posted' }
+  if (facts.problems.length > 0) return { reason: 'reportRefused', note: 'the consolidation record did not pass Pit View\'s check: nothing is posted' }
+  const hits = namesInText({ registry: [...names] }, report)
+  if (hits.length > 0) return { reason: 'reportRefused', note: `the report names ${listWords(hits.map((hit) => `"${hit.term}"`))}: nothing is posted` }
+  const leak = recordInText(report, facts.record)
+  if (leak !== null) return { reason: 'reportRefused', note: `the report ${leak.replace(/^it /, '')}: nothing is posted` }
+  return null
+}
+
+// whether the consolidated report goes to the consolidator's post phase, decided by Pit View before any post: the one check (postGate) first, so a report it refuses is never offered for a post later, then whether this run may post at all
+export const prePostDecision = (input: { degraded: boolean, posting: boolean, report: string, names: readonly ModelEntry[], record: ConsolidationRecord | null, problems?: readonly string[] }): PostDecision => {
+  const refused = postGate(input.report, input.names, { degraded: input.degraded, record: input.record, problems: input.problems ?? [] })
+  if (refused !== null) return { post: false, ...refused }
   if (!input.posting) return { post: false, reason: 'noPost', note: 'this run does not post: nothing is posted' }
-  const blocked: PostDecision = { post: false, reason: 'postBlocked', note: 'the report names a model, a runner, or a reviewer: nothing is posted' }
-  if (namesInText({ registry: [...input.names] }, input.report).length > 0) return blocked
-  if (reviewerNumber.test(input.report)) return blocked
-  const flat = input.report.replace(/\s+/g, ' ').toLowerCase()
-  const reasons = (input.record?.findings ?? []).flatMap((entry) => entry.refutation === null ? [] : [entry.refutation.reason.replace(/\s+/g, ' ').trim().toLowerCase()]).filter((reason) => reason.length >= 12)
-  if (reasons.some((reason) => flat.includes(reason))) return blocked
   return { post: true }
 }
 
@@ -612,12 +651,20 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
     return end(finalResult(plan, { ...base, status: 'needsInput', notPostedReason: null, question: `Pit View did not post this review: ${record.problems.join(' ')} The report and the consolidation record are stored; read them in the drawer, then post by hand or start a new review.` }))
   }
 
-  const decision = prePostDecision({ degraded: record.degraded, posting: plan.posting, report, names: plan.names, record: record.checked })
+  const decision = prePostDecision({ degraded: record.degraded, posting: plan.posting, report, names: plan.names, record: record.checked, problems: record.problems })
   if (!decision.post) {
     await event('post', 'skipped', decision.note)
     return end(finalResult(plan, { ...base, notPostedReason: decision.reason }))
   }
-  await fs.write(join(plan.runDir, 'post-check.json'), `${JSON.stringify({ schema: 'pit-view/post-check@1', report: plan.report, sha256: reportHash(report), commit: plan.commit }, null, 2)}\n`)
+  // the post phase is handed the body the check approved, byte for byte: a copy in the post's own folder, read back and compared before the post starts and again after it ends, with its hash in post-check.json, which the post checks before it posts that file and nothing else. The report file itself may change meanwhile (a later review writes the same name); the copy is what was checked
+  const approved = reportHash(report)
+  const bodyFile = join(plan.poster.dir, 'body.md')
+  await fs.write(bodyFile, report)
+  if ((await fs.read(bodyFile)) !== report) {
+    await event('post', 'skipped', 'the copy of the checked report could not be written: nothing is posted')
+    return end(finalResult(plan, { ...base, notPostedReason: 'reportRefused', error: 'the copy of the checked report for the post is not the report Pit View checked' }))
+  }
+  await fs.write(join(plan.runDir, 'post-check.json'), `${JSON.stringify({ schema: 'pit-view/post-check@2', report: plan.report, body: bodyFile, sha256: approved, commit: plan.commit }, null, 2)}\n`)
   await event('post', 'started')
   const [posting] = await runStep([{ key: 'poster', role: 'poster', slot: 0, commit: plan.commit, first: { launch: plan.poster, unavailable: null }, fallback: null }], conductorDeps('post', async (launch, exit) => {
     if (exit.error !== null) return { ok: false, end: 'failed', detail: `cannot start: ${exit.error}` }
@@ -630,6 +677,11 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
     return end(finalResult(plan, { ...base, notPostedReason: 'ghFailed', error: `the post did not finish: ${missingWhy(posting!.attempts)}` }))
   }
   const posted: Posted | null = post.posted
-  await event('post', posted === null ? 'skipped' : 'done', posted === null ? `not posted: ${post.notPostedReason ?? 'no reason given'}` : `posted as ${posted.form}`)
-  return end(finalResult(plan, { ...base, ci: post.ci, posted, notPostedReason: posted === null ? post.notPostedReason : null, error: post.error }))
+  // the copy the post was handed must still be what the check approved; one that changed while the post ran is said plainly, since what landed may not be the checked text
+  const after = await fs.read(bodyFile)
+  const altered = after === null || reportHash(after) !== approved
+  if (altered) deps.log('the copy of the checked report changed while the post ran')
+  await event('post', posted === null ? 'skipped' : 'done', posted === null ? `not posted: ${post.notPostedReason ?? 'no reason given'}` : `posted as ${posted.form}${altered ? '; the checked copy changed while it ran' : ''}`)
+  const error = altered ? `bodyChanged: the copy of the checked report changed while the post ran${posted === null ? '' : ', so what was posted may not be the checked text'}` : post.error
+  return end(finalResult(plan, { ...base, ci: post.ci, posted, notPostedReason: posted === null ? post.notPostedReason : null, error }))
 }

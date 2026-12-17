@@ -46,9 +46,9 @@ export type PostForm = 'approve' | 'requestChanges' | 'comment'
 // head is the full SHA of the head a post from Pit View went onto, which it records beside the form and the URL; a post a reviewer made itself names none, having gone onto the commit it reviewed (section 10 of DESIGN.md, Posting, One post per PR and head)
 export type Posted = { form: PostForm, url: string, head?: string }
 // ciPending and headMoved mark a review that posted nothing because CI had not finished or the head moved off the commit it reviewed; a result written before they existed has null for either
-// degraded is written by Pit View's conductor alone, on a review in tandem that ended with a reviewer missing, which never posts
-export type NotPostedReason = 'noPost' | 'ownPr' | 'awaitingAnswer' | 'ghFailed' | 'postBlocked' | 'ciPending' | 'headMoved' | 'degraded'
-export const notPostedReasons: readonly NotPostedReason[] = ['noPost', 'ownPr', 'awaitingAnswer', 'ghFailed', 'postBlocked', 'ciPending', 'headMoved', 'degraded']
+// degraded and reportRefused are written by Pit View's conductor alone: degraded on a review in tandem that ended with a reviewer missing, and reportRefused on one whose report its check before any post refused (postGate in src/tandem.ts). Neither is ever offered for a post, by Post it or by the post button
+export type NotPostedReason = 'noPost' | 'ownPr' | 'awaitingAnswer' | 'ghFailed' | 'postBlocked' | 'ciPending' | 'headMoved' | 'degraded' | 'reportRefused'
+export const notPostedReasons: readonly NotPostedReason[] = ['noPost', 'ownPr', 'awaitingAnswer', 'ghFailed', 'postBlocked', 'ciPending', 'headMoved', 'degraded', 'reportRefused']
 export type Verdict = 'changesRequested' | 'clean'
 export type Recommendation = 'approve' | 'fixBeforeMerge' | 'hold' | 'doNotMerge'
 export type CiState = 'green' | 'failed' | 'pending' | 'none'
@@ -270,7 +270,7 @@ const checkReview = (value: Record<string, unknown>): void => {
   check(oneOfOrNull(value.ci, ['green', 'failed', 'pending', 'none']), 'ci must be green, failed, pending, none or null')
   check(Number.isInteger(value.fixAttempts) && (value.fixAttempts as number) >= 0, 'fixAttempts must be a whole number')
   checkPosted(value.posted)
-  check(oneOfOrNull(value.notPostedReason, notPostedReasons), 'notPostedReason must be one of the seven or null')
+  check(oneOfOrNull(value.notPostedReason, notPostedReasons), 'notPostedReason must be one of the nine or null')
   check(isStringOrNull(value.report), 'report must be a path or null')
 }
 
