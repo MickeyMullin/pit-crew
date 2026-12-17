@@ -60,6 +60,11 @@ const buildWorld = async (home: string): Promise<World> => {
   await mkdir(join(clone, '.git', 'worktrees', 'alpha'), { recursive: true })
   await mkdir(worktree, { recursive: true })
   await writeFile(join(clone, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+  await writeFile(join(clone, '.git', 'config'), '[core]\n\tbare = false\n[remote "origin"]\n\turl = git@github.com:octo-example/orbit.git\n')
+  // a clone of another repository beside it, whose folder's name starts like the clone's
+  await mkdir(join(sibling, '.git'), { recursive: true })
+  await writeFile(join(sibling, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+  await writeFile(join(sibling, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/octo-example/orbit-tools.git\n')
   await writeFile(join(clone, '.git', 'worktrees', 'alpha', 'gitdir'), `${join(worktree, '.git')}\n`)
   await writeFile(join(clone, '.git', 'worktrees', 'alpha', 'HEAD'), 'ref: refs/heads/feature/alpha\n')
   await writeFile(join(worktree, '.git'), `gitdir: ${join(clone, '.git', 'worktrees', 'alpha')}\n`)
@@ -243,13 +248,13 @@ test('a session from another repository is not stored, and its file is read once
     const other = createSessionScanner({ db: store.db, home: world.home, config: () => ({ repo: 'octo-example/orbit-tools', cloneDir: join(world.home, 'dev', 'orbit-tools') }), runs: () => [], prs: () => ({ defaultBranch: 'main', prs: [] }), clock, log: () => {}, io })
     await other.scan()
     assert.deepEqual(other.list('octo-example/orbit-tools').map((row) => row.key).sort(), [`claude:${id.sibling}`, `codex:${id.codexOther}`])
-    // with no clone configured, only what names the repository itself is kept: a Codex remote and Pit View's runs
+    // with no clone configured, only what names the repository itself is kept: a Codex remote, Pit View's runs, and a session in a checkout whose own remote is the repository; the worktree's sessions are not, as its gitdir names no common folder whose remote could be read
     const { dir: bare, cleanup } = await tempDir()
     try {
       const noClone = openWorkStore({ stateDir: bare })
       const scanner = createSessionScanner({ db: noClone.db, home: world.home, config: () => ({ repo }), runs: () => runs, prs: () => refs, clock, log: () => {}, io })
       await scanner.scan()
-      assert.deepEqual(scanner.list(repo).map((row) => row.key).sort(), [`claude:${id.pitview}`, `codex:${id.codexClone}`, `codex:${id.codexUrl}`, 'hermes:hermes_run_1'])
+      assert.deepEqual(scanner.list(repo).map((row) => row.key).sort(), [`claude:${id.named}`, `claude:${id.pitview}`, `codex:${id.codexClone}`, `codex:${id.codexUrl}`, 'hermes:h_child', 'hermes:hermes_run_1'])
       noClone.close()
     } finally {
       await cleanup()
@@ -332,15 +337,15 @@ test('a file judged another repository\'s is judged again when it becomes one of
   const store = openWorkStore({ stateDir })
   try {
     const { io } = counting()
-    // a Codex session in the clone that names no remote, scanned before any clone is set
+    // a Codex session in the worktree that names no remote, scanned before any clone is set: the worktree's own remote cannot be read, as its gitdir names no common folder
     const lateClone = '0190a000-0000-7000-8000-00000000000d'
     const latePath = join(world.home, '.codex', 'sessions', '2026', '11', '02', `rollout-2026-11-02T09-30-00-${lateClone}.jsonl`)
-    await writeFile(latePath, jsonl({ timestamp: '2026-11-02T09:30:00.000Z', type: 'session_meta', payload: { id: lateClone, timestamp: '2026-11-02T09:30:00.000Z', cwd: world.clone, originator: 'codex_exec', git: {} } }))
+    await writeFile(latePath, jsonl({ timestamp: '2026-11-02T09:30:00.000Z', type: 'session_meta', payload: { id: lateClone, timestamp: '2026-11-02T09:30:00.000Z', cwd: world.worktree, originator: 'codex_exec', git: {} } }))
     const scan = (cloneDir: string | undefined, withRuns: readonly RunRef[]) => createSessionScanner({ db: store.db, home: world.home, config: () => ({ repo, cloneDir }), runs: () => withRuns, prs: () => refs, clock, log: () => {}, io })
     await scan(undefined, runs).scan()
     assert.equal(scan(undefined, runs).get(repo, `codex:${lateClone}`), null)
     await scan(world.clone, runs).scan()
-    assert.equal(scan(world.clone, runs).get(repo, `codex:${lateClone}`)?.cwd, world.clone, 'kept once the clone is set')
+    assert.equal(scan(world.clone, runs).get(repo, `codex:${lateClone}`)?.cwd, world.worktree, 'kept once the clone is set')
     // the sibling's session and another repository's Codex session, unchanged, become this repository's when a run of it takes their ids
     assert.equal(scan(world.clone, runs).get(repo, `claude:${id.sibling}`), null)
     const adopted: RunRef[] = [...runs, { id: 40, repo, runner: 'claude', sessionId: id.sibling, number: 7 }, { id: 41, repo, runner: 'codex', sessionId: id.codexOther, number: 8 }]
@@ -412,6 +417,66 @@ test('a session in a separate clone of the repository, or in a worktree of that 
     assert.ok(!keys.includes(`claude:${id.sibling}`))
     assert.ok(!keys.includes('hermes:h_volume'))
     assert.deepEqual(small.filter((path) => !path.startsWith(`${world.home}/`)), [], 'no git file outside the home folder is read')
+  } finally {
+    store.close()
+  }
+}))
+
+test('the configured clone counts only while its own remote is the repository: after the repository setting changes, its sessions are not the new repository\'s', () => withWorld(async (world, stateDir) => {
+  const store = openWorkStore({ stateDir })
+  try {
+    const { io } = counting()
+    // the setting now names another repository, and cloneDir still names this clone
+    const moved = createSessionScanner({ db: store.db, home: world.home, config: () => ({ repo: 'octo-example/elsewhere', cloneDir: world.clone }), runs: () => [], prs: () => refs, clock, log: () => {}, io })
+    await moved.scan()
+    assert.deepEqual(moved.list('octo-example/elsewhere'), [])
+    // and the clone's own repository still has them
+    const own = scannerFor(world, store.db, io)
+    await own.scan()
+    assert.ok(own.get(repo, `claude:${id.named}`) !== null)
+  } finally {
+    store.close()
+  }
+}))
+
+test('a checkout nested in one of the clone\'s places is judged by its own remote: a clone or submodule of another repository is not kept, a nested clone of this one is', () => withWorld(async (world, stateDir) => {
+  // a clone of another repository inside the worktree, a submodule of the clone pointing into its git folder, and a clone of this repository nested in the clone
+  const nestedOther = join(world.worktree, 'vendor', 'lib')
+  await mkdir(join(nestedOther, '.git'), { recursive: true })
+  await writeFile(join(nestedOther, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+  await writeFile(join(nestedOther, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/octo-example/library.git\n')
+  const submodule = join(world.clone, 'modules', 'theme')
+  await mkdir(join(world.clone, '.git', 'modules', 'theme'), { recursive: true })
+  await writeFile(join(world.clone, '.git', 'modules', 'theme', 'HEAD'), 'ref: refs/heads/main\n')
+  await writeFile(join(world.clone, '.git', 'modules', 'theme', 'config'), '[remote "origin"]\n\turl = git@github.com:octo-example/theme.git\n')
+  await mkdir(submodule, { recursive: true })
+  await writeFile(join(submodule, '.git'), 'gitdir: ../../.git/modules/theme\n')
+  const nestedSame = join(world.clone, 'scratch', 'copy')
+  await mkdir(join(nestedSame, '.git'), { recursive: true })
+  await writeFile(join(nestedSame, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+  await writeFile(join(nestedSame, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/octo-example/orbit\n')
+  const sessions = { inNestedOther: 'c0000000-0000-4000-8000-000000000041', inSubmodule: 'c0000000-0000-4000-8000-000000000042', inNestedSame: 'c0000000-0000-4000-8000-000000000043' }
+  const codexNested = '0190a000-0000-7000-8000-000000000041'
+  for (const [cwd, session] of [[join(nestedOther, 'src'), sessions.inNestedOther], [submodule, sessions.inSubmodule], [nestedSame, sessions.inNestedSame]] as const) {
+    const path = join(world.home, '.claude', 'projects', claudeProjectName(cwd), `${session}.jsonl`)
+    await mkdir(join(path, '..'), { recursive: true })
+    await writeFile(path, jsonl({ type: 'user', cwd, gitBranch: 'feature/alpha', sessionId: session, timestamp: '2026-11-02T09:00:00.000Z' }))
+  }
+  await writeFile(join(world.home, '.codex', 'sessions', '2026', '11', '02', `rollout-2026-11-02T11-00-00-${codexNested}.jsonl`), jsonl({ timestamp: '2026-11-02T11:00:00.000Z', type: 'session_meta', payload: { id: codexNested, timestamp: '2026-11-02T11:00:00.000Z', cwd: nestedOther, originator: 'codex_exec', git: { branch: 'feature/alpha' } } }))
+  const store = openWorkStore({ stateDir })
+  try {
+    const { io, reads, reset } = counting()
+    const scanner = scannerFor(world, store.db, io)
+    await scanner.scan()
+    assert.equal(scanner.get(repo, `claude:${sessions.inNestedOther}`), null, 'a clone of another repository inside the worktree')
+    assert.equal(scanner.get(repo, `claude:${sessions.inSubmodule}`), null, 'a submodule of another repository')
+    assert.equal(scanner.get(repo, `codex:${codexNested}`), null, 'a Codex session in the nested clone')
+    assert.ok(scanner.get(repo, `claude:${sessions.inNestedSame}`) !== null, 'a nested clone of this repository')
+    assert.deepEqual(scanner.get(repo, `claude:${id.inWorktree}`)?.prNumbers, [8], 'a plain folder of the worktree is still the worktree')
+    // judged again on every scan with nothing read, since they lie inside a place
+    reset()
+    await scannerFor(world, store.db, io).scan()
+    assert.deepEqual([...reads], [])
   } finally {
     store.close()
   }

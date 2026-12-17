@@ -215,12 +215,14 @@ export const worktreesOf = async (io: ScanIo, clone: string): Promise<Worktree[]
 
 const inside = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`)
 
-// the repository's places on disk for one scan: every worktree of the configured clone under each name it is known by, the literal one and the one with links resolved
+// the repository's places on disk for one scan: every worktree of the configured clone under each name it is known by, the literal one and the one with links resolved. None when the clone's own remotes do not name the repository, as when the repository setting changed and cloneDir still names the clone of the one before
 type Places = { roots: Worktree[] }
 
-const placesOf = async (io: ScanIo, home: string, cloneDir: string | undefined): Promise<Places> => {
+const placesOf = async (io: ScanIo, home: string, cloneDir: string | undefined, repo: string): Promise<Places> => {
   if (cloneDir === undefined || cloneDir === '') return { roots: [] }
   const clone = cloneDir === '~' ? home : cloneDir.startsWith('~/') ? join(home, cloneDir.slice(2)) : cloneDir
+  const gitDir = await gitDirAt(io.readSmall, clone)
+  if (gitDir === null || !(await configRemotes(io.readSmall, gitDir)).some((url) => urlNamesRepo(url, repo))) return { roots: [] }
   const roots: Worktree[] = []
   for (const worktree of await worktreesOf(io, clone)) {
     roots.push(worktree)
@@ -289,19 +291,28 @@ export const remoteUrls = (config: string): string[] => {
   return urls
 }
 
-// the remote URLs of the checkout a directory is in: the nearest checkout at or above it, past levels that no longer exist, read from its repository's config (a linked worktree's through its commondir) without running git, every read through the guard. Null when no checkout holds it. Only levels inside within are looked at
-export const remotesAt = async (read: (path: string) => Promise<string | null>, dir: string, within: string): Promise<string[] | null> => {
+// the remotes of the repository a git folder belongs to, read from its config (a linked worktree's or a submodule's through its commondir, when it has one)
+const configRemotes = async (read: (path: string) => Promise<string | null>, gitDir: string): Promise<string[]> => {
+  const common = (await read(join(gitDir, 'commondir')))?.trim()
+  const config = await read(join(common === undefined || common === '' ? gitDir : resolve(gitDir, common), 'config'))
+  return config === null ? [] : remoteUrls(config)
+}
+
+// the checkout a directory is in: the nearest level at or above it, past levels that no longer exist, that holds a .git, with its git folder; null when none does. Only levels inside within are looked at
+export const checkoutAt = async (read: (path: string) => Promise<string | null>, dir: string, within: string): Promise<{ level: string, gitDir: string } | null> => {
   const top = resolve(within)
   for (let level = resolve(dir); inside(level, top); level = dirname(level)) {
     const gitDir = await gitDirAt(read, level)
-    if (gitDir !== null) {
-      const common = (await read(join(gitDir, 'commondir')))?.trim()
-      const config = await read(join(common === undefined || common === '' ? gitDir : resolve(gitDir, common), 'config'))
-      return config === null ? [] : remoteUrls(config)
-    }
+    if (gitDir !== null) return { level, gitDir }
     if (dirname(level) === level) return null
   }
   return null
+}
+
+// the remote URLs of the checkout a directory is in, read without running git, every read through the guard; null when no checkout holds it
+export const remotesAt = async (read: (path: string) => Promise<string | null>, dir: string, within: string): Promise<string[] | null> => {
+  const found = await checkoutAt(read, dir, within)
+  return found === null ? null : configRemotes(read, found.gitDir)
 }
 
 const inRepo = (places: Places, ...paths: (string | null)[]): boolean => paths.some((path) => path !== null && places.roots.some((root) => inside(path, root.path)))
@@ -463,7 +474,7 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     }
     const { repo, cloneDir } = options.config()
     if (repo === '') return stats
-    const places = await placesOf(io, home, cloneDir)
+    const places = await placesOf(io, home, cloneDir, repo)
     // Pit View's own runs of this repository, by provider and session id; a session several runs resumed belongs to the latest of them, and is linked to all of their PRs
     const runsBySession = new Map<string, RunRef[]>()
     for (const run of options.runs()) {
@@ -473,21 +484,26 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     }
     const codexRunIds = [...runsBySession.keys()].filter((key) => key.startsWith('codex:')).map((key) => key.slice('codex:'.length))
     const touched = new Set<string>()
-    // whether sessions that started in these directories are the repository's: in the configured clone or one of its worktrees, or in any other checkout under the home folder whose remote is the repository on github.com, a separate clone included. Remotes are read once per directory per scan
-    const remoteVerdicts = new Map<string, Promise<boolean>>()
+    // whether a session that started in a directory is the repository's, judged by the nearest checkout at or above it: the configured clone or one of its worktrees, or any other checkout under the home folder whose own remote is the repository on github.com, a separate clone included. A checkout nested inside one of the clone's places, a clone of another repository or a submodule, is judged by its own remote, not by where it sits. When no checkout can be read above a directory inside a place (one outside the home folder, or a worktree whose folder has gone), the place decides. Judged once per directory per scan
+    const verdicts = new Map<string, Promise<boolean>>()
     const guarded = guardedReader(io, home)
-    const ofRepo = (dir: string): Promise<boolean> => {
-      let verdict = remoteVerdicts.get(dir)
+    const judge = (dir: string): Promise<boolean> => {
+      let verdict = verdicts.get(dir)
       if (verdict === undefined) {
-        verdict = remotesAt(guarded, dir, home).then((urls) => (urls ?? []).some((url) => urlNamesRepo(url, repo)))
-        remoteVerdicts.set(dir, verdict)
+        verdict = (async () => {
+          const place = worktreeAt(places, dir)
+          const found = await checkoutAt(guarded, dir, home)
+          if (place !== null && (found === null || found.level === place.path || !inside(found.level, place.path))) return true
+          if (found === null) return false
+          return (await configRemotes(guarded, found.gitDir)).some((url) => urlNamesRepo(url, repo))
+        })()
+        verdicts.set(dir, verdict)
       }
       return verdict
     }
     const belongs = async (...dirs: (string | null)[]): Promise<boolean> => {
       for (const dir of dirs) {
-        if (dir === null) continue
-        if (inRepo(places, dir) || await ofRepo(dir)) return true
+        if (dir !== null && await judge(dir)) return true
       }
       return false
     }
@@ -505,7 +521,7 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
       const known = fileOf(repo, path)
       // a file whose session started outside the repository stays out, since where a session started cannot change, unless that directory is now in one of the clone's worktrees or the session has since become one of Pit View's runs; judged with nothing read
       if (known?.state === 'other') {
-        if (!runsBySession.has(key) && !inRepo(places, known.cwd ?? null)) return
+        if (!runsBySession.has(key) && !(inRepo(places, known.cwd ?? null) && await belongs(known.cwd ?? null))) return
       } else if (known !== null && known.size === file.size && known.mtime === mtimeOf(file)) return
       stats.files++
       const stored = known?.state === 'kept' ? readRecord(key) : null
@@ -580,7 +596,7 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
       const known = fileOf(repo, path)
       if (known?.state === 'other') {
         // looked at again only when where it started is now in one of the clone's worktrees, or its id, which ends its name, has since become one of Pit View's runs
-        if (!inRepo(places, known.cwd ?? null) && !codexRunIds.some((runId) => path.endsWith(`-${runId}.jsonl`))) return
+        if (!(inRepo(places, known.cwd ?? null) && await belongs(known.cwd ?? null)) && !codexRunIds.some((runId) => path.endsWith(`-${runId}.jsonl`))) return
       } else if (known !== null && known.size === file.size && known.mtime === mtimeOf(file)) return
       if (known?.state === 'kept' && known.sessionKey !== null) {
         // the first line is already read: the rest of a rollout says nothing the scanner keeps, so only its size and time move
