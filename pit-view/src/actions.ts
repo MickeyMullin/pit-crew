@@ -312,8 +312,8 @@ export type ActionsOptions = {
   refreshPr: (repo: string, number: number) => Promise<unknown>
   // starts the Update session through the launcher, labeled for the action that asked for it, which makes the identity, clone, and one-run-per-PR checks and throws LaunchError when one refuses
   startUpdate: (repo: string, number: number, headSha: string, action: UpdateAction) => Promise<RunView>
-  // starts a Resolve P3s session through the launcher (resolveP3Request), with the same checks, handing it the requests built from the offer
-  startResolveP3: (repo: string, number: number, branch: string, requests: string) => Promise<RunView>
+  // starts a Resolve P3s session through the launcher (resolveP3Request), with the same checks, pinned to the head the confirmation displayed and handed the requests built from the offer
+  startResolveP3: (repo: string, number: number, headSha: string, branch: string, requests: string) => Promise<RunView>
   // the folder reportsDir resolves to, read afresh at every post
   reportsFolder: () => string
   // where a post's private copy of its report goes
@@ -412,7 +412,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     if (inFlight.has(key)) throw new ActionError('busy', `an action on #${number} is already in progress`)
     inFlight.add(key)
     try {
-      const run = await options.startResolveP3(repo, number, offer.branch, p3Requests(pr, offer))
+      const run = await options.startResolveP3(repo, number, request.headSha, offer.branch, p3Requests(pr, offer))
       log(`PR #${number}: Resolve P3s session ${run.id} started on ${offer.branch}`)
       return { number, action: 'resolveP3', started: true, run }
     } finally {

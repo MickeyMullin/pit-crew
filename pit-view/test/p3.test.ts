@@ -144,7 +144,7 @@ test('the prompt is self-contained and names the PR, the head, the findings, the
   const offer = p3OfferOf(scenario.repo, pr, 'main')
   assert.ok(offer !== null)
   const prompt = offer.prompt
-  for (const part of [`#102 in ${scenario.repo}`, head, '1. First invented P3', '2. Second invented P3', 'create the branch docs/local-setup-p3', 'targets main, not docs/local-setup', 'the new PR\'s diff also shows #102\'s commits', 'only files in #102\'s diff, plus a test file', 'never with force', 'Post no replies, resolve no review threads', 'https://github.com/octo-example/orbit/pull/102#pullrequestreview-7102']) {
+  for (const part of [`#102 in ${scenario.repo}`, head, '1. First invented P3', '2. Second invented P3', 'create the branch docs/local-setup-p3', 'targets main, not docs/local-setup', 'the new PR\'s diff also shows #102\'s commits', 'only files in #102\'s diff, plus a test file', 'stop if it is not', '`git push --force-with-lease=refs/heads/docs/local-setup-p3: origin HEAD:refs/heads/docs/local-setup-p3`', 'Post no replies, resolve no review threads', 'https://github.com/octo-example/orbit/pull/102#pullrequestreview-7102']) {
     assert.ok(prompt.includes(part), part)
   }
   assert.doesNotMatch(prompt, /@\w/)
@@ -154,9 +154,9 @@ test('the prompt is self-contained and names the PR, the head, the findings, the
 
 // the session and its result
 
-test('a Resolve P3s session is fix-pr with --new-pr and the findings as its extra instructions, on Claude', () => {
-  const request = resolveP3Request(scenario.repo, 102, 'docs/local-setup-p3', 'The P3 findings...')
-  assert.deepEqual([request.command, request.args, request.label, request.runner, request.extraInstructions], ['fix-pr', ['102', '--new-pr=docs/local-setup-p3', '--extra-instructions'], 'Resolve P3s', 'claude', { source: 'p3', text: 'The P3 findings...' }])
+test('a Resolve P3s session is fix-pr pinned to the confirmed head, with --new-pr and the findings as its extra instructions, on Claude', () => {
+  const request = resolveP3Request(scenario.repo, 102, head, 'docs/local-setup-p3', 'The P3 findings...')
+  assert.deepEqual([request.command, request.args, request.label, request.runner, request.extraInstructions], ['fix-pr', ['102', `--head=${head}`, '--new-pr=docs/local-setup-p3', '--extra-instructions'], 'Resolve P3s', 'claude', { source: 'p3', text: 'The P3 findings...' }])
   assert.equal(newPrBranchOf(request.args), 'docs/local-setup-p3')
   assert.equal(newPrBranchOf(['102']), null)
 })

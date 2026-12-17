@@ -3810,10 +3810,10 @@ test('an approved PR of yours whose approval names P3s offers them, and Resolve 
     assert.equal(started.status, 200, JSON.stringify(started.body))
     const run = started.body.run as { command: string, args: string[], runner: string, label: string, status: string }
     assert.deepEqual([started.body.number, started.body.action, started.body.started], [102, 'resolveP3', true])
-    assert.deepEqual([run.command, run.args, run.runner, run.label, run.status], ['fix-pr', ['102', '--new-pr=docs/local-setup-p3', '--extra-instructions'], 'claude', 'Resolve P3s', 'running'])
+    assert.deepEqual([run.command, run.args, run.runner, run.label, run.status], ['fix-pr', ['102', `--head=${p3Head}`, '--new-pr=docs/local-setup-p3', '--extra-instructions'], 'claude', 'Resolve P3s', 'running'])
     const child = h.launch.children[0]!
     assert.equal(child.request.command, 'claude')
-    assert.match(JSON.parse(child.writes[0]!).message.content as string, /^\/fix-pr 102 --new-pr=docs\/local-setup-p3 --extra-instructions --emit-json=\S+$/)
+    assert.match(JSON.parse(child.writes[0]!).message.content as string, new RegExp(`^/fix-pr 102 --head=${p3Head} --new-pr=docs/local-setup-p3 --extra-instructions --emit-json=\\S+$`))
     const handed = await readFile(join(child.runDir, 'extra-instructions.txt'), 'utf8')
     assert.match(handed, /^The P3 findings from sam-tran's approving review of #102, https:\/\/github\.com\/octo-example\/orbit\/pull\/102#pullrequestreview-7102:\n\n1\. The setup guide names the seed flag twice\n2\. The invented port check misses the empty case\n$/)
     // Pit View itself writes nothing to GitHub, and a second start while the run is in flight starts nothing

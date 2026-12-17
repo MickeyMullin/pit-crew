@@ -988,7 +988,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     config: effective,
     refreshPr: (repo, number) => poller.refreshPrAfterWrite(repo, number),
     startUpdate: async (repo, number, headSha, action) => runView(await launcher.start(updateRequest(repo, number, headSha, action))),
-    startResolveP3: async (repo, number, branch, requests) => runView(await launcher.start(resolveP3Request(repo, number, branch, requests))),
+    startResolveP3: async (repo, number, headSha, branch, requests) => runView(await launcher.start(resolveP3Request(repo, number, headSha, branch, requests))),
     reportsFolder: () => expandHome(effective().reportsDir, home),
     tempFolder: tmpdir(),
     markPost: (id, posting) => launcher.markPost(id, posting),
