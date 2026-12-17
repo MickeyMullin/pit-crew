@@ -1,0 +1,220 @@
+// test/conductor.test.ts
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { runStep, statusAnswerOf } from '../src/conductor.ts'
+import type { Child, ChildExit, ConductorEvent, ConductorSettings, Judged, StepRun } from '../src/conductor.ts'
+import { fakeTime } from './helpers.ts'
+
+// a launch in these tests is a name and how the fake child behaves: when it exits, whether its output keeps growing, and whether its draft is valid
+type FakeLaunch = { name: string, exitAfterMs: number | null, grows: boolean, valid: boolean }
+
+const minute = 60_000
+const settings: ConductorSettings = { wakeMs: 30_000, timeoutMs: 30 * minute, stallMs: 5 * minute, killGraceMs: 10_000 }
+
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 5; i += 1) await new Promise((resolveFlush) => setImmediate(resolveFlush))
+}
+
+// a world of fake children on a fake clock: each child exits when its time comes, its activity grows on every probe while it grows, and a kill ends it at once
+const world = (answers: string[] = []) => {
+  const time = fakeTime('2026-12-01T10:00:00Z')
+  const spawned: string[] = []
+  const kills: { name: string, signal: string }[] = []
+  const checks: string[] = []
+  const probes = new Map<string, number>()
+  const events: ConductorEvent[] = []
+  const live = new Map<string, (exit: ChildExit) => void>()
+  const deps = {
+    clock: time.clock,
+    timers: time.timers,
+    spawn: (launch: FakeLaunch): Child => {
+      spawned.push(launch.name)
+      let finish: (exit: ChildExit) => void = () => {}
+      const exited = new Promise<ChildExit>((resolveExit) => {
+        finish = resolveExit
+      })
+      live.set(launch.name, finish)
+      if (launch.exitAfterMs !== null) time.timers.set(() => finish({ code: 0, signal: null, error: null }), launch.exitAfterMs)
+      return {
+        exited,
+        kill: (signal) => {
+          kills.push({ name: launch.name, signal })
+          finish({ code: null, signal, error: null })
+        },
+      }
+    },
+    activity: async (launch: FakeLaunch): Promise<number> => {
+      const seen = (probes.get(launch.name) ?? 0) + (launch.grows ? 1 : 0)
+      probes.set(launch.name, seen)
+      return seen
+    },
+    judge: async (launch: FakeLaunch, exit: ChildExit): Promise<Judged> =>
+      exit.signal !== null ? { ok: false, end: 'failed', detail: `killed by ${exit.signal}` } : launch.valid ? { ok: true } : { ok: false, end: 'invalid', detail: 'the draft does not start with Reviewed commit:' },
+    statusCheck: async (run: StepRun<FakeLaunch>): Promise<string> => {
+      checks.push(run.key)
+      return answers.shift() ?? 'working: reading files'
+    },
+    onEvent: (event: ConductorEvent) => events.push(event),
+    settings,
+  }
+  // moves the clock in wake-sized steps, letting each tick's awaited reads finish before the next
+  const pass = async (ms: number): Promise<void> => {
+    for (let gone = 0; gone < ms; gone += settings.wakeMs) {
+      time.advance(Math.min(settings.wakeMs, ms - gone))
+      await flush()
+    }
+  }
+  return { time, deps, spawned, kills, checks, probes, events, pass }
+}
+
+const run = (key: string, slot: number, first: FakeLaunch | null, fallback: FakeLaunch | null = null, unavailable: string | null = null): StepRun<FakeLaunch> => ({
+  key,
+  role: 'reviewer',
+  slot,
+  commit: 'abc1234',
+  first: { launch: first, unavailable: first === null ? unavailable ?? 'not in the registry' : null },
+  fallback: fallback === null ? null : { launch: fallback, unavailable: null },
+})
+
+const healthy = (name: string, exitAfterMs = 4 * minute): FakeLaunch => ({ name, exitAfterMs, grows: true, valid: true })
+
+test('two healthy reviewers both succeed on their first attempt, and no status check is started', async () => {
+  const w = world()
+  const done = runStep([run('reviewer-1', 1, healthy('one')), run('reviewer-2', 2, healthy('two', 7 * minute))], w.deps)
+  await w.pass(8 * minute)
+  const outcomes = await done
+  assert.deepEqual(outcomes.map((outcome) => [outcome.key, outcome.state, outcome.attempts.length, outcome.launch?.name]), [['reviewer-1', 'succeeded', 1, 'one'], ['reviewer-2', 'succeeded', 1, 'two']])
+  assert.deepEqual(w.checks, [])
+  assert.deepEqual(w.kills, [])
+  assert.equal(w.events.some((event) => event.kind === 'stalled'), false)
+})
+
+test('three reviewers run side by side, each its own child', async () => {
+  const w = world()
+  const done = runStep([run('reviewer-1', 1, healthy('one')), run('reviewer-2', 2, healthy('two')), run('reviewer-3', 3, healthy('three'))], w.deps)
+  await flush()
+  assert.deepEqual(w.spawned, ['one', 'two', 'three'])
+  await w.pass(5 * minute)
+  assert.deepEqual((await done).map((outcome) => outcome.state), ['succeeded', 'succeeded', 'succeeded'])
+})
+
+test('the watcher wakes on its interval: a reviewer that runs two minutes is probed every 30 seconds', async () => {
+  const w = world()
+  const done = runStep([run('reviewer-1', 1, healthy('one', 2 * minute + 1000))], w.deps)
+  await w.pass(2 * minute)
+  // four wakes in two minutes, each reading the activity once
+  assert.equal(w.probes.get('one'), 4)
+  await w.pass(30_000)
+  await done
+})
+
+test('a reviewer with no activity for five minutes is stalled, and only then is the status check started; working keeps it', async () => {
+  const w = world(['working: still reading the diff'])
+  const quiet: FakeLaunch = { name: 'quiet', exitAfterMs: 8 * minute, grows: false, valid: true }
+  const done = runStep([run('reviewer-1', 1, healthy('one')), run('reviewer-2', 2, quiet)], w.deps)
+  await w.pass(4 * minute + 30_000)
+  assert.deepEqual(w.checks, [], 'no check before the stall window has passed')
+  await w.pass(60_000)
+  assert.deepEqual(w.checks, ['reviewer-2'], 'one check, for the stalled reviewer alone')
+  const checked = w.events.find((event) => event.kind === 'statusChecked')
+  assert.deepEqual(checked, { kind: 'statusChecked', key: 'reviewer-2', slot: 2, attempt: 1, answer: 'working', line: 'working: still reading the diff' })
+  await w.pass(3 * minute)
+  const outcomes = await done
+  assert.deepEqual(outcomes.map((outcome) => outcome.state), ['succeeded', 'succeeded'])
+  assert.deepEqual(w.kills, [])
+})
+
+test('a stalled reviewer the status check finds stuck is ended and retried once on the pinned fallback', async () => {
+  const w = world(['stuck: no output since the fetch'])
+  const quiet: FakeLaunch = { name: 'quiet', exitAfterMs: null, grows: false, valid: true }
+  const done = runStep([run('reviewer-2', 2, quiet, healthy('fallback', 2 * minute))], w.deps)
+  await w.pass(6 * minute)
+  assert.deepEqual(w.kills, [{ name: 'quiet', signal: 'SIGTERM' }])
+  assert.deepEqual(w.spawned, ['quiet', 'fallback'])
+  await w.pass(3 * minute)
+  const [outcome] = await done
+  assert.equal(outcome!.state, 'succeeded')
+  assert.equal(outcome!.launch!.name, 'fallback')
+  assert.deepEqual(outcome!.attempts.map((attempt) => [attempt.attempt, attempt.fallback, attempt.end]), [[1, false, 'stalled'], [2, true, 'succeeded']])
+  assert.equal(outcome!.attempts[0]!.detail, 'stuck: no output since the fetch')
+})
+
+test('a reviewer asking for something is stuck too, since nobody can answer it', async () => {
+  assert.equal(statusAnswerOf('asking: which base branch?'), 'asking')
+  assert.equal(statusAnswerOf('Working, reading files'), 'working')
+  assert.equal(statusAnswerOf('STUCK'), 'stuck')
+  assert.equal(statusAnswerOf('I think it is fine'), 'unknown')
+  assert.equal(statusAnswerOf(''), 'unknown')
+})
+
+test('a reviewer past the timeout is killed and retried on the fallback; a second failure leaves it missing', async () => {
+  const w = world()
+  const endless: FakeLaunch = { name: 'endless', exitAfterMs: null, grows: true, valid: true }
+  const broken: FakeLaunch = { name: 'fallback', exitAfterMs: minute, grows: true, valid: false }
+  const done = runStep([run('reviewer-2', 2, endless, broken)], w.deps)
+  await w.pass(29 * minute + 30_000)
+  assert.deepEqual(w.kills, [], 'not killed before the timeout')
+  await w.pass(30_000)
+  assert.deepEqual(w.kills, [{ name: 'endless', signal: 'SIGTERM' }])
+  await w.pass(2 * minute)
+  const [outcome] = await done
+  assert.equal(outcome!.state, 'missing')
+  assert.equal(outcome!.launch, null)
+  assert.deepEqual(outcome!.attempts.map((attempt) => [attempt.attempt, attempt.fallback, attempt.end]), [[1, false, 'timedOut'], [2, true, 'invalid']])
+})
+
+test('a kill that does not end the child is followed by SIGKILL after the grace period', async () => {
+  const w = world()
+  const stubborn: FakeLaunch = { name: 'stubborn', exitAfterMs: null, grows: true, valid: true }
+  const deps = { ...w.deps, spawn: (launch: FakeLaunch): Child => {
+    const child = w.deps.spawn(launch)
+    // this child ignores SIGTERM
+    return { exited: child.exited, kill: (signal) => signal === 'SIGKILL' ? child.kill(signal) : w.kills.push({ name: launch.name, signal }) }
+  } }
+  const done = runStep([run('reviewer-1', 1, stubborn)], deps)
+  await w.pass(30 * minute)
+  assert.deepEqual(w.kills, [{ name: 'stubborn', signal: 'SIGTERM' }])
+  await w.pass(30_000)
+  assert.deepEqual(w.kills, [{ name: 'stubborn', signal: 'SIGTERM' }, { name: 'stubborn', signal: 'SIGKILL' }])
+  assert.equal((await done)[0]!.state, 'missing')
+})
+
+test('a reviewer whose model is unavailable never spawns and goes straight to the fallback', async () => {
+  const w = world()
+  const done = runStep([run('reviewer-2', 2, null, healthy('fallback', minute), 'gone-model is no longer in the registry')], w.deps)
+  await w.pass(2 * minute)
+  const [outcome] = await done
+  assert.deepEqual(w.spawned, ['fallback'])
+  assert.deepEqual(outcome!.attempts.map((attempt) => [attempt.end, attempt.detail]), [['unavailable', 'gone-model is no longer in the registry'], ['succeeded', null]])
+})
+
+test('a reviewer with no fallback is missing after its one attempt fails', async () => {
+  const w = world()
+  const done = runStep([run('consolidator', 1, { name: 'bad', exitAfterMs: minute, grows: true, valid: false })], w.deps)
+  await w.pass(2 * minute)
+  const [outcome] = await done
+  assert.equal(outcome!.state, 'missing')
+  assert.equal(outcome!.attempts.length, 1)
+})
+
+test('a spawn that throws ends the attempt as failed, and the fallback runs', async () => {
+  const w = world()
+  const deps = { ...w.deps, spawn: (launch: FakeLaunch): Child => {
+    if (launch.name === 'unspawnable') throw new Error('ENOENT: no such runner')
+    return w.deps.spawn(launch)
+  } }
+  const done = runStep([run('reviewer-1', 1, healthy('unspawnable'), healthy('fallback', minute))], deps)
+  await w.pass(2 * minute)
+  const [outcome] = await done
+  assert.deepEqual(outcome!.attempts.map((attempt) => [attempt.end, attempt.detail]), [['failed', 'cannot start: ENOENT: no such runner'], ['succeeded', null]])
+})
+
+test('every event names the reviewer by key and slot, in order', async () => {
+  const w = world(['stuck'])
+  const quiet: FakeLaunch = { name: 'quiet', exitAfterMs: null, grows: false, valid: true }
+  const done = runStep([run('reviewer-1', 1, quiet, healthy('fallback', minute))], w.deps)
+  await w.pass(8 * minute)
+  await done
+  assert.deepEqual(w.events.map((event) => event.kind), ['started', 'stalled', 'statusChecked', 'ended', 'started', 'ended'])
+  assert.ok(w.events.every((event) => event.key === 'reviewer-1' && event.slot === 1))
+})
