@@ -64,38 +64,56 @@ const sectionOf = (text: string, name: string): string | null => {
 // the draft format's finding heading, alone on its line: **[P1] Title**
 const findingHeading = /^\*\*\[(P[0-3])\]\s+(.+?)\*\*\s*$/
 
-// a draft's or a report's line as the parser and every scan for a finding's marker read it, the one normalization applied to each line before any of them looks at it: its leading and trailing whitespace and any leading blockquote markers removed, so a heading that is indented, tab-indented, or quoted is read, or refused, the same way by each of them, and no line reads as the format's heading to a scan while the parser passes it by
-const findingLine = (line: string): string => line.trim().replace(/^(?:>\s*)+/, '')
+// a draft's or a report's line as the parser and every scan read it, the one normalization applied to each line before any of them looks at it: Unicode NFKC (which folds full-width letters and brackets to ASCII), every format character and every other default-ignorable one (zero-width spaces and joiners, the word joiner, the byte order mark, the soft hyphen, fillers, and the like) removed, every space separator and tab made a plain space, the line trimmed, and any leading blockquote markers removed, so no line reads one way to the parser and another to a scan
+const markerLine = (line: string): string => line.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').replace(/[\p{Zs}\t]/gu, ' ').trim().replace(/^(?:>\s*)+/, '')
 
-// a draft's or a report's findings, from the headings of its ## Findings section (**[P1] Title**, each line read as findingLine gives it) in order, up to the next ## heading: what a reviewer raised, read from its draft itself, and what the consolidated report holds
+// a draft's or a report's text with every line as markerLine gives it, which the parser and every scan read, its sections included
+const markerText = (text: string): string => text.split('\n').map(markerLine).join('\n')
+
+// a line's marker core: the line, as markerLine gives it, with its leading run of everything that is neither a letter nor a digit (Markdown punctuation, list markup, brackets of any script, symbols, and combining marks) and any numbered-list prefix (1. or 1)) removed
+const markerCore = (line: string): string => line.replace(/^(?:[^\p{L}\p{N}]|\p{Nd}+[.)])+/u, '')
+
+// a line, as markerLine gives it, up to its last letter or digit, read from the end so a long run of punctuation costs one pass
+const upToLastWord = (line: string): string => {
+  let end = line.length
+  while (end > 0 && !/[\p{L}\p{N}]/u.test(line[end - 1]!)) end -= 1
+  return line.slice(0, end)
+}
+
+// the priority a line marks a finding with, and the title the line gives it, deny by default: a line, as markerLine gives it, whose marker core opens with P0 to P3, in any case, not followed by a letter, a digit, or a hyphen, whatever the rest of it looks like, or one that ends, once its trailing punctuation is removed, with such a priority set off from the title before it by punctuation (**Title** (P1), Title: P1); null for any other line, so a priority named in a sentence ("this is not a P1", "it rises to P1.") marks nothing
+const markerOf = (line: string): { priority: Priority, title: string } | null => {
+  const core = markerCore(line)
+  const head = /^p([0-3])(?![\p{L}\p{N}-])/iu.exec(core)
+  if (head !== null) return { priority: `P${head[1]}` as Priority, title: core.slice(2) }
+  const tail = upToLastWord(line)
+  const end = /p([0-3])$/i.exec(tail.slice(-2))
+  const before = tail.slice(0, -2).trimEnd()
+  if (end === null || before === '' || /[\p{L}\p{N}]/u.test(before.at(-1)!) || /[\p{L}\p{N}]/u.test(tail.at(-3) ?? '')) return null
+  return { priority: `P${end[1]}` as Priority, title: before }
+}
+
+// a draft's or a report's findings, from the headings of its ## Findings section (**[P1] Title**, each line read as markerLine gives it) in order, up to the next ## heading: what a reviewer raised, read from its draft itself, and what the consolidated report holds
 export const draftFindings = (text: string): DraftFinding[] => {
-  const section = sectionOf(text, 'Findings')
+  const section = sectionOf(markerText(text), 'Findings')
   if (section === null) return []
-  return section.split('\n').map(findingLine).flatMap((line) => {
+  return section.split('\n').flatMap((line) => {
     const match = findingHeading.exec(line)
     return match === null ? [] : [{ priority: match[1] as Priority, summary: match[2]!.trim() }]
   })
 }
 
-// a line, as findingLine gives it, that is not the draft format's heading but reads as a finding's: a Markdown heading that names a priority, a line (or a list item) that opens with one, bold, bracketed, or bare, or a bold line that ends with one in brackets
-const looksLikeFinding = (text: string): boolean => {
-  if (findingHeading.test(text) || !/\bP[0-3](?![\w-])/i.test(text)) return false
-  if (text.startsWith('#')) return true
-  if (/^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__|\*|_)?\s*[[(]?\s*P[0-3](?![\w-])/i.test(text)) return true
-  return /^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)[^*_]+(?:\*\*|__)\s*[[(]P[0-3][\])]\s*$/i.test(text)
-}
-
-// a line, as findingLine gives it, that only labels a priority, as the Summary's groups do (- **P1**), with no title of a finding on it
-const priorityLabel = (text: string): boolean => !text.startsWith('#') && /^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__|\*|_)?\s*[[(]?\s*P[0-3]\s*[\])]?\s*:?\s*(?:\*\*|__|\*|_)?\s*:?$/i.test(text)
+// a line, as markerLine gives it, that only labels a priority, as the Summary's groups do (- **P1**): not a Markdown heading, and nothing but punctuation after its priority, no title of a finding
+const priorityLabel = (line: string): boolean => !line.startsWith('#') && /^p[0-3][^\p{L}\p{N}]*$/iu.test(markerCore(line))
 
 // a title as a marker outside ## Findings is compared by: its Markdown punctuation and the separators at either end dropped, and its whitespace collapsed, in any case
 const markerKey = (text: string): string => text.replace(/[*_#`[\]()<>~|]/g, ' ').replace(/^[\s:.–—-]+|[\s:.–—-]+$/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
 
-// whether a line, as findingLine gives it, that reads as a finding's is one of the findings read from the ## Findings section, such as the Summary's line for it: the same priority, and, once its list marker and its priority marker are removed, exactly that finding's title, never a title that only contains it
-const namesRead = (text: string, read: readonly DraftFinding[]): boolean => {
-  const priority = /\bP([0-3])(?![\w-])/i.exec(text)?.[1]
-  const title = markerKey(text.replace(/^(?:[-*+]\s+|\d+[.)]\s+)/, '').replace(/\bP[0-3](?![\w-])/i, ' '))
-  return read.some((found) => found.priority === `P${priority}` && title === markerKey(found.summary))
+// whether a line, as markerLine gives it, that marks a finding is one of the findings read from the ## Findings section, such as the Summary's line for it: the same priority, and, once the priority is removed, exactly that finding's title, never a title that only contains it
+const namesRead = (line: string, read: readonly DraftFinding[]): boolean => {
+  const marker = markerOf(line)
+  if (marker === null) return false
+  const title = markerKey(marker.title)
+  return read.some((found) => found.priority === marker.priority && title === markerKey(found.summary))
 }
 
 // the indexes of a section's lines, its heading excluded, up to the next ## heading: the first section of that name, as sectionOf reads it
@@ -110,25 +128,26 @@ const sectionLines = (lines: readonly string[], name: string): Set<number> => {
 // whether a section says, and says only, the format's sentence for a review with no findings
 const saysNoFindings = (section: string): boolean => /^no actionable findings\.?$/i.test(section.trim().replace(/\s+/g, ' '))
 
-// why a reviewer's draft does not hold findings Pit View can read, or null when it does: its ## Findings section must parse under the draft format, so a heading in another form, no section at all, or no finding read from a draft that is not clean is a problem, never a draft with no findings. The whole draft is read for a finding's marker too, not only its ## Findings section, and every line is read as findingLine gives it, by the parser and by each scan alike, so a heading that is indented, tab-indented, or quoted is read under ## Findings and is a problem anywhere else. Outside that section the format's own heading (**[P1] Title**) is never read, so it is always a problem, even when it repeats a finding that was read; and any other heading at any level, bullet, or bold line that names a priority is a problem unless it is a priority label in the Summary or its title, once its priority marker and Markdown punctuation are removed, is exactly the title of a finding read at the same priority (a Summary line for it, say), so a ## [P1] heading that ends the ## Findings section early, a finding written in a later section, or a line whose title only contains a read one's is never left unread. A draft with no findings is clean only when its ## Findings section is empty or says No actionable findings., its ## Summary says so, its merge recommendation (when it gives one) is neither fix before merge nor do not merge, and its result.json's verdict, when it has one, is not changesRequested
+// why a reviewer's draft does not hold findings Pit View can read, or null when it does: its ## Findings section must parse under the draft format, so no section at all, or no finding read from a draft that is not clean, is a problem, never a draft with no findings. Every line is read as markerLine gives it, by the parser and by each scan alike, and the check is deny by default: every line of the draft, in any section and in a fenced block alike, that marks a finding (markerOf) must be a finding the parser read (the format's **[P1] Title** under ## Findings), a priority label in the Summary, or, outside ## Findings, a line whose title, once its priority is removed, is exactly the title of a finding read at the same priority (a Summary line for it, say). Any other marker is a problem, and outside ## Findings the format's own heading always is, since it is never read there, even when it repeats a finding that was read. A draft with no findings is clean only when its ## Findings section is empty or says No actionable findings., its ## Summary says so, its merge recommendation (when it gives one) is neither fix before merge nor do not merge, and its result.json's verdict, when it has one, is not changesRequested
 export const draftFindingsProblem = (text: string, verdict: ReviewResult['verdict'] | null): string | null => {
-  const section = sectionOf(text, 'Findings')
+  const normal = markerText(text)
+  const section = sectionOf(normal, 'Findings')
   if (section === null) return 'the draft has no ## Findings section'
-  const unread = section.split('\n').map(findingLine).find(looksLikeFinding)
+  const unread = section.split('\n').find((line) => markerOf(line) !== null && !findingHeading.test(line))
   if (unread !== undefined) return `its ## Findings section has a finding heading Pit View cannot read: "${clip(unread, 80)}"; a finding is written **[P1] Title**`
   const read = draftFindings(text)
-  const lines = text.split('\n')
+  const lines = normal.split('\n')
   const findingsLines = sectionLines(lines, 'Findings')
   const summaryLines = sectionLines(lines, 'Summary')
-  const elsewhere = lines.map(findingLine).find((line, at) => !findingsLines.has(at) && (findingHeading.test(line) || (looksLikeFinding(line) && !(summaryLines.has(at) && priorityLabel(line)) && !namesRead(line, read))))
+  const elsewhere = lines.find((line, at) => !findingsLines.has(at) && (findingHeading.test(line) || (markerOf(line) !== null && !(summaryLines.has(at) && priorityLabel(line)) && !namesRead(line, read))))
   if (elsewhere !== undefined) return `the draft has a finding heading outside its ## Findings section that Pit View did not read: "${clip(elsewhere, 80)}"; every finding is written **[P1] Title** under ## Findings`
   if (read.length > 0) return null
   const notClean = 'its ## Findings section holds no finding Pit View can read, but the draft is not clean'
-  // the closing notes follow the findings after a --- rule, with no heading between; every line of the section was scanned for a heading above, so a rule hides nothing
+  // the closing notes follow the findings after a --- rule, with no heading between; every line of the section was scanned for a marker above, so a rule hides nothing
   const findingsText = section.split(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/m)[0] ?? ''
   if (findingsText.trim() !== '' && !saysNoFindings(findingsText)) return `${notClean}: its ## Findings section does not say No actionable findings.`
-  if (!saysNoFindings(sectionOf(text, 'Summary') ?? '')) return `${notClean}: its ## Summary does not say No actionable findings.`
-  const recommendation = /^\s*(?:[-*]\s+)?(?:\*\*)?Merge recommendation:?(?:\*\*)?:?\s*(.*)$/im.exec(text)?.[1] ?? ''
+  if (!saysNoFindings(sectionOf(normal, 'Summary') ?? '')) return `${notClean}: its ## Summary does not say No actionable findings.`
+  const recommendation = /^\s*(?:[-*]\s+)?(?:\*\*)?Merge recommendation:?(?:\*\*)?:?\s*(.*)$/im.exec(normal)?.[1] ?? ''
   const against = /fix before merge|do not merge/i.exec(recommendation)?.[0]
   if (against !== undefined) return `${notClean}: its merge recommendation is "${against.toLowerCase()}"`
   if (verdict === 'changesRequested') return `${notClean}: its result.json gives the verdict changesRequested`

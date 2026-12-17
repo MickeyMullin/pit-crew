@@ -146,6 +146,85 @@ test('a draft line is read the same way by the parser and by every scan: an inde
   assert.equal(problem(`${draft()}\n---\n\n> Nothing here rises to P1.\n\n- Merge recommendation: approve\n`, null), null)
 })
 
+// the checks a reviewer's draft must pass, as an attempt is judged: whether the draft is accepted, and the findings the record check then requires
+const draftAccepted = (text: string): boolean => validateDraft(text, pin).ok && (tandem as unknown as { draftFindingsProblem: (text: string, verdict: null) => string | null }).draftFindingsProblem(text, null) === null
+const readsP1 = (text: string): boolean => draftFindings(text).some((found) => found.priority === 'P1' && found.summary === 'Data loss')
+
+test('deny by default: the four drafts the recheck found, each hiding a P1 from the parser, are either read in full or invalid, never accepted with the P1 unread', () => {
+  const problem = (tandem as unknown as { draftFindingsProblem: (text: string, verdict: null) => string | null }).draftFindingsProblem
+  const cannotRead = (line: string): string => `its ## Findings section has a finding heading Pit View cannot read: "${line}"; a finding is written **[P1] Title**`
+  // the recheck's drafts verbatim, but for the line that differs
+  const recheck = (line: string): string => `Reviewed commit: 62caa4ea88ab1c3030c326b59a5d06d21f22ccf8\n\n## Findings\n\n**[P3] Typo in a log line**\n\nThe log says recieve instead of receive.\n\n${line}\n\nThe sync drops rows on retry.\n\n## Summary\n\nTwo findings.\n\n- Merge recommendation: approve\n`
+  const both = [{ priority: 'P3', summary: 'Typo in a log line' }, { priority: 'P1', summary: 'Data loss' }]
+  // a zero-width space before the heading, and between its bold markers and its bracket, is removed, so the heading is read
+  for (const line of ['\u200b**[P1] Data loss**', '**\u200b[P1] Data loss**']) {
+    assert.deepEqual(draftFindings(recheck(line)), both, JSON.stringify(line))
+    assert.equal(problem(recheck(line), null), null, JSON.stringify(line))
+  }
+  // lenticular brackets, which NFKC leaves as they are, and a blockquote after a list marker, are markers the parser does not read
+  for (const line of ['**\u3010P1\u3011 Data loss**', '- > **[P1] Data loss**']) {
+    assert.equal(problem(recheck(line), null), cannotRead(line), JSON.stringify(line))
+    assert.ok(!draftAccepted(recheck(line)), JSON.stringify(line))
+  }
+})
+
+test('deny by default: every line is normalized once, for the parser and every scan, and any line whose marker core opens with a priority is a finding the parser read or makes the draft invalid, a fenced line included', () => {
+  const problem = (tandem as unknown as { draftFindingsProblem: (text: string, verdict: null) => string | null }).draftFindingsProblem
+  const cannotRead = (line: string): string => `its ## Findings section has a finding heading Pit View cannot read: "${line}"; a finding is written **[P1] Title**`
+  const unread = (line: string): string => `the draft has a finding heading outside its ## Findings section that Pit View did not read: "${line}"; every finding is written **[P1] Title** under ## Findings`
+  const p3 = draft(['P3 Typo in a log line'])
+  const inFindings = (line: string): string => `${p3}\n${line}\n\nThe sync drops rows on retry.\n`
+  const inNotes = (line: string): string => `${p3}\n## Notes\n\n${line}\n\nThe sync drops rows on retry.\n`
+  // invisible format characters, a non-breaking space, a tab, and full-width brackets and letters are normalized away, so the heading is read under ## Findings and is the format's own heading, never read, elsewhere
+  for (const line of ['\ufeff**[P1] Data loss**', '\u2060**[P1] Data loss**', '**\u2060[P1] Data loss**', '**[P1] Data loss\u200b**', '\u00a0\u00a0**[P1] Data loss**', '\u3000**[P1] Data loss**', '\t**[P1] Data loss**', '\u3164**[P1] Data loss**', '**\u034f[P1] Data loss**', '**\uff3b\uff30\uff11\uff3d Data loss**']) {
+    assert.deepEqual(draftFindings(inFindings(line)), [{ priority: 'P3', summary: 'Typo in a log line' }, { priority: 'P1', summary: 'Data loss' }], JSON.stringify(line))
+    assert.equal(problem(inFindings(line), null), null, JSON.stringify(line))
+    assert.equal(problem(inNotes(line), null), unread('**[P1] Data loss**'), JSON.stringify(line))
+  }
+  // a numbered list item, a heading, a lowercase priority, a priority after a mark or an HTML comment's opening, and a priority set off by punctuation at the end of a line are markers in other forms
+  for (const line of ['1. **[P1] Data loss**', '1) **[P1] Data loss**', '### P1: Data loss', '**[p1] Data loss**', 'p1: Data loss', '*\u0301*[P1] Data loss**', '<!-- P1 Data loss -->', '\u{1f534} P1 Data loss', 'Data loss (P1)', '**Data loss** \u3010P1\u3011', '__Data loss__\u200b: p1']) {
+    // the line as the problem shows it, normalized
+    const shown = line.normalize('NFKC').replace(/\u200b/g, '')
+    assert.equal(problem(inFindings(line), null), cannotRead(shown), JSON.stringify(line))
+    assert.equal(problem(inNotes(line), null), unread(shown), JSON.stringify(line))
+  }
+  // a fenced line is read like any other: a marker in a fence that is not the format's heading makes the draft invalid, and the format's heading in a fence is read
+  assert.equal(problem(inFindings('```text\nP1: Data loss\n```'), null), cannotRead('P1: Data loss'))
+  assert.equal(problem(inNotes('```\n**[P1] Data loss**\n```'), null), unread('**[P1] Data loss**'))
+  assert.ok(readsP1(inFindings('```\n**[P1] Data loss**\n```')))
+  // guards: a priority named mid-sentence is no marker, in the findings or in a later section, and a Summary's priority label stands
+  assert.equal(problem(inFindings('This is not a P1, since the retry is idempotent.'), null), null)
+  assert.equal(problem(`${p3}\n## Notes\n\nThis is not a P1.\n\nData loss would be a P0 if it shipped.\n`, null), null)
+  assert.equal(problem(draft(['P1 Retry loop never backs off']).replace('- P1 Retry loop never backs off', '- **P1**\n  - Retry loop never backs off (src/retry.ts)'), null), null)
+  assert.equal(problem(p3, null), null)
+})
+
+test('deny by default, as a property: a P1 heading behind any prefix of invisible characters, spaces, tabs, quotes, list markup, headings, or brackets, or any two of them, is read or makes the draft invalid, never accepted unread', () => {
+  const prefixes = ['\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad', '\u034f', '\u3164', ' ', '   ', '\u00a0', '\u2003', '\u3000', '\t', '>', '> ', '-', '- ', '*', '* ', '+ ', '1.', '1. ', '1) ', '#', '# ', '### ', '\u3010', '<!-- ', '\u0301']
+  const combined = [...prefixes, ...prefixes.flatMap((first) => prefixes.map((second) => first + second))]
+  const p3 = draft(['P3 Typo in a log line'])
+  const hidden: string[] = []
+  for (const prefix of combined) {
+    const placed = [
+      `${p3}\n${prefix}**[P1] Data loss**\n\nThe sync drops rows on retry.\n`,
+      `${p3}\n**${prefix}[P1] Data loss**\n\nThe sync drops rows on retry.\n`,
+      `${p3}\n## Notes\n\n${prefix}**[P1] Data loss**\n\nThe sync drops rows on retry.\n`,
+    ]
+    for (const text of placed) if (draftAccepted(text) && !readsP1(text)) hidden.push(JSON.stringify(text.slice(p3.length)))
+  }
+  assert.deepEqual(hidden, [])
+})
+
+test('the consolidated report is read under the same normalization, so it cannot hide a finding from the record check or from its result.json', () => {
+  const kept = record([finding({ slot: 2, summary: 'Timeout is not configurable', original: 'P2', final: 'P2' })])
+  assert.deepEqual(tandem.reportDisagreements(kept, '## Summary\n\n- **P2**\n  - Timeout is not configurable (src/config.ts)\n\n## Findings\n\n\u200b**[P2] Timeout is not configurable**\n'), [])
+  // a P1 behind a word joiner is one of the report's findings, so a clean result.json beside it disagrees
+  assert.equal(tandem.resultReportDisagreement('## Findings\n\n\u2060**[P1] Data loss**\n\nThe sync drops rows on retry.\n', { findings: [], verdict: 'clean' }), 'The result.json beside the report lists other findings than the report: the report holds P1 "Data loss", and the result.json lists none.')
+  // guard: a heading the parser cannot read is not held by the report, so a record that keeps it is a problem
+  const keptP1 = record([finding({ slot: 1, summary: 'Data loss', original: 'P1', final: 'P1' })])
+  assert.deepEqual(tandem.reportDisagreements(keptP1, '## Findings\n\n**\u3010P1\u3011 Data loss**\n'), ['Reviewer 1\'s P1 "Data loss" is kept in the record, but the report does not hold it.'])
+})
+
 const finding = (patch: Partial<RecordFinding>): RecordFinding => ({
   slot: 1, summary: 'A finding', original: 'P2', final: 'P2', disposition: 'kept', mergedInto: null, refutation: null, ...patch,
 })
