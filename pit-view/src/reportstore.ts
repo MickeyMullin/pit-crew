@@ -204,10 +204,11 @@ const sameCommit = (a: string | null, b: string | null): boolean => {
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
-export type ReportStoreOptions = { db: DatabaseSync, clock: Clock, home: string, log?: (line: string) => void }
+// currentRun reads a run as the runs table holds it now, so a run's ingest stores a post that Post it or the post button recorded on the run after it settled; left out, the run as handed to ingest is all there is
+export type ReportStoreOptions = { db: DatabaseSync, clock: Clock, home: string, currentRun?: (id: number) => Run | null, log?: (line: string) => void }
 
 // the table is the cache's own (src/cache.ts, version 24); this reads and writes it through the cache's handle
-export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStoreOptions): ReportStore => {
+export const openReportStore = ({ db, clock, home, currentRun = () => null, log = () => {} }: ReportStoreOptions): ReportStore => {
   const now = (): string => stamp(clock.now())
   const all = (sql: string, params: Record<string, SQLInputValue> = {}): Row[] => db.prepare(sql).all(params) as Row[]
   const get = (sql: string, params: Record<string, SQLInputValue> = {}): Row | undefined => db.prepare(sql).get(params) as Row | undefined
@@ -309,6 +310,16 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
     db.prepare(`UPDATE reports SET ${keys.map((key) => `${columnOf[key]} = $${key}`).join(', ')} WHERE id = $id`).run({ id, ...Object.fromEntries(keys.map((key) => [key, valueOf(report[key])])) })
   }
 
+  // what became of a run's review on GitHub as the final row stores it: what the worker posted, at the run's end, or else a post Post it or the post button recorded on the run since it settled, which can land while the report is still being read, at that post's step time
+  const postOf = (run: Run, review: ReviewResult, ingestedAt: string): { posted: Posted | null, postedAt: string | null, notPostedReason: string | null } => {
+    if (review.posted !== null) return { posted: review.posted, postedAt: stamp(run.finishedAt ?? ingestedAt), notPostedReason: review.notPostedReason }
+    const current = currentRun(run.id)
+    const later = current?.result?.schema === 'pit-crew/review-result@1' ? (current.result as ReviewResult).posted : null
+    if (later === null) return { posted: null, postedAt: null, notPostedReason: review.notPostedReason }
+    const step = current?.steps?.find((slot) => slot.step === 'post' && slot.state === 'done')?.at ?? null
+    return { posted: later, postedAt: step === null ? ingestedAt : stamp(step), notPostedReason: null }
+  }
+
   const ingestRun = async (run: Run, context: IngestContext): Promise<StoredReport[]> => {
     if (!storedCommands.includes(run.command)) return []
     const result = run.result as ReviewResult | FixResult | null
@@ -354,10 +365,11 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
         fallback: role?.fallback ?? false,
       })
       const review = fix ? null : result as ReviewResult
+      const post = review === null ? null : postOf(run, review, ingestedAt)
       const finalReport: NewReport = {
         ...shared, ...modelOf(finalRole), role: 'consolidator', slot: null, outcome: 'done', reviewedOid: reviewed,
         verdict: review?.verdict ?? null, findings: review?.findings ?? null, fixAttempts: review?.fixAttempts ?? null, ci: review?.ci ?? null,
-        postedForm: review?.posted?.form ?? null, postedUrl: review?.posted?.url ?? null, postedAt: review === null || review.posted === null ? null : stamp(run.finishedAt ?? ingestedAt), notPostedReason: review?.notPostedReason ?? null,
+        postedForm: post?.posted?.form ?? null, postedUrl: post?.posted?.url ?? null, postedAt: post?.postedAt ?? null, notPostedReason: post?.notPostedReason ?? null,
         fileName: final.name, fileMtime: final.mtime, bodyHash: reportHash(final.text), body: final.text, createdAt: final.mtime,
       }
       const ids: number[] = []

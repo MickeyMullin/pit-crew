@@ -9,6 +9,7 @@ import { githubTablesVersion, openCache, reportSweepQuery, schemaVersion } from 
 import type { Cache, Run } from '../src/cache.ts'
 import { createReportSweeper, lastScheduledSweep, maxStoredReportBytes, modelAccessOf, nextScheduledSweep, openReportStore, reportRetentionDays, reportSweepHour, sweepDue } from '../src/reportstore.ts'
 import type { IngestContext, PrFacts, ReportStore, StoredReport } from '../src/reportstore.ts'
+import { foldSteps, stepsOf } from '../src/launcher.ts'
 import { reportHash } from '../src/reports.ts'
 import { fixBody, fixModels, heads, reportCases, reportsRepo, reviewBody } from './fixtures/reports.ts'
 import type { ReportCase } from './fixtures/reports.ts'
@@ -48,7 +49,7 @@ const world = async (start = monday): Promise<World> => {
   const time = fakeTime(start)
   const cache = openCache({ path: ':memory:', clock: time.clock })
   const logs: string[] = []
-  const store = openReportStore({ db: cache.db, clock: time.clock, home, log: (line) => logs.push(line) })
+  const store = openReportStore({ db: cache.db, clock: time.clock, home, currentRun: cache.getRun, log: (line) => logs.push(line) })
   const facts = new Map<number, PrFacts>([
     [106, openFacts(false, reportCases.tandem.branch)],
     [107, openFacts(false, reportCases.degraded.branch)],
@@ -747,6 +748,32 @@ test('a post the post button makes later is recorded on the stored report: a run
     assert.equal(w.store.list(repo, 113)[0]?.postedForm, null)
     w.store.recordRowPost(repo, 113, reportHash(reportCases.byHand.files['PR-113.md']), { form: 'comment', url: 'https://github.com/octo-example/orbit/pull/113#issuecomment-1' })
     assert.equal(w.store.list(repo, 113)[0]?.postedForm, 'comment')
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a post Post it or the post button records on the run before its ingest has stored the report is on the stored report', async () => {
+  const w = await world()
+  try {
+    // the run as the launcher hands it to ingest, settled and not posted
+    const run = await w.finish(reportCases.degraded)
+    const url = 'https://github.com/octo-example/orbit/pull/107#pullrequestreview-8'
+    // the post lands while the report is still being read: on the run, and on no stored row yet
+    w.time.advance(30_000)
+    const postedAt = isoOf(w.time.clock.now())
+    assert.ok(run.result?.schema === 'pit-crew/review-result@1')
+    w.cache.updateRun(run.id, {
+      result: { ...run.result, posted: { form: 'approve', url }, notPostedReason: null },
+      steps: foldSteps(stepsOf(run), [{ at: postedAt, step: 'post', state: 'done', note: 'posted from Pit View' }]),
+    })
+    w.store.recordRunPost(run.id, { form: 'approve', url })
+    assert.deepEqual(w.store.list(repo, 107), [])
+    w.time.advance(30_000)
+    const stored = await w.store.ingestRun(run, w.context())
+    const [final] = finals(stored)
+    assert.deepEqual([final?.postedForm, final?.postedUrl, final?.postedAt, final?.notPostedReason], ['approve', url, postedAt, null])
+    assert.equal(drafts(stored)[0]?.postedForm, null)
   } finally {
     await w.cleanup()
   }

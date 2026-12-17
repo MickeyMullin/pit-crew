@@ -490,7 +490,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // what reached the notifier, a table of its own in the cache file too
   const notifications = openNotifications({ db: cache.db, clock, timers, log })
   // the stored reports, and their weekly sweep (section 10 of DESIGN.md, Report storage)
-  const reports = openReportStore({ db: cache.db, clock, home, log })
+  const reports = openReportStore({ db: cache.db, clock, home, currentRun: cache.getRun, log })
   const reportSweeper = createReportSweeper({ cache, clock, timeZone: options.timeZone, log })
   // what an ingest knows of a repository's PRs, read from the cache once per ingest: the open rows, the closed search with each PR's closing time, and a PR the cache still holds
   const reportContext = (repo: string): IngestContext => {
