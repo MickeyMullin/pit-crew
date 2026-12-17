@@ -1131,6 +1131,9 @@ export type Resumable = { runId: number, sessionId: string, runner: RunRunner, m
 
 export const isTandemRun = (args: readonly string[]): boolean => args.includes('--tandem')
 
+// the tandem forms an argument list carries that Pit View never runs: --tandem=<id>, --tandem=manual, and --tandem-secondary in any form are the tandem the owner types by hand, never a start of Pit View's, on any command
+export const foreignTandemFlags = (args: readonly string[]): string[] => args.filter((arg) => arg !== '--tandem' && /^--tandem(?:-secondary)?(?:=|$)/.test(arg))
+
 // fix-pr pushes to the PR's branch, so it is offered only on the viewer's own PRs, never a bot's
 export const offersFix = (pr: RawOpenPr, config: Config): boolean =>
   isMine(pr, config) && pr.author?.__typename !== 'Bot' && !isBotLogin(pr.author?.login, config)
@@ -4505,6 +4508,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     // a review in tandem's row is its consolidator's, so a start that names no runner takes the consolidator slot's, and one that names another is refused: the runner a caller asks for never changes who writes and posts the report
     // Pit View runs a tandem only as review-pr's conductor, so the flag on any other command is refused rather than left to the command's own launcher
     if (isTandemRun(plain.args) && plain.command !== 'review-pr') throw new LaunchError('tandemRunner', `a review in tandem is offered for review-pr alone, and ${plain.command} is not it`)
+    const foreign = foreignTandemFlags(plain.args)
+    if (foreign.length > 0) throw new LaunchError('tandemRunner', `Pit View runs a review in tandem only as review-pr --tandem, through its own conductor, so ${plain.command} with ${foreign.join(' ')} is not started`)
     const tandem = store.schema === null && plain.command === 'review-pr' && isTandemRun(plain.args)
     const consolidating = tandem ? resolveModels(config.models).slots.consolidator.runner : null
     const placed: StartRequest = consolidating !== null && plain.runner === undefined ? { ...plain, runner: consolidating } : plain

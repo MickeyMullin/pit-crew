@@ -3358,3 +3358,17 @@ test('a start may name retryOf, the degraded review in tandem it retries: a valu
     await h.cleanup()
   }
 })
+
+test('a sweep request that asks for a tandem, by any field, is refused at the server, and nothing is started', async () => {
+  const h = await setup({ config: { cloneDir: '~/dev/orbit' } })
+  try {
+    for (const body of [{ repo: scenario.repo, tandem: true }, { repo: scenario.repo, kind: 'tandem' }, { repo: scenario.repo, args: ['--tandem'] }, { repo: scenario.repo, tandem: 'codex' }]) {
+      const refused = await send(sweepsUrl(h), 'POST', body, { ...token(h), Origin: h.base })
+      assert.equal(refused.status, 400, JSON.stringify(body))
+      assert.match(String(refused.body.error), /^unknown field /, JSON.stringify(body))
+    }
+    assert.equal(h.launch.children.length, 0)
+  } finally {
+    await h.cleanup()
+  }
+})

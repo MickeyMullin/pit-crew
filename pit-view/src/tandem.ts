@@ -7,7 +7,7 @@ import type { AttemptEnd, AttemptRecord, Child, ChildExit, ConductorDeps, Conduc
 import type { ModelEntry, ModelRunner } from './models.ts'
 import { namesInText, normalizeForScan } from './models.ts'
 import { parseResult } from './launcher.ts'
-import type { Finding, NotPostedReason, Parsed, Posted, Priority, ReviewResult, StepName, StepState } from './launcher.ts'
+import type { NotPostedReason, Parsed, Posted, Priority, ReviewResult, StepName, StepState } from './launcher.ts'
 import type { Timers } from './poller.ts'
 import { reportHash } from './reports.ts'
 
@@ -52,11 +52,32 @@ export const validateDraft = (text: string | null, commit: string): DraftCheck =
 
 export type DraftFinding = { priority: Priority, summary: string }
 
-// a draft's findings, from its Findings headings (**[P1] Title**) in order: what a reviewer raised when its own result.json does not say
+// a draft's or a report's findings, from the headings of its ## Findings section (**[P1] Title**) in order, up to the next ## heading: what a reviewer raised, read from its draft itself, and what the consolidated report holds
 export const draftFindings = (text: string): DraftFinding[] => {
   const start = text.search(/^## Findings/m)
   if (start < 0) return []
-  return [...text.slice(start).matchAll(/^\*\*\[(P[0-3])\]\s+(.+?)\*\*\s*$/gm)].map((match) => ({ priority: match[1] as Priority, summary: match[2]!.trim() }))
+  const rest = text.slice(start).replace(/^## Findings[^\n]*\n?/, '')
+  const next = rest.search(/^## /m)
+  const section = next < 0 ? rest : rest.slice(0, next)
+  return [...section.matchAll(/^\*\*\[(P[0-3])\]\s+(.+?)\*\*\s*$/gm)].map((match) => ({ priority: match[1] as Priority, summary: match[2]!.trim() }))
+}
+
+// a list of findings in words, for a problem or a reason: P1 "Title", or none
+const findingWords = (findings: readonly DraftFinding[]): string => findings.length === 0 ? 'none' : listWords(findings.map((found) => `${found.priority} "${found.summary}"`))
+
+// whether two lists hold the same findings, each by its title (whitespace collapsed, in any case) and its priority, in any order and with the same count
+const sameFindings = (one: readonly DraftFinding[], other: readonly DraftFinding[]): boolean => {
+  const keys = (list: readonly DraftFinding[]): string[] => list.map((found) => `${found.priority} ${titleKey(found.summary)}`).sort()
+  const [a, b] = [keys(one), keys(other)]
+  return a.length === b.length && a.every((key, index) => key === b[index])
+}
+
+// why a result.json beside a draft does not list the draft's findings, or null when it lists exactly them (or there is no result.json): the draft is the source of a reviewer's findings, so a list that differs from it is an invalid output, never one that stands in for it
+export const resultDisagrees = (draft: string, result: Pick<ReviewResult, 'findings'> | null): string | null => {
+  if (result === null) return null
+  const drafted = draftFindings(draft)
+  if (sameFindings(drafted, result.findings)) return null
+  return `its result.json lists other findings than its draft: the draft raises ${findingWords(drafted)}, and the result.json lists ${findingWords(result.findings)}`
 }
 
 // the consolidation record the consolidator writes into its own folder (consolidator/consolidation.json, the one folder of the run's that a sandboxed runner may write besides the reports folder): every finding any draft raised, with the reviewer slot that raised it, its original and final priority, what became of it, and for a finding dropped or lowered, the code that refutes it. Pit View checks it; it is never posted
@@ -235,6 +256,42 @@ export const checkRecord = async (record: ConsolidationRecord, raised: readonly 
   return { record: { ...record, findings }, problems }
 }
 
+// where the consolidated report disagrees with the record (section 8 of DESIGN.md, Launching runs, Tandem, The record check), read from the report's own Findings headings: every finding the record keeps or reranks is in the report under its title at the record's final priority and nowhere lower, and the finding a merged one went into is in the report at the priority the record gives it, so a merge can neither drop a finding nor lower it unseen. The record given is the checked one, whose lowered priorities are put back. A finding the report holds that the record does not name, such as a point from the comments check, is the report's own
+export const reportDisagreements = (record: ConsolidationRecord, report: string): string[] => {
+  const shown = draftFindings(report)
+  const shownAt = (title: string): Priority[] => shown.filter((found) => titleKey(found.summary) === titleKey(title)).map((found) => found.priority)
+  const standing = record.findings.filter((entry) => (entry.disposition === 'kept' || entry.disposition === 'reranked') && entry.final !== null)
+  const problems: string[] = []
+  for (const entry of standing) {
+    const final = entry.final!
+    const priorities = shownAt(entry.summary)
+    const lower = priorities.filter((priority) => rank(priority) > rank(final))
+    if (priorities.length === 0) problems.push(`Reviewer ${entry.slot}'s ${final} "${entry.summary}" is ${entry.disposition} in the record, but the report does not hold it.`)
+    else if (!priorities.includes(final)) problems.push(`Reviewer ${entry.slot}'s "${entry.summary}" is ${final} in the record, but the report shows it as ${listWords(priorities)}.`)
+    else if (lower.length > 0) problems.push(`Reviewer ${entry.slot}'s "${entry.summary}" is ${final} in the record, but the report also shows it as ${listWords(lower)}.`)
+  }
+  for (const entry of record.findings) {
+    if (entry.disposition !== 'merged' || entry.mergedInto === null) continue
+    // a target that is not one finding of the record is the record check's problem already
+    const targets = standing.filter((candidate) => candidate !== entry && titleKey(candidate.summary) === titleKey(entry.mergedInto!))
+    if (targets.length !== 1) continue
+    const target = targets[0]!
+    const priorities = shownAt(target.summary)
+    if (priorities.length === 0) problems.push(`Reviewer ${entry.slot}'s ${entry.original} "${entry.summary}" was merged into "${target.summary}", which the report does not hold.`)
+    else if (!priorities.includes(target.final!)) problems.push(`Reviewer ${entry.slot}'s ${entry.original} "${entry.summary}" was merged into "${target.summary}", which the report shows as ${listWords(priorities)}, not ${target.final}.`)
+  }
+  return problems
+}
+
+// why the consolidator's result.json does not describe its report, or null when it lists exactly the report's findings with the verdict they give: the report is what posts, so a result that says otherwise (an approval beside a P1, say) is never what the run records
+export const resultReportDisagreement = (report: string, result: Pick<ReviewResult, 'findings' | 'verdict'>): string | null => {
+  const shown = draftFindings(report)
+  if (!sameFindings(shown, result.findings)) return `The result.json beside the report lists other findings than the report: the report holds ${findingWords(shown)}, and the result.json lists ${findingWords(result.findings)}.`
+  const verdict = shown.some((found) => rank(found.priority) <= rank('P2')) ? 'changesRequested' : 'clean'
+  if (result.verdict !== verdict) return `The result.json beside the report gives the verdict ${result.verdict ?? 'null'}, but the report's findings give ${verdict}.`
+  return null
+}
+
 export type PostDecision = { post: true } | { post: false, reason: NotPostedReason, note: string }
 
 // the reviewers by the labels the record, the drafts, and the drawer use for them (Reviewer 2, reviewer #2, or Reviewer two): never words a posted report may carry
@@ -244,7 +301,7 @@ const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/
 // text as the record scan compares it: entities decoded, Markdown markers and every other mark that is not a letter or a digit dropped, whitespace collapsed, in any case, so a reason is found however it is quoted, emphasized, or punctuated
 const scanWords = (text: string): string => ` ${normalizeForScan(text).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
 
-// where a posted body repeats the consolidation record, in words for a refusal, or null (section 8 of DESIGN.md, Launching runs, Tandem). The record never leaves Pit View, and the scan does not depend on the consolidator copying it exactly: it finds any reason of four words or more however it is punctuated or emphasized, a refutation's file and line (by its path or its file name, as file:line, file#Lline, or file line n) in the same paragraph as a disposition word (kept, merged, dropped, or reranked), a reviewer by its label, and the record's own heading, table, schema, or fields. A paraphrase that keeps none of these is not found
+// where a posted body repeats the consolidation record, in words for a refusal, or null (section 8 of DESIGN.md, Launching runs, Tandem, What the record scan finds). The scan does not depend on the consolidator copying the record exactly: it finds any reason of four words or more however it is punctuated or emphasized, a refutation's file and line (by its path or its file name, as file:line, file#Lline, or file line n) in the same paragraph as a disposition word (kept, merged, dropped, or reranked), a reviewer by its label, and the record's own heading, table, schema, or fields. A paraphrase that keeps none of these is not found, so the record's content restated in other words is not stopped here
 export const recordInText = (report: string, record: ConsolidationRecord | null): string | null => {
   if (reviewerLabel.test(normalizeForScan(report))) return 'it names a reviewer by its label'
   if (/pit-view\/consolidation@1|consolidation\s+record|"(?:disposition|mergedInto|refutation)"\s*:/i.test(report)) return 'it holds the consolidation record'
@@ -272,11 +329,13 @@ export const recordInText = (report: string, record: ConsolidationRecord | null)
 export type GateFacts = { degraded: boolean, record: ConsolidationRecord | null, problems: readonly string[] }
 export type GateRefusal = { reason: 'degraded' | 'reportRefused', note: string }
 
-// the one check before any post of a review in tandem's report, on every path that can send one to GitHub: the conductor's own post, Post it, the stored report's post button, a Retry's, and a scheduled run's (section 8 of DESIGN.md, Launching runs, Tandem). A degraded review never posts; a record that is missing or did not pass Pit View's check refuses the post; and so does a report that names any registry id or full slug, a model the run may start, a provider, a runner, a vendor, a term for AI, a review-mode word (tandem, consolidator, or degraded), a reviewer by its label, or anything of the consolidation record. Null when the report may go. No click overrides it
+// the one check before any post of a review in tandem's report, on every path that can send one to GitHub: the conductor's own post, Post it, the stored report's post button, a Retry's, and a scheduled run's (section 8 of DESIGN.md, Launching runs, Tandem). A degraded review never posts; a record that is missing or did not pass Pit View's check refuses the post, and so does a report that disagrees with the record (reportDisagreements); and so does a report that names any registry id or full slug, a model the run may start, a provider, a runner, a vendor, a term for AI, a review-mode word (tandem, consolidator, or degraded), a reviewer by its label, or anything of the consolidation record. Null when the report may go. No click overrides it
 export const postGate = (report: string, names: readonly ModelEntry[], facts: GateFacts): GateRefusal | null => {
   if (facts.degraded) return { reason: 'degraded', note: 'a reviewer is missing, so nothing is posted' }
   if (facts.record === null) return { reason: 'reportRefused', note: 'there is no consolidation record Pit View accepted: nothing is posted' }
   if (facts.problems.length > 0) return { reason: 'reportRefused', note: 'the consolidation record did not pass Pit View\'s check: nothing is posted' }
+  const disagreements = reportDisagreements(facts.record, report)
+  if (disagreements.length > 0) return { reason: 'reportRefused', note: `the report does not agree with the consolidation record: ${disagreements.join(' ').replace(/\.$/, '')}, so nothing is posted` }
   const hits = namesInText({ registry: [...names] }, report)
   if (hits.length > 0) return { reason: 'reportRefused', note: `the report names ${listWords(hits.map((hit) => `"${hit.term}"`))}: nothing is posted` }
   const leak = recordInText(report, facts.record)
@@ -567,7 +626,7 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
   }
   const running = plan.reviewers.filter((reviewer) => !reused.has(reviewer.slot))
 
-  // the reviewers: an attempt succeeds only with a clean exit (code 0, no signal) and a draft that exists and passes Pit View's draft checks (validateDraft)
+  // the reviewers: an attempt succeeds only with a clean exit (code 0, no signal), a draft that exists and passes Pit View's draft checks (validateDraft), and no result.json that lists other findings than the draft (resultDisagrees)
   const ran = await runStep(running.map((reviewer): StepRun<ChildLaunch> => ({
     key: `reviewer-${reviewer.slot}`,
     role: 'reviewer',
@@ -581,7 +640,10 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
     const text = await fs.read(draftOf(launch))
     if (text === null || text.trim() === '') return { ok: false, end: 'failed', detail: 'it wrote no draft' }
     const checked = validateDraft(text, plan.commit)
-    return checked.ok ? { ok: true } : { ok: false, end: 'invalid', detail: checked.reason }
+    if (!checked.ok) return { ok: false, end: 'invalid', detail: checked.reason }
+    // the draft is the source of the reviewer's findings: a result.json beside it that lists others is an invalid output, retried on the fallback as any other
+    const disagrees = resultDisagrees(text, await reviewResultIn(fs, launch.dir))
+    return disagrees === null ? { ok: true } : { ok: false, end: 'invalid', detail: disagrees }
   }))
   const reviewed = plan.reviewers.map((reviewer) => reused.get(reviewer.slot)?.outcome ?? ran[running.indexOf(reviewer)]!)
   for (const [index, outcome] of reviewed.entries()) {
@@ -634,15 +696,14 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
     record.problems = [`The consolidation record ${parsedRecord === null ? 'is missing' : `cannot be read: ${parsedRecord.error}`}.`]
   } else {
     record.record = recordPath
+    // each reviewer's findings come from its draft itself, the same parse for a draft it wrote now and one reused on a Retry, whatever other files lie beside it
     const raised: Raised[] = []
-    for (const outcome of surviving) {
-      const own = await reviewResultIn(fs, outcome.launch!.dir)
-      const findings: readonly (Finding | DraftFinding)[] = own !== null ? own.findings : draftFindings((await fs.read(draftOf(outcome.launch!))) ?? '')
-      raised.push({ slot: outcome.slot, findings: findings.map((found) => ({ priority: found.priority, summary: found.summary })) })
-    }
+    for (const outcome of surviving) raised.push({ slot: outcome.slot, findings: draftFindings((await fs.read(draftOf(outcome.launch!))) ?? '') })
     const checked = await checkRecord(parsedRecord.value, raised, deps.textAt)
     record.checked = checked.record
-    record.problems = checked.problems
+    // the record must agree with the report it describes, and the result.json with the report it sits beside
+    const described = resultReportDisagreement(report, merged)
+    record.problems = [...checked.problems, ...reportDisagreements(checked.record, report), ...(described === null ? [] : [described])]
   }
   await saveRecord()
   await event('writeReport', 'done')

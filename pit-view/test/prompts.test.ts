@@ -567,3 +567,18 @@ test('the wrappers and the docs list the conductor flags, and no other prompt ac
     for (const flag of ['--reviewer=', '--consolidate=', '--post-checked=']) assert.ok(!text.includes(flag), `${other} ${flag}`)
   }
 })
+
+test('a reviewer\'s result.json lists exactly its draft\'s findings, which Pit View reads from the draft itself', async () => {
+  const prompt = await read(conductorFile)
+  const reviewer = prompt.slice(prompt.indexOf('Reviewer (`--reviewer=<dir>@<sha>`):'), prompt.indexOf('Consolidator (`--consolidate=<run-dir>`):'))
+  assert.match(reviewer, /its `findings` exactly the draft's `## Findings` headings, each with the title and priority the draft gives it/)
+  assert.match(reviewer, /Pit View reads your findings from the draft itself, and a `result\.json` that lists other findings than the draft makes the draft unusable, as a draft that fails a check is\./)
+})
+
+test('the consolidated report holds each finding the record keeps or reranks under its summary at its final priority, and its result.json lists the report\'s own findings', async () => {
+  const prompt = await read(conductorFile)
+  const consolidator = prompt.slice(prompt.indexOf('Consolidator (`--consolidate=<run-dir>`):'), prompt.indexOf('Post (`--post-checked=<run-dir>`):'))
+  assert.match(consolidator, /The report agrees with the record\.\*\* Each finding the record keeps or reranks is in the report's `## Findings` with its `summary` as its heading \(`\*\*\[P1\] <summary>\*\*`\), at its `final` priority/)
+  assert.match(consolidator, /Pit View reads the report's Findings headings and stops the run for the owner when a finding the record keeps, reranks, or merges into is missing from the report or shown there at another priority, or when `result\.json` lists other findings than the report\./)
+  assert.match(consolidator, /write `result\.json` in your own folder with the report's path, the verdict, and the findings, exactly the report's own/)
+})

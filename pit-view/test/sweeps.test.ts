@@ -1592,3 +1592,18 @@ test('a queued sweep reads as waiting everywhere the view carries it, and Run sw
     cache.close()
   }
 })
+
+// a review in tandem is review-pr's alone (section 8 of DESIGN.md, Launching runs, Tandem): a sweep that asks for one is refused before anything is spawned or recorded
+test('a sweep start that asks for a tandem is refused as tandemRunner, with no process, no row, and no slot taken', async () => {
+  const h = await harness()
+  try {
+    for (const args of [[scenario.repo, '--parallel', '1', '--tandem'], [scenario.repo, '--tandem=codex', '--parallel', '1']]) {
+      await assert.rejects(h.launcher.start({ ...start(), args }), (error: unknown) => error instanceof LaunchError && error.code === 'tandemRunner' && error.message.includes('review-dependabot-sweep'), args.join(' '))
+    }
+    assert.equal(h.launch.children.length, 0)
+    assert.deepEqual(h.cache.allSweeps(), [])
+    assert.deepEqual(h.line.inFlight(), [])
+  } finally {
+    await h.cleanup()
+  }
+})

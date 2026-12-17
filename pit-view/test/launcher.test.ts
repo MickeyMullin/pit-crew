@@ -6809,6 +6809,26 @@ test('--tandem is refused on a Dependabot review, a stack review, a Fix session,
   }
 })
 
+test('a tandem in any other form (--tandem=<id>, --tandem=manual, or --tandem-secondary) is refused on every command, review-pr included, and nothing is spawned', async () => {
+  const h = await harness()
+  try {
+    const cases: [string, StartRequest][] = [
+      ['review-dependabot', request(114, { command: 'review-dependabot', args: ['114', '--tandem=codex'], label: 'Review', runner: 'claude' })],
+      ['review-stack', request(111, { command: 'review-stack', args: ['111', '--tandem=manual'], label: 'Review stack', runner: 'claude' })],
+      ['review-pr', request(106, { args: ['106', '--tandem=codex'], label: 'Review', runner: 'claude' })],
+      ['review-pr', request(106, { args: ['106', '--tandem-secondary'], label: 'Review', runner: 'claude' })],
+      ['fix-pr', request(104, { command: 'fix-pr', args: ['104', '--tandem-secondary=codex'], label: 'Fix session', runner: 'claude' })],
+    ]
+    for (const [command, asked] of cases) {
+      await assert.rejects(h.launcher.start(asked), (error: unknown) => error instanceof LaunchError && error.code === 'tandemRunner' && error.message.includes(command), asked.args.join(' '))
+    }
+    assert.equal(h.launch.children.length, 0)
+    assert.equal(h.cache.allRuns().length, 0)
+  } finally {
+    await h.cleanup()
+  }
+})
+
 test('a manual review in tandem takes exactly one review slot: at a cap of one the next review waits, and the slot opens when the conductor ends', async () => {
   const h = await harness({ config: { maxConcurrentReviews: 1 } })
   try {

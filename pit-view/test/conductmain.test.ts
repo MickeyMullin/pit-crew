@@ -174,3 +174,126 @@ test('Stop answers which groups outlived even SIGKILL, once its bound has passed
   const left = await stopGroups([21], { signal: () => {}, alive: () => true, sleep: async () => {} }, 1_000, 100)
   assert.deepEqual(left, [21])
 })
+
+test('Stop does not return while a group remains: it sends SIGKILL again and waits on past the launcher\'s ten seconds, and answers a group as left only after its final bound', async () => {
+  const sent: [number, string][] = []
+  // group 31 ignores SIGTERM and the first SIGKILL, and ends on a later one, twelve seconds after Stop
+  let clock = 0
+  let kills = 0
+  const alive = new Set([31])
+  const left = await stopGroups([31], {
+    signal: (pgid, name) => {
+      sent.push([pgid, name])
+      if (name === 'SIGKILL') kills += 1
+      if (name === 'SIGKILL' && clock >= 12_000) alive.delete(pgid)
+    },
+    alive: (pgid) => alive.has(pgid),
+    sleep: async (ms) => {
+      clock += ms
+    },
+  }, 5_000, 100)
+  assert.deepEqual(left, [])
+  assert.ok(kills >= 2, 'SIGKILL is sent again while the group remains')
+  assert.ok(clock >= 12_000, 'it waited until the group was gone')
+  // a group that never goes is answered as left once the final bound has passed, well after the launcher's own ten seconds
+  let waited = 0
+  const stubborn = await stopGroups([32], { signal: () => {}, alive: () => true, sleep: async (ms) => {
+    waited += ms
+  } }, 5_000, 100)
+  assert.deepEqual(stubborn, [32])
+  assert.ok(waited >= 30_000, `waited ${waited} ms`)
+})
+
+// many fake processes, each its own group: SIGTERM ends one that heeds it, SIGKILL ends any
+const fakeGroups = () => {
+  const requests: SpawnRequest[] = []
+  const running = new Map<number, { finish: (exit: Exit) => void, heedsTerm: boolean }>()
+  let nextPid = 500
+  let heed = (_request: SpawnRequest): boolean => true
+  const spawn = (request: SpawnRequest) => {
+    requests.push(request)
+    const pid = nextPid
+    nextPid += 1
+    let finish: (exit: Exit) => void = () => {}
+    const exited = new Promise<Exit>((resolveExit) => { finish = resolveExit })
+    running.set(pid, { finish, heedsTerm: heed(request) })
+    return { pid, stdin: null, exited }
+  }
+  const signal = (pid: number, name: 'SIGTERM' | 'SIGKILL'): void => {
+    const process = running.get(pid)
+    if (process === undefined || (name === 'SIGTERM' && !process.heedsTerm)) return
+    running.delete(pid)
+    process.finish({ code: null, signal: name, error: null })
+  }
+  return { spawn, requests, signal, alive: (pid: number) => running.has(pid), heeding: (rule: (request: SpawnRequest) => boolean) => { heed = rule } }
+}
+
+test('nothing starts after Stop: a reviewer that ends on SIGTERM gets no fallback while another holds the wait, and every group spawned is signaled', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const conductor = await import('../src/conductor.ts')
+    const { fakeTime } = await import('./helpers.ts')
+    const time = fakeTime('2026-12-01T10:00:00Z')
+    const fake = fakeGroups()
+    // Reviewer 2's process ignores SIGTERM and ends only on SIGKILL, so it holds Stop's wait open
+    fake.heeding((request) => !request.args.includes('Reviewer 2'))
+    const live = new Set<number>()
+    const sent: [number, string][] = []
+    const signal = (pid: number, name: 'SIGTERM' | 'SIGKILL'): void => {
+      sent.push([pid, name])
+      fake.signal(pid, name)
+    }
+    let stopping = false
+    const spawn = childSpawner(fake.spawn, systemTandemFs, signal, live, 5, fake.alive, () => stopping)
+    const launchOf = (label: string): ChildLaunch => launchIn(join(dir, label.replace(/ /g, '-')), { label, runner: 'codex', command: 'codex', args: [label], stdin: null })
+    const run = (slot: number) => ({ key: `reviewer-${slot}`, role: 'reviewer', slot, commit: 'abc1234', first: { launch: launchOf(`Reviewer ${slot}`), unavailable: null }, fallback: { launch: launchOf(`Reviewer ${slot} fallback`), unavailable: null } })
+    const step = conductor.runStep<ChildLaunch>([run(1), run(2)], {
+      clock: time.clock,
+      timers: time.timers,
+      spawn,
+      activity: async () => 0,
+      judge: async (_launch, exit) => exit.code === 0 ? { ok: true } : { ok: false, end: 'failed', detail: `it ended on ${exit.signal}` },
+      statusCheck: async () => 'working',
+      onEvent: () => {},
+      settings: { wakeMs: 30_000, timeoutMs: 30 * 60_000, stallMs: 5 * 60_000, killGraceMs: 10_000 },
+    })
+    assert.deepEqual(fake.requests.map((request) => request.args[0]), ['Reviewer 1', 'Reviewer 2'])
+    stopping = true
+    const left = await stopGroups(live, { signal, alive: fake.alive, sleep: (ms) => wait(Math.min(ms, 2)) }, 50, 5)
+    await wait(20)
+    // asked before the step is awaited: a fallback started after Stop would hold the step open
+    assert.deepEqual(fake.requests.map((request) => request.args[0]), ['Reviewer 1', 'Reviewer 2'], 'no fallback was started after Stop')
+    assert.deepEqual(left, [])
+    const outcomes = await step
+    assert.deepEqual(outcomes.map((outcome) => outcome.state), ['missing', 'missing'])
+    assert.match(outcomes[0]!.attempts[1]?.detail ?? '', /^cannot start: the run is stopping/)
+    // every group the job spawned was signaled, and none is left running
+    for (const pid of [500, 501]) assert.ok(sent.some(([signaled]) => signaled === pid), `group ${pid} was signaled`)
+    assert.deepEqual(sent, [[500, 'SIGTERM'], [501, 'SIGTERM'], [501, 'SIGKILL']])
+    assert.equal(fake.alive(500) || fake.alive(501), false)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('Stop reads the live set of groups at each signal, so a group that joins it after Stop began is signaled too', async () => {
+  const sent: [number, string][] = []
+  const groups = new Set([41])
+  const alive = new Set([41])
+  const left = await stopGroups(groups, {
+    signal: (pgid, name) => {
+      sent.push([pgid, name])
+      // group 41 ignores SIGTERM; a group 42 joins the set while Stop waits
+      if (pgid === 41 && name === 'SIGTERM') {
+        groups.add(42)
+        alive.add(42)
+      }
+      if (name === 'SIGKILL') alive.delete(pgid)
+    },
+    alive: (pgid) => alive.has(pgid),
+    sleep: async () => {},
+  }, 1_000, 100)
+  assert.deepEqual(left, [])
+  assert.ok(sent.some(([pgid]) => pgid === 42), 'the group that joined was signaled')
+  assert.equal(alive.size, 0)
+})

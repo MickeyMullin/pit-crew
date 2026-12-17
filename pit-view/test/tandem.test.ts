@@ -123,7 +123,7 @@ test('every finding any draft raised must be in the record', async () => {
   assert.deepEqual((await checkRecord(short, raisedBy2, files())).problems, ['Reviewer 2\'s P2 "Timeout is not configurable" is not in the record.'])
 })
 
-const plainReport = '## Summary\n\n- **P2**\n  - Timeout is not configurable (src/config.ts)\n'
+const plainReport = '## Summary\n\n- **P2**\n  - Timeout is not configurable (src/config.ts)\n\n## Findings\n\n**[P2] Timeout is not configurable**\n'
 const scanNames: ModelEntry[] = [...builtInRegistry, { id: 'acme-coder', runner: 'hermes', provider: 'openrouter', model: 'acme/coder-large' }]
 
 // a record Pit View accepted, with nothing dropped
@@ -288,4 +288,20 @@ test('a refutation\'s quote is parsed with the rest of the record', () => {
   const written = record([finding({ disposition: 'dropped', final: null, refutation: sound })])
   assert.deepEqual(parseRecord(JSON.stringify(written)), { ok: true, value: written })
   assert.equal(parseRecord(JSON.stringify(record([finding({ disposition: 'dropped', final: null, refutation: { ...sound, quote: 7 as never } })]))).ok, false)
+})
+
+// the record agrees with the report on every path that can post it: the one check before any post reads the report's own Findings headings against the record it was given
+const findingsReport = (findings: string[]): string => ['Reviewed commit: `feature/retry` @ `abc1234`', '', '## Summary', '', '## Findings', '', ...findings.map((found) => `**[${found.slice(0, 2)}] ${found.slice(3)}**\n\nExplanation.\n`)].join('\n')
+const keptP1 = record([finding({ slot: 1, summary: 'Retry loop never backs off', original: 'P1', final: 'P1' })])
+
+test('the check before any post refuses a report that omits a finding the record keeps, or shows it at a lower priority, and passes one that agrees', () => {
+  const facts = { degraded: false, record: keptP1, problems: [] }
+  assert.equal(postGate(findingsReport(['P1 Retry loop never backs off']), scanNames, facts), null)
+  // a finding the report holds that the record does not name, such as a point from the comments, is the report's own
+  assert.equal(postGate(findingsReport(['P1 Retry loop never backs off', 'P2 A comment not addressed']), scanNames, facts), null)
+  for (const report of [findingsReport([]), findingsReport(['P3 Retry loop never backs off']), findingsReport(['P1 Retry loop never backs off', 'P3 Retry loop never backs off'])]) {
+    const refused = postGate(report, scanNames, facts)
+    assert.equal(refused?.reason, 'reportRefused', report)
+    assert.match(refused?.note ?? '', /^the report does not agree with the consolidation record: Reviewer 1's/, report)
+  }
 })
