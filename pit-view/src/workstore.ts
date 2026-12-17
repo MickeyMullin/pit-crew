@@ -1,0 +1,203 @@
+// src/workstore.ts
+import { closeSync, fsyncSync, mkdirSync, openSync, statSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+// a change from one version of the work store to the next: SQL that only adds (tables, indexes, and columns), or a function, which may also fill in what it added. Either way the migration is rolled back unless everything that was there before it still is, unchanged
+export type Migration = { from: number, to: number } & ({ sql: string, run?: never } | { run: (db: DatabaseSync) => void, sql?: never })
+
+export type WorkStore = { db: DatabaseSync, path: string, close: () => void }
+
+export type WorkStoreOptions = {
+  stateDir: string
+  migrations?: readonly Migration[]
+  // writes a consistent copy of the open database into the empty file at path
+  copyDatabase?: (db: DatabaseSync, path: string) => void
+}
+
+export class WorkStoreError extends Error {}
+
+// add one entry per version, in order; never edit or remove one that has shipped
+const migrationList: readonly Migration[] = []
+
+export const schemaVersion = 1 + migrationList.length
+
+export const workStoreFile = (stateDir: string): string => join(stateDir, 'work.sqlite')
+
+// version 1; a later change to these tables is a migration, never an edit here. The columns of each unique constraint are NOT NULL because SQLite counts every NULL as distinct, and a NOT NULL cannot be added later without rewriting the table
+const tables = [
+  'CREATE TABLE work_items (dispatch_id INTEGER PRIMARY KEY, repo TEXT, title TEXT, ticket_key TEXT, dispatch_status TEXT, kind TEXT, parent_id INTEGER, ready INTEGER, blockers TEXT, updated_at TEXT, fetched_at TEXT)',
+  'CREATE TABLE links (id INTEGER PRIMARY KEY, dispatch_id INTEGER NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, origin TEXT, created_at TEXT, removed_at TEXT, UNIQUE (dispatch_id, kind, ref))',
+  'CREATE TABLE sessions (key TEXT PRIMARY KEY, provider TEXT, session_id TEXT, origin TEXT, entrypoint TEXT, cwd TEXT, repo TEXT, branch TEXT, title TEXT, pr_numbers TEXT, parent_key TEXT, run_id INTEGER, first_at TEXT, last_at TEXT, file_path TEXT, file_size INTEGER, file_mtime TEXT, scan_offset INTEGER)',
+  'CREATE TABLE handoffs (id INTEGER PRIMARY KEY, repo TEXT, pr_number INTEGER, dispatch_id INTEGER, head_sha TEXT, session_key TEXT, kind TEXT, path TEXT, sha256 TEXT, created_at TEXT)',
+  'CREATE TABLE attention (id INTEGER PRIMARY KEY, repo TEXT NOT NULL, pr_number INTEGER NOT NULL, kind TEXT NOT NULL, head_sha TEXT NOT NULL, source_ref TEXT NOT NULL DEFAULT \'\', state TEXT, round INTEGER, mode TEXT, run_id INTEGER, session_key TEXT, note TEXT, created_at TEXT, updated_at TEXT, UNIQUE (repo, pr_number, kind, head_sha, source_ref))',
+  'CREATE TABLE intake_batches (id INTEGER PRIMARY KEY, source_kind TEXT NOT NULL, source_id TEXT NOT NULL, title TEXT, url TEXT, window_from TEXT, window_to TEXT, received_at TEXT, actor TEXT, payload_sha TEXT NOT NULL, payload TEXT, UNIQUE (source_kind, source_id, payload_sha))',
+  'CREATE TABLE register (number INTEGER PRIMARY KEY AUTOINCREMENT, source_kind TEXT NOT NULL, ext_key TEXT NOT NULL, text TEXT, owner TEXT, asked_by TEXT, due TEXT, status TEXT, verdict TEXT, evidence TEXT, source_url TEXT, first_batch INTEGER, last_batch INTEGER, dismissed_at TEXT, UNIQUE (source_kind, ext_key))',
+  'CREATE TABLE today (batch_id INTEGER, rank INTEGER, number INTEGER, why TEXT)',
+  'CREATE TABLE tickets (key TEXT PRIMARY KEY, summary TEXT, status TEXT, status_category TEXT, assignee TEXT, parent_key TEXT, url TEXT, updated TEXT, fetched_at TEXT, source TEXT)',
+]
+
+// the statements a SQL migration may hold. The split is on every semicolon, so one inside a string or a comment refuses the migration rather than hiding a statement
+const additive = /^(create\s+table|create\s+(unique\s+)?index|alter\s+table\s+\S+\s+add)\s/i
+
+const checkMigrations = (migrations: readonly Migration[]): void => {
+  migrations.forEach(({ from, to, sql }, index) => {
+    if (from !== index + 1 || to !== from + 1) throw new WorkStoreError(`work store migration ${from} to ${to} is out of order: migration ${index + 1} must go from version ${index + 1} to ${index + 2}`)
+    for (const statement of (sql ?? '').split(';').map((part) => part.trim()).filter((part) => part !== '')) {
+      if (!additive.test(statement)) throw new WorkStoreError(`work store migration ${from} to ${to} may only add tables, columns, and indexes, not: ${statement}`)
+    }
+  })
+}
+
+const quoted = (name: string): string => `"${name.replaceAll('"', '""')}"`
+
+type Shape = { facts: Set<string>, columns: Map<string, string[]> }
+
+// every table, column, index, and AUTOINCREMENT counter the file holds
+const shapeOf = (db: DatabaseSync): Shape => {
+  const facts = new Set<string>()
+  const columns = new Map<string, string[]>()
+  for (const { type, name, sql } of db.prepare('SELECT type, name, sql FROM sqlite_master').all()) {
+    if (type === 'index') facts.add(`index ${String(name)} ${String(sql)}`)
+    if (type !== 'table') continue
+    if (name === 'sqlite_sequence') {
+      for (const row of db.prepare('SELECT name, seq FROM sqlite_sequence').all()) facts.add(`sequence ${JSON.stringify(row)}`)
+      continue
+    }
+    const table = String(name)
+    facts.add(`table ${table}`)
+    if (/\bautoincrement\b/i.test(String(sql))) facts.add(`autoincrement ${table}`)
+    const found = db.prepare(`PRAGMA table_info(${quoted(table)})`).all()
+    columns.set(table, found.map((column) => String(column.name)))
+    for (const column of found) facts.add(`column ${table} ${JSON.stringify([column.name, column.type, column.notnull, column.dflt_value, column.pk])}`)
+  }
+  return { facts, columns }
+}
+
+// the rows of the given tables, read through the given columns only, in an order of their own
+const rowsOf = (db: DatabaseSync, columns: Shape['columns']): string => JSON.stringify([...columns].map(([table, names]) => {
+  const statement = db.prepare(`SELECT ${names.map(quoted).join(', ')} FROM ${quoted(table)}`)
+  statement.setReadBigInts(true)
+  return [table, statement.all().map((row) => JSON.stringify(row, (_key, value: unknown) => typeof value === 'bigint' ? String(value) : value)).sort()]
+}))
+
+const applyMigration = (db: DatabaseSync, { from, to, sql, run }: Migration): void => {
+  const before = shapeOf(db)
+  const rows = rowsOf(db, before.columns)
+  if (sql === undefined) run(db)
+  else db.exec(sql)
+  const after = shapeOf(db).facts
+  const lost = [...before.facts].find((fact) => !after.has(fact))
+  if (lost !== undefined) throw new WorkStoreError(`work store migration ${from} to ${to} would lose ${lost}`)
+  if (rowsOf(db, before.columns) !== rows) throw new WorkStoreError(`work store migration ${from} to ${to} would change rows that were there before it`)
+}
+
+const transaction = (db: DatabaseSync, work: () => void): void => {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    work()
+    db.exec('COMMIT')
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+const sync = (path: string): void => {
+  const handle = openSync(path, 'r')
+  try {
+    fsyncSync(handle)
+  } finally {
+    closeSync(handle)
+  }
+}
+
+// creates an empty file of mode 0600, or returns false when one is already there
+const createPrivate = (path: string): boolean => {
+  try {
+    closeSync(openSync(path, 'wx', 0o600))
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
+    throw error
+  }
+}
+
+const vacuumInto = (db: DatabaseSync, path: string): void => {
+  db.prepare('VACUUM INTO ?').run(path)
+}
+
+// a copy of the database as it stands at the version being left, under a name no earlier backup has, on disk before this returns
+const backUp = (db: DatabaseSync, stateDir: string, version: number, copy: NonNullable<WorkStoreOptions['copyDatabase']>): void => {
+  const name = (attempt: number): string => `${workStoreFile(stateDir)}.pre-v${version}${attempt === 1 ? '' : `-${attempt}`}.bak`
+  let attempt = 1
+  while (!createPrivate(name(attempt))) attempt++
+  const path = name(attempt)
+  try {
+    copy(db, path)
+    sync(path)
+    sync(stateDir)
+  } catch (error) {
+    // only the file this call made
+    unlinkSync(path)
+    throw error
+  }
+}
+
+// the file's version, 0 for an empty one. Refuses, having written nothing, a later version and a database that has tables but no version, which is some other database
+const versionOf = (db: DatabaseSync, path: string, target: number): number => {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version)
+  if (version > target) throw new WorkStoreError(`${path} is a work store of version ${version}, and this Pit View reads version ${target} or earlier; run the newer Pit View`)
+  if (version === 0 && db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get() !== undefined) throw new WorkStoreError(`${path} is a database that is not a work store`)
+  return version
+}
+
+// opens <stateDir>/work.sqlite, the durable data that the cache's rebuilds never touch, creating or migrating it first. The version is kept in the file's user_version
+export const openWorkStore = ({ stateDir, migrations = migrationList, copyDatabase = vacuumInto }: WorkStoreOptions): WorkStore => {
+  checkMigrations(migrations)
+  const target = 1 + migrations.length
+  const path = workStoreFile(stateDir)
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 })
+  // SQLite gives its -wal and -shm files the mode of the database file, and would create the database itself as 0644
+  if (!createPrivate(path)) {
+    const { size } = statSync(path)
+    // SQLite can take a file shorter than its header for an empty database and write over it
+    if (size > 0 && size < 100) throw new WorkStoreError(`${path} is not a SQLite database`)
+  }
+  const db = new DatabaseSync(path, { timeout: 5000 })
+  try {
+    let version = versionOf(db, path, target)
+    db.exec('PRAGMA journal_mode = WAL')
+    db.exec('PRAGMA synchronous = FULL')
+    while (version < target) {
+      if (version > 0) backUp(db, stateDir, version, copyDatabase)
+      // read again under the write lock: another process may have created or migrated the file meanwhile
+      transaction(db, () => {
+        const found = versionOf(db, path, target)
+        if (found !== version) return
+        if (found === 0) {
+          for (const statement of tables) db.exec(statement)
+          for (const migration of migrations) applyMigration(db, migration)
+          db.exec(`PRAGMA user_version = ${target}`)
+        } else {
+          applyMigration(db, migrations[found - 1]!)
+          db.exec(`PRAGMA user_version = ${found + 1}`)
+        }
+      })
+      version = versionOf(db, path, target)
+    }
+  } catch (error) {
+    db.close()
+    if ((error as { errcode?: number }).errcode === 26) throw new WorkStoreError(`${path} is not a SQLite database`)
+    throw error
+  }
+  return {
+    db,
+    path,
+    close: () => {
+      // leaves the whole database in work.sqlite, even while another connection keeps the WAL file in place
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+      db.close()
+    },
+  }
+}

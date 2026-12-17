@@ -12,6 +12,8 @@ import { dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ActionError, createActions, createUpdateWatch } from './actions.ts'
 import type { ActionErrorCode } from './actions.ts'
+import { admitBearer, bearerNotTaken, bearerOf, catalogOf, compileRoutes, frontDoor, pageActor, routeTable } from './api.ts'
+import type { Actor, CompiledRoute, ExtraRoute, Handler, RouteEntry, RouteId } from './api.ts'
 import { createScheduler } from './autoreview.ts'
 import type { Scheduler } from './autoreview.ts'
 import { logDaysOf, openAutoReviewLog } from './autoreviewlog.ts'
@@ -50,6 +52,7 @@ import { clearCookie, createSignIn, githubEndpoints, loopbackNames, openLoopback
 import type { OAuthEndpoints } from './signin.ts'
 import { createSweepMemory, sweepRequest, sweepView } from './sweeps.ts'
 import type { SweepMemory } from './sweeps.ts'
+import { createTokenStore, tokensFileName } from './tokens.ts'
 import type { Run, Session, Sweep } from './cache.ts'
 
 export const defaultPort = 4791
@@ -125,6 +128,10 @@ export type ServerOptions = {
   removeRevocationMarker?: (path: string) => Promise<void>
   // false runs the scheduler without the auto-review log, so a test can show the log changes nothing it decides; on when absent
   autoReviewLog?: boolean
+  // what GET /api names as the version; package.json's when absent
+  version?: string
+  // routes a test adds after the real table, with their handlers, to show the bearer rules on a route no real entry has yet; never set outside tests
+  extraRoutes?: readonly ExtraRoute[]
 }
 
 export type PitServer = {
@@ -398,11 +405,17 @@ const listen = (server: ReturnType<typeof createServer>, port: number): Promise<
     server.listen(port, host)
   })
 
-// signedIn is the login of the request's session through the proxy, and null on open loopback, which has none
-type Route = { method: string, pattern: RegExp, handle: (req: IncomingMessage, res: ServerResponse, url: URL, match: RegExpExecArray, signedIn: string | null) => Promise<void> | void }
+// the version GET /api names, read from package.json beside src/
+export const packageVersion = async (): Promise<string> => {
+  const text = await readFile(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')
+  return (JSON.parse(text) as { version: string }).version
+}
 
 export const startServer = async (options: ServerOptions): Promise<PitServer> => {
   const { home, runner, clock, timers, log } = options
+  // the one table the server dispatches from (section 17 of DESIGN.md), checked before anything starts: a route that writes to GitHub and takes a token is refused here
+  const table: CompiledRoute[] = compileRoutes([...routeTable, ...(options.extraRoutes ?? []).map((route) => route.entry)])
+  const version = options.version ?? await packageVersion()
   const token = options.token ?? randomBytes(32).toString('base64url')
   const keepaliveMs = options.keepaliveMs ?? 30_000
   const publicDir = resolve(options.publicDir)
@@ -420,6 +433,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     return hermesNow
   }
   await readHermes()
+  // bearer tokens: tokens.json beside oauth.json, read through the same guarded open, and only when a request carries a bearer token
+  const tokensPath = join(dirname(options.configPath), tokensFileName)
+  const tokens = createTokenStore({ path: tokensPath, shown: tildePath(tokensPath, home), log })
   // sign-in through the proxy reads its two files from the config file's own folder, at every use
   const signIn = createSignIn({ dir: dirname(options.configPath), stateDir: options.stateDir, ...(options.writeSigningKey === undefined ? {} : { writeKey: options.writeSigningKey }), ...(options.removeRevocationMarker === undefined ? {} : { removeMarker: options.removeRevocationMarker }), home, clock, endpoints: options.oauthEndpoints ?? githubEndpoints, log })
 
@@ -772,12 +788,12 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     json(res, 200, await poller.fetchNew())
   }
 
-  // run writes need the token from a page this start served, besides the Host and Origin checks
+  // run writes need the token from a page this start served, besides the Host and Origin checks; the dispatcher runs this for every entry whose page rule names the token
   const requireToken = (req: IncomingMessage): void => {
     if (!tokenMatches(req.headers[tokenHeader], token)) throw new HttpError(403, 'missing or wrong Pit View token; reload the page')
   }
 
-  // direct actions are the first GitHub writes, so they also need an Origin header: a request with none is refused, where the run writes accept one (the global check refuses a foreign one)
+  // direct actions are the first GitHub writes, so they also need an Origin header: a request with none is refused, where the run writes accept one (the global check refuses a foreign one); the dispatcher runs this for every entry whose page rule names the Origin
   const requireOrigin = (req: IncomingMessage): void => {
     if (req.headers.origin === undefined) throw new HttpError(403, 'missing Origin header; use the Pit View page')
   }
@@ -809,7 +825,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // a start from the drawer (section 8 of DESIGN.md): the row's default run, the same review in tandem, a review of its stack, or a relevancy check or a fix session on the viewer's own PR, with the configured runner or the one asked for
   const startRun = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
-    requireToken(req)
     const number = prNumber(raw)
     const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "standingInstructions": "the standing instructions the confirmation showed", "extraInstructions": "special instructions", "jump": true | false, "freshSession": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" }, "retryOf": 12 }'
     const length = Number(req.headers['content-length'] ?? 0)
@@ -962,8 +977,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // a direct action on the viewer's own PR (section 9 of DESIGN.md); answers once gh has finished, while the PR's refresh runs on and its row arrives as a patch
   const prAction = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
-    requireOrigin(req)
-    requireToken(req)
     const number = prNumber(raw)
     const body = await readJson(req)
     try {
@@ -1049,7 +1062,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // the Dependabot sweep (section 8 of DESIGN.md, Sweeps): the repository's sweep, started with the same token, Host, Origin, and content-type rules as a run; the body may name the runner, the repository, and the viewer, the last two as the confirmation showed them, and nothing else
   const startSweep = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    requireToken(req)
     const usage = 'send { "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login" } or no body'
     const length = Number(req.headers['content-length'] ?? 0)
     const body = length > 0 || req.headers['transfer-encoding'] !== undefined ? await readJson(req) : {}
@@ -1079,7 +1091,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // identical to a run's stop; a sweep has ids of its own, so it has a path of its own
   const stopSweep = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
-    requireToken(req)
     if (!/^[1-9]\d{0,9}$/.test(raw)) throw new HttpError(400, 'the sweep id must be a positive integer')
     await noBody(req)
     try {
@@ -1090,7 +1101,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   }
 
   const stopRun = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
-    requireToken(req)
     if (!/^[1-9]\d{0,9}$/.test(raw)) throw new HttpError(400, 'the run id must be a positive integer')
     await noBody(req)
     try {
@@ -1102,7 +1112,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // the owner's re-read of a failed or waiting run (section 8 of DESIGN.md, Re-reading a result): it replaces a recorded failure, so it carries what its confirmation showed, like a write, and the server refuses with 409 and reads nothing when any of it differs from what is in effect now
   const rereadRun = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
-    requireToken(req)
     if (!/^[1-9]\d{0,9}$/.test(raw)) throw new HttpError(400, 'the run id must be a positive integer')
     const usage = 'send { "repo": "owner/name", "viewer": "login", "number": 106, "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, all five as the confirmation showed them'
     const body = await readJson(req)
@@ -1132,8 +1141,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // Post it (section 8 of DESIGN.md, Launching runs, Blocked post): a GitHub write, so it takes a direct action's Origin and token, and what its confirmation showed comes back whole
   const postRun = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
-    requireOrigin(req)
-    requireToken(req)
     if (!/^[1-9]\d{0,9}$/.test(raw)) throw new HttpError(400, 'the run id must be a positive integer')
     const body = await readJson(req)
     try {
@@ -1146,8 +1153,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // the post button on a sweep row (section 10 of DESIGN.md, Posting): a GitHub write, so it takes a direct action's Origin and token, and what its confirmation showed comes back whole
   const postSweep = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
-    requireOrigin(req)
-    requireToken(req)
     if (!/^[1-9]\d{0,9}$/.test(raw)) throw new HttpError(400, 'the sweep id must be a positive integer')
     const body = await readJson(req)
     try {
@@ -1167,8 +1172,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   }
 
   const putConfig = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    requireOrigin(req)
-    requireToken(req)
     const body = await readJson(req)
     let saved: Config
     try {
@@ -1206,8 +1209,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // Run now: one tick at once, inside or outside active hours, as long as auto-review is on; its checks still apply, and what it did reads from the tick's row
   const runNow = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    requireOrigin(req)
-    requireToken(req)
     await noBody(req)
     const answer = scheduler.runNow()
     if (answer === null) throw new HttpError(409, 'auto-review is off; turn it on in Settings first')
@@ -1323,56 +1324,66 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     res.end(body)
   }
 
-  const routes: Route[] = [
-    { method: 'GET', pattern: /^\/api\/view$/, handle: async (_req, res) => json(res, 200, await poller.view()) },
-    { method: 'GET', pattern: /^\/api\/events$/, handle: (req, res, url, _match, signedIn) => events(req, res, url, signedIn) },
-    { method: 'POST', pattern: /^\/api\/clients\/([^/]+)$/, handle: (req, res, _url, match) => updateClient(req, res, match[1] ?? '') },
-    { method: 'POST', pattern: /^\/api\/refresh$/, handle: (_req, res) => json(res, 200, poller.refresh('manual')) },
-    { method: 'POST', pattern: /^\/api\/prs\/new$/, handle: (req, res) => fetchNew(req, res) },
-    { method: 'POST', pattern: /^\/api\/prs\/([^/]+)\/refresh$/, handle: (req, res, _url, match) => refreshPr(req, res, match[1] ?? '') },
-    { method: 'POST', pattern: /^\/api\/prs\/([^/]+)\/actions$/, handle: (req, res, _url, match) => prAction(req, res, match[1] ?? '') },
-    { method: 'POST', pattern: /^\/api\/prs\/([^/]+)\/runs$/, handle: (req, res, _url, match) => startRun(req, res, match[1] ?? '') },
+  // every route's handler, registered by the id of its entry in the table (src/api.ts); the types make an entry without a handler, or a handler without an entry, an error
+  const handlers: Record<RouteId, Handler> = {
+    frontDoor: (_req, res) => json(res, 200, frontDoor(version)),
+    routes: (_req, res) => json(res, 200, catalogOf(table)),
+    view: async (_req, res) => json(res, 200, await poller.view()),
+    events: (req, res, url, _match, { signedIn }) => events(req, res, url, signedIn),
+    clientState: (req, res, _url, match) => updateClient(req, res, match[1] ?? ''),
+    refresh: (_req, res) => json(res, 200, poller.refresh('manual')),
+    getNew: (req, res) => fetchNew(req, res),
+    prRefresh: (req, res, _url, match) => refreshPr(req, res, match[1] ?? ''),
+    prAction: (req, res, _url, match) => prAction(req, res, match[1] ?? ''),
+    runStart: (req, res, _url, match) => startRun(req, res, match[1] ?? ''),
     // a review in tandem's run carries its consolidation record, so the drawer can show it
-    { method: 'GET', pattern: /^\/api\/prs\/([^/]+)\/runs$/, handle: async (_req, res, _url, match) => json(res, 200, await Promise.all(cache.runsFor(effective().repo, prNumber(match[1] ?? '')).map(async (run) => {
+    runList: async (_req, res, _url, match) => json(res, 200, await Promise.all(cache.runsFor(effective().repo, prNumber(match[1] ?? '')).map(async (run) => {
       const record = await reports.runConsolidation(run)
       return record === null ? runView(run) : { ...runView(run), consolidation: record }
-    }))) },
-    { method: 'GET', pattern: /^\/api\/prs\/([^/]+)\/reports$/, handle: (_req, res, _url, match) => listReportsFor(res, match[1] ?? '') },
-    { method: 'GET', pattern: /^\/api\/prs\/([^/]+)\/last$/, handle: (_req, res, _url, match) => serveLast(res, match[1] ?? '') },
-    { method: 'GET', pattern: /^\/api\/closed$/, handle: (_req, res, url) => serveClosed(res, url) },
-    { method: 'GET', pattern: /^\/api\/reports\/([^/]+)$/, handle: (_req, res, _url, match) => serveReport(res, match[1] ?? '') },
-    { method: 'POST', pattern: /^\/api\/runs\/([^/]+)\/stop$/, handle: (req, res, _url, match) => stopRun(req, res, match[1] ?? '') },
-    { method: 'POST', pattern: /^\/api\/runs\/([^/]+)\/reread$/, handle: (req, res, _url, match) => rereadRun(req, res, match[1] ?? '') },
-    { method: 'POST', pattern: /^\/api\/runs\/([^/]+)\/post$/, handle: (req, res, _url, match) => postRun(req, res, match[1] ?? '') },
-    { method: 'POST', pattern: /^\/api\/sweeps$/, handle: (req, res) => startSweep(req, res) },
-    { method: 'GET', pattern: /^\/api\/sweeps$/, handle: (_req, res) => json(res, 200, sweeps.list(effective().repo)) },
-    { method: 'POST', pattern: /^\/api\/sweeps\/([^/]+)\/stop$/, handle: (req, res, _url, match) => stopSweep(req, res, match[1] ?? '') },
-    { method: 'POST', pattern: /^\/api\/sweeps\/([^/]+)\/post$/, handle: (req, res, _url, match) => postSweep(req, res, match[1] ?? '') },
-    { method: 'GET', pattern: /^\/api\/auto-review\/ticks$/, handle: (_req, res) => json(res, 200, cache.ticksFor(effective().repo, 50)) },
+    }))),
+    reportList: (_req, res, _url, match) => listReportsFor(res, match[1] ?? ''),
+    prLast: (_req, res, _url, match) => serveLast(res, match[1] ?? ''),
+    closed: (_req, res, url) => serveClosed(res, url),
+    report: (_req, res, _url, match) => serveReport(res, match[1] ?? ''),
+    runStop: (req, res, _url, match) => stopRun(req, res, match[1] ?? ''),
+    runReread: (req, res, _url, match) => rereadRun(req, res, match[1] ?? ''),
+    runPost: (req, res, _url, match) => postRun(req, res, match[1] ?? ''),
+    sweepStart: (req, res) => startSweep(req, res),
+    sweepList: (_req, res) => json(res, 200, sweeps.list(effective().repo)),
+    sweepStop: (req, res, _url, match) => stopSweep(req, res, match[1] ?? ''),
+    sweepPost: (req, res, _url, match) => postSweep(req, res, match[1] ?? ''),
+    ticks: (_req, res) => json(res, 200, cache.ticksFor(effective().repo, 50)),
     // the auto-review log of the repository in effect, newest first, within the days it keeps; a read, no token
-    { method: 'GET', pattern: /^\/api\/auto-review\/log$/, handle: (_req, res) => {
+    autoReviewLog: (_req, res) => {
       const days = logDaysOf(effective())
       json(res, 200, { days, entries: autoLog?.list(effective().repo, days) ?? [] })
-    } },
+    },
     // the notifications of the repository in effect, newest first, within the days kept; a read, no token
-    { method: 'GET', pattern: /^\/api\/notifications$/, handle: (_req, res) => json(res, 200, { repo: effective().repo, days: notificationDays, lastId: notifications.lastId(), entries: notifications.list(effective().repo) }) },
-    { method: 'POST', pattern: /^\/api\/auto-review\/run$/, handle: (req, res) => runNow(req, res) },
+    notifications: (_req, res) => json(res, 200, { repo: effective().repo, days: notificationDays, lastId: notifications.lastId(), entries: notifications.list(effective().repo) }),
+    runNow: (req, res) => runNow(req, res),
     // the effective model registry and slots, read-only, for the Settings page (section 1 of DESIGN.md, Configuration)
-    { method: 'GET', pattern: /^\/api\/models$/, handle: async (_req, res) => {
+    models: async (_req, res) => {
       const hermes = await readHermes()
       json(res, 200, { ...modelsView(effective().models), hermes, starts: slotStartsView(effective(), hermes) })
-    } },
-    { method: 'GET', pattern: /^\/api\/instance$/, handle: async (_req, res) => json(res, 200, { name: options.instance ?? '', configPath: tildePath(options.configPath, home), pid: process.pid, loginAgent: { installed: await options.launch.fs.exists(loginAgentFile(home)) } }) },
-    { method: 'GET', pattern: /^\/api\/openrouter-key$/, handle: async (_req, res) => {
+    },
+    instance: async (_req, res) => json(res, 200, { name: options.instance ?? '', configPath: tildePath(options.configPath, home), pid: process.pid, loginAgent: { installed: await options.launch.fs.exists(loginAgentFile(home)) } }),
+    openRouterKey: async (_req, res) => {
       await readHermes()
       json(res, 200, await keyView())
-    } },
-    { method: 'GET', pattern: /^\/api\/config$/, handle: (_req, res) => json(res, 200, stored) },
-    { method: 'PUT', pattern: /^\/api\/config$/, handle: (req, res) => putConfig(req, res) },
-    { method: 'GET', pattern: /^\/api\/people\/suggestions$/, handle: (_req, res) => json(res, 200, suggestions()) },
-    { method: 'GET', pattern: /^\/api\/avatar\/([^/]+)$/, handle: (_req, res, _url, match) => avatar(res, match[1] ?? '') },
-    { method: 'GET', pattern: /^\/(?!api(?:\/|$))/, handle: (_req, res, url, _match, signedIn) => serveStatic(res, url.pathname, signedIn) },
-  ]
+    },
+    configRead: (_req, res) => json(res, 200, stored),
+    configSave: (req, res) => putConfig(req, res),
+    people: (_req, res) => json(res, 200, suggestions()),
+    avatar: (_req, res, _url, match) => avatar(res, match[1] ?? ''),
+    static: (_req, res, url, _match, { signedIn }) => serveStatic(res, url.pathname, signedIn),
+    signIn: (req, res) => startSignIn(req, res),
+    signInCallback: (req, res, url) => finishSignIn(req, res, url),
+    signOut: (req, res) => signOut(req, res),
+  }
+  const extraHandlers = new Map((options.extraRoutes ?? []).map((route) => [route.entry.id, route.handle]))
+  const handlerOf = (entry: RouteEntry): Handler => (handlers as Record<string, Handler>)[entry.id] ?? extraHandlers.get(entry.id) ?? (() => {
+    throw new HttpError(500, `no handler for ${entry.method} ${entry.path}`)
+  })
 
   // the callback GitHub returns to: the proxied host's own name, which must be an allowedHosts entry, never a loopback name
   const callbackUri = (req: IncomingMessage): string => {
@@ -1401,7 +1412,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // POST /auth/sign-out, from the page's own origin only: a new signing key ends every session, this one and any copy of it, and the open streams with them
   const signOut = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    requireOrigin(req)
     // a form's body carries nothing this needs
     for await (const _chunk of req as AsyncIterable<Buffer>) { /* drained */ }
     // someone with no session cannot end the owner's
@@ -1414,11 +1424,19 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     authPage(res, 200, 'Signed out', 'You are signed out of Pit View.', { cookies: [clearCookie(sessionCookieName, 'Strict')] })
   }
 
-  const authRoutes: ReadonlyMap<string, { method: string, handle: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void> }> = new Map([
-    ['/auth/sign-in', { method: 'GET', handle: startSignIn }],
-    ['/auth/callback', { method: 'GET', handle: finishSignIn }],
-    ['/auth/sign-out', { method: 'POST', handle: signOut }],
-  ])
+  // who may call a route (section 17 of DESIGN.md): without a bearer token, what the entry's page rule asks, in the order the handlers once asked it; with one, the entry's bearer rule, and a token that passes stands in for the page's token and Origin
+  const admit = async (req: IncomingMessage, res: ServerResponse, entry: RouteEntry, bearer: string | null): Promise<Actor> => {
+    if (bearer === null) {
+      if (entry.page === 'origin' || entry.page === 'token+origin') requireOrigin(req)
+      if (entry.page === 'token' || entry.page === 'token+origin') requireToken(req)
+      return pageActor
+    }
+    // a route that takes no token is refused before the file is read
+    const answer = entry.bearer === 'none' ? bearerNotTaken(entry) : admitBearer(entry, await tokens.verify(bearer))
+    if ('actor' in answer) return answer.actor
+    if (answer.status === 401) res.setHeader('WWW-Authenticate', 'Bearer')
+    throw new HttpError(answer.status, answer.error)
+  }
 
   // a request through the proxy with no good session: a page goes to sign-in, or says why there is none; anything else is 401
   const signedOut = async (res: ServerResponse, url: URL, method: string): Promise<void> => {
@@ -1437,37 +1455,41 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (!hostAllowed(req.headers.host, port, allowed)) throw new HttpError(403, 'unknown host; open Pit View at its loopback address or a host in allowedHosts')
     const method = req.method ?? 'GET'
     const origin = req.headers.origin
+    // a bearer token is checked against the route it reaches, where a token that passes stands in for the Origin check; a request without one takes the path it always took
+    const bearer = bearerOf(req.headers.authorization)
     // writes from another site's page are refused; the page's own requests carry its origin or none
     const forwardedProto = req.headers['x-forwarded-proto']
     const scheme = typeof forwardedProto === 'string' ? forwardedProto.split(',')[0]?.trim() ?? 'http' : 'http'
-    if (method !== 'GET' && origin !== undefined && !originAllowed(origin, req.headers.host, scheme)) {
+    if (bearer === null && method !== 'GET' && origin !== undefined && !originAllowed(origin, req.headers.host, scheme)) {
       throw new HttpError(403, 'cross-origin request refused')
     }
     const url = new URL(req.url ?? '/', `http://${host}:${port}`)
-    // the sign-in check reads the same path the routes do, and only these exact paths are reachable without a session
+    // the sign-in check reads the same path the routes do, and only sign-in's own exact paths are reachable without a session
     const open = openLoopback(req.headers, port)
-    const auth = authRoutes.get(url.pathname)
-    if (auth !== undefined) {
+    const auth = table.filter((entry) => entry.proxyOnly === true && entry.pattern.test(url.pathname))
+    if (auth.length > 0) {
       if (open) throw new HttpError(404, 'not found: loopback needs no sign-in')
-      if (method !== auth.method) {
-        res.setHeader('Allow', auth.method)
-        throw new HttpError(405, 'method not allowed')
-      }
-      return auth.handle(req, res, url)
+      return dispatchTo(req, res, url, auth, method, bearer, null)
     }
     let signedIn: string | null = null
     if (!open) {
       signedIn = await signIn.session(req.headers.cookie, effective().viewer)
       if (signedIn === null) return signedOut(res, url, method)
     }
-    const matching = routes.filter((route) => route.pattern.test(url.pathname))
+    const matching = table.filter((entry) => entry.proxyOnly !== true && entry.pattern.test(url.pathname))
     if (matching.length === 0) throw new HttpError(404, 'not found')
-    const route = matching.find((candidate) => candidate.method === method)
-    if (route === undefined) {
+    await dispatchTo(req, res, url, matching, method, bearer, signedIn)
+  }
+
+  // the entry of the request's method among those whose path matched, admitted and handled; 405 with the methods there are
+  const dispatchTo = async (req: IncomingMessage, res: ServerResponse, url: URL, matching: readonly CompiledRoute[], method: string, bearer: string | null, signedIn: string | null): Promise<void> => {
+    const entry = matching.find((candidate) => candidate.method === method)
+    if (entry === undefined) {
       res.setHeader('Allow', matching.map((candidate) => candidate.method).join(', '))
       throw new HttpError(405, 'method not allowed')
     }
-    await route.handle(req, res, url, route.pattern.exec(url.pathname) as RegExpExecArray, signedIn)
+    const actor = await admit(req, res, entry, bearer)
+    await handlerOf(entry)(req, res, url, entry.pattern.exec(url.pathname) as RegExpExecArray, { signedIn, actor })
   }
 
   dispatch = (req, res) => {
