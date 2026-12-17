@@ -44,7 +44,7 @@ A person entry looks like this; `avatar` is `initials`, `github`, or an image pa
 { "login": "octo-friend", "alias": "Friend", "initials": "OF", "color": "#0F766E", "avatar": "github" }
 ```
 
-The cache is kept in `~/.local/state/pit-view/cache.sqlite` (`pit-view-dev` for `pnpm dev`). Review reports are read from `reportsDir` (default `~/agents/output`) and never written.
+The cache is kept in `~/.local/state/pit-view/cache.sqlite` (`pit-view-dev` for `pnpm dev`). Review reports are read from `reportsDir` (default `~/agents/output`) and never written. Durable data lives beside the cache in `work.sqlite`, which a cache rebuild never touches and which is backed up before each change of its schema (section 13 of DESIGN.md, Storage).
 
 An agent or a script on this machine calls the API with a bearer token. `pnpm token:new <name> <scope>` (scope `read` or `write`; `PIT_VIEW_INSTANCE=dev` in front for the dev instance) prints a new token once and keeps only its hash in `tokens.json` in the config folder; send it as `Authorization: Bearer <token>`. `GET /api` says how, and `GET /api/routes` lists every route with the tokens it accepts. No token is accepted on a route that writes to GitHub, and through the proxy a token does not replace sign-in (section 17 of DESIGN.md).
 

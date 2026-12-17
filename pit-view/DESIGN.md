@@ -126,6 +126,7 @@ pit-view/
     sweeps.ts            phase 2: the Dependabot sweep as its own concept: its command line, the confirmation's words, the view of a sweep record, and the sweeps held in memory
     commands.ts          phase 2: whether the Claude commands Pit View starts are installed (section 8, Launching runs, Installed commands): the files read, and the refusal a missing one gives
     cache.ts             SQLite schema and access
+    workstore.ts         the work store (section 13, Storage): its tables, its version, its migrations, and the backup before each
     derive.ts            every rule in section 5, pure functions
     workflows.ts         the Actions section's GitHub side: the read-only REST calls for the configured workflows' runs, the cached snapshot's shape and format version, and the check a cached snapshot passes before it is read
     workflowrows.ts      the Actions section's rows (section 5, Actions), pure: the latest run of each configured workflow, its latest success when one is wanted, and the empty states
@@ -173,6 +174,7 @@ pit-view/
     viewerposts.test.ts  the viewer's posts on GitHub (section 10, Report storage): the submitted reviews and comments the open-PR query reads, each comment's Reviewed commit line, the posts, the page sizes, no body kept, and the bump to version 27, with a fake gh
     reportstore-server.test.ts   report storage through the real server: the import at start, which sweeps nothing, the import before a cycle's first GitHub call, the closing times and the sweep of the cycle's repository after it, a reopened PR kept, and a run's end through the real launcher
     cache.test.ts
+    workstore.test.ts    the work store: its tables and file modes, each refusal, migrations and backups with invented rows, and its bytes through a cache rebuild
     poller.test.ts
     clients.test.ts
     server.test.ts       HTTP on an ephemeral port, temp home, config and cache
@@ -242,7 +244,7 @@ pit-view/
 
 The owner's convention: apps are developed in `~/dev` and deployed to `~/app` (or `/Volumes/Hyperspace/app`), where an install is a clone of the repository's `master` branch, supervised by launchd under a `com.mickey.<name>` label and registered in `~/app/service-registry.yaml`; the development and deployed instances run side by side on ports one apart. For Pit View the deployed app is `~/app/pit-crew`, run from its `pit-view/` folder. The server binds loopback only. By default it also answers only to its loopback names; to serve it on the LAN, a reverse proxy such as Caddy terminates HTTPS on the same machine, forwards to `127.0.0.1:4791` with the `Host` header passed through, and that host name is listed in the app's `allowedHosts` (section 1); every request through it needs the viewer's sign-in (Security behind a proxy and Sign-in behind the proxy, below). The real name lives in the local config, never in the repository. `deploy/README.md` has the commands for the first deployment and for updates. After a runtime dependency changes, the deployed instance must run `pnpm install` before its next restart.
 
-| Instance | Started by | Port | Config folder | State folder (cache, logs, phase 4 worktrees) |
+| Instance | Started by | Port | Config folder | State folder (cache, work store, logs, phase 4 worktrees) |
 | --- | --- | --- | --- | --- |
 | App (default) | the `com.mickey.pit-view` launch agent, from `~/app/pit-crew/pit-view` | 4791 | `~/.config/pit-view/` | `~/.local/state/pit-view/` |
 | Dev | `pnpm dev` in `~/dev/pit-crew/pit-view` | 4792 | `~/.config/pit-view-dev/` | `~/.local/state/pit-view-dev/` |
@@ -287,7 +289,7 @@ Workflow runs: the Actions section's reads are REST calls through `gh api <path>
 
 ### SQLite cache
 
-File: `~/.local/state/pit-view/cache.sqlite`, or `~/.local/state/pit-view-<name>/cache.sqlite` for a named instance (Hosting, above).
+File: `~/.local/state/pit-view/cache.sqlite`, or `~/.local/state/pit-view-<name>/cache.sqlite` for a named instance (Hosting, above). Durable data that must outlive a rebuild of the cache, and that GitHub cannot give back, belongs in the work store beside it (section 13, Storage).
 
 | Table | Columns | Purpose |
 | --- | --- | --- |
@@ -1793,6 +1795,33 @@ Decided:
 1. From `pit-crew/pit-view/`, run `pnpm install` (once, for the dev-only type checker), then `pnpm test` and `pnpm check` to confirm the current state, then `pnpm dev` and open http://127.0.0.1:4792 (the deployed app keeps 4791).
 1. Before committing, run `git grep -I "$HOME" -- pit-view` and confirm it prints nothing.
 1. When work lands, record it as notes on its Dispatch task, and change this file only for behavior changes.
+
+## 13. Work items
+
+### Storage
+
+The work store is `work.sqlite` in the instance's state folder, beside `cache.sqlite`: `~/.local/state/pit-view/work.sqlite` for the app, and `~/.local/state/pit-view-<name>/work.sqlite` for a named instance. `openWorkStore` in `src/workstore.ts` takes the state folder as an argument and uses `node:sqlite`, as the cache does. It creates the folder with mode 0700 when it is missing and the file with mode 0600, and SQLite gives the `-wal` and `-shm` files the database file's mode. The store runs in WAL mode with `synchronous = FULL`, and closing it truncates the WAL, so a closed store is whole in `work.sqlite`.
+
+| Table | Columns | Unique |
+| --- | --- | --- |
+| `work_items` (a read copy of Dispatch) | `dispatch_id`, `repo`, `title`, `ticket_key`, `dispatch_status`, `kind`, `parent_id`, `ready`, `blockers`, `updated_at`, `fetched_at` | `dispatch_id` |
+| `links` | `id`, `dispatch_id`, `kind` (`pr`, `session`, `handoff`, `register`, `ticket`, or `branch`), `ref`, `origin` (`auto`, `manual`, or `launch`), `created_at`, `removed_at` | `dispatch_id`, `kind`, `ref` |
+| `sessions` | `key` (`claude:<uuid>`), `provider`, `session_id`, `origin` (`discovered` or `pitview`), `entrypoint`, `cwd`, `repo`, `branch`, `title`, `pr_numbers`, `parent_key`, `run_id`, `first_at`, `last_at`, `file_path`, `file_size`, `file_mtime`, `scan_offset` | `key` |
+| `handoffs` | `id`, `repo`, `pr_number`, `dispatch_id`, `head_sha`, `session_key`, `kind` (`session` or `generated`), `path`, `sha256`, `created_at` | |
+| `attention` | `id`, `repo`, `pr_number`, `kind` (`conflict`, `ci`, `changesRequested`, `selfReview`, or `question`), `head_sha`, `source_ref`, `state` (`open`, `routed`, `fixed`, `skipped`, `needsYou`, or `gone`), `round`, `mode` (`resume`, `fork`, `handoff`, or `fresh`), `run_id`, `session_key`, `note`, `created_at`, `updated_at` | `repo`, `pr_number`, `kind`, `head_sha`, `source_ref` |
+| `intake_batches` | `id`, `source_kind`, `source_id`, `title`, `url`, `window_from`, `window_to`, `received_at`, `actor`, `payload_sha`, `payload` | `source_kind`, `source_id`, `payload_sha` |
+| `register` | `number`, `source_kind`, `ext_key`, `text`, `owner`, `asked_by`, `due`, `status`, `verdict`, `evidence`, `source_url`, `first_batch`, `last_batch`, `dismissed_at` | `source_kind`, `ext_key` |
+| `today` | `batch_id`, `rank`, `number`, `why` | |
+| `tickets` | `key`, `summary`, `status`, `status_category`, `assignee`, `parent_key`, `url`, `updated`, `fetched_at`, `source` | `key` |
+
+Timestamps are ISO-8601 text, and `blockers`, `pr_numbers`, and `payload` are JSON text. Every column of a unique constraint is `NOT NULL`, since SQLite counts every NULL as distinct; `attention.source_ref` is the empty string when a record has no source. `register.number` is a line's permanent number: it is `AUTOINCREMENT`, so a number is never reused.
+
+- **Version**: the file's `PRAGMA user_version`, which changes in the same transaction as the schema and needs no table of its own. It is separate from the cache's version, which is a row of the cache's `meta` table. A new or empty file is given every table at the code's version, with no backup. A file at version 0 that already has tables is some other database, and is refused.
+- **Forward only**: a file from a later version is refused with an error naming both versions, and a file that is not a SQLite database is refused. Neither is written to, repaired, or deleted.
+- **Migrations**: a list in `src/workstore.ts`, one entry per version, run in order, each in one transaction. A migration is SQL holding only `CREATE TABLE`, `CREATE INDEX`, and `ALTER TABLE ... ADD`, checked before the file is opened, or a function, which may also fill in what it added.
+- **Nothing is dropped**: a migration is rolled back unless every table, column, index, and `AUTOINCREMENT` counter that was there before it is still there, and every row reads the same through the columns it had.
+- **Backup**: before each migration, `VACUUM INTO` writes a copy of the database beside it as `work.sqlite.pre-v<N>.bak`, `N` the version being left, mode 0600 and synced to disk. An existing backup is never overwritten: the next is `work.sqlite.pre-v<N>-2.bak`, and so on. A migration whose backup cannot be written does not start. Old backups are never pruned automatically.
+- **Independent of the cache**: nothing in `src/cache.ts` reads, writes, or deletes the work store or its backups. A cache schema bump or rebuild drops tables inside `cache.sqlite` only, and removing the cache file leaves the work store as it is.
 
 ## 14. Sessions and the context rule
 
