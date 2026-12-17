@@ -91,6 +91,8 @@ const chunkBytes = 1 << 20
 const claudeHeadLimit = 1 << 20
 // a Codex rollout whose first line is longer than this is not read further
 const codexLineLimit = 4 << 20
+// Codex's title index is read again from its start for a newly kept session only while it is no larger than this
+const indexRereadLimit = 1 << 20
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const text = (value: unknown): string | null => typeof value === 'string' && value !== '' ? value : null
@@ -226,12 +228,9 @@ const worktreeAt = (places: Places, cwd: string | null): Worktree | null => {
   return places.roots.filter((root) => inside(cwd, root.path)).sort((a, b) => b.path.length - a.path.length)[0] ?? null
 }
 
-// whether a remote URL is the repository's on GitHub, in any of the forms git writes
-export const urlNamesRepo = (url: string, repo: string): boolean => {
-  const clean = url.trim().toLowerCase().replace(/\/$/, '').replace(/\.git$/, '')
-  const wanted = repo.toLowerCase()
-  return clean.endsWith(`/${wanted}`) || clean.endsWith(`:${wanted}`)
-}
+// whether a remote URL is the repository's on github.com, in the forms git writes: https://github.com/owner/name, git@github.com:owner/name, and ssh://git@github.com/owner/name, each with or without .git. A remote on any other host names some other repository
+const githubRemote = /^(?:https?:\/\/(?:[^@/]+@)?github\.com(?::\d+)?\/|git@github\.com:|ssh:\/\/git@github\.com(?::\d+)?\/)([^/]+\/[^/]+?)(?:\.git)?\/?$/
+export const urlNamesRepo = (url: string, repo: string): boolean => githubRemote.exec(url.trim().toLowerCase())?.[1] === repo.toLowerCase()
 
 type Row = Record<string, unknown>
 
@@ -278,7 +277,7 @@ const valuesOf = (record: SessionRecord): (string | number | null)[] => [
   JSON.stringify(record.prNumbers), record.prVia, JSON.stringify(record.prLinks), record.parentKey, record.runId, record.firstAt, record.lastAt, record.filePath, record.fileSize, record.fileMtime, record.scanOffset,
 ]
 
-type FileState = 'kept' | 'other' | 'pending' | 'index' | 'db'
+type FileState = 'kept' | 'other' | 'pending' | 'index' | 'db' | 'places'
 type FileRow = { provider: Provider, state: FileState, sessionKey: string | null, size: number, mtime: string, scanOffset: number }
 
 const viaRank: Record<PrVia, number> = { prLink: 0, run: 1, branch: 2, worktree: 3 }
@@ -367,6 +366,8 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     fileUpsert.run(repo, path, file.provider, file.state, file.sessionKey, file.size, file.mtime, file.scanOffset, iso(clock.now()))
   }
 
+  // every Codex title this process has read from the index, by session id, so a session kept after its title line was read still gets it
+  const indexTitles = new Map<string, string>()
   let running: Promise<ScanStats> | null = null
   let finishedAt: number | null = null
 
@@ -385,6 +386,11 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
       const key = `${run.runner}:${run.sessionId}`
       runsBySession.set(key, [...(runsBySession.get(key) ?? []), run])
     }
+    const codexRunIds = [...runsBySession.keys()].filter((key) => key.startsWith('codex:')).map((key) => key.slice('codex:'.length))
+    // the clone the last scan judged files against, kept as a row of its own; when it changes, every file judged another repository's is judged again
+    const clonePlace = places.roots[0]?.path ?? ''
+    const placesRow = fileOf(repo, '')
+    const placesChanged = placesRow !== null && placesRow.mtime !== clonePlace
     const touched = new Set<string>()
 
     // origin and run from Pit View's runs; called for every record written
@@ -398,13 +404,14 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     const claudeFile = async (path: string, id: string, file: FileStat): Promise<void> => {
       const key = `claude:${id}`
       const known = fileOf(repo, path)
-      if (known !== null && known.size === file.size && known.mtime === mtimeOf(file)) return
-      // a file whose session started outside the repository never becomes one of its sessions: its starting directory cannot change
-      if (known?.state === 'other') return
+      // a file whose session started outside the repository stays out, since where a session started cannot change, unless the clone moved or it has since become one of Pit View's runs
+      if (known?.state === 'other') {
+        if (!placesChanged && !runsBySession.has(key)) return
+      } else if (known !== null && known.size === file.size && known.mtime === mtimeOf(file)) return
       stats.files++
       const stored = known?.state === 'kept' ? readRecord(key) : null
       // a kept file read on from where it stopped, unless it shrank; anything else from its start
-      const from = stored !== null && known !== null && known.scanOffset <= file.size ? known.scanOffset : 0
+      const from = stored !== null && known !== null && file.size >= known.size ? known.scanOffset : 0
       let record = stored !== null && from > 0 ? stored : blank('claude', id, repo)
       let decided = (stored !== null || runsBySession.has(key) ? true : null) as boolean | null
       const onLine = (line: string): boolean => {
@@ -468,11 +475,13 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     }
 
     // ---- Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl, whose first line says everything read
-    let newCodex = false
+    const newCodex: string[] = []
     const codexFile = async (path: string, file: FileStat): Promise<void> => {
       const known = fileOf(repo, path)
-      if (known !== null && known.size === file.size && known.mtime === mtimeOf(file)) return
-      if (known?.state === 'other') return
+      if (known?.state === 'other') {
+        // its id ends its name: looked at again only when the clone moved or that id has since become one of Pit View's runs
+        if (!placesChanged && !codexRunIds.some((runId) => path.endsWith(`-${runId}.jsonl`))) return
+      } else if (known !== null && known.size === file.size && known.mtime === mtimeOf(file)) return
       if (known?.state === 'kept' && known.sessionKey !== null) {
         // the first line is already read: the rest of a rollout says nothing the scanner keeps, so only its size and time move
         const stored = readRecord(known.sessionKey)
@@ -511,7 +520,7 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
         return
       }
       const stored = readRecord(key)
-      if (stored === null) newCodex = true
+      if (stored === null) newCodex.push(id)
       const base = stored ?? blank('codex', id, repo)
       const started = text(payload.timestamp) ?? text(meta?.timestamp)
       const newest = base.fileMtime === null || file.mtimeMs >= Date.parse(base.fileMtime)
@@ -541,30 +550,44 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
         }
       }
     }
-    // Codex keeps each session's title in session_index.jsonl, appended to as titles change; read on from where the last scan stopped, or from its start when a session was added, whose title may be in what was read before
+    // Codex keeps each session's title in session_index.jsonl, appended to as titles change; read on from where the last scan stopped, from its start when it shrank. A session kept now whose title was in what an earlier scan read takes it from the titles this process has read, or, when this process has not read it and the index is small, from one read of the index from its start
     const indexPath = join(home, '.codex', 'session_index.jsonl')
     const index = await io.stat(indexPath)
     if (index !== null) {
       const known = fileOf(repo, indexPath)
       const unchanged = known !== null && known.size === index.size && known.mtime === mtimeOf(index)
-      if (!unchanged || newCodex) {
+      const titles = new Map<string, string>()
+      const readIndex = async (from: number): Promise<number> => {
         stats.files++
-        const from = !newCodex && known !== null && known.scanOffset <= index.size ? known.scanOffset : 0
-        const titles = new Map<string, string>()
         const { consumed } = await readLines(io, indexPath, from, index.size, (line) => {
           const entry = parse(line)
           const id = text(entry?.id)
           const name = text(entry?.thread_name)
-          if (id !== null && name !== null) titles.set(id, name)
+          if (id !== null && name !== null) {
+            titles.set(id, name)
+            indexTitles.set(id, name)
+          }
           return true
         }, count)
-        for (const [id, title] of titles) {
-          const stored = readRecord(`codex:${id}`)
-          if (stored === null || stored.repo !== repo || stored.title === title) continue
-          write({ ...stored, title, titleSource: 'codex' })
-        }
-        putFile(repo, indexPath, { provider: 'codex', state: 'index', sessionKey: null, size: index.size, mtime: mtimeOf(index), scanOffset: consumed })
+        return consumed
       }
+      const start = known !== null && index.size >= known.size ? known.scanOffset : 0
+      let consumed = unchanged ? start : await readIndex(start)
+      const untitled = newCodex.filter((id) => !titles.has(id) && !indexTitles.has(id))
+      if (untitled.length > 0 && start > 0 && index.size <= indexRereadLimit) {
+        titles.clear()
+        consumed = await readIndex(0)
+      }
+      for (const id of newCodex) {
+        const title = indexTitles.get(id)
+        if (title !== undefined && !titles.has(id)) titles.set(id, title)
+      }
+      for (const [id, title] of titles) {
+        const stored = readRecord(`codex:${id}`)
+        if (stored === null || stored.repo !== repo || stored.title === title) continue
+        write({ ...stored, title, titleSource: 'codex' })
+      }
+      if (!unchanged || consumed !== start) putFile(repo, indexPath, { provider: 'codex', state: 'index', sessionKey: null, size: index.size, mtime: mtimeOf(index), scanOffset: consumed })
     }
 
     // ---- Hermes: each profile's state.db, a table of sessions rather than a file of one, read only when the database or its WAL changed
@@ -605,6 +628,8 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
       }
       putFile(repo, path, { provider: 'hermes', state: 'db', sessionKey: null, size: file.size, mtime: signature, scanOffset: 0 })
     }
+
+    if (placesRow === null || placesChanged) putFile(repo, '', { provider: 'claude', state: 'places', sessionKey: null, size: 0, mtime: clonePlace, scanOffset: 0 })
 
     // ---- links: every session of the repository, read or not, against the PRs as they stand now; nothing is written when nothing moved
     const refs = options.prs()

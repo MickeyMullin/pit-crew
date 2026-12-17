@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { startServer } from '../src/server.ts'
 import { claudeProjectName } from '../src/sessionfiles.ts'
-import { createSessionScanner, linkPrs, systemScanIo, worktreesOf } from '../src/sessions.ts'
+import { createSessionScanner, linkPrs, systemScanIo, urlNamesRepo, worktreesOf } from '../src/sessions.ts'
 import type { PrRefs, RunRef, ScanIo, SessionRecord } from '../src/sessions.ts'
 import { openWorkStore } from '../src/workstore.ts'
 import { ask } from './api-world.ts'
@@ -322,6 +322,71 @@ test('a line still being written is read again whole once it ends, and a session
     store.close()
   }
 }))
+
+test('a file judged another repository\'s is judged again when it becomes one of Pit View\'s runs or the clone is set, and a file that shrank is read again from its start', () => withWorld(async (world, stateDir) => {
+  const store = openWorkStore({ stateDir })
+  try {
+    const { io } = counting()
+    // a Codex session in the clone that names no remote, scanned before any clone is set
+    const lateClone = '0190a000-0000-7000-8000-00000000000d'
+    const latePath = join(world.home, '.codex', 'sessions', '2026', '11', '02', `rollout-2026-11-02T09-30-00-${lateClone}.jsonl`)
+    await writeFile(latePath, jsonl({ timestamp: '2026-11-02T09:30:00.000Z', type: 'session_meta', payload: { id: lateClone, timestamp: '2026-11-02T09:30:00.000Z', cwd: world.clone, originator: 'codex_exec', git: {} } }))
+    const scan = (cloneDir: string | undefined, withRuns: readonly RunRef[]) => createSessionScanner({ db: store.db, home: world.home, config: () => ({ repo, cloneDir }), runs: () => withRuns, prs: () => refs, clock, log: () => {}, io })
+    await scan(undefined, runs).scan()
+    assert.equal(scan(undefined, runs).get(repo, `codex:${lateClone}`), null)
+    await scan(world.clone, runs).scan()
+    assert.equal(scan(world.clone, runs).get(repo, `codex:${lateClone}`)?.cwd, world.clone, 'kept once the clone is set')
+    // the sibling's session and another repository's Codex session, unchanged, become this repository's when a run of it takes their ids
+    assert.equal(scan(world.clone, runs).get(repo, `claude:${id.sibling}`), null)
+    const adopted: RunRef[] = [...runs, { id: 40, repo, runner: 'claude', sessionId: id.sibling, number: 7 }, { id: 41, repo, runner: 'codex', sessionId: id.codexOther, number: 8 }]
+    await scan(world.clone, adopted).scan()
+    assert.deepEqual([scan(world.clone, adopted).get(repo, `claude:${id.sibling}`)?.origin, scan(world.clone, adopted).get(repo, `claude:${id.sibling}`)?.runId], ['pitview', 40])
+    assert.deepEqual(scan(world.clone, adopted).get(repo, `codex:${id.codexOther}`)?.prNumbers, [8])
+
+    // a kept Claude file whose last line was unfinished is replaced by a shorter one that still reaches past the offset read
+    const first = jsonl({ type: 'user', cwd: world.clone, sessionId: id.pending, timestamp: '2026-11-02T09:00:00.000Z' }, { type: 'custom-title', customTitle: 'Invented one', sessionId: id.pending })
+    const partial = `{"type":"custom-title","customTitle":"${'x'.repeat(400)}`
+    await writeFile(world.paths.pending, first + partial)
+    await scan(world.clone, runs).scan()
+    assert.equal(scan(world.clone, runs).get(repo, `claude:${id.pending}`)?.title, 'Invented one')
+    const replaced = jsonl({ type: 'user', cwd: world.clone, sessionId: id.pending, timestamp: '2026-11-02T09:00:00.000Z' }, { type: 'custom-title', customTitle: 'Invented two', sessionId: id.pending, pad: 'y'.repeat(150) })
+    assert.ok(Buffer.byteLength(replaced) > Buffer.byteLength(first) && Buffer.byteLength(replaced) < Buffer.byteLength(first + partial))
+    await writeFile(world.paths.pending, replaced)
+    await scan(world.clone, runs).scan()
+    assert.equal(scan(world.clone, runs).get(repo, `claude:${id.pending}`)?.title, 'Invented two')
+  } finally {
+    store.close()
+  }
+}))
+
+test('a Codex session kept after its title line was read still gets its title, in the same process and after a restart', () => withWorld(async (world, stateDir) => {
+  const late = '0190a000-0000-7000-8000-00000000000e'
+  const latePath = join(world.home, '.codex', 'sessions', '2026', '11', '03', `rollout-2026-11-03T09-00-00-${late}.jsonl`)
+  await appendFile(join(world.home, '.codex', 'session_index.jsonl'), jsonl({ id: late, thread_name: 'Invented late thread', updated_at: '2026-11-03T09:00:00.000Z' }))
+  const store = openWorkStore({ stateDir })
+  try {
+    const { io } = counting()
+    const scanner = scannerFor(world, store.db, io)
+    await scanner.scan()
+    await mkdir(join(latePath, '..'), { recursive: true })
+    await writeFile(latePath, jsonl({ timestamp: '2026-11-03T09:00:00.000Z', type: 'session_meta', payload: { id: late, timestamp: '2026-11-03T09:00:00.000Z', cwd: world.clone, originator: 'codex_exec', git: {} } }))
+    await scanner.scan()
+    assert.equal(scanner.get(repo, `codex:${late}`)?.title, 'Invented late thread')
+    // a new process, whose first read of the index starts past that line
+    store.db.exec(`DELETE FROM sessions WHERE key = 'codex:${late}'`)
+    store.db.prepare('DELETE FROM session_files WHERE path = ?').run(latePath)
+    const restarted = scannerFor(world, store.db, io)
+    await restarted.scan()
+    assert.equal(restarted.get(repo, `codex:${late}`)?.title, 'Invented late thread')
+  } finally {
+    store.close()
+  }
+}))
+
+test('a remote names the repository only on github.com', () => {
+  for (const url of ['git@github.com:octo-example/orbit.git', 'https://github.com/octo-example/orbit', 'https://github.com/Octo-Example/Orbit.git/', 'ssh://git@github.com/octo-example/orbit.git', 'https://someone@github.com/octo-example/orbit.git']) assert.ok(urlNamesRepo(url, repo), url)
+  for (const url of ['https://git.example.com/octo-example/orbit', 'git@gitlab.com:octo-example/orbit.git', 'https://github.com/octo-example/orbit-tools', 'https://github.com/other/octo-example/orbit', 'https://notgithub.com/octo-example/orbit']) assert.ok(!urlNamesRepo(url, repo), url)
+})
 
 test('the clone and its worktrees are read from git\'s own files', () => withWorld(async (world) => {
   assert.deepEqual(await worktreesOf(systemScanIo, world.clone), [{ path: world.clone, branch: 'main' }, { path: world.worktree, branch: 'feature/alpha' }])
