@@ -1,13 +1,13 @@
 // test/sessions.test.ts
 // the session scanners (section 14 of DESIGN.md, The session scanners): invented Claude, Codex, and Hermes session files in a throwaway home, the rows and PR links they produce, the bytes each scan reads, the sessions of other repositories left out, and GET /api/sessions on a started server
 import assert from 'node:assert/strict'
-import { appendFile, mkdir, stat, utimes, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { startServer } from '../src/server.ts'
 import { claudeProjectName } from '../src/sessionfiles.ts'
-import { createSessionScanner, linkPrs, systemScanIo, urlNamesRepo, worktreesOf } from '../src/sessions.ts'
+import { createSessionScanner, linkPrs, remoteUrls, systemScanIo, urlNamesRepo, worktreesOf } from '../src/sessions.ts'
 import type { PrRefs, RunRef, ScanIo, SessionRecord } from '../src/sessions.ts'
 import { openWorkStore } from '../src/workstore.ts'
 import { ask } from './api-world.ts'
@@ -470,6 +470,68 @@ test('a Codex session kept after its title line was read still gets its title, i
     assert.equal(restarted.get(repo, `codex:${late}`)?.title, 'Invented late thread')
   } finally {
     store.close()
+  }
+}))
+
+test('a git config\'s remotes are the url of each remote section, unquoted, and nothing else', () => {
+  const config = [
+    '[core]',
+    '\turl = https://github.com/octo-example/orbit.git',
+    '[remote "origin"]',
+    '\turl = "https://github.com/octo-example/orbit.git"',
+    '\tpushurl = https://github.com/octo-example/elsewhere.git',
+    '\tfetch = +refs/heads/*:refs/remotes/origin/*',
+    '[remote "fork"]',
+    '\tURL = git@github.com:someone/orbit.git ; a comment',
+    '[submodule "vendor"]',
+    '\turl = https://github.com/octo-example/orbit.git',
+    '# url = https://github.com/octo-example/commented.git',
+  ].join('\n')
+  assert.deepEqual(remoteUrls(config), ['https://github.com/octo-example/orbit.git', 'git@github.com:someone/orbit.git'])
+  // a repository whose only mention of the tracked one is a submodule names some other repository
+  assert.deepEqual(remoteUrls('[remote "origin"]\n\turl = https://github.com/octo-example/orbit-tools.git\n[submodule "orbit"]\n\turl = https://github.com/octo-example/orbit.git\n'), ['https://github.com/octo-example/orbit-tools.git'])
+})
+
+test('no git file is read through a link or a git pointer that leads out of the home folder', () => withWorld(async (world, stateDir) => {
+  // a clone of the repository outside the home folder, reached from inside it by a link, and a checkout whose .git file points out of the home folder
+  const { dir: outside, cleanup } = await tempDir()
+  try {
+    const away = join(outside, 'orbit-away')
+    await mkdir(join(away, '.git'), { recursive: true })
+    await writeFile(join(away, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+    await writeFile(join(away, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/octo-example/orbit.git\n')
+    const linked = join(world.home, 'linked')
+    await symlink(away, linked)
+    const pointer = join(world.home, 'pointer')
+    await mkdir(pointer, { recursive: true })
+    await writeFile(join(pointer, '.git'), `gitdir: ${join(away, '.git')}\n`)
+    const viaLink = 'c0000000-0000-4000-8000-000000000031'
+    const viaPointer = 'c0000000-0000-4000-8000-000000000032'
+    for (const [cwd, session] of [[join(linked, 'src'), viaLink], [pointer, viaPointer]] as const) {
+      const path = join(world.home, '.claude', 'projects', claudeProjectName(cwd), `${session}.jsonl`)
+      await mkdir(join(path, '..'), { recursive: true })
+      await writeFile(path, jsonl({ type: 'user', cwd, sessionId: session, timestamp: '2026-11-02T09:00:00.000Z' }))
+    }
+    const store = openWorkStore({ stateDir })
+    try {
+      const { io: base } = counting()
+      const small: string[] = []
+      const io: ScanIo = { ...base, readSmall: (path) => {
+        small.push(path)
+        return base.readSmall(path)
+      } }
+      const scanner = scannerFor(world, store.db, io)
+      await scanner.scan()
+      assert.equal(scanner.get(repo, `claude:${viaLink}`), null)
+      assert.equal(scanner.get(repo, `claude:${viaPointer}`), null)
+      assert.deepEqual(small.filter((path) => path.startsWith(linked) || path.startsWith(outside)), [], 'nothing through the link or the pointer')
+      // the pointer file itself, inside the home folder, is read
+      assert.ok(small.includes(join(pointer, '.git')))
+    } finally {
+      store.close()
+    }
+  } finally {
+    await cleanup()
   }
 }))
 

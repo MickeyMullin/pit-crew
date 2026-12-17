@@ -1,7 +1,7 @@
 // src/sessions.ts
 // the session scanners (section 14 of DESIGN.md, The session scanners): every Claude, Codex, and Hermes session on the machine whose repository is the tracked one, read from the agents' own files into the work store's sessions table, incrementally by each file's size and offset, and linked to its PRs
 import type { Stats } from 'node:fs'
-import { open, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { lstat, open, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Clock } from './config.ts'
@@ -56,6 +56,8 @@ export type ScanIo = {
   readSmall: (path: string) => Promise<string | null>
   // the path with every link resolved, or null
   realpath: (path: string) => Promise<string | null>
+  // what is at the path itself, a link never followed: a link, something else, or null for nothing there
+  kind: (path: string) => Promise<'link' | 'other' | null>
   // the sessions of a Hermes state.db, opened read only, or null when it cannot be read
   hermes: (path: string) => HermesRow[] | null
 }
@@ -173,6 +175,13 @@ export const systemScanIo: ScanIo = {
       return null
     }
   },
+  kind: async (path) => {
+    try {
+      return (await lstat(path)).isSymbolicLink() ? 'link' : 'other'
+    } catch {
+      return null
+    }
+  },
   hermes: readHermes,
 }
 
@@ -222,25 +231,73 @@ const placesOf = async (io: ScanIo, home: string, cloneDir: string | undefined):
 }
 
 // the git folder of a checkout at exactly this directory: .git itself, or where a .git file points
-const gitDirAt = async (io: ScanIo, level: string): Promise<string | null> => {
+// a read that touches nothing outside within: the path must lie inside it, and no part of it below within may be a link, checked with lstat, which reads the link itself and never follows it. A path whose part is missing is read no further. So a read never reaches another volume through a link or a git pointer, since a read from a drive that does not answer never returns, and the few threads Node reads files on would all end up waiting on it. Each part's kind is asked once per guard
+export const guardedReader = (io: ScanIo, within: string): (path: string) => Promise<string | null> => {
+  const top = resolve(within)
+  const kinds = new Map<string, Promise<'link' | 'other' | null>>()
+  const kindOf = (path: string): Promise<'link' | 'other' | null> => {
+    let found = kinds.get(path)
+    if (found === undefined) {
+      found = io.kind(path)
+      kinds.set(path, found)
+    }
+    return found
+  }
+  return async (path) => {
+    const target = resolve(path)
+    if (target === top || !inside(target, top)) return null
+    const parts = target.slice(top.length + 1).split('/')
+    let walked = top
+    for (const part of parts) {
+      walked = join(walked, part)
+      const kind = await kindOf(walked)
+      if (kind !== 'other') return null
+    }
+    return io.readSmall(target)
+  }
+}
+
+const gitDirAt = async (read: (path: string) => Promise<string | null>, level: string): Promise<string | null> => {
   const dotGit = join(level, '.git')
-  const pointer = await io.readSmall(dotGit)
+  const pointer = await read(dotGit)
   if (pointer !== null) {
     const target = /^gitdir: (.+)$/m.exec(pointer)?.[1]?.trim()
     return target === undefined ? null : resolve(level, target)
   }
-  return await io.readSmall(join(dotGit, 'HEAD')) === null ? null : dotGit
+  return await read(join(dotGit, 'HEAD')) === null ? null : dotGit
 }
 
-// the remote URLs of the checkout a directory is in: the nearest checkout at or above it, past levels that no longer exist, read from its repository's config (a linked worktree's through its commondir) without running git. Null when no checkout holds it. Only levels inside within are looked at: a directory on another volume is never touched, since a read from a drive that does not answer never returns, and the few threads Node reads files on would all end up waiting on it
-export const remotesAt = async (io: ScanIo, dir: string, within: string): Promise<string[] | null> => {
+// the URLs of a git config's remotes: url in each [remote "name"] section, a quoted value unquoted. A url in any other section, a submodule's for one, is not a remote of this repository
+export const remoteUrls = (config: string): string[] => {
+  const urls: string[] = []
+  let inRemote = false
+  for (const raw of config.split('\n')) {
+    const line = raw.trim()
+    if (line === '' || line.startsWith('#') || line.startsWith(';')) continue
+    const section = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"[^"]*")?\s*\]/.exec(line)
+    if (section !== null) {
+      inRemote = section[1]!.toLowerCase() === 'remote'
+      continue
+    }
+    if (!inRemote) continue
+    const setting = /^url\s*=\s*(.*)$/i.exec(line)
+    if (setting === null) continue
+    let value = setting[1]!.replace(/\s+[#;].*$/, '').trim()
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) value = value.slice(1, -1)
+    if (value !== '') urls.push(value)
+  }
+  return urls
+}
+
+// the remote URLs of the checkout a directory is in: the nearest checkout at or above it, past levels that no longer exist, read from its repository's config (a linked worktree's through its commondir) without running git, every read through the guard. Null when no checkout holds it. Only levels inside within are looked at
+export const remotesAt = async (read: (path: string) => Promise<string | null>, dir: string, within: string): Promise<string[] | null> => {
   const top = resolve(within)
   for (let level = resolve(dir); inside(level, top); level = dirname(level)) {
-    const gitDir = await gitDirAt(io, level)
+    const gitDir = await gitDirAt(read, level)
     if (gitDir !== null) {
-      const common = (await io.readSmall(join(gitDir, 'commondir')))?.trim()
-      const config = await io.readSmall(join(common === undefined || common === '' ? gitDir : resolve(gitDir, common), 'config')) ?? ''
-      return [...config.matchAll(/^\s*url\s*=\s*(.+?)\s*$/gm)].map((match) => match[1] ?? '')
+      const common = (await read(join(gitDir, 'commondir')))?.trim()
+      const config = await read(join(common === undefined || common === '' ? gitDir : resolve(gitDir, common), 'config'))
+      return config === null ? [] : remoteUrls(config)
     }
     if (dirname(level) === level) return null
   }
@@ -418,10 +475,11 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     const touched = new Set<string>()
     // whether sessions that started in these directories are the repository's: in the configured clone or one of its worktrees, or in any other checkout under the home folder whose remote is the repository on github.com, a separate clone included. Remotes are read once per directory per scan
     const remoteVerdicts = new Map<string, Promise<boolean>>()
+    const guarded = guardedReader(io, home)
     const ofRepo = (dir: string): Promise<boolean> => {
       let verdict = remoteVerdicts.get(dir)
       if (verdict === undefined) {
-        verdict = remotesAt(io, dir, home).then((urls) => (urls ?? []).some((url) => urlNamesRepo(url, repo)))
+        verdict = remotesAt(guarded, dir, home).then((urls) => (urls ?? []).some((url) => urlNamesRepo(url, repo)))
         remoteVerdicts.set(dir, verdict)
       }
       return verdict
