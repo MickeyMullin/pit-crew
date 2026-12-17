@@ -375,7 +375,7 @@ test('nothing in the stylesheet paints behind the robot or blends it into the he
 test('the repository link has no chevron, and still goes to the Repository field with its tooltip', async () => {
   const html = await read('index.html')
   const repo = html.slice(html.indexOf('<a class="control repo"'), html.indexOf('</a>', html.indexOf('<a class="control repo"')))
-  assert.match(repo, /^<a class="control repo" href="\/settings\.html#repository" title="Change the repository in Settings">\n\s*<span id="repo-name">…<\/span>\n\s*$/)
+  assert.match(repo, /^<a class="control repo" href="\/settings\.html#general\/f-repo" title="Change the repository in Settings">\n\s*<span id="repo-name">…<\/span>\n\s*$/)
   assert.doesNotMatch(repo, /<svg/)
 })
 

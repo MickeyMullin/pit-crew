@@ -174,7 +174,7 @@ test('DESIGN.md does not say the clone folder is missing from the Settings page,
   assert.doesNotMatch(row, /Not on the Settings page/)
   assert.doesNotMatch(row, /carries it over unchanged/)
   // the field moved to the Agent card (task 1110)
-  assert.match(row, /Edited in the Agent card of the Settings page, after Concurrent reviews/)
+  assert.match(row, /Edited on the Settings page in Reviews, under Agent, after the Agent column/)
   assert.doesNotMatch(row, /Auto-review section/)
   assert.match(row, /is checked at every start, not on save/)
 })

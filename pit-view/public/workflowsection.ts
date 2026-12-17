@@ -76,7 +76,7 @@ export const drawWorkflows = (parts: WorkflowParts, view: WorkflowsView | undefi
   if (body === null) return
   const lines = workflowLines(view, reading.nowMs, reading.timeZone)
   const items: Part[] = lines.length === 0
-    ? [{ key: 'none', sig: noWorkflowsText, build: () => h('tr', { class: 'row workflow-row' }, h('td', { class: 'muted', colspan: columns.length }, noWorkflowsText, ' ', h('a', { href: '/settings.html#actions' }, 'Open Settings'))) }]
+    ? [{ key: 'none', sig: noWorkflowsText, build: () => h('tr', { class: 'row workflow-row' }, h('td', { class: 'muted', colspan: columns.length }, noWorkflowsText, ' ', h('a', { href: '/settings.html#dashboard/f-actionsWorkflows' }, 'Open Settings'))) }]
     // the signature holds every text drawn, the start time and its age included, so a change of time format or of the hour rebuilds the line
     : lines.map((line) => ({ key: line.key, sig: JSON.stringify(line), build: () => lineRow(line) }))
   sync(body, items)

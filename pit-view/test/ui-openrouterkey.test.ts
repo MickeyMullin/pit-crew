@@ -40,7 +40,9 @@ test('a file with a problem is named as not usable with the server\'s message, a
 test('the page reads only: no input, no Replace or Clear, no request that writes, one sentence naming the two files to edit by hand, and the config form never carries a key', async () => {
   assert.equal(keyRoute, '/api/openrouter-key')
   const html = await readFile(new URL('../public/settings.html', import.meta.url), 'utf8')
-  const card = html.slice(html.indexOf('id="openrouter"'), html.indexOf('id="models"'))
+  // the key's group in the Keys and status pane, up to the next group
+  const card = html.slice(html.indexOf('id="openrouter-group"'), html.indexOf('id="instance-group"'))
+  assert.ok(card.length > 0)
   assert.doesNotMatch(card, /<input|<textarea|<button|type="password"/)
   for (const id of ['openrouter-keyFile', 'openrouter-profileEnv', 'openrouter-sync']) assert.match(card, new RegExp(`id="${id}"`))
   assert.match(card, /openrouter\.json/)

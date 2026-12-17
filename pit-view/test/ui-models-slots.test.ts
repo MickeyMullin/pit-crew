@@ -123,14 +123,15 @@ test('the fallbacks in the agent settings are shown, labeled as fallbacks, as th
 
 test('the page draws the Hermes line, the fallbacks, and each slot\'s notes, and the hint says which starts read which slot', async () => {
   const html = await publicFile('settings.html')
-  const card = html.slice(html.indexOf('<section id="models"'), html.indexOf('</section>', html.indexOf('<section id="models"')))
+  const card = html.slice(html.indexOf('<section id="pane-models"'), html.indexOf('<section id="pane-auto-review"'))
   assert.match(card, /<p id="models-hermes" class="hint warn-text" hidden><\/p>/)
-  assert.match(card, /<legend class="group-title">Fallbacks<\/legend>/)
-  assert.match(card, /<ul id="models-agent-fallbacks" class="hint mono"><\/ul>/)
+  assert.match(card, /<span class="field-label">Fallbacks <span class="readonly-tag">read-only<\/span><\/span>/)
+  assert.match(card, /<ul id="models-agent-fallbacks" class="status-box mono"><\/ul>/)
+  // the pane's lede says a start's pick wins, and the hint which starts read which slot
+  assert.match(card, /<p class="pane-lede">Which model each kind of run uses\. A pick on a start's confirmation overrides it for that run\.<\/p>/)
   const hint = html.slice(html.indexOf('id="models-hint"'), html.indexOf('</p>', html.indexOf('id="models-hint"'))).replace(/<[^>]+>/g, '')
   assert.match(hint, /A review, re-review, or self-review, single-runner or in tandem, takes the review pair's primary; a stack review takes the stack slot, and a sweep you start the sweep slot\./)
-  assert.match(hint, /A pick on the confirmation overrides it for that run/)
-  assert.match(hint, /an unset or unusable slot leaves it on the fallbacks below/)
+  assert.match(hint, /An unset or unusable slot leaves a start on the fallbacks, under How a model is chosen/)
   const source = await publicFile('settings.ts')
   assert.match(source, /choices: slotChoices\(form\.models, slotOf\(form\.models, control\), control\.defaultId, modelsView\?\.hermes \?\? null, unsetLabel\(form\.models, control\)\)/)
   assert.match(source, /extra: slotNoteElements\(slotNotes\(control, modelsView\)\)/)
@@ -175,9 +176,9 @@ test('the page draws the As read line from the form, and draws it again after ev
   assert.match(source, /page\.form\.models = editRow\(before, rowId, field, value\)[\s\S]{0,900}refreshAsRead\(\)/)
 })
 
-test('the Models card says beside the registry what a Built-in row is', async () => {
+test('the Models pane says beside the registry what a Built-in row is', async () => {
   const html = await publicFile('settings.html')
-  const card = html.slice(html.indexOf('<section id="models"'), html.indexOf('</section>', html.indexOf('<section id="models"')))
+  const card = html.slice(html.indexOf('<section id="pane-models"'), html.indexOf('<section id="pane-auto-review"'))
   const note = /<p id="models-builtin-note" class="hint">([^<]+)<\/p>/.exec(card)?.[1] ?? ''
   assert.equal(note, 'Built-in: ships with Pit View and cannot be edited or removed, because the pinned fallback and the slot defaults depend on it; a custom row may restate it exactly.')
   assert.ok(card.indexOf('id="models-builtin-note"') < card.indexOf('id="models-registry"'))

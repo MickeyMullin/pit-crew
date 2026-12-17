@@ -12,13 +12,14 @@ import type { Config } from '../src/config.ts'
 import { deriveOpenRows, groupRows, personView } from '../src/derive.ts'
 import { bannerKinds, notificationKinds } from '../src/notify.ts'
 import { cycleKeys } from '../src/poller.ts'
+import { panes } from '../public/settings-nav.ts'
 import type { View } from '../src/poller.ts'
 import {
   aliasOf, changeKind, colorFor, contrastWithWhite, errorId, fieldId, initialsOf, isDirty, kindDefaults, needsRefresh, newPerson, newTicket,
   idleLimits, notifyChoices, openSuggestions, parseBots, parseIdleMinutes, parseMaxReviews, previewPerson, refreshChoices, refreshKeys, sampleTextsFrom, timeFormatChoices, serverError, ticketSample, toConfig, toForm,
   validateForm, autoDefaults, postingAsk, postingLoginOf, postAskIsStale, postSwitchesToTurnOff, postingNeedsViewer, postViewerNeededText, weekdayChoices, wantsPostConfirm,
-  atSectionDefaults, autoCapError, inertPostKinds, inertPostNote, instructionsLine, intervalChoices, intervalLegacyNote, intervalOptions, limitsSummary, nowLine, nowNotSetUp,
-  nowUnsavedNote, opensLimits, postingAsLine, resetSection, scheduleSummary,
+  atPaneDefaults, autoCapError, configDefaults, inertPostKinds, inertPostNote, instructionsLine, intervalChoices, intervalLegacyNote, intervalOptions, nowLine, nowNotSetUp,
+  nowUnsavedNote, paneResetKeys, postingAsLine, resetPane, scheduleSummary,
 } from '../public/settings-form.ts'
 import type { AutoReviewView } from '../src/autoreview.ts'
 import { setTimeFormat } from '../public/format.ts'
@@ -420,38 +421,52 @@ test('notifications round-trip: absent stays absent until the form leaves its de
   assert.deepEqual(validateConfig(toConfig(form, config)).notifications, { enabled: true, kinds: ['readyToMerge', 'ciFailing'] })
 })
 
-// the Settings page's card layout, read from public/settings.html: which fields sit in which card, in what order, under which labels
+// the Settings page's pane layout, read from public/settings.html: which fields sit in which pane and group, in what order, under which labels
 const settingsHtml = async (): Promise<string> => readFile(new URL('../public/settings.html', import.meta.url), 'utf8')
 
-const cardOf = (html: string, id: string): string => {
+// a pane's markup, from its opening tag to the next pane's
+const paneOf = (html: string, name: string): string => {
+  const start = html.indexOf(`<section id="pane-${name}"`)
+  assert.notEqual(start, -1, `the ${name} pane exists`)
+  const next = html.indexOf('<section id="pane-', start + 1)
+  return html.slice(start, next === -1 ? html.indexOf('<div id="save-bar"', start) : next)
+}
+
+// a group's markup, from its opening tag to the next group's or the end of its pane
+const groupOf = (html: string, id: string): string => {
   const start = html.indexOf(`<section id="${id}"`)
-  assert.notEqual(start, -1, `the ${id} card exists`)
-  return html.slice(start, html.indexOf('</section>', start))
+  assert.notEqual(start, -1, `the ${id} group exists`)
+  const ends = [html.indexOf('<section id="', start + 1), html.indexOf('<section class="group"', start + 1)].filter((at) => at !== -1)
+  return html.slice(start, ends.length === 0 ? undefined : Math.min(...ends))
 }
 
 const fieldsIn = (card: string): string[] => [...card.matchAll(/id="f-([A-Za-z]+)"/g)].map((match) => match[1] as string).filter((name, at, all) => all.indexOf(name) === at)
 
-test('the Agent card holds the Agent column switch, then Concurrent reviews, then the Clone folder, then Self-review over limit, then Standing instructions, and none of them stays in Behavior', async () => {
+test('the Reviews pane holds Agent (the column switch, the Clone folder, the reports folder), Capacity (both concurrency numbers and Self-review over limit), and Standing instructions, and none of them stays in General', async () => {
   const html = await settingsHtml()
-  const agent = cardOf(html, 'agent')
-  assert.match(agent, /<h2 id="agent-heading" class="card-title">Agent<\/h2>/)
-  assert.match(agent, /aria-labelledby="agent-heading"/)
-  // the Clone folder moved here from Auto-review, after Concurrent reviews
-  assert.deepEqual(fieldsIn(agent), ['showAgentColumn', 'maxConcurrentReviews', 'cloneDir', 'selfReviewOverCap', 'extraReviewInstructions'])
-  assert.match(agent, /<label for="f-cloneDir">Clone folder<\/label>/)
-  assert.match(agent, /id="f-cloneDir-error" class="field-error" hidden/)
-  assert.match(agent, /id="f-cloneDir-hint"/)
-  // the column hint points to the Clone folder and no longer tells people to edit the config file
-  assert.match(agent, /A start asks first, and runs in the Clone folder below\./)
-  assert.doesNotMatch(agent, /config file|<code>cloneDir<\/code>/)
-  assert.match(agent, /Show the Agent column/)
-  assert.match(agent, /<label for="f-maxConcurrentReviews">Concurrent reviews<\/label>/)
-  assert.match(agent, /<span class="field-label">Self-review over limit<\/span>/)
+  const reviews = paneOf(html, 'reviews')
+  assert.match(reviews, /<h2 id="pane-reviews-heading" class="pane-title" tabindex="-1">Reviews<\/h2>/)
+  assert.match(reviews, /aria-labelledby="pane-reviews-heading"/)
+  assert.deepEqual(fieldsIn(groupOf(html, 'agent-group')), ['showAgentColumn', 'cloneDir', 'reportsDir'])
+  // Concurrent auto-reviews sits beside the cap it may not exceed
+  assert.deepEqual(fieldsIn(groupOf(html, 'capacity-group')), ['maxConcurrentReviews', 'autoConcurrency', 'selfReviewOverCap'])
+  assert.deepEqual(fieldsIn(groupOf(html, 'instructions-group')), ['extraReviewInstructions'])
+  assert.match(reviews, /<label for="f-cloneDir">Clone folder<\/label>/)
+  assert.match(reviews, /id="f-cloneDir-error" class="field-error" hidden/)
+  assert.match(reviews, /id="f-cloneDir-hint"/)
+  // the column hint points to the Clone folder and does not tell people to edit the config file
+  assert.match(reviews, /A session runs in the Clone folder below\./)
+  assert.doesNotMatch(reviews, /config file|<code>cloneDir<\/code>/)
+  assert.match(reviews, /Show the Agent column/)
+  assert.match(reviews, /<label for="f-maxConcurrentReviews">Concurrent reviews<\/label>/)
+  assert.match(reviews, /<label for="f-autoConcurrency">Concurrent auto-reviews<\/label>/)
+  assert.match(reviews, /<span class="field-label">Self-review over limit<\/span>/)
   // the setting changes whether a self-review fits, never its place in line
-  assert.match(agent, /may start while the limit is reached, once every review queued before it has started or left the queue/)
-  assert.doesNotMatch(agent, /never waits/)
-  const behavior = fieldsIn(cardOf(html, 'behavior'))
-  assert.deepEqual(behavior, ['refreshSeconds', 'idleMinutes', 'todayStartsAt', 'bots', 'reportsDir', 'density', 'timeFormat'])
+  const overCap = (/<p id="f-selfReviewOverCap-hint" class="hint">(.*?)<\/p>/.exec(reviews)?.[1] ?? '').replace(/<[^>]+>/g, '')
+  assert.match(overCap, /may start while the limit is reached/)
+  assert.match(overCap, /once every review queued before it has started or left the queue/)
+  assert.doesNotMatch(reviews, /never waits/)
+  assert.deepEqual(fieldsIn(paneOf(html, 'general')), ['repo', 'viewer', 'density', 'timeFormat', 'refreshSeconds', 'idleMinutes', 'todayStartsAt'])
 })
 
 test('the time format is a Behavior choice, 12 hour first and the default, and it round-trips through the form', () => {
@@ -464,18 +479,22 @@ test('the time format is a Behavior choice, 12 hour first and the default, and i
   assert.equal(formOf({ ...sample(), timeFormat: '12h' }).timeFormat, '12h')
 })
 
-test('the Behavior card has a labeled time format select with a hint and an error slot', async () => {
-  const behavior = cardOf(await settingsHtml(), 'behavior')
-  assert.match(behavior, /<label for="f-timeFormat">Time format<\/label>/)
-  assert.match(behavior, /<select id="f-timeFormat" class="input" aria-describedby="f-timeFormat-hint"><\/select>/)
-  assert.match(behavior, /id="f-timeFormat-error" class="field-error" hidden/)
+test('the General pane has a labeled time format select with a hint and an error slot', async () => {
+  const general = paneOf(await settingsHtml(), 'general')
+  assert.match(general, /<label for="f-timeFormat">Time format<\/label>/)
+  assert.match(general, /<select id="f-timeFormat" class="input" aria-describedby="f-timeFormat-hint"><\/select>/)
+  assert.match(general, /id="f-timeFormat-error" class="field-error" hidden/)
 })
 
-test('the Agent card sits right after Behavior, then Auto-review, then Notifications, and no old label survives anywhere on the page', async () => {
+test('the panes are General, People and tickets, Dashboard, Reviews, Models, Auto-review, Notifications, Keys and status, then Maintenance, in that order, each in the sidebar\'s list, and no old label survives anywhere on the page', async () => {
   const html = await settingsHtml()
-  const order = ['repository', 'people', 'tickets', 'behavior', 'agent', 'auto-review', 'notifications'].map((id) => html.indexOf(`<section id="${id}"`))
+  const names = ['general', 'people', 'dashboard', 'reviews', 'models', 'auto-review', 'notifications', 'status', 'maintenance']
+  const order = names.map((name) => html.indexOf(`<section id="pane-${name}"`))
   assert.ok(order.every((at, index) => at !== -1 && (index === 0 || at > (order[index - 1] as number))), order.join(','))
+  assert.deepEqual(panes.map((pane) => pane.name), names)
   assert.doesNotMatch(html, /Reviews at once|Self-review over the limit/i)
+  // the cards are gone: no card of the old page is left
+  assert.doesNotMatch(html, /class="card settings-card"/)
 })
 
 test('a save carries the autoReview key over whole, and a config without one stays without one', () => {
@@ -491,15 +510,17 @@ test('the Settings page sends its token with the save, which PUT /api/config req
   assert.match(source, /method: 'PUT',\n\s+headers: \{ 'Content-Type': 'application\/json', \[tokenHeader\]: readToken\(document\) \}/)
 })
 
-test('Standing instructions is a multi-line Agent field, empty by default, that round-trips through the form as the server would store it', async () => {
+test('Standing instructions is a multi-line Reviews field, empty by default, that round-trips through the form as the server would store it', async () => {
   const html = await settingsHtml()
-  const agent = cardOf(html, 'agent')
+  const agent = groupOf(html, 'instructions-group')
   assert.match(agent, /<label for="f-extraReviewInstructions">Standing instructions<\/label>/)
   assert.doesNotMatch(html, /Extra review instructions/)
   assert.match(agent, /<textarea id="f-extraReviewInstructions" class="input"[^>]* aria-describedby="f-extraReviewInstructions-hint"/)
   assert.match(agent, /<p id="f-extraReviewInstructions-error" class="field-error" hidden><\/p>/)
-  const hint = /<p id="f-extraReviewInstructions-hint" class="hint">(.*?)<\/p>/.exec(agent)?.[1] ?? ''
-  for (const words of ['These apply to every review Pit View starts for a human-authored PR', 'a review, re-review, self-review, tandem review, or stack review, started by hand or unattended', 'separate from the <code>pit-crew</code> prompts', 'a box that omits them from that review alone', 'its Special instructions apply after them and win where the two disagree', 'Never a Dependabot review or sweep, a Fix session, or an Update session', 'narrow what the reviewer reads', '--no-post', 'the report does not show them unless they ask for that', 'At most 2,000 characters']) assert.ok(hint.includes(words), words)
+  // the hint is short, and its More holds the rest
+  const hint = /<p id="f-extraReviewInstructions-hint" class="hint">(.*?)<\/p>/s.exec(agent)?.[1] ?? ''
+  for (const words of ['These apply to every review Pit View starts for a human-authored PR, by hand or unattended', 'a review, re-review, self-review, tandem review, or stack review', 'separate from the <code>pit-crew</code> prompts', 'a box that omits them from that review alone', 'its Special instructions apply after them and win where the two disagree', 'never a Dependabot review or sweep, a Fix session, or an Update session', 'narrow what the reviewer reads', '--no-post', 'the report does not show them unless they ask for that', 'At most 2,000 characters']) assert.ok(hint.includes(words), words)
+  assert.ok(hint.indexOf('At most 2,000 characters') < hint.indexOf('aria-controls="f-extraReviewInstructions-more"'), 'the limit is in the short part')
   // Special instructions no longer replace them
   assert.doesNotMatch(hint, /replace/)
   assert.equal(formOf(defaultConfig()).extraReviewInstructions, '')
@@ -679,21 +700,21 @@ test('turning a posting switch on asks first, naming what will post and under wh
   assert.equal(postingAsk('dependabot', 'ines-hale').confirm, 'Post as @ines-hale')
 })
 
-test('the Auto-review card is grouped as the owner decided: the Now line, the master switch, Schedule, What to review, Post auto-reviews?, Limits, and a footer, in the owner\'s words', async () => {
+test('the Auto-review pane is grouped as the redesign decided: the Now line, the master switch, Schedule, What to review and whether to post, and Limits, in the owner\'s words', async () => {
   const html = await settingsHtml()
-  const auto = cardOf(html, 'auto-review')
-  assert.match(auto, /<h2 id="auto-review-heading" class="card-title">Auto-review<\/h2>/)
-  assert.match(auto, /aria-labelledby="auto-review-heading"/)
-  // the field ids keep their names; the clone folder is no longer here, and the days are built by the page
-  assert.deepEqual(fieldsIn(auto), ['autoEnabled', 'autoDays', 'autoFrom', 'autoTo', 'autoInterval', 'autoOthers', 'autoOwn', 'autoDependabot', 'autoPostOthers', 'autoPostDependabot', 'autoConcurrency', 'autoDailyLimit'])
-  assert.doesNotMatch(auto, /f-cloneDir"/)
-  for (const field of ['autoEnabled', 'autoDays', 'autoFrom', 'autoTo', 'autoInterval', 'autoOthers', 'autoOwn', 'autoDependabot', 'autoConcurrency', 'autoDailyLimit', 'autoPostOthers', 'autoPostDependabot']) {
+  const auto = paneOf(html, 'auto-review')
+  assert.match(auto, /<h2 id="pane-auto-review-heading" class="pane-title" tabindex="-1">Auto-review<\/h2>/)
+  assert.match(auto, /aria-labelledby="pane-auto-review-heading"/)
+  // the field ids keep their names; the clone folder and Concurrent auto-reviews are in Reviews, and the days are built by the page
+  assert.deepEqual(fieldsIn(auto), ['autoEnabled', 'autoDays', 'autoFrom', 'autoTo', 'autoInterval', 'autoOthers', 'autoPostOthers', 'autoOwn', 'autoDependabot', 'autoPostDependabot', 'autoDailyLimit'])
+  assert.doesNotMatch(auto, /f-cloneDir"|f-autoConcurrency"/)
+  for (const field of ['autoEnabled', 'autoDays', 'autoFrom', 'autoTo', 'autoInterval', 'autoOthers', 'autoOwn', 'autoDependabot', 'autoDailyLimit', 'autoPostOthers', 'autoPostDependabot']) {
     assert.match(auto, new RegExp(`id="f-${field}-error" class="field-error" hidden`), field)
   }
   // the order of the groups
   const at = (text: string): number => auto.indexOf(text)
-  const order = ['id="auto-now"', 'Review PRs automatically', '>Schedule</legend>', '>What to review</legend>', '>Post auto-reviews?</legend>', '>Limits</span>', 'class="auto-foot"']
-  assert.deepEqual(order.map(at).every((position, index, all) => position > (all[index - 1] ?? -1)), true, 'the groups are in the owner\'s order')
+  const order = ['id="auto-now"', 'Review PRs automatically', '>Schedule</h3>', '>What to review, and whether to post</h3>', '>Limits</h3>']
+  assert.deepEqual(order.map(at).every((position, index, all) => position > (all[index - 1] ?? -1)), true, 'the groups are in the redesign\'s order')
   // the owner's texts, character for character
   for (const text of [
     'This setting only affects scheduler-driven auto-reviews. No effect on manually-launched reviews.',
@@ -701,40 +722,32 @@ test('the Auto-review card is grouped as the owner decided: the Now line, the ma
     'A self-review of your draft PRs when the head moves. Never posts and never fixes anything.',
     '<span class="hint-lines">Off (default): Report in the PR\'s drawer to review and post.</span><span class="hint-lines">On: Posts to GitHub as approval, request for changes, or comment.</span>',
     'Manually launched sweeps always post and approve/request. (Default off.)',
-    'Auto-reviews share the same concurrency pool as manually-launched agent reviews.',
     'Auto-review runs per day, 10 by default. Manually-launched runs don\'t count. 0 means no limit.',
-    '<legend class="group-title">Post auto-reviews?</legend>',
-    '<label for="f-autoConcurrency">Concurrent auto-reviews</label>',
     '<label for="f-autoDailyLimit">Daily limit</label>',
-    'Other people\'s PRs</label>',
-    'Scheduled Dependabot sweeps</label>',
+    'Other people\'s</th>',
     'Your own PRs never post, whatever these say.',
   ]) assert.ok(auto.includes(text), text)
+  // Concurrent auto-reviews keeps the owner's sentence, in Reviews
+  assert.ok(paneOf(html, 'reviews').includes('Auto-reviews share the same concurrency pool as manually-launched agent reviews.'))
   // the old labels and wording are gone
-  for (const gone of ['Runs at once', 'Post auto-reviews of other people', 'Post scheduled Dependabot sweeps?', 'Start at login (optional)', 'Check every (minutes)', 'Active days', 'Turning it on asks first', 'Runs happen whenever Pit View is running, with or without a page open. It stays off']) {
+  for (const gone of ['Runs at once', 'Post auto-reviews of other people', 'Post scheduled Dependabot sweeps?', 'Start at login (optional)', 'Check every (minutes)', 'Active days', 'Turning it on asks first', 'Runs happen whenever Pit View is running, with or without a page open. It stays off', 'Reset to Defaults:']) {
     assert.ok(!auto.includes(gone), gone)
   }
   // Check every is a select with no number field and no hint of its own
   assert.match(auto, /<select id="f-autoInterval" class="input"><\/select>/)
   assert.doesNotMatch(auto, /id="f-autoInterval-hint"/)
   // Daily limit takes 0; Concurrent auto-reviews keeps 1
-  assert.match(auto, /<input id="f-autoDailyLimit" class="input mono" type="number"[^>]*min="0" step="1"/)
-  assert.match(auto, /<input id="f-autoConcurrency" class="input mono" type="number"[^>]*min="1" step="1"/)
-  // four Reset to Defaults buttons, named by section; none on the master switch, and Limits' button is hidden until it opens
-  assert.deepEqual([...auto.matchAll(/id="(reset-[a-z]+)"[^>]*aria-label="(Reset to Defaults: [^"]+)"/g)].map((match) => [match[1], match[2]]), [
-    ['reset-schedule', 'Reset to Defaults: Schedule'], ['reset-what', 'Reset to Defaults: What to review'], ['reset-post', 'Reset to Defaults: Post auto-reviews?'], ['reset-limits', 'Reset to Defaults: Limits'],
-  ])
-  assert.match(auto, /id="reset-limits"[^>]*hidden>Reset to Defaults</)
-  assert.equal([...auto.matchAll(/>Reset to Defaults</g)].length, 4)
-  // Limits is a closed disclosure with its summary; each posting switch has a slot for its question, notice, and inert note
-  assert.match(auto, /id="limits-toggle" type="button" class="auto-disclosure" aria-expanded="false" aria-controls="limits-body"/)
-  assert.match(auto, /id="limits-body" class="limits-grid" hidden/)
+  assert.match(auto, /<input id="f-autoDailyLimit" class="input mono input-number" type="number"[^>]*min="0" step="1"/)
+  assert.match(html, /<input id="f-autoConcurrency" class="input mono input-number" type="number"[^>]*min="1" step="1"/)
+  // one Reset to defaults for the pane, named by it; the master switch is never reset
+  assert.deepEqual([...auto.matchAll(/id="(reset-[a-z-]+)"[^>]*aria-label="([^"]+)"/g)].map((match) => [match[1], match[2]]), [['reset-auto-review', 'Reset Auto-review to defaults']])
+  // each posting switch has a slot for its question, notice, and inert note
   for (const kind of ['others', 'dependabot']) assert.match(auto, new RegExp(`id="auto-post-ask-${kind}" class="post-ask" role="group" hidden`))
   assert.match(auto, /id="f-autoPostOthers-inert"/)
   assert.match(auto, /id="f-autoPostDependabot-notice" class="notice" role="status" hidden/)
-  // the login agent is a footer sentence outside the form's fields
-  assert.match(auto, /Start at login: <strong id="login-agent-status">/)
-  assert.doesNotMatch(auto, /id="f-loginAgent/)
+  // the login agent is a status line in Keys and status, outside the form's fields
+  assert.match(paneOf(html, 'status'), /<dt>Start at login<\/dt>\s*<dd><strong id="login-agent-status">/)
+  assert.doesNotMatch(html, /id="f-loginAgent/)
   // the Now line is not a live region
   assert.doesNotMatch(auto.slice(at('id="auto-now"'), at('Review PRs automatically')), /aria-live|role="status"/)
 })
@@ -913,11 +926,11 @@ test('a saved check interval outside the four is shown as saved, is not an unsav
   assert.equal(validateConfig(toConfig(form, saved)).autoReview?.intervalMinutes, 10)
 })
 
-test('the cap rule: Concurrent auto-reviews must be no more than Concurrent reviews, named with the Agent value as typed, and only once both are whole numbers of 1 or more', () => {
+test('the cap rule: Concurrent auto-reviews must be no more than Concurrent reviews, named with the Concurrent reviews value as typed, and only once both are whole numbers of 1 or more', () => {
   const form = formOf(autoSaved())
   form.maxConcurrentReviews = '2'
   form.autoConcurrency = '3'
-  assert.deepEqual(autoCapError(form), { field: 'autoConcurrency', message: 'Must be no more than Concurrent reviews in Agent, which is now 2.' })
+  assert.deepEqual(autoCapError(form), { field: 'autoConcurrency', message: 'Must be no more than Concurrent reviews, which is now 2.' })
   form.autoConcurrency = '2'
   assert.equal(autoCapError(form), null)
   form.autoConcurrency = '1'
@@ -927,7 +940,7 @@ test('the cap rule: Concurrent auto-reviews must be no more than Concurrent revi
   form.maxConcurrentReviews = ' 4 '
   assert.equal(autoCapError(form), null)
   form.maxConcurrentReviews = '1'
-  assert.deepEqual(autoCapError(form), { field: 'autoConcurrency', message: 'Must be no more than Concurrent reviews in Agent, which is now 1.' })
+  assert.deepEqual(autoCapError(form), { field: 'autoConcurrency', message: 'Must be no more than Concurrent reviews, which is now 1.' })
   // the existing whole-number checks come first: nothing here while either is not a whole number of 1 or more
   for (const [auto, agent] of [['', '2'], ['0', '2'], ['x', '2'], ['3', ''], ['3', '0'], ['3', '1.5'], ['2.5', '2']] as const) {
     form.autoConcurrency = auto
@@ -937,7 +950,7 @@ test('the cap rule: Concurrent auto-reviews must be no more than Concurrent revi
   // Save is refused with the usual field-named error
   form.autoConcurrency = '3'
   form.maxConcurrentReviews = '2'
-  assert.deepEqual(validateForm(form).map((error) => [error.field, error.message]), [['autoConcurrency', 'Must be no more than Concurrent reviews in Agent, which is now 2.']])
+  assert.deepEqual(validateForm(form).map((error) => [error.field, error.message]), [['autoConcurrency', 'Must be no more than Concurrent reviews, which is now 2.']])
   // a saved value above the cap loads with the error, is not an unsaved change, and is never lowered
   const legacy: Config = { ...autoSaved({ concurrency: 3 }), maxConcurrentReviews: 2 }
   const loaded = formOf(legacy)
@@ -964,7 +977,7 @@ test('the clone folder check lives in the general part of the form checks, keeps
   assert.equal(serverError(refusal({ ...sample(), cloneDir: 'dev/orbit' }), form).field, 'cloneDir')
 })
 
-test('a daily limit of 0 is valid on the page, saves as 0, and Reset to Defaults in Limits sets 10', () => {
+test('a daily limit of 0 is valid on the page, saves as 0, and Reset to defaults in Auto-review sets 10', () => {
   const saved = autoSaved({ dailyLimit: 0 })
   const form = formOf(saved)
   assert.equal(form.autoDailyLimit, '0')
@@ -972,56 +985,68 @@ test('a daily limit of 0 is valid on the page, saves as 0, and Reset to Defaults
   assert.equal(isDirty(form, saved), false)
   assert.equal(toConfig(form, saved).autoReview?.dailyLimit, 0)
   assert.equal(validateConfig(toConfig(form, saved)).autoReview?.dailyLimit, 0)
-  assert.equal(resetSection(form, 'limits').autoDailyLimit, '10')
+  assert.equal(resetPane(form, 'auto-review', () => 'id').autoDailyLimit, '10')
   // the server's refusal at a negative value reads 0 or more and lands on the field
   assert.deepEqual(serverError('autoReview.dailyLimit must be a whole number of 0 or more', form), { field: 'autoDailyLimit', message: 'Must be a whole number of 0 or more.' })
 })
 
-test('Reset to Defaults sets only its own section\'s fields to the defaults and leaves every other field as it was', () => {
-  const away = formOf(autoSaved({
-    enabled: true, intervalMinutes: 30, activeHours: { days: ['sat', 'sun'], from: '07:30', to: '20:00' }, others: false, own: true, dependabot: true,
-    concurrency: 2, dailyLimit: 25, post: { others: true, dependabot: true },
-  }))
+test('Reset to defaults sets only its own pane\'s fields to the defaults and leaves every other field as it was', () => {
+  const away = formOf({
+    ...autoSaved({
+      enabled: true, intervalMinutes: 30, activeHours: { days: ['sat', 'sun'], from: '07:30', to: '20:00' }, others: false, own: true, dependabot: true,
+      concurrency: 2, dailyLimit: 25, post: { others: true, dependabot: true },
+    }),
+    refreshSeconds: 60, idleMinutes: 0, todayStartsAt: 'utc', density: 'compact', timeFormat: '24h',
+    showAgentColumn: true, reportsDir: '~/reports', maxConcurrentReviews: 4, selfReviewOverCap: true, extraReviewInstructions: 'Skip generated files.',
+    models: { registry: [], fallback: 'opus' },
+    notifications: { enabled: true, kinds: [bannerKinds[0]], toasts: [] },
+  } as Config)
   away.viewer = 'vera-quill'
-  const keys = ['autoEnabled', 'autoInterval', 'autoDays', 'autoFrom', 'autoTo', 'autoOthers', 'autoOwn', 'autoDependabot', 'autoConcurrency', 'autoDailyLimit', 'autoPostOthers', 'autoPostDependabot'] as const
-  const sections = {
-    schedule: ['autoInterval', 'autoDays', 'autoFrom', 'autoTo'],
-    what: ['autoOthers', 'autoOwn', 'autoDependabot'],
-    post: ['autoPostOthers', 'autoPostDependabot'],
-    limits: ['autoConcurrency', 'autoDailyLimit'],
-  } as const
-  const defaults = formOf({ ...sample(), autoReview: undefined })
-  for (const [name, own] of Object.entries(sections) as [keyof typeof sections, readonly (typeof keys[number])[]][]) {
+  const defaults = formOf({ ...sample(), ...configDefaults, autoReview: undefined, notifications: undefined, models: undefined } as Config)
+  const every = new Set(Object.values(paneResetKeys).flat())
+  for (const [pane, own] of Object.entries(paneResetKeys) as [keyof typeof paneResetKeys, readonly string[]][]) {
     const before = structuredClone(away)
-    const after = resetSection(away, name)
+    const after = resetPane(away, pane, () => 'id')
     assert.deepEqual(away, before, 'the input form is not changed')
-    for (const key of keys) {
-      assert.deepEqual(after[key], own.includes(key) ? defaults[key] : away[key], `${name}: ${key}`)
+    for (const key of every) {
+      const field = key as keyof typeof away
+      if (own.includes(key)) assert.deepEqual(after[field], defaults[field], `${pane}: ${key} is reset`)
+      else assert.deepEqual(after[field], away[field], `${pane}: ${key} is left`)
     }
     assert.equal(after.viewer, 'vera-quill')
-    assert.equal(atSectionDefaults(after, name), true)
-    assert.equal(atSectionDefaults(away, name), false)
+    // the models reset is judged by what it would save (atPaneDefaults, below), since its rows get fresh ids; every other pane leaves the models as they were
+    if (pane !== 'models') assert.deepEqual(after.models, away.models)
+    assert.equal(atPaneDefaults(after, pane), true, pane)
+    assert.equal(atPaneDefaults(away, pane), false, pane)
   }
-  // the master switch is in no section, and the clone folder is not an auto-review field
-  const reset = (['schedule', 'what', 'post', 'limits'] as const).reduce((form, name) => resetSection(form, name), away)
+  // the master switch, the repository, people, and tickets are in no reset, and the clone folder is not reset either
+  const reset = (Object.keys(paneResetKeys) as (keyof typeof paneResetKeys)[]).reduce((form, pane) => resetPane(form, pane, () => 'id'), away)
   assert.equal(reset.autoEnabled, true)
   assert.equal(reset.cloneDir, away.cloneDir)
-  // a form at the defaults is at every section's defaults, whatever the days' order
-  assert.equal((['schedule', 'what', 'post', 'limits'] as const).every((name) => atSectionDefaults(defaults, name)), true)
-  assert.equal(atSectionDefaults({ ...defaults, autoDays: ['fri', 'mon', 'tue', 'wed', 'thu'] }, 'schedule'), true)
-  assert.equal(atSectionDefaults({ ...defaults, autoInterval: ' 15 ' }, 'schedule'), true)
+  assert.equal(reset.repo, away.repo)
+  assert.deepEqual(reset.people, away.people)
+  assert.equal(every.has('cloneDir' as never) || every.has('autoEnabled' as never) || every.has('repo' as never), false)
+  // a form at the defaults is at every pane's defaults, whatever the days' order, and text compares trimmed
+  assert.equal((Object.keys(paneResetKeys) as (keyof typeof paneResetKeys)[]).every((pane) => atPaneDefaults(defaults, pane)), true)
+  assert.equal(atPaneDefaults({ ...defaults, autoDays: ['fri', 'mon', 'tue', 'wed', 'thu'] }, 'auto-review'), true)
+  assert.equal(atPaneDefaults({ ...defaults, autoInterval: ' 15 ' }, 'auto-review'), true)
 })
 
-test('Reset to Defaults in Post auto-reviews? can only turn posting off, never on', () => {
+test('the page\'s copy of the defaults it resets to matches the server\'s defaults', () => {
+  const shipped = defaultConfig()
+  for (const [key, value] of Object.entries(configDefaults)) assert.deepEqual(shipped[key as keyof typeof shipped], value, key)
+})
+
+test('Reset to defaults can only turn posting off, never on', () => {
   const on = formOf(autoSaved({ post: { others: true, dependabot: true } }))
-  assert.deepEqual([resetSection(on, 'post').autoPostOthers, resetSection(on, 'post').autoPostDependabot], [false, false])
-  const off = formOf(autoSaved())
-  assert.deepEqual([resetSection(off, 'post').autoPostOthers, resetSection(off, 'post').autoPostDependabot], [false, false])
-  // the shipped defaults have posting off, so no reset of any section can switch it on
+  const after = resetPane(on, 'auto-review', () => 'id')
+  assert.deepEqual([after.autoPostOthers, after.autoPostDependabot], [false, false])
+  // the shipped defaults have posting off, so no reset of any pane can switch it on
   assert.deepEqual(autoDefaults.post, { others: false, dependabot: false })
-  for (const name of ['schedule', 'what', 'post', 'limits'] as const) {
-    const after = resetSection(off, name)
-    assert.deepEqual([after.autoPostOthers, after.autoPostDependabot], [false, false], name)
+  const off = formOf(autoSaved())
+  for (const pane of Object.keys(paneResetKeys) as (keyof typeof paneResetKeys)[]) {
+    const reset = resetPane(off, pane, () => 'id')
+    assert.deepEqual([reset.autoPostOthers, reset.autoPostDependabot], [false, false], pane)
   }
 })
 
@@ -1048,17 +1073,6 @@ test('the schedule summary names the interval, the days Sunday first, the hours 
   }
 })
 
-test('the Limits summary reads the typed numbers, and reads no daily limit at 0', () => {
-  const form = formOf(autoSaved())
-  assert.equal(limitsSummary(form), '1 concurrent auto-review · 10 runs a day')
-  assert.equal(limitsSummary({ ...form, autoConcurrency: '2', autoDailyLimit: '1' }), '2 concurrent auto-reviews · 1 run a day')
-  assert.equal(limitsSummary({ ...form, autoDailyLimit: '0' }), '1 concurrent auto-review · no daily limit')
-  assert.equal(limitsSummary({ ...form, autoConcurrency: '3', autoDailyLimit: '0' }), '3 concurrent auto-reviews · no daily limit')
-  assert.equal(limitsSummary({ ...form, autoConcurrency: '', autoDailyLimit: 'x' }), '? concurrent auto-reviews · ? runs a day')
-  // the disclosure opens for an error on either of its two fields and no other
-  assert.deepEqual(['autoConcurrency', 'autoDailyLimit', 'autoInterval', 'cloneDir'].map(opensLimits), [true, true, false, false])
-})
-
 test('the Posts as line follows the viewer field as typed, the empty viewer reads as empty, and an on switch for an unticked kind is called inert', () => {
   assert.deepEqual(postingAsLine('vera-quill'), { before: 'Posts as ', login: '@vera-quill', after: ', the Viewing as login above. ', link: 'Change' })
   assert.deepEqual(postingAsLine('  vera-quill '), postingAsLine('vera-quill'))
@@ -1069,8 +1083,8 @@ test('the Posts as line follows the viewer field as typed, the empty viewer read
   assert.deepEqual(inertPostKinds({ ...form, autoOthers: true }), ['dependabot'])
   assert.deepEqual(inertPostKinds({ ...form, autoOthers: true, autoDependabot: true }), [])
   assert.deepEqual(inertPostKinds({ ...form, autoPostOthers: false, autoPostDependabot: false }), [])
-  assert.equal(inertPostNote('others'), 'Other people\'s PRs is not ticked under What to review, so nothing posts until it is.')
-  assert.equal(inertPostNote('dependabot'), 'Dependabot PRs is not ticked under What to review, so no scheduled sweep runs to post.')
+  assert.equal(inertPostNote('others'), 'Review is not ticked for other people\'s PRs, so nothing posts until it is.')
+  assert.equal(inertPostNote('dependabot'), 'Review is not ticked for Dependabot PRs, so no scheduled sweep runs to post.')
 })
 
 test('the instructions reference line names the standing instructions, or says none are set, and the sweep never uses them', () => {
@@ -1113,7 +1127,7 @@ test('the Now line reads the saved settings and the scheduler\'s view in the hea
   // a real mismatch keeps naming the account it posts as
   assert.equal(line({ state: 'blocked', lastTick: { at: '2026-10-30T14:30:00Z', state: 'skipped', skipReason: 'identityMismatch', queued: null } }, posting).meta, '3 of 10 runs started today \u00b7 posts other people\'s PRs and Dependabot sweeps as @vera-quill \u00b7 as of 2:31 PM')
   assert.equal(skipped('noClone').text, 'Skipped: no usable clone folder')
-  assert.equal(skipped('noClone').fix, 'Set the Clone folder in Agent.')
+  assert.equal(skipped('noClone').fix, 'Set the Clone folder in Reviews.')
   assert.equal(skipped('dailyLimit').text, 'Skipped: daily limit reached')
   assert.equal(skipped('dailyLimit').fix, 'Runs started today have reached the daily limit; it starts over tomorrow.')
   // no autoReview key, and a view that cannot be read
@@ -1144,13 +1158,18 @@ test('the Now line follows the time format like every clock time', () => {
   }
 })
 
-test('the stylesheet styles the Auto-review card\'s groups, chips, Now line, notes, and disclosure, and keeps the hidden ones hidden', async () => {
+test('the stylesheet styles the panes, their groups and rows, the sidebar\'s marks, the disclosures, the save bar, and the Auto-review pane\'s chips, Now line, and notes, and keeps the hidden ones hidden', async () => {
   const css = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8')
-  // the page builds the day chips and the footer's warning, so its source counts as the card too
-  const html = cardOf(await settingsHtml(), 'auto-review') + await readFile(new URL('../public/settings.ts', import.meta.url), 'utf8')
-  for (const name of ['auto-now', 'auto-now-label', 'auto-master', 'check-strong', 'auto-group', 'group-title', 'reset-defaults', 'group-body', 'schedule-row', 'subfield', 'day-chips', 'day-chip', 'time-range', 'options', 'option', 'notice', 'posting-as', 'hint-lines', 'auto-group-head', 'auto-disclosure', 'limits-grid', 'auto-foot', 'warn-text']) {
-    assert.ok(html.includes(name), `${name} is used by the card`)
-    assert.match(css, new RegExp(`\\.${name}[\\s{,.:>\\[]`), `${name} has a rule`)
+  // the page builds the sidebar, the day chips, and the slot rows, so its source counts as the markup too
+  const html = await settingsHtml() + await readFile(new URL('../public/settings.ts', import.meta.url), 'utf8')
+  for (const name of [
+    'settings-shell', 'settings-nav', 'settings-find', 'find-key', 'find-results', 'nav-list', 'nav-link', 'nav-group', 'nav-sep', 'nav-dirty', 'nav-count', 'settings-pick', 'settings-panes',
+    'pane', 'pane-head', 'pane-title', 'pane-lede', 'pane-reset', 'readonly-tag', 'group', 'group-heading', 'group-sub', 'setting', 'setting-control', 'more-btn', 'more-text', 'inline-unit', 'unit',
+    'slots-table', 'slot-name', 'slot-runs', 'review-post-table', 'cell-check', 'pill', 'pill-off', 'status-box', 'status-list', 'disclose', 'disclose-sum', 'save-errors',
+    'auto-now', 'auto-now-label', 'check', 'day-chips', 'day-chip', 'time-range', 'notice', 'posting-as', 'hint-lines', 'warn-text',
+  ]) {
+    assert.ok(html.includes(name), `${name} is used by the page`)
+    assert.match(css, new RegExp(`\\.${name}[\\s{,.:>\\[)]`), `${name} has a rule`)
   }
   // the chip state, the amber tones, the narrow layout, and the hidden states
   assert.match(css, /\.day-chip:has\(input:checked\)/)
@@ -1158,9 +1177,20 @@ test('the stylesheet styles the Auto-review card\'s groups, chips, Now line, not
   assert.match(css, /\.auto-now\[data-tone='warn'\]/)
   assert.match(css, /\.notice\[data-tone='warn'\]/)
   assert.match(css, /\.notice\[hidden\]/)
-  assert.match(css, /\.limits-grid\[hidden\]/)
-  assert.match(css, /@media \(max-width: 720px\) \{\s*\.schedule-row \{\s*flex-direction: column;/)
-  // tokens only: no color literal in the card's block
-  const block = css.slice(css.indexOf('/* the Auto-review card: the Now line'))
-  assert.doesNotMatch(block, /#[0-9a-fA-F]{3,8}\b|rgba?\(/)
+  for (const hidden of ['pane', 'save-bar', 'nav-count', 'nav-dirty', 'more-text', 'find-results']) assert.match(css, new RegExp(`\\.${hidden}\\[hidden\\]`), hidden)
+  assert.match(css, /\.nav-link\[aria-current='page'\]/)
+  // at the narrow width the pane list gives way to the select, but Find a setting stays, so / still has somewhere to go
+  const narrow = css.slice(css.lastIndexOf('@media (max-width: 820px)'))
+  assert.match(narrow, /\.settings-nav \.nav-list \{\s*display: none;/)
+  assert.doesNotMatch(narrow, /\.settings-nav \{\s*display: none;/)
+  assert.doesNotMatch(narrow, /\.settings-find \{\s*display: none;/)
+  assert.match(narrow, /\.settings-pick \{/)
+  // tokens only: no color literal in the panes' block or the Auto-review block
+  for (const marker of ['/* the Settings page as panes', '/* the Auto-review card: the Now line']) {
+    const start = css.indexOf(marker)
+    assert.notEqual(start, -1, marker)
+    const block = css.slice(start, css.indexOf('\n/* ', start + marker.length) === -1 ? undefined : css.indexOf('\n/* ', start + marker.length))
+    assert.doesNotMatch(block, /#[0-9a-fA-F]{3,8}\b|rgba?\(/, marker)
+  }
+
 })
