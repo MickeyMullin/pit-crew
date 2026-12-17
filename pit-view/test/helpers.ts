@@ -85,6 +85,8 @@ export type FakeTime = {
   advance: (ms: number) => void
   // timers set and not yet run or cleared
   pending: () => number
+  // when the earliest of those falls due, or null when there is none
+  nextAt: () => number | null
 }
 
 // a clock and timers that move only when the test says so
@@ -114,7 +116,8 @@ export const fakeTime = (start: string = scenario.now): FakeTime => {
     }
     now = target
   }
-  return { clock: { now: () => now }, timers, advance, pending: () => tasks.size }
+  const nextAt = (): number | null => tasks.size === 0 ? null : Math.min(...[...tasks.values()].map((task) => task.at))
+  return { clock: { now: () => now }, timers, advance, pending: () => tasks.size, nextAt }
 }
 
 export type GatedRunner = FakeRunner & { release: () => void, hold: () => void }

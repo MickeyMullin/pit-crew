@@ -59,7 +59,8 @@ const planFor = (runDir: string, reportFile: string, reviewers: number, patch: P
 // what one fake child does: when it exits, what it writes then, whether its output grows meanwhile, how it exits (code 0 unless said), and whether its process group's CPU time rises while it runs
 type Behavior = { exitAfterMs: number | null, files: Record<string, string>, grows: boolean, exit?: Partial<ChildExit>, cpu?: 'rising' | 'flat' }
 
-const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, patch: Partial<TandemPlan> = {}) => {
+// lagMs makes every operation through the world's seams (the job's and its fake children's file operations, textAt, and cpuTime) wait that long in real time first, as a slow or busy machine does
+const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, patch: Partial<TandemPlan> = {}, { lagMs = 0 }: { lagMs?: number } = {}) => {
   const { dir, cleanup } = await tempDir()
   const runDir = join(dir, 'runs', '42')
   const reportFile = join(dir, 'output', 'PR-101.md')
@@ -72,24 +73,40 @@ const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, p
   // each fake child's process group, by its fake pid, and how often its CPU time was read
   const groups = new Map<number, { behavior: Behavior, seconds: number, reads: number }>()
   let nextPid = 7000
-  const fs = systemTandemFs
+  // every operation the job or a fake child has started through the world's seams and that has not finished yet, and each one the fake clock moved during, which only real time can do
+  const work = new Set<Promise<unknown>>()
+  const drift: string[] = []
+  const start = time.clock.now()
+  const tracked = <A extends unknown[], R>(name: string, operation: (...args: A) => Promise<R>) => (...args: A): Promise<R> => {
+    const at = time.clock.now()
+    const out = (async () => {
+      if (lagMs > 0) await new Promise((resolveLag) => setTimeout(resolveLag, lagMs))
+      return operation(...args)
+    })().finally(() => {
+      work.delete(out)
+      if (time.clock.now() !== at) drift.push(`${name} ${String(args[0]).replace(dir, '')}: started at +${(at - start) / 1000}s, ended at +${(time.clock.now() - start) / 1000}s`)
+    })
+    work.add(out)
+    return out
+  }
+  const fs = { read: tracked('read', systemTandemFs.read), write: tracked('write', systemTandemFs.write), append: tracked('append', systemTandemFs.append), mkdir: tracked('mkdir', systemTandemFs.mkdir), size: tracked('size', systemTandemFs.size) }
   const plan = planFor(runDir, reportFile, reviewers, patch)
   const deps = {
     clock: time.clock,
     timers: time.timers,
     fs,
     // the pinned commit holds these two files, each of 60 lines that say which line they are
-    textAt: async (path: string): Promise<string | null> => ['src/retry.ts', 'src/config.ts'].includes(path) ? Array.from({ length: 60 }, (_, index) => `const line${index + 1} = ${index + 1}`).join('\n') : null,
+    textAt: tracked('textAt', async (path: string): Promise<string | null> => ['src/retry.ts', 'src/config.ts'].includes(path) ? Array.from({ length: 60 }, (_, index) => `const line${index + 1} = ${index + 1}`).join('\n') : null),
     log: (line: string) => {
       logged.push(line)
     },
-    cpuTime: async (pid: number): Promise<number | null> => {
+    cpuTime: tracked('cpuTime', async (pid: number): Promise<number | null> => {
       const group = groups.get(pid)
       if (group === undefined) return null
       group.reads += 1
       if (group.behavior.cpu === 'rising') group.seconds += 1
       return group.seconds
-    },
+    }),
     spawn: (child: ChildLaunch): Child => {
       spawned.push(child)
       const behavior = behave(child)
@@ -125,22 +142,37 @@ const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, p
       } }
     },
   }
-  // moves the clock in wake-sized steps until the job ends, each step after a short real wait so the job's file reads and writes have finished; a job still running after an hour of the fake clock fails the test
+  // answers once no operation is out and a turn of the event loop has passed with none started, so everything the finished ones led to has run up to its next wait on the fake clock or a fake child
+  const idle = async (): Promise<void> => {
+    do {
+      await Promise.allSettled([...work])
+      await new Promise((resolveTurn) => setImmediate(resolveTurn))
+    } while (work.size > 0)
+  }
+  // moves the clock to the next timer due, and only then the one after, each once the job is idle, until reached says so: fake time never passes inside the job's file work however long that takes in real time. It answers false when no timer is due within limitMs of the fake clock
+  const runUntil = async (reached: () => boolean, limitMs: number): Promise<boolean> => {
+    const deadline = time.clock.now() + limitMs
+    for (;;) {
+      await idle()
+      if (reached()) return true
+      const next = time.nextAt()
+      if (next === null || next > deadline) return false
+      time.advance(next - time.clock.now())
+    }
+  }
+  // runs the job until it ends; a job still running after an hour of the fake clock, or waiting on no timer at all, fails the test, and so does any operation the fake clock moved during
   const settle = async <T>(done: Promise<T>): Promise<T> => {
     let settled = false
     const watched = done.finally(() => {
       settled = true
     })
-    for (let gone = 0; gone <= 60 * minute && !settled; gone += 30_000) {
-      await new Promise((resolveWait) => setTimeout(resolveWait, 2))
-      if (!settled) time.advance(30_000)
-    }
-    if (!settled) throw new Error('the job was still running after an hour')
+    if (!(await runUntil(() => settled, 60 * minute))) throw new Error('the job was still running after an hour, or waits on no timer')
+    assert.deepEqual(drift, [], 'fake time passed inside an operation')
     return watched
   }
   const json = async (name: string): Promise<Record<string, unknown>> => JSON.parse(await readFile(join(runDir, name), 'utf8')) as Record<string, unknown>
   const events = async (): Promise<{ step: string, state: string, note: string | null }[]> => (await readFile(join(runDir, 'events.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
-  return { plan, deps, spawned, logged, groups, settle, json, events, runDir, reportFile, cleanup, time }
+  return { plan, deps, spawned, logged, groups, settle, runUntil, json, events, runDir, reportFile, cleanup, time, drift }
 }
 
 const finalReport = '## Summary\n\n- **P2**\n  - Timeout is not configurable (src/config.ts)\n\n## Findings\n\n**[P2] Timeout is not configurable**\n'
@@ -847,19 +879,11 @@ test('a stuck poster that ignores SIGTERM is gone, by SIGKILL after the grace, b
       returned = true
       return end
     })
-    // wake-sized steps until the poster is sent SIGTERM, then a tenth of a second at a time
-    for (let step = 0; step < 200 && !seen.includes('poster SIGTERM'); step += 1) {
-      await new Promise((resolveWait) => setTimeout(resolveWait, 2))
-      w.time.advance(30_000)
-    }
-    assert.ok(seen.includes('poster SIGTERM'), seen.join(' | '))
-    // real time with the fake clock held: a job that did not wait for the poster's group would write its result now
-    await new Promise((resolveWait) => setTimeout(resolveWait, 300))
+    // the clock runs until the poster is sent SIGTERM and is then held with the job idle: a job that did not wait for the poster's group would have written its result by then
+    assert.ok(await w.runUntil(() => seen.includes('poster SIGTERM'), 100 * minute), seen.join(' | '))
     assert.deepEqual(seen.filter((line) => line.startsWith('result') || line.startsWith('returned')), [], 'nothing written while the poster\'s group is there')
-    for (let step = 0; step < 400 && !returned; step += 1) {
-      await new Promise((resolveWait) => setTimeout(resolveWait, 1))
-      w.time.advance(100)
-    }
+    assert.ok(await w.runUntil(() => returned, 40_000), seen.join(' | '))
+    assert.deepEqual(w.drift, [])
     const end = await done
     assert.equal(end.status, 'done')
     assert.deepEqual(seen, ['status check SIGTERM', 'poster SIGTERM', 'poster SIGKILL', 'result written, poster gone', 'returned, poster gone'])
@@ -868,5 +892,27 @@ test('a stuck poster that ignores SIGTERM is gone, by SIGKILL after the grace, b
     assert.match(String(result.error), /^the post did not finish: /)
   } finally {
     await w.cleanup()
+  }
+})
+
+test('the fake clock moves only while the job waits on it: file work that takes real time never lets fake time pass inside it, so a consolidator that exits is never seen stalled and a stalled reviewer\'s check answers before the reviewer exits', async () => {
+  const broken: Behavior = { exitAfterMs: minute, grows: true, files: { 'draft.md': '# not a draft' } }
+  const degraded = await world(healthy({ 'Reviewer 2': broken, 'Reviewer 2 fallback': broken }), 2, { posting: true }, { lagMs: 5 })
+  try {
+    assert.equal((await degraded.settle(runTandem(degraded.plan, degraded.deps))).status, 'done')
+    assert.deepEqual(degraded.drift, [])
+    assert.deepEqual(degraded.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Reviewer 2 fallback', 'Consolidator'])
+  } finally {
+    await degraded.cleanup()
+  }
+  const quiet: Behavior = { exitAfterMs: 9 * minute, grows: false, files: { 'draft.md': draftText([]) } }
+  const stalled = await world(healthy({ 'Reviewer 2': quiet }), 2, {}, { lagMs: 5 })
+  try {
+    await stalled.settle(runTandem(stalled.plan, stalled.deps))
+    assert.deepEqual(stalled.drift, [])
+    const notes = (await stalled.events()).filter((event) => event.step === 'review').map((event) => event.note)
+    assert.ok(notes.includes('Reviewer 2 stalled; status check: working: reading the diff'), notes.join(' | '))
+  } finally {
+    await stalled.cleanup()
   }
 })
