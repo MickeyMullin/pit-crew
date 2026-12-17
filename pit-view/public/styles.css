@@ -1369,6 +1369,52 @@ button {
   font-size: 12px;
 }
 
+/* a stack's header row: lighter than a group's, on the surface, with its members set in beneath it by a rule down their left edge */
+.stack-head th {
+  padding: 6px 16px;
+  font-weight: 400;
+}
+
+.stack-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.stack-bar .disclosure {
+  gap: 6px;
+  font-size: 13px;
+}
+
+.stack-label {
+  font-weight: 600;
+}
+
+.stack-count,
+.stack-next {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.stack-top {
+  display: inline-flex;
+  gap: 4px;
+  min-width: 0;
+  max-width: 48ch;
+}
+
+.stack-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prs tr.stack-member td:first-child {
+  box-shadow: inset 3px 0 0 var(--line-control);
+}
+
 .tone-text-blue {
   color: var(--blue-fg);
 }
