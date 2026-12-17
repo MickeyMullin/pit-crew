@@ -572,6 +572,8 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
         return consumed
       }
       const start = known !== null && index.size >= known.size ? known.scanOffset : 0
+      // an index rewritten smaller replaces every title read of the one before it
+      if (known !== null && index.size < known.size) indexTitles.clear()
       let consumed = unchanged ? start : await readIndex(start)
       const untitled = newCodex.filter((id) => !titles.has(id) && !indexTitles.has(id))
       if (untitled.length > 0 && start > 0 && index.size <= indexRereadLimit) {
