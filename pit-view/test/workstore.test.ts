@@ -14,6 +14,7 @@ import { tempDir } from './helpers.ts'
 const at = '2026-03-02T09:00:00.000Z'
 const clock = { now: () => Date.parse(at) }
 
+// the tables as version 1 made them; later versions only add
 const tableColumns: Record<string, string[]> = {
   work_items: ['dispatch_id', 'repo', 'title', 'ticket_key', 'dispatch_status', 'kind', 'parent_id', 'ready', 'blockers', 'updated_at', 'fetched_at'],
   links: ['id', 'dispatch_id', 'kind', 'ref', 'origin', 'created_at', 'removed_at'],
@@ -26,10 +27,18 @@ const tableColumns: Record<string, string[]> = {
   tickets: ['key', 'summary', 'status', 'status_category', 'assignee', 'parent_key', 'url', 'updated', 'fetched_at', 'source'],
 }
 
+// what each version after the first added, so a new store has the version-1 tables with these on top
+const addedColumns: Record<string, string[]> = {
+  work_items: ['project', 'dispatch_url'],
+  links: ['actor'],
+  pr_states: ['repo', 'number', 'title', 'url', 'head_ref', 'state', 'seen_at'],
+}
+const currentColumns: Record<string, string[]> = Object.fromEntries([...new Set([...Object.keys(tableColumns), ...Object.keys(addedColumns)])].map((table) => [table, [...tableColumns[table] ?? [], ...addedColumns[table] ?? []]]))
+
 // invented rows, two per table
 const invented = [
-  `INSERT INTO work_items VALUES (11, 'octo-example/orbit', 'Invented item one', 'ABC-1', 'open', 'task', NULL, 1, '[]', '${at}', '${at}'), (12, 'octo-example/orbit', 'Invented item two', NULL, 'open', 'task', 11, 0, '[11]', '${at}', '${at}')`,
-  `INSERT INTO links VALUES (1, 11, 'pr', '7', 'auto', '${at}', NULL), (2, 11, 'branch', 'feature/invented', 'manual', '${at}', '${at}')`,
+  `INSERT INTO work_items (dispatch_id, repo, title, ticket_key, dispatch_status, kind, parent_id, ready, blockers, updated_at, fetched_at) VALUES (11, 'octo-example/orbit', 'Invented item one', 'ABC-1', 'open', 'task', NULL, 1, '[]', '${at}', '${at}'), (12, 'octo-example/orbit', 'Invented item two', NULL, 'open', 'task', 11, 0, '[11]', '${at}', '${at}')`,
+  `INSERT INTO links (id, dispatch_id, kind, ref, origin, created_at, removed_at) VALUES (1, 11, 'pr', '7', 'auto', '${at}', NULL), (2, 11, 'branch', 'feature/invented', 'manual', '${at}', '${at}')`,
   `INSERT INTO sessions VALUES ('claude:aaaa', 'claude', 'aaaa', 'discovered', 'cli', '/invented/a', 'octo-example/orbit', 'feature/invented', 'Invented', '[7]', NULL, NULL, '${at}', '${at}', '/invented/a.jsonl', 10, '${at}', 10), ('claude:bbbb', 'claude', 'bbbb', 'pitview', 'cli', '/invented/b', 'octo-example/orbit', 'main', 'Invented', '[]', 'claude:aaaa', 3, '${at}', '${at}', '/invented/b.jsonl', 0, '${at}', 0)`,
   `INSERT INTO handoffs VALUES (1, 'octo-example/orbit', 7, 11, 'abc123', 'claude:aaaa', 'session', '/invented/h.md', 'ffff', '${at}'), (2, 'octo-example/orbit', 8, 12, 'def456', 'claude:bbbb', 'generated', '/invented/i.md', 'eeee', '${at}')`,
   `INSERT INTO attention VALUES (1, 'octo-example/orbit', 7, 'ci', 'abc123', '', 'open', 0, 'resume', NULL, NULL, NULL, '${at}', '${at}'), (2, 'octo-example/orbit', 8, 'selfReview', 'def456', 'beef', 'fixed', 2, 'fork', 3, 'claude:aaaa', 'invented note', '${at}', '${at}')`,
@@ -48,11 +57,13 @@ const withDir = async (run: (dir: string) => void | Promise<void>): Promise<void
   }
 }
 
-const seed = (dir: string): void => {
-  const store = openWorkStore({ stateDir: dir })
+// a store with two invented rows in every version-1 table: at the code's version, or at version 1 for a test that brings its own migrations
+const seed = (dir: string, migrations?: Migration[]): void => {
+  const store = openWorkStore({ stateDir: dir, ...(migrations === undefined ? {} : { migrations }) })
   for (const statement of invented) store.db.exec(statement)
   store.close()
 }
+const seedV1 = (dir: string): void => seed(dir, [])
 
 const raw = <T>(path: string, read: (db: DatabaseSync) => T): T => {
   const db = new DatabaseSync(path)
@@ -74,16 +85,33 @@ const workFiles = (dir: string): string[] => readdirSync(dir).filter((name) => n
 
 const addColumn: Migration = { from: 1, to: 2, sql: 'ALTER TABLE register ADD COLUMN invented_extra TEXT; CREATE TABLE invented_new (id INTEGER PRIMARY KEY); CREATE INDEX invented_index ON register (status)' }
 
-test('a new store is version 1 with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
+const tablesOf = (db: DatabaseSync): string[] => db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
+
+test('a new store is at the code\'s version with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
   const store = openWorkStore({ stateDir: dir })
-  assert.equal(schemaVersion, 1)
+  assert.equal(schemaVersion, 2)
   assert.equal(store.path, join(dir, 'work.sqlite'))
-  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 1)
-  const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
-  assert.deepEqual(names, Object.keys(tableColumns).sort())
-  for (const [table, columns] of Object.entries(tableColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
+  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, schemaVersion)
+  assert.deepEqual(tablesOf(store.db), Object.keys(currentColumns).sort())
+  for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
   store.close()
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
+}))
+
+test('a store at version 1 holds exactly the first planned tables, and version 2 adds pr_states, links.actor, and work_items.project and dispatch_url, keeping every row, after a backup', () => withDir((dir) => {
+  seedV1(dir)
+  const path = workStoreFile(dir)
+  assert.equal(userVersion(path), 1)
+  assert.deepEqual(raw(path, tablesOf), Object.keys(tableColumns).sort())
+  const before = dump(path)
+  const store = openWorkStore({ stateDir: dir })
+  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 2)
+  assert.deepEqual(store.db.prepare('PRAGMA table_info(pr_states)').all().map((column) => String(column.name)), addedColumns.pr_states)
+  assert.equal(store.db.prepare('SELECT actor FROM links WHERE id = 1').get()?.actor, null)
+  assert.deepEqual(store.db.prepare('PRAGMA table_info(work_items)').all().map((column) => String(column.name)), [...tableColumns.work_items!, ...addedColumns.work_items!])
+  store.close()
+  assert.deepEqual(dump(path), before)
+  assert.equal(userVersion(`${path}.pre-v1.bak`), 1)
 }))
 
 test('the planned unique constraints refuse a second row', () => withDir((dir) => {
@@ -189,7 +217,7 @@ test('a cache rebuild while the work store is open leaves its file and WAL alone
 }))
 
 test('a migration keeps every row, moves the version, and writes a 0600 backup first', () => withDir((dir) => {
-  seed(dir)
+  seedV1(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   for (const table of Object.keys(tableColumns)) assert.equal(before[table]!.length, 2, table)
@@ -215,7 +243,7 @@ test('a migration keeps every row, moves the version, and writes a 0600 backup f
 }))
 
 test('additive SQL migrations run in order, each after its own backup', () => withDir((dir) => {
-  seed(dir)
+  seedV1(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   openWorkStore({ stateDir: dir, migrations: [addColumn, { from: 2, to: 3, sql: 'ALTER TABLE today ADD COLUMN invented_more TEXT' }] }).close()
@@ -232,7 +260,7 @@ test('a new file under later code gets every migration and no backup', () => wit
 }))
 
 test('a failed migration rolls back, and a retry never overwrites the earlier backup', () => withDir((dir) => {
-  seed(dir)
+  seedV1(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   const failing: Migration = { from: 1, to: 2, run: (db) => {
@@ -252,7 +280,7 @@ test('a failed migration rolls back, and a retry never overwrites the earlier ba
 }))
 
 test('a migration does not start when its backup cannot be written', () => withDir((dir) => {
-  seed(dir)
+  seedV1(dir)
   const path = workStoreFile(dir)
   let ran = false
   assert.throws(() => openWorkStore({
@@ -266,7 +294,7 @@ test('a migration does not start when its backup cannot be written', () => withD
 }))
 
 test('SQL that could drop, rewrite, or delete is refused before anything is touched', () => withDir((dir) => {
-  seed(dir)
+  seedV1(dir)
   const before = workFiles(dir)
   for (const sql of [
     'DROP TABLE register',
@@ -283,7 +311,7 @@ test('SQL that could drop, rewrite, or delete is refused before anything is touc
 }))
 
 test('a migration function that loses or changes anything is rolled back', () => withDir((dir) => {
-  seed(dir)
+  seedV1(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   const rewrite = 'CREATE TABLE copy AS SELECT * FROM register; DROP TABLE register; ALTER TABLE copy RENAME TO register'
@@ -303,7 +331,7 @@ test('a migration function that loses or changes anything is rolled back', () =>
 }))
 
 test('migrations that do not step one version at a time are refused', () => withDir((dir) => {
-  seed(dir)
+  seedV1(dir)
   assert.throws(() => openWorkStore({ stateDir: dir, migrations: [{ from: 1, to: 3, sql: 'CREATE TABLE invented_new (id INTEGER)' }] }), WorkStoreError)
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
 }))
@@ -313,7 +341,7 @@ test('a store from a later version is refused, naming both versions, and left as
   const path = workStoreFile(dir)
   raw(path, (db) => db.exec('PRAGMA user_version = 9'))
   const before = workFiles(dir)
-  assert.throws(() => openWorkStore({ stateDir: dir }), (error: Error) => error instanceof WorkStoreError && /version 9\b/.test(error.message) && /version 1\b/.test(error.message))
+  assert.throws(() => openWorkStore({ stateDir: dir }), (error: Error) => error instanceof WorkStoreError && /version 9\b/.test(error.message) && new RegExp(`version ${schemaVersion}\\b`).test(error.message))
   assert.deepEqual(workFiles(dir), before)
 }))
 

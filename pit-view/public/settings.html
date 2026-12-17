@@ -221,6 +221,28 @@
             </div>
           </div>
         </section>
+        <section id="work-group" class="group" aria-labelledby="work-group-heading">
+          <h3 id="work-group-heading" class="group-heading">Work items <span class="group-sub">tasks of one Dispatch project, with the PRs that deliver them</span></h3>
+          <div class="group-body">
+            <div class="field setting">
+              <label for="f-workDispatchUrl">Dispatch address</label>
+              <div class="setting-control">
+                <input id="f-workDispatchUrl" class="input mono" type="text" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:4200" aria-describedby="f-workDispatchUrl-hint">
+                <p id="f-workDispatchUrl-hint" class="hint">Where Dispatch answers. Leave both fields empty to keep work items off. <button id="f-workDispatchUrl-more-btn" type="button" class="more-btn" aria-expanded="false" aria-controls="f-workDispatchUrl-more">More</button><span id="f-workDispatchUrl-more" class="more-text" hidden>Pit View reads the project's tasks at each refresh and follows Dispatch's live updates. When Dispatch asks for a token, put it in <code>dispatch.json</code> beside the settings file, as <code>{ "token": "..." }</code> with mode 0600; it is never stored here. The PR pages work the same whether or not Dispatch answers.</span></p>
+                <p id="f-workDispatchUrl-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-workProject">Dispatch project</label>
+              <div class="setting-control">
+                <input id="f-workProject" class="input" type="text" autocomplete="off" spellcheck="false" aria-describedby="f-workProject-hint">
+                <p id="f-workProject-hint" class="hint">The project's name as Dispatch shows it. Each of its tasks is a work item, and a PR links to one by the ticket key in its title or branch, or a dispatch-&lt;id&gt; in its branch.</p>
+                <p id="f-workProject-error" class="field-error" hidden></p>
+                <p id="work-status" class="hint" role="status" aria-live="polite"></p>
+              </div>
+            </div>
+          </div>
+        </section>
       </section>
       <section id="pane-reviews" class="pane" data-pane="reviews" aria-labelledby="pane-reviews-heading">
         <div class="pane-head">

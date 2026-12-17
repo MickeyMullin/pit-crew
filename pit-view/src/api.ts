@@ -46,6 +46,8 @@ const fallbackPattern = /^\/(?!api(?:\/|$))/
 const read = { scope: 'read', writesGithub: false, bearer: 'read', page: 'none' } as const
 const localWrite = { scope: 'write', writesGithub: false, bearer: 'none' } as const
 const githubWrite = { scope: 'write', writesGithub: true, bearer: 'none' } as const
+// a write that stays inside Pit View and Dispatch, which a write token may call as well as the page
+const tokenWrite = { scope: 'write', writesGithub: false, bearer: 'write', page: 'token+origin' } as const
 
 // every route the server answers, in the order the server tries them: the order decides nothing but the methods a 405's Allow header lists, which follow it
 export const routeTable = [
@@ -82,6 +84,11 @@ export const routeTable = [
   { id: 'configSave', method: 'PUT', path: '/api/config', match: 'exact', description: 'Replace the config; a save can turn on auto-review and its posting, so it counts as a GitHub write.', ...githubWrite, page: 'token+origin' },
   { id: 'people', method: 'GET', path: '/api/people/suggestions', match: 'exact', description: 'Logins seen in cached PRs that the people list lacks.', ...read },
   { id: 'avatar', method: 'GET', path: '/api/avatar/{login}', match: 'parameters', description: "A person's local avatar image.", ...read },
+  { id: 'workList', method: 'GET', path: '/api/work', match: 'exact', description: 'Work items with their stage, links, and linked PRs, the open PRs no work item has with the reason, and whether Dispatch could be read; filters stage, ticket, and q.', ...read },
+  { id: 'workCreate', method: 'POST', path: '/api/work', match: 'exact', description: 'Create a work item: makes the Dispatch task in the configured project, with its ticket key, and answers the item.', ...tokenWrite },
+  { id: 'workItem', method: 'GET', path: '/api/work/{id}', match: 'parameters', description: 'One work item, with its links, the links removed by hand, and its linked PRs.', ...read },
+  { id: 'workLinkAdd', method: 'POST', path: '/api/work/{id}/links', match: 'parameters', description: 'Attach a PR, session, branch, handoff, register line, or ticket to a work item by hand.', ...tokenWrite },
+  { id: 'workLinkRemove', method: 'DELETE', path: '/api/work/{id}/links/{linkId}', match: 'parameters', description: 'Detach a link from a work item; it is kept as removed, so auto-linking never makes it again.', ...tokenWrite },
   { id: 'static', method: 'GET', path: '/*', match: 'fallback', description: "The pages and their assets, from public/; every page carries this start's page token, so no bearer token is served one.", ...read, bearer: 'none' },
   { id: 'signIn', method: 'GET', path: '/auth/sign-in', match: 'exact', description: "Through the proxy: start a sign-in at GitHub.", scope: 'read', writesGithub: false, bearer: 'none', page: 'none', proxyOnly: true },
   { id: 'signInCallback', method: 'GET', path: '/auth/callback', match: 'exact', description: "Through the proxy: GitHub's return from a sign-in, which makes the session.", scope: 'write', writesGithub: false, bearer: 'none', page: 'none', proxyOnly: true },

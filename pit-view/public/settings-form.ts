@@ -5,6 +5,7 @@ import type { AutoReviewView } from '../src/autoreview.ts'
 import type { AutoReviewSettings, Config, Person, TicketSystem, WeekdayName } from '../src/config.ts'
 import type { BannerKind, NotificationKind } from '../src/notify.ts'
 import type { View } from '../src/poller.ts'
+import type { WorkList } from '../src/work.ts'
 import { indicatorWords } from './autoreviewbar.ts'
 import type { Reading } from './autoreviewbar.ts'
 import { formatClock, formatWallClock } from './format.ts'
@@ -75,6 +76,9 @@ export type Form = {
   autoDailyLimit: string
   autoPostOthers: boolean
   autoPostDependabot: boolean
+  // work items (section 13 of DESIGN.md): Dispatch's base URL and the project's name as typed; both empty means work items are off
+  workDispatchUrl: string
+  workProject: string
 }
 
 // the autoReview defaults, a copy of defaultAutoReview in src/autoreview.ts, which a test keeps in step (the page cannot import that module's code)
@@ -144,6 +148,8 @@ export const toForm = (config: Config, makeId: MakeId): Form => ({
   notifyToasts: [...config.notifications?.toasts ?? toastDefaults],
   cloneDir: config.cloneDir ?? '',
   ...autoForm(config.autoReview ?? autoDefaults),
+  workDispatchUrl: config.work?.dispatchUrl ?? '',
+  workProject: config.work?.project ?? '',
 })
 
 const autoForm = (auto: AutoReviewSettings): Pick<Form, 'autoEnabled' | 'autoInterval' | 'autoDays' | 'autoFrom' | 'autoTo' | 'autoOthers' | 'autoOwn' | 'autoDependabot' | 'autoConcurrency' | 'autoDailyLimit' | 'autoPostOthers' | 'autoPostDependabot'> => ({
@@ -292,6 +298,10 @@ export const toConfig = (form: Form, base: Config): Config => {
   // the log's days are not on the page; a value in the file is carried over, and an absent one stays absent
   if (base.autoReviewLogDays !== undefined) config.autoReviewLogDays = base.autoReviewLogDays
   if (base.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = base.resumeSessionLimitMb
+  // both empty leaves work items off and the key out
+  const dispatchUrl = form.workDispatchUrl.trim().replace(/\/+$/, '')
+  const project = form.workProject.trim()
+  if (dispatchUrl !== '' || project !== '') config.work = { dispatchUrl, project }
   return config
 }
 
@@ -381,6 +391,46 @@ const ticketErrors = (system: TicketForm, index: number): FieldError[] => {
 }
 
 // the checks made before saving; the server's validateConfig still has the last word
+// the same rule as dispatchUrlProblem in src/config.ts, which a test keeps in step (the page cannot import that module's code); the words are the page's
+export const dispatchUrlError = (text: string): string | null => {
+  const value = text.trim().replace(/\/+$/, '')
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return 'Give the full address, such as http://127.0.0.1:4200.'
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'Start it with http:// or https://.'
+  if (url.username !== '' || url.password !== '') return 'Leave out any user name or password; a token goes in dispatch.json.'
+  if (url.search !== '' || url.hash !== '' || value.includes('?') || value.includes('#')) return 'Leave out any query or fragment.'
+  return null
+}
+
+// the line under the Work items fields: whether Dispatch was read, and when it was not, why, in the words GET /api/work gives
+export const workStatusText = (list: Pick<WorkList, 'dispatch' | 'items'>): string => {
+  const { dispatch } = list
+  if (dispatch.state === 'off') return 'Work items are off.'
+  if (dispatch.state === 'unread') return 'Not read from Dispatch yet; it is read at each refresh.'
+  if (dispatch.state === 'failed') return `Dispatch could not be read: ${dispatch.error ?? 'no reason given'}`
+  return `Read from Dispatch: ${list.items.length === 1 ? '1 work item' : `${list.items.length} work items`} in ${dispatch.project ?? 'the project'}.`
+}
+
+// both or neither: one alone is refused, and the address is checked as the server checks it
+const workErrors = (form: Pick<Form, 'workDispatchUrl' | 'workProject'>): FieldError[] => {
+  const url = form.workDispatchUrl.trim()
+  const project = form.workProject.trim()
+  if (url === '' && project === '') return []
+  const errors: FieldError[] = []
+  if (url === '') errors.push({ field: 'workDispatchUrl', message: 'Give Dispatch\'s address too, or clear the project to turn work items off.' })
+  else {
+    const problem = dispatchUrlError(url)
+    if (problem !== null) errors.push({ field: 'workDispatchUrl', message: problem })
+  }
+  if (project === '') errors.push({ field: 'workProject', message: 'Name the Dispatch project too, or clear the address to turn work items off.' })
+  else if ([...project].length > 200) errors.push({ field: 'workProject', message: 'Use at most 200 characters.' })
+  return errors
+}
+
 export const validateForm = (form: Form): FieldError[] => {
   const errors: FieldError[] = []
   if (!repoPattern.test(form.repo.trim())) errors.push({ field: 'repo', message: 'Use owner/name, for example octo-org/widgets.' })
@@ -408,6 +458,7 @@ export const validateForm = (form: Form): FieldError[] => {
   errors.push(...autoErrors(form))
   const overCap = autoCapError(form)
   if (overCap !== null) errors.push(overCap)
+  errors.push(...workErrors(form))
   return errors
 }
 
@@ -522,6 +573,8 @@ const capitalize = (text: string): string => text === '' ? text : `${text[0]!.to
 export const serverError = (message: string, form: Form): FieldError => {
   // a refusal of the registry, the fallback, or a slot (src/models.ts, modelsSaveProblem), placed on its control
   if (/^models[.\s]/.test(message)) return modelsServerError(message, form.models)
+  const work = /^work\.(dispatchUrl|project) (.+)$/.exec(message)
+  if (work !== null) return { field: work[1] === 'project' ? 'workProject' : 'workDispatchUrl', message: `${capitalize(work[2] ?? '')}.` }
   const auto = /^autoReview\.((?:activeHours|post)\.\w+|\w+) (.+)$/.exec(message)
   if (auto !== null) {
     const field = autoFields[auto[1] ?? '']

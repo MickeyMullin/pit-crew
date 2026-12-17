@@ -18,7 +18,10 @@ export type WorkStoreOptions = {
 export class WorkStoreError extends Error {}
 
 // add one entry per version, in order; never edit or remove one that has shipped
-const migrationList: readonly Migration[] = []
+const migrationList: readonly Migration[] = [
+  // version 2 (work items, section 13 of DESIGN.md): what a linked PR last was, which outlives the cache's closed window so a merged PR still reads as merged, who made each link, and the Dispatch project and address each work item was read from
+  { from: 1, to: 2, sql: 'CREATE TABLE pr_states (repo TEXT NOT NULL, number INTEGER NOT NULL, title TEXT, url TEXT, head_ref TEXT, state TEXT, seen_at TEXT, PRIMARY KEY (repo, number)); ALTER TABLE links ADD COLUMN actor TEXT; ALTER TABLE work_items ADD COLUMN project TEXT; ALTER TABLE work_items ADD COLUMN dispatch_url TEXT' },
+]
 
 export const schemaVersion = 1 + migrationList.length
 

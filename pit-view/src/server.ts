@@ -30,6 +30,8 @@ import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
 import { closedSearchLimited, commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError } from './github.ts'
 import type { RawClosedPr, Runner, WriteLimits } from './github.ts'
 import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
+import { createDispatchClient, fileDispatchToken, followDispatch } from './dispatch.ts'
+import type { Fetch, SocketFactory } from './dispatch.ts'
 import type { ClosedAnswer } from './derive.ts'
 import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
 import { chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
@@ -54,6 +56,10 @@ import { createSweepMemory, sweepRequest, sweepView } from './sweeps.ts'
 import type { SweepMemory } from './sweeps.ts'
 import { createTokenStore, tokensFileName } from './tokens.ts'
 import type { Run, Session, Sweep } from './cache.ts'
+import { createWork, isStage, prFactOfClosed, prFactOfOpen, WorkError } from './work.ts'
+import type { Work, WorkFilters } from './work.ts'
+import { openWorkStore } from './workstore.ts'
+import type { WorkStore } from './workstore.ts'
 
 export const defaultPort = 4791
 // a named instance's port when PIT_VIEW_PORT is unset; any other name must set it
@@ -132,7 +138,12 @@ export type ServerOptions = {
   version?: string
   // routes a test adds after the real table, with their handlers, to show the bearer rules on a route no real entry has yet; never set outside tests
   extraRoutes?: readonly ExtraRoute[]
+  // how work items reach Dispatch (section 13 of DESIGN.md): fetch for its HTTP API and a WebSocket for its /ws, null for no websocket. When left out, every call to Dispatch fails at once and nothing is followed, so a test never reaches a real one
+  dispatch?: { fetch: Fetch, socket: SocketFactory | null }
 }
+
+// the fetch a server without Dispatch's gets: every call fails as an unreachable Dispatch does
+const noDispatch: Fetch = () => Promise.reject(new Error('this server was started without a way to reach Dispatch'))
 
 export type PitServer = {
   port: number
@@ -152,6 +163,8 @@ export type PitServer = {
   autoLog: AutoReviewLog | null
   // the stored reports, in the cache file too (section 10 of DESIGN.md, Report storage)
   reports: ReportStore
+  // work items (section 13 of DESIGN.md); null when the work store could not be opened
+  work: Work | null
   // the token this start injected into its pages
   token: string
   // closes the streams, fails a running cycle, stops watching runs (which keep going), stops
@@ -456,6 +469,15 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     server.close()
     throw error
   }
+  // the work store (section 13 of DESIGN.md), beside the cache and never part of it; one that cannot be opened turns work items off with the reason, and the PR pages work as before
+  let workStore: WorkStore | null = null
+  let workProblem: string | null = null
+  try {
+    workStore = openWorkStore({ stateDir: options.stateDir })
+  } catch (error) {
+    workProblem = `the work store cannot be opened: ${messageOf(error)}`
+    log(`work: ${workProblem}`)
+  }
   // the log of what the scheduler decided, a table of its own in the cache file
   const autoLog = options.autoReviewLog === false ? null : openAutoReviewLog({ db: cache.db, clock })
   // what reached the notifier, a table of its own in the cache file too
@@ -529,6 +551,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let schedulerRef: Scheduler | null = null
   // what recovery changed before the scheduler existed, each run and sweep by its newest state: the scheduler logs their outcomes once it does, and does nothing else with them
   const recovered = new Map<string, { kind: 'run' | 'sweep', session: Session }>()
+  // made below from the poller, whose finished cycles refresh it
+  let work: Work | null = null
   const poller = createPoller({
     cache,
     sweeps,
@@ -557,10 +581,35 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     afterCycle: (finished, removed) => {
       syncReportStates(finished.repo, removed)
       reportSweeper.check(finished.repo)
+      // Dispatch is read again and the linked PRs follow the cycle; a failure is recorded on the work items and never reaches the cycle
+      void work?.refresh()
     },
   })
 
   // an Update session's PR is read again once the session settles, and its row arrives as a patch
+  // work items read the PRs the poller derives and the runs the cache holds; Dispatch is reached only through options.dispatch
+  const dispatchToken = fileDispatchToken(dirname(options.configPath), tildePath(join(dirname(options.configPath), 'dispatch.json'), home), log)
+  if (workStore !== null) {
+    const db = workStore.db
+    const dispatchDeps = options.dispatch ?? { fetch: noDispatch, socket: null }
+    const socket = dispatchDeps.socket
+    work = createWork({
+      db,
+      config: effective,
+      clock,
+      log,
+      client: (settings) => createDispatchClient({ baseUrl: settings.dispatchUrl, token: dispatchToken, fetch: dispatchDeps.fetch }),
+      ...(socket === null ? {} : { follow: (client, onTasks) => followDispatch({ client, token: dispatchToken, socket, timers, onTasks, log }) }),
+      prs: () => {
+        const config = effective()
+        return {
+          open: poller.openRows().map(prFactOfOpen),
+          closed: (cache.readView(config.repo).closed?.result.prs ?? []).map((pr) => prFactOfClosed(deriveClosedRow(pr, config))),
+        }
+      },
+      runsFor: (repo, number) => cache.runsFor(repo, number),
+    })
+  }
   const updates = createUpdateWatch((repo, number) => poller.refreshPrAfterWrite(repo, number), log)
   // the one slot count and the one queue under the review cap, which reviews and sweeps share
   const line = createReviewLine({ config: effective, timers, log, onQueueing: () => poller.queueingChanged() })
@@ -1193,6 +1242,11 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       await recheckStreams()
     }
     await poller.configChanged(before)
+    // new work settings are read at once rather than at the next cycle
+    if (work !== null && JSON.stringify(before.work) !== JSON.stringify(effective().work)) {
+      work.configChanged()
+      void work.refresh()
+    }
     // a raised cap on concurrent reviews starts what waits, and a review or a sweep queued for another repository or viewer fails now rather than later
     launcher.drain()
     scheduler.configChanged()
@@ -1316,6 +1370,49 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     res.end(body)
   }
 
+  // work items (section 13 of DESIGN.md): the page writes as pit-view, a token as its own name
+  const actorName = (actor: Actor): string => actor.kind === 'page' ? 'pit-view' : actor.name
+  const requireWork = (): Work => {
+    if (work === null) throw new HttpError(503, `work items are unavailable: ${workProblem ?? 'no work store'}`)
+    return work
+  }
+  const workId = (raw: string): number => {
+    const id = Number(raw)
+    if (!/^\d{1,9}$/.test(raw) || id < 1) throw new HttpError(400, `${raw} is not a work item id`)
+    return id
+  }
+  const workAnswer = async (res: ServerResponse, status: number, run: () => unknown): Promise<void> => {
+    try {
+      json(res, status, await run())
+    } catch (error) {
+      if (error instanceof WorkError) return json(res, error.status, { error: error.message })
+      throw error
+    }
+  }
+  const listWork = (res: ServerResponse, url: URL): void => {
+    const stage = url.searchParams.get('stage')
+    if (stage !== null && !isStage(stage)) throw new HttpError(400, `stage must be one of done, verify, needsYou, agentsWorking, waitingOnReview, building, blocked, ready, planned`)
+    const filters: WorkFilters = {}
+    if (stage !== null) filters.stage = stage
+    const ticket = url.searchParams.get('ticket')
+    if (ticket !== null) filters.ticket = ticket
+    const q = url.searchParams.get('q')
+    if (q !== null) filters.q = q
+    json(res, 200, requireWork().list(filters))
+  }
+  const showWork = (res: ServerResponse, raw: string): void => {
+    const id = workId(raw)
+    let found: ReturnType<Work['item']>
+    try {
+      found = requireWork().item(id)
+    } catch (error) {
+      if (error instanceof WorkError) return json(res, error.status, { error: error.message })
+      throw error
+    }
+    if (found === null) throw new HttpError(404, `work item ${id} is not in the work store`)
+    json(res, 200, found)
+  }
+
   // every route's handler, registered by the id of its entry in the table (src/api.ts); the types make an entry without a handler, or a handler without an entry, an error
   const handlers: Record<RouteId, Handler> = {
     frontDoor: (_req, res) => json(res, 200, frontDoor(version)),
@@ -1363,6 +1460,29 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     configSave: (req, res) => putConfig(req, res),
     people: (_req, res) => json(res, 200, suggestions()),
     avatar: (_req, res, _url, match) => avatar(res, match[1] ?? ''),
+    workList: (_req, res, url) => listWork(res, url),
+    workCreate: async (req, res, _url, _match, { actor }) => {
+      const body = await readJson(req)
+      await workAnswer(res, 201, () => requireWork().create(body, actorName(actor)))
+    },
+    workItem: (_req, res, _url, match) => showWork(res, match[1] ?? ''),
+    workLinkAdd: async (req, res, _url, match, { actor }) => {
+      const id = workId(match[1] ?? '')
+      const body = await readJson(req)
+      try {
+        const { link, created } = requireWork().addLink(id, body, actorName(actor))
+        json(res, created ? 201 : 200, link)
+      } catch (error) {
+        if (error instanceof WorkError) return json(res, error.status, { error: error.message })
+        throw error
+      }
+    },
+    workLinkRemove: async (req, res, _url, match, { actor }) => {
+      const id = workId(match[1] ?? '')
+      const linkId = workId(match[2] ?? '')
+      await noBody(req)
+      await workAnswer(res, 200, () => requireWork().removeLink(id, linkId, actorName(actor)))
+    },
     static: (_req, res, url, _match, { signedIn }) => serveStatic(res, url.pathname, signedIn),
     signIn: (req, res) => startSignIn(req, res),
     signInCallback: (req, res, url) => finishSignIn(req, res, url),
@@ -1506,11 +1626,13 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       server.closeAllConnections()
     })
     await engines
+    await work?.close()
+    workStore?.close()
     notifications.close()
     cache.close()
   }
 
-  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, token, close }
+  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, work, token, close }
 }
 
 export type Runtime = { instance: string, port: number, configPath: string, cachePath: string, stateDir: string }
@@ -1565,6 +1687,16 @@ export const main = async (): Promise<void> => {
         sessionFiles: (hermesProfile) => sessionFiles(home, hermesProfile),
       },
       deliver: systemDeliver(process.platform, systemExec),
+      dispatch: {
+        fetch: (url, init) => fetch(url, init),
+        socket: (url) => {
+          const socket = new WebSocket(url)
+          return {
+            addEventListener: (type, listener) => socket.addEventListener(type, (event) => listener({ data: (event as { data?: unknown }).data })),
+            close: () => socket.close(),
+          }
+        },
+      },
       log,
     })
   } catch (error) {

@@ -1,0 +1,299 @@
+// test/work-server.test.ts
+// work items on a started server against an invented Dispatch: the poll cycle reads the project and links PRs by ticket key, a link removed by hand stays removed, an unreachable Dispatch leaves the PR page as it was and says why the work list is empty, and the routes create items and links as the page or a write token
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { test } from 'node:test'
+import { ask, startPlain } from './api-world.ts'
+import type { Answer } from './api-world.ts'
+import { fakeDispatch, fakeDispatchUrl, fakeProject, fakeSockets } from './dispatch-world.ts'
+import type { FakeDispatch } from './dispatch-world.ts'
+import { scenario } from './fixtures/scenario.ts'
+import type { WorkItemDetail, WorkList } from '../src/work.ts'
+import type { SocketFactory } from '../src/dispatch.ts'
+
+const work = { dispatchUrl: fakeDispatchUrl, project: fakeProject }
+const readToken = 'pv_invented-read-token-for-work-tests-0000000'
+const writeToken = 'pv_invented-write-token-for-work-tests-000000'
+const hashOf = (token: string): string => createHash('sha256').update(token).digest('hex')
+const tokensFile = JSON.stringify([
+  { name: 'reader', scope: 'read', sha256: hashOf(readToken), createdAt: '2026-12-01T09:00:00.000Z' },
+  { name: 'builder', scope: 'write', sha256: hashOf(writeToken), createdAt: '2026-12-01T09:00:00.000Z' },
+])
+
+// the invented project: a task per ticket key in the fixture PRs' titles, two tasks sharing one key, a dismissed task, and a blocked one
+const seedWorld = (world: FakeDispatch) => ({
+  retry: world.add({ title: 'Invented webhook retries', externalTicket: { system: 'jira', key: 'orb-251', url: null } }).id,
+  fuzzy: world.add({ title: 'Invented fuzzy search', externalTicket: { system: 'jira', key: 'ORB-290', url: null } }).id,
+  keysA: world.add({ title: 'Invented session keys, part one', externalTicket: { system: 'jira', key: 'ORB-198', url: null } }).id,
+  keysB: world.add({ title: 'Invented session keys, part two', externalTicket: { system: 'jira', key: 'ORB-198', url: null } }).id,
+  dismissed: world.add({ title: 'Invented dismissed task', status: 'dismissed' }).id,
+  blocked: world.add({ title: 'Invented blocked task', readiness: { ready: false, blockers: [{ code: 'dependency', taskId: 1, title: 'Invented', state: 'open', reason: 'waits on #1' }] } }).id,
+})
+
+const start = async (world: FakeDispatch, { config = { work }, socket = null }: { config?: Record<string, unknown>, socket?: SocketFactory | null } = {}) =>
+  startPlain({ config, files: { 'tokens.json': tokensFile }, extra: { dispatch: { fetch: world.fetch, socket } } })
+
+const page = (server: { token: string, url: string }): Record<string, string> => ({ 'X-Pit-View-Token': server.token, Origin: server.url })
+const bearer = (token: string): Record<string, string> => ({ Authorization: `Bearer ${token}` })
+const body = <T>(answer: Answer): T => JSON.parse(answer.body) as T
+
+// one refresh cycle and the work refresh it starts, both finished
+const cycle = async (server: Awaited<ReturnType<typeof start>>['server']): Promise<void> => {
+  await server.poller.idle()
+  await ask(server.port, 'POST', '/api/refresh')
+  await server.poller.idle()
+  await server.work?.refresh()
+}
+
+test('the poll cycle reads the project: a PR whose title carries a task\'s ticket key shows as linked, and dismissed tasks are not shown', async () => {
+  const world = fakeDispatch()
+  const ids = seedWorld(world)
+  const { server, cleanup } = await start(world)
+  try {
+    await cycle(server)
+    const list = body<WorkList>(await ask(server.port, 'GET', '/api/work'))
+    assert.equal(list.dispatch.state, 'ok')
+    assert.equal(list.note, null)
+    assert.deepEqual(list.items.map((item) => item.id), [ids.retry, ids.fuzzy, ids.keysA, ids.keysB, ids.blocked])
+    const retry = list.items.find((item) => item.id === ids.retry)
+    assert.equal(retry?.ticketKey, 'ORB-251')
+    assert.deepEqual(retry?.prs.map((pr) => [pr.number, pr.state, pr.origin]), [[101, 'open', 'auto']])
+    assert.equal(retry?.stage, 'waitingOnReview')
+    // a draft PR's item is Building
+    const fuzzy = list.items.find((item) => item.id === ids.fuzzy)
+    assert.deepEqual(fuzzy?.prs.map((pr) => [pr.number, pr.state]), [[103, 'draft']])
+    assert.equal(fuzzy?.stage, 'building')
+    // one key on two tasks links neither, and the PR is unlinked with the reason
+    assert.deepEqual(list.items.filter((item) => item.id === ids.keysA || item.id === ids.keysB).map((item) => item.prs.length), [0, 0])
+    assert.match(list.unlinked.find((pr) => pr.number === 108)?.reason ?? '', /ORB-198 is the ticket of more than one work item/)
+    // a PR with no key and no token is unlinked with no reason
+    assert.equal(list.unlinked.find((pr) => pr.number === 109)?.reason, null)
+    assert.equal(list.items.find((item) => item.id === ids.blocked)?.stage, 'blocked')
+    // filters
+    assert.deepEqual(body<WorkList>(await ask(server.port, 'GET', '/api/work?stage=building')).items.map((item) => item.id), [ids.fuzzy])
+    assert.deepEqual(body<WorkList>(await ask(server.port, 'GET', '/api/work?ticket=orb-251')).items.map((item) => item.id), [ids.retry])
+    assert.deepEqual(body<WorkList>(await ask(server.port, 'GET', '/api/work?q=session%20keys')).items.map((item) => item.id), [ids.keysA, ids.keysB])
+    assert.equal((await ask(server.port, 'GET', '/api/work?stage=nonsense')).status, 400)
+    // a read token reads it
+    assert.equal((await ask(server.port, 'GET', `/api/work/${ids.retry}`, bearer(readToken))).status, 200)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a refresh cycle alone reads Dispatch and links the PRs, with no other call', async () => {
+  const world = fakeDispatch()
+  const ids = seedWorld(world)
+  const { server, cleanup } = await start(world)
+  try {
+    await server.poller.idle()
+    await ask(server.port, 'POST', '/api/refresh')
+    await server.poller.idle()
+    let list = body<WorkList>(await ask(server.port, 'GET', '/api/work'))
+    for (let tries = 0; list.dispatch.state !== 'ok' && tries < 100; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      list = body<WorkList>(await ask(server.port, 'GET', '/api/work'))
+    }
+    assert.equal(list.dispatch.state, 'ok')
+    assert.deepEqual(list.items.find((item) => item.id === ids.retry)?.prs.map((pr) => pr.number), [101])
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a link removed by hand is not made again by the next cycle, and the PR is listed as unlinked with the reason', async () => {
+  const world = fakeDispatch()
+  const ids = seedWorld(world)
+  const { server, cleanup } = await start(world)
+  try {
+    await cycle(server)
+    const before = body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${ids.retry}`))
+    const linkId = before.prs[0]?.linkId
+    assert.ok(linkId !== undefined)
+    // the page's token and Origin are needed
+    assert.equal((await ask(server.port, 'DELETE', `/api/work/${ids.retry}/links/${linkId}`)).status, 403)
+    const removed = await ask(server.port, 'DELETE', `/api/work/${ids.retry}/links/${linkId}`, page(server))
+    assert.equal(removed.status, 200)
+    assert.equal(body<{ removedAt: string | null }>(removed).removedAt, new Date(Date.parse(scenario.now)).toISOString())
+    await cycle(server)
+    await cycle(server)
+    const after = body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${ids.retry}`))
+    assert.deepEqual(after.prs, [])
+    assert.deepEqual(after.removedLinks.map((link) => [link.id, link.ref, link.actor]), [[linkId, `${scenario.repo}#101`, 'pit-view']])
+    assert.equal(after.stage, 'ready')
+    const list = body<WorkList>(await ask(server.port, 'GET', '/api/work'))
+    assert.match(list.unlinked.find((pr) => pr.number === 101)?.reason ?? '', /removed by hand/)
+    // attaching it again by hand brings it back as a manual link
+    const again = await ask(server.port, 'POST', `/api/work/${ids.retry}/links`, page(server), JSON.stringify({ kind: 'pr', ref: 101 }))
+    assert.equal(again.status, 201)
+    assert.deepEqual(body<{ id: number, origin: string, removedAt: null }>(again), { ...body<object>(again), id: linkId, origin: 'manual', removedAt: null })
+  } finally {
+    await cleanup()
+  }
+})
+
+test('with Dispatch unreachable, the PR page answers as it does with work items off, and the work list says why it is empty', async () => {
+  const world = fakeDispatch()
+  seedWorld(world)
+  world.down = true
+  const down = await start(world)
+  const off = await start(fakeDispatch(), { config: {} })
+  try {
+    await cycle(down.server)
+    await cycle(off.server)
+    const normalize = (text: string, run: { server: { port: number, token: string }, home: string }): unknown => JSON.parse(text.split(run.home).join('{home}').split(run.server.token).join('{token}').split(`:${run.server.port}`).join(':{port}'))
+    const view = await ask(down.server.port, 'GET', '/api/view')
+    assert.equal(view.status, 200)
+    assert.deepEqual(normalize(view.body, down), normalize((await ask(off.server.port, 'GET', '/api/view')).body, off))
+    // and it holds the PRs, so the comparison is of a real page, not of two empty ones
+    const shown = body<{ mine: { groups: { rows: unknown[] }[] }, others: { groups: { rows: unknown[] }[] } }>(view)
+    assert.equal([...shown.mine.groups, ...shown.others.groups].reduce((count, group) => count + group.rows.length, 0), scenario.openTotal)
+    const list = body<WorkList>(await ask(down.server.port, 'GET', '/api/work'))
+    assert.equal(list.dispatch.state, 'failed')
+    assert.deepEqual(list.items, [])
+    assert.match(list.note ?? '', /^No work items: Dispatch could not be read \(Dispatch at http:\/\/dispatch\.example\.test:4200 cannot be reached: .*ECONNREFUSED/)
+    assert.equal(down.logs.filter((line) => line.startsWith('work: ')).length, 1, 'the failure is logged once, not every cycle')
+    // with work items off, the list says how to turn them on, and nothing asked Dispatch
+    const offList = body<WorkList>(await ask(off.server.port, 'GET', '/api/work'))
+    assert.equal(offList.dispatch.state, 'off')
+    assert.match(offList.note ?? '', /Work items are off/)
+    // and creating one says the same
+    assert.equal((await ask(off.server.port, 'POST', '/api/work', page(off.server), JSON.stringify({ title: 'Invented' }))).status, 409)
+  } finally {
+    await down.cleanup()
+    await off.cleanup()
+  }
+})
+
+test('items read before Dispatch became unreachable are still shown, with a note saying when they were read', async () => {
+  const world = fakeDispatch()
+  const ids = seedWorld(world)
+  const { server, cleanup } = await start(world)
+  try {
+    await cycle(server)
+    world.down = true
+    await cycle(server)
+    const list = body<WorkList>(await ask(server.port, 'GET', '/api/work'))
+    assert.equal(list.dispatch.state, 'failed')
+    assert.ok(list.items.some((item) => item.id === ids.retry))
+    assert.match(list.note ?? '', /these are the work items as read at /)
+    world.down = false
+    await cycle(server)
+    assert.equal(body<WorkList>(await ask(server.port, 'GET', '/api/work')).dispatch.state, 'ok')
+  } finally {
+    await cleanup()
+  }
+})
+
+test('POST /api/work makes the Dispatch task in the project with its ticket, as the page or a write token, and links a PR carrying the key at once', async () => {
+  const world = fakeDispatch()
+  seedWorld(world)
+  const { server, cleanup } = await start(world)
+  try {
+    await cycle(server)
+    const made = await ask(server.port, 'POST', '/api/work', page(server), JSON.stringify({ title: 'Invented sync status', body: 'Invented body', ticketKey: 'orb-260' }))
+    assert.equal(made.status, 201)
+    const item = body<WorkItemDetail>(made)
+    const task = world.tasks.get(item.id)
+    assert.equal(task?.project, fakeProject)
+    assert.deepEqual(task?.externalTicket, { url: null, system: 'jira', key: 'ORB-260' })
+    assert.equal(task?.actor, 'pit-view')
+    assert.equal(item.ticketKey, 'ORB-260')
+    // PR 104's title carries ORB-260
+    assert.deepEqual(item.prs.map((pr) => pr.number), [104])
+    const byToken = await ask(server.port, 'POST', '/api/work', bearer(writeToken), JSON.stringify({ title: 'Invented by a token' }))
+    assert.equal(byToken.status, 201)
+    assert.equal(world.tasks.get(body<WorkItemDetail>(byToken).id)?.actor, 'builder')
+    assert.equal((await ask(server.port, 'POST', '/api/work', bearer(readToken), JSON.stringify({ title: 'Invented' }))).status, 403)
+    assert.equal((await ask(server.port, 'POST', '/api/work', page(server), JSON.stringify({ title: '' }))).status, 400)
+    assert.equal((await ask(server.port, 'POST', '/api/work', page(server), JSON.stringify({ title: 'x', ticketKey: 'not a key' }))).status, 400)
+    assert.equal((await ask(server.port, 'POST', '/api/work', page(server), JSON.stringify({ title: 'x', extra: 1 }))).status, 400)
+    world.down = true
+    const failed = await ask(server.port, 'POST', '/api/work', page(server), JSON.stringify({ title: 'Invented while down' }))
+    assert.equal(failed.status, 502)
+    assert.match(body<{ error: string }>(failed).error, /cannot be reached/)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('links by hand: a PR belongs to one work item, a repeat is answered as it stands, and bad input is refused', async () => {
+  const world = fakeDispatch()
+  const ids = seedWorld(world)
+  const { server, cleanup } = await start(world)
+  try {
+    await cycle(server)
+    const taken = await ask(server.port, 'POST', `/api/work/${ids.blocked}/links`, page(server), JSON.stringify({ kind: 'pr', ref: '#101' }))
+    assert.equal(taken.status, 409)
+    assert.match(body<{ error: string }>(taken).error, new RegExp(`linked to work item #${ids.retry}`))
+    const branch = await ask(server.port, 'POST', `/api/work/${ids.blocked}/links`, bearer(writeToken), JSON.stringify({ kind: 'branch', ref: 'feature/invented' }))
+    assert.equal(branch.status, 201)
+    assert.equal(body<{ actor: string }>(branch).actor, 'builder')
+    assert.equal((await ask(server.port, 'POST', `/api/work/${ids.blocked}/links`, page(server), JSON.stringify({ kind: 'branch', ref: 'feature/invented' }))).status, 200)
+    // a branch with no PR yet is Building, ahead of Blocked
+    assert.equal(body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${ids.blocked}`)).stage, 'building')
+    assert.equal((await ask(server.port, 'POST', `/api/work/${ids.blocked}/links`, page(server), JSON.stringify({ kind: 'nonsense', ref: 'x' }))).status, 400)
+    assert.equal((await ask(server.port, 'POST', `/api/work/${ids.blocked}/links`, page(server), JSON.stringify({ kind: 'pr', ref: 'abc' }))).status, 400)
+    assert.equal((await ask(server.port, 'POST', '/api/work/987654/links', page(server), JSON.stringify({ kind: 'branch', ref: 'x' }))).status, 404)
+    assert.equal((await ask(server.port, 'DELETE', `/api/work/${ids.blocked}/links/987654`, page(server))).status, 404)
+    assert.equal((await ask(server.port, 'GET', '/api/work/987654')).status, 404)
+    assert.equal((await ask(server.port, 'GET', '/api/work/abc')).status, 400)
+    assert.equal((await ask(server.port, 'POST', `/api/work/${ids.blocked}/links`, bearer(readToken), JSON.stringify({ kind: 'branch', ref: 'y' }))).status, 403)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a task changed in Dispatch is read again from its websocket message, without waiting for a cycle', async () => {
+  const world = fakeDispatch()
+  const ids = seedWorld(world)
+  const sockets = fakeSockets()
+  const { server, cleanup } = await start(world, { socket: sockets.factory })
+  try {
+    await cycle(server)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(sockets.opened.length, 1)
+    world.tasks.get(ids.fuzzy)!.title = 'Invented fuzzy search, renamed'
+    world.tasks.get(ids.blocked)!.status = 'dismissed'
+    const calls = world.calls.length
+    sockets.opened[0]?.emit('message', JSON.stringify({ type: 'tasks', reason: 'updated', ids: [ids.fuzzy, ids.blocked], at: 'x' }))
+    await server.work?.refresh()
+    const list = body<WorkList>(await ask(server.port, 'GET', '/api/work'))
+    assert.equal(list.items.find((item) => item.id === ids.fuzzy)?.title, 'Invented fuzzy search, renamed')
+    assert.equal(list.items.some((item) => item.id === ids.blocked), false)
+    assert.ok(world.calls.slice(calls).some((call) => call.path === `/api/tasks/${ids.fuzzy}`))
+  } finally {
+    await cleanup()
+  }
+})
+
+test('the work settings are saved with the config and refused when they are not sound; a save turns work items on at once', async () => {
+  const world = fakeDispatch()
+  const ids = seedWorld(world)
+  const { server, cleanup } = await start(world, { config: {} })
+  try {
+    const stored = body<Record<string, unknown>>(await ask(server.port, 'GET', '/api/config'))
+    assert.equal(Object.hasOwn(stored, 'work'), false)
+    for (const [bad, message] of [
+      [{ dispatchUrl: 'ftp://dispatch.example.test', project: 'x' }, /work\.dispatchUrl must start with http/],
+      [{ dispatchUrl: 'http://user:pw@dispatch.example.test', project: 'x' }, /user name or password/],
+      [{ dispatchUrl: 'http://dispatch.example.test/?a=1', project: 'x' }, /query or a fragment/],
+      [{ dispatchUrl: fakeDispatchUrl, project: '  ' }, /work\.project must name/],
+      [{ dispatchUrl: fakeDispatchUrl }, /work\.project must be a string/],
+      [{ dispatchUrl: fakeDispatchUrl, project: 'x', token: 'y' }, /work\.token is not a known setting/],
+    ] as const) {
+      const answer = await ask(server.port, 'PUT', '/api/config', page(server), JSON.stringify({ ...stored, work: bad }))
+      assert.equal(answer.status, 400, JSON.stringify(bad))
+      assert.match(body<{ error: string }>(answer).error, message)
+    }
+    const saved = await ask(server.port, 'PUT', '/api/config', page(server), JSON.stringify({ ...stored, work: { dispatchUrl: `${fakeDispatchUrl}/`, project: ` ${fakeProject} ` } }))
+    assert.equal(saved.status, 200)
+    assert.deepEqual(body<{ work: unknown }>(saved).work, work)
+    await server.work?.refresh()
+    const list = body<WorkList>(await ask(server.port, 'GET', '/api/work'))
+    assert.equal(list.dispatch.state, 'ok')
+    assert.ok(list.items.some((item) => item.id === ids.retry))
+  } finally {
+    await cleanup()
+  }
+})

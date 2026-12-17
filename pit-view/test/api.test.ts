@@ -63,7 +63,13 @@ const audit: Record<string, boolean> = {
   runNow: true,
   configSave: true,
   signOut: false,
+  workCreate: false,
+  workLinkAdd: false,
+  workLinkRemove: false,
 }
+
+// the writes a write token may call: work items, which write to Pit View's work store and Dispatch, never to GitHub
+const tokenWrites = ['workCreate', 'workLinkAdd', 'workLinkRemove']
 
 test('the audit: every POST, PUT, PATCH, and DELETE route is classified, and exactly these write to GitHub and take no token', () => {
   const writes = routeTable.filter((entry) => entry.method !== 'GET')
@@ -76,8 +82,8 @@ test('the audit: every POST, PUT, PATCH, and DELETE route is classified, and exa
   assert.deepEqual(routeTable.filter((entry) => entry.writesGithub).map((entry) => entry.id).sort(), [...githubWrites].sort())
   for (const entry of routeTable) {
     if (entry.writesGithub) assert.equal(entry.bearer, 'none', `${entry.method} ${entry.path}`)
-    // in A1 no existing write takes a bearer token: every one stays the page's
-    if (entry.scope === 'write') assert.equal(entry.bearer, 'none', `${entry.method} ${entry.path}`)
+    // every write that existed before the API suite stays the page's; only work items' writes take a write token, and never a read token
+    if (entry.scope === 'write') assert.equal(entry.bearer, tokenWrites.includes(entry.id) ? 'write' : 'none', `${entry.method} ${entry.path}`)
   }
 })
 

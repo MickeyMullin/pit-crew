@@ -17,6 +17,7 @@ Each PR is identified primarily by its number, which links to its page on GitHub
 ### Scope
 
 - v1: one repository at a time, read-only against GitHub, local only, single viewer. Single viewer means the viewer's own pages and, since the API suite, callers on the same machine that hold a bearer token the owner made, each token named and scoped and never accepted on a route that writes to GitHub (section 17). The UI always renders from the local cache first and then updates in place as fresh data arrives (section 3). It polls GitHub only while at least one page is visible, not paused, and not idle; with no active page the server makes no GitHub calls for the UI. Each page has a Pause control beside Refresh (section 6). The deployed app runs from a clone under `~/app` as a launchd user agent, and a development checkout runs beside it as a separate instance (section 3, Hosting); nothing in any phase depends on the agent.
+- Work items (section 13): the tasks of one Dispatch project, each with the PRs and other work linked to it and a stage derived from them. Dispatch holds the record and Pit View only the links and a read copy. The PR pages never depend on Dispatch: with it unreachable or unconfigured they answer exactly as they do with work items off.
 - Phase 2: start and monitor agentic review sessions per PR, start and monitor the Dependabot sweep as a record of its own (section 8, Sweeps), and teach pit-crew's review commands a machine-readable call and response for Pit View (section 8).
 - v3: stacks grouped, direct actions on PRs, OS notifications, and the notifications area in the page (section 9; section 6, Notifications area).
 - Phase 4: auto-review, a scheduler that starts review and re-review runs for new or updated PRs whenever the app is running, whether or not any page is open, independent of the UI's polling (section 10). It depends only on phase 2, so it could move ahead of v3. It supersedes, and then retires, the cron job the owner runs today to list which PRs need attention.
@@ -53,6 +54,7 @@ Configuration lives in `~/.config/pit-view/config.json`, with `~` expanded at ru
 | `notifications` | `{ "enabled": boolean, "kinds": [...], "toasts": [...] }` | absent (banners off, the default toasts) | v3: OS banners and the page's toasts (section 9). `enabled` and `kinds` are the macOS banners' alone: absent means off, and a save from the Settings page leaves the key out until banners are turned on, or a kind's banner or toast is changed from its default. `kinds` holds any of `changesRequested`, `readyToMerge`, `reviewRequested`, `ciFailing`, `runFinished`, and `runNeedsInput`. `toasts`, optional, holds the kinds that toast in the page, any of those six and `newForReview`, `postBlocked`, `postFailed`, and `commandDenied`; absent means `runNeedsInput`, `postFailed`, and `commandDenied`, so a config from before it loads and banners exactly as it did. Neither list has a say in what is stored or what the panel shows. Any other name, any other key, or an `enabled` that is not true or false is refused on save, and repeats are dropped. `config.example.json` leaves the key out, since absent is its default. On the Settings page in Notifications. |
 | `autoReview` | object | absent (off) | Phase 4 only; shape and defaults in section 10. |
 | `autoReviewLogDays` | a whole number from 1 to 365 | 14 | Phase 4: how many days the auto-review log keeps its lines (section 10, In the UI, The log). Absent means the default, the constant `autoReviewLogDays` in `src/autoreviewlog.ts`, which is the same 14 days the owner has chosen for deleting stored reports, a cleanup not yet built whose timing section 10, Report storage, still leaves to its design. It sits beside `autoReview` rather than in it, because a saved `autoReview` holds every one of its fields. It has no field on the Settings page, which names the days in Keys and status, under This instance, and carries the key over on save; it is edited in the file. |
+| `work` | `{ "dispatchUrl": string, "project": string }` | absent (work items off) | Work items (section 13): Dispatch's base URL, `http` or `https` with no user name, password, query, or fragment (a trailing `/` is dropped), and the name of the one Dispatch project whose tasks are this instance's work items, 1 to 200 characters of plain text. A present key carries both; any other key inside it is refused. On the Settings page in Dashboard, under Work items, where both fields empty leaves the key out. The Dispatch token, when Dispatch asks for one, is never here: it is `dispatch.json` beside the config file (section 13, Dispatch). |
 | `resumeSessionLimitMb` | a whole number from 1 to 1024 | 6 | The largest session file, in megabytes of 1024 × 1024 bytes, that a re-review resumes (section 8, Launching runs, Resuming a re-review's session): a larger one starts fresh, and one of exactly this size still resumes. Absent means the default, `defaultResumeSessionLimitMb` in `src/config.ts`; any other value is refused on save with "config.resumeSessionLimitMb must be a whole number of megabytes from 1 to 1024". It has no field on the Settings page, which shows it read-only in Keys and status, under This instance, as "Resume size limit" ("6 MB (the default)" while the file leaves it out), and carries the key over on save; it is edited in the file. |
 
 A ticket system entry:
@@ -127,6 +129,8 @@ pit-view/
     commands.ts          phase 2: whether the Claude commands Pit View starts are installed (section 8, Launching runs, Installed commands): the files read, and the refusal a missing one gives
     cache.ts             SQLite schema and access
     workstore.ts         the work store (section 13, Storage): its tables, its version, its migrations, and the backup before each
+    dispatch.ts          the Dispatch client (section 13, Dispatch): a project's tasks, one task, create, note, claim, release, and close; the token file; and the websocket follower
+    work.ts              work items (section 13): stageOf, auto-linking, and the service the routes and the poll cycle use over the work store
     derive.ts            every rule in section 5, pure functions
     workflows.ts         the Actions section's GitHub side: the read-only REST calls for the configured workflows' runs, the cached snapshot's shape and format version, and the check a cached snapshot passes before it is read
     workflowrows.ts      the Actions section's rows (section 5, Actions), pure: the latest run of each configured workflow, its latest success when one is wanted, and the empty states
@@ -175,6 +179,11 @@ pit-view/
     reportstore-server.test.ts   report storage through the real server: the import at start, which sweeps nothing, the import before a cycle's first GitHub call, the closing times and the sweep of the cycle's repository after it, a reopened PR kept, and a run's end through the real launcher
     cache.test.ts
     workstore.test.ts    the work store: its tables and file modes, each refusal, migrations and backups with invented rows, and its bytes through a cache rebuild
+    work-stage.test.ts   stageOf, a test for each row of the stage table and their order, and planLinks
+    dispatch.test.ts     the Dispatch client against an invented Dispatch: each call, each failure, the token file, and the websocket follower on a fake clock
+    work-server.test.ts  work items on a started server: linking by ticket key in the poll cycle, a link removed by hand, an unreachable Dispatch, the routes as the page and as tokens, the websocket, and the work settings
+    dispatch-world.ts    the invented Dispatch the work tests share: its HTTP API through a fake fetch, and sockets driven by hand
+    ui-work-settings.test.ts   the Settings page's Work items group: the fields to the work key and back, the checks kept in step with the server's, and the status line
     poller.test.ts
     clients.test.ts
     server.test.ts       HTTP on an ephemeral port, temp home, config and cache
@@ -331,7 +340,7 @@ Every row and every section carries its own freshness, so the UI can show which 
 
 All responses are JSON. Times are ISO 8601 UTC strings; the UI formats them.
 
-Every route below is an entry in the route table in `src/api.ts`, which the server dispatches from and `GET /api/routes` prints; which checks each takes, and whether a bearer token may call it, is that entry's (section 17).
+Every route below is an entry in the route table in `src/api.ts`, which the server dispatches from and `GET /api/routes` prints; which checks each takes, and whether a bearer token may call it, is that entry's (section 17). Work items' routes are in section 13, Routes.
 
 `GET /api/view` returns the whole dashboard from the cache, immediately:
 
@@ -1804,8 +1813,8 @@ The work store is `work.sqlite` in the instance's state folder, beside `cache.sq
 
 | Table | Columns | Unique |
 | --- | --- | --- |
-| `work_items` (a read copy of Dispatch) | `dispatch_id`, `repo`, `title`, `ticket_key`, `dispatch_status`, `kind`, `parent_id`, `ready`, `blockers`, `updated_at`, `fetched_at` | `dispatch_id` |
-| `links` | `id`, `dispatch_id`, `kind` (`pr`, `session`, `handoff`, `register`, `ticket`, or `branch`), `ref`, `origin` (`auto`, `manual`, or `launch`), `created_at`, `removed_at` | `dispatch_id`, `kind`, `ref` |
+| `work_items` (a read copy of Dispatch) | `dispatch_id`, `repo`, `title`, `ticket_key`, `dispatch_status`, `kind`, `parent_id`, `ready`, `blockers`, `updated_at`, `fetched_at`, and from version 2 `project` and `dispatch_url` | `dispatch_id` |
+| `links` | `id`, `dispatch_id`, `kind` (`pr`, `session`, `handoff`, `register`, `ticket`, or `branch`), `ref`, `origin` (`auto`, `manual`, or `launch`), `created_at`, `removed_at`, and from version 2 `actor` | `dispatch_id`, `kind`, `ref` |
 | `sessions` | `key` (`claude:<uuid>`), `provider`, `session_id`, `origin` (`discovered` or `pitview`), `entrypoint`, `cwd`, `repo`, `branch`, `title`, `pr_numbers`, `parent_key`, `run_id`, `first_at`, `last_at`, `file_path`, `file_size`, `file_mtime`, `scan_offset` | `key` |
 | `handoffs` | `id`, `repo`, `pr_number`, `dispatch_id`, `head_sha`, `session_key`, `kind` (`session` or `generated`), `path`, `sha256`, `created_at` | |
 | `attention` | `id`, `repo`, `pr_number`, `kind` (`conflict`, `ci`, `changesRequested`, `selfReview`, or `question`), `head_sha`, `source_ref`, `state` (`open`, `routed`, `fixed`, `skipped`, `needsYou`, or `gone`), `round`, `mode` (`resume`, `fork`, `handoff`, or `fresh`), `run_id`, `session_key`, `note`, `created_at`, `updated_at` | `repo`, `pr_number`, `kind`, `head_sha`, `source_ref` |
@@ -1813,6 +1822,7 @@ The work store is `work.sqlite` in the instance's state folder, beside `cache.sq
 | `register` | `number`, `source_kind`, `ext_key`, `text`, `owner`, `asked_by`, `due`, `status`, `verdict`, `evidence`, `source_url`, `first_batch`, `last_batch`, `dismissed_at` | `source_kind`, `ext_key` |
 | `today` | `batch_id`, `rank`, `number`, `why` | |
 | `tickets` | `key`, `summary`, `status`, `status_category`, `assignee`, `parent_key`, `url`, `updated`, `fetched_at`, `source` | `key` |
+| `pr_states` (version 2) | `repo`, `number`, `title`, `url`, `head_ref`, `state` (`open`, `draft`, `merged`, `closed`, or `unknown`), `seen_at` | `repo`, `number` |
 
 Timestamps are ISO-8601 text, and `blockers`, `pr_numbers`, and `payload` are JSON text. Every column of a unique constraint is `NOT NULL`, since SQLite counts every NULL as distinct; `attention.source_ref` is the empty string when a record has no source. `register.number` is a line's permanent number: it is `AUTOINCREMENT`, so a number is never reused.
 
@@ -1821,7 +1831,78 @@ Timestamps are ISO-8601 text, and `blockers`, `pr_numbers`, and `payload` are JS
 - **Migrations**: a list in `src/workstore.ts`, one entry per version, run in order, each in one transaction. A migration is SQL holding only `CREATE TABLE`, `CREATE INDEX`, and `ALTER TABLE ... ADD`, checked before the file is opened, or a function, which may also fill in what it added.
 - **Nothing is dropped**: a migration is rolled back unless every table, column, index, and `AUTOINCREMENT` counter that was there before it is still there, and every row reads the same through the columns it had.
 - **Backup**: before each migration, `VACUUM INTO` writes a copy of the database beside it as `work.sqlite.pre-v<N>.bak`, `N` the version being left, mode 0600 and synced to disk. An existing backup is never overwritten: the next is `work.sqlite.pre-v<N>-2.bak`, and so on. A migration whose backup cannot be written does not start. Old backups are never pruned automatically.
+- **Versions so far**: 1 is the tables above without the two marked version 2. 2 adds `pr_states`, what each linked PR last was, kept here because the cache's closed search covers only its Closed window, so a PR merged last week would otherwise lose its outcome, `links.actor`, who made or removed a link: `pit-view` for the page and for auto-linking, and a token's name for a token, and `work_items.project` and `work_items.dispatch_url`, the project and Dispatch address each row was read for.
 - **Independent of the cache**: nothing in `src/cache.ts` reads, writes, or deletes the work store or its backups. A cache schema bump or rebuild drops tables inside `cache.sqlite` only, and removing the cache file leaves the work store as it is.
+
+### Dispatch
+
+The Dispatch task is the record: its title, body, checklist, status, and ticket live in Dispatch, and `work_items` is a read copy of what Pit View shows. `src/dispatch.ts` is the client, made from `work.dispatchUrl` with fetch passed in (only `src/server.ts` passes the real one; a server started without it, as every test is, fails each call as an unreachable Dispatch does, so no test reaches a real one):
+
+- **Calls** (these paths are Dispatch's, not Pit View's): a project's tasks are a GET of `/api/tasks?status=all&project=<name>`, one request, since Dispatch has no paging; only tasks whose `project` equals the configured name are kept, whatever Dispatch answers. One task is a GET of `/api/tasks/<id>` (a 404 is "no such task"). Create is a POST to `/api/tasks` with the title, the body, the project, the `externalTicket` `{ system, key }` when a key is given, the actor, and `origin: "api"`. Note, claim, and release are Dispatch's own routes; a claim held by someone else is refused with Dispatch's 409, whose message names the holder. Close is a note, when one is given, then a PATCH of the task to `status: "done"`. Every body is JSON with `content-type: application/json`, and every call has a 10-second timeout. Pit View reads only `id`, `title`, `body`, `status`, `project`, `kind`, `parentId`, `executionPolicy`, `externalTicket`, `readiness` (`ready` and each blocker's `code`, `taskId`, `title`, and `reason`), and `updatedAt`, and drops the rest. This build's routes use list, read, and create; note, claim, release, and close are there for the build and verify steps of later tasks.
+- **Failures** are of three kinds: unreachable (a refused connection, a timeout), a status (Dispatch's own error text, and for a 401 the hint to set the token), and an answer that is not what Dispatch's API sends.
+- **The token**: `dispatch.json` beside `config.json`, `{ "token": "..." }` and nothing else, read through the guarded open `oauth.json` uses (section 3, Hosting) at every call, so a change takes effect at the next one. A missing file means no token, which Dispatch accepts while its token enforcement is off; a file the guard refuses or of the wrong shape means no token too, and the server logs the reason once per reason (`dispatch: no token is sent: <why>`), never the token. The token is sent as `Authorization: Bearer`, and never written to the config, a log, a note, or an answer.
+- **The websocket**: Dispatch's `/ws` sends `{ type: "tasks", reason, ids?, at }` whenever a task changes, and no task in it. The follower opens it (with a single-use ticket from a POST to Dispatch's `/api/auth/ws-ticket` first when a token is set), reads the whole project once it opens, since what changed while it was closed is not known, and reads again each task a `tasks` message names, or the whole project for one that names none. A closed socket is opened again after 2 seconds, doubling to at most a minute, and back to 2 once one opens; the first close of a run of failures is logged, and so is the reopening. Only `src/server.ts` passes the real WebSocket.
+
+### The poll cycle
+
+At the end of every refresh cycle that finished without error (the same `afterCycle` step the report sweep takes), the work items are read again from Dispatch and the PRs followed, outside the cycle: a failure here never fails, slows, or changes the cycle, and the PR pages answer the same whether Dispatch answered or not. One read runs at a time; a request while one runs is served by one more read after it, and a whole-project read covers any single tasks asked for meanwhile. The read copy is scoped to the settings it was read under: the repository, the Dispatch address, and the project. Only the rows of the settings in effect are shown, read, or linked, so after the project or the address changes nothing of the old copy appears under the new settings, and it comes back as it was if those settings do. Rows and links are keyed by the Dispatch task id alone, as the planned schema has them, so this assumes one Dispatch server per instance: a task read under new settings whose id a row of the old settings already has takes that row over, and a link follows the id, not the settings. A read replaces the rows of its own scope with the project's tasks: a dismissed task is not shown, and neither is one that has left the project, and their rows go while their links stay. A read begun under settings that have changed by the time it ends is dropped, its tasks and its failure alike, and so is the PR step after it, so a slow read of the old project never writes or changes the state shown for the new one, and turning work items off is never undone by a read still in flight. The tasks a websocket message names are all read before any is written, so such a batch is kept or dropped whole. Closing the server waits for a read in flight to end. A task's `ticket_key` is its `externalTicket.key`, uppercased. When the read fails, the rows stay as last read, the failure is recorded with its time, and it is logged once (`work: <why>`) until a read works again (`work: Dispatch can be read again`). Then, with whatever rows there are:
+
+- each linked PR's state is written to `pr_states` from the cache: `open` or `draft` from the open rows, `merged` or `closed` from the closed search; a linked PR in neither that was open is `unknown`, since it left the open list without its outcome seen.
+- auto-linking runs (below).
+
+A save of the config that changes the `work` key starts the follower over for the new settings and reads Dispatch at once, without waiting for a cycle. With the key absent, nothing is read, nothing is linked, and the work routes show no items.
+
+### The stage
+
+`stageOf` in `src/work.ts` is a pure function of a work item and what is linked to it. The first rule that matches wins:
+
+| Stage | Rule |
+| --- | --- |
+| Done | The Dispatch task is done. |
+| Verify | At least one linked PR, all merged, task still open. |
+| Needs you | An attention record is `needsYou`, a session stopped with a question, a Pit View run on a linked PR is waiting for input, or a linked PR is approved and mergeable (its row's group is Ready to merge). |
+| Agents working | A linked session wrote to its file in the last 3 minutes, or a Pit View run on a linked PR is running or queued. |
+| Waiting on review | An open, non-draft PR with no open attention (`open`, `routed`, or `needsYou`). |
+| Building | A draft PR, or a linked branch or session with no PR yet. |
+| Blocked | Dispatch's `readiness.blockers` is not empty. |
+| Ready | Dispatch says ready and nothing that carries delivery is linked. |
+| Planned | Everything else (for example a `manual` task). |
+
+Two readings the plan's table leaves open, as built: a PR closed without merging is set aside everywhere, so it neither keeps an item from Verify nor counts as linked delivery for Building; and "nothing is linked" for Ready means no link of kind `pr`, `branch`, `session`, or `handoff`, since a register line or a ticket is a source of the work, not its delivery. A PR whose outcome is `unknown` is linked but neither open nor merged. A linked session is one linked by hand or whose `pr_numbers` names a linked PR; nothing records a session's question yet, so that part of Needs you waits for the session scanners (section 14).
+
+### Auto-linking
+
+`planLinks` decides, for each open PR and each PR in the closed search, whether to link it and why not:
+
+1. A PR already linked to a work item, by hand or automatically, is left alone: a PR belongs to at most one work item.
+1. The ticket keys Pit View derives for the PR (section 5, Tickets: the title first, then the branch), other than `no-ticket`, are matched against each work item's `ticket_key`. One item matching is the target. Two or more items matching link to none, and the PR is listed as unlinked with "<key> is the ticket of more than one work item (#a, #b), so it is linked to none; link it by hand".
+1. Only when no key matched, a `dispatch-<id>` token in the head branch, in any case and not inside a longer word or number (`feature/dispatch-12-retries`), names the target. A token that names a task outside the project is listed as unlinked with that reason.
+1. A link to the target that was removed by hand is never made again: the PR is listed as unlinked with "its link to work item #<id> was removed by hand, so it is not made again".
+
+An automatic link records `origin: auto` and actor `pit-view`. A PR link's `ref` is `<owner>/<name>#<number>`, so a second repository later needs no new column.
+
+### Routes
+
+| Method and path | Scope | Bearer | Page | What it does |
+| --- | --- | --- | --- | --- |
+| `GET /api/work` | read | read | none | `{ dispatch, note, items, unlinked }`. `dispatch` is `{ state, url, project, error, lastAttemptAt, lastSuccessAt }`, `state` being `off`, `unread` (not read since the server started), `ok`, or `failed`. `note` says why the list is empty or may be old, or is null: work items are off and where to turn them on; Dispatch could not be read, with Dispatch's reason; or these are the items as last read, with the times. `items` are the work items, each `{ id, title, ticketKey, status, kind, parentId, ready, blockers, stage, stageLabel, prs, links, updatedAt, fetchedAt }`, `prs` being `{ linkId, number, title, url, state, origin }` and `links` the active links. `unlinked` is every open PR no work item has, with `reason` or null. Filters: `stage` (one of the stage keys, else 400), `ticket` (a key, in any case), and `q` (in the title or key, or `#<id>`). |
+| `GET /api/work/{id}` | read | read | none | One work item as above, plus `removedLinks`; 404 when the read copy of the settings in effect has none by that id, and 409 while work items are off. |
+| `POST /api/work` | write | write | token and Origin | `{ title, body?, ticketKey?, ticketSystem? }`: makes the Dispatch task in the configured project, `ticketSystem` defaulting to `jira`, with the actor `pit-view` for the page or the token's name, writes it to the read copy, links the PRs that carry its key at once, and answers the item with 201. 400 for a bad field or an unknown one, 409 when work items are off or Dispatch refuses a duplicate ticket, 502 when Dispatch cannot be reached or refuses otherwise. |
+| `POST /api/work/{id}/links` | write | write | token and Origin | `{ kind, ref }`: a link by hand, `origin: manual`. A PR's ref is its number (`101` or `#101`); a register line's or handoff's, its number; a ticket's, its key; a session's or branch's, 1 to 255 characters with no spaces. 201 for a new link or one that had been removed, 200 with the link as it stands when it is already there, 409 when the PR is linked to another work item or work items are off, 404 for no such item. |
+| `DELETE /api/work/{id}/links/{linkId}` | write | write | token and Origin | Removes the link: it is kept with `removed_at` and the actor, so auto-linking never makes it again. 200 with the link; 404 when the item has no such link, 409 while work items are off. |
+
+None writes to GitHub, so each takes a write token (section 17), whose name is the actor on what it writes; the page writes as `pit-view`. When the work store cannot be opened (a later version, or not a database), the server starts anyway, logs why, and every work route answers 503 with the reason.
+
+### Settings
+
+The Settings page's Dashboard pane has a Work items group: Dispatch address and Dispatch project, both or neither (one alone is refused before saving), the address checked by the page with the server's rule, which a test keeps in step, and a refusal from the server placed on its field. Below them a status line reads `GET /api/work` when the page loads and after each save: "Work items are off.", "Not read from Dispatch yet; it is read at each refresh.", "Dispatch could not be read: <why>", or "Read from Dispatch: <n> work items in <project>."
+
+### What is not covered
+
+- No page shows work items yet: the Work tab, the work item page, and Attach from a PR row are W2's. Until then the routes above are how work items are seen and changed.
+- The plan's Verify click and closing the task when its Jira ticket is done are later tasks', as are starting a build (which will claim and note through this client) and the attention records and sessions the stage reads, which nothing fills yet.
+- Nothing pushes a change in work items to an open page: the event stream carries no work patch, so a page will read `GET /api/work` again when it needs to.
+- Dispatch's `externalTicket` filter is not used: the whole project is read and matched here.
 
 ## 14. Sessions and the context rule
 
@@ -1915,7 +1996,7 @@ Every request gets the `Host` check and, through the proxy, the viewer's session
 - A bearer token never stands in for the viewer's session through the proxy: a proxied request needs the session whether or not it carries one. Nor does a session stand in for a token: a proxied request with a valid session and a bearer token is judged by the token as on loopback, so a known read token reads, an unknown one is 401, and a route that takes no token refuses it with 403, though the session alone would have passed.
 - A page in another site cannot use a token it does not hold, and one that holds a token still cannot send it from a browser: `Authorization` makes the request need a CORS preflight, and the server answers no `OPTIONS`.
 
-In this build the entries with `bearer: 'read'` are the reads under `/api/` (the event stream included) and the two routes below; every write is `bearer: 'none'`, so every write stays the page's. The static fallback is `bearer: 'none'` too, though it is a read: every page carries this start's page token, so a page served to a bearer token would hand it every page-only write, merges included. A later task opens a route to write tokens by setting its `bearer` to `write` in the table, which the table's rules refuse on any route with `writesGithub`; the mechanism is tested on a route the test server alone adds (`extraRoutes` in `ServerOptions`, which nothing but a test sets).
+In this build the entries with `bearer: 'read'` are the reads under `/api/` (the event stream included) and the two routes below; the writes with `bearer: 'write'` are work items' three (section 13, Routes), which write to Pit View's work store and to Dispatch and never to GitHub, and every other write is `bearer: 'none'`, so it stays the page's. The static fallback is `bearer: 'none'` too, though it is a read: every page carries this start's page token, so a page served to a bearer token would hand it every page-only write, merges included. A later task opens a route to write tokens by setting its `bearer` to `write` in the table, which the table's rules refuse on any route with `writesGithub`; the mechanism is tested on a route the test server alone adds (`extraRoutes` in `ServerOptions`, which nothing but a test sets).
 
 ### The audit
 
@@ -1938,6 +2019,9 @@ A route writes to GitHub when it, or anything it starts, can write there: a merg
 | `POST /api/auto-review/run` | Yes | A tick's runs post when auto-review's posting is on. |
 | `PUT /api/config` | Yes | A save can turn on auto-review and its posting. |
 | `POST /auth/sign-out` | No | Ends the sessions; asks GitHub nothing. |
+| `POST /api/work` | No | Makes a Dispatch task and the work store's copy of it. |
+| `POST /api/work/{id}/links` | No | A row in the work store. |
+| `DELETE /api/work/{id}/links/{linkId}` | No | A row in the work store. |
 
 `GET /auth/callback` is a `GET` that is a write (it makes a session) and asks GitHub for a token and a login, writing nothing there.
 
@@ -1957,7 +2041,7 @@ A route writes to GitHub when it, or anything it starts, can write there: a merg
 
 ### What is not covered
 
-- No route accepts a write token yet; the routes that will (work items, sessions, intake, and usage) are later tasks', each registered in this table.
+- Work items' writes are the only routes that accept a write token; sessions, intake, and usage are later tasks', each registered in this table.
 - A bearer token is not a way in through the proxy. Whether an agent off this machine may call the API with a token alone is not decided.
 - Tokens do not expire and are not rate-limited. Two `pnpm token:new` runs at the same moment can lose one of the two entries.
-- Nothing records the actor yet, since nothing writes with a bearer token.
+- The actor is recorded on what work items write: the Dispatch task's `actor`, and a link's `actor` in the work store.

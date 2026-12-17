@@ -147,7 +147,12 @@ export type Config = {
   autoReviewLogDays?: number
   // the largest session file, in megabytes, a re-review resumes; absent means defaultResumeSessionLimitMb
   resumeSessionLimitMb?: number
+  // work items (section 13 of DESIGN.md): the Dispatch server and the one project whose tasks are this instance's work items; absent means work items are off
+  work?: WorkSettings
 }
+
+// where work items come from: Dispatch's base URL, http or https with no credentials, query, or fragment, and the project's name as Dispatch stores it
+export type WorkSettings = { dispatchUrl: string, project: string }
 
 export class ConfigError extends Error {
   override name = 'ConfigError'
@@ -300,7 +305,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'work',
 ] as const
 
 // the days the auto-review log may keep: at least one, and at most a year
@@ -323,6 +328,37 @@ const toResumeLimit = (value: unknown): number =>
 // the limit in bytes, where a megabyte is 1024 × 1024 bytes: a session file of exactly this size still resumes
 export const resumeLimitBytes = (config: Pick<Config, 'resumeSessionLimitMb'>): number =>
   (config.resumeSessionLimitMb ?? defaultResumeSessionLimitMb) * 1024 * 1024
+
+// the longest project name the work key takes
+export const workProjectMax = 200
+
+// why a Dispatch base URL is refused, finishing a sentence that names it, or null when it is fine. The page keeps the same rule in public/settings-form.ts, which a test keeps in step
+export const dispatchUrlProblem = (value: string): string | null => {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return 'must be a full URL such as http://127.0.0.1:4200'
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'must start with http:// or https://'
+  if (url.username !== '' || url.password !== '') return 'must not carry a user name or password'
+  if (url.search !== '' || url.hash !== '' || value.includes('?') || value.includes('#')) return 'must not carry a query or a fragment'
+  return null
+}
+
+// a present key carries both values; an empty pair is left out by the page, so it never reaches here
+const toWork = (value: unknown): WorkSettings => {
+  if (!isObject(value)) return fail('config.work must be an object such as { "dispatchUrl": "http://127.0.0.1:4200", "project": "Example" }')
+  onlyKeys(value, ['dispatchUrl', 'project'], 'work')
+  const dispatchUrl = str(value, 'dispatchUrl', 'work').trim().replace(/\/+$/, '')
+  const urlProblem = dispatchUrlProblem(dispatchUrl)
+  if (urlProblem !== null) fail(`work.dispatchUrl ${urlProblem}`)
+  const project = str(value, 'project', 'work').trim()
+  if (project === '') fail('work.project must name the Dispatch project whose tasks are work items')
+  if ([...project].length > workProjectMax) fail(`work.project must be at most ${workProjectMax} characters`)
+  if (/[\u0000-\u001f\u007f]/.test(project)) fail('work.project must be plain text, with no control characters')
+  return { dispatchUrl, project }
+}
 
 // a bare DNS name: dot-separated labels of letters, digits and inner hyphens, with no scheme,
 // port, path or wildcard
@@ -530,6 +566,7 @@ export const validateConfig = (input: unknown): Config => {
   if (input.autoReview !== undefined) config.autoReview = toAutoReview(input.autoReview)
   if (input.autoReviewLogDays !== undefined) config.autoReviewLogDays = toLogDays(input.autoReviewLogDays)
   if (input.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = toResumeLimit(input.resumeSessionLimitMb)
+  if (input.work !== undefined) config.work = toWork(input.work)
   return config
 }
 
