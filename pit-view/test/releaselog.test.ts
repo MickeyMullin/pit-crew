@@ -263,15 +263,15 @@ test('pnpm release:entry adds the branch\'s entry for the tasks it lands, keeps 
   }
 })
 
-test('the writer lists the finished tasks no entry lists, with their own day and their closing note\'s first sentence, and none from before the log', async () => {
+test('the writer lists every finished task no entry lists, of any kind and from before the log too, with its own day and its closing note\'s first sentence', async () => {
   const s = await scratch()
   try {
     // 12 lands first on master, with the log's first entry, on Dec 15
     await s.branchWith('night-crew/a', 12)
     s.land('night-crew/a')
     s.board.finish(12, '2026-12-15T16:00:00Z')
-    // finished since: 13 with a closing note, 14 with Night Crew's report last, 15 a milestone,
-    // 16 another project's, 17 before the log's first day, 18 with a note naming a home path
+    // also finished: 13 with a closing note, 14 with Night Crew's report last, 15 a milestone,
+    // 16 another project's, 17 long before the log's first day, 18 with a note naming a home path
     s.board.finish(13, '2026-12-16T02:30:00Z', [
       { actor: 'luci', text: 'Filed from a session.', at: '2026-12-10T10:00:00Z' },
       { actor: 'luci', text: '## Done\nThe invented panel now shows its count. It also scrolls.\n\nMore detail.', at: '2026-12-16T02:29:00Z' },
@@ -284,7 +284,7 @@ test('the writer lists the finished tasks no entry lists, with their own day and
     s.board.tasks.get(15)!.kind = 'milestone'
     s.board.finish(16, '2026-12-16T12:00:00Z')
     s.board.tasks.get(16)!.project = 'Elsewhere'
-    s.board.finish(17, '2026-12-14T12:00:00Z')
+    s.board.finish(17, '2025-03-14T12:00:00Z')
     s.board.finish(18, '2026-12-16T13:00:00Z', [{ actor: 'luci', text: `Moved the file to ${s.dir}/notes/x.md for good.`, at: '2026-12-16T12:59:00Z' }])
     s.git('switch', '--quiet', '-c', 'night-crew/b', 'master')
     assert.equal(await s.run(['--task', '19'], Date.parse('2026-12-16T15:00:00Z')), 0, s.lines.join('\n'))
@@ -293,9 +293,11 @@ test('the writer lists the finished tasks no entry lists, with their own day and
     assert.deepEqual(top.tasks, [
       t(19, '2026-12-16'),
       t(18, '2026-12-16', 'Moved the file to ~/notes/x.md for good.'),
+      t(15, '2026-12-16'),
       t(14, '2026-12-16'),
       // finished at 02:30 UTC, which is still Dec 15 in Eastern time
       t(13, '2026-12-15', 'The invented panel now shows its count.'),
+      t(17, '2025-03-14'),
     ])
     assert.ok(!(await readFile(s.logFile, 'utf8')).includes(s.dir), 'no home path reaches the log')
     // naming a task already listed lists it once, and says so

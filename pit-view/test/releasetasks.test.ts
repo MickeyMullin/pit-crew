@@ -49,6 +49,12 @@ test('the closing note is the last note at or before the task was last marked do
   assert.equal(closingSummary(task(1, [note('Closes it.', '2026-12-16T14:00:00Z')], { doneAt: [] }), home), 'Closes it.')
   assert.equal(closingSummary(task(1, [note('Closes it.', '2026-12-16T14:00:00Z')], { doneAt: [], completedAt: null }), home), null)
   assert.equal(closingSummary(task(1), home), null)
+  // a sentence crediting a model, a provider, or an agent is no summary either, in any letter case
+  for (const credit of ['Reviewed by Codex, verdict clean.', 'The work was built by claude-sonnet-5-5.', 'Handed to Grok 4.7 review (grok-4.7, xai).', 'Picked up by Luci in the session.', 'Landed by the night crew morning pass.', 'Hermes card t_1 completed.', 'Judged against the work\'s (anthropic) family.']) {
+    assert.equal(closingSummary(task(1, [note(credit, '2026-12-16T14:00:00Z')]), home), null, credit)
+  }
+  // a word that only contains a name is not one
+  assert.equal(closingSummary(task(1, [note('Opusculum and claudication stay.', '2026-12-16T14:00:00Z')]), home), 'Opusculum and claudication stay.')
 })
 
 test('a listed task carries its finished day in Eastern time, or the entry\'s day before it is done, and the summary given, found, or held', () => {
@@ -57,22 +63,25 @@ test('a listed task carries its finished day in Eastern time, or the entry\'s da
   const closed = task(1, [{ actor: 'luci', text: 'Found.', at: '2026-12-16T14:00:00Z' }])
   assert.equal(releaseTask(closed, { date: '2026-12-18', home, given: 'Given.' }).summary, 'Given.')
   assert.equal(releaseTask(closed, { date: '2026-12-18', home, held: { id: 1, title: 'x', date: '2026-12-16', summary: 'Held.' } }).summary, 'Found.')
-  assert.equal(releaseTask(task(1), { date: '2026-12-18', home, held: { id: 1, title: 'x', date: '2026-12-16', summary: 'Held.' } }).summary, 'Held.')
+  // a finished task's summary comes from its closing note alone, so one held from an earlier rule never returns
+  assert.equal(releaseTask(task(1), { date: '2026-12-18', home, held: { id: 1, title: 'x', date: '2026-12-16', summary: 'Held.' } }).summary, undefined)
+  // a task not done yet keeps the summary an earlier --task gave it
+  assert.equal(releaseTask(task(1, [], { status: 'open', completedAt: null }), { date: '2026-12-18', home, held: { id: 1, title: 'x', date: '2026-12-18', summary: 'Held.' } }).summary, 'Held.')
 })
 
-test('the tasks listed unasked are this project\'s finished work and bugs, from the floor on, that no entry lists', () => {
+test('the tasks listed unasked are this project\'s finished tasks of every kind, however long ago they were finished, that no entry lists', () => {
   const rows = [
     row(1),
     row(2, { kind: 'bug' }),
     row(3, { kind: 'milestone' }),
     row(4, { project: 'Elsewhere' }),
     row(5, { status: 'open' }),
-    row(6, { completedAt: '2026-12-15T04:59:00Z' }),
+    row(6, { completedAt: '2025-01-02T04:59:00Z' }),
     row(7, { completedAt: '2026-12-15T05:00:00Z' }),
     row(8),
     row(9, { completedAt: null }),
   ]
-  assert.deepEqual(unlistedDone(rows, { listed: new Set([8]), floor: '2026-12-15' }).map((r) => r.id), [1, 2, 7])
+  assert.deepEqual(unlistedDone(rows, { listed: new Set([8]) }).map((r) => r.id), [1, 2, 3, 6, 7])
 })
 
 test('the board\'s address is a plain web address, kept without its trailing slash', () => {
@@ -126,7 +135,7 @@ test('gathering keeps a held task the board no longer answers for, drops one it 
     task: async (id: number) => known.get(id) ?? null,
     ...over,
   })
-  const base = { listed: new Set<number>(), floor: '2026-12-15', date: '2026-12-17', home }
+  const base = { listed: new Set<number>(), date: '2026-12-17', home }
   const all = await gatherTasks({ ...base, board: board(), named: new Map([[11, 'Given.']]), held: [] })
   assert.deepEqual(all, { tasks: [{ id: 11, title: 'Invented task 11', date: '2026-12-17', summary: 'Given.' }, { id: 12, title: 'Invented task 12', date: '2026-12-16' }], warnings: [], complete: true })
   // a held task the board no longer has is dropped and said

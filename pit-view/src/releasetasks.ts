@@ -11,9 +11,6 @@ import type { ReleaseTask } from './releaselog.ts'
 // the Dispatch project whose tasks are Pit View's
 export const releaseProject = 'Pit View'
 
-// the kinds of task a release lists unasked; a milestone, a program or a gate ships nothing of its own
-export const releaseKinds: readonly string[] = ['work', 'bug']
-
 // the longest summary kept, in characters; a longer first sentence is cut at a word and ends in …
 export const summaryLimit = 240
 
@@ -90,15 +87,23 @@ export const firstSentence = (note: string, home: string): string | null => {
 // never what changed, so it is no summary
 const isShippingReport = (note: BoardNote): boolean => note.actor === 'night-crew' || note.text.trimStart().startsWith('[night-crew')
 
+// a sentence that names an AI model, its provider, or an agent: a closing note often records who
+// built or reviewed the work, and the release log is published, so it never carries that credit
+const agentNames = /\b(?:claude|codex|opus|sonnet|haiku|fable|gpt|grok|gemini|llama|mistral|anthropic|openai|xai|openrouter|hermes|luci|agy|copilot|llm)\b|night[ -]crew/i
+export const namesAgent = (sentence: string): boolean => agentNames.test(sentence)
+
 // the closing note's first sentence: the last note written at or before the task was last marked
-// done (its completion time when the log shows none). null when there is no such note, or when it
-// is a shipping report; an earlier note is never taken instead, since it was not the closing one
+// done (its completion time when the log shows none). null when there is no such note, when it is
+// a shipping report, or when its first sentence names a model or an agent; an earlier note is never
+// taken instead, since it was not the closing one
 export const closingSummary = (task: BoardTask, home: string): string | null => {
   const doneAt = task.doneAt.at(-1) ?? task.completedAt
   if (doneAt === null) return null
   const until = Date.parse(doneAt)
   const closing = task.notes.filter((note) => Date.parse(note.at) <= until).at(-1)
-  return closing === undefined || isShippingReport(closing) ? null : firstSentence(closing.text, home)
+  if (closing === undefined || isShippingReport(closing)) return null
+  const sentence = firstSentence(closing.text, home)
+  return sentence === null || namesAgent(sentence) ? null : sentence
 }
 
 // the day a task was finished, in Eastern time as an entry's own day is; null when it is not done
@@ -109,20 +114,19 @@ export const finishedDay = (task: Pick<BoardRow, 'status' | 'completedAt'>): str
 }
 
 // one task as the entry lists it. A finished task carries its own day; a task the branch lands is
-// not done yet, so it carries the entry's day. The summary is the one given with --task, else the
-// closing note's, else the one the entry already held
+// not done yet, so it carries the entry's day. The summary is the one given with --task; else, for
+// a finished task, its closing note's; else, for a task not done yet, the one the entry already
+// held, which a --task on an earlier run gave, since such a task has no closing note to read
 export const releaseTask = (task: BoardTask, { date, home, given, held }: { date: string, home: string, given?: string, held?: ReleaseTask }): ReleaseTask => {
-  const summary = given ?? closingSummary(task, home) ?? held?.summary
+  const finished = finishedDay(task) !== null
+  const summary = given ?? (finished ? closingSummary(task, home) : held?.summary) ?? undefined
   return { id: task.id, title: withTilde(task.title, home).replace(/\s+/g, ' ').trim(), date: finishedDay(task) ?? date, ...(summary === undefined ? {} : { summary }) }
 }
 
-// the finished tasks the release lists unasked: this project's work and bugs, finished on or after
-// the floor, that no entry lists yet
-export const unlistedDone = (rows: readonly BoardRow[], { listed, floor }: { listed: ReadonlySet<number>, floor: string }): BoardRow[] =>
-  rows.filter((row) => {
-    const day = finishedDay(row)
-    return row.project === releaseProject && releaseKinds.includes(row.kind) && day !== null && day >= floor && !listed.has(row.id)
-  })
+// the finished tasks the release lists unasked: every finished task of this project, of any kind and
+// whenever it was finished, that no entry lists yet
+export const unlistedDone = (rows: readonly BoardRow[], { listed }: { listed: ReadonlySet<number> }): BoardRow[] =>
+  rows.filter((row) => row.project === releaseProject && finishedDay(row) !== null && !listed.has(row.id))
 
 // the board's address as the writer takes it: an http or https URL, kept without a trailing slash
 export const boardUrl = (value: string): string => {
@@ -184,12 +188,11 @@ export type GatherResult = { tasks: ReleaseTask[], warnings: string[], complete:
 // (null), or a read that fails, it says so and lists what it can: a held task as it was, and never
 // a task it could not read. A named task the board does not have, or one of another project, is
 // refused, since naming it was a mistake to fix rather than a gap to note
-export const gatherTasks = async ({ board, named, held, listed, floor, date, home }: {
+export const gatherTasks = async ({ board, named, held, listed, date, home }: {
   board: BoardReader | null
   named: ReadonlyMap<number, string | undefined>
   held: readonly ReleaseTask[]
   listed: ReadonlySet<number>
-  floor: string
   date: string
   home: string
 }): Promise<GatherResult> => {
@@ -203,7 +206,7 @@ export const gatherTasks = async ({ board, named, held, listed, floor, date, hom
   const rows = new Map<number, BoardRow>()
   if (board !== null) {
     try {
-      for (const row of unlistedDone(await board.done(), { listed, floor })) {
+      for (const row of unlistedDone(await board.done(), { listed })) {
         rows.set(row.id, row)
         wanted.add(row.id)
       }

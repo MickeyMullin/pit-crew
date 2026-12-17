@@ -9,7 +9,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { configFile, readConfig, tildePath } from '../src/config.ts'
-import { easternDate, listedTaskIds, parseReleaseLog, releaseFloor, releaseLogPath, ReleaseLogError, serializeReleaseLog, writeBranchEntry } from '../src/releaselog.ts'
+import { easternDate, listedTaskIds, parseReleaseLog, releaseLogPath, ReleaseLogError, serializeReleaseLog, writeBranchEntry } from '../src/releaselog.ts'
 import type { ReleaseEntry, ReleaseLog } from '../src/releaselog.ts'
 import { boardReader, boardUrl, BoardError, gatherTasks, releaseProject } from '../src/releasetasks.ts'
 import type { Fetch } from '../src/releasetasks.ts'
@@ -17,8 +17,8 @@ import type { Fetch } from '../src/releasetasks.ts'
 export const usage = `usage: pnpm release:entry [--task <id>[=<summary>]]... [--board <url>] [--check] [--base <ref>] [--date <YYYY-MM-DD>] [--branch <name>]
 
   writes this branch's entry at the top of ${releaseLogPath}, or replaces it on a re-run, listing
-  the tasks the branch brings: those named with --task, and every finished work or bug task of the
-  Dispatch project ${releaseProject} that no entry lists yet. A branch that brings none adds no entry
+  the tasks the branch brings: those named with --task, and every finished task of the Dispatch
+  project ${releaseProject}, of any kind and whenever finished, that no entry lists yet. A branch that brings none adds no entry
 
   --task <id>      a Dispatch task this branch lands, which is not done until after it lands; repeat
                    for each. Add =<summary> to give the sentence the notes show for it
@@ -262,7 +262,7 @@ export const runReleaseEntry = async (argv: readonly string[], io: Io, deps: Rel
     const found = await findBoard(board, deps)
     if (found.url === null) io.err(found.reason)
     const reader = found.url === null ? null : boardReader({ fetch: deps.fetch ?? (globalThis.fetch as unknown as Fetch), url: found.url, ...(deps.env.DISPATCH_TOKEN === undefined ? {} : { token: deps.env.DISPATCH_TOKEN }) })
-    const gathered = await gatherTasks({ board: reader, named, held: replaced?.tasks ?? [], listed: listedTaskIds(baseLog), floor: releaseFloor(baseLog, day), date: day, home: deps.home })
+    const gathered = await gatherTasks({ board: reader, named, held: replaced?.tasks ?? [], listed: listedTaskIds(baseLog), date: day, home: deps.home })
     for (const warning of gathered.warnings) io.err(warning)
     const { log, entry } = writeBranchEntry({ base: baseLog, current, date: day, branch, ancestor, tasks: gathered.tasks })
     writeFileSync(file, serializeReleaseLog(log))
