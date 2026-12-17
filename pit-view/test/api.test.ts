@@ -186,6 +186,8 @@ test('a read token can fetch the view: the same body a page request gets, while 
     assert.equal(token.type, page.type)
     assert.deepEqual(JSON.parse(token.body), JSON.parse(page.body))
     assert.deepEqual(JSON.parse(plain.body), JSON.parse(page.body))
+    // the token was checked, not ignored: one the server does not know gets no view
+    assert.equal((await ask(server.port, 'GET', '/api/view', bearer('pv_not-a-token-anyone-made'))).status, 401)
     // a write token reads too
     assert.deepEqual(JSON.parse((await ask(server.port, 'GET', '/api/view', bearer(writeToken))).body), JSON.parse(page.body))
     // every read a bearer may call answers a read token, never with the gate's refusal
