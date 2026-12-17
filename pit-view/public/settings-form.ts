@@ -240,6 +240,14 @@ export const defaultResumeLimitMb = 6
 // Keys and status' read-only line for resumeSessionLimitMb, as saved: the megabytes, and whether they are the default
 export const resumeLimitText = (mb: number | undefined): string => mb === undefined ? `${defaultResumeLimitMb} MB (the default)` : `${mb} MB`
 
+// a review in tandem's reviewer timeout and conductor wake when the config does not say: copies of defaultReviewerTimeoutMinutes and defaultConductorWakeSeconds in src/tandem.ts, which a test keeps in step
+export const defaultTimeoutMinutes = 30
+export const defaultWakeSeconds = 30
+
+// Keys and status' read-only lines for reviewerTimeoutMinutes and conductorWakeSeconds, as saved, and whether each is the default
+export const reviewerTimeoutText = (minutes: number | undefined): string => minutes === undefined ? `${defaultTimeoutMinutes} minutes (the default)` : `${minutes} minute${minutes === 1 ? '' : 's'}`
+export const conductorWakeText = (seconds: number | undefined): string => seconds === undefined ? `${defaultWakeSeconds} seconds (the default)` : `${seconds} seconds`
+
 // the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, and conductorWakeSeconds) are carried over from the config it loaded
 export const toConfig = (form: Form, base: Config): Config => {
   const config: Config = {
