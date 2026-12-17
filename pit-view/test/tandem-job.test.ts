@@ -64,6 +64,8 @@ const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, p
   await mkdir(join(dir, 'output'), { recursive: true })
   const time = fakeTime('2026-12-01T10:00:00Z')
   const spawned: ChildLaunch[] = []
+  // the conductor's own log lines, which the conductor process writes to its output, the run folder's stream.jsonl
+  const logged: string[] = []
   const fs = systemTandemFs
   const plan = planFor(runDir, reportFile, reviewers, patch)
   const deps = {
@@ -71,7 +73,9 @@ const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, p
     timers: time.timers,
     fs,
     fileAt: async (path: string): Promise<boolean> => ['src/retry.ts', 'src/config.ts'].includes(path),
-    log: () => {},
+    log: (line: string) => {
+      logged.push(line)
+    },
     spawn: (child: ChildLaunch): Child => {
       spawned.push(child)
       const behavior = behave(child)
@@ -119,7 +123,7 @@ const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, p
   }
   const json = async (name: string): Promise<Record<string, unknown>> => JSON.parse(await readFile(join(runDir, name), 'utf8')) as Record<string, unknown>
   const events = async (): Promise<{ step: string, state: string, note: string | null }[]> => (await readFile(join(runDir, 'events.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
-  return { plan, deps, spawned, settle, json, events, runDir, reportFile, cleanup }
+  return { plan, deps, spawned, logged, settle, json, events, runDir, reportFile, cleanup }
 }
 
 const finalReport = '## Summary\n\n- **P2**\n  - Timeout is not configurable (src/config.ts)\n\n## Findings\n\n**[P2] Timeout is not configurable**\n'
@@ -299,7 +303,7 @@ test('a report that names a registry model is not posted: the scan runs before t
   }
 })
 
-test('a stalled reviewer gets a status check whose one line is the review step\'s newest note', async () => {
+test('a stalled reviewer gets a status check whose one line is the review step\'s newest note and a line of the conductor\'s own log', async () => {
   const quiet: Behavior = { exitAfterMs: 9 * minute, grows: false, files: { 'draft.md': draftText([]) } }
   const w = await world(healthy({ 'Reviewer 2': quiet }))
   try {
@@ -307,6 +311,7 @@ test('a stalled reviewer gets a status check whose one line is the review step\'
     await w.settle(done)
     const notes = (await w.events()).filter((event) => event.step === 'review').map((event) => event.note)
     assert.ok(notes.includes('Reviewer 2 stalled; status check: working: reading the diff'), notes.join(' | '))
+    assert.ok(w.logged.includes('Reviewer 2 stalled; status check: working: reading the diff'), w.logged.join(' | '))
     const check = w.spawned.find((child) => child.role === 'statusCheck')
     assert.equal(check?.dir, join(w.runDir, 'status/2-1-1'))
     assert.match(check?.stdin ?? '', /working, stuck, or asking/)
