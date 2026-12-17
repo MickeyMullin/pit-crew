@@ -56,8 +56,8 @@ test('a draft\'s findings section must parse under the draft format: a heading i
   assert.equal(problem(draft(), 'clean'), null)
   assert.equal(problem(withFindings('No actionable findings.', 'No actionable findings.'), null), null)
   assert.equal(problem(`${withFindings('No actionable findings.', 'No actionable findings.')}\n---\n\n- Merge recommendation: approve\n`, null), null)
-  // findings that parse, with explanations, citations, and a later section that mentions a priority
-  assert.equal(problem(`${draft(['P1 Retry loop never backs off', 'P3 Typo in a log line'])}\n- [/src/P1.ts#L3](https://example.test/src/P1.ts#L3)\n\n## Comments check\n\n### [P2] a comment point\n`, 'changesRequested'), null)
+  // findings that parse, with explanations, citations, and a later section that mentions a priority in prose
+  assert.equal(problem(`${draft(['P1 Retry loop never backs off', 'P3 Typo in a log line'])}\n- [/src/P1.ts#L3](https://example.test/src/P1.ts#L3)\n\n## Notes\n\nThe P2 risk in the parser is the P1 above, seen from the caller.\n`, 'changesRequested'), null)
   // a heading in another form, alone or beside one that parses
   for (const line of ['### [P1] Retry loop never backs off', '**P1: Retry loop never backs off**', '**[P1]** Retry loop never backs off', '- [P1] Retry loop never backs off', '1. **[P1] Retry loop never backs off**', '[P1] Retry loop never backs off', '**Retry loop never backs off** (P1)', 'P1 - Retry loop never backs off']) {
     assert.equal(problem(withFindings(`${line}\n\nExplanation.`), null), cannotRead(line), line)
@@ -73,6 +73,29 @@ test('a draft\'s findings section must parse under the draft format: a heading i
   assert.equal(problem(`${withFindings('No actionable findings.', 'No actionable findings.')}\n---\n\n- Merge recommendation: fix before merge\n`, null), `${notClean}: its merge recommendation is "fix before merge"`)
   assert.equal(problem(`${withFindings('No actionable findings.', 'No actionable findings.')}\n---\n\n- Merge recommendation: do not merge\n`, null), `${notClean}: its merge recommendation is "do not merge"`)
   assert.equal(problem(draft(), 'changesRequested'), `${notClean}: its result.json gives the verdict changesRequested`)
+})
+
+test('a finding marker anywhere in a draft, in any section, that is not a finding the parser read makes the draft invalid; a priority named in prose, a Summary\'s priority labels, and a Summary line for a finding that was read do not', () => {
+  const problem = (tandem as unknown as { draftFindingsProblem: (text: string, verdict: 'clean' | 'changesRequested' | null) => string | null }).draftFindingsProblem
+  const unread = (line: string): string => `the draft has a finding heading outside its ## Findings section that Pit View did not read: "${line}"; every finding is written **[P1] Title** under ## Findings`
+  const p3 = draft(['P3 Typo in a log line'])
+  // a valid P3 under ## Findings, then a level-two heading that ends the section
+  assert.equal(problem(`${p3}\n## [P1] Data loss\n\nThe sync drops rows on retry.\n`, null), unread('## [P1] Data loss'))
+  // the same marker, and the other marker forms, in a later section
+  for (const line of ['## [P1] Data loss', '### [P2] Data loss', '**P1: Data loss**', '- [P1] Data loss', '#### P0 Data loss']) {
+    assert.equal(problem(`${p3}\n## Notes\n\n${line}\n\nThe sync drops rows on retry.\n`, null), unread(line), line)
+    assert.equal(problem(`${p3}\n## Comments check\n\n${line}\n\n---\n\n- Merge recommendation: approve\n`, null), unread(line), line)
+  }
+  // above the Findings section too
+  assert.equal(problem(p3.replace('## Findings', '### [P1] Data loss\n\n## Findings'), null), unread('### [P1] Data loss'))
+  // a clean draft that names priorities in prose stays valid
+  assert.equal(problem(`${draft()}\n---\n\nNothing in this change rises to P1 or P2; the P3-level polish is not worth a finding.\n\n- Merge recommendation: approve\n`, null), null)
+  // the Summary's priority labels, and a Summary line naming a finding the parser read, are not unread markers
+  const labeled = `Reviewed commit: \`feature/retry\` @ \`abc1234\`\n\n## Summary\n\n- **P1**\n  - Retry loop never backs off (src/retry.ts)\n- **P3:**\n  - Typo in a log line (src/log.ts)\n\n## Findings\n\n**[P1] Retry loop never backs off**\n\nExplanation.\n\n**[P3] Typo in a log line**\n\nExplanation.\n`
+  assert.equal(problem(labeled, 'changesRequested'), null)
+  assert.equal(problem(draft(['P1 Retry loop never backs off', 'P3 Typo in a log line']), 'changesRequested'), null)
+  // a Summary line naming a finding at another priority than the one read is not that finding
+  assert.equal(problem(draft(['P3 Typo in a log line']).replace('- P3 Typo in a log line', '- P1 Typo in a log line'), null), unread('- P1 Typo in a log line'))
 })
 
 const finding = (patch: Partial<RecordFinding>): RecordFinding => ({

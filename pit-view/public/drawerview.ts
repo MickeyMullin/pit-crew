@@ -4,7 +4,7 @@
 // elements. Nothing here reads the DOM or the clock: every time is passed in
 import type { ClosedRow, LastReadings, OpenRow, ReviewerState } from '../src/derive.ts'
 import type { RecordedRole, RunModels } from '../src/models.ts'
-import type { ConsolidationRecord, Disposition } from '../src/tandem.ts'
+import type { ConsolidationRecord, Disposition, RecordFinding } from '../src/tandem.ts'
 import type { SessionStart } from '../src/cache.ts'
 import type { ReportListing } from '../src/reports.ts'
 import { actionConfirmModel, actionOffers } from './actionsview.ts'
@@ -410,7 +410,7 @@ export const modelsLine = (models: RunModels | null | undefined): ModelsLine => 
   return { term: 'Models', text, flags }
 }
 
-// the consolidation record of a review in tandem (section 8 of DESIGN.md, Drawer): a line per reviewer slot saying how many findings it raised and what became of them, and a line for each finding dropped or given another priority, with the code that refutes it or why Pit View put its priority back. Null when the run has no record, so nothing is shown
+// the consolidation record of a review in tandem (section 8 of DESIGN.md, Drawer): a line per reviewer slot saying how many findings it raised and what became of them, and a line for each finding dropped, given another priority, or merged into a finding of lower priority (which lowers it to that finding's), with the code that refutes it or why Pit View put its priority back. Null when the run has no record, so nothing is shown
 export type RecordView = { summary: string[], details: string[] }
 
 const dispositionOrder: readonly Disposition[] = ['kept', 'merged', 'dropped', 'reranked']
@@ -425,10 +425,21 @@ export const recordView = (record: ConsolidationRecord | null | undefined): Reco
     const fate = only === null ? `: ${counts.map(([disposition, count]) => `${count} ${disposition}`).join(', ')}` : raised.length === 1 ? `, ${only}` : raised.length === 2 ? `, both ${only}` : `, all ${only}`
     return `Reviewer ${slot} raised ${raised.length}${fate}`
   })
-  const details = record.findings.filter((finding) => finding.disposition === 'dropped' || finding.disposition === 'reranked').map((finding) => {
-    const moved = finding.disposition === 'dropped' ? `${finding.original} dropped` : `${finding.original} to ${finding.final}`
+  const titleKey = (summary: string): string => summary.replace(/\s+/g, ' ').trim().toLowerCase()
+  // the one finding still in the report that a merged one went into, as the record check finds it
+  const targetOf = (merged: RecordFinding): RecordFinding | null => {
+    const targets = record.findings.filter((candidate) => candidate !== merged && (candidate.disposition === 'kept' || candidate.disposition === 'reranked') && merged.mergedInto !== null && titleKey(candidate.summary) === titleKey(merged.mergedInto))
+    return targets.length === 1 ? targets[0]! : null
+  }
+  const lowerThan = (final: RecordFinding['final'], original: RecordFinding['original']): boolean => final !== null && Number(final.slice(1)) > Number(original.slice(1))
+  const details = record.findings.flatMap((finding) => {
+    const target = finding.disposition === 'merged' ? targetOf(finding) : null
+    const lowered = target !== null && lowerThan(target.final, finding.original)
+    if (finding.disposition !== 'dropped' && finding.disposition !== 'reranked' && !lowered) return []
+    const moved = finding.disposition === 'dropped' ? `${finding.original} dropped` : `${finding.original} to ${lowered ? target!.final : finding.final}`
+    const what = lowered ? `"${finding.summary}" merged into "${target!.summary}"` : `"${finding.summary}"`
     const why = finding.restored === true ? 'its priority was put back, since the consolidator lowered it with no refutation.' : finding.refutation === null ? 'no refutation given.' : `${finding.refutation.file}:${finding.refutation.line}, ${finding.refutation.reason}`
-    return `Reviewer ${finding.slot}, ${moved}, "${finding.summary}": ${why}`
+    return [`Reviewer ${finding.slot}, ${moved}, ${what}: ${why}`]
   })
   return { summary, details }
 }

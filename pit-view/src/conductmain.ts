@@ -2,7 +2,8 @@
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Child } from './conductor.ts'
+import { stopBoundMs, stopGroups } from './conductor.ts'
+import type { Child, GroupOps } from './conductor.ts'
 import { emptyStream, foldStream, systemSpawn } from './launcher.ts'
 import type { Spawn, SpawnedProcess } from './launcher.ts'
 import { systemTimers } from './poller.ts'
@@ -14,13 +15,11 @@ import type { ChildLaunch, TandemFs, TandemPlan } from './tandem.ts'
 // how often a Claude child's stream is read for its result event, after which its stdin is closed as a single Claude run's is
 const streamReadMs = 2_000
 
-// how long Stop gives the children's groups after SIGTERM before it sends SIGKILL, how often it sends SIGKILL again to a group still there, and how long after the first SIGKILL it keeps on before it gives a group up as left: past the launcher's own grace before it escalates (10 seconds), so while any group remains the conductor is alive, and its children still its descendants, should the launcher escalate
-const stopGraceMs = 5_000
-const stopPollMs = 100
-const stopKillEveryMs = 1_000
-const stopBoundMs = 30_000
+// Stop's ending of every group, which the watcher and the conductor's way out share, lives in src/conductor.ts
+export { stopGroups } from './conductor.ts'
+export type { GroupOps } from './conductor.ts'
 
-// a child spawned detached in a group of its own, its output in its folder; Kill signals the whole group, so whatever it started goes with it. live holds every group the job has started and that may still have a process in it: a group stays in it after its leader exits while anything it started is left, so Stop reaches that too
+// a child spawned detached in a group of its own, its output in its folder; Kill signals the whole group, so whatever it started goes with it, and alive says whether any process of the group is left, the child or anything it started. live holds every group the job has started and that may still have a process in it: a group stays in it after its leader exits while anything it started is left, so Stop and the conductor's way out reach that too, and leaves it once the group is seen gone
 // stopping says whether Stop has been received: from then on nothing new is started, no fallback, no status check, no consolidator, and no post, so the throw reads to the watcher as a child that could not start
 export const childSpawner = (spawn: Spawn, fs: TandemFs, signal: (pid: number, name: 'SIGTERM' | 'SIGKILL') => void, live: Set<number>, readEveryMs = streamReadMs, alive: (pgid: number) => boolean = () => false, stopping: () => boolean = () => false) => (launch: ChildLaunch): Child => {
   if (stopping()) throw new Error('the run is stopping, so nothing new starts')
@@ -66,7 +65,9 @@ export const childSpawner = (spawn: Spawn, fs: TandemFs, signal: (pid: number, n
       })
     }, readEveryMs)
   }
+  let ended = false
   const exited = spawned.exited.then((exit) => {
+    ended = true
     if (reader !== null) clearInterval(reader)
     if (pid !== null && !alive(pid)) live.delete(pid)
     return exit
@@ -74,6 +75,11 @@ export const childSpawner = (spawn: Spawn, fs: TandemFs, signal: (pid: number, n
   return {
     exited,
     pid,
+    alive: () => {
+      const left = !ended || (pid !== null && alive(pid))
+      if (!left && pid !== null) live.delete(pid)
+      return left
+    },
     kill: (name) => {
       if (pid !== null) signal(pid, name)
     },
@@ -89,25 +95,14 @@ export const gitTextAt = (cwd: string, commit: string) => (path: string): Promis
   execFile('git', ['-C', cwd, 'cat-file', 'blob', `${commit}:${path}`], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => resolveAt(error === null ? stdout : null))
 })
 
-// what Stop needs of the system: a signal to a whole group, whether any process of a group is left, and a pause
-export type GroupOps = { signal: (pgid: number, name: 'SIGTERM' | 'SIGKILL') => void, alive: (pgid: number) => boolean, sleep: (ms: number) => Promise<void> }
-
-// Stop's part in the conductor: SIGTERM to every child group, SIGKILL to each still there after the grace, then SIGKILL again every second to each still there, until every group is gone or the bound after the first SIGKILL has passed. groups is read afresh at each signal and each check, never copied once, so a group that joined it after Stop began is signaled too. It answers the groups still there at the end, which is none unless even repeated SIGKILLs did not end them within the bound
-export const stopGroups = async (groups: Iterable<number>, ops: GroupOps, graceMs = stopGraceMs, pollMs = stopPollMs, boundMs = stopBoundMs, killEveryMs = stopKillEveryMs): Promise<number[]> => {
-  // the groups with a process left, read from the live set now
-  const left = (): number[] => [...groups].filter((pgid) => ops.alive(pgid))
-  for (const pgid of [...groups]) ops.signal(pgid, 'SIGTERM')
-  for (let waited = 0; left().length > 0 && waited < graceMs; waited += pollMs) await ops.sleep(pollMs)
-  let sinceKill = 0
-  for (let waited = 0; left().length > 0 && waited < boundMs; waited += pollMs) {
-    if (waited === 0 || sinceKill >= killEveryMs) {
-      for (const pgid of left()) ops.signal(pgid, 'SIGKILL')
-      sinceKill = 0
-    }
-    await ops.sleep(pollMs)
-    sinceKill += pollMs
+// the conductor's way out, however its job ended: the job's end, then Stop's ending over every group the job ever started, read from the live set as it stands then and never a copy taken earlier, so no child it started outlives it. Groups still there at the bound are handed to report, and a job's error still reaches the caller once the groups are gone
+export const runThenReap = async <T>(job: () => Promise<T>, groups: Iterable<number>, ops: GroupOps, report: (left: number[]) => void): Promise<T> => {
+  try {
+    return await job()
+  } finally {
+    const left = await stopGroups(groups, ops)
+    if (left.length > 0) report(left)
   }
-  return left()
 }
 
 // whether any process of a group is left, asked with signal 0, which sends nothing; a group the conductor may not signal still counts as there
@@ -173,14 +168,17 @@ const main = async (): Promise<number> => {
       // the group has already gone
     }
   }
+  const groupOps: GroupOps = { signal, alive: groupAlive, sleep: (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)) }
+  const failedToStop = (left: number[]): void => console.error(`conductor: failed to stop ${left.length} child group${left.length === 1 ? '' : 's'}: still running ${Math.round(stopBoundMs / 1000)} seconds after SIGKILL`)
   // a Stop reaches the conductor first: from then on it starts nothing new, and it signals every child's group and does not exit until each is gone, sending SIGKILL to any that outlives the grace and again every second, up to its bound, so no reviewer it started outlives the run or its slot. While it waits it is alive, so the launcher's own escalation still finds its children among its descendants; a group still there at the bound is written to stderr.log as a failure
   let stopping = false
+  let stopped: Promise<void> | null = null
   const ending = (name: 'SIGTERM' | 'SIGINT'): void => {
     if (stopping) return
     stopping = true
     console.log(`conductor: ${name}: stopping every child`)
-    void stopGroups(live, { signal, alive: groupAlive, sleep: (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)) }).then((left) => {
-      if (left.length > 0) console.error(`conductor: failed to stop ${left.length} child group${left.length === 1 ? '' : 's'}: still running ${Math.round(stopBoundMs / 1000)} seconds after SIGKILL`)
+    stopped = stopGroups(live, groupOps).then((left) => {
+      if (left.length > 0) failedToStop(left)
       process.exit(name === 'SIGTERM' ? 143 : 130)
     })
   }
@@ -188,7 +186,8 @@ const main = async (): Promise<number> => {
   process.on('SIGINT', () => ending('SIGINT'))
   // the launcher passes --no-post when its spawn gate took the run's leave to post away after the plan was written
   const posting = plan.posting && !process.argv.slice(3).includes('--no-post')
-  const end = await runTandem({ ...plan, posting }, {
+  // the job, then, before the conductor exits for any reason, the same ending over every group it ever started; after a Stop, Stop's own ending above runs as well
+  const end = await runThenReap(() => runTandem({ ...plan, posting }, {
     clock: { now: () => Date.now() },
     timers: systemTimers,
     fs: systemTandemFs,
@@ -196,8 +195,10 @@ const main = async (): Promise<number> => {
     textAt: gitTextAt(plan.consolidator.cwd, plan.commit),
     cpuTime: groupCpuTime(systemExec),
     log: (line) => console.log(`conductor: ${line}`),
-  })
+  }), live, groupOps, failedToStop)
   console.log(`conductor: ended ${end.status}`)
+  // after a Stop, the exit is Stop's, with its code, once its own ending is done
+  if (stopped !== null) await stopped
   return 0
 }
 

@@ -5,8 +5,8 @@ import { test } from 'node:test'
 import type { RunModels } from '../src/models.ts'
 import type { ConsolidationRecord } from '../src/tandem.ts'
 import { retryRequest } from '../public/agent.ts'
-import type { AgentCell } from '../public/agent.ts'
-import { autoPostedText, modelsLine, notPostedText, recordView, retryOffer } from '../public/drawerview.ts'
+import type { AgentCell, RunView } from '../public/agent.ts'
+import { autoPostedText, modelsLine, notPostedText, recordView, retryOffer, runRows, waitingModel } from '../public/drawerview.ts'
 
 const reviewer = (slot: number, attempt: number, id: string, runner: 'claude' | 'codex' | 'hermes', outcome: string | null) =>
   ({ role: 'reviewer', id, runner, provider: 'invented', model: id, fallback: attempt === 2, slot, attempt, outcome })
@@ -59,6 +59,26 @@ test('the consolidation record reads as a line per reviewer, and each dropped or
   assert.deepEqual(recordView({ schema: 'pit-view/consolidation@1', findings: [record.findings[0]!] })?.summary, ['Reviewer 1 raised 1, kept'])
   const three = [0, 1, 2].map((index) => ({ ...record.findings[0]!, summary: `Kept ${index}` }))
   assert.deepEqual(recordView({ schema: 'pit-view/consolidation@1', findings: three })?.summary, ['Reviewer 1 raised 3, all kept'])
+})
+
+test('a finding merged into one of lower priority shows its file:line and reason, as a dropped or lowered one does, on the waiting card and on an earlier run; one merged into a finding of the same or a higher priority shows none', () => {
+  const merged: ConsolidationRecord = {
+    schema: 'pit-view/consolidation@1',
+    findings: [
+      { slot: 1, summary: 'Timeout is not configurable', original: 'P2', final: 'P2', disposition: 'kept', mergedInto: null, refutation: null },
+      { slot: 2, summary: 'Timeout can never be set', original: 'P1', final: null, disposition: 'merged', mergedInto: 'Timeout is not configurable', refutation: { file: 'src/config.ts', line: 7, quote: 'const timeoutMs = read("timeoutMs")', reason: 'The timeout is read from the config file, so it can be set.' } },
+      { slot: 2, summary: 'Hard-coded timeout', original: 'P2', final: null, disposition: 'merged', mergedInto: 'Timeout is not configurable', refutation: null },
+      { slot: 3, summary: 'Timeout is fixed', original: 'P1', final: 'P2', disposition: 'merged', mergedInto: 'Timeout is not configurable', refutation: null },
+    ],
+  }
+  const details = [
+    'Reviewer 2, P1 to P2, "Timeout can never be set" merged into "Timeout is not configurable": src/config.ts:7, The timeout is read from the config file, so it can be set.',
+    'Reviewer 3, P1 to P2, "Timeout is fixed" merged into "Timeout is not configurable": no refutation given.',
+  ]
+  const cell = { state: 'waiting', label: 'Review', runner: 'claude', command: 'review-pr', status: 'needsInput', question: 'Pit View did not post this review.', resume: null, extraInstructions: null, recorded: null, jumped: null, sessionStart: null } as unknown as AgentCell
+  assert.deepEqual(waitingModel(cell, 101, merged).record?.details, details)
+  const run = { id: 3, label: 'Review', runner: 'claude', status: 'done', result: null, note: null, resolvedByHand: false, startedAt: '2026-12-01T10:00:00Z', costUsd: null, extraInstructions: null, origin: 'manual', models: null, consolidation: merged } as unknown as RunView
+  assert.deepEqual(runRows([run], null)[0]?.record?.details, details)
 })
 
 test('a degraded review says it was not posted because a reviewer is missing, in the result card and the auto-review list', () => {

@@ -140,7 +140,7 @@ const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, p
   }
   const json = async (name: string): Promise<Record<string, unknown>> => JSON.parse(await readFile(join(runDir, name), 'utf8')) as Record<string, unknown>
   const events = async (): Promise<{ step: string, state: string, note: string | null }[]> => (await readFile(join(runDir, 'events.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
-  return { plan, deps, spawned, logged, groups, settle, json, events, runDir, reportFile, cleanup }
+  return { plan, deps, spawned, logged, groups, settle, json, events, runDir, reportFile, cleanup, time }
 }
 
 const finalReport = '## Summary\n\n- **P2**\n  - Timeout is not configurable (src/config.ts)\n\n## Findings\n\n**[P2] Timeout is not configurable**\n'
@@ -795,6 +795,77 @@ test('a run told not to post whose report names a model ends reportRefused, not 
     assert.equal(result.notPostedReason, 'reportRefused')
     const skipped = (await w.events()).filter((event) => event.step === 'post').at(-1)
     assert.match(skipped?.note ?? '', /^the report names "gpt-6.1-terra"/)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a stuck poster that ignores SIGTERM is gone, by SIGKILL after the grace, before the job writes its result or returns, and a status check\'s group left behind by its process is gone before its answer is acted on', async () => {
+  const stuckPoster: Behavior = { exitAfterMs: null, grows: false, files: {} }
+  const stuckAnswer: Behavior = { exitAfterMs: 10_000, grows: false, files: { 'stream.jsonl': 'stuck: waiting on a prompt\n' } }
+  const w = await world(healthy({ 'Poster': stuckPoster, 'Status check of The post': stuckAnswer }), 2, { posting: true })
+  try {
+    // what happened, in order, to the poster's group and the status check's group
+    const seen: string[] = []
+    let posterGroup = false
+    let checkGroup = false
+    const spawn = w.deps.spawn
+    const deps = {
+      ...w.deps,
+      spawn: (launch: ChildLaunch): Child => {
+        const child = spawn(launch)
+        if (launch.role === 'poster') {
+          posterGroup = true
+          // the poster ignores SIGTERM and ends only on SIGKILL
+          return { exited: child.exited, pid: child.pid, alive: () => posterGroup, kill: (signal) => {
+            seen.push(`poster ${signal}`)
+            if (signal === 'SIGKILL') {
+              posterGroup = false
+              child.kill(signal)
+            }
+          } } as Child
+        }
+        if (launch.role === 'statusCheck') {
+          // the status check's own process exits with its answer, and a process it started stays in its group until a signal
+          checkGroup = true
+          return { exited: child.exited, pid: child.pid, alive: () => checkGroup, kill: (signal) => {
+            seen.push(`status check ${signal}`)
+            checkGroup = false
+            child.kill(signal)
+          } } as Child
+        }
+        return child
+      },
+      fs: { ...w.deps.fs, write: async (path: string, text: string): Promise<void> => {
+        if (path === join(w.runDir, 'result.json')) seen.push(`result written, poster ${posterGroup ? 'there' : 'gone'}`)
+        return w.deps.fs.write(path, text)
+      } },
+    }
+    let returned = false
+    const done = runTandem(w.plan, deps).then((end) => {
+      seen.push(`returned, poster ${posterGroup ? 'there' : 'gone'}`)
+      returned = true
+      return end
+    })
+    // wake-sized steps until the poster is sent SIGTERM, then a tenth of a second at a time
+    for (let step = 0; step < 200 && !seen.includes('poster SIGTERM'); step += 1) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 2))
+      w.time.advance(30_000)
+    }
+    assert.ok(seen.includes('poster SIGTERM'), seen.join(' | '))
+    // real time with the fake clock held: a job that did not wait for the poster's group would write its result now
+    await new Promise((resolveWait) => setTimeout(resolveWait, 300))
+    assert.deepEqual(seen.filter((line) => line.startsWith('result') || line.startsWith('returned')), [], 'nothing written while the poster\'s group is there')
+    for (let step = 0; step < 400 && !returned; step += 1) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 1))
+      w.time.advance(100)
+    }
+    const end = await done
+    assert.equal(end.status, 'done')
+    assert.deepEqual(seen, ['status check SIGTERM', 'poster SIGTERM', 'poster SIGKILL', 'result written, poster gone', 'returned, poster gone'])
+    const result = await w.json('result.json')
+    assert.equal(result.notPostedReason, 'ghFailed')
+    assert.match(String(result.error), /^the post did not finish: /)
   } finally {
     await w.cleanup()
   }

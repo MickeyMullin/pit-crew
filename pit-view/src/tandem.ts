@@ -2,7 +2,7 @@
 import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Clock, Config } from './config.ts'
-import { runStep } from './conductor.ts'
+import { endGroup, runStep } from './conductor.ts'
 import type { AttemptEnd, AttemptRecord, Child, ChildExit, ConductorDeps, ConductorEvent, ConductorSettings, Judged, RunOutcome, StepRun } from './conductor.ts'
 import type { ModelEntry, ModelRunner } from './models.ts'
 import { namesInText, normalizeForScan } from './models.ts'
@@ -83,16 +83,29 @@ const looksLikeFinding = (line: string): boolean => {
   return /^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)[^*_]+(?:\*\*|__)\s*[[(]P[0-3][\])]\s*$/i.test(text)
 }
 
+// a line that only labels a priority, as the Summary's groups do (- **P1**), with no title of a finding on it
+const priorityLabel = (line: string): boolean => !line.trim().startsWith('#') && /^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__|\*|_)?\s*[[(]?\s*P[0-3]\s*[\])]?\s*:?\s*(?:\*\*|__|\*|_)?\s*:?$/i.test(line.trim())
+
+// whether a line that reads as a finding's is one of the findings read from the ## Findings section, such as the Summary's line for it: the same priority, and that finding's title on the line
+const namesRead = (line: string, read: readonly DraftFinding[]): boolean => {
+  const priority = /\bP([0-3])(?![\w-])/i.exec(line)?.[1]
+  const text = titleKey(line)
+  return read.some((found) => found.priority === `P${priority}` && text.includes(titleKey(found.summary)))
+}
+
 // whether a section says, and says only, the format's sentence for a review with no findings
 const saysNoFindings = (section: string): boolean => /^no actionable findings\.?$/i.test(section.trim().replace(/\s+/g, ' '))
 
-// why a reviewer's draft does not hold findings Pit View can read, or null when it does: its ## Findings section must parse under the draft format, so a heading in another form, no section at all, or no finding read from a draft that is not clean is a problem, never a draft with no findings. A draft with no findings is clean only when its ## Findings section is empty or says No actionable findings., its ## Summary says so, its merge recommendation (when it gives one) is neither fix before merge nor do not merge, and its result.json's verdict, when it has one, is not changesRequested
+// why a reviewer's draft does not hold findings Pit View can read, or null when it does: its ## Findings section must parse under the draft format, so a heading in another form, no section at all, or no finding read from a draft that is not clean is a problem, never a draft with no findings. The whole draft is read for a finding's marker too, not only its ## Findings section: a heading at any level, a bullet, or a bold line that names a priority, anywhere else in the draft, is a problem unless it is one of the findings read (a Summary line for it, say) or only a Summary's priority label, so a ## [P1] heading that ends the ## Findings section early, or a finding written in a later section, is never left unread. A draft with no findings is clean only when its ## Findings section is empty or says No actionable findings., its ## Summary says so, its merge recommendation (when it gives one) is neither fix before merge nor do not merge, and its result.json's verdict, when it has one, is not changesRequested
 export const draftFindingsProblem = (text: string, verdict: ReviewResult['verdict'] | null): string | null => {
   const section = sectionOf(text, 'Findings')
   if (section === null) return 'the draft has no ## Findings section'
   const unread = section.split('\n').find(looksLikeFinding)
   if (unread !== undefined) return `its ## Findings section has a finding heading Pit View cannot read: "${clip(unread.trim(), 80)}"; a finding is written **[P1] Title**`
-  if (draftFindings(text).length > 0) return null
+  const read = draftFindings(text)
+  const elsewhere = text.split('\n').find((line) => looksLikeFinding(line) && !priorityLabel(line) && !namesRead(line, read))
+  if (elsewhere !== undefined) return `the draft has a finding heading outside its ## Findings section that Pit View did not read: "${clip(elsewhere.trim(), 80)}"; every finding is written **[P1] Title** under ## Findings`
+  if (read.length > 0) return null
   const notClean = 'its ## Findings section holds no finding Pit View can read, but the draft is not clean'
   // the closing notes follow the findings after a --- rule, with no heading between; every line of the section was scanned for a heading above, so a rule hides nothing
   const findingsText = section.split(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/m)[0] ?? ''
@@ -633,10 +646,17 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
       const child: ChildLaunch = { ...plan.statusCheck, label: `Status check of ${nameOf(run)}`, dir, stdin: question, files: [] }
       await fs.mkdir(dir)
       const spawned = deps.spawn(child)
-      // the check is short: one that has not answered in two minutes is ended and answers nothing
-      const bound = deps.timers.set(() => spawned.kill('SIGKILL'), 2 * 60_000)
-      await spawned.exited
+      let exited = false
+      const ended = spawned.exited.then(() => {
+        exited = true
+      })
+      // the check is short: one that has not answered in two minutes is ended as a timed-out attempt is, and answers nothing. Either way its answer is read only once its process group is gone, whatever its process left in it included
+      let bound: unknown = null
+      await Promise.race([ended, new Promise<void>((resolveBound) => {
+        bound = deps.timers.set(() => resolveBound(), 2 * 60_000)
+      })])
       deps.timers.clear(bound)
+      await endGroup(spawned, () => exited, deps.timers, plan.settings.killGraceMs)
       const answer = ((await fs.read(join(dir, 'stream.jsonl'))) ?? '').split('\n').map((line) => line.trim()).find((line) => line !== '') ?? 'unknown: the status check gave no answer'
       return clip(scrubbed(answer))
     },

@@ -1,7 +1,7 @@
 // test/conductmain.test.ts
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { appendFile, mkdir, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { childSpawner } from '../src/conductmain.ts'
 import * as conductmain from '../src/conductmain.ts'
@@ -296,4 +296,54 @@ test('Stop reads the live set of groups at each signal, so a group that joins it
   assert.deepEqual(left, [])
   assert.ok(sent.some(([pgid]) => pgid === 42), 'the group that joined was signaled')
   assert.equal(alive.size, 0)
+})
+
+test('before the conductor exits, however its job ended, it reaps every group the job ever started, from the live set as it stands then: a group that outlived its attempt and ignores SIGTERM is gone before it returns', async () => {
+  const runThenReap = part<typeof conductmain.runThenReap>('runThenReap')
+  const live = new Set<number>()
+  const alive = new Set<number>()
+  const sent: [number, string][] = []
+  let clock = 0
+  const ops = {
+    signal: (pgid: number, name: 'SIGTERM' | 'SIGKILL') => {
+      sent.push([pgid, name])
+      // every group here ignores SIGTERM
+      if (name === 'SIGKILL') alive.delete(pgid)
+    },
+    alive: (pgid: number) => alive.has(pgid),
+    sleep: async (ms: number) => {
+      clock += ms
+    },
+  }
+  const reported: number[][] = []
+  // the job starts group 61, whose attempt ended while a process it started lives on, and group 62, which is already gone; both join the live set after the reaping was set up
+  const value = await runThenReap(async () => {
+    live.add(61)
+    alive.add(61)
+    live.add(62)
+    return 'ended done'
+  }, live, ops, (left) => reported.push(left))
+  assert.equal(value, 'ended done')
+  assert.deepEqual(sent, [[61, 'SIGTERM'], [61, 'SIGKILL']], 'only the group still there is signaled')
+  assert.equal(alive.size, 0)
+  assert.ok(clock >= 5_000, 'SIGKILL only after the grace')
+  assert.equal(reported.length, 0, 'nothing outlived SIGKILL')
+  // a job that throws is reaped the same way, and its error still reaches the caller
+  live.add(63)
+  alive.add(63)
+  await assert.rejects(runThenReap(async () => {
+    throw new Error('plan.json names another run folder')
+  }, live, ops, (left) => reported.push(left)), /another run folder/)
+  assert.equal(alive.has(63), false)
+  // a group that outlives even SIGKILL is reported, once the bound has passed, and the conductor still exits
+  live.add(64)
+  alive.add(64)
+  await runThenReap(async () => 0, live, { ...ops, signal: (pgid, name) => sent.push([pgid, name]) }, (left) => reported.push(left))
+  assert.deepEqual(reported, [[64]])
+})
+
+test('the conductor process runs its job through that reaping, over the live set its spawner fills', async () => {
+  const source = await readFile(join(import.meta.dirname, '..', 'src', 'conductmain.ts'), 'utf8')
+  assert.match(source, /runThenReap\(\(\) => runTandem\(/)
+  assert.match(source, /\}\), live, groupOps,/)
 })
