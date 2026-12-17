@@ -1166,7 +1166,28 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
         }
       }
     }
+    keepDay()
     announce()
+  }
+
+  // a new local day starts startedToday over, and lifts a dailyLimit skip that no longer blocks, so while the config has autoReview the view is announced at each local midnight even when nothing else happens there: an open page then shows the new day's count and status without waiting for the next tick or run. The announce sends a patch only when the view changed, and the timer touches nothing else. Every plan keeps it in step with the config: armed once while autoReview exists, and cleared when it goes
+  let dayTimer: unknown = null
+  const clearDay = (): void => {
+    if (dayTimer !== null) timers.clear(dayTimer)
+    dayTimer = null
+  }
+  const keepDay = (): void => {
+    if (stopped || config().autoReview === undefined) return clearDay()
+    if (dayTimer !== null) return
+    const at = clock.now()
+    const next = startOfDate(addDays(localDateOf(at, timeZone), 1), timeZone)
+    dayTimer = timers.set(() => {
+      dayTimer = null
+      if (stopped) return
+      // a wait cut short by the longest timer arms again for the same midnight
+      if (clock.now() >= next) announce()
+      keepDay()
+    }, Math.min(longestTimer, Math.max(0, next - at)))
   }
 
   // the window is open again after a closed stretch: the stretch goes in the log, from when the window closed to now, before the tick that ends it
@@ -1311,6 +1332,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     stop: () => {
       stopped = true
       disarm()
+      clearDay()
     },
   }
 }
