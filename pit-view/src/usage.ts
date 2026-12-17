@@ -155,8 +155,29 @@ export const claudeReadingsOf = (event: unknown, readAt: string): Reading[] => {
   })
 }
 
-// the last rate_limit_event of a stream.jsonl text, with its time: the line's written_at, which Pit View adds to every line it writes, or the given fallback
-export const lastClaudeEvent = (text: string, fallbackAt: string): { readings: Reading[], at: string } | null => {
+// a line's own time: written_at, which the Claude CLI puts on its system, rate_limit_event, and result lines, or timestamp, which its assistant and user lines and every Codex line carry
+const ownTime = (line: unknown): string | null => isoOfText(record(line)?.written_at) ?? isoOfText(record(line)?.timestamp)
+
+// the time of the newest line before index that carries one: the latest moment the line at index is known to be no earlier than. Never the file's modification time, which any later output moves forward
+const timeBefore = (lines: readonly string[], index: number): string | null => {
+  for (let at = index - 1; at >= 0; at--) {
+    const line = lines[at]!
+    if (!line.includes('"written_at"') && !line.includes('"timestamp"')) continue
+    try {
+      const time = ownTime(JSON.parse(line))
+      if (time !== null) return time
+    } catch {
+      continue
+    }
+  }
+  return null
+}
+
+// when a line's number was true: its own time, else the newest time before it, which can only make the reading look older than it is, never newer. A line with neither cannot be timed, and is passed over
+const lineTime = (lines: readonly string[], index: number, parsed: unknown): string | null => ownTime(parsed) ?? timeBefore(lines, index)
+
+// the last rate_limit_event of a stream.jsonl text that can be timed, with its time (lineTime)
+export const lastClaudeEvent = (text: string): { readings: Reading[], at: string } | null => {
   const lines = text.split('\n')
   for (let index = lines.length - 1; index >= 0; index--) {
     const line = lines[index]!
@@ -168,7 +189,8 @@ export const lastClaudeEvent = (text: string, fallbackAt: string): { readings: R
       continue
     }
     if (record(event)?.type !== 'rate_limit_event') continue
-    const at = isoOfText(record(event)?.written_at) ?? fallbackAt
+    const at = lineTime(lines, index, event)
+    if (at === null) continue
     const readings = claudeReadingsOf(event, at)
     if (readings.length > 0) return { readings, at }
   }
@@ -212,7 +234,7 @@ export const claudeReader = (folders: readonly string[]): Reader => async () => 
     } catch {
       continue
     }
-    const found = lastClaudeEvent(text, new Date(file.mtimeMs).toISOString())
+    const found = lastClaudeEvent(text)
     if (found !== null && (best === null || Date.parse(found.at) > Date.parse(best.at))) best = found
   }
   return best === null ? { unavailable: 'no Pit View Claude run has reported its usage yet' } : { readings: best.readings }
@@ -221,12 +243,11 @@ export const claudeReader = (folders: readonly string[]): Reader => async () => 
 // Codex: a session file line whose payload carries rate_limits, primary and secondary, each with used_percent, window_minutes, and resets_at in seconds. The window comes from window_minutes, so a swap of primary and secondary changes nothing
 const codexWindows = new Map<number, UsageWindow>([[300, 'fiveHour'], [1440, 'day'], [10_080, 'week']])
 
-export const codexReadingsOf = (line: unknown, fallbackAt: string): Reading[] => {
+export const codexReadingsOf = (line: unknown, readAt: string): Reading[] => {
   const outer = record(line)
   const limits = record(record(outer?.payload)?.rate_limits) ?? record(outer?.rate_limits)
   if (limits === null) return []
   if (limits.limit_id !== undefined && limits.limit_id !== null && limits.limit_id !== 'codex') return []
-  const readAt = isoOfText(outer?.timestamp) ?? fallbackAt
   return [limits.primary, limits.secondary].flatMap((value) => {
     const window = record(value)
     const minutes = finite(window?.window_minutes)
@@ -237,7 +258,8 @@ export const codexReadingsOf = (line: unknown, fallbackAt: string): Reading[] =>
   })
 }
 
-export const lastCodexLimits = (text: string, fallbackAt: string): { readings: Reading[], at: string } | null => {
+// the last line of a Codex session file whose rate_limits can be read and timed, with its time (lineTime)
+export const lastCodexLimits = (text: string): { readings: Reading[], at: string } | null => {
   const lines = text.split('\n')
   for (let index = lines.length - 1; index >= 0; index--) {
     const line = lines[index]!
@@ -248,8 +270,10 @@ export const lastCodexLimits = (text: string, fallbackAt: string): { readings: R
     } catch {
       continue
     }
-    const readings = codexReadingsOf(parsed, fallbackAt)
-    if (readings.length > 0) return { readings, at: readings[0]!.readAt }
+    const at = lineTime(lines, index, parsed)
+    if (at === null) continue
+    const readings = codexReadingsOf(parsed, at)
+    if (readings.length > 0) return { readings, at }
   }
   return null
 }
@@ -287,7 +311,7 @@ export const codexReader = (sessionsRoot: string): Reader => async () => {
     } catch {
       continue
     }
-    const found = lastCodexLimits(text, new Date(file.mtimeMs).toISOString())
+    const found = lastCodexLimits(text)
     if (found !== null && (best === null || Date.parse(found.at) > Date.parse(best.at))) best = found
   }
   return best === null ? { unavailable: 'no Codex session file of the last few days reports rate limits' } : { readings: best.readings }

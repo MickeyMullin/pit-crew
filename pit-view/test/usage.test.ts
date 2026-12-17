@@ -9,7 +9,7 @@ import { tempDir } from './helpers.ts'
 import { routeTable } from '../src/api.ts'
 import type { RunResult } from '../src/github.ts'
 import {
-  claudeReader, claudeReadingsOf, codexReader, createUsageMonitor, createUsageStore, geminiReader, geminiReadingsOf, keepDays, liveMs, meterOf, openRouterReader, openRouterReadingsOf, providers, usageViewOf, weekMs,
+  claudeReader, claudeReadingsOf, codexReader, lastClaudeEvent, lastCodexLimits, createUsageMonitor, createUsageStore, geminiReader, geminiReadingsOf, keepDays, liveMs, meterOf, openRouterReader, openRouterReadingsOf, providers, usageViewOf, weekMs,
 } from '../src/usage.ts'
 import type { Fetch, Reading, UsageView } from '../src/usage.ts'
 import { openWorkStore } from '../src/workstore.ts'
@@ -106,6 +106,43 @@ test('the Claude reader takes the newest rate_limit_event of the newest run stre
   } finally {
     await cleanup()
   }
+})
+
+test('an event without its own time is timed by the line before it, never by the file: an old event in a stream still being written neither looks live nor beats a newer event of another run', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const runs = join(dir, 'runs')
+    await mkdir(join(runs, '20'), { recursive: true })
+    await mkdir(join(runs, '21'), { recursive: true })
+    const untimed = '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"seven_day":{"utilization":0.5,"resetsAt":1772956800}}}}'
+    // a long run: its event came early, and its output went on long after, so its file was written to last
+    await writeFile(join(runs, '20', 'stream.jsonl'), [
+      '{"type":"user","message":{"role":"user","content":"invented"},"timestamp":"2026-03-04T06:00:00.000Z"}',
+      untimed,
+      '{"type":"assistant","message":{"role":"assistant","content":[]}}',
+      '{"type":"assistant","message":{"role":"assistant","content":[]}}',
+    ].join('\n') + '\n')
+    // another run, whose event is genuinely newer but whose file stopped earlier
+    await writeFile(join(runs, '21', 'stream.jsonl'), await fixture('claude-stream.jsonl'))
+    await utimes(join(runs, '21', 'stream.jsonl'), new Date('2026-03-04T09:03:00Z'), new Date('2026-03-04T09:03:00Z'))
+    const result = await claudeReader([runs])()
+    assert.ok('readings' in result)
+    assert.deepEqual(result.readings.map((reading) => [reading.usedPct, reading.readAt]), [[34, '2026-03-04T09:02:00.000Z']])
+    // alone, the old event is timed by the line before it, so it shows its real age rather than the file's
+    const alone = lastClaudeEvent(await readFile(join(runs, '20', 'stream.jsonl'), 'utf8'))
+    assert.deepEqual(alone && [alone.at, alone.readings[0]!.usedPct], ['2026-03-04T06:00:00.000Z', 50])
+    // an event with no time of its own and no timed line before it cannot be timed, so it is passed over
+    assert.equal(lastClaudeEvent(`${untimed}\n`), null)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a Codex rate_limits line without its own timestamp is timed by the line before it, and one with no time at all is passed over', () => {
+  const limits = '{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":40.0,"window_minutes":300,"resets_at":1772622000}}}}'
+  assert.equal(lastCodexLimits(`${limits}\n`), null)
+  const timed = lastCodexLimits(`{"timestamp":"2026-03-04T07:00:00.000Z","type":"session_meta","payload":{"id":"invented"}}\n${limits}\n`)
+  assert.deepEqual(timed && [timed.at, timed.readings[0]!.readAt, timed.readings[0]!.usedPct], ['2026-03-04T07:00:00.000Z', '2026-03-04T07:00:00.000Z', 40])
 })
 
 test('Claude shows one bar when only the weekly window is reported, and two once a five-hour window appears in the data, with no code change', async () => {
