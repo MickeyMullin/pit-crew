@@ -17,6 +17,18 @@ const readToken = 'pv_invented-read-token-for-the-tests-only-00001'
 const writeToken = 'pv_invented-write-token-for-the-tests-only-0002'
 const entry = (name: string, scope: string, token: string): Record<string, unknown> => ({ name, scope, sha256: hashToken(token), createdAt: '2026-12-01T09:00:00.000Z' })
 const fileOf = (...entries: Record<string, unknown>[]): string => `${JSON.stringify(entries, null, 2)}\n`
+// invented values shaped like a minted token: the prefix and 43 base64url characters, the 43 characters alone, and a short one that only has the prefix
+const tokenShaped = 'pv_Q2xhdWRlUmVhZFRva2VuRm9yVGVzdHNPbmx5MDAwMDE'
+const tokenBody = 'Zm9yLXRoZS10ZXN0cy1vbmx5LWludmVudGVkLXZhbHVlcw'
+const shortShaped = 'pv_abcdef'
+// no run of five characters of the value, past its prefix, appears in the text
+const leaksPartOf = (text: string, value: string): string | null => {
+  const tail = value.startsWith(tokenPrefix) ? value.slice(tokenPrefix.length) : value
+  for (let index = 0; index + 5 <= tail.length; index += 1) {
+    if (text.includes(tail.slice(index, index + 5))) return tail.slice(index, index + 5)
+  }
+  return null
+}
 
 test('parseTokens: a list of name, scope, sha256, and createdAt is read whole', () => {
   const parsed = parseTokens(fileOf(entry('reader', 'read', readToken), entry('builder', 'write', writeToken)), shown)
@@ -37,7 +49,8 @@ test('parseTokens: any bad entry refuses the whole file, naming the file and the
     [fileOf({ ...good, scope: undefined }), `${shown} entry 1 has an unknown scope; a scope is read or write`],
     [fileOf({ ...good, sha256: hashToken(readToken).toUpperCase() }), `${shown} entry 1 has a bad sha256; it is 64 lowercase hex characters`],
     [fileOf({ ...good, createdAt: 'yesterday' }), `${shown} entry 1 has a bad createdAt; it is an ISO 8601 time`],
-    [fileOf(good, entry('READER', 'write', writeToken)), `${shown} entry 2 repeats the name READER`],
+    [fileOf({ ...good, name: tokenShaped }), `${shown} entry 1 has a name that looks like a token; a name never starts with ${tokenPrefix} and is never a token's length`],
+    [fileOf(good, entry('READER', 'write', writeToken)), `${shown} entry 2 repeats the name of an earlier entry`],
     [fileOf(good, entry('other', 'write', readToken)), `${shown} entry 2 repeats another entry's token`],
   ]
   for (const [text, problem] of cases) {
@@ -140,6 +153,42 @@ test('the token store reads the file only when it changed: one lstat per check o
   }
 })
 
+test('parseTokens: a name shaped like a token refuses the whole file, and a repeated name is told by place; no problem string holds any part of a name', () => {
+  const good = entry('reader', 'read', readToken)
+  for (const name of [tokenShaped, tokenBody, shortShaped, 'PV_upper', `${tokenBody.slice(0, 40)}abc`]) {
+    const parsed = parseTokens(fileOf(good, { ...entry(name, 'write', writeToken) }), shown)
+    assert.ok('problem' in parsed, name)
+    assert.equal(parsed.problem, `${shown} entry 2 has a name that looks like a token; a name never starts with ${tokenPrefix} and is never a token's length`)
+    assert.equal(leaksPartOf(parsed.problem, name), null, name)
+  }
+  // the same token-shaped name twice is refused for its shape at the first, never echoed as a repeat
+  const twice = parseTokens(fileOf({ ...entry(tokenShaped, 'read', readToken) }, { ...entry(tokenShaped, 'write', writeToken) }), shown)
+  assert.ok('problem' in twice && leaksPartOf(twice.problem, tokenShaped) === null && twice.problem.includes('entry 1'))
+  const repeated = parseTokens(fileOf(entry('builder-agent', 'read', readToken), entry('Builder-Agent', 'write', writeToken)), shown)
+  assert.ok('problem' in repeated && !repeated.problem.toLowerCase().includes('builder'), JSON.stringify(repeated))
+})
+
+test('the token store: a file holding a token-shaped name refuses every bearer, and its log line holds no part of the name', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'tokens.json')
+    await writeFile(path, fileOf(entry('reader', 'read', readToken), entry(tokenShaped, 'write', writeToken)), { mode: 0o600 })
+    const logs: string[] = []
+    const store = createTokenStore({ path, shown, log: (line) => logs.push(line) })
+    assert.deepEqual(await store.verify(readToken), { ok: false, reason: 'unavailable' }, 'the good entry beside it is refused too: the file is refused whole')
+    assert.deepEqual(await store.verify(writeToken), { ok: false, reason: 'unavailable' })
+    assert.deepEqual(logs, [`tokens: every bearer token is refused: ${shown} entry 2 has a name that looks like a token; a name never starts with ${tokenPrefix} and is never a token's length`])
+    assert.equal(leaksPartOf(logs.join('\n'), tokenShaped), null)
+    // a repeated name is logged by place, never by name
+    await writeFile(path, fileOf(entry('builder-agent', 'read', readToken), entry('BUILDER-AGENT', 'write', writeToken)), { mode: 0o600 })
+    assert.equal((await store.verify(readToken)).ok, false)
+    assert.equal(logs.length, 2)
+    assert.ok(!logs[1]!.toLowerCase().includes('builder'), logs[1])
+  } finally {
+    await cleanup()
+  }
+})
+
 const runTokenNew = async (home: string, argv: string[], env: Record<string, string> = {}): Promise<{ code: number, out: string, err: string }> => {
   let out = ''
   let err = ''
@@ -198,6 +247,27 @@ test('token:new refuses a name in use in any case, an unknown scope, a bad name,
     assert.equal(loose.out, '')
     assert.equal(loose.err, 'token-new: ~/.config/pit-view/tokens.json has mode 0644; it must be 0600 (chmod 600 ~/.config/pit-view/tokens.json); nothing was written\n')
     assert.equal(await readFile(path, 'utf8'), before)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('token:new refuses a name shaped like a token before anything is written, and never echoes it', async () => {
+  const { dir: home, cleanup } = await tempDir()
+  try {
+    const minted = mintToken()
+    for (const name of [minted, tokenShaped, tokenBody, shortShaped, 'PV_upper', minted.slice(tokenPrefix.length)]) {
+      const refused = await runTokenNew(home, [name, 'read'])
+      assert.equal(refused.code, 2, name)
+      assert.equal(refused.out, '', name)
+      assert.equal(refused.err, `token-new: the name looks like a token, so it was not stored; a name never starts with ${tokenPrefix} and is never a token's length\nusage: pnpm token:new <name> <scope>, where the name is 1 to 64 letters, digits, ., _, and -, and the scope is read or write\n`, name)
+      assert.equal(leaksPartOf(refused.err, name), null, name)
+    }
+    await assert.rejects(stat(join(home, '.config', 'pit-view', 'tokens.json')), { code: 'ENOENT' }, 'nothing was written')
+    // a bad name is refused without echoing it either, since a pasted token with a stray character fails the pattern
+    const bad = await runTokenNew(home, [`${tokenShaped} `, 'read'])
+    assert.equal(bad.code, 2)
+    assert.equal(leaksPartOf(bad.err, tokenShaped), null, bad.err)
   } finally {
     await cleanup()
   }

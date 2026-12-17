@@ -15,6 +15,12 @@ export const tokenPrefix = 'pv_'
 export const tokenNamePattern = /^[A-Za-z0-9._-]{1,64}$/
 const hashPattern = /^[0-9a-f]{64}$/
 const tokenBytes = 32
+// a minted token's body: 32 bytes as base64url are 43 characters
+const tokenBodyPattern = /^[A-Za-z0-9_-]{43}$/
+
+// a name that could be a token pasted in the wrong place: it starts with the prefix in any case, or it is a minted token's length and alphabet with or without the prefix. Such a name is refused and never echoed, so a token is never stored as a name or written to a log
+export const looksLikeToken = (name: string): boolean => name.toLowerCase().startsWith(tokenPrefix) || tokenBodyPattern.test(name) || (name.length === tokenPrefix.length + 43 && /^[A-Za-z0-9_-]+$/.test(name))
+const tokenShapedName = `a name never starts with ${tokenPrefix} and is never a token's length`
 
 export class TokenError extends Error {
   override name = 'TokenError'
@@ -33,7 +39,7 @@ export const mintToken = (random: (size: number) => Buffer = randomBytes): strin
 
 const isScope = (value: unknown): value is TokenScope => tokenScopes.includes(value as TokenScope)
 
-// the file's entries, or why the whole file is refused; the reason names the file as shown and an entry by its place, never a hash
+// the file's entries, or why the whole file is refused; the reason names the file as shown and an entry by its place, never a name or a hash, since a file that fails may hold a token where a name belongs
 export const parseTokens = (text: string, shown: string): { entries: TokenEntry[] } | { problem: string } => {
   let value: unknown
   try {
@@ -51,11 +57,12 @@ export const parseTokens = (text: string, shown: string): { entries: TokenEntry[
     const { name, scope, sha256, createdAt, ...rest } = item as Record<string, unknown>
     const unknown = Object.keys(rest)[0]
     if (unknown !== undefined) return { problem: `${place} has an unknown key` }
+    if (typeof name === 'string' && looksLikeToken(name)) return { problem: `${place} has a name that looks like a token; ${tokenShapedName}` }
     if (typeof name !== 'string' || !tokenNamePattern.test(name)) return { problem: `${place} has a bad name; a name is 1 to 64 letters, digits, ., _, and -` }
     if (!isScope(scope)) return { problem: `${place} has an unknown scope; a scope is read or write` }
     if (typeof sha256 !== 'string' || !hashPattern.test(sha256)) return { problem: `${place} has a bad sha256; it is 64 lowercase hex characters` }
     if (typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) return { problem: `${place} has a bad createdAt; it is an ISO 8601 time` }
-    if (names.has(name.toLowerCase())) return { problem: `${place} repeats the name ${name}` }
+    if (names.has(name.toLowerCase())) return { problem: `${place} repeats the name of an earlier entry` }
     if (hashes.has(sha256)) return { problem: `${place} repeats another entry's token` }
     names.add(name.toLowerCase())
     hashes.add(sha256)
@@ -126,9 +133,10 @@ export const createTokenStore = ({ path, shown, log, opener }: { path: string, s
   }
 }
 
-// a new token: refused for a bad name or scope, a name in use in any case, or a file the guarded read refuses; the file is replaced whole through a temp file of mode 0600 in the same folder, synced and renamed, and only the hash is kept. The token itself is returned once, for the caller to show
+// a new token: refused for a bad name or scope, a name shaped like a token, a name in use in any case, or a file the guarded read refuses; a refused name is never echoed, since it may be a token pasted in the wrong place; the file is replaced whole through a temp file of mode 0600 in the same folder, synced and renamed, and only the hash is kept. The token itself is returned once, for the caller to show
 export const addToken = async ({ dir, path, shown, name, scope, now, random }: { dir: string, path: string, shown: string, name: string, scope: string, now: number, random?: (size: number) => Buffer }): Promise<{ token: string, entry: TokenEntry }> => {
-  if (!tokenNamePattern.test(name)) throw new TokenError('usage', `the name ${JSON.stringify(name)} is not allowed; a name is 1 to 64 letters, digits, ., _, and -`)
+  if (looksLikeToken(name)) throw new TokenError('usage', `the name looks like a token, so it was not stored; ${tokenShapedName}`)
+  if (!tokenNamePattern.test(name)) throw new TokenError('usage', 'the name is not allowed; a name is 1 to 64 letters, digits, ., _, and -')
   if (!isScope(scope)) throw new TokenError('usage', `the scope ${JSON.stringify(scope)} is not one of read or write`)
   await mkdir(dir, { recursive: true, mode: 0o700 })
   const read = await readTokens(path, shown)
