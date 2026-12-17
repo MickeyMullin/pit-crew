@@ -228,7 +228,7 @@ export const isMine = (pr: { author: { login: string } | null }, config: Config)
 
 // the P3 offer of the viewer's own PR (section 8 of DESIGN.md, Resolve P3s): never on someone else's PR or a bot's, which the session would branch from and push for
 export const p3OfferFor = (pr: RawOpenPr, config: Config, defaultBranch: string | null): P3Offer | null =>
-  isMine(pr, config) && pr.author?.__typename !== 'Bot' && !isBotLogin(pr.author?.login, config) ? p3OfferOf(config.repo, pr, defaultBranch) : null
+  isMine(pr, config) && pr.author?.__typename !== 'Bot' && !isBotLogin(pr.author?.login, config) ? p3OfferOf(config.repo, pr, defaultBranch, (login) => isBotLogin(login, config)) : null
 
 // reviewer pips
 

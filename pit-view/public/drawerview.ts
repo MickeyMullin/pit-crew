@@ -1219,7 +1219,7 @@ export type DrawerModel = {
   // direct actions: what the row offers (Squash and merge alone on a bot's PR that reads Ready, none for other Others' rows and PRs that left the open tables), and the confirmation being asked
   actions: ActionOffer[]
   actionAsk: ActionConfirmModel | null
-  // the P3 findings section of an approved PR of the viewer's whose approval names P3s, with its prompt and Resolve P3s; null otherwise (section 8 of DESIGN.md, Resolve P3s)
+  // the P3 findings section of an approved PR of the viewer's whose latest review or comment names P3s, with its prompt and Resolve P3s; null otherwise (section 8 of DESIGN.md, Resolve P3s)
   p3: P3Model | null
   card: CardKind
   queued: QueuedModel | null

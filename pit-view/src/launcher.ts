@@ -3040,9 +3040,12 @@ export const newPrBranchOf = (args: readonly string[]): string | null => {
   return arg === undefined ? null : arg.slice(newPrFlag.length + 1)
 }
 
-// a Resolve P3s session: fix-pr on Claude, pinned with --head to the full head SHA the confirmation displayed, so it stops rather than act on a newer head, on a new branch, with the P3 findings as the requests its extra-instructions.txt holds
-export const resolveP3Request = (repo: string, number: number, headSha: string, branch: string, requests: string): StartRequest =>
-  withExtraInstructions({ repo, number, command: 'fix-pr', args: [String(number), `--head=${headSha}`, `${newPrFlag}=${branch}`], label: resolveP3Label, runner: 'claude' }, { source: 'p3', text: requests })
+// the flag that pins the branch a Resolve P3s session's new PR targets to the primary branch the confirmation displayed
+export const newPrBaseFlag = '--new-pr-base'
+
+// a Resolve P3s session: fix-pr on Claude, pinned with --head to the full head SHA and with --new-pr-base to the primary branch the confirmation displayed, so it stops rather than act on a newer head or open its PR against another branch, on a new branch, with the P3 findings as the requests its extra-instructions.txt holds
+export const resolveP3Request = (repo: string, number: number, headSha: string, base: string, branch: string, requests: string): StartRequest =>
+  withExtraInstructions({ repo, number, command: 'fix-pr', args: [String(number), `--head=${headSha}`, `${newPrFlag}=${branch}`, `${newPrBaseFlag}=${base}`], label: resolveP3Label, runner: 'claude' }, { source: 'p3', text: requests })
 
 // a map of what holds a slot that tells whoever owns it each time an entry is taken or released, so no path can change the cap's accounting silently
 class Moving<V> extends Map<number, V> {

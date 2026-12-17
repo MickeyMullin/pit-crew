@@ -916,6 +916,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         return section('p3', 'P3 findings',
           h('p', { class: 'drawer-label' }, p3.line),
           h('ol', { class: 'drawer-p3-findings' }, p3.findings.map((finding) => h('li', {}, finding))),
+          p3.omitted === null ? null : h('p', { class: 'drawer-reason', 'data-p3-omitted': '' }, p3.omitted),
           href === null ? null : h('p', { class: 'drawer-reason' }, h('a', { ...newTab, href }, p3.linkText)),
           h('div', { class: 'drawer-starts' },
             h('div', { class: 'drawer-start' }, show),

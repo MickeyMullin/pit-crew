@@ -13,7 +13,7 @@ import { readComments } from '../src/github.ts'
 import type { RawOpenPr, RawReview, SentOpenPr } from '../src/github.ts'
 import { fixMismatch, newPrBranchOf, resolveP3Request } from '../src/launcher.ts'
 import type { FixResult } from '../src/launcher.ts'
-import { maxP3s, maxP3Title, p3OfferOf, p3Prompt, p3Requests, p3sOf, reviewP3s } from '../src/p3.ts'
+import { maxP3s, maxP3Title, p3OfferOf, p3Prompt, p3Requests, p3Scan, p3sOf, reviewP3s } from '../src/p3.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { installFakeBrowser, press } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
@@ -69,6 +69,9 @@ test('a title is cleaned and cut, and a post keeps at most maxP3s findings', () 
   assert.ok(long.endsWith('…'))
   const many = Array.from({ length: maxP3s + 5 }, (_, index) => `**[P3] Finding ${index + 1}**`).join('\n')
   assert.equal(p3sOf(many).length, maxP3s)
+  // the scan still counts every distinct one, so an offer can say how many it leaves out
+  assert.deepEqual([p3Scan(many).titles.length, p3Scan(many).total], [maxP3s, maxP3s + 5])
+  assert.deepEqual(p3Scan('**[P3] Same**\n**[P3] same**'), { titles: ['Same'], total: 1 })
   // a review with an empty body is no comment at all; one with a body and no P3 names none
   assert.equal(reviewP3s('  \n'), null)
   assert.deepEqual(reviewP3s('LGTM'), [])
@@ -92,6 +95,22 @@ test('reading an open row keeps each submitted review\'s and comment\'s P3s and 
   assert.deepEqual(read.comments?.nodes.map((comment) => comment.p3s), [['From a comment'], undefined])
 })
 
+test('a post that names more than maxP3s findings keeps the first maxP3s and its total, only when the total is larger', () => {
+  const many = Array.from({ length: maxP3s + 3 }, (_, index) => `**[P3] Finding ${index + 1}**`).join('\n')
+  const sent = {
+    number: 102,
+    submittedReviews: { totalCount: 1, nodes: [{ databaseId: 1, author: { login: 'sam-tran' }, state: 'APPROVED', submittedAt: '2026-10-26T08:45:10Z', commit: { oid: head }, body: many }] },
+    comments: { totalCount: 2, nodes: [
+      { databaseId: 3, author: { login: 'sam-tran' }, createdAt: '2026-10-26T08:00:00Z', url: 'https://github.com/octo-example/orbit/pull/102#issuecomment-3', body: many },
+      { databaseId: 4, author: { login: 'sam-tran' }, createdAt: '2026-10-26T08:01:00Z', url: 'https://github.com/octo-example/orbit/pull/102#issuecomment-4', body: '**[P3] Only one**' },
+    ] },
+  } as unknown as SentOpenPr
+  const read = readComments(sent)
+  assert.deepEqual([read.submittedReviews?.nodes[0]?.p3s?.length, read.submittedReviews?.nodes[0]?.p3Total], [maxP3s, maxP3s + 3])
+  assert.deepEqual([read.comments?.nodes[0]?.p3s?.length, read.comments?.nodes[0]?.p3Total], [maxP3s, maxP3s + 3])
+  assert.equal('p3Total' in (read.comments?.nodes[1] ?? {}), false)
+})
+
 // the offer
 
 const config: Config = { ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer }
@@ -113,7 +132,7 @@ const rowOf = (pr: RawOpenPr, defaultBranch: string | null = scenario.defaultBra
   return found
 }
 
-test('an approved PR of the viewer\'s whose approver\'s latest post names P3s offers them, with the new branch, the primary branch, and the post', async () => {
+test('an approved PR of the viewer\'s whose latest review or comment names P3s offers them, with the new branch, the primary branch, and the post', async () => {
   const offer = (rowOf(await pr102(withReviews(approval()))) as MineRow).p3
   assert.ok(offer !== null)
   assert.deepEqual([offer.reviewer, offer.source, offer.url, offer.findings, offer.head, offer.branch, offer.base], [
@@ -121,16 +140,25 @@ test('an approved PR of the viewer\'s whose approver\'s latest post names P3s of
   ])
 })
 
-test('no offer without GitHub\'s Approved, without P3s in the approver\'s latest post, on someone else\'s PR, or on a bot\'s', async () => {
+test('no offer without GitHub\'s Approved, without P3s in the PR\'s latest review or comment, on someone else\'s PR, or on a bot\'s', async () => {
   assert.equal((rowOf(await pr102({ ...withReviews(approval()), reviewDecision: 'REVIEW_REQUIRED' })) as MineRow).p3, null)
   assert.equal((rowOf(await pr102(withReviews(approval({ p3s: [] })))) as MineRow).p3, null)
-  // a later review of the approver's with a body and no P3 is their latest word
+  // a later review with a body and no P3 is the latest word
   assert.equal((rowOf(await pr102(withReviews(approval(), approval({ databaseId: 7103, state: 'COMMENTED', submittedAt: '2026-10-26T09:00:00Z', p3s: [] })))) as MineRow).p3, null)
   // a later bare approval says nothing, so the earlier post still stands
   assert.deepEqual((rowOf(await pr102(withReviews(approval(), approval({ databaseId: 7104, submittedAt: '2026-10-26T09:00:00Z', p3s: null })))) as MineRow).p3?.findings, ['First invented P3', 'Second invented P3'])
-  // another reviewer's later post does not speak for the approver
+  // another reviewer's later comment is the PR's latest word: with no P3 it takes the offer away, and with P3s it makes the offer its own
   const other = { databaseId: 9, author: { login: 'review-helper' }, createdAt: '2026-10-26T10:00:00Z', url: 'https://github.com/octo-example/orbit/pull/102#issuecomment-9', reviewedCommit: null }
-  assert.ok((rowOf(await pr102({ ...withReviews(approval()), comments: { totalCount: 1, nodes: [other] } })) as MineRow).p3 !== null)
+  assert.equal((rowOf(await pr102({ ...withReviews(approval()), comments: { totalCount: 1, nodes: [other] } })) as MineRow).p3, null)
+  const theirs = (rowOf(await pr102({ ...withReviews(approval()), comments: { totalCount: 1, nodes: [{ ...other, p3s: ['Their invented P3'] }] } })) as MineRow).p3
+  assert.deepEqual([theirs?.reviewer, theirs?.source, theirs?.approving, theirs?.findings, theirs?.url], ['review-helper', 'comment', false, ['Their invented P3'], other.url])
+  // another reviewer's later review with P3s, not approving, is the latest word too
+  const review = (rowOf(await pr102(withReviews(approval(), approval({ databaseId: 7105, author: { login: 'review-helper' }, state: 'COMMENTED', submittedAt: '2026-10-26T09:30:00Z', p3s: ['Their review P3'] })))) as MineRow).p3
+  assert.deepEqual([review?.reviewer, review?.source, review?.approving, review?.findings], ['review-helper', 'review', false, ['Their review P3']])
+  // the author's own later reply, a configured bot's, and a GitHub App's notice are not reviews, so the approval's P3s still stand
+  for (const author of [{ login: scenario.viewer }, { login: 'renovate' }, { login: 'ci-notices', __typename: 'Bot' }]) {
+    assert.deepEqual((rowOf(await pr102({ ...withReviews(approval()), comments: { totalCount: 1, nodes: [{ ...other, author }] } })) as MineRow).p3?.findings, ['First invented P3', 'Second invented P3'], author.login)
+  }
   // someone else's PR, and the viewer's PR read as a bot's
   assert.equal('p3' in rowOf(await pr102(withReviews(approval())), scenario.defaultBranch, { ...config, viewer: 'alex-mendez' }), false)
   assert.equal((rowOf(await pr102(withReviews(approval())), scenario.defaultBranch, { ...config, bots: ['vera'] }) as MineRow).p3, null)
@@ -152,11 +180,34 @@ test('the prompt is self-contained and names the PR, the head, the findings, the
   assert.equal(p3Requests(pr, offer), 'The P3 findings from sam-tran\'s approving review of #102, https://github.com/octo-example/orbit/pull/102#pullrequestreview-7102:\n\n1. First invented P3\n2. Second invented P3')
 })
 
+test('an offer whose post names more than maxP3s findings says how many it leaves out, in the drawer, the confirmation, the prompt, and the session\'s requests', async () => {
+  const findings = Array.from({ length: maxP3s }, (_, index) => `Finding ${index + 1}`)
+  const pr = await pr102(withReviews(approval({ p3s: findings, p3Total: maxP3s + 3 })))
+  const offer = p3OfferOf(scenario.repo, pr, 'main')
+  assert.ok(offer !== null)
+  assert.deepEqual([offer.findings.length, offer.omitted], [maxP3s, 3])
+  const note = `The post names 3 more P3 findings than the ${maxP3s} listed here.`
+  assert.ok(offer.prompt.includes(note))
+  assert.ok(p3Requests(pr, offer).includes(note))
+  const row = rowOf(pr)
+  const model = p3Model(row, true)
+  assert.equal(model?.line, `Approved on GitHub. sam-tran's approving review names ${maxP3s + 3} P3 findings:`)
+  assert.equal(model?.omitted, `The post names 3 more P3 findings than the ${maxP3s} listed here. Neither the prompt nor Resolve P3s addresses them; open the post to see them.`)
+  const ask = p3Ask(row, scenario.repo, scenario.viewer)
+  assert.ok(ask !== null)
+  assert.ok(actionConfirmModel(row, ask, [])?.caution?.endsWith('Neither the prompt nor Resolve P3s addresses them; open the post to see them.'))
+  // a post within the cap leaves nothing out and says nothing about it
+  const plain = p3OfferOf(scenario.repo, await pr102(withReviews(approval())), 'main')
+  assert.equal(plain?.omitted, 0)
+  assert.equal(p3Model(rowOf(await pr102(withReviews(approval()))), true)?.omitted, null)
+  assert.doesNotMatch(plain?.prompt ?? '', /more P3/)
+})
+
 // the session and its result
 
-test('a Resolve P3s session is fix-pr pinned to the confirmed head, with --new-pr and the findings as its extra instructions, on Claude', () => {
-  const request = resolveP3Request(scenario.repo, 102, head, 'docs/local-setup-p3', 'The P3 findings...')
-  assert.deepEqual([request.command, request.args, request.label, request.runner, request.extraInstructions], ['fix-pr', ['102', `--head=${head}`, '--new-pr=docs/local-setup-p3', '--extra-instructions'], 'Resolve P3s', 'claude', { source: 'p3', text: 'The P3 findings...' }])
+test('a Resolve P3s session is fix-pr pinned to the confirmed head and primary branch, with --new-pr and the findings as its extra instructions, on Claude', () => {
+  const request = resolveP3Request(scenario.repo, 102, head, 'main', 'docs/local-setup-p3', 'The P3 findings...')
+  assert.deepEqual([request.command, request.args, request.label, request.runner, request.extraInstructions], ['fix-pr', ['102', `--head=${head}`, '--new-pr=docs/local-setup-p3', '--new-pr-base=main', '--extra-instructions'], 'Resolve P3s', 'claude', { source: 'p3', text: 'The P3 findings...' }])
   assert.equal(newPrBranchOf(request.args), 'docs/local-setup-p3')
   assert.equal(newPrBranchOf(['102']), null)
 })

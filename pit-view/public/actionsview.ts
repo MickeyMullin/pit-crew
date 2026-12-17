@@ -76,18 +76,24 @@ export const p3Ask = (row: OfferRow & Pick<OpenRow, 'headSha'>, repo: string, vi
 }
 
 // the drawer's P3 findings section (section 8 of DESIGN.md, Resolve P3s): whose post names them, a link to it, the findings, the prompt the dialog shows, and Resolve P3s as the row offers it; null for a row that makes no offer or a PR that left the open tables
-export type P3Model = { line: string, postUrl: string | null, linkText: string, findings: string[], prompt: string, resolve: ActionOffer | null }
+// omitted says how many findings the post names beyond those listed, which neither the prompt nor the session addresses; null when it names no more
+export type P3Model = { line: string, postUrl: string | null, linkText: string, findings: string[], omitted: string | null, prompt: string, resolve: ActionOffer | null }
+
+// the words for the findings a post names beyond those listed, or null when it names no more
+export const p3OmittedText = (offer: { findings: readonly string[], omitted: number }): string | null =>
+  offer.omitted === 0 ? null : `The post names ${offer.omitted} more P3 ${offer.omitted === 1 ? 'finding' : 'findings'} than the ${offer.findings.length} listed here. Neither the prompt nor Resolve P3s addresses ${offer.omitted === 1 ? 'it' : 'them'}; open the post to see ${offer.omitted === 1 ? 'it' : 'them'}.`
 
 export const p3Model = (row: OfferRow, open: boolean): P3Model | null => {
   const offer = row.p3
   if (!open || offer == null || row.section !== 'mine') return null
-  const count = offer.findings.length
-  const post = offer.source === 'review' ? 'approving review' : 'latest comment'
+  const count = offer.findings.length + offer.omitted
+  const post = offer.approving ? 'approving review' : offer.source === 'review' ? 'latest review' : 'latest comment'
   return {
     line: `Approved on GitHub. ${offer.reviewer}'s ${post} names ${count} P3 ${count === 1 ? 'finding' : 'findings'}:`,
     postUrl: offer.url,
     linkText: offer.source === 'review' ? 'Open the review on GitHub' : 'Open the comment on GitHub',
     findings: [...offer.findings],
+    omitted: p3OmittedText(offer),
     prompt: offer.prompt,
     resolve: actionOffers(row, open).find((candidate) => candidate.action === 'resolveP3') ?? null,
   }
@@ -170,7 +176,7 @@ export const actionConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: 
       // a Resolve P3s session always runs in Claude, as resolveP3Request names it
       session: row.agent == null ? null : { runner: runnerLabels.claude, model: row.agent.models.claude },
       canConfirm: true,
-      caution: `${branch} starts at #${n}'s head, so until #${n} merges, the new PR's diff also includes #${n}'s commits.`,
+      caution: [`${branch} starts at #${n}'s head, so until #${n} merges, the new PR's diff also includes #${n}'s commits.`, ...(row.p3 == null ? [] : [p3OmittedText(row.p3)].filter((text) => text !== null))].join(' '),
       comment: null,
       p3: { branch, base, findings: [...ask.findings ?? []] },
       confirm: 'Start Resolve P3s',

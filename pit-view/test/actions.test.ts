@@ -3798,7 +3798,7 @@ const p3World = (reviews: Record<string, unknown>[], comments: Record<string, un
 const p3Request = (over: Record<string, unknown> = {}): Record<string, unknown> =>
   ({ action: 'resolveP3', viewer: scenario.viewer, headSha: p3Head, base: 'main', branch: 'docs/local-setup-p3', findings: p3Findings, ...over })
 
-test('an approved PR of yours whose approval names P3s offers them, and Resolve P3s starts fix-pr on a new branch with Claude, handing it the findings', async () => {
+test('an approved PR of yours whose latest review names P3s offers them, and Resolve P3s starts fix-pr on a new branch with Claude, handing it the findings', async () => {
   const h = await setup({ config: { ...withClone, agent: { runner: 'codex', claudeModel: 'sonnet' } }, runner: p3World([p3Review(p3Body)]) })
   try {
     await filled(h)
@@ -3810,10 +3810,10 @@ test('an approved PR of yours whose approval names P3s offers them, and Resolve 
     assert.equal(started.status, 200, JSON.stringify(started.body))
     const run = started.body.run as { command: string, args: string[], runner: string, label: string, status: string }
     assert.deepEqual([started.body.number, started.body.action, started.body.started], [102, 'resolveP3', true])
-    assert.deepEqual([run.command, run.args, run.runner, run.label, run.status], ['fix-pr', ['102', `--head=${p3Head}`, '--new-pr=docs/local-setup-p3', '--extra-instructions'], 'claude', 'Resolve P3s', 'running'])
+    assert.deepEqual([run.command, run.args, run.runner, run.label, run.status], ['fix-pr', ['102', `--head=${p3Head}`, '--new-pr=docs/local-setup-p3', '--new-pr-base=main', '--extra-instructions'], 'claude', 'Resolve P3s', 'running'])
     const child = h.launch.children[0]!
     assert.equal(child.request.command, 'claude')
-    assert.match(JSON.parse(child.writes[0]!).message.content as string, new RegExp(`^/fix-pr 102 --head=${p3Head} --new-pr=docs/local-setup-p3 --extra-instructions --emit-json=\\S+$`))
+    assert.match(JSON.parse(child.writes[0]!).message.content as string, new RegExp(`^/fix-pr 102 --head=${p3Head} --new-pr=docs/local-setup-p3 --new-pr-base=main --extra-instructions --emit-json=\\S+$`))
     const handed = await readFile(join(child.runDir, 'extra-instructions.txt'), 'utf8')
     assert.match(handed, /^The P3 findings from sam-tran's approving review of #102, https:\/\/github\.com\/octo-example\/orbit\/pull\/102#pullrequestreview-7102:\n\n1\. The setup guide names the seed flag twice\n2\. The invented port check misses the empty case\n$/)
     // Pit View itself writes nothing to GitHub, and a second start while the run is in flight starts nothing
@@ -3844,7 +3844,7 @@ test('Resolve P3s is bound to the head, base, branch, and findings the confirmat
   try {
     await filled(h)
     for (const [over, words] of [
-      [{ findings: ['Something else'] }, /the P3 findings its approval names have changed/],
+      [{ findings: ['Something else'] }, /the P3 findings its latest review or comment names have changed/],
       [{ headSha: 'b'.repeat(40) }, /it has new commits/],
       [{ branch: 'docs/other-p3' }, /its new branch would now be docs\/local-setup-p3/],
       [{ base: 'release' }, /the primary branch is now main, not release/],
@@ -3869,7 +3869,7 @@ test('Resolve P3s is bound to the head, base, branch, and findings the confirmat
   }
 })
 
-test('the approver\'s latest post decides: a later comment with no P3 takes the offer away, and a bare approval leaves it with the comment that named them', async () => {
+test('the PR\'s latest review or comment decides: a later comment with no P3 takes the offer away, and a bare approval leaves it with the comment that named them', async () => {
   const comment = (body: string, createdAt: string): Record<string, unknown> =>
     ({ databaseId: 9302, author: { login: 'sam-tran' }, createdAt, url: 'https://github.com/octo-example/orbit/pull/102#issuecomment-9302', body })
   const later = await setup({ config: withClone, runner: p3World([p3Review(p3Body)], [comment('Thanks, looks good.', '2026-10-26T09:00:00Z')]) })

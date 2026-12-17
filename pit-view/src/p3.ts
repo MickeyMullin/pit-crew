@@ -1,6 +1,6 @@
 // src/p3.ts
 // P3 findings on the viewer's own approved PRs (section 8 of DESIGN.md, Resolve P3s): the findings a review's or a plain comment's body names, read as GitHub sends the body and kept without it; the offer a row makes from the approver's latest post; and the two texts built from it, the prompt the dialog shows and the requests a Resolve P3s session is handed. Pure: nothing here reads GitHub, the disk, or the clock
-import type { RawComment, RawOpenPr, RawReview } from './github.ts'
+import type { RawComment, RawLogin, RawOpenPr, RawReview } from './github.ts'
 
 // at most this many findings are kept from one post, each title at most this many characters, so a long report cannot swell the cache or the prompt
 export const maxP3s = 20
@@ -49,20 +49,22 @@ const ownLines = (body: string): string[] => {
   return lines
 }
 
-const keep = (titles: readonly string[]): string[] => {
+// what a post keeps of the P3 findings its body names: the first maxP3s titles, in its order, and how many distinct ones it named in all, so an offer can say how many it leaves out
+export type P3Scan = { titles: string[], total: number }
+
+const keep = (titles: readonly string[]): P3Scan => {
   const seen = new Set<string>()
   const kept: string[] = []
   for (const title of titles.map(cleanTitle)) {
     if (title === '' || seen.has(title.toLowerCase())) continue
     seen.add(title.toLowerCase())
-    kept.push(title)
-    if (kept.length === maxP3s) break
+    if (kept.length < maxP3s) kept.push(title)
   }
-  return kept
+  return { titles: kept, total: seen.size }
 }
 
-// the P3 findings a post's body names, in its order, each once: every finding heading marked [P3], or, when there is none, the items of the summary index's - **P3** group. Quoted and fenced text is skipped. An empty list means the body names none
-export const p3sOf = (body: string): string[] => {
+// the P3 findings a post's body names, each once: every finding heading marked [P3], or, when there is none, the items of the summary index's - **P3** group. Quoted and fenced text is skipped. A total of 0 means the body names none
+export const p3Scan = (body: string): P3Scan => {
   const lines = ownLines(body)
   const headings = lines.flatMap((line) => {
     const found = headingLine.exec(line)?.[1]
@@ -88,18 +90,29 @@ export const p3sOf = (body: string): string[] => {
   return keep(items)
 }
 
+// the titles alone, at most maxP3s of them
+export const p3sOf = (body: string): string[] => p3Scan(body).titles
+
 // what a review keeps of its body: its P3 findings, or null for a review whose body is empty, which is no comment at all
 export const reviewP3s = (body: string): string[] | null => body.trim() === '' ? null : p3sOf(body)
 
-// the offer an approved PR of the viewer's makes (section 8 of DESIGN.md, Resolve P3s): who approved it, the post the findings come from, the findings, the new branch and the primary branch its PR targets, and the prompt the dialog shows
+// the fields a review or a comment keeps of its body's findings: the titles, and the total only when it is more than the titles kept
+export const p3Fields = (scan: P3Scan): { p3s: string[], p3Total?: number } =>
+  scan.total > scan.titles.length ? { p3s: scan.titles, p3Total: scan.total } : { p3s: scan.titles }
+
+// the offer an approved PR of the viewer's makes (section 8 of DESIGN.md, Resolve P3s): whose post names the findings, the post, the findings, how many more it names than are kept, the new branch and the primary branch its PR targets, and the prompt the dialog shows
 export type P3Offer = {
-  // the login of the approver whose latest post names the findings
+  // the login of the reviewer whose post, the PR's latest review or comment, names the findings
   reviewer: string
   source: 'review' | 'comment'
+  // whether that post is an approving review
+  approving: boolean
   at: string
   // the post's address on GitHub; null for a review read without its id
   url: string | null
   findings: string[]
+  // how many P3 findings the post names beyond the maxP3s kept: they are listed nowhere, handed to no session, and the drawer, the confirmation, and both texts say so
+  omitted: number
   // the PR's head, the commit the new branch starts at, in full
   head: string
   branch: string
@@ -114,31 +127,25 @@ const timeOf = (at: string | null): number => {
   return Number.isNaN(parsed) ? -Infinity : parsed
 }
 
-// the approval the offer is about: the newest approving review by someone other than the PR's author, among every review the query read
-const newestApproval = (pr: RawOpenPr): RawReview | null => {
-  const reviews = [...(pr.submittedReviews?.nodes ?? []), ...pr.latestOpinionatedReviews.nodes, ...pr.latestReviews.nodes]
-  let best: RawReview | null = null
-  for (const review of reviews) {
-    if (review.state !== 'APPROVED' || review.author === null || sameLogin(review.author.login, pr.author?.login)) continue
-    if (best === null || timeOf(review.submittedAt) > timeOf(best.submittedAt)) best = review
-  }
-  return best
-}
+type Post = { source: 'review', at: string, login: string, review: RawReview, p3s: string[], total: number } | { source: 'comment', at: string, login: string, comment: RawComment, p3s: string[], total: number }
 
-type Post = { source: 'review', at: string, review: RawReview, p3s: string[] } | { source: 'comment', at: string, comment: RawComment, p3s: string[] }
-
-// the approver's latest word: the newest of their submitted reviews with a body and their plain comments, whichever it is. A review with an empty body (a bare approval) says nothing, so it never hides the comment that carried the findings
-const latestPostOf = (pr: RawOpenPr, approver: string): Post | null => {
+// the PR's latest review or comment: the newest of the submitted reviews whose body is not empty and the plain comments, by anyone but the PR's author or a bot, whoever wrote it. A review with an empty body (a bare approval) says nothing, so it never hides the post that carried the findings, and the author's own replies and a bot's notices are not reviews of the PR
+const latestPostOf = (pr: RawOpenPr, isBot: (login: string) => boolean): Post | null => {
+  const loginOf = (author: RawLogin | null): string | null =>
+    author === null || author.__typename === 'Bot' || sameLogin(author.login, pr.author?.login) || isBot(author.login) ? null : author.login
   const posts: Post[] = []
   for (const review of pr.submittedReviews?.nodes ?? []) {
-    if (!sameLogin(review.author?.login, approver) || review.submittedAt === null || review.p3s === undefined || review.p3s === null) continue
-    posts.push({ source: 'review', at: review.submittedAt, review, p3s: review.p3s })
+    const login = loginOf(review.author)
+    if (login === null || review.submittedAt === null || review.p3s === undefined || review.p3s === null) continue
+    posts.push({ source: 'review', at: review.submittedAt, login, review, p3s: review.p3s, total: review.p3Total ?? review.p3s.length })
   }
   for (const comment of pr.comments?.nodes ?? []) {
-    if (!sameLogin(comment.author?.login, approver)) continue
-    posts.push({ source: 'comment', at: comment.createdAt, comment, p3s: comment.p3s ?? [] })
+    const login = loginOf(comment.author)
+    if (login === null) continue
+    const p3s = comment.p3s ?? []
+    posts.push({ source: 'comment', at: comment.createdAt, login, comment, p3s, total: comment.p3Total ?? p3s.length })
   }
-  // the newest; at the same moment a review outranks a comment, since the approval is the post the rule is about
+  // the newest; at the same moment a review outranks a comment
   return posts.reduce<Post | null>((best, post) => {
     if (best === null) return post
     const [a, b] = [timeOf(post.at), timeOf(best.at)]
@@ -149,7 +156,11 @@ const latestPostOf = (pr: RawOpenPr, approver: string): Post | null => {
 // the new branch: the approved PR's own name with the suffix
 export const p3Branch = (headRef: string): string => `${headRef}${p3BranchSuffix}`
 
-const postWords = (offer: Pick<P3Offer, 'source' | 'reviewer'>): string => offer.source === 'review' ? `${offer.reviewer}'s approving review` : `${offer.reviewer}'s comment`
+const postWords = (offer: Pick<P3Offer, 'source' | 'reviewer' | 'approving'>): string => `${offer.reviewer}'s ${offer.approving ? 'approving review' : offer.source === 'review' ? 'review' : 'comment'}`
+
+// the line that says what the post names beyond the findings kept, or nothing when it names no more
+export const omittedLine = (offer: Pick<P3Offer, 'findings' | 'omitted'>): string[] =>
+  offer.omitted === 0 ? [] : [`The post names ${offer.omitted} more P3 ${offer.omitted === 1 ? 'finding' : 'findings'} than the ${offer.findings.length} listed here. ${offer.omitted === 1 ? 'It is' : 'They are'} not part of this request: leave ${offer.omitted === 1 ? 'it' : 'them'} for another pass.`]
 
 const numbered = (findings: readonly string[]): string[] => findings.map((finding, index) => `${index + 1}. ${finding}`)
 
@@ -163,6 +174,7 @@ export const p3Prompt = (repo: string, pr: PromptPr, offer: Omit<P3Offer, 'promp
   `The findings, from ${postWords(offer)}${offer.url === null ? '' : ` (${offer.url})`}:`,
   '',
   ...numbered(offer.findings),
+  ...omittedLine(offer).flatMap((line) => ['', line]),
   '',
   'Rules:',
   `- First check that #${pr.number}'s head is still ${offer.head}, and stop if it is not: these findings were confirmed for that head. Work in a throwaway worktree detached at ${offer.head}, the approved PR's head, and create the branch ${offer.branch} from it. Open a new PR from ${offer.branch} that targets ${offer.base}, not ${pr.headRefName}. Until #${pr.number} merges, the new PR's diff also shows #${pr.number}'s commits.`,
@@ -172,18 +184,17 @@ export const p3Prompt = (repo: string, pr: PromptPr, offer: Omit<P3Offer, 'promp
 ].join('\n')
 
 // what a Resolve P3s session's extra-instructions.txt holds: the findings alone, as requests, with the post they come from. The rules are the command's own, so none of them is here
-export const p3Requests = (pr: Pick<RawOpenPr, 'number'>, offer: Pick<P3Offer, 'source' | 'reviewer' | 'url' | 'findings'>): string => [
+export const p3Requests = (pr: Pick<RawOpenPr, 'number'>, offer: Pick<P3Offer, 'source' | 'reviewer' | 'approving' | 'url' | 'findings' | 'omitted'>): string => [
   `The P3 findings from ${postWords(offer)} of #${pr.number}${offer.url === null ? '' : `, ${offer.url}`}:`,
   '',
   ...numbered(offer.findings),
+  ...omittedLine(offer).flatMap((line) => ['', line]),
 ].join('\n')
 
-// the offer, or null when the PR does not make one: it must be approved on GitHub, its newest approval must be someone else's, that approver's latest post must name at least one P3, and the primary branch must be known. Whose PR it is, and that it is no bot's, the caller decides
-export const p3OfferOf = (repo: string, pr: RawOpenPr, defaultBranch: string | null): P3Offer | null => {
+// the offer, or null when the PR does not make one: it must be approved on GitHub, its latest review or comment by anyone but its author or a bot (isBot) must name at least one P3, and the primary branch must be known. Whose PR it is, and that it is no bot's, the caller decides
+export const p3OfferOf = (repo: string, pr: RawOpenPr, defaultBranch: string | null, isBot: (login: string) => boolean = () => false): P3Offer | null => {
   if (pr.reviewDecision !== 'APPROVED') return null
-  const approval = newestApproval(pr)
-  if (approval?.author == null) return null
-  const post = latestPostOf(pr, approval.author.login)
+  const post = latestPostOf(pr, isBot)
   if (post === null || post.p3s.length === 0) return null
   const base = defaultBranch !== null && defaultBranch !== '' ? defaultBranch : pr.baseRefName === 'main' || pr.baseRefName === 'master' ? pr.baseRefName : null
   if (base === null) return null
@@ -191,11 +202,13 @@ export const p3OfferOf = (repo: string, pr: RawOpenPr, defaultBranch: string | n
     ? post.comment.url
     : post.review.databaseId == null ? null : `${pr.url}#pullrequestreview-${post.review.databaseId}`
   const offer: Omit<P3Offer, 'prompt'> = {
-    reviewer: approval.author.login,
+    reviewer: post.login,
     source: post.source,
+    approving: post.source === 'review' && post.review.state === 'APPROVED',
     at: post.at,
     url,
     findings: post.p3s,
+    omitted: Math.max(0, post.total - post.p3s.length),
     head: pr.headRefOid,
     branch: p3Branch(pr.headRefName),
     base,

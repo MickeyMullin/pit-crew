@@ -312,8 +312,8 @@ export type ActionsOptions = {
   refreshPr: (repo: string, number: number) => Promise<unknown>
   // starts the Update session through the launcher, labeled for the action that asked for it, which makes the identity, clone, and one-run-per-PR checks and throws LaunchError when one refuses
   startUpdate: (repo: string, number: number, headSha: string, action: UpdateAction) => Promise<RunView>
-  // starts a Resolve P3s session through the launcher (resolveP3Request), with the same checks, pinned to the head the confirmation displayed and handed the requests built from the offer
-  startResolveP3: (repo: string, number: number, headSha: string, branch: string, requests: string) => Promise<RunView>
+  // starts a Resolve P3s session through the launcher (resolveP3Request), with the same checks, pinned to the head and the primary branch the confirmation displayed and handed the requests built from the offer
+  startResolveP3: (repo: string, number: number, headSha: string, base: string, branch: string, requests: string) => Promise<RunView>
   // the folder reportsDir resolves to, read afresh at every post
   reportsFolder: () => string
   // where a post's private copy of its report goes
@@ -391,19 +391,19 @@ export const createActions = (options: ActionsOptions): Actions => {
     }
   }
 
-  // Resolve P3s: offered on the viewer's own approved PRs whose approver's latest post names P3 findings, bound to the head, the primary branch, the new branch, and the findings the confirmation displayed, and started through the launcher, never twice at once. The offer is derived again from the cached PR, never taken from the page
+  // Resolve P3s: offered on the viewer's own approved PRs whose latest review or comment names P3 findings, bound to the head, the primary branch, the new branch, and the findings the confirmation displayed, and started through the launcher, never twice at once. The offer is derived again from the cached PR, never taken from the page
   const resolveP3 = async (number: number, request: Extract<ActionRequest, { action: 'resolveP3' }>, pr: RawOpenPr, defaultBranch: string | null, config: Config): Promise<ActionResult> => {
     const { repo } = config
     if (!offersFix(pr, config)) throw new ActionError('notYours', `#${number} is not your PR; Resolve P3s applies to your own PRs only`)
     const offer = p3OfferFor(pr, config, defaultBranch)
-    if (offer === null) throw new ActionError('notAllowed', `#${number} offers no P3s to resolve: it must be approved on GitHub, and its approver's latest review or comment must name at least one P3`)
+    if (offer === null) throw new ActionError('notAllowed', `#${number} offers no P3s to resolve: it must be approved on GitHub, and its latest review or comment by a reviewer must name at least one P3`)
     const changed = request.headSha !== pr.headRefOid.toLowerCase()
       ? 'it has new commits'
       : request.base !== offer.base
         ? `the primary branch is now ${offer.base}, not ${request.base}`
         : request.branch !== offer.branch
           ? `its new branch would now be ${offer.branch}, not ${request.branch}`
-          : JSON.stringify(request.findings) !== JSON.stringify(offer.findings) ? 'the P3 findings its approval names have changed' : null
+          : JSON.stringify(request.findings) !== JSON.stringify(offer.findings) ? 'the P3 findings its latest review or comment names have changed' : null
     if (changed !== null) {
       refresh(repo, number)
       throw new ActionError('stale', `#${number} changed since you saw it (${changed}); nothing was started. Reload its confirmation to see the current state`)
@@ -412,7 +412,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     if (inFlight.has(key)) throw new ActionError('busy', `an action on #${number} is already in progress`)
     inFlight.add(key)
     try {
-      const run = await options.startResolveP3(repo, number, request.headSha, offer.branch, p3Requests(pr, offer))
+      const run = await options.startResolveP3(repo, number, request.headSha, request.base, offer.branch, p3Requests(pr, offer))
       log(`PR #${number}: Resolve P3s session ${run.id} started on ${offer.branch}`)
       return { number, action: 'resolveP3', started: true, run }
     } finally {
