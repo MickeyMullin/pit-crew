@@ -21,7 +21,7 @@ import type { SweepView } from './sweeps.ts'
 export const actionNames = ['merge', 'markReady', 'convertToDraft', 'requestReview', 'update', 'resolveConflicts', 'close'] as const
 export type ActionName = typeof actionNames[number]
 
-// every request names the repository the confirmation displayed; a merge also names the full head SHA and the base branch it displayed, and an update or a resolveConflicts all of those and the viewer
+// every request names the repository the confirmation displayed; a merge also names the full head SHA and the base branch it displayed, an update or a resolveConflicts all of those and the viewer, and a requestReview whether the PR it displayed was a draft, which decides whether it is marked ready first
 type SessionRequest<A extends UpdateAction> = { action: A, repo: string, viewer: string, headSha: string, base: string }
 export type ActionRequest =
   | { action: 'merge', repo: string, headSha: string, base: string }
@@ -29,13 +29,13 @@ export type ActionRequest =
   | SessionRequest<'resolveConflicts'>
   | { action: 'markReady', repo: string }
   | { action: 'convertToDraft', repo: string }
-  | { action: 'requestReview', repo: string, reviewer: string }
+  | { action: 'requestReview', repo: string, reviewer: string, draft: boolean }
   // the relevancy check the confirmation showed, by its run, and the closing comment cleaned, empty for none
   | { action: 'close', repo: string, viewer: string, headSha: string, runId: number, comment: string }
 
-// an update or a resolveConflicts answers once its session has started, with the run
+// an update or a resolveConflicts answers once its session has started, with the run. markedReady is set only on a requestReview that took a draft out of draft before requesting the review
 export type ActionResult =
-  | { number: number, action: Exclude<ActionName, UpdateAction>, done: true, reviewer?: string }
+  | { number: number, action: Exclude<ActionName, UpdateAction>, done: true, reviewer?: string, markedReady?: true }
   | { number: number, action: UpdateAction, started: true, run: RunView }
 
 // the actions that start the Update session rather than write through gh
@@ -87,7 +87,7 @@ const authorKind = (login: string, config: Config): MergeAuthor => {
   return isBotLogin(login, config) ? 'bot' : 'other'
 }
 
-const usage = 'send { "action": "merge", "repo": "<owner/name shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "update" | "resolveConflicts", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "markReady" | "convertToDraft", "repo": "<owner/name shown>" }, { "action": "requestReview", "repo": "<owner/name shown>", "reviewer": "<login from people>" }, or { "action": "close", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "runId": <the relevancy check\'s run shown>, "comment": "<the closing comment, optional>" }'
+const usage = 'send { "action": "merge", "repo": "<owner/name shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "update" | "resolveConflicts", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "markReady" | "convertToDraft", "repo": "<owner/name shown>" }, { "action": "requestReview", "repo": "<owner/name shown>", "reviewer": "<login from people>", "draft": <whether the PR shown was a draft> }, or { "action": "close", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "runId": <the relevancy check\'s run shown>, "comment": "<the closing comment, optional>" }'
 
 // "a", "a or b", "a, b, or c": the words for a choice among the items
 export const orList = (items: readonly string[]): string =>
@@ -109,13 +109,15 @@ export const cleanComment = (text: string): string =>
 // the body, checked field by field: an unknown field is refused rather than ignored
 export const parseAction = (body: unknown): ActionRequest => {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new ActionError('badRequest', usage)
-  const { action, repo, reviewer, headSha, base, viewer, runId, comment, ...rest } = body as Record<string, unknown>
+  const { action, repo, reviewer, headSha, base, viewer, runId, comment, draft, ...rest } = body as Record<string, unknown>
   if (typeof action !== 'string' || !actionNames.includes(action as ActionName)) {
     throw new ActionError('badRequest', `action must be one of ${orList(actionNames)}; ${usage}`)
   }
   // Close PR's closing comment is the only comment an action takes
   if (action !== 'close' && comment !== undefined) throw new ActionError('badRequest', `${action} takes no comment; ${usage}`)
   if (action !== 'close' && runId !== undefined) throw new ActionError('badRequest', `${action} takes no runId; ${usage}`)
+  // the draft state the confirmation showed is a review request's alone
+  if (action !== 'requestReview' && draft !== undefined) throw new ActionError('badRequest', `${action} takes no draft; ${usage}`)
   const extra = Object.keys(rest)[0]
   if (extra !== undefined) throw new ActionError('badRequest', `unknown field ${extra}; ${usage}`)
   if (typeof repo !== 'string' || repo === '') throw new ActionError('badRequest', `${action} needs repo, the repository the confirmation showed; ${usage}`)
@@ -149,7 +151,8 @@ export const parseAction = (body: unknown): ActionRequest => {
   if (base !== undefined) throw new ActionError('badRequest', `${action} takes no base; ${usage}`)
   if (action === 'requestReview') {
     if (typeof reviewer !== 'string' || reviewer === '') throw new ActionError('badRequest', `requestReview needs a reviewer; ${usage}`)
-    return { action, repo, reviewer }
+    if (typeof draft !== 'boolean') throw new ActionError('badRequest', `requestReview needs draft, true or false as the confirmation showed the PR; ${usage}`)
+    return { action, repo, reviewer, draft }
   }
   if (reviewer !== undefined) throw new ActionError('badRequest', `${action} takes no reviewer; ${usage}`)
   return { action: action as 'markReady' | 'convertToDraft', repo }
@@ -423,14 +426,23 @@ export const createActions = (options: ActionsOptions): Actions => {
       const person = config.people.find((entry) => sameLogin(entry.login, request.reviewer))
       if (person === undefined) throw new ActionError('notAllowed', `${request.reviewer} is not in people; choose a reviewer from Settings, People and tickets`)
       if (sameLogin(person.login, viewer) || sameLogin(person.login, author)) throw new ActionError('notAllowed', 'you cannot request a review from the PR author')
+      // the confirmation said whether the PR is marked ready first; the cache can have moved on before the page was patched, and then the click would do what the text did not say: nothing is written
+      if (request.draft !== row.pr.isDraft) {
+        refresh(repo, number)
+        throw new ActionError('stale', `#${number} changed since you saw it (${row.pr.isDraft ? 'it is a draft now' : 'it is no longer a draft'}); it was not marked ready and no review was requested. Reload its confirmation to see the current state`)
+      }
       reviewer = person.login
     }
+    // a review request on a draft first marks it ready, so the reviewer is notified of a PR that is ready
+    const readyFirst = request.action === 'requestReview' && request.draft
     const key = `${repo}#${number}`
     if (inFlight.has(key)) throw new ActionError('busy', `an action on #${number} is already in progress`)
     inFlight.add(key)
     try {
       // gh writes as whichever account it is signed in as, and this machine holds more than one: the write confirms the account with the token it then writes with, and runs once
-      const checked: Exclude<ActionRequest, { action: UpdateAction }> = reviewer === undefined ? request : { action: 'requestReview', repo, reviewer }
+      const checked: Exclude<ActionRequest, { action: UpdateAction }> = reviewer === undefined || request.action !== 'requestReview' ? request : { ...request, reviewer }
+      // set once the draft has been marked ready, which is never undone: a failure after it says so
+      let markedReady = false
       try {
         const closeCheck = closing === undefined ? undefined : async (read: (args: string[]) => Promise<string>): Promise<void> => {
           // the PR is read once more, live: one that has closed, merged, or moved on since the check is not closed
@@ -454,8 +466,26 @@ export const createActions = (options: ActionsOptions): Actions => {
           }
           refuseIfMoved(number, live, merging!.base, merging!.headSha)
         }
+        if (readyFirst) {
+          // both writes run inside this one in-flight hold, so no other action on the PR starts between them
+          await gh.write(ghArgs(repo, number, { action: 'markReady', repo }), viewer)
+          markedReady = true
+          log(`PR #${number}: markReady before requestReview`)
+        }
         await gh.write(ghArgs(repo, number, checked, merging?.headSha), viewer, check)
       } catch (error) {
+        if (readyFirst) {
+          // the row is read again either way, so the page shows the PR as GitHub has it; a PR marked ready stays ready
+          refresh(repo, number)
+          const words = markedReady
+            ? (message: string): string => `#${number} was marked ready for review, but the review from ${reviewer} was not requested: ${message}`
+            : (message: string): string => `#${number} could not be marked ready, so no review was requested: ${message}`
+          if (error instanceof WriteIdentityError) {
+            if (error.login === null) throw new ActionError('identityUnknown', words(error.message), error.errorKind)
+            throw new ActionError('identityMismatch', words(error.message))
+          }
+          throw new ActionError('ghFailed', words(messageOf(error)), error instanceof GhError ? error.kind : null)
+        }
         if (error instanceof ActionError) {
           // the live read disagreed with the cache: nothing was written, and the row is read again
           refresh(repo, number)
@@ -475,7 +505,7 @@ export const createActions = (options: ActionsOptions): Actions => {
       }
       log(`PR #${number}: ${request.action}${reviewer === undefined ? '' : ` ${reviewer}`}${request.action === 'close' ? (request.comment === '' ? ' with no comment' : ' with a comment') : ''}`)
       refresh(repo, number)
-      return { number, action: request.action, done: true, ...(reviewer === undefined ? {} : { reviewer }) }
+      return { number, action: request.action, done: true, ...(reviewer === undefined ? {} : { reviewer }), ...(markedReady ? { markedReady: true as const } : {}) }
     } finally {
       inFlight.delete(key)
     }

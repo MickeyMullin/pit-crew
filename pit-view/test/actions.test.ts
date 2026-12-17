@@ -38,6 +38,8 @@ type Behavior = {
   account?: string
   // a write that fails with this stderr
   writeError?: string
+  // the stderr of a write that fails, chosen by its command line; undefined lets it succeed
+  writeErrorOf?: (args: string[]) => string | undefined
   // holds every write until the returned function is called
   gate?: Promise<void>
   single?: (number: number) => Promise<unknown>
@@ -115,6 +117,8 @@ const ghWorld = (behavior: Behavior = {}): FakeRunner => {
         behavior.bodies.push({ path: bodyFile, text: await readFile(bodyFile, 'utf8'), mode: (await stat(bodyFile)).mode & 0o777 })
       }
       if (behavior.writeError !== undefined) return failed(behavior.writeError)
+      const refused = behavior.writeErrorOf?.(args)
+      if (refused !== undefined) return failed(refused)
       behavior.onWrite?.()
       return ok(args[1] === 'review' || args[1] === 'comment' ? behavior.postOutput ?? '' : '')
     }
@@ -228,7 +232,8 @@ const collectPatches = async (base: string): Promise<{ patches: Patch[], close: 
 }
 
 // the scenario's PRs: 101 is the viewer's and open for review, 103 the viewer's draft, 106 and 113 are other people's
-const requestReview = { action: 'requestReview', reviewer: 'sam-tran' }
+// a review request as the page sends it for a PR that was not a draft when the confirmation opened
+const requestReview = { action: 'requestReview', reviewer: 'sam-tran', draft: false }
 
 test('an action needs a same-origin Origin header and this start\'s token, and a refusal reaches neither gh nor GitHub', async () => {
   const h = await setup()
@@ -305,6 +310,10 @@ test('the server refuses what the page should never send: a bad number, body, ac
     assert.equal((await act(h, 101, { action: 'requestReview' })).status, 400)
     assert.equal((await act(h, 101, { action: 'requestReview', reviewer: '' })).status, 400)
     assert.equal((await act(h, 101, { action: 'requestReview', reviewer: ['sam-tran'] })).status, 400)
+    // the draft state the confirmation showed is required on a review request, as a boolean, and refused on any other action
+    assert.equal((await act(h, 101, { action: 'requestReview', reviewer: 'sam-tran' })).status, 400)
+    assert.equal((await act(h, 101, { action: 'requestReview', reviewer: 'sam-tran', draft: 'false' })).status, 400)
+    assert.equal((await act(h, 103, { action: 'markReady', draft: true })).status, 400)
     assert.equal(writesOf(h.runner).length, 0)
   } finally {
     await h.cleanup()
@@ -780,7 +789,7 @@ test('request review asks GitHub for one reviewer chosen from people, and refuse
   const h = await setup()
   try {
     await filled(h)
-    const done = await act(h, 101, { action: 'requestReview', reviewer: 'Sam-Tran' })
+    const done = await act(h, 101, { action: 'requestReview', reviewer: 'Sam-Tran', draft: false })
     assert.equal(done.status, 200)
     assert.deepEqual(done.body, { number: 101, action: 'requestReview', done: true, reviewer: 'sam-tran' })
     assert.deepEqual(writesOf(h.runner).map((call) => call.args), [
@@ -790,7 +799,7 @@ test('request review asks GitHub for one reviewer chosen from people, and refuse
 
     // someone who is not in people, the viewer themself, and a flag-shaped name
     for (const reviewer of ['priya-k', scenario.viewer, '--add-reviewer=x']) {
-      const refused = await act(h, 101, { action: 'requestReview', reviewer })
+      const refused = await act(h, 101, { action: 'requestReview', reviewer, draft: false })
       assert.equal(refused.status, 422, reviewer)
     }
     assert.equal(writesOf(h.runner).length, 1)
@@ -799,13 +808,114 @@ test('request review asks GitHub for one reviewer chosen from people, and refuse
   }
 })
 
-test('request review is allowed on a draft, since GitHub allows it', async () => {
+const isReadyCall = (args: string[]): boolean => args[0] === 'pr' && args[1] === 'ready'
+const requestedReviewers = (number: number): string[] => ['api', '--method', 'POST', `repos/${scenario.repo}/pulls/${number}/requested_reviewers`, '-f', 'reviewers[]=sam-tran']
+const markedReady = (number: number): string[] => ['pr', 'ready', String(number), '--repo', scenario.repo]
+
+test('request review on a draft marks it ready and then requests the review, in that order, as one action with the viewer\'s token', async () => {
   const h = await setup()
   try {
     await filled(h)
-    assert.equal((await act(h, 103, requestReview)).status, 200)
-    assert.equal(writesOf(h.runner).length, 1)
+    assert.equal((await rowOf(h, 103))?.merge.state, 'draft')
+    const done = await act(h, 103, { ...requestReview, draft: true })
+    assert.equal(done.status, 200)
+    assert.deepEqual(done.body, { number: 103, action: 'requestReview', done: true, reviewer: 'sam-tran', markedReady: true })
+    // exactly two writes, mark ready first, so the reviewer is notified of a PR that is ready
+    assert.deepEqual(writesOf(h.runner).map((call) => call.args), [markedReady(103), requestedReviewers(103)])
+    for (const call of writesOf(h.runner)) assert.equal(call.options?.env?.GH_TOKEN, 'gho_fixture_token')
+    assert.ok(h.logs.some((line) => line.includes('PR #103: markReady before requestReview')))
+    await until(() => singleCallsOf(h.runner).length === 1)
   } finally {
+    await h.cleanup()
+  }
+})
+
+test('request review on a PR that is not a draft sends the one request and never marks it ready', async () => {
+  const h = await setup()
+  try {
+    await filled(h)
+    assert.notEqual((await rowOf(h, 101))?.merge.state, 'draft')
+    const done = await act(h, 101, requestReview)
+    assert.equal(done.status, 200)
+    assert.deepEqual(done.body, { number: 101, action: 'requestReview', done: true, reviewer: 'sam-tran' })
+    assert.deepEqual(writesOf(h.runner).map((call) => call.args), [requestedReviewers(101)])
+    assert.equal(h.runner.calls.filter((call) => isReadyCall(call.args)).length, 0, 'no gh pr ready at all')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a review request whose draft state differs from the PR\'s is refused as stale in either direction, with nothing written and the row read again', async () => {
+  const h = await setup()
+  try {
+    await filled(h)
+    // the confirmation showed a draft, and the cache now has it ready
+    const ready = await act(h, 101, { ...requestReview, draft: true })
+    assert.equal(ready.status, 409)
+    assert.match(String(ready.body.error), /#101 changed since you saw it \(it is no longer a draft\); it was not marked ready and no review was requested/)
+    // the confirmation showed a PR out of draft, and the cache now has a draft
+    const draft = await act(h, 103, { ...requestReview, draft: false })
+    assert.equal(draft.status, 409)
+    assert.match(String(draft.body.error), /#103 changed since you saw it \(it is a draft now\); it was not marked ready and no review was requested/)
+    assert.equal(writesOf(h.runner).length, 0)
+    await until(() => singleCallsOf(h.runner).length === 2)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('when the review request fails after mark ready, the PR stays ready, the refusal says both, and the row is read again', async () => {
+  const h = await setup({ runner: ghWorld({ writeErrorOf: (args) => args.some((arg) => arg.endsWith('/requested_reviewers')) ? 'HTTP 422: Reviews may only be requested from collaborators' : undefined }) })
+  try {
+    await filled(h)
+    const refused = await act(h, 103, { ...requestReview, draft: true })
+    assert.equal(refused.status, 502)
+    assert.match(String(refused.body.error), /^#103 was marked ready for review, but the review from sam-tran was not requested: .*collaborators/)
+    // nothing is undone: no convert back to draft
+    assert.deepEqual(writesOf(h.runner).map((call) => call.args), [markedReady(103), requestedReviewers(103)])
+    assert.equal(h.runner.calls.filter((call) => call.args.includes('--undo')).length, 0)
+    await until(() => singleCallsOf(h.runner).length === 1)
+    // the slot is free again
+    assert.equal((await act(h, 103, { action: 'markReady' })).status, 200)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('when mark ready fails, no review is requested, the refusal says so, and the row is read again', async () => {
+  const h = await setup({ runner: ghWorld({ writeErrorOf: (args) => isReadyCall(args) ? 'GraphQL: Resource not accessible by integration' : undefined }) })
+  try {
+    await filled(h)
+    const refused = await act(h, 103, { ...requestReview, draft: true })
+    assert.equal(refused.status, 502)
+    assert.match(String(refused.body.error), /^#103 could not be marked ready, so no review was requested: .*not accessible/)
+    assert.deepEqual(writesOf(h.runner).map((call) => call.args), [markedReady(103)])
+    await until(() => singleCallsOf(h.runner).length === 1)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('the two writes of a draft\'s review request share the one in-flight slot, so no other action on the PR starts between them', async () => {
+  let release: () => void = () => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const h = await setup({ runner: ghWorld({ onCall: async (args) => { if (args.some((arg) => arg.endsWith('/requested_reviewers'))) await held } }) })
+  try {
+    await filled(h)
+    const first = act(h, 103, { ...requestReview, draft: true })
+    // mark ready has run and the request is held
+    await until(() => h.runner.calls.some((call) => call.args.some((arg) => arg.endsWith('/requested_reviewers'))))
+    // the cache still holds the draft, so Mark ready passes every check but the slot
+    const second = await act(h, 103, { action: 'markReady' })
+    assert.equal(second.status, 409)
+    assert.match(String(second.body.error), /already in progress/)
+    release()
+    assert.equal((await first).status, 200)
+    assert.deepEqual(writesOf(h.runner).map((call) => call.args), [markedReady(103), requestedReviewers(103)])
+  } finally {
+    release()
     await h.cleanup()
   }
 })
@@ -989,13 +1099,19 @@ test('a second click while an action on the same PR is in flight writes once', a
 
 test('the pure parts: parseAction names what it refuses, and ghArgs is exactly what gh is asked', () => {
   assert.deepEqual(parseAction({ action: 'markReady', repo: 'o/r' }), { action: 'markReady', repo: 'o/r' })
-  assert.deepEqual(parseAction({ action: 'requestReview', repo: 'o/r', reviewer: 'sam-tran' }), { action: 'requestReview', repo: 'o/r', reviewer: 'sam-tran' })
+  assert.deepEqual(parseAction({ action: 'requestReview', repo: 'o/r', reviewer: 'sam-tran', draft: false }), { action: 'requestReview', repo: 'o/r', reviewer: 'sam-tran', draft: false })
+  assert.deepEqual(parseAction({ action: 'requestReview', repo: 'o/r', reviewer: 'sam-tran', draft: true }), { action: 'requestReview', repo: 'o/r', reviewer: 'sam-tran', draft: true })
+  // whether the confirmation showed a draft is required on a review request, as a boolean, and no other action takes it
+  assert.throws(() => parseAction({ action: 'requestReview', repo: 'o/r', reviewer: 'sam-tran' }), /requestReview needs draft/)
+  assert.throws(() => parseAction({ action: 'requestReview', repo: 'o/r', reviewer: 'sam-tran', draft: 1 }), /requestReview needs draft/)
+  for (const action of ['markReady', 'convertToDraft']) assert.throws(() => parseAction({ action, repo: 'o/r', draft: true }), /takes no draft/)
+  assert.throws(() => parseAction({ action: 'merge', repo: 'o/r', headSha: 'a'.repeat(40), base: 'main', draft: false }), /takes no draft/)
   assert.throws(() => parseAction(null), /send \{/)
   const sha = 'a'.repeat(40)
   assert.deepEqual(parseAction({ action: 'merge', repo: 'o/r', headSha: sha, base: 'main' }), { action: 'merge', repo: 'o/r', headSha: sha, base: 'main' })
   assert.deepEqual(parseAction({ action: 'merge', repo: 'o/r', headSha: sha.toUpperCase(), base: 'main' }), { action: 'merge', repo: 'o/r', headSha: sha, base: 'main' })
   // the repository the confirmation displayed is required on all four, as a non-empty string
-  for (const body of [{ action: 'merge', headSha: sha, base: 'main' }, { action: 'markReady' }, { action: 'convertToDraft' }, { action: 'requestReview', reviewer: 'sam-tran' }]) {
+  for (const body of [{ action: 'merge', headSha: sha, base: 'main' }, { action: 'markReady' }, { action: 'convertToDraft' }, { action: 'requestReview', reviewer: 'sam-tran', draft: false }]) {
     assert.throws(() => parseAction(body), /needs repo/, JSON.stringify(body))
     assert.throws(() => parseAction({ ...body, repo: '' }), /needs repo/)
     assert.throws(() => parseAction({ ...body, repo: ['o/r'] }), /needs repo/)
@@ -1013,10 +1129,12 @@ test('the pure parts: parseAction names what it refuses, and ghArgs is exactly w
     assert.throws(() => parseAction({ action, repo: 'o/r', headSha: sha }), /takes no headSha/)
     assert.throws(() => parseAction({ action, repo: 'o/r', base: 'main' }), /takes no base/)
   }
-  assert.throws(() => parseAction({ action: 'requestReview', repo: 'o/r', reviewer: 'sam-tran', headSha: sha }), /takes no headSha/)
+  assert.throws(() => parseAction({ action: 'requestReview', repo: 'o/r', reviewer: 'sam-tran', draft: false, headSha: sha }), /takes no headSha/)
   assert.deepEqual(ghArgs('o/r', 7, { action: 'merge', repo: 'o/r', headSha: 'a'.repeat(40), base: 'main' }, 'a'.repeat(40)), ['api', '--method', 'PUT', 'repos/o/r/pulls/7/merge', '-f', 'merge_method=squash', '-f', `sha=${'a'.repeat(40)}`])
   assert.deepEqual(ghArgs('o/r', 7, { action: 'markReady', repo: 'o/r' }), ['pr', 'ready', '7', '--repo', 'o/r'])
   assert.deepEqual(ghArgs('o/r', 7, { action: 'convertToDraft', repo: 'o/r' }), ['pr', 'ready', '7', '--undo', '--repo', 'o/r'])
+  // a review request's own command line is the same whether or not it marks a draft ready first; that is a separate gh pr ready
+  for (const draft of [true, false]) assert.deepEqual(ghArgs('o/r', 7, { action: 'requestReview', repo: 'o/r', reviewer: 'sam-tran', draft }), ['api', '--method', 'POST', 'repos/o/r/pulls/7/requested_reviewers', '-f', 'reviewers[]=sam-tran'])
 })
 
 test('the merge names the cached full head SHA, and the live PR is read once, with the verified token, before the write', async () => {
@@ -1217,7 +1335,7 @@ test('the other actions carry nothing to bind: a head SHA or base on them is ref
     const sha = (await listed(103)).sha
     await refusedWithoutGh(h, 103, { action: 'markReady', headSha: sha }, 400, /takes no headSha/)
     await refusedWithoutGh(h, 101, { action: 'convertToDraft', base: 'main' }, 400, /takes no base/)
-    await refusedWithoutGh(h, 101, { action: 'requestReview', reviewer: 'sam-tran', headSha: sha }, 400, /takes no headSha/)
+    await refusedWithoutGh(h, 101, { action: 'requestReview', reviewer: 'sam-tran', draft: false, headSha: sha }, 400, /takes no headSha/)
     // the state each confirmation shows is checked against the cache already: a draft shown as ready-to-convert, or a ready PR shown as a draft, is refused
     await refusedWithoutGh(h, 102, { action: 'markReady' }, 422, /not a draft/)
     await refusedWithoutGh(h, 103, { action: 'convertToDraft' }, 422, /already a draft/)
@@ -1243,7 +1361,7 @@ const actionBodies = async (): Promise<[number, Record<string, unknown>][]> => [
   [102, { ...await mergeBody(102) }],
   [103, { action: 'markReady' }],
   [101, { action: 'convertToDraft' }],
-  [101, { action: 'requestReview', reviewer: 'sam-tran' }],
+  [101, { action: 'requestReview', reviewer: 'sam-tran', draft: false }],
 ]
 
 test('every action carrying a repository other than the one in effect is refused with 409, no gh call at all, and leaves nothing in flight', async () => {

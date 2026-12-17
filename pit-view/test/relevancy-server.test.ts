@@ -274,7 +274,7 @@ test('the one comment Pit View posts is Close PR\'s: every other action refuses 
     }
     // each action but close, from the server's own list, with an otherwise valid body
     const bodies: Readonly<Record<string, Record<string, unknown>>> = {
-      merge: { headSha: 'a'.repeat(40), base: 'main' }, markReady: {}, convertToDraft: {}, requestReview: { reviewer: 'alex-mendez' },
+      merge: { headSha: 'a'.repeat(40), base: 'main' }, markReady: {}, convertToDraft: {}, requestReview: { reviewer: 'alex-mendez', draft: false },
       update: { viewer: scenario.viewer, headSha: 'a'.repeat(40), base: 'main' }, resolveConflicts: { viewer: scenario.viewer, headSha: 'a'.repeat(40), base: 'main' },
     }
     const others = actionNames.filter((action) => action !== 'close')

@@ -16,8 +16,8 @@ const startsUpdate = (action: ActionKind): boolean => action === 'update' || act
 // a person the config lists, as far as a reviewer choice needs
 export type PersonChoice = { login: string, alias: string }
 
-// repo and viewer are the repository and the login the page showed when the action was asked; every request carries the repository back, and an update, a resolveConflicts, or a close the viewer too, since its session pushes, or the close posts, as the viewer. headSha and baseRef are what the row showed when the action was asked, in full, and a merge, an update, or a resolveConflicts request carries them, a close the head alone; the other actions have nothing more of the row to be bound to. runId and comment are a close's alone: the relevancy check the confirmation showed, and what its comment box holds, which starts as the check's reason
-export type ActionConfirm = { type: 'action', action: ActionKind, repo: string, viewer: string, reviewer: string, headSha: string, baseRef: string, runId?: number, comment?: string }
+// repo and viewer are the repository and the login the page showed when the action was asked; every request carries the repository back, and an update, a resolveConflicts, or a close the viewer too, since its session pushes, or the close posts, as the viewer. headSha and baseRef are what the row showed when the action was asked, in full, and a merge, an update, or a resolveConflicts request carries them, a close the head alone; the other actions have nothing more of the row to be bound to. runId and comment are a close's alone: the relevancy check the confirmation showed, and what its comment box holds, which starts as the check's reason. draft is a review request's alone: whether the PR was a draft when the action was asked, which its text and its request follow, since a draft is marked ready before the review is requested
+export type ActionConfirm = { type: 'action', action: ActionKind, repo: string, viewer: string, reviewer: string, headSha: string, baseRef: string, runId?: number, comment?: string, draft?: boolean }
 
 // reason is set only on an offer that cannot be taken now, whose button is shown disabled with it: Update branch and Resolve conflicts while Claude's update-pr command is not installed
 export type ActionOffer = { action: ActionKind, text: string, reason?: string }
@@ -231,13 +231,17 @@ const otherConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: readonly
   }
   const choices = reviewerChoices(row, people)
   const reviewer = choices.some((person) => person.login === ask.reviewer) ? ask.reviewer : choices[0]?.login ?? ''
+  const who = `${aliasOf(people, reviewer)} (@${reviewer})`
   return {
     action: ask.action,
     heading: `Request a review on #${n}?`,
     title: row.title,
     effect: reviewer === ''
       ? 'No one else is listed in people. Add reviewers in Settings first.'
-      : `Asks GitHub to request a review from ${aliasOf(people, reviewer)} (@${reviewer}) under your account. They are notified.`,
+      // a draft is marked ready first, in Mark ready's words, so the click does nothing the text did not say
+      : ask.draft === true
+        ? `Takes the PR out of draft under your account, then asks GitHub to request a review from ${who}. Its requested reviewers and watchers are notified that it is ready, and ${aliasOf(people, reviewer)} is notified of the request. If the review request fails, the PR stays ready.`
+        : `Asks GitHub to request a review from ${who} under your account. They are notified.`,
     session: null,
     reviewers: choices.map((person) => ({ login: person.login, label: `${person.alias} (@${person.login})` })),
     reviewer,
@@ -251,9 +255,10 @@ const otherConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: readonly
 // a confirmation outlives nothing: it is dropped when the PR has left the open tables, or no longer offers its action (a draft marked ready by a patch no longer offers Mark ready, a PR whose run has started no longer offers Update, and one whose conflicts are gone no longer offers Resolve conflicts). A merge, update, or resolveConflicts confirmation is also dropped when a patch changed the head or base it showed: the request is bound to them, and the confirmation must not go on describing a PR that is no longer the one cached
 type BoundRow = OfferRow & Pick<OpenRow, 'headSha' | 'baseRef'>
 
-// A close confirmation is dropped when the head moves or the check it showed is no longer the latest run
+// A close confirmation is dropped when the head moves or the check it showed is no longer the latest run, and a review request's when the PR has become a draft or stopped being one, since its text says whether it is marked ready first
 export const actionHolds = (ask: ActionConfirm, row: BoundRow, open: boolean): boolean =>
   actionOffers(row, open).some((offer) => offer.action === ask.action) &&
+  (ask.action !== 'requestReview' || (row.merge.state === 'draft') === (ask.draft === true)) &&
   (ask.action === 'close'
     ? row.headSha === ask.headSha && irrelevantCheck(row)?.runId === ask.runId
     : (ask.action !== 'merge' && !startsUpdate(ask.action)) || (row.headSha === ask.headSha && row.baseRef === ask.baseRef))
@@ -262,7 +267,7 @@ export const actionHolds = (ask: ActionConfirm, row: BoundRow, open: boolean): b
 export const actionBound = (ask: ActionConfirm, row: BoundRow, open: boolean, repo: string, viewer: string = ask.viewer): boolean =>
   ask.repo === repo && ask.viewer.toLowerCase() === viewer.toLowerCase() && actionHolds(ask, row, open)
 
-// the request the confirmation sends: the token header, the repository the confirmation showed, the head SHA and base it showed for a merge, those and the viewer for an update or a resolveConflicts, the reviewer for a review request, and for a close the viewer, the head, the check's run, and what the comment box holds
+// the request the confirmation sends: the token header, the repository the confirmation showed, the head SHA and base it showed for a merge, those and the viewer for an update or a resolveConflicts, the reviewer and whether the PR was a draft for a review request, and for a close the viewer, the head, the check's run, and what the comment box holds
 export const actionRequest = (number: number, ask: ActionConfirm, token: string): RunRequest => ({
   url: `/api/prs/${number}/actions`,
   init: {
@@ -272,7 +277,7 @@ export const actionRequest = (number: number, ask: ActionConfirm, token: string)
       ask.action === 'close'
         ? { action: ask.action, repo: ask.repo, viewer: ask.viewer, headSha: ask.headSha, runId: ask.runId, comment: ask.comment ?? '' }
         : ask.action === 'requestReview'
-        ? { action: ask.action, repo: ask.repo, reviewer: ask.reviewer }
+        ? { action: ask.action, repo: ask.repo, reviewer: ask.reviewer, draft: ask.draft === true }
         : ask.action === 'merge'
           ? { action: ask.action, repo: ask.repo, headSha: ask.headSha, base: ask.baseRef }
           : startsUpdate(ask.action)
@@ -300,6 +305,8 @@ export const actionDoneText = (number: number, ask: ActionConfirm, people: reado
       ? 'marked ready for review'
       : ask.action === 'convertToDraft'
         ? 'converted to a draft'
-        : `review requested from ${aliasOf(people, ask.reviewer)}`
+        : ask.draft === true
+          ? `marked ready for review and review requested from ${aliasOf(people, ask.reviewer)}`
+          : `review requested from ${aliasOf(people, ask.reviewer)}`
   return `#${number}: ${done}. The row is refreshing.`
 }
