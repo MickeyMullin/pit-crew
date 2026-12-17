@@ -136,7 +136,7 @@ export const createTokenStore = ({ path, shown, log, opener }: { path: string, s
   }
 }
 
-// a new token: refused for a bad name or scope, a name shaped like a token, a name in use in any case, or a file the guarded read refuses; a refused name is never echoed, since it may be a token pasted in the wrong place; the file is replaced whole through a temp file of mode 0600 in the same folder, synced and renamed, and only the hash is kept. The token itself is returned once, for the caller to show
+// a new token: refused for a bad name or scope, a name shaped like a token, a name in use in any case, or a file the guarded read refuses; a name that fails validation is never echoed, since it may be a token pasted in the wrong place (a valid name that is already in use is named, since it cannot be a token); the file is replaced whole through a temp file of mode 0600 in the same folder, synced and renamed, and only the hash is kept. The token itself is returned once, for the caller to show
 export const addToken = async ({ dir, path, shown, name, scope, now, random }: { dir: string, path: string, shown: string, name: string, scope: string, now: number, random?: (size: number) => Buffer }): Promise<{ token: string, entry: TokenEntry }> => {
   if (looksLikeToken(name)) throw new TokenError('usage', `the name looks like a token, so it was not stored; ${tokenShapedName}`)
   if (!tokenNamePattern.test(name)) throw new TokenError('usage', 'the name is not allowed; a name is 1 to 64 letters, digits, ., _, and -')
