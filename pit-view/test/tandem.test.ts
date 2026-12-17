@@ -318,6 +318,48 @@ test('drift guards: a draft in the review-pr format with two findings and a Summ
   assert.equal(drift.problem(`${draft(['P1 Retry loop never backs off', 'P3 Typo in a log line'])}\n- [/src/P1.ts#L3](https://example.test/src/P1.ts#L3)\n\n## Notes\n\nThe P2 risk in the parser is the P1 above, seen from the caller.\n`, 'changesRequested'), null)
 })
 
+// a re-review draft with one P3 read, whose closing notes after the rule hold the given lines between its merge recommendation and its validation line
+const closingNotes = (lines: string[], after = ''): string => `${draft(['P3 Typo in a log line'])}\n---\n\n- Merge recommendation: approve\n${lines.join('\n')}\n- Validation: ran the unit tests locally; CI not inspected.\n${after}`
+
+test('the closing notes\' Previous findings bullet and every line nested under it cite an earlier review\'s findings, so a bracketed priority there is no finding marker and the draft stays valid with only its own findings read', () => {
+  const p3 = [{ priority: 'P3', summary: 'Typo in a log line' }]
+  const shapes = {
+    'a bracketed priority opening the cited finding': ['- Previous findings (`1a2b3c4d5`): [P2] a saved filter is not restored on reload: resolved. The loader now reads it from the query string first.'],
+    'a parenthesized priority after the cited finding': ['- Previous findings (reviewed `9f8e7d6c5`): the retry counter cleared by a later success (P2) is resolved: the counter now resets only on an explicit reset.'],
+    'a nested sub-bullet in the draft format\'s heading form': ['- Previous findings (`1a2b3c4d5`):', '  - **[P1] Query on `legacy_total`, a column absent from the schema**: resolved. The query now reads `order_total`, which the schema defines.'],
+    'three nested sub-bullets at P1, P2, and P3': ['- Previous findings (`1a2b3c4d5`):', '  - [P1] Data loss on retry: resolved.', '  - **[P2] Timeout is not configurable**: partially resolved. The setting exists but is not read.', '  - (P3) Typo in a log line: unresolved.'],
+  }
+  for (const [shape, lines] of Object.entries(shapes)) {
+    const text = closingNotes(lines)
+    assert.equal(drift.problem(text, null), null, shape)
+    assert.ok(draftAccepted(text), shape)
+    assert.deepEqual(draftFindings(text), p3, shape)
+  }
+  // a continuation line nested under a sub-bullet, and a quoted closing block, are cited too
+  assert.equal(drift.problem(closingNotes(['- Previous findings (`1a2b3c4d5`):', '  - [P1] Data loss on retry: resolved.', '', '    The sync now keeps the batch until the write returns, as the earlier (P1) asked.']), null), null)
+  assert.equal(drift.problem(closingNotes(['> - Previous findings (`1a2b3c4d5`):', '>   - [P1] Data loss on retry: resolved.']), null), null)
+  // the block ends at a list item at the bullet's own indent, a heading, a rule, or a paragraph not indented under it, and the marker past it is the one named
+  const block = shapes['a nested sub-bullet in the draft format\'s heading form']
+  assert.equal(drift.problem(closingNotes([...block, '- [P1] Data loss']), null), drift.cannotRead('- [P1] Data loss'))
+  assert.equal(drift.problem(closingNotes(block, '\n## Notes\n\n**[P1] Data loss**\n'), null), drift.unread('**[P1] Data loss**'))
+  assert.equal(drift.problem(closingNotes([...block, '', '---', '', '  - [P1] Data loss']), null), drift.cannotRead('- [P1] Data loss'))
+  assert.equal(drift.problem(closingNotes([...block, '', '[P1] Data loss on retry is back.']), null), drift.cannotRead('[P1] Data loss on retry is back.'))
+})
+
+test('guards: past the Previous findings bullet\'s nested lines, and in the findings themselves, a finding marker still makes the draft invalid', () => {
+  const block = ['- Previous findings (`1a2b3c4d5`):', '  - **[P1] Query on `legacy_total`, a column absent from the schema**: resolved.']
+  // a list item at the bullet's own indent right after the block, a finding heading under a ## Notes heading after it, one past a rule, and a paragraph not indented under it
+  for (const text of [closingNotes([...block, '- [P1] Data loss']), closingNotes(block, '\n## Notes\n\n**[P1] Data loss**\n'), closingNotes([...block, '', '---', '', '  - [P1] Data loss']), closingNotes([...block, '', '[P1] Data loss on retry is back.'])]) {
+    assert.notEqual(drift.problem(text, null), null, text)
+    assert.ok(!draftAccepted(text), text)
+  }
+  // a Previous findings bullet among the findings themselves, before the closing rule, is scanned as before
+  const inFindings = drift.inFindings('- Previous findings (`1a2b3c4d5`): [P1] Data loss: resolved.')
+  assert.equal(drift.problem(inFindings, null), drift.cannotRead('- Previous findings (`1a2b3c4d5`): [P1] Data loss: resolved.'))
+  // a bullet that only mentions previous findings later in its text opens no block
+  assert.equal(drift.problem(closingNotes(['- Notes on previous findings:', '  - [P1] Data loss: resolved.']), null), drift.cannotRead('- [P1] Data loss: resolved.'))
+})
+
 test('the consolidated report is read under the same normalization, so it cannot hide a finding from the record check or from its result.json', () => {
   const kept = record([finding({ slot: 2, summary: 'Timeout is not configurable', original: 'P2', final: 'P2' })])
   assert.deepEqual(tandem.reportDisagreements(kept, '## Summary\n\n- **P2**\n  - Timeout is not configurable (src/config.ts)\n\n## Findings\n\n\u200b**[P2] Timeout is not configurable**\n'), [])

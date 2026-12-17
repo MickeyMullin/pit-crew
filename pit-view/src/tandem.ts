@@ -78,8 +78,22 @@ const findingsHeadingLines = (line: string): string[] => {
   return rest === '' ? ['## Findings'] : ['## Findings', rest]
 }
 
+// a raw line's indent, which markerLine trims away: the width of the whitespace before its content once format and default-ignorable characters are removed, counted after its last leading blockquote marker, a tab reaching the next multiple of four
+const indentOf = (raw: string): number => {
+  const lead = /^[\p{Zs}\t>]*/u.exec(raw.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, ''))![0]
+  let width = 0
+  for (const char of lead.slice(lead.lastIndexOf('>') + 1)) width = char === '\t' ? width + 4 - (width % 4) : width + 1
+  return width
+}
+
+// a draft's or a report's lines as markerLine gives them, its ## Findings heading line as findingsHeadingLines gives it, each beside the indent of the raw line it came from
+const markerLines = (text: string): Array<{ line: string, indent: number }> => text.split('\n').flatMap((raw) => {
+  const indent = indentOf(raw)
+  return findingsHeadingLines(markerLine(raw)).map((line) => ({ line, indent }))
+})
+
 // a draft's or a report's text with every line as markerLine gives it and its ## Findings heading line as findingsHeadingLines gives it, which the parser and every scan read, its sections included
-const markerText = (text: string): string => text.split('\n').map(markerLine).flatMap(findingsHeadingLines).join('\n')
+const markerText = (text: string): string => markerLines(text).map(({ line }) => line).join('\n')
 
 // a line's marker core: the line, as markerLine gives it, with its leading run of everything that is neither a letter nor a digit (Markdown punctuation, list markup, brackets of any script, symbols, and combining marks) and any numbered-list prefix (1. or 1)) removed
 const markerCore = (line: string): string => line.replace(/^(?:[^\p{L}\p{N}]|\p{Nd}+[.)])+/u, '')
@@ -144,21 +158,46 @@ const sectionLines = (lines: readonly string[], name: string): Set<number> => {
   return inside
 }
 
+// a rule, as markerLine gives its line, such as the --- the closing notes follow
+const ruleLine = /^(?:-{3,}|\*{3,}|_{3,})$/
+
+// the indexes of the closing notes' Previous findings bullet and of every line nested under it, which cite an earlier review's findings, not this one's: a list item (-, *, +, or 1. or 1)), as markerLine gives it, whose marker core begins with Previous findings, in any case, and is not one of the lines skip names, and each line after it indented deeper than it, blank lines included, up to the first other line that begins with # (a heading), is a rule, or is no deeper than the bullet (the next list item at its indent or shallower, or a paragraph not indented under it)
+const citedLines = (lines: ReadonlyArray<{ line: string, indent: number }>, skip: (at: number) => boolean): Set<number> => {
+  const cited = new Set<number>()
+  for (let at = 0; at < lines.length; at += 1) {
+    const bullet = lines[at]!
+    if (skip(at) || !/^(?:[-*+]|\p{Nd}+[.)])(?:\s|$)/u.test(bullet.line) || !/^previous findings(?![\p{L}\p{N}])/iu.test(markerCore(bullet.line))) continue
+    cited.add(at)
+    while (at + 1 < lines.length) {
+      const { line, indent } = lines[at + 1]!
+      if (line !== '' && (line.startsWith('#') || ruleLine.test(line) || indent <= bullet.indent)) break
+      at += 1
+      cited.add(at)
+    }
+  }
+  return cited
+}
+
 // whether a section says, and says only, the format's sentence for a review with no findings
 const saysNoFindings = (section: string): boolean => /^no actionable findings\.?$/i.test(section.trim().replace(/\s+/g, ' '))
 
-// why a reviewer's draft does not hold findings Pit View can read, or null when it does: its ## Findings section must parse under the draft format, so no section at all, or no finding read from a draft that is not clean, is a problem, never a draft with no findings. Every line is read as markerLine gives it, by the parser and by each scan alike, and the check is deny by default: every line of the draft, in any section and in a fenced block alike, that marks a finding (markerOf) must be a finding the parser read (the format's **[P1] Title** under ## Findings), a priority label in the Summary, or, outside ## Findings, a line whose title, once its priority is removed, is exactly the title of a finding read at the same priority (a Summary line for it, say). Any other marker is a problem, and outside ## Findings the format's own heading always is, since it is never read there, even when it repeats a finding that was read. A draft with no findings is clean only when its ## Findings section is empty or says No actionable findings., its ## Summary says so, its merge recommendation (when it gives one) is neither fix before merge nor do not merge, and its result.json's verdict, when it has one, is not changesRequested
+// why a reviewer's draft does not hold findings Pit View can read, or null when it does: its ## Findings section must parse under the draft format, so no section at all, or no finding read from a draft that is not clean, is a problem, never a draft with no findings. Every line is read as markerLine gives it, by the parser and by each scan alike, and the check is deny by default: every line of the draft, in any section and in a fenced block alike, that marks a finding (markerOf), other than the closing notes' Previous findings bullet and the lines nested under it (citedLines), which cite an earlier review's findings, must be a finding the parser read (the format's **[P1] Title** under ## Findings), a priority label in the Summary, or, outside ## Findings, a line whose title, once its priority is removed, is exactly the title of a finding read at the same priority (a Summary line for it, say). Any other marker is a problem, and outside ## Findings the format's own heading always is, since it is never read there, even when it repeats a finding that was read. A draft with no findings is clean only when its ## Findings section is empty or says No actionable findings., its ## Summary says so, its merge recommendation (when it gives one) is neither fix before merge nor do not merge, and its result.json's verdict, when it has one, is not changesRequested
 export const draftFindingsProblem = (text: string, verdict: ReviewResult['verdict'] | null): string | null => {
   const normal = markerText(text)
   const section = sectionOf(normal, 'Findings')
   if (section === null) return 'the draft has no ## Findings section'
-  const unread = section.split('\n').find((line) => markerOf(line) !== null && !findingHeading.test(line))
+  const entries = markerLines(text)
+  const lines = entries.map(({ line }) => line)
+  const findingsLines = sectionLines(lines, 'Findings')
+  // the findings themselves: the ## Findings section's lines before its first rule, after which the closing notes follow
+  const closing = [...findingsLines].find((at) => ruleLine.test(lines[at]!)) ?? Infinity
+  const cited = citedLines(entries, (at) => findingsLines.has(at) && at < closing)
+  // the ## Findings section is scanned as before, with each cited line left blank
+  const unread = (sectionOf(lines.map((line, at) => cited.has(at) ? '' : line).join('\n'), 'Findings') ?? '').split('\n').find((line) => markerOf(line) !== null && !findingHeading.test(line))
   if (unread !== undefined) return `its ## Findings section has a finding heading Pit View cannot read: "${clip(unread, 80)}"; a finding is written **[P1] Title**`
   const read = draftFindings(text)
-  const lines = normal.split('\n')
-  const findingsLines = sectionLines(lines, 'Findings')
   const summaryLines = sectionLines(lines, 'Summary')
-  const elsewhere = lines.find((line, at) => !findingsLines.has(at) && (findingHeading.test(line) || (markerOf(line) !== null && !(summaryLines.has(at) && priorityLabel(line)) && !namesRead(line, read))))
+  const elsewhere = lines.find((line, at) => !findingsLines.has(at) && !cited.has(at) && (findingHeading.test(line) || (markerOf(line) !== null && !(summaryLines.has(at) && priorityLabel(line)) && !namesRead(line, read))))
   if (elsewhere !== undefined) return `the draft has a finding heading outside its ## Findings section that Pit View did not read: "${clip(elsewhere, 80)}"; every finding is written **[P1] Title** under ## Findings`
   if (read.length > 0) return null
   const notClean = 'its ## Findings section holds no finding Pit View can read, but the draft is not clean'
