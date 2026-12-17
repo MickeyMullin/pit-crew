@@ -66,6 +66,11 @@ test('a degraded review says it was not posted because a reviewer is missing, in
   assert.equal(autoPostedText('degraded'), 'Not posted: degraded, a reviewer is missing')
 })
 
+test('a review in tandem whose report the check before any post refused says so, in the result card and the auto-review list', () => {
+  assert.equal(notPostedText('reportRefused'), 'nothing: Pit View\'s check before any post refused the report')
+  assert.equal(autoPostedText('reportRefused'), 'Not posted: Pit View\'s check refused the report')
+})
+
 test('a degraded review in tandem offers Retry on its missing reviewer while the head is still the commit it pinned, disabled with the reason once the head has moved, and no other run offers it', () => {
   const pinned = 'f00dfacecafebeefdeadbeef0123456789abcdef'
   const degraded: RunModels = { roles: [reviewer(1, 1, 'sonnet', 'claude', 'done'), reviewer(2, 1, 'gpt-6.1-terra', 'codex', 'failed'), reviewer(2, 2, 'kimi-code', 'hermes', 'failed'), consolidator], degraded: true }
