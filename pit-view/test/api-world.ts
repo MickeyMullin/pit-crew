@@ -24,22 +24,29 @@ export const startPlain = async ({ allowedHosts = [], runner = fixtureRunner(), 
   for (const [name, text] of Object.entries(files)) await writeFile(join(configDir, name), text, { mode: 0o600 })
   const time = fakeTime()
   const logs: string[] = []
-  const server = await startServer({
-    home,
-    port: 0,
-    runner: runner.runner,
-    clock: time.clock,
-    timers: time.timers,
-    timeZone: scenario.timeZone,
-    configPath,
-    cachePath: join(home, '.local', 'state', 'pit-view', 'cache.sqlite'),
-    stateDir: join(home, '.local', 'state', 'pit-view'),
-    publicDir: join(home, 'public'),
-    launch: fakeLaunch().deps,
-    log: (line) => logs.push(line),
-    pageSize: scenario.pageSize,
-    ...extra,
-  })
+  let server: PitServer
+  try {
+    server = await startServer({
+      home,
+      port: 0,
+      runner: runner.runner,
+      clock: time.clock,
+      timers: time.timers,
+      timeZone: scenario.timeZone,
+      configPath,
+      cachePath: join(home, '.local', 'state', 'pit-view', 'cache.sqlite'),
+      stateDir: join(home, '.local', 'state', 'pit-view'),
+      publicDir: join(home, 'public'),
+      launch: fakeLaunch().deps,
+      log: (line) => logs.push(line),
+      pageSize: scenario.pageSize,
+      ...extra,
+    })
+  } catch (error) {
+    // a server that refused to start leaves no temp home behind
+    await removeHome()
+    throw error
+  }
   return { server, runner, home, configDir, logs, cleanup: async () => { await server.close(); await removeHome() } }
 }
 

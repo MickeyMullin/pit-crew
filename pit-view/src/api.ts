@@ -1,0 +1,180 @@
+// src/api.ts
+// the API suite (section 17 of DESIGN.md): one table of every route the server answers, which the server dispatches from and GET /api/routes prints, so the catalog cannot drift, and the rules for who may call each route
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { TokenCheck, TokenScope } from './tokens.ts'
+
+// what a route does: a read changes nothing, a write changes something, in Pit View or beyond it
+export type RouteScope = 'read' | 'write'
+// which bearer tokens a route accepts: none, any token (read), or a write token only (write)
+export type BearerRule = 'none' | 'read' | 'write'
+// what a request without a bearer token needs besides the Host check, the foreign-Origin refusal, and sign-in through the proxy: nothing more, an Origin header, the page's token, or both
+export type PageRule = 'none' | 'origin' | 'token' | 'token+origin'
+// how the path is matched: exactly, with parameters in braces, exactly but answered with a server-sent event stream, or as the static fallback for every path outside /api
+export type RouteMatch = 'exact' | 'parameters' | 'stream' | 'fallback'
+
+export type RouteEntry = {
+  // the name the server registers the handler under
+  id: string
+  method: string
+  // the catalog's path: a parameter is written {name}, and the fallback is /*
+  path: string
+  match: RouteMatch
+  description: string
+  scope: RouteScope
+  // true when the route writes to GitHub, or may under some setting (a run that may post, a save that turns posting on); such a route never accepts a bearer token
+  writesGithub: boolean
+  bearer: BearerRule
+  page: PageRule
+  // sign-in's own routes: answered only through the proxy, before the session check, and 404 on open loopback
+  proxyOnly?: boolean
+}
+
+// who made a request: the page (any request without a bearer token) or a named token
+export type Actor = { kind: 'page' } | { kind: 'token', name: string, scope: TokenScope }
+export const pageActor: Actor = { kind: 'page' }
+
+// what every handler is given besides the request: the signed-in login through the proxy (null on open loopback) and who is asking
+export type RequestContext = { signedIn: string | null, actor: Actor }
+export type Handler = (req: IncomingMessage, res: ServerResponse, url: URL, match: RegExpExecArray, context: RequestContext) => Promise<void> | void
+
+// a route a test server adds to the table with its handler, so the bearer rules can be shown on a route no real entry has yet
+export type ExtraRoute = { entry: RouteEntry, handle: Handler }
+
+// the static fallback's own pattern: every path outside /api, which the page and its assets are served from
+const fallbackPattern = /^\/(?!api(?:\/|$))/
+
+const read = { scope: 'read', writesGithub: false, bearer: 'read', page: 'none' } as const
+const localWrite = { scope: 'write', writesGithub: false, bearer: 'none' } as const
+const githubWrite = { scope: 'write', writesGithub: true, bearer: 'none' } as const
+
+// every route the server answers, in the order the server tries them: the order decides nothing but the methods a 405's Allow header lists, which follow it
+export const routeTable = [
+  { id: 'frontDoor', method: 'GET', path: '/api', match: 'exact', description: 'The front door: what Pit View is, where the route catalog is, how to authenticate, and the version.', ...read },
+  { id: 'routes', method: 'GET', path: '/api/routes', match: 'exact', description: 'The route catalog: every route with its method, path, match, description, scope, whether it writes to GitHub, the bearer tokens it accepts, and what a page needs.', ...read },
+  { id: 'view', method: 'GET', path: '/api/view', match: 'exact', description: 'The whole dashboard from the cache, at once.', ...read },
+  { id: 'events', method: 'GET', path: '/api/events', match: 'stream', description: 'The server-sent event stream of patches; the query carries client, visible, paused, idle, and lastUpdate, and opening it registers the client.', ...read },
+  { id: 'clientState', method: 'POST', path: '/api/clients/{id}', match: 'parameters', description: "A connected page's visible, paused, and idle state.", ...localWrite, page: 'none' },
+  { id: 'refresh', method: 'POST', path: '/api/refresh', match: 'exact', description: 'Start a refresh cycle now, or join the running one; it reads GitHub.', ...localWrite, page: 'none' },
+  { id: 'getNew', method: 'POST', path: '/api/prs/new', match: 'exact', description: 'Get new: add the open PRs the cache has never held; it reads GitHub.', ...localWrite, page: 'none' },
+  { id: 'prRefresh', method: 'POST', path: '/api/prs/{number}/refresh', match: 'parameters', description: "Read one PR from GitHub again, outside any cycle.", ...localWrite, page: 'none' },
+  { id: 'prAction', method: 'POST', path: '/api/prs/{number}/actions', match: 'parameters', description: "A direct action on the viewer's own PR, or a merge of a bot's: merge, mark ready, convert to draft, request a review, close, or an Update session that pushes.", ...githubWrite, page: 'token+origin' },
+  { id: 'runStart', method: 'POST', path: '/api/prs/{number}/runs', match: 'parameters', description: 'Start a review, a re-review, a self-review, a tandem or stack review, a relevancy check, or a Fix session; a review may post and a Fix session pushes.', ...githubWrite, page: 'token' },
+  { id: 'runList', method: 'GET', path: '/api/prs/{number}/runs', match: 'parameters', description: "A PR's runs, newest first.", ...read },
+  { id: 'reportList', method: 'GET', path: '/api/prs/{number}/reports', match: 'parameters', description: "A PR's reports in the reports folder, newest first.", ...read },
+  { id: 'prLast', method: 'GET', path: '/api/prs/{number}/last', match: 'parameters', description: 'What the cache last held of a PR, for the read-only drawer of a closed PR.', ...read },
+  { id: 'closed', method: 'GET', path: '/api/closed', match: 'exact', description: "The Closed section's own dates (query from and to); it may search GitHub, and stores nothing.", ...read },
+  { id: 'report', method: 'GET', path: '/api/reports/{name}', match: 'parameters', description: 'One report, as rendered HTML and as Markdown.', ...read },
+  { id: 'runStop', method: 'POST', path: '/api/runs/{id}/stop', match: 'parameters', description: 'Stop a running run, or take a queued one out of the queue.', ...localWrite, page: 'token' },
+  { id: 'runReread', method: 'POST', path: '/api/runs/{id}/reread', match: 'parameters', description: "Read a failed or waiting run's result again.", ...localWrite, page: 'token' },
+  { id: 'runPost', method: 'POST', path: '/api/runs/{id}/post', match: 'parameters', description: "Post it, and the post button: post a run's saved report on GitHub.", ...githubWrite, page: 'token+origin' },
+  { id: 'sweepStart', method: 'POST', path: '/api/sweeps', match: 'exact', description: 'Start the Dependabot sweep, which may post reviews.', ...githubWrite, page: 'token' },
+  { id: 'sweepList', method: 'GET', path: '/api/sweeps', match: 'exact', description: "The repository's recent sweeps, newest first.", ...read },
+  { id: 'sweepStop', method: 'POST', path: '/api/sweeps/{id}/stop', match: 'parameters', description: 'Stop a running sweep, or take a queued one out of the queue.', ...localWrite, page: 'token' },
+  { id: 'sweepPost', method: 'POST', path: '/api/sweeps/{id}/post', match: 'parameters', description: "The post button on a sweep's PR card: post its stored report on GitHub.", ...githubWrite, page: 'token+origin' },
+  { id: 'ticks', method: 'GET', path: '/api/auto-review/ticks', match: 'exact', description: "The auto-review scheduler's recent ticks.", ...read },
+  { id: 'autoReviewLog', method: 'GET', path: '/api/auto-review/log', match: 'exact', description: 'The auto-review log, newest first.', ...read },
+  { id: 'notifications', method: 'GET', path: '/api/notifications', match: 'exact', description: 'The stored notifications, newest first.', ...read },
+  { id: 'runNow', method: 'POST', path: '/api/auto-review/run', match: 'exact', description: "Run now: one auto-review tick at once, whose runs post when auto-review's posting is on.", ...githubWrite, page: 'token+origin' },
+  { id: 'models', method: 'GET', path: '/api/models', match: 'exact', description: 'The model registry and slots in effect, and what each start would run on.', ...read },
+  { id: 'instance', method: 'GET', path: '/api/instance', match: 'exact', description: "The instance's name, config path, process id, and login agent.", ...read },
+  { id: 'openRouterKey', method: 'GET', path: '/api/openrouter-key', match: 'exact', description: "Whether Pit View's OpenRouter key and the Hermes profile's are set and agree; never a key.", ...read },
+  { id: 'configRead', method: 'GET', path: '/api/config', match: 'exact', description: 'The config as stored.', ...read },
+  { id: 'configSave', method: 'PUT', path: '/api/config', match: 'exact', description: 'Replace the config; a save can turn on auto-review and its posting, so it counts as a GitHub write.', ...githubWrite, page: 'token+origin' },
+  { id: 'people', method: 'GET', path: '/api/people/suggestions', match: 'exact', description: 'Logins seen in cached PRs that the people list lacks.', ...read },
+  { id: 'avatar', method: 'GET', path: '/api/avatar/{login}', match: 'parameters', description: "A person's local avatar image.", ...read },
+  { id: 'static', method: 'GET', path: '/*', match: 'fallback', description: "The pages and their assets, from public/; every page carries this start's page token, so no bearer token is served one.", ...read, bearer: 'none' },
+  { id: 'signIn', method: 'GET', path: '/auth/sign-in', match: 'exact', description: "Through the proxy: start a sign-in at GitHub.", scope: 'read', writesGithub: false, bearer: 'none', page: 'none', proxyOnly: true },
+  { id: 'signInCallback', method: 'GET', path: '/auth/callback', match: 'exact', description: "Through the proxy: GitHub's return from a sign-in, which makes the session.", scope: 'write', writesGithub: false, bearer: 'none', page: 'none', proxyOnly: true },
+  { id: 'signOut', method: 'POST', path: '/auth/sign-out', match: 'exact', description: 'Through the proxy: sign out, ending every session.', scope: 'write', writesGithub: false, bearer: 'none', page: 'origin', proxyOnly: true },
+] as const satisfies readonly RouteEntry[]
+
+export type RouteId = typeof routeTable[number]['id']
+
+export type CompiledRoute = RouteEntry & { pattern: RegExp }
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+
+// the dispatcher's pattern, made from the catalog's path: each {name} matches one path segment and every other character is literal, so what the catalog prints is what the server matches
+export const patternOf = (entry: RouteEntry): RegExp => {
+  if (entry.match === 'fallback') return fallbackPattern
+  const source = entry.path.split(/(\{[a-z]+\})/i).map((part) => /^\{[a-z]+\}$/i.test(part) ? '([^/]+)' : escapeRegExp(part)).join('')
+  return new RegExp(`^${source}$`)
+}
+
+// what is wrong with a table, one line each; the server refuses to start with any
+export const tableProblems = (table: readonly RouteEntry[]): string[] => {
+  const problems: string[] = []
+  const ids = new Set<string>()
+  const pairs = new Set<string>()
+  for (const entry of table) {
+    const name = `${entry.method} ${entry.path}`
+    if (ids.has(entry.id)) problems.push(`${name}: the id ${entry.id} is used twice`)
+    ids.add(entry.id)
+    if (pairs.has(name)) problems.push(`${name}: listed twice`)
+    pairs.add(name)
+    if (entry.writesGithub && entry.bearer !== 'none') problems.push(`${name}: writes to GitHub, so it must not accept a bearer token`)
+    if (entry.scope === 'write' && entry.bearer === 'read') problems.push(`${name}: a write that a read token may call`)
+    if (entry.scope === 'read' && entry.method !== 'GET') problems.push(`${name}: a read that is not a GET`)
+    if (entry.writesGithub && entry.scope !== 'write') problems.push(`${name}: writes to GitHub but is not a write`)
+    if ((entry.match === 'parameters') !== /\{[a-z]+\}/i.test(entry.path)) problems.push(`${name}: match ${entry.match} does not fit its path`)
+    if (entry.match === 'fallback' && entry.path !== '/*') problems.push(`${name}: the fallback's path is /*`)
+    if (entry.match !== 'fallback' && !entry.path.startsWith('/')) problems.push(`${name}: a path starts with /`)
+  }
+  return problems
+}
+
+// the table the server dispatches from: the real routes, and a test server's extra ones after them
+export const compileRoutes = (table: readonly RouteEntry[]): CompiledRoute[] => {
+  const problems = tableProblems(table)
+  if (problems.length > 0) throw new Error(`the route table is unsound: ${problems.join('; ')}`)
+  return table.map((entry) => ({ ...entry, pattern: patternOf(entry) }))
+}
+
+// GET /api/routes, generated from the table the server dispatches from
+export const catalogOf = (table: readonly RouteEntry[]): { routes: Omit<RouteEntry, 'id'>[] } => ({
+  routes: table.map(({ method, path, match, description, scope, writesGithub, bearer, page, proxyOnly }) => ({ method, path, match, description, scope, writesGithub, bearer, page, ...(proxyOnly === true ? { proxyOnly } : {}) })),
+})
+
+export const catalogPath = '/api/routes'
+
+// GET /api: what Pit View is, where the catalog is, and how to authenticate
+export const frontDoor = (version: string): Record<string, unknown> => ({
+  name: 'Pit View',
+  description: 'A local dashboard for the pull requests in one GitHub repository, and the review runs it starts and watches.',
+  version,
+  catalog: catalogPath,
+  authentication: {
+    page: "A Pit View page sends its own Origin, and the per-start token it was served in the X-Pit-View-Token header, on the routes whose page rule asks for them.",
+    bearer: 'Any other caller sends Authorization: Bearer <token>, a token the owner made with pnpm token:new <name> <scope>. A read token may call the routes whose bearer rule is read; a write token may call those and the routes whose bearer rule is write. A route whose bearer rule is none refuses every token.',
+    github: 'No token of any scope is accepted on a route that writes to GitHub; those stay the confirmed clicks of a page.',
+    proxy: "Through the reverse proxy every request also needs the viewer's signed-in session, bearer or not.",
+  },
+})
+
+export type Refusal = { status: number, error: string }
+
+// a bearer token on a route that takes none: refused before its handler runs, whatever else the request carries
+export const bearerNotTaken = (entry: RouteEntry): Refusal => ({
+  status: 403,
+  error: entry.writesGithub
+    ? `${entry.method} ${entry.path} writes to GitHub, and no bearer token is accepted there; it is the Pit View page's confirmed click`
+    : `${entry.method} ${entry.path} takes no bearer token; it is the Pit View page's alone`,
+})
+
+// a bearer token on a route that takes one: who it is, or why it is refused
+export const admitBearer = (entry: RouteEntry, check: TokenCheck): { actor: Actor } | Refusal => {
+  if (entry.bearer === 'none') return bearerNotTaken(entry)
+  if (!check.ok) {
+    return { status: 401, error: check.reason === 'unavailable' ? "bearer token refused: tokens.json cannot be used now; the server's log says why" : 'bearer token refused: Pit View does not know it' }
+  }
+  if (entry.bearer === 'write' && check.scope !== 'write') return { status: 403, error: `token ${check.name} has scope ${check.scope}; ${entry.method} ${entry.path} needs a write token` }
+  return { actor: { kind: 'token', name: check.name, scope: check.scope } }
+}
+
+// the token an Authorization header carries under the Bearer scheme, '' for the scheme with nothing after it, and null for no header or another scheme, which is ignored as it always was
+export const bearerOf = (header: string | undefined): string | null => {
+  if (header === undefined) return null
+  const match = /^bearer(?:[ \t]+(.*))?$/is.exec(header.trim())
+  if (match === null) return null
+  return (match[1] ?? '').trim()
+}

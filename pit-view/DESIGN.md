@@ -101,11 +101,14 @@ pit-view/
   DESIGN.md              this file
   README.md              how to run
   config.example.json
-  package.json           scripts: start, dev, test, check, service:*; the runtime dependency `marked`; packageManager pins pnpm
+  package.json           scripts: start, dev, test, check, token:new, service:*; the runtime dependency `marked`; packageManager pins pnpm
   pnpm-lock.yaml
   tsconfig.json          noEmit, allowImportingTsExtensions, strict
   src/
-    server.ts            HTTP server, static files, API, event stream
+    server.ts            HTTP server, static files, API, event stream; each route's handler registered by its id in the route table
+    api.ts               the route table every route is answered from, its rules, the catalog and the front door, and who may call each route (section 17)
+    tokens.ts            bearer tokens: tokens.json read through the guarded open, its shape, the constant-time check, the reread when the file changes, and the making of a new token
+    token-new.ts         pnpm token:new <name> <scope>: prints a new token once and stores its hash
     signin.ts            sign-in through the reverse proxy: the loopback rule, oauth.json and session.key read with their modes checked, GitHub's OAuth web flow, and the signed session and state cookies
     config.ts            load, defaults, save, ~ expansion
     openrouter.ts        Pit View's OpenRouter key: its file in the config folder and the Hermes profile's `.env` read with their modes checked, and the comparison of the two by hash; nothing here writes a file or returns a key to a page
@@ -172,6 +175,10 @@ pit-view/
     poller.test.ts
     clients.test.ts
     server.test.ts       HTTP on an ephemeral port, temp home, config and cache
+    api-characterization.test.ts   what every route answers a request without a bearer token: no credentials, the page token and Origin, a foreign Origin, and the proxy with no session
+    api.test.ts          the route table's rules, the audit, the catalog against an independent reading of the server's code and this file, every entry answered, the front door, a read token's view, a write token refused on every GitHub write, and a fake bearer-writable route with its actor
+    api-world.ts         the started server and the raw request the API tests share
+    tokens.test.ts       tokens.json's shape and guarded read, the check, the reread on a change, the log, and pnpm token:new against a temp config folder
     signin.test.ts       sign-in through the proxy over HTTP, with a fake GitHub OAuth endpoint, a fake clock, and a config folder under a temp home
     launcher.test.ts     phase 2: builders, settling, stop, recovery, retention, with fake processes
     commands.test.ts     phase 2: the installed-command check: the files it reads, the starts, sweep, and Update buttons it disables in both states, and the real drawer's buttons, reason lines, and confirmation
@@ -1824,3 +1831,85 @@ The totals both tools report are running totals that include the parent's earlie
 - A real long session of 12 MB.
 - A cold-cache turn on Codex.
 - Continuing a session while another process is writing to it.
+
+## 17. API suite
+
+Agents and the Co-work runs need a door that is not the page. The API suite is that door: one table of every route the server answers, a catalog printed from it, a front door that says how to use it, and bearer tokens for callers other than the page. The page keeps working exactly as before; a request that carries no bearer token gets the answer it got before the table existed, which `test/api-characterization.test.ts` pins for every route with no credentials, with the page token and Origin, with a foreign Origin, and through the proxy with no session.
+
+### The route table
+
+`routeTable` in `src/api.ts` holds one entry per route, and the server answers nothing that is not in it: `src/server.ts` registers each handler by its entry's `id` in one object typed by the table's ids, so an entry without a handler, or a handler without an entry, fails `pnpm check`, and the dispatcher matches a request against the table alone. A later task adds a route by adding an entry and one line of registration. Each entry has:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The name the server registers the handler under. |
+| `method` | The one method it answers. |
+| `path` | The path as the catalog prints it, each parameter written in braces (`/api/prs/{number}/runs`), and `/*` for the static fallback. |
+| `match` | How the path is matched: `exact`, `parameters`, `stream` (an exact path answered with a server-sent event stream, `GET /api/events`), or `fallback` (every path outside `/api`, from which the pages and their assets are served). |
+| `description` | One sentence, for the catalog. |
+| `scope` | `read` for a route that changes nothing, `write` for one that changes anything, in Pit View or beyond it. |
+| `writesGithub` | True when the route writes to GitHub, or may under some setting, as a run that may post or a save that can turn posting on. |
+| `bearer` | Which bearer tokens it accepts: `none`, `read` (any token), or `write` (a write token only). |
+| `page` | What a request without a bearer token needs besides the checks every request gets: `none`, `origin` (an `Origin` header), `token` (the page's `X-Pit-View-Token`), or `token+origin`. |
+| `proxyOnly` | Set on sign-in's three routes only: answered only through the proxy, before the session check, and 404 on open loopback (section 3, Hosting). |
+
+The dispatcher's pattern is made from `path`: each parameter matches one path segment and every other character is literal, so the path the catalog prints is the path the server matches. Only the fallback has a pattern of its own, `^/(?!api(?:/|$))`, and its entry says so. The table's order is the order the server tries the entries in, which decides nothing but the methods a 405's `Allow` header lists, in the same order as before.
+
+`compileRoutes` refuses an unsound table before the server binds its port, so a build that breaks a rule never starts: a route with `writesGithub` that accepts a bearer token, a write that a read token may call, a read that is not a `GET`, a route that writes to GitHub without being a write, a `match` that does not fit its path, or an id or a method and path listed twice.
+
+### Who may call a route
+
+Every request gets, in this order and as before, the `Host` check, the refusal of a foreign `Origin` on anything but a `GET`, and, through the proxy, the viewer's session (section 3, HTTP API and Hosting). Then the route is found (404 for no path, 405 for no method there), and then:
+
+- Without a bearer token, the entry's `page` rule, checked by the dispatcher before the handler runs, in the order the handlers once checked it themselves: the `Origin` header first (403, "missing Origin header; use the Pit View page"), then the page token (403, "missing or wrong Pit View token; reload the page"). The handler is given `actor: { kind: 'page' }`.
+- With `Authorization: Bearer <token>`, the scheme read without regard to case, the foreign-Origin refusal is left to the route. An entry with `bearer: 'none'` refuses the token with 403 before anything else, whatever else the request carries, the page token included, and its message says whether that is because the route writes to GitHub. Otherwise the token is checked against `tokens.json`: one Pit View does not know, an empty one included, is 401 with `WWW-Authenticate: Bearer`, and so is every token while the file cannot be used ("tokens.json cannot be used now; the server's log says why"). A read token on an entry with `bearer: 'write'` is 403, naming the token and its scope. A token that passes stands in for the page token and the `Origin` check, and the handler is given `actor: { kind: 'token', name, scope }`: the token's name is the actor on whatever the route writes.
+- Any other `Authorization` scheme (a proxy's Basic, for one) is ignored, as it always was.
+- A bearer token never stands in for the viewer's session through the proxy: a proxied request needs the session whether or not it carries one.
+- A page in another site cannot use a token it does not hold, and one that holds a token still cannot send it from a browser: `Authorization` makes the request need a CORS preflight, and the server answers no `OPTIONS`.
+
+In this build the entries with `bearer: 'read'` are the reads under `/api/` (the event stream included) and the two routes below; every write is `bearer: 'none'`, so every write stays the page's. The static fallback is `bearer: 'none'` too, though it is a read: every page carries this start's page token, so a page served to a bearer token would hand it every page-only write, merges included. A later task opens a route to write tokens by setting its `bearer` to `write` in the table, which the table's rules refuse on any route with `writesGithub`; the mechanism is tested on a route the test server alone adds (`extraRoutes` in `ServerOptions`, which nothing but a test sets).
+
+### The audit
+
+A route writes to GitHub when it, or anything it starts, can write there: a merge, a post, a close, marking ready, a review request, a push, or a run or a tick that may post. Every such route takes no token of either scope. The routes that are not a `GET`, as classified:
+
+| Method and path | Writes to GitHub | Why |
+| --- | --- | --- |
+| `POST /api/clients/{id}` | No | A page's state, held in memory. |
+| `POST /api/refresh` | No | A refresh cycle reads GitHub. |
+| `POST /api/prs/new` | No | Get new reads GitHub. |
+| `POST /api/prs/{number}/refresh` | No | One PR's read. |
+| `POST /api/prs/{number}/actions` | Yes | Merge, mark ready, convert to draft, request a review, and close write; Update and Resolve conflicts start a session that pushes. |
+| `POST /api/prs/{number}/runs` | Yes | A review may post, and a Fix session pushes. |
+| `POST /api/runs/{id}/stop` | No | Stops a local process or takes a run out of the queue. |
+| `POST /api/runs/{id}/reread` | No | Reads a run's result again; it posts nothing. |
+| `POST /api/runs/{id}/post` | Yes | Posts a report. |
+| `POST /api/sweeps` | Yes | A sweep may post reviews. |
+| `POST /api/sweeps/{id}/stop` | No | As a run's stop. |
+| `POST /api/sweeps/{id}/post` | Yes | Posts a report. |
+| `POST /api/auto-review/run` | Yes | A tick's runs post when auto-review's posting is on. |
+| `PUT /api/config` | Yes | A save can turn on auto-review and its posting. |
+| `POST /auth/sign-out` | No | Ends the sessions; asks GitHub nothing. |
+
+`GET /auth/callback` is a `GET` that is a write (it makes a session) and asks GitHub for a token and a login, writing nothing there.
+
+### The catalog and the front door
+
+- `GET /api/routes` answers `{ "routes": [ { "method", "path", "match", "description", "scope", "writesGithub", "bearer", "page" } ] }`, with `proxyOnly: true` on sign-in's routes, made from the table the server dispatches from (`catalogOf`), never written by hand.
+- `GET /api` answers `{ "name": "Pit View", "description", "version", "catalog": "/api/routes", "authentication": { "page", "bearer", "github", "proxy" } }`: what Pit View is, where the catalog is, how a page and a bearer token authenticate, that no token is accepted on a route that writes to GitHub, and that the proxy still needs the session. `version` is `package.json`'s.
+- Both are reads that a page or any bearer token may call, and with no credentials both answer as every other read does.
+
+### Tokens
+
+- `tokens.json` lives in the instance's config folder beside `oauth.json` (`~/.config/pit-view/` for the app, `~/.config/pit-view-dev/` for dev) and holds a list of `{ "name", "scope", "sha256", "createdAt" }`: the name (1 to 64 letters, digits, `.`, `_`, and `-`), `read` or `write`, the token's SHA-256 as 64 lowercase hex characters, and when it was made. It never holds a token.
+- It is read through `readGuarded`, the open `oauth.json` uses (section 3, Hosting): without following a symbolic link, and only when it is the owner's own plain file with no permission bit beyond 0600. A missing file means no tokens, and every bearer token is unknown. A file the guard refuses (a symbolic link, another owner, a mode wider than 0600, a folder), one that is not JSON, and one with any bad entry (an unknown key, a bad name, an unknown scope, a bad hash or time, a name repeated in any case, or a token repeated) is refused whole: every bearer token is 401, and the server logs one line, `tokens: every bearer token is refused: <why>`, naming the file with `~` and never its contents, when the reason changes, and `tokens: <file> can be used again` once it can.
+- It is looked at only when a request carries a bearer token: one `lstat` per such request, and a read only when the file's device, inode, size, mode, modification time, or change time differ from the last read, so a token added, a token removed, or a `chmod` takes effect at the next request without a restart. A change within the clock's resolution that keeps the size the same would be missed until the next one; the file is written whole by `pnpm token:new`, so in practice it is not.
+- A presented token is hashed with SHA-256 and compared with every entry's hash in constant time, every entry visited whether or not one matched. Tokens are 32 random bytes, so a plain hash is enough and no salt or slow hash is needed. No token is logged, echoed in an answer, or stored, and an error names a token only by its entry's name.
+- `pnpm token:new <name> <scope>` (`src/token-new.ts`) makes one: `pv_` and 32 random bytes as base64url, printed once on stdout and nothing else there, while stderr says where its hash went and that it will not be shown again. It follows `PIT_VIEW_INSTANCE` as the server does (`PIT_VIEW_INSTANCE=dev pnpm token:new ...` for dev), creates the config folder with mode 0700 when it is missing, and writes the whole file through a new temp file of mode 0600 in the same folder, synced and renamed into place. It refuses, writing nothing, a name already in the file in any case and a `tokens.json` the guarded read refuses (exit 1), and a bad name, a scope other than `read` or `write`, or the wrong number of arguments (exit 2). Removing a token is editing the file by hand; the server sees the change at the next request.
+
+### What is not covered
+
+- No route accepts a write token yet; the routes that will (work items, sessions, intake, and usage) are later tasks', each registered in this table.
+- A bearer token is not a way in through the proxy. Whether an agent off this machine may call the API with a token alone is not decided.
+- Tokens do not expire and are not rate-limited. Two `pnpm token:new` runs at the same moment can lose one of the two entries.
+- Nothing records the actor yet, since nothing writes with a bearer token.

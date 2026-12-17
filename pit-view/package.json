@@ -13,6 +13,7 @@
     "dev": "PIT_VIEW_INSTANCE=dev node src/server.ts",
     "test": "node --test \"test/**/*.test.ts\"",
     "check": "tsc --noEmit",
+    "token:new": "node src/token-new.ts",
     "service:install": "node scripts/service.ts install",
     "service:uninstall": "node scripts/service.ts uninstall",
     "service:status": "node scripts/service.ts status",
