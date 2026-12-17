@@ -3,7 +3,8 @@
 // fetched for it, and the drawer's own confirmation state; drawer.ts turns the model into
 // elements. Nothing here reads the DOM or the clock: every time is passed in
 import type { ClosedRow, LastReadings, OpenRow, ReviewerState } from '../src/derive.ts'
-import type { RunModels } from '../src/models.ts'
+import type { RecordedRole, RunModels } from '../src/models.ts'
+import type { ConsolidationRecord, Disposition } from '../src/tandem.ts'
 import type { ReportListing } from '../src/reports.ts'
 import { actionConfirmModel, actionOffers } from './actionsview.ts'
 import type { ActionConfirm, ActionConfirmModel, ActionOffer, PersonChoice } from './actionsview.ts'
@@ -330,20 +331,74 @@ const capitalized = (word: string): string => `${word.slice(0, 1).toUpperCase()}
 // where a role's model came from, for a run whose start read a slot; a run recorded before the source was, and a start that reads no slot, has none
 const choiceWords: Readonly<Record<string, string>> = { slot: 'from its slot', override: 'a per-run override', fallback: 'the fallback in the agent settings', launcher: 'the tandem launcher\'s default' }
 
+// how a review in tandem's role ended, in words, for each outcome the conductor records but done
+const roleOutcomeWords: Readonly<Record<string, string>> = { failed: 'failed', timedOut: 'timed out', stalled: 'stalled', invalidDraft: 'left a draft that failed its checks', unavailable: 'could not start' }
+
+// a role the conductor recorded carries its attempt; a role recorded before the conductor does not
+const conducted = (models: RunModels): boolean => models.roles.some((role) => role.attempt !== undefined)
+
+const roleName = (role: RecordedRole): string => role.id ?? role.model ?? 'Codex default'
+
+// a conductor role's label: Reviewer 1, Reviewer 2 fallback, or Consolidator
+const roleLabel = (role: RecordedRole): string => role.role === 'reviewer' && typeof role.slot === 'number' ? `Reviewer ${role.slot}${role.fallback ? ' fallback' : ''}` : capitalized(role.role)
+
+// why a degraded review's missing reviewer is missing: each of its attempts and how it ended
+const missingWhy = (attempts: readonly RecordedRole[]): string =>
+  attempts.map((role) => `${role.fallback ? 'the fallback ' : ''}${roleName(role)} ${roleOutcomeWords[role.outcome ?? ''] ?? role.outcome ?? 'did not finish'}`).join(', then ')
+
 // a response from before the field existed lacks it entirely, which reads the same as null
 export const modelsLine = (models: RunModels | null | undefined): ModelsLine => {
   if (models == null) return { term: 'Models', text: 'not recorded', flags: [] }
+  const notices = models.roles.flatMap((role) => typeof role.notice === 'string' && role.notice !== '' ? [role.notice] : [])
+  if (conducted(models)) {
+    const text = models.roles.map((role) => {
+      const from = role.choice === undefined ? undefined : choiceWords[role.choice]
+      const ended = role.outcome === null || role.outcome === 'done' ? '' : `, ${roleOutcomeWords[role.outcome] ?? role.outcome}`
+      return `${roleLabel(role)}: ${roleName(role)} (${modelRunnerLabels[role.runner] ?? role.runner}${from === undefined ? '' : `, ${from}`})${ended}`
+    }).join(' · ')
+    const reviewers = models.roles.filter((role) => role.role === 'reviewer' && typeof role.slot === 'number')
+    const slots = [...new Set(reviewers.map((role) => role.slot as number))]
+    const missing = slots.filter((slot) => !reviewers.some((role) => role.slot === slot && role.outcome === 'done'))
+    const flags = [
+      ...notices,
+      ...reviewers.filter((role) => role.fallback).map((role) => `The pinned fallback, ${roleName(role)}, ${role.outcome === 'done' ? 'stood in' : 'was tried'} for Reviewer ${role.slot}.`),
+      ...(models.degraded ? [`Degraded: a single-model review. ${missing.map((slot) => `Reviewer ${slot} is missing: ${missingWhy(reviewers.filter((role) => role.slot === slot))}.`).join(' ')} A degraded review is never posted.`] : []),
+    ]
+    return { term: 'Models', text, flags }
+  }
   const text = models.roles.map((role) => {
-    const name = role.id ?? role.model ?? 'Codex default'
     const from = role.choice === undefined ? undefined : choiceWords[role.choice]
-    return `${capitalized(role.role)}: ${name} (${modelRunnerLabels[role.runner] ?? role.runner}${from === undefined ? '' : `, ${from}`})${role.outcome === null ? '' : `, ${role.outcome}`}`
+    return `${capitalized(role.role)}: ${roleName(role)} (${modelRunnerLabels[role.runner] ?? role.runner}${from === undefined ? '' : `, ${from}`})${role.outcome === null ? '' : `, ${role.outcome}`}`
   }).join(' · ')
   const flags = [
-    ...models.roles.flatMap((role) => typeof role.notice === 'string' && role.notice !== '' ? [role.notice] : []),
+    ...notices,
     ...models.roles.filter((role) => role.fallback).map((role) => `The pinned fallback replaced the ${role.role}.`),
     ...(models.degraded ? ['Degraded: the review ended on one surviving draft, so it was not posted.'] : []),
   ]
   return { term: 'Models', text, flags }
+}
+
+// the consolidation record of a review in tandem (section 8 of DESIGN.md, Drawer): a line per reviewer slot saying how many findings it raised and what became of them, and a line for each finding dropped or given another priority, with the code that refutes it or why Pit View put its priority back. Null when the run has no record, so nothing is shown
+export type RecordView = { summary: string[], details: string[] }
+
+const dispositionOrder: readonly Disposition[] = ['kept', 'merged', 'dropped', 'reranked']
+
+export const recordView = (record: ConsolidationRecord | null | undefined): RecordView | null => {
+  if (record == null) return null
+  const slots = [...new Set(record.findings.map((finding) => finding.slot))].sort((a, b) => a - b)
+  const summary = slots.map((slot) => {
+    const raised = record.findings.filter((finding) => finding.slot === slot)
+    const counts = dispositionOrder.map((disposition) => [disposition, raised.filter((finding) => finding.disposition === disposition).length] as const).filter(([, count]) => count > 0)
+    const only = counts.length === 1 ? counts[0]![0] : null
+    const fate = only === null ? `: ${counts.map(([disposition, count]) => `${count} ${disposition}`).join(', ')}` : raised.length === 1 ? `, ${only}` : raised.length === 2 ? `, both ${only}` : `, all ${only}`
+    return `Reviewer ${slot} raised ${raised.length}${fate}`
+  })
+  const details = record.findings.filter((finding) => finding.disposition === 'dropped' || finding.disposition === 'reranked').map((finding) => {
+    const moved = finding.disposition === 'dropped' ? `${finding.original} dropped` : `${finding.original} to ${finding.final}`
+    const why = finding.restored === true ? 'its priority was put back, since the consolidator lowered it with no refutation.' : finding.refutation === null ? 'no refutation given.' : `${finding.refutation.file}:${finding.refutation.line}, ${finding.refutation.reason}`
+    return `Reviewer ${finding.slot}, ${moved}, "${finding.summary}": ${why}`
+  })
+  return { summary, details }
 }
 
 // the five-step bar
@@ -587,14 +642,15 @@ export const storedAskModel = (row: Pick<OpenRow, 'number' | 'title'>, cell: Age
   }
 }
 
-export type WaitingModel = { question: string, resume: string | null, copyName: string, extra: ExtraLine[], models: ModelsLine, jumped: string | null }
+export type WaitingModel = { question: string, resume: string | null, copyName: string, extra: ExtraLine[], models: ModelsLine, record: RecordView | null, jumped: string | null }
 
-export const waitingModel = (cell: AgentCell, number: number): WaitingModel => ({
+export const waitingModel = (cell: AgentCell, number: number, record: ConsolidationRecord | null = null): WaitingModel => ({
   question: cell.question ?? 'The run stopped to ask a question but did not record it. Open its session to see it.',
   resume: cell.resume,
   copyName: `Copy resume command for #${number}`,
   extra: extraLines(cell.extraInstructions),
   models: modelsLine(cell.recorded),
+  record: recordView(record),
   jumped: jumpedLine(cell.jumped),
 })
 
@@ -628,7 +684,10 @@ const notPostedWords: Readonly<Record<string, string>> = {
   postBlocked: 'nothing: a permission check refused the post',
   ciPending: 'nothing: CI had not finished',
   headMoved: 'nothing: the head moved since the review',
+  degraded: 'nothing: a reviewer is missing, so the review is degraded',
 }
+
+export const notPostedText = (reason: string): string => notPostedWords[reason] ?? 'nothing'
 
 export type Fact = { label: string, value: string, href: string | null }
 
@@ -755,6 +814,10 @@ export const commitModel = (commit: string | null, repo: string | undefined, hea
 export type ResultModel = {
   extra: ExtraLine[]
   models: ModelsLine
+  // a review in tandem's consolidation record; null when the run has none
+  record: RecordView | null
+  // Retry on a degraded review in tandem's failed reviewer; null for any other run, and on a closed PR
+  retry: RetryOffer | null
   // whether the run was started ahead of the queue, in words; null when it was not
   jumped: string | null
   text: string
@@ -860,7 +923,7 @@ const staleText = (cell: AgentCell, baseRef: string): string | null => {
   return 'The head has moved since this run, so it covers an earlier commit. Start a new review for the current one.'
 }
 
-export const resultModel = (cell: AgentCell, number: number, headOid: string, offers: readonly ActionOffer[], baseRef: string): ResultModel => ({
+export const resultModel = (cell: AgentCell, number: number, headOid: string, offers: readonly ActionOffer[], baseRef: string, record: ConsolidationRecord | null = null): ResultModel => ({
   text: cell.text ?? 'Done',
   tone: doneTone({ status: cell.status, text: cell.text }),
   runnerLabel: cell.runner === null ? 'its runner' : runnerLabels[cell.runner],
@@ -881,8 +944,30 @@ export const resultModel = (cell: AgentCell, number: number, headOid: string, of
   report: blockedReport(cell.result),
   extra: extraLines(cell.extraInstructions),
   models: modelsLine(cell.recorded),
+  record: recordView(record),
+  retry: null,
   jumped: jumpedLine(cell.jumped),
 })
+
+// Retry on the failed reviewer of a degraded review in tandem (section 8 of DESIGN.md, Drawer): it runs that reviewer again on the commit the review pinned and reuses the surviving draft, so it is offered only while the PR's head is still that commit, and disabled with the reason once it has moved
+export type RetryOffer = { runId: number, text: string, effect: string, disabled: string | null }
+
+export const retryOffer = (cell: AgentCell, headOid: string): RetryOffer | null => {
+  const models = cell.recorded
+  if (!cell.tandem || cell.status !== 'done' || cell.runId === null || models?.degraded !== true || !conducted(models)) return null
+  const reviewers = models.roles.filter((role) => role.role === 'reviewer' && typeof role.slot === 'number')
+  const missing = [...new Set(reviewers.map((role) => role.slot as number))].filter((slot) => !reviewers.some((role) => role.slot === slot && role.outcome === 'done'))
+  if (missing.length === 0) return null
+  const names = missing.map((slot) => `Reviewer ${slot}`).join(' and ')
+  const pinned = cell.commit
+  const moved = pinned !== null && !headOid.toLowerCase().startsWith(pinned.toLowerCase()) && !pinned.toLowerCase().startsWith(headOid.toLowerCase())
+  return {
+    runId: cell.runId,
+    text: `Retry ${names}`,
+    effect: `Runs ${names} again on ${pinned === null ? 'the pinned commit' : shortSha(pinned)}, reuses the draft that survived, and consolidates again. It counts as one review.`,
+    disabled: moved ? `The head has moved since this review, so ${names} cannot be retried on its commit; start a new review in tandem instead.` : null,
+  }
+}
 
 // which card the latest run gets
 export type CardKind = 'none' | 'queued' | 'running' | 'waiting' | 'result'
@@ -897,7 +982,7 @@ export const cardKind = (cell: AgentCell): CardKind => {
 }
 
 // previous runs: a compact line each
-export type RunRow = { id: number, label: string, runner: string, text: string, tone: Tone, startedAt: string, cost: string | null, extra: ExtraLine[], models: ModelsLine, jumped: string | null }
+export type RunRow = { id: number, label: string, runner: string, text: string, tone: Tone, startedAt: string, cost: string | null, extra: ExtraLine[], models: ModelsLine, record: RecordView | null, jumped: string | null }
 
 const failureShort: Readonly<Record<string, string>> = {
   badResult: 'bad result',
@@ -986,6 +1071,7 @@ export const runRows = (runs: readonly RunView[], shownId: number | null): RunRo
     cost: formatCost(run.costUsd),
     extra: extraLines(run.extraInstructions),
     models: modelsLine(run.models),
+    record: recordView(run.consolidation),
     jumped: jumpedLine(run.jumped),
   }))
 
@@ -1032,7 +1118,10 @@ const unpostedWords: Readonly<Record<string, string>> = {
   awaitingAnswer: 'Not posted: waiting for your answer',
   ciPending: 'Not posted: CI had not finished',
   headMoved: 'Not posted: the head moved',
+  degraded: 'Not posted: degraded, a reviewer is missing',
 }
+
+export const autoPostedText = (reason: string): string => unpostedWords[reason] ?? 'No'
 
 const autoPostedWords = (run: RunView): string => {
   if (run.status === 'queued' || run.status === 'running' || run.status === 'needsInput') return 'Not yet'
@@ -1200,6 +1289,8 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
   const startAsk = confirm?.type === 'start' && cell !== null ? startConfirmModel(row, cell, confirm.kind, confirm.runner, confirm.checkComments, confirm.extraText, confirm.extraOn, confirm.fixPrompt, confirm.model, confirm.omitStanding) : null
   const runs = input.runs
   const reports = input.reports
+  // the card's run's consolidation record, from the runs list once it has loaded
+  const record = runs.state === 'ready' && cell !== null ? runs.items.find((run) => run.id === cell.runId)?.consolidation ?? null : null
   return {
     asked,
     closed: closed === null ? null : closedModel(closed, input.runs, input.reports),
@@ -1219,8 +1310,8 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
     postAsk: act && cell !== null && card === 'result' && confirm?.type === 'post' && input.open && cell.postOffer !== null ? postAskModel(row, cell.postOffer) : null,
     storedAsk: act && cell !== null && confirm?.type === 'storedPost' ? storedAskModel(row, cell, confirm, input.open) : null,
     stopsEnabled: act && (input.open || input.runs.state === 'ready'),
-    waiting: cell !== null && card === 'waiting' ? waitingModel(cell, row.number) : null,
-    result: cell !== null && card === 'result' ? resultModel(cell, row.number, row.headOid, actionOffers(row, input.open), row.baseRef) : null,
+    waiting: cell !== null && card === 'waiting' ? waitingModel(cell, row.number, record) : null,
+    result: cell !== null && card === 'result' ? { ...resultModel(cell, row.number, row.headOid, actionOffers(row, input.open), row.baseRef, record), retry: act && input.open ? retryOffer(cell, row.headOid) : null } : null,
     runs: {
       state: runs.state,
       message: runs.state === 'error' ? runs.message : null,

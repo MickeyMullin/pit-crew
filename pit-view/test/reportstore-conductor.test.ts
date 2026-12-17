@@ -56,6 +56,7 @@ const finishConductor = async (w: World, roles: ConductorRole[], drafts: Record<
     startedAt, lastStepAt: null, step: null, stepState: null, finishedAt: null, status: 'running', result: null, note: null, costUsd: null, resume: null, models,
   }, (id) => `~/.local/state/pit-view/runs/${id}`)
   const runDir = join(w.home, '.local', 'state', 'pit-view', 'runs', String(created.id))
+  await mkdir(runDir, { recursive: true })
   for (const [folder, text] of Object.entries(drafts)) {
     await mkdir(join(runDir, 'reviewers', folder), { recursive: true })
     await writeFile(join(runDir, 'reviewers', folder, 'draft.md'), text, 'utf8')
@@ -167,6 +168,23 @@ test('the weekly sweep deletes a consolidation record with the reports of its gr
     w.cache.sweepReports(w.time.clock.now(), repo)
     assert.equal(w.store.consolidation(repo, `run-${first.id}`), null)
     assert.deepEqual(w.store.consolidation(repo, `run-${second.id}`), record)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a run\'s consolidation record is the stored one, or for a run whose reports were not stored, such as one that stopped to ask, the one its conductor.json holds; a run that is not a tandem has none', async () => {
+  const w = await world()
+  try {
+    const stored = await finishConductor(w, twoReviewers, { '1-1': reviewBody(106, branch, sha, ['P1']) }, false, record)
+    await w.store.ingestRun(stored, w.context())
+    assert.deepEqual(await w.store.runConsolidation(stored), record)
+    // a stop to ask stores no report, so its record is read from its run folder
+    const asked = await finishConductor(w, twoReviewers, {}, false, record)
+    const waiting = w.cache.updateRun(asked.id, { status: 'needsInput', result: null })
+    assert.deepEqual(w.store.list(repo, 106).filter((row) => row.runId === asked.id), [])
+    assert.deepEqual(await w.store.runConsolidation(waiting), record)
+    assert.equal(await w.store.runConsolidation({ ...waiting, args: ['106'] }), null)
   } finally {
     await w.cleanup()
   }

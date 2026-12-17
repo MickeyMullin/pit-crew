@@ -211,6 +211,16 @@ export const startRequest = (number: number, kind: StartKind, runner: RunRunner,
   },
 })
 
+// Retry on a degraded review in tandem's failed reviewer: the same review in tandem, told which run it retries, so it reuses that run's surviving draft and runs only the missing reviewer
+export const retryRequest = (number: number, runId: number, repo: string, viewer: string, token: string): RunRequest => ({
+  url: `/api/prs/${number}/runs`,
+  init: {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', [tokenHeader]: token },
+    body: JSON.stringify({ kind: 'tandem', repo, viewer, retryOf: runId }),
+  },
+})
+
 export const stopRequest = (runId: number, token: string): RunRequest => ({
   url: `/api/runs/${runId}/stop`,
   init: { method: 'POST', headers: { [tokenHeader]: token } },

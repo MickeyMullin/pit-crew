@@ -36,6 +36,8 @@ export type TandemPlanInput = {
   invocationOf: (runner: ModelRunner, spec: LaunchSpec) => Invocation
   settings: ConductorSettings
   names: ModelEntry[]
+  // for a retry of a degraded review: each surviving reviewer's draft in the run it retries, by slot
+  reuse?: Readonly<Record<number, string>>
 }
 
 // one child's launch through its runner's own command line, as a single run on that runner is started: the request is review-pr with the child's flags, and its --emit-json folder is the child's own
@@ -96,6 +98,7 @@ export const tandemPlan = (input: TandemPlanInput): TandemPlan => {
       unavailable: input.unavailable(entry),
       fallback: reviewer(index + 1, 2, input.fallback),
       fallbackUnavailable: input.unavailable(input.fallback),
+      reuse: input.reuse?.[index + 1] ?? null,
     })),
     consolidator: childLaunch(input, 'Consolidator', 'consolidator', input.consolidator, consolidatorDir, [`--consolidate=${input.runDir}`, '--no-post', ...(input.checkComments ? ['--check-comments'] : [])], instructions, input.consolidatorSession),
     poster: childLaunch(input, 'Poster', 'poster', input.consolidator, join(input.runDir, 'post'), [`--post-checked=${input.runDir}`], false, null),

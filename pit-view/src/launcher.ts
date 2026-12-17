@@ -23,7 +23,7 @@ import type { Timers } from './poller.ts'
 import { parseVerdict, prReportName, reportHash } from './reports.ts'
 import type { ReportInfo } from './reports.ts'
 import { conductorSettingsOf } from './tandem.ts'
-import type { ConductorRecord, TandemPlan } from './tandem.ts'
+import type { ConductorRecord, ConsolidationRecord, TandemPlan } from './tandem.ts'
 import { tandemPlan } from './tandemplan.ts'
 import type { PlanEntry } from './tandemplan.ts'
 import { iso } from './time.ts'
@@ -1797,7 +1797,8 @@ const updateRefusalOf = (missing: MissingCommands): Pick<AgentCell, 'updateRefus
 }
 
 // a run as the API serves it: the row, with its five step slots always present and whether it was a tandem review
-export type RunView = Omit<Run, 'steps'> & { steps: StepSlot[], tandem: boolean }
+// a review in tandem's run in the drawer's list also carries its consolidation record, which the server reads from the report store; no other view of a run does
+export type RunView = Omit<Run, 'steps'> & { steps: StepSlot[], tandem: boolean, consolidation?: ConsolidationRecord | null }
 
 export const runView = (run: Run): RunView => ({ ...withPostFate(run), steps: stepsOf(run), tandem: isTandemRun(run.args) })
 
@@ -2817,7 +2818,7 @@ export const createPostGuard = (onRelease: () => void = () => {}): PostGuard => 
 // the launcher
 
 export type LaunchErrorCode =
-  | 'noClone' | 'notAClone' | 'identityMismatch' | 'identityUnknown' | 'busy' | 'unknownRun' | 'notRunning' | 'tandemRunner' | 'fixRunner' | 'updateRunner' | 'hermesModel' | 'agyModel' | 'modelRunner' | 'notRereadable' | 'rereadRefused' | 'tandemPair' | 'notJumpable' | 'commandMissing' | 'tandemPin'
+  | 'noClone' | 'notAClone' | 'identityMismatch' | 'identityUnknown' | 'busy' | 'unknownRun' | 'notRunning' | 'tandemRunner' | 'fixRunner' | 'updateRunner' | 'hermesModel' | 'agyModel' | 'modelRunner' | 'notRereadable' | 'rereadRefused' | 'tandemPair' | 'notJumpable' | 'commandMissing' | 'tandemPin' | 'notRetryable'
 
 export class LaunchError extends Error {
   override name = 'LaunchError'
@@ -2849,6 +2850,8 @@ export type StartRequest = {
   choice?: { source: ModelSource, notice: string | null, id: string | null, provider: string, model: string | null, secondary?: SecondaryChoice, runner?: RunRunner }
   // a manual review in tandem's pinned commit: the PR's head as Pit View last fetched it, which every reviewer reviews (a scheduled run's is its headOid)
   head?: string
+  // Retry on a degraded review in tandem's failed reviewer: the run it retries, whose surviving drafts it reuses on that run's pinned commit, running only the reviewer that is missing
+  retryOf?: number
 }
 
 // the actions that start the Update session, and the label each run carries: Resolve conflicts is the same session, asked for on a conflicting PR
@@ -3905,18 +3908,56 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
 
   // a review in tandem's plan and the models it records (section 8 of DESIGN.md, Launching runs, Tandem): its reviewers are the review pair for a start by hand, its primary replaced by the start's own choice, and the Human auto-review pair for a scheduled run, on any runner; the consolidator is its slot's, and the retry the pinned fallback. Every reviewer reviews the commit the run pinned, the PR's head as Pit View last fetched it
-  const tandemLaunch = (run: T, request: StartRequest, spec: LaunchSpec, extra: ExtraInstructions | null, config: Config): { plan: TandemPlan, models: RequestModels } => {
-    const commit = (run as unknown as Partial<Run>).headOid ?? request.head ?? null
+  // why a start cannot retry the run it names, or null: it must be the same PR's review in tandem, settled done and degraded, and the PR's head must still be the commit it pinned
+  const retryProblem = (request: StartRequest): string | null => {
+    if (store.schema !== null || request.command !== 'review-pr' || !isTandemRun(request.args)) return 'Retry is offered only on a review in tandem'
+    const earlier = store.get(request.retryOf ?? 0) as Run | null
+    if (earlier === null || earlier.repo !== request.repo || earlier.number !== request.number || !isTandemRun(earlier.args)) return `run ${request.retryOf} is not a review in tandem of #${request.number}`
+    if (earlier.status !== 'done' || earlier.models?.degraded !== true) return `run ${request.retryOf} is not a degraded review, so it has no failed reviewer to retry`
+    if (request.head !== undefined && earlier.headOid !== null && request.head !== earlier.headOid) return `the head of #${request.number} has moved since run ${request.retryOf} reviewed ${earlier.headOid.slice(0, 7)}; start a new review in tandem instead`
+    return null
+  }
+
+  // what a retry takes from the run it retries, read from that run's conductor.json: its pinned commit; each reviewer slot's model, the one whose draft survived or, for the missing reviewer, the one it first ran on; and each surviving draft
+  type Retry = { commit: string, reviewers: PlanEntry[], reuse: Record<number, string> }
+  const retryFrom = async (id: number): Promise<Retry> => {
+    const earlier = store.get(id) as Run | null
+    const dir = earlier === null ? null : expandHome(earlier.dir, home)
+    const text = dir === null ? null : await ownText(join(dir, 'conductor.json'))
+    let record: ConductorRecord | null = null
+    try {
+      record = text === null ? null : JSON.parse(text) as ConductorRecord
+    } catch {
+      record = null
+    }
+    if (dir === null || record === null || record.schema !== 'pit-view/conductor@1' || !isFullSha(record.commit)) throw new LaunchError('notRetryable', `run ${id} left no conductor record to retry from`)
+    const roles = record.roles
+    const slots = [...new Set(roles.filter((role) => role.role === 'reviewer' && role.slot !== null).map((role) => role.slot as number))].sort((a, b) => a - b)
+    const reuse: Record<number, string> = {}
+    const reviewers = slots.map((slot): PlanEntry => {
+      const attempts = roles.filter((role) => role.role === 'reviewer' && role.slot === slot)
+      const done = attempts.find((role) => role.outcome === 'done')
+      if (done !== undefined) reuse[slot] = join(dir, 'reviewers', `${slot}-${done.attempt}`, 'draft.md')
+      const entry = done ?? attempts.find((role) => role.attempt === 1) ?? attempts[0]!
+      return { id: entry.id, runner: entry.runner, provider: entry.provider, model: entry.model }
+    })
+    return { commit: record.commit, reviewers, reuse }
+  }
+
+  const tandemLaunch = (run: T, request: StartRequest, spec: LaunchSpec, extra: ExtraInstructions | null, config: Config, retry: Retry | null = null): { plan: TandemPlan, models: RequestModels } => {
+    // a retry reviews the commit the review it retries pinned, and only while the PR's head is still that commit
+    if (retry !== null && request.head !== undefined && request.head !== retry.commit) throw new LaunchError('notRetryable', `the head of #${request.number} has moved since the review being retried, which pinned ${retry.commit.slice(0, 7)}; start a new review in tandem instead`)
+    const commit = retry?.commit ?? (run as unknown as Partial<Run>).headOid ?? request.head ?? null
     if (commit === null || !isFullSha(commit)) throw new LaunchError('tandemPin', `a review in tandem pins the PR's head commit, and Pit View has no head for #${request.number}; refresh, then start it again`)
     const resolved = resolveModels(config.models)
     const [primary, secondary] = run.origin === 'auto' ? resolved.slots.autoReviewHuman : resolved.slots.review
     const chosen = request.choice
     // a start by hand runs its first reviewer on what its confirmation chose: a registry entry, a model no entry lists, or Codex's own default
-    const picked: PlanEntry | null = chosen === undefined || run.origin === 'auto'
+    const picked: PlanEntry | null = chosen === undefined || run.origin === 'auto' || retry !== null
       ? null
       : resolved.registry.find((entry) => entry.id === chosen.id) ?? { id: chosen.id, runner: chosen.runner ?? request.runner ?? 'claude', provider: chosen.provider, model: chosen.model }
     const confirmed = chosen?.secondary === undefined || run.origin === 'auto' ? undefined : resolved.registry.find((entry) => entry.id === chosen.secondary?.id)
-    const reviewers = [picked ?? primary, confirmed ?? secondary]
+    const reviewers = retry?.reviewers ?? [picked ?? primary, confirmed ?? secondary]
     const known = [...resolved.registry, ...builtInRegistry]
     const number = request.number
     const plan = tandemPlan({
@@ -3941,6 +3982,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       invocationOf: (runner, built) => runners[runner].invocation(built),
       settings: conductorSettingsOf(config),
       names: [],
+      ...(retry === null ? {} : { reuse: retry.reuse }),
     })
     const roleOf = (launch: TandemPlan['consolidator'], role: 'reviewer' | 'consolidator', slot: number | null): ModelRole => ({ role, id: launch.id, runner: launch.runner, provider: launch.provider, model: launch.model, fallback: false, slot, attempt: 1 })
     const roles = [
@@ -4003,6 +4045,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       // a review in tandem runs the conductor in its place, which starts every reviewer and the consolidator on the models its plan names; the row's own runner is the consolidator's, which no command line here uses
       const tandem = store.schema === null && run.command === 'review-pr' && isTandemRun(run.args)
       const invocationOf = (built: LaunchSpec): Invocation => tandem ? conductorInvocation(built) : runners[runner].invocation(built)
+      const retry = tandem && request.retryOf !== undefined ? await retryFrom(request.retryOf) : null
       // a slot start's Claude or Codex model, chosen when it was asked for, replaces the agent settings' on the command line; a queued start keeps the choice it was confirmed with
       if (request.choice !== undefined && runner === 'claude' && request.choice.model !== null) spec = { ...spec, claudeModel: request.choice.model }
       if (request.choice !== undefined && runner === 'codex') {
@@ -4037,7 +4080,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         spec = { ...spec, args: scheduledText ? argsUnderText(run.args, extra) : run.args }
         invocation = invocationOf(spec)
         stdin = invocation.stdin
-        const planned = tandem ? tandemLaunch(run, request, spec, extra, options.config()) : null
+        const planned = tandem ? tandemLaunch(run, request, spec, extra, options.config(), retry) : null
         // the models the command line above was built from, read from the same spec, so the record cannot disagree with the run; a review in tandem's are its plan's
         models = planned !== null ? planned.models : {
           roles: [
@@ -4197,6 +4240,10 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const tandem = store.schema === null && plain.command === 'review-pr' && isTandemRun(plain.args)
     const consolidating = tandem ? resolveModels(config.models).slots.consolidator.runner : null
     const request: StartRequest = consolidating !== null && plain.runner === undefined ? { ...plain, runner: consolidating } : plain
+    if (request.retryOf !== undefined) {
+      const problem = retryProblem(request)
+      if (problem !== null) throw new LaunchError('notRetryable', problem)
+    }
     if (consolidating !== null && request.runner !== consolidating) throw new LaunchError('tandemRunner', `a review in tandem runs as its consolidator, on ${runnerWords[consolidating]}; send runner ${consolidating} or leave it out`)
     // a review the owner starts by hand may jump; a sweep is never started past the cap, and a Fix session and an Update session stand in no line, so none of the three jumps
     if (jump === true && !reviewCommands.includes(request.command)) throw new LaunchError('notJumpable', `Start immediately (jump queue) is offered only on a review, a re-review, a self-review, a tandem review, or a stack review, and ${request.command} is not one`)

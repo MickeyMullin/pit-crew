@@ -205,7 +205,8 @@ export type ChildLaunch = {
 }
 
 // one reviewer: its first launch and its one retry on the pinned fallback, each with why it cannot run now when it cannot
-export type ReviewerPlan = { slot: number, first: ChildLaunch, unavailable: string | null, fallback: ChildLaunch | null, fallbackUnavailable: string | null }
+// reuse is, for a retry of a degraded review, the draft this reviewer left in the run it retries, on the same commit: it is copied in and checked, and the reviewer is not started again unless the copy fails its checks
+export type ReviewerPlan = { slot: number, first: ChildLaunch, unavailable: string | null, fallback: ChildLaunch | null, fallbackUnavailable: string | null, reuse?: string | null }
 
 export const planSchema = 'pit-view/tandem-plan@1'
 export type TandemPlan = {
@@ -426,8 +427,19 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
   await event('resolveBase', 'done', `pinned ${plan.commit.slice(0, 7)}`)
   await event('review', 'started', `${plan.reviewers.length} reviewers`)
 
+  // a retry's surviving drafts, copied in from the run it retries once each passes its checks again
+  const reused = new Map<number, RunOutcome<ChildLaunch>>()
+  for (const reviewer of plan.reviewers) {
+    if (reviewer.reuse == null) continue
+    const text = await fs.read(reviewer.reuse)
+    if (text === null || !validateDraft(text, plan.commit).ok) continue
+    await fs.write(draftOf(reviewer.first), text)
+    reused.set(reviewer.slot, { key: `reviewer-${reviewer.slot}`, role: 'reviewer', slot: reviewer.slot, state: 'succeeded', launch: reviewer.first, attempts: [{ attempt: 1, fallback: false, end: 'succeeded', detail: 'reused from the run it retries', startedAt: null, endedAt: now() }] })
+  }
+  const running = plan.reviewers.filter((reviewer) => !reused.has(reviewer.slot))
+
   // the reviewers: a draft that exists and passes the checks bin/tandem-secondary made is a success
-  const reviewed = await runStep(plan.reviewers.map((reviewer): StepRun<ChildLaunch> => ({
+  const ran = await runStep(running.map((reviewer): StepRun<ChildLaunch> => ({
     key: `reviewer-${reviewer.slot}`,
     role: 'reviewer',
     slot: reviewer.slot,
@@ -441,6 +453,7 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
     const checked = validateDraft(text, plan.commit)
     return checked.ok ? { ok: true } : { ok: false, end: 'invalid', detail: checked.reason }
   }))
+  const reviewed = plan.reviewers.map((reviewer) => reused.get(reviewer.slot) ?? ran[running.indexOf(reviewer)]!)
   for (const [index, outcome] of reviewed.entries()) roles.push(...rolesOf(outcome, plan.reviewers[index]!, 'reviewer'))
   const surviving = reviewed.filter((outcome) => outcome.state === 'succeeded')
   const missing = reviewed.filter((outcome) => outcome.state === 'missing')

@@ -1,7 +1,7 @@
 // test/tandem-launch.test.ts
 // a review in tandem end to end with real processes: the launcher spawns the real conductor process, which spawns small fake claude and codex executables on a temp PATH as reviewers and as the consolidator. No model is ever called, and nothing reaches GitHub
 import assert from 'node:assert/strict'
-import { chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { openCache } from '../src/cache.ts'
@@ -9,7 +9,7 @@ import type { Run } from '../src/cache.ts'
 import { defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import { commandRunner, createGh } from '../src/github.ts'
-import { createLauncher, createReviewLine, procsFrom, systemFs, systemSpawn } from '../src/launcher.ts'
+import { createLauncher, createReviewLine, LaunchError, procsFrom, systemFs, systemSpawn } from '../src/launcher.ts'
 import { systemTimers } from '../src/poller.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { fakeRemotes, fixtureRunner, ok, tempDir } from './helpers.ts'
@@ -171,6 +171,40 @@ test('a reviewer that fails, and whose retry on the pinned fallback cannot run, 
     ])
     const calls = await readFile(join(h.home, 'calls.log'), 'utf8')
     assert.doesNotMatch(calls, /--post-checked/)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('Retry on a degraded review\'s failed reviewer runs only that reviewer on the same pinned commit, reuses the surviving draft, and consolidates again; a review that is not degraded, or a head that moved, is refused', { timeout: 60_000 }, async () => {
+  const h = await setup({ models: { slots: { review: ['sonnet', 'gpt-6.1-terra'] } } }, ['codex'])
+  try {
+    const degraded = await h.launcher.start({ ...tandemRequest, runner: 'claude' })
+    await h.launcher.settled(degraded.id)
+    assert.equal(h.cache.getRun(degraded.id)?.models?.degraded, true)
+    // Codex works again, and the owner retries the reviewer that failed
+    await rm(join(h.home, 'fail-codex'))
+    await writeFile(join(h.home, 'calls.log'), '')
+    const retry = await h.launcher.start({ ...tandemRequest, runner: 'claude', retryOf: degraded.id })
+    const settled = await h.launcher.settled(retry.id)
+    assert.equal(settled.status, 'done', settled.note ?? '')
+    const dir = h.runDir(retry.id)
+    const calls = (await readFile(join(h.home, 'calls.log'), 'utf8')).trim().split('\n').sort()
+    assert.deepEqual(calls.map((call) => call.replaceAll(dir, '<run>')), [
+      '$review-pr 104 --reviewer=<run>/reviewers/2-1@' + pin + ' --no-post --emit-json=<run>/reviewers/2-1',
+      '/review-pr 104 --consolidate=<run> --no-post --emit-json=<run>/consolidator',
+    ])
+    const models = h.cache.getRun(retry.id)?.models
+    assert.deepEqual(models?.roles.map((role) => [role.role, role.slot, role.attempt, role.id, role.outcome]), [
+      ['reviewer', 1, 1, 'sonnet', 'done'],
+      ['reviewer', 2, 1, 'gpt-6.1-terra', 'done'],
+      ['consolidator', null, 1, 'sonnet', 'done'],
+    ])
+    assert.equal(models?.degraded, false)
+    assert.equal(await readFile(join(dir, 'reviewers', '1-1', 'draft.md'), 'utf8'), await readFile(join(h.runDir(degraded.id), 'reviewers', '1-1', 'draft.md'), 'utf8'))
+    // a review that is not degraded has nothing to retry, and a head that moved needs a new review
+    await assert.rejects(h.launcher.start({ ...tandemRequest, runner: 'claude', retryOf: retry.id }), (error: unknown) => error instanceof LaunchError && error.code === 'notRetryable')
+    await assert.rejects(h.launcher.start({ ...tandemRequest, runner: 'claude', retryOf: degraded.id, head: 'ab'.repeat(20) }), (error: unknown) => error instanceof LaunchError && error.code === 'notRetryable')
   } finally {
     await h.cleanup()
   }

@@ -103,6 +103,8 @@ export type ReportStore = {
   list: (repo: string, number?: number) => StoredReport[]
   // the consolidation record of a review in tandem the conductor ran, by its reports' group; null when none is stored
   consolidation: (repo: string, groupId: string) => ConsolidationRecord | null
+  // a run's consolidation record: the stored one, or for a run whose reports are not stored (one that stopped to ask, say) the one its conductor.json holds; null for any other run
+  runConsolidation: (run: Run) => Promise<ConsolidationRecord | null>
 }
 
 // how the model is paid for, derived and never observed: a pure function, so a registry setting can replace it later
@@ -533,6 +535,12 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
     recordRowPost,
     list,
     consolidation,
+    runConsolidation: async (run) => {
+      if (!isTandemRun(run.args)) return null
+      const stored = consolidation(run.repo, `run-${run.id}`)
+      if (stored !== null) return stored
+      return (await readConductor(run))?.record.checked ?? null
+    },
   }
 }
 

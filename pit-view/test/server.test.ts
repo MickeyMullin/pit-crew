@@ -3310,3 +3310,19 @@ test('with the default of 300, the same reload ten minutes on does not keep the 
     await h.cleanup()
   }
 })
+
+test('a start may name retryOf, the degraded review in tandem it retries: a value that is not a run id, or one on another kind, is 400, and a run that is not a degraded review of this PR is 409, before anything runs', async () => {
+  const h = await setup({ config: { cloneDir: '~/dev/orbit' } })
+  try {
+    await filled(h)
+    const url = `${h.base}/api/prs/113/runs`
+    for (const retryOf of ['1', 0, -2, 1.5, null]) assert.equal((await send(url, 'POST', { repo: scenario.repo, kind: 'tandem', retryOf }, token(h))).status, 400, JSON.stringify(retryOf))
+    assert.equal((await send(url, 'POST', { repo: scenario.repo, kind: 'default', retryOf: 1 }, token(h))).status, 400)
+    const missing = await send(url, 'POST', { repo: scenario.repo, kind: 'tandem', retryOf: 99 }, token(h))
+    assert.equal(missing.status, 409)
+    assert.match(String(missing.body.error), /run 99 is not a review in tandem of #113/)
+    assert.equal(h.launch.children.length, 0)
+  } finally {
+    await h.cleanup()
+  }
+})

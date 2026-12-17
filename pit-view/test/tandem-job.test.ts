@@ -1,7 +1,7 @@
 // test/tandem-job.test.ts
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { builtInRegistry } from '../src/models.ts'
 import { runTandem, systemTandemFs } from '../src/tandem.ts'
@@ -312,5 +312,43 @@ test('a stalled reviewer gets a status check whose one line is the review step\'
     assert.match(check?.stdin ?? '', /working, stuck, or asking/)
   } finally {
     await w.cleanup()
+  }
+})
+
+test('a retry reuses the surviving draft of the degraded run it retries: that reviewer is not started again, its draft is copied into its own folder and checked, and only the missing reviewer runs', async () => {
+  const { dir: earlier, cleanup: removeEarlier } = await tempDir()
+  const kept = join(earlier, 'reviewers', '1-1', 'draft.md')
+  await mkdir(join(earlier, 'reviewers', '1-1'), { recursive: true })
+  await writeFile(kept, draftText([]), 'utf8')
+  const w = await world(healthy())
+  try {
+    const plan = { ...w.plan, reviewers: w.plan.reviewers.map((reviewer) => reviewer.slot === 1 ? { ...reviewer, reuse: kept } : reviewer) }
+    const end = await w.settle(runTandem(plan, w.deps))
+    assert.equal(end.status, 'done')
+    assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 2', 'Consolidator'])
+    assert.equal(await readFile(join(w.runDir, 'reviewers/1-1/draft.md'), 'utf8'), draftText([]))
+    const drafts = await w.json('drafts.json')
+    assert.deepEqual(drafts.drafts, [{ slot: 1, path: join(w.runDir, 'reviewers/1-1/draft.md') }, { slot: 2, path: join(w.runDir, 'reviewers/2-1/draft.md') }])
+    const conductor = await w.json('conductor.json')
+    assert.equal(conductor.degraded, false)
+    assert.deepEqual((conductor.roles as { slot: number | null, attempt: number, outcome: string, detail: string | null }[]).map((role) => [role.slot, role.attempt, role.outcome, role.detail]), [[1, 1, 'done', 'reused from the run it retries'], [2, 1, 'done', null], [null, 1, 'done', null]])
+  } finally {
+    await w.cleanup()
+    await removeEarlier()
+  }
+})
+
+test('a reused draft that no longer passes its checks is not trusted: that reviewer runs again as usual', async () => {
+  const { dir: earlier, cleanup: removeEarlier } = await tempDir()
+  const kept = join(earlier, 'draft.md')
+  await writeFile(kept, '# not a draft\n', 'utf8')
+  const w = await world(healthy())
+  try {
+    const plan = { ...w.plan, reviewers: w.plan.reviewers.map((reviewer) => reviewer.slot === 1 ? { ...reviewer, reuse: kept } : reviewer) }
+    await w.settle(runTandem(plan, w.deps))
+    assert.deepEqual(w.spawned.map((child) => child.label).sort(), ['Consolidator', 'Reviewer 1', 'Reviewer 2'])
+  } finally {
+    await w.cleanup()
+    await removeEarlier()
   }
 })

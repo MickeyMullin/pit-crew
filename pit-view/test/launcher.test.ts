@@ -6761,3 +6761,27 @@ test('an earlier run that has no result of its own (waiting for an answer, queue
     assert.deepEqual(model.autoRuns.find((run) => run.id === 5)?.stored?.buttons.map((button) => button.text), ['Approve', 'Comment'], status)
   }
 })
+
+test('a review in tandem\'s consolidation record, served with its run, shows in the result card and in the previous runs list, through the real derivation and the drawer\'s reader, and a run without one shows none', async () => {
+  const config = baseConfig()
+  const { pr } = await storedRow({}, { id: 5 })
+  const sha = pr.headRefOid.toLowerCase()
+  const record = { schema: 'pit-view/consolidation@1' as const, findings: [
+    { slot: 1, summary: 'Invented kept finding', original: 'P2' as const, final: 'P2' as const, disposition: 'kept' as const, mergedInto: null, refutation: null },
+    { slot: 2, summary: 'Invented dropped finding', original: 'P3' as const, final: null, disposition: 'dropped' as const, mergedInto: null, refutation: { file: 'src/invented.ts', line: 9, reason: 'The invented guard covers it.' } },
+  ] }
+  const done = (id: number, at: string) => runRow({ id, number: 106, args: ['106', '--tandem'], label: 'Tandem re-review', status: 'done', origin: 'manual', finishedAt: at, result: reviewResult({ reviewed: { kind: 'commit', sha } }) as never })
+  const latest = { ...done(9, '2026-10-26T15:00:00Z'), consolidation: record }
+  const earlier = { ...done(8, '2026-10-26T14:30:00Z'), consolidation: record }
+  const plain = done(7, '2026-10-26T14:00:00Z')
+  const history = [latest, earlier, plain]
+  const cell = agentCell(pr, config, latest, undefined, null, null, undefined, history)
+  const row = { number: 106, url: 'https://example.test/octo-example/orbit/pull/106', title: 'Invented change', author: { login: 'someone', alias: 'Someone' }, headRef: 'fix/x', baseRef: 'main', headOid: sha, headSha: sha, agent: cell } as unknown as OpenRow
+  const model = drawerModel({ row, cell, runs: { state: 'ready', items: history }, reports: { state: 'ready', items: [] }, open: true, confirm: null } as unknown as Parameters<typeof drawerModel>[0])
+  assert.deepEqual(model.result?.record?.summary, ['Reviewer 1 raised 1, kept', 'Reviewer 2 raised 1, dropped'])
+  assert.deepEqual(model.result?.record?.details, ['Reviewer 2, P3 dropped, "Invented dropped finding": src/invented.ts:9, The invented guard covers it.'])
+  assert.deepEqual(model.runs.rows.map((shown) => [shown.id, shown.record?.summary ?? null]), [[8, ['Reviewer 1 raised 1, kept', 'Reviewer 2 raised 1, dropped']], [7, null]])
+  // before the runs list loads, the card shows no record
+  const loading = drawerModel({ row, cell, runs: { state: 'loading' }, reports: { state: 'ready', items: [] }, open: true, confirm: null } as unknown as Parameters<typeof drawerModel>[0])
+  assert.equal(loading.result?.record, null)
+})
