@@ -2,7 +2,7 @@
 import type { Clock } from './config.ts'
 import type { Timers } from './poller.ts'
 
-// the generic watcher (section 8 of DESIGN.md, Launching runs, The conductor): a step of N runs, each with a role, a slot, a pinned commit, a launch, and an optional fallback launch. It uses no model of its own and knows nothing of reviews, drafts, or posting: what a launch is, how a child is spawned, how its activity is read, and how its end is judged all come from its caller, so a fix or build job can run on it too
+// the generic watcher (section 8 of DESIGN.md, Launching runs, Tandem): a step of N runs, each with a role, a slot, a pinned commit, a launch, and an optional fallback launch. It uses no model of its own and knows nothing of reviews, drafts, or posting: what a launch is, how a child is spawned, how its activity is read, and how its end is judged all come from its caller, so a fix or build job can run on it too
 
 // how a child ended: its exit code, the signal that ended it, or the error that kept it from running
 export type ChildExit = { code: number | null, signal: string | null, error: string | null }

@@ -9,7 +9,7 @@ import { systemTimers } from './poller.ts'
 import { planSchema, runTandem, systemTandemFs } from './tandem.ts'
 import type { ChildLaunch, TandemFs, TandemPlan } from './tandem.ts'
 
-// the conductor process (section 8 of DESIGN.md, Launching runs, The conductor): node src/conductmain.ts <run-dir>, spawned by the launcher in a review in tandem's place, detached in a group of its own. It reads plan.json, which the server wrote, runs the job, and exits; like src/server.ts it is the one place in its process that resolves the real clock, timers, spawn, and files. What it prints goes to the run's stream.jsonl and stderr.log, plain lines that name no model
+// the conductor process (section 8 of DESIGN.md, Launching runs, Tandem): node src/conductmain.ts <run-dir>, spawned by the launcher in a review in tandem's place, detached in a group of its own. It reads plan.json, which the server wrote, runs the job, and exits; like src/server.ts it is the one place in its process that resolves the real clock, timers, spawn, and files. What it prints goes to the run's stream.jsonl and stderr.log, plain lines that name no model
 
 // how often a Claude child's stream is read for its result event, after which its stdin is closed as a single Claude run's is
 const streamReadMs = 2_000

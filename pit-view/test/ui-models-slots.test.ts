@@ -128,7 +128,7 @@ test('the page draws the Hermes line, the fallbacks, and each slot\'s notes, and
   assert.match(card, /<legend class="group-title">Fallbacks<\/legend>/)
   assert.match(card, /<ul id="models-agent-fallbacks" class="hint mono"><\/ul>/)
   const hint = html.slice(html.indexOf('id="models-hint"'), html.indexOf('</p>', html.indexOf('id="models-hint"'))).replace(/<[^>]+>/g, '')
-  assert.match(hint, /A review, re-review, or self-review, single-runner or in tandem, takes the review pair's primary; a stack review takes the stack slot, and a sweep you start the sweep slot\./)
+  assert.match(hint, /A review, re-review, or self-review takes the review pair's primary, or in tandem both, with the consolidator slot merging; a stack review takes the stack slot, and a sweep you start the sweep slot\./)
   assert.match(hint, /A pick on the confirmation overrides it for that run/)
   assert.match(hint, /an unset or unusable slot leaves it on the fallbacks below/)
   const source = await publicFile('settings.ts')

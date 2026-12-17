@@ -800,7 +800,7 @@ export const agyInvocation = (spec: LaunchSpec): Invocation => {
   }
 }
 
-// the conductor process's entry, run with this server's own Node (section 8 of DESIGN.md, Launching runs, The conductor)
+// the conductor process's entry, run with this server's own Node (section 8 of DESIGN.md, Launching runs, Tandem)
 export const conductorFile = fileURLToPath(new URL('./conductmain.ts', import.meta.url))
 
 // a review in tandem's process: the conductor, given its run folder, where the plan is, and --no-post when the run may not post, which the spawn gate can add after the plan was written
