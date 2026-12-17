@@ -1290,7 +1290,7 @@ test('each served page carries this start\'s token in a meta tag, added at serve
   }
 })
 
-test('each served page carries the release log\'s top version in a meta tag, read once a start, and none when the log is missing or cannot be read', async () => {
+test('each served page carries the release log\'s top version and its key in meta tags, read once a start, and neither when the log is missing or cannot be read', async () => {
   const files = { 'public/index.html': page('index'), 'public/settings.html': page('settings'), 'release-log.json': serializeReleaseLog({ entries: [
     { key: 2, version: 'v 2026 Dec 15 (2)', date: '2026-12-15', branch: 'night-crew/b', tasks: [] },
     { key: 1, version: 'v 2026 Dec 15', date: '2026-12-15', branch: 'night-crew/a', tasks: [] },
@@ -1299,7 +1299,7 @@ test('each served page carries the release log\'s top version in a meta tag, rea
   try {
     for (const path of ['/', '/settings.html']) {
       const body = await (await fetch(`${h.base}${path}`)).text()
-      assert.ok(body.includes('<meta name="pit-view-version" content="v 2026 Dec 15 (2)">\n</head>'), `${path} carries the version`)
+      assert.ok(body.includes('<meta name="pit-view-version" content="v 2026 Dec 15 (2)">\n<meta name="pit-view-release" content="2">\n</head>'), `${path} carries the version and its key`)
       assert.ok(body.includes(`<meta name="pit-view-token" content="${h.server.token}">`), `${path} still carries the token`)
     }
     // a change to the file waits for the next start
@@ -1312,7 +1312,8 @@ test('each served page carries the release log\'s top version in a meta tag, rea
     const lines: string[] = []
     const broken = await setup({ files: { 'public/index.html': page('index'), ...(contents === null ? {} : { 'release-log.json': contents }) }, releaseLog: 'release-log.json', log: (line) => lines.push(line) })
     try {
-      assert.ok(!(await (await fetch(`${broken.base}/`)).text()).includes('pit-view-version'))
+      const body = await (await fetch(`${broken.base}/`)).text()
+      assert.ok(!body.includes('pit-view-version') && !body.includes('pit-view-release'))
       assert.ok(lines.some((line) => line.startsWith('version label off: ') && problem.test(line)), lines.join('\n'))
     } finally {
       await broken.cleanup()

@@ -30,14 +30,14 @@ const notes = (over: Partial<ReleaseNotes> = {}): ReleaseNotes => ({
 let imports = 0
 
 // loads the page's markup into the fake document and runs its module once, against a fetch that answers the notes given
-const openPage = async (body: unknown, status = 200): Promise<{ byId: (id: string) => FakeElement, asked: string[], restore: () => void }> => {
+const openPage = async (body: unknown, status = 200, hash = ''): Promise<{ byId: (id: string) => FakeElement, asked: string[], restore: () => void }> => {
   const asked: string[] = []
   const fake = installFakeBrowser((async (input: string) => {
     const url = String(input)
     asked.push(url)
     if (url === '/api/release-notes') return answer(status, body)
     return answer(404, {})
-  }) as typeof fetch)
+  }) as typeof fetch, hash)
   fake.document.loadPage(pageHtml)
   imports += 1
   const target = new URL('../public/releasenotes.ts', import.meta.url)
@@ -128,4 +128,33 @@ test('the page has the Settings page\'s header, with the version label linking h
   assert.match(pageHtml, /<script type="module" src="\/releasenotes\.ts"><\/script>/)
   assert.match(pageHtml, /<a class="back-link" href="\/">/)
   assert.match(pageHtml, /<main id="main" class="release-notes">\n\s*<p id="load-state" class="load-state" role="status">Loading the release notes…<\/p>\n\s*<div id="releases" class="releases" hidden><\/div>\n<\/main>/)
+})
+
+test('opened at a release\'s card, as the header\'s version label opens it, the page scrolls to that card once the cards are in, a day\'s second entry to its own', async () => {
+  const scrolled = (page: Awaited<ReturnType<typeof openPage>>): Record<string, number> =>
+    Object.fromEntries(page.byId('releases').querySelectorAll('.release-card').map((card) => [card.id, card.scrolled.length]))
+  const second = await openPage(notes(), 200, '#release-2')
+  try {
+    assert.deepEqual(scrolled(second), { 'release-3': 0, 'release-2': 1, 'release-1': 0 })
+    assert.deepEqual(second.byId('release-2').scrolled, [{ block: 'start' }])
+    assert.equal(second.byId('release-2').querySelector('.release-title')?.textContent, 'v 2026 Dec 15 (2)')
+  } finally {
+    second.restore()
+  }
+  const first = await openPage(notes(), 200, '#release-1')
+  try {
+    assert.deepEqual(scrolled(first), { 'release-3': 0, 'release-2': 0, 'release-1': 1 })
+  } finally {
+    first.restore()
+  }
+  // no hash, a hash that names no card, or another element's id scrolls nothing
+  for (const hash of ['', '#release-9', '#main']) {
+    const page = await openPage(notes(), 200, hash)
+    try {
+      assert.deepEqual(scrolled(page), { 'release-3': 0, 'release-2': 0, 'release-1': 0 }, hash)
+      assert.deepEqual(page.byId('main').scrolled, [], hash)
+    } finally {
+      page.restore()
+    }
+  }
 })

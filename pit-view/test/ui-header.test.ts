@@ -11,7 +11,7 @@ import type { Sync } from '../src/poller.ts'
 import { accountLabel, createAccountMenu } from '../public/accountmenu.ts'
 import { popoverModel, robotState } from '../public/autoreviewbar.ts'
 import { setTimeFormat } from '../public/format.ts'
-import { runningVersion, showSignOut, showVersion } from '../public/instance.ts'
+import { releaseAnchor, releaseNotesHref, runningReleaseKey, runningVersion, showSignOut, showVersion } from '../public/instance.ts'
 import { drawSyncStatus } from '../public/render.ts'
 import { syncStatus } from '../public/status.ts'
 import { installFakeBrowser } from './fake-dom.ts'
@@ -480,18 +480,34 @@ test('the version label is smaller than the repository name and in the secondary
   assert.doesNotMatch(label, /margin/)
 })
 
-test('the label shows the version the server wrote into the page, with a tooltip that says it opens the release notes, and stays hidden without one', () => {
-  const label = { hidden: true, title: '', textContent: '' }
-  const doc = (content: string | null) => ({
-    querySelector: (selector: string) => selector === 'meta[name="pit-view-version"]' && content !== null ? { getAttribute: (name: string) => name === 'content' ? content : null } : null,
+test('the label shows the version the server wrote into the page, links to that release\'s own card on the release notes page, with a tooltip that says it opens the release notes, and stays hidden without one', () => {
+  const label = { hidden: true, title: '', textContent: '', href: '/release-notes.html', setAttribute(name: string, value: string) { if (name === 'href') this.href = value } }
+  const doc = (content: string | null, key: string | null = null) => ({
+    querySelector: (selector: string) => {
+      const value = selector === 'meta[name="pit-view-version"]' ? content : selector === 'meta[name="pit-view-release"]' ? key : null
+      return value === null ? null : { getAttribute: (name: string) => name === 'content' ? value : null }
+    },
     getElementById: (id: string) => id === 'version' ? label : null,
   }) as unknown as Document
+  const shown = () => ({ hidden: label.hidden, title: label.title, textContent: label.textContent, href: label.href })
   assert.equal(runningVersion(doc(null)), null)
   showVersion(doc(null))
-  assert.deepEqual(label, { hidden: true, title: '', textContent: '' })
+  assert.deepEqual(shown(), { hidden: true, title: '', textContent: '', href: '/release-notes.html' })
   showVersion(doc(''))
   assert.equal(label.hidden, true)
   assert.equal(runningVersion(doc('v 2026 Dec 15 (2)')), 'v 2026 Dec 15 (2)')
-  showVersion(doc('v 2026 Dec 15 (2)'))
-  assert.deepEqual(label, { hidden: false, title: 'Pit View v 2026 Dec 15 (2), the release this server is running. Open the release notes', textContent: 'v 2026 Dec 15 (2)' })
+  // the day's second entry links to its own card, by its key, not to the day's first
+  showVersion(doc('v 2026 Dec 15 (2)', '2'))
+  assert.deepEqual(shown(), { hidden: false, title: 'Pit View v 2026 Dec 15 (2), the release this server is running. Open the release notes', textContent: 'v 2026 Dec 15 (2)', href: '/release-notes.html#release-2' })
+  showVersion(doc('v 2026 Dec 15', '1'))
+  assert.equal(label.href, '/release-notes.html#release-1')
+  // without a usable key it opens the page at its top
+  for (const key of [null, '', '0', '-1', '2x', '1.5', '#release-1']) {
+    assert.equal(runningReleaseKey(doc('v 2026 Dec 15', key)), null, String(key))
+    showVersion(doc('v 2026 Dec 15', key))
+    assert.equal(label.href, '/release-notes.html', String(key))
+  }
+  assert.equal(runningReleaseKey(doc('v 2026 Dec 15', '12')), 12)
+  assert.equal(releaseNotesHref(12), '/release-notes.html#release-12')
+  assert.equal(releaseAnchor(12), 'release-12')
 })

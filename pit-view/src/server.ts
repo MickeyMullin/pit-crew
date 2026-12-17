@@ -277,6 +277,9 @@ export const signedInMeta = 'pit-view-signed-in'
 // the release this start is running, the top entry of the committed release log, for the header's version label
 export const versionMeta = 'pit-view-version'
 
+// that release's key, so the label links to its own card on the release notes page (`#release-<key>`), the second entry of a day included
+export const releaseKeyMeta = 'pit-view-release'
+
 // the sign-in pages are the server's own: no script, no outside request, no token, and no referrer, since the callback's address holds GitHub's code
 const authPage = (res: ServerResponse, status: number, title: string, message: string, { cookies = [], refresh = false, signInLink = true }: { cookies?: string[], refresh?: boolean, signInLink?: boolean } = {}): void => {
   const html = [
@@ -431,7 +434,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // read once a start: a deploy restarts the server, so a running server's release never changes; a log that cannot be read leaves the label off
   const running = options.releaseLogPath === undefined ? { release: null, problem: null } : await readRunningRelease(options.releaseLogPath)
   if (running.problem !== null) log(`version label off: ${options.releaseLogPath}: ${running.problem}`)
-  const release = { version: running.release?.version ?? null }
+  const release = running.release
   const token = options.token ?? randomBytes(32).toString('base64url')
   const keepaliveMs = options.keepaliveMs ?? 30_000
   const publicDir = resolve(options.publicDir)
@@ -1330,7 +1333,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (extension === '.html') {
       // through the proxy a page is served only to a session, so the token reaches signed-in pages alone
       const tokened = injectToken(await readFile(file, 'utf8'), token)
-      const page = release.version === null ? tokened : injectMeta(tokened, versionMeta, release.version)
+      const page = release === null ? tokened : injectMeta(injectMeta(tokened, versionMeta, release.version), releaseKeyMeta, String(release.key))
       body = signedIn === null ? page : injectMeta(page, signedInMeta, signedIn)
     } else if (extension === '.ts') {
       const hit = stripped.get(file)

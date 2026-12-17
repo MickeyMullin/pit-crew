@@ -6,6 +6,7 @@
 // https URL
 import type { ReleaseEntry, ReleaseTask } from '../src/releaselog.ts'
 import { h, newTab } from './dom.ts'
+import { releaseAnchor } from './instance.ts'
 import { safeHref } from './safeurl.ts'
 
 export type ReleaseNotes = {
@@ -50,7 +51,7 @@ const taskItem = (task: ReleaseTask, dispatchUrl: string | null): HTMLElement =>
 export const releaseCard = (entry: ReleaseEntry, notes: Pick<ReleaseNotes, 'running' | 'dispatchUrl'>): HTMLElement => {
   const running = isRunning(entry, notes.running)
   const titleId = `release-${entry.key}-title`
-  return h('section', { class: running ? 'release-card release-running' : 'release-card', id: `release-${entry.key}`, 'aria-labelledby': titleId },
+  return h('section', { class: running ? 'release-card release-running' : 'release-card', id: releaseAnchor(entry.key), 'aria-labelledby': titleId },
     h('div', { class: 'release-head' },
       h('h2', { class: 'release-title', id: titleId }, entry.version),
       running ? h('span', { class: 'release-badge', title: 'The release this server is running' }, 'Running') : null,

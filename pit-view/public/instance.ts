@@ -47,12 +47,26 @@ export const showSignOut = (doc: Document): void => {
 export const runningVersion = (doc: Document): string | null =>
   doc.querySelector('meta[name="pit-view-version"]')?.getAttribute('content') ?? null
 
-// the header's version label, beside the repository's name on the dashboard and the title on Settings and the release notes page; a link to the release notes, it stays hidden without a version
+// that release's key, from <meta name="pit-view-release">, which the server writes beside the version; null without one or when it is not a whole number above 0
+export const runningReleaseKey = (doc: Document): number | null => {
+  const content = doc.querySelector('meta[name="pit-view-release"]')?.getAttribute('content') ?? ''
+  return /^[1-9]\d*$/.test(content) ? Number(content) : null
+}
+
+// a release's card on the release notes page, by its key rather than its version, so a day's second entry is told from its first
+export const releaseAnchor = (key: number): string => `release-${key}`
+
+// the release notes page at a release's card, or the page's top without a key
+export const releaseNotesHref = (key: number | null): string =>
+  key === null ? '/release-notes.html' : `/release-notes.html#${releaseAnchor(key)}`
+
+// the header's version label, beside the repository's name on the dashboard and the title on Settings and the release notes page; a link to the running release's card on the release notes page, it stays hidden without a version
 export const showVersion = (doc: Document): void => {
   const version = runningVersion(doc)
   const label = doc.getElementById('version')
   if (label === null || version === null || version === '') return
   label.textContent = version
+  label.setAttribute('href', releaseNotesHref(runningReleaseKey(doc)))
   label.title = `Pit View ${version}, the release this server is running. Open the release notes`
   label.hidden = false
 }
