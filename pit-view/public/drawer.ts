@@ -210,6 +210,20 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       h('span', { id: 'drawer-comments-detail', class: 'muted confirm-detail' }, check.detail))
   }
 
+  // a start that would resume an earlier session: the line that names the session and the run, and the box that starts it fresh instead, a choice for this one start that is never remembered. Ticking it only repaints the command, the model, the post line, and this line, as the Comments box does
+  const freshBlock = (session: string, box: NonNullable<StartConfirmModel['freshBox']>): HTMLElement => {
+    const input = h('input', { type: 'checkbox', name: 'drawer-fresh-session', 'data-focus-key': 'confirm-fresh-session', 'aria-describedby': 'drawer-fresh-session-detail', checked: box.checked })
+    input.addEventListener('change', () => {
+      if (confirm?.type !== 'start') return
+      confirm = { ...confirm, freshSession: input.checked }
+      paintConfirm()
+    })
+    return h('span', {},
+      h('span', { class: 'confirm-detail', 'data-confirm': 'session' }, session),
+      h('label', { class: 'confirm-runner' }, input, box.label),
+      h('span', { id: 'drawer-fresh-session-detail', class: 'muted confirm-detail' }, box.detail))
+  }
+
   // a review's standing instructions: the note that they are set, their text as written, and the checkbox that leaves them out of this start alone. Ticking it only repaints the command, as the Comments box does
   const standingBlock = (standing: NonNullable<StartConfirmModel['standing']>): HTMLElement => {
     const omit = h('input', { type: 'checkbox', name: 'drawer-standing-omit', 'data-focus-key': 'confirm-standing-omit', 'aria-describedby': 'drawer-standing-detail', checked: standing.omit.checked })
@@ -257,6 +271,13 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const jumpedDetail = (line: string | null): HTMLElement | null =>
     line === null ? null : h('p', { class: 'drawer-extra', 'data-jumped': '' }, line)
 
+  // the line that says how a run's session started; nothing for a run that recorded none
+  const sessionDetail = (line: string | null): HTMLElement | null =>
+    line === null ? null : h('p', { class: 'drawer-extra', 'data-session-start': '' }, line)
+
+  const sessionParts = (line: string | null): Part[] =>
+    line === null ? [] : [{ key: 'session', sig: line, build: () => sessionDetail(line) as HTMLElement }]
+
   const jumpedParts = (line: string | null): Part[] =>
     line === null ? [] : [{ key: 'jumped', sig: line, build: () => jumpedDetail(line) as HTMLElement }]
 
@@ -294,7 +315,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       render()
     })
     const modelFact: Node = ask.secondary === null ? h('span', { 'data-confirm': 'model' }, ask.model) : h('span', {}, h('span', { 'data-confirm': 'model' }, ask.model), h('br'), h('span', { 'data-confirm': 'secondary' }, ask.secondary))
-    const list = facts([['Command', command], ['Runner', runner], ['Model', modelFact], ...(picker === null ? [] : [['Pick a model', picker] as [string, Node]]), ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.standing === null ? [] : [[ask.standing.label, standingBlock(ask.standing)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
+    const list = facts([['Command', command], ['Runner', runner], ['Model', modelFact], ...(picker === null ? [] : [['Pick a model', picker] as [string, Node]]), ...(ask.freshBox === null || ask.session === null ? [] : [['Session', freshBlock(ask.session, ask.freshBox)] as [string, Node]]), ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.standing === null ? [] : [[ask.standing.label, standingBlock(ask.standing)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
     list.querySelector('dt:nth-of-type(2)')?.setAttribute('id', 'drawer-runner-term')
     // a start that pushes is told apart from a review's by its caution treatment, a plain line
     // about the push, and a Start that names the session
@@ -431,6 +452,14 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     }
     const modelPicker = root.querySelector<HTMLSelectElement>('#drawer-model')
     if (modelPicker !== null && model?.confirm != null && modelPicker.value !== model.confirm.pick) modelPicker.value = model.confirm.pick
+    const session = root.querySelector<HTMLElement>('[data-confirm="session"]')
+    if (session !== null && model?.confirm?.session != null) setText(session, model.confirm.session)
+    const freshBox = root.querySelector<HTMLInputElement>('input[name="drawer-fresh-session"]')
+    if (freshBox !== null) {
+      const wanted = model?.confirm?.freshBox?.checked === true
+      if (freshBox.checked !== wanted) freshBox.checked = wanted
+      freshBox.disabled = busy
+    }
     const comments = root.querySelector<HTMLInputElement>('input[name="drawer-comments"]')
     if (comments !== null) {
       const wanted = model?.confirm?.commentsCheck?.checked === true
@@ -643,7 +672,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     busy = true
     error = ''
     paintConfirm()
-    const answer = await sendRun(startRequest(n, asked.kind, sent.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt, sent.model, standingInstructionsSent(asked, option)))
+    const answer = await sendRun(startRequest(n, asked.kind, sent.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt, sent.model, standingInstructionsSent(asked, option), asked.freshSession === true && option.resumable !== undefined))
     busy = false
     if (n !== number) return
     if (answer.ok) {
@@ -919,7 +948,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           build: () => h('p', { class: 'drawer-run-note' }, h('span', { class: 'drawer-label' }, `${note.label}: `), note.note),
         })
       }
-      parts.push(...jumpedParts(running.jumped), ...extraParts(running.extra), ...modelsParts(running.models))
+      parts.push(...jumpedParts(running.jumped), ...extraParts(running.extra), ...modelsParts(running.models), ...sessionParts(running.session))
       parts.push({
         key: 'actions',
         sig: JSON.stringify([stopConfirmAsk ? ['confirm', model.stop] : settling ? 'settling' : 'buttons', cell.runId, model.stopsEnabled]),
@@ -1032,6 +1061,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         waiting === null ? null : jumpedDetail(waiting.jumped),
         waiting === null ? null : extraDetail(waiting.extra),
         waiting === null ? null : modelsDetail(waiting.models),
+        waiting === null ? null : sessionDetail(waiting.session),
         waiting === null ? null : resumeBlock(waiting.resume, waiting.copyName, n),
         rereadBlock(model))
     },
@@ -1093,6 +1123,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         jumpedDetail(result.jumped),
         extraDetail(result.extra),
         modelsDetail(result.models),
+        sessionDetail(result.session),
         result.notPosted === null ? null : h('p', { class: 'drawer-notice', 'data-post-not-made': '' }, result.notPosted),
         result.byHand === null ? null : h('p', { class: 'drawer-note', 'data-by-hand': '' }, result.byHand),
         result.stale === null ? null : h('p', { class: 'drawer-note' }, result.stale),
@@ -1158,7 +1189,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
             `${row.runner} · `, ageSpan(row.startedAt, 'started ', options.nowMs()), row.cost === null ? '' : ` · ${row.cost}`),
           jumpedDetail(row.jumped),
           extraDetail(row.extra),
-          modelsDetail(row.models))))),
+          modelsDetail(row.models),
+          sessionDetail(row.session))))),
   })
 
   // the PR's auto-review runs (section 10, In the UI), under their own heading and only when there are some; each time is an age that moves in place
@@ -1192,6 +1224,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
             tag(row.text, row.tone)),
           h('span', { class: 'drawer-item-meta' }, row.sha === null ? '' : `${row.sha} · `, row.posted),
           row.why === null ? null : h('span', { class: 'drawer-item-meta' }, row.why),
+          sessionDetail(row.session),
           h('span', { class: 'drawer-item-meta' },
             row.queuedAt === null ? null : ageSpan(row.queuedAt, 'queued ', options.nowMs()),
             row.startedAt === null ? null : ' · ',

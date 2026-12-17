@@ -461,3 +461,31 @@ test('each pane\'s Reset to defaults is disabled at its defaults and named by it
   })
   for (const pane of ['people', 'dashboard', 'status', 'maintenance']) assert.doesNotMatch(settingsHtml, new RegExp(`id="reset-${pane}"`), pane)
 })
+
+test('the resume size limit, which has no field, is shown read-only in Keys and status under This instance, is found by Find a setting, marks no pane, and a save from any pane carries it over unchanged', async () => {
+  assert.deepEqual(settingEntries.find((entry) => entry.label === 'Resume size limit'), { pane: 'status', label: 'Resume size limit', target: 'status-resume-limit' })
+  assert.deepEqual(findSettings(settingEntries, 'resume', noHints).map((entry) => entry.label), ['Resume size limit'])
+  await withPage({ ...stored(), resumeSessionLimitMb: 12 }, async (page) => {
+    assert.equal(page.by('status-resume-limit').textContent, '12 MB')
+    assert.match(page.by('status-resume-limit-hint').textContent, /^The largest session file a re-review resumes; a larger one starts fresh\. Set in the config file\.$/)
+    typeInto(page.by('f-repo'), 'octo-example/other')
+    await page.save()
+    assert.equal(page.puts.length, 1)
+    assert.equal(page.puts[0]?.resumeSessionLimitMb, 12)
+  })
+  await withPage(stored(), async (page) => {
+    assert.equal(page.by('status-resume-limit').textContent, '6 MB (the default)')
+    typeInto(page.by('f-repo'), 'octo-example/other')
+    await page.save()
+    assert.equal('resumeSessionLimitMb' in (page.puts[0] ?? {}), false)
+  })
+  // a config that holds it saves back with no pane marked, since no pane edits it
+  const saved = { ...baseConfig(), resumeSessionLimitMb: 12 }
+  assert.deepEqual(dirtyPanes(toForm(saved, () => ''), saved), [])
+})
+
+test('the page\'s copy of the default resume size limit is the server\'s', async () => {
+  const { defaultResumeSessionLimitMb } = await import('../src/config.ts')
+  const { defaultResumeLimitMb } = await import('../public/settings-form.ts')
+  assert.equal(defaultResumeLimitMb, defaultResumeSessionLimitMb)
+})

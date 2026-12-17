@@ -707,6 +707,37 @@ test('a version 21 cache gains runs.jumped in place: its runs stay, not started 
   }
 })
 
+test('a version 27 cache gains runs.session_start in place: its runs stay, an old run reads as not recorded, and both kinds of session start are stored', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'cache.sqlite')
+    const first = openCache({ path, clock: handClock().clock })
+    const created = first.createRun(newRun(106), (id) => `~/runs/${id}`)
+    first.close()
+    const old = new DatabaseSync(path)
+    old.exec('ALTER TABLE runs DROP COLUMN session_start')
+    old.exec('UPDATE meta SET value = \'27\' WHERE key = \'schemaVersion\'')
+    old.close()
+    assert.ok(githubTablesVersion <= 27)
+    const cache = openCache({ path, clock: handClock().clock })
+    assert.equal(cache.getRun(created.id)?.sessionStart, null)
+    const resumed = cache.createRun({ ...newRun(113), sessionStart: { mode: 'resumed', fromRun: created.id, fromSession: 'session-a', runner: 'codex', model: 'gpt-6.1-sol', baseCostUsd: null } }, (id) => `~/runs/${id}`)
+    const fresh = cache.updateRun(cache.createRun(newRun(104), (id) => `~/runs/${id}`).id, { sessionStart: { mode: 'fresh', reason: 'session file not found', fromRun: created.id } })
+    assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, String(schemaVersion))
+    cache.close()
+    const again = openCache({ path, clock: handClock().clock })
+    assert.deepEqual(again.getRun(resumed.id)?.sessionStart, { mode: 'resumed', fromRun: created.id, fromSession: 'session-a', runner: 'codex', model: 'gpt-6.1-sol', baseCostUsd: null })
+    // a resumed start recorded before its base was reads with an unknown base
+    again.db.prepare('UPDATE runs SET session_start = ? WHERE id = ?').run(JSON.stringify({ mode: 'resumed', fromRun: created.id, fromSession: 'session-a', runner: 'claude', model: 'opus' }), resumed.id)
+    assert.deepEqual(again.getRun(resumed.id)?.sessionStart, { mode: 'resumed', fromRun: created.id, fromSession: 'session-a', runner: 'claude', model: 'opus', baseCostUsd: null })
+    assert.deepEqual(again.getRun(fresh.id)?.sessionStart, { mode: 'fresh', reason: 'session file not found', fromRun: created.id })
+    assert.equal(again.getRun(created.id)?.sessionStart, null)
+    again.close()
+  } finally {
+    await cleanup()
+  }
+})
+
 const newSweep = (patch: Partial<NewSweep> = {}): NewSweep => ({
   repo: scenario.repo, command: 'review-dependabot-sweep', args: [scenario.repo, '--parallel', '1'], label: 'Dependabot sweep', runner: 'claude', cwd: '~/dev/orbit',
   sessionId: null, pid: null, pidStartedAt: null, startedAt: '2026-10-26T14:00:00Z', lastStepAt: null, step: null, stepState: null,
@@ -1246,7 +1277,7 @@ test('a cache from version 13 gains the ticks table and the auto-review columns 
     for (const column of ['origin', 'tick', 'reason', 'queued_at', 'posting', 'worktree']) old.exec(`ALTER TABLE sweeps DROP COLUMN ${column}`)
     old.exec('UPDATE meta SET value = \'13\' WHERE key = \'schemaVersion\'')
     old.close()
-    assert.equal(schemaVersion, 27)
+    assert.equal(schemaVersion, 28)
     assert.equal(githubTablesVersion, 27)
     const cache = openCache({ path, clock: handClock().clock })
     // version 27 changed what the GitHub tables hold, so a cache from version 13 refetches its PRs
@@ -1311,7 +1342,7 @@ test('a version 17 cache gains sweeps.row_reports and sweeps.post_attempts in pl
     old.exec('UPDATE meta SET value = \'17\' WHERE key = \'schemaVersion\'')
     old.close()
     const cache = openCache({ path, clock: handClock().clock })
-    assert.equal(schemaVersion, 27)
+    assert.equal(schemaVersion, 28)
     assert.equal(cache.getSweep(created.id)?.status, 'done')
     assert.equal(cache.getSweep(created.id)?.rowReports, null)
     assert.deepEqual(cache.getSweep(created.id)?.postAttempts, {})
@@ -1344,7 +1375,7 @@ test('a version 18 cache gains the post_marks table in place, keeping its sweeps
     old.exec('UPDATE meta SET value = \'18\' WHERE key = \'schemaVersion\'')
     old.close()
     const cache = openCache({ path, clock: handClock().clock })
-    assert.equal(schemaVersion, 27)
+    assert.equal(schemaVersion, 28)
     assert.equal(cache.getSweep(created.id)?.status, 'done')
     assert.equal(cache.readView(scenario.repo).open.length, 0, 'the cached PRs are refetched, since version 27 changed what a row holds')
     assert.deepEqual([...cache.unresolvedPostMarks(scenario.repo)], [])
@@ -1551,7 +1582,7 @@ for (const from of [18, 19]) {
       old.exec(`UPDATE meta SET value = '${from}' WHERE key = 'schemaVersion'`)
       old.close()
       const cache = openCache({ path, clock: handClock().clock })
-      assert.equal(schemaVersion, 27)
+      assert.equal(schemaVersion, 28)
       // #107's and #113's posts were made from Pit View, and nothing before version 20 recorded the head they went onto, so each marks its PR too, beside the reviewed head on record
       assert.deepEqual([...cache.unresolvedPostMarks(scenario.repo)].sort(), [106, 107, 113, 114])
       assert.deepEqual(cache.postRecords(scenario.repo), new Map([

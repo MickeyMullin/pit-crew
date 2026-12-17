@@ -20,7 +20,7 @@ import {
   atPaneDefaults, autoCapError, avatarChoices, changeKind, configChannel, configPathText, dayNames, densityChoices, errorId, fieldId, inertPostKinds, inertPostNote, instructionsLine, intervalLegacyNote, intervalOptions, isDirty,
   kindChoices, needsRefresh, nowLine, nowUnsavedNote, postingAsLine, resetPane, scheduleSummary,
   newPerson, newTicket, notifyChoices, openSuggestions, previewPerson, refreshChoices, sampleTextsFrom, serverError, sourceChoices, ticketSample, timeFormatChoices,
-  postAskIsStale, postSwitchesToTurnOff, postViewerNeededText, postingAsk, postingLoginOf, postingNeedsViewer, toConfig, todayChoices, toForm, validateForm, wantsPostConfirm, weekdayChoices,
+  postAskIsStale, postSwitchesToTurnOff, postViewerNeededText, postingAsk, postingLoginOf, postingNeedsViewer, resumeLimitText, toConfig, todayChoices, toForm, validateForm, wantsPostConfirm, weekdayChoices,
 } from './settings-form.ts'
 import type { AvatarMode, Choice, FieldError, FieldKey, Form, PersonForm, PostConfirmed, PostKind, ResetPane, SampleText, Suggestion, TicketForm, TicketKind } from './settings-form.ts'
 import { defaultPane, dirtyPanes, errorCounts, findSettings, opensFind, paneOfField, paneTitle, panes, parseRoute, routeHash, settingEntries } from './settings-nav.ts'
@@ -849,6 +849,8 @@ const showAuto = (): void => {
   setText(byId('log-ref'), logRetentionLine(page.saved.autoReviewLogDays ?? defaultLogDays))
   // the proxy hosts come from the config file alone, as saved
   setText(byId('status-hosts'), page.saved.allowedHosts.length === 0 ? 'None: loopback only' : page.saved.allowedHosts.join(', '))
+  // the resume size limit comes from the config file alone, as saved
+  setText(byId('status-resume-limit'), resumeLimitText(page.saved.resumeSessionLimitMb))
 }
 
 // the errors the form shows without a Save: only the cap rule, which follows either number as it is typed; every other check waits for the first Save

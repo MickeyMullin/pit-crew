@@ -4,8 +4,8 @@ import { randomBytes } from 'node:crypto'
 import { closeSync, constants, openSync, watch as watchDir } from 'node:fs'
 import { chmod, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve, sep } from 'node:path'
-import type { Cache, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, Sweep, SweepChanges, SweepRowReport } from './cache.ts'
-import { defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, registryRunners, tildePath } from './config.ts'
+import type { Cache, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, SessionStart, Sweep, SweepChanges, SweepRowReport } from './cache.ts'
+import { defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, registryRunners, resumeLimitBytes, tildePath } from './config.ts'
 import type { AgentSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
 import { ciStateOf, hasStandingChangeRequest, isBotLogin, isMine, markedStack, markedStackMembers, viewerReview } from './derive.ts'
 import type { CiReading } from './derive.ts'
@@ -847,6 +847,132 @@ export const runners: Readonly<Record<RunRunner, RunnerEntry>> = {
   },
 }
 
+// resuming a re-review's session (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session)
+
+// the earlier run whose session a review-pr start resumes: the newest review-pr run of the PR, tandem or not, whatever its runner and however it ended, whose session started. A row holds a session id only once its process named one, except a Claude row, whose id Pit View chooses when the row is made, so a row queued and then stopped or superseded holds an id that names no session; a resume command is recorded only once a process exists, which is what tells the two apart. Never a fix, update, relevancy, Dependabot, or stack run, and never the run being started
+export const earlierSessionOf = <R extends Pick<Run, 'id' | 'command' | 'sessionId' | 'resume'>>(runs: readonly R[], exclude: number | null = null): R | null =>
+  [...runs].filter((run) => run.command === 'review-pr' && run.sessionId !== null && run.resume !== null && run.id !== exclude).sort((a, b) => b.id - a.id)[0] ?? null
+
+// a resumed run's cost (section 14 of DESIGN.md, First-turn cost): the total_cost_usd a Claude result reports is the session's running total, every turn of the session it resumed included, so a run's own cost is that total less the running total the session had reached when the run took it up
+
+// the running total a run's session had reached when it ended: its own cost, plus its base when it resumed an earlier session; unknown when either is
+export const runningTotalOf = (run: Pick<Run, 'costUsd' | 'sessionStart'>): number | null => {
+  if (run.costUsd === null) return null
+  if (run.sessionStart?.mode !== 'resumed') return run.costUsd
+  return run.sessionStart.baseCostUsd === null ? null : run.costUsd + run.sessionStart.baseCostUsd
+}
+
+// a run's own cost from the running total its stream reports: the total itself for a run that started its own session, the total less its base for a resumed one, and null when the base is unknown or above the total, so no run records another's cost or a negative one
+export const ownCostOf = (total: number | null, start: SessionStart | null | undefined): number | null => {
+  if (total === null || start?.mode !== 'resumed') return total
+  if (start.baseCostUsd === null || total < start.baseCostUsd) return null
+  return total - start.baseCostUsd
+}
+
+// a session file as the lookup found it: where it is and how many bytes it holds
+export type SessionFile = { path: string, bytes: number }
+
+// the runner and model a resumed run keeps: the earlier run's runner and the model its primary role recorded, or, for a run recorded before its models were, the current agent setting's model for that runner. Unavailable, with the reason the drawer shows, when that runner has no headless resume form, the registry no longer lists its Hermes provider and model as recorded or Hermes cannot run, or the start is a tandem, whose primary runs on Claude only
+export type ResumeTarget = { runner: RunRunner, id: string | null, provider: string, model: string | null } | { unavailable: string }
+
+export const resumeTarget = (earlier: Pick<Run, 'runner' | 'models'>, config: Pick<Config, 'models' | 'agent'>, hermes: HermesState, tandem: boolean): ResumeTarget => {
+  const runner = earlier.runner
+  if (runner === 'agy') return { unavailable: 'agy has no headless resume form' }
+  if (tandem && runner !== 'claude') return { unavailable: `the earlier session ran on ${runnerWords[runner]}, and a review in tandem runs on Claude only` }
+  const role = earlier.models?.roles[0]
+  const registry = resolveModels(config.models).registry
+  if (runner === 'hermes') {
+    if (!hermes.available) return { unavailable: `Hermes is unavailable: ${hermes.reason ?? 'unknown'}` }
+    // a Hermes session resumes only on exactly the provider and model it ran on: an entry that lists both, and, when the earlier run recorded an id, that id's own entry
+    if (role === undefined || role.model === null) return { unavailable: 'the earlier Hermes run recorded no provider and model' }
+    const recorded = `${clip(role.provider, 60)} ${clip(role.model, 80)}`
+    const same = (candidate: ModelEntry): boolean => candidate.runner === 'hermes' && candidate.provider === role.provider && candidate.model === role.model
+    if (role.id !== null) {
+      const named = registry.find((candidate) => candidate.id === role.id)
+      if (named === undefined) return { unavailable: `the earlier Hermes model, ${clip(role.id, 60)}, is no longer in the model registry` }
+      if (!same(named)) return { unavailable: `the registry id ${clip(role.id, 60)} now names ${named.runner === 'hermes' ? '' : `an entry for ${runnerWords[named.runner]}, `}${clip(named.provider, 60)} ${clip(named.model, 80)}, not the earlier ${recorded}` }
+      return { runner, id: named.id, provider: role.provider, model: role.model }
+    }
+    const entry = registry.find(same)
+    if (entry === undefined) return { unavailable: `the earlier Hermes model, ${recorded}, is no longer in the model registry` }
+    return { runner, id: entry.id, provider: role.provider, model: role.model }
+  }
+  const model = role !== undefined ? role.model : runner === 'claude' ? config.agent.claudeModel : config.agent.codexModel ?? null
+  if (runner === 'claude' && model === null) return { runner, ...roleChoice(registry, runner, config.agent.claudeModel) }
+  return { runner, ...roleChoice(registry, runner, model, role) }
+}
+
+const roleChoice = (registry: readonly ModelEntry[], runner: 'claude' | 'codex', model: string | null, role?: { id: string | null, provider: string }): { id: string | null, provider: string, model: string | null } => {
+  if (role !== undefined) return { id: role.id, provider: role.provider, model }
+  const recorded = roleFor({ registry: [...registry] }, 'reviewer', runner, model)
+  return { id: recorded.id, provider: recorded.provider, model }
+}
+
+// the flags of the earlier run a resumed run keeps when its own arguments lack them: a tandem flag in any of its forms and --no-post, after the PR number, before the run's own flags, so --extra-instructions stays last
+export const withCarried = (args: readonly string[], earlier: readonly string[]): string[] => {
+  const tandem = args.some((arg) => /^--tandem(=|$)/.test(arg)) ? [] : earlier.filter((arg) => /^--tandem(=|$)/.test(arg))
+  const noPost = !args.includes('--no-post') && earlier.includes('--no-post') ? ['--no-post'] : []
+  const carried = [...tandem, ...noPost]
+  return carried.length === 0 ? [...args] : [args[0] ?? '', ...carried, ...args.slice(1)]
+}
+
+// the arguments a resumed run starts with: its own, with the flags of the earlier run it carries, made review only when it resumes on Hermes or agy, as every start on them is. The confirmation shows the same through the page's copy of this rule, resumedArgsShown in public/drawerview.ts, which a test keeps in step with this one
+export const resumedArgs = (args: readonly string[], earlier: readonly string[], runner: RunRunner): string[] => {
+  const kept = withCarried(args, earlier)
+  return isRegistryRunner(runner) ? reviewOnlyArgs('review-pr', kept) : kept
+}
+
+// the one user message a resumed session is sent: what this run is, the commit the earlier review reached, how to treat what it found, and this run's own invocation in full, so nothing of the earlier one's is reused
+export const resumeMessage = ({ prefix, command, args, runDir, number, commit }: { prefix: '/' | '$', command: string, args: readonly string[], runDir: string, number: number, commit: string | null }): string => [
+  `This is a re-review of PR #${number} at its current head.`,
+  commit === null ? 'The commit the earlier review reached is not on record.' : `The earlier review in this session reached commit ${commit}.`,
+  'Treat your earlier verdict as unverified, re-read the current code for each prior finding, and review the whole diff fresh.',
+  'The --emit-json and --extra-instructions of the earlier invocation do not carry over: write this run\'s results to the run directory below, and apply only the instructions this invocation names.',
+  'Run this invocation:',
+  '',
+  requestText(prefix, command, args, runDir),
+].join('\n')
+
+// the command line that resumes an earlier session for a new run, from the run's own folder: Claude forks it under the new run's own session id, so the earlier session's file is never written; Codex resumes it with the sandbox given as config, since codex exec resume takes no -C, -s, or --add-dir; Hermes resumes it without moving to the folder the earlier session ran in. Each passes the model the resumed run keeps
+export const resumeInvocation = (runner: RunRunner, spec: LaunchSpec, fromSession: string, message: string): Invocation => {
+  if (runner === 'claude') {
+    return {
+      command: 'claude',
+      args: [
+        '-p', '--resume', fromSession, '--fork-session', '--session-id', spec.sessionId ?? '', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+        '--model', spec.claudeModel, '--permission-mode', 'auto', '--add-dir', join(spec.home, 'agents'),
+      ],
+      stdin: `${JSON.stringify({ type: 'user', message: { role: 'user', content: message } })}\n`,
+    }
+  }
+  if (runner === 'codex') {
+    const roots = [...spec.gitRoots ?? [join(spec.cwd, '.git')], spec.runDir, spec.reportsDir, spec.worktreesDir]
+    return {
+      command: 'codex',
+      args: [
+        'exec', 'resume', '--json', ...codexModelArgs(spec),
+        '-c', 'sandbox_mode="workspace-write"', '-c', 'sandbox_workspace_write.network_access=true', '-c', `sandbox_workspace_write.writable_roots=[${roots.map((root) => JSON.stringify(root)).join(',')}]`,
+        fromSession, `${message}\n\n${codexNote(spec.reportsDir)}`,
+      ],
+      stdin: null,
+    }
+  }
+  if (runner === 'hermes') {
+    if (spec.hermes === undefined) throw new Error('a hermes run needs a hermes entry from the model registry')
+    const path = join(spec.runDir, hermesPromptFileName)
+    return {
+      command: 'hermes',
+      args: [
+        '-p', spec.hermesProfile ?? defaultHermesProfile, 'chat', '--resume', fromSession, '--no-restore-cwd', '--query-file', path, '--oneshot', '--provider', spec.hermes.provider, '--model', spec.hermes.model,
+        '-t', 'terminal,file', '--max-turns', String(hermesMaxTurns), '--format', 'stream-json',
+      ],
+      stdin: null,
+      promptFile: { path, text: message },
+    }
+  }
+  throw new Error('agy has no headless resume form')
+}
+
 // the child's environment, built from scratch: a server started inside an agent session must
 // not pass on that session's variables
 export const childEnvKeys = ['USER', 'LOGNAME', 'SHELL', 'LANG', 'TMPDIR', 'PATH'] as const
@@ -989,7 +1115,11 @@ export type StartOption = {
   replaces?: string
   // only a start that reads a slot has this (a review, re-review, or self-review, single-runner or in tandem, and a stack review): the runner its confirmation opens with, what each runner it offers would start with and where that comes from, the registry models it can pick, and a tandem's secondary
   choice?: StartChoices
+  // only a review-pr start of a PR whose latest review session the start would resume has this (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): the earlier run and its session, the runner and model the resume keeps (text names them), the flags of the earlier run the start carries, which go after the PR number, and the post line of the arguments it runs with. Its confirmation offers Start in a fresh session. Whether the session file is still there, and small enough, is read only as the run starts
+  resumable?: Resumable
 }
+
+export type Resumable = { runId: number, sessionId: string, runner: RunRunner, model: string | null, text: string, carried: string[], posts: StartPosts }
 
 export const isTandemRun = (args: readonly string[]): boolean => args.includes('--tandem')
 
@@ -1092,7 +1222,7 @@ export const startChoicesFor = (config: Config, command: string, args: readonly 
   const offered: RunRunner[] = runners.includes(opening.runner) ? [...runners] : [...runners, opening.runner]
   const runs = (runner: RunRunner): Pick<ChoiceByRunner, 'args' | 'posts'> => ({
     args: isRegistryRunner(runner) ? reviewOnlyArgs(command, args) : [...args],
-    posts: isRegistryRunner(runner) ? { kind: 'nothing', text: `Posts nothing; writes the report only, since ${runner === 'agy' ? 'an agy' : 'a Hermes'} run is review only.` } : postsFor(command, args, config.viewer),
+    posts: postsOn(runner, command, args, config.viewer),
   })
   const byRunner: Partial<Record<RunRunner, ChoiceByRunner>> = {}
   for (const runner of offered) {
@@ -1121,6 +1251,10 @@ const postsFor = (command: string, args: readonly string[], viewer: string): Sta
   if (args.includes('--no-post')) return { kind: 'nothing', text: 'Posts nothing; writes the report only.' }
   return { kind: 'review', text: `Posts its report to the PR as @${viewer}: an approval, a request for changes, or a comment, per the findings.` }
 }
+
+// what a start on a runner posts: a Hermes or agy start is review only, and any other posts as its arguments say
+const postsOn = (runner: RunRunner, command: string, args: readonly string[], viewer: string): StartPosts =>
+  isRegistryRunner(runner) ? { kind: 'nothing', text: `Posts nothing; writes the report only, since ${runner === 'agy' ? 'an agy' : 'a Hermes'} run is review only.` } : postsFor(command, args, viewer)
 
 // the slot a review of this PR takes under the cap: a self-review for the viewer's own PR, otherwise a review
 export const slotOf = (pr: RawOpenPr, config: Config): ReviewSlot => isMine(pr, config) ? 'selfReview' : 'review'
@@ -1165,13 +1299,23 @@ export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null,
     : config.cloneDir === undefined ? `set cloneDir in the config to your local clone of ${config.repo} before starting a run` : null
   const extraBox = (command: string): Pick<StartOption, 'extraInstructions'> =>
     takesExtraInstructions(command) ? { extraInstructions: { standing: config.extraReviewInstructions, flag: extraInstructionsFlag } } : {}
+  // the PR's latest review session, which a review-pr start resumes when its runner and model can still run it
+  const earlier = earlierSessionOf(runs)
+  const resumable = (command: string, args: readonly string[]): Pick<StartOption, 'resumable'> => {
+    if (command !== 'review-pr' || earlier === null || earlier.sessionId === null) return {}
+    const kept = withCarried(args, earlier.args)
+    const target = resumeTarget(earlier, config, hermes, kept.some((arg) => /^--tandem(=|$)/.test(arg)))
+    if ('unavailable' in target) return {}
+    const carried = kept.filter((arg) => !args.includes(arg))
+    return { resumable: { runId: earlier.id, sessionId: earlier.sessionId, runner: target.runner, model: target.model, text: `${modelText(target.runner, target.id, target.model)} (${runnerWords[target.runner]})`, carried, posts: postsOn(target.runner, 'review-pr', resumedArgs(args, earlier.args, target.runner), viewer) } }
+  }
   const options: StartOption[] = []
   // the tandem review leads, the plain one follows it; the Comments check box is offered by the plain Self-review alone
   if (notOffered('tandem', pr, config, stack) === null) {
     const plan = defaultRun(pr, config)
     options.push({
       kind: 'tandem', label: plan.label, button: reviewButton(`${buttons[plan.kind].replace(/ PR$/, '')} in tandem`), command: 'review-pr', args: plan.args,
-      ...chosen('review-pr', plan.args, ['claude']), posts: postsFor('review-pr', plan.args, viewer), repo, viewer, unavailable, ...extraBox('review-pr'), ...jump, ...replacing,
+      ...chosen('review-pr', plan.args, ['claude']), posts: postsFor('review-pr', plan.args, viewer), repo, viewer, unavailable, ...extraBox('review-pr'), ...jump, ...replacing, ...resumable('review-pr', plan.args),
     })
   }
   options.push({
@@ -1181,6 +1325,7 @@ export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null,
     ...extraBox(single.command),
     ...jump,
     ...replacing,
+    ...resumable(single.command, single.args),
   })
   if (notOffered('stack', pr, config, stack) === null) {
     options.push({
@@ -1336,6 +1481,8 @@ export type AgentCell = {
   extraInstructions: ExtraInstructions | null
   // the roles and models the latest run recorded (section 8 of DESIGN.md, Launching runs, Recording the models); null with no run, and for a run from before they were recorded, which the drawer reads as not recorded
   recorded: RunModels | null
+  // how the latest run's session started, when it was a review-pr run (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): resumed from an earlier run's session, or fresh with the reason, which for a first review is that no earlier review session exists; null with no run, for every command but review-pr, and for a run from before it was recorded
+  sessionStart: SessionStart | null
   // who started the latest run, null with none; when an auto-review run was queued (null for a manual run); and whether the run posted: true when it did, false once it has ended without posting, null before it ends or with no run
   origin: Origin | null
   queuedAt: string | null
@@ -1730,7 +1877,7 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
     state: 'idle', label: plan.label, action, models: modelLabels(config.agent), starts: startOptions(pr, config, stack, ownInFlight, queueing, ownRun === undefined || history.some((entry) => entry.id === ownRun.id) ? history : [ownRun, ...history], queuedAuto, hermes, missing), lastReviewAt,
     runId: null, runner: null, command: null, args: null, status: null, startedAt: null, lastStepAt: null, step: null,
     steps: emptySteps(), tandem: false, commit: null,
-    finishedAt: null, text: null, result: null, question: null, note: null, jumped: false, resolvedByHand: false, firstNote: null, resume: null, costUsd: null, extraInstructions: null, recorded: null, origin: null, queuedAt: null, posted: null, postOffer: null, storedOffer: null, stackRun: null,
+    finishedAt: null, text: null, result: null, question: null, note: null, jumped: false, resolvedByHand: false, firstNote: null, resume: null, costUsd: null, extraInstructions: null, recorded: null, sessionStart: null, origin: null, queuedAt: null, posted: null, postOffer: null, storedOffer: null, stackRun: null,
     ...updateRefusalOf(missing),
   }
   const { run, covered } = cellRunOf(ownRun, cover)
@@ -1774,6 +1921,7 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
     costUsd: run.costUsd,
     extraInstructions: run.extraInstructions,
     recorded: run.models,
+    sessionStart: run.sessionStart,
     origin: run.origin,
     queuedAt: run.queuedAt,
     posted: ended === null ? null : posted(withPostFate(run).result),
@@ -2838,8 +2986,15 @@ export type StartRequest = {
   // the owner's Start immediately (jump queue), on a review started by hand: when the start would wait, it starts at once instead, ahead of the queue and past the cap. A start that would not wait ignores it, and a sweep, a Fix session, or an Update session that carries it is refused
   jump?: boolean
   // set by the server's manual start of a slot (chooseStartModel) alone: where the model came from, why the slot was not used when it named nothing usable, and, for Claude or Codex, the model the command line passes in place of the agent settings' (null is Codex's own default). A hermes start names its model by registry id in model instead, as every hermes start does. A review in tandem also carries the secondary its primary will start (tandemSecondaryOf), which Pit View records but does not pass
-  choice?: { source: ModelSource, notice: string | null, id: string | null, provider: string, model: string | null, secondary?: SecondaryChoice }
+  choice?: { source: ModelSource | 'resumed', notice: string | null, id: string | null, provider: string, model: string | null, secondary?: SecondaryChoice }
+  // the owner's Start in a fresh session, on a review-pr start by hand: the run starts as a first review would even when an earlier session could be resumed. Read once, where the launcher plans the session, and never carried further
+  freshSession?: boolean
+  // set by the launcher's session plan alone (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): how the run's session starts, the earlier session it resumes and the commit that review reached (null for a fresh start), and the request and leave to post the run falls back to when the resume command fails to start
+  session?: SessionPlan
 }
+
+// a review-pr start's session plan: what its row records, the session it resumes, and its fresh fallback
+export type SessionPlan = { start: SessionStart, resume: { sessionId: string, commit: string | null } | null, fresh: { request: StartRequest, posting: boolean } | null }
 
 // the actions that start the Update session, and the label each run carries: Resolve conflicts is the same session, asked for on a conflicting PR
 export type UpdateAction = 'update' | 'resolveConflicts'
@@ -2985,6 +3140,10 @@ export type LauncherOptions<T extends Session = Run> = {
   openRouterKeyFile?: string
   // the Claude commands not installed now, read again at every call (src/commands.ts); none when left out
   missingCommands?: () => MissingCommands
+  // an earlier run's session file, where it is and how many bytes it holds, or null when it cannot be found (src/sessionfiles.ts). None is ever found when left out, so a launcher a test makes never reads a real session
+  sessionFile?: (runner: RunRunner, run: Pick<Run, 'id' | 'sessionId' | 'cwd'>) => Promise<SessionFile | null>
+  // whether Hermes can run, read again when a re-review would resume a Hermes session; unread when left out
+  hermes?: () => Promise<HermesState>
   // how often a run's files are read when the folder cannot be watched, and the safety
   // net when it can; a recovered run's liveness is checked as often
   pollMs?: number
@@ -2997,7 +3156,7 @@ export type SessionStore<T extends Session> = {
   // the folder under the state folder and the word the logs and messages use
   folder: 'runs' | 'sweeps'
   noun: 'run' | 'sweep'
-  create: (request: StartRequest, fields: NewSweep & { headOid?: string | null, jumped?: boolean }, dirOf: (id: number) => string) => T
+  create: (request: StartRequest, fields: NewSweep & { headOid?: string | null, jumped?: boolean, sessionStart?: SessionStart }, dirOf: (id: number) => string) => T
   get: (id: number) => T | null
   // a run takes RunChanges alone; a sweep also takes its rows' reports and post marks
   update: (id: number, changes: SweepChanges) => T
@@ -3353,7 +3512,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         entry.stdinOpen = false
         entry.child.stdin.end()
       }
-      if (entry.stream.costUsd !== run.costUsd) changes.costUsd = entry.stream.costUsd
+      // the stream reports the session's running total; the row keeps the run's own share of it
+      const cost = ownCostOf(entry.stream.costUsd, 'sessionStart' in run ? run.sessionStart as SessionStart | null : null)
+      if (cost !== run.costUsd) changes.costUsd = cost
       // a hermes child may name a key as its session; such an id is dropped, so the run has none, as one killed before its last event has none
       if (entry.row.runner === 'hermes' && entry.stream.sessionId !== null && withoutKeys(entry.stream.sessionId, await hermesSecrets(entry.id), false) !== entry.stream.sessionId) entry.stream = { ...entry.stream, sessionId: null }
       if (run.sessionId === null && entry.stream.sessionId !== null) {
@@ -3801,6 +3962,38 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
   }
 
+  // a review-pr start's session (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): it resumes the PR's latest review session, on that session's runner and model, unless the owner chose a fresh one, the session file is gone or too large, or that runner or model cannot run now; each of those starts fresh, exactly as a first review does, and says why. A start with no earlier session is left as it was asked, and records that it started fresh with no earlier review session. The request it returns carries the plan, and never the owner's choice, which is read here alone
+  const sessionPlan = async (asked: StartRequest, config: Config, posting: boolean, exclude: number | null = null): Promise<StartRequest> => {
+    const { freshSession, session: _, ...request } = asked
+    if (store.folder !== 'runs' || request.command !== 'review-pr' || request.number === undefined) return request
+    const fresh = (reason: string, fromRun: number | null): StartRequest => ({ ...request, session: { start: { mode: 'fresh', reason, fromRun }, resume: null, fresh: null } })
+    const earlier = earlierSessionOf(options.cache.runsFor(request.repo, request.number), exclude)
+    if (earlier === null || earlier.sessionId === null) return fresh(freshSession === true ? 'fresh session chosen' : 'no earlier review session', null)
+    if (freshSession === true) return fresh('fresh session chosen', earlier.id)
+    const args = withCarried(request.args, earlier.args)
+    const tandem = isTandemRun(args) || args.some((arg) => arg.startsWith('--tandem='))
+    const target = resumeTarget(earlier, config, earlier.runner === 'hermes' ? await (options.hermes?.() ?? Promise.resolve(hermesUnread)) : hermesUnread, tandem)
+    if ('unavailable' in target) return fresh(`earlier runner or model unavailable: ${target.unavailable}`, earlier.id)
+    const file = await (options.sessionFile?.(earlier.runner, earlier) ?? Promise.resolve(null)).catch(() => null)
+    if (file === null) return fresh('session file not found', earlier.id)
+    if (file.bytes > resumeLimitBytes(config)) return fresh('session too large to resume', earlier.id)
+    const { model: _model, choice, ...rest } = request
+    const secondary = choice?.secondary ?? (isTandemRun(args) ? tandemSecondaryOf(config) : undefined)
+    const reviewed = (earlier.result as { reviewed?: { sha?: unknown } | null } | null)?.reviewed?.sha
+    return {
+      ...rest,
+      args: resumedArgs(request.args, earlier.args, target.runner),
+      runner: target.runner,
+      ...(target.runner === 'hermes' && target.id !== null ? { model: target.id } : {}),
+      choice: { source: 'resumed', notice: null, id: target.id, provider: target.provider, model: target.model, ...(secondary === undefined ? {} : { secondary }) },
+      session: {
+        start: { mode: 'resumed', fromRun: earlier.id, fromSession: earlier.sessionId, runner: target.runner, model: target.model, baseCostUsd: runningTotalOf(earlier) },
+        resume: { sessionId: earlier.sessionId, commit: typeof reviewed === 'string' && reviewed !== '' ? reviewed : earlier.headOid },
+        fresh: { request: fresh(`resume command failed to start`, earlier.id), posting },
+      },
+    }
+  }
+
   const newRow = (request: StartRequest, config: Config, cwd: string, status: 'running' | 'queued', scheduled: ScheduledFields | null = null, jumped = false): T => {
     // every new row is made here, so a start that passed its first test before a post began is refused where it would make its row
     const held = postHeld(request)
@@ -3829,6 +4022,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       resume: null,
       posting: scheduled?.posting ?? mayPost(request.command, request.args),
       ...(jumped ? { jumped } : {}),
+      ...(request.session === undefined ? {} : { sessionStart: request.session.start }),
       ...(scheduled === null ? {} : {
         origin: 'auto' as const,
         tick: scheduled.tick,
@@ -3874,13 +4068,22 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return tracked(launchNow(request, config, cwd, queued, admitted, queuedSince))
   }
 
-  const launchNow = async (request: StartRequest, config: Config, cwd: string, queued: T | null, admitted: Admitted | null, queuedSince: string | null): Promise<T> => {
+  // retry is set only on the fresh start of a resume command that failed to start, whose row a stop may already have been asked of
+  const launchNow = async (request: StartRequest, config: Config, cwd: string, queued: T | null, admitted: Admitted | null, queuedSince: string | null, retry = false): Promise<T> => {
     let run = queued ?? newRow(request, config, cwd, 'running', null, admitted?.jump === true)
     const runner = run.runner
     const sessionId = run.sessionId
     if (queued === null) watching(run)
-    launching.set(run.id, false)
+    // a stop asked before a launch that is a retry of this one is kept, so the retry ends it before its spawn
+    launching.set(run.id, launching.get(run.id) === true)
     const dir = join(runsDir, String(run.id))
+    // a re-review that resumes an earlier session is sent one message naming this run's invocation, on the resume form of its runner's command line (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session)
+    const resumed = request.session?.resume ?? null
+    const invocationOf = (built: LaunchSpec): Invocation => resumed === null
+      ? runners[runner].invocation(built)
+      : resumeInvocation(runner, built, resumed.sessionId, resumeMessage({ prefix: runner === 'codex' ? '$' : '/', command: built.command, args: built.args, runDir: built.runDir, number: request.number ?? 0, commit: resumed.commit }))
+    // whether the spawn itself was reached, so only a resume command that failed to start falls back to a fresh session
+    let spawning = false
     let child: SpawnedProcess
     let spec: LaunchSpec
     let record: Record<string, unknown>
@@ -3933,7 +4136,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       do {
         extra = textNow()
         spec = { ...spec, args: scheduledText ? argsUnderText(run.args, extra) : run.args }
-        invocation = runners[runner].invocation(spec)
+        invocation = invocationOf(spec)
         stdin = invocation.stdin
         // the models the command line above was built from, read from the same spec, so the record cannot disagree with the run
         models = {
@@ -3958,6 +4161,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
           models,
           ...(extra === null ? {} : { extraInstructions: extra }),
           ...(admitted?.jump === true ? { jumped: true } : {}),
+          ...(request.session === undefined ? {} : { sessionStart: request.session.start }),
         }
         // before the spawn, so a run never carries the flag without its file; a write refused fails the start here. A scheduled run with no text takes away what an earlier pass, or a launch the cap took back, wrote in this folder
         if (extra !== null) await fs.writeFile(join(dir, extraInstructionsFile), `${extraInstructionsText(extra)}\n`)
@@ -3967,6 +4171,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       } while (fileTextOf(textNow()) !== fileTextOf(extra))
       // the spawn gate, with nothing awaited between this reading and the spawn: a server that closed during the awaits above gets no process, so nothing is watched, polled, or read for this run after the close
       if (closed) throw closedError()
+      // a stop asked of a fresh retry before its spawn, during the failed resume's launch or this one's awaits, ends it here with no process, recorded stopped as a launch the cap sends back is; the slot is released where the launch ends, as for that one
+      if (retry && launching.get(run.id) === true) {
+        launching.delete(run.id)
+        return end(run, { status: 'stopped', finishedAt: now() }, 'stopped before it started')
+      }
       // the last thing before the spawn, with nothing awaited between this reading and it: a review or a sweep starts only for the repository and the viewer its start was confirmed for, and only while it still fits, under the config in effect now
       if (admitted !== null) {
         const current = options.config()
@@ -3983,7 +4192,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
           const args = argsUnderText([...run.args, '--no-post'], extra)
           run = store.update(run.id, { args, posting: false })
           spec = { ...spec, args }
-          invocation = runners[runner].invocation(spec)
+          invocation = invocationOf(spec)
           stdin = invocation.stdin
           record = { ...record, args, argv: [invocation.command, ...invocation.args] }
         }
@@ -3993,6 +4202,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         run = store.update(run.id, { models: { roles: models.roles.map((role) => ({ ...role, outcome: null })), degraded: models.degraded } })
         modelsOnRow = true
       }
+      spawning = true
       child = spawn({
         command: invocation.command,
         args: invocation.args,
@@ -4003,6 +4213,32 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         stdin: stdin === null ? 'ignore' : 'pipe',
       })
     } catch (error) {
+      // a resume command that failed to start is started again as a fresh session, in the same row and folder, as a first review would be, saying why; the retry writes request.json again, and a stop asked meanwhile ends it before its spawn
+      const fallback = resumed !== null && spawning && !closed ? request.session?.fresh ?? null : null
+      if (fallback !== null && request.session?.start.mode === 'resumed') {
+        const reason = `resume command failed to start: ${clip(messageOf(error), 200)}`
+        const plan: SessionPlan = { start: { mode: 'fresh', reason, fromRun: request.session.start.fromRun }, resume: null, fresh: null }
+        const again: StartRequest = { ...fallback.request, session: plan }
+        const freshRunner = again.runner ?? config.agent.runner
+        let retried: T | null = null
+        try {
+          retried = store.update(run.id, {
+            runner: freshRunner,
+            sessionId: freshRunner !== 'claude' ? null : runner === 'claude' ? sessionId : options.newSessionId(),
+            args: again.args,
+            posting: fallback.posting,
+            sessionStart: plan.start,
+            ...(modelsOnRow ? { models: null } : {}),
+          })
+        } catch (refused) {
+          // a row the database will not change fails as any start does, below
+          log(`${noun} ${run.id}: cannot record its fresh session: ${messageOf(refused)}`)
+        }
+        if (retried !== null) {
+          log(`${noun} ${run.id}: ${reason}; starting it in a fresh session`)
+          return await launchNow(again, config, cwd, retried, admitted, queuedSince, true)
+        }
+      }
       launching.delete(run.id)
       // whatever ended a launch that had not spawned, once the server has closed it records nothing: the row stays as it stands, running, with no pid, for the next server start to settle as serverRestarted, and the caller is refused
       if (closed) {
@@ -4083,19 +4319,38 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return { ...asked, args: reviewOnlyArgs(asked.command, asked.args) }
   }
 
-  const start = async (asked: StartRequest): Promise<T> => {
-    const config = options.config()
-    // the jump is read here and nowhere else: the request a start queues or launches never carries the flag, and a jump reaches its launch through its admission, so a start that does not jump records nothing of it
-    const { jump, ...plain } = registryRequest(asked, config)
-    const request: StartRequest = plain
-    // a review the owner starts by hand may jump; a sweep is never started past the cap, and a Fix session and an Update session stand in no line, so none of the three jumps
-    if (jump === true && !reviewCommands.includes(request.command)) throw new LaunchError('notJumpable', `Start immediately (jump queue) is offered only on a review, a re-review, a self-review, a tandem review, or a stack review, and ${request.command} is not one`)
-    // a tandem primary launches its secondary in the background, and the fix and update sessions are pinned to Claude; the runner is the one asked for or the configured default, so no caller gets around this
+  // a tandem primary launches its secondary in the background, and the fix and update sessions are pinned to Claude; the runner is the one asked for or the configured default, so no caller gets around this
+  const runnerRefusal = (request: StartRequest, config: Config): void => {
     if (claudeOnly(request.command, request.args) && (request.runner ?? config.agent.runner) !== 'claude') {
       if (isTandemRun(request.args)) throw new LaunchError('tandemRunner', 'Review in tandem runs with Claude only; send runner claude or leave it out')
       if (request.command === 'update-pr') throw new LaunchError('updateRunner', 'Update session runs with Claude only')
       throw new LaunchError('fixRunner', 'Fix session runs with Claude only; send runner claude or leave it out')
     }
+  }
+
+  // a resumed start's fresh fallback, made review only as its start was, or none when it could not start as asked, so a resume command that fails to start then fails as any start does
+  const freshFallback = (plan: SessionPlan, config: Config): SessionPlan => {
+    if (plan.fresh === null) return plan
+    try {
+      const { jump: _, ...request } = registryRequest(plan.fresh.request, config)
+      runnerRefusal(request, config)
+      checkCommand(request, config)
+      return { ...plan, fresh: { request, posting: mayPost(request.command, request.args) } }
+    } catch {
+      return { ...plan, fresh: null }
+    }
+  }
+
+  const start = async (asked: StartRequest): Promise<T> => {
+    const config = options.config()
+    // the session is planned first, since a resumed re-review runs on the earlier session's runner and model, and every check below reads the request it makes
+    const planned = await sessionPlan(asked, config, false)
+    // the jump is read here and nowhere else: the request a start queues or launches never carries the flag, and a jump reaches its launch through its admission, so a start that does not jump records nothing of it
+    const { jump, ...plain } = registryRequest(planned, config)
+    const request: StartRequest = plain.session === undefined ? plain : { ...plain, session: freshFallback(plain.session, config) }
+    // a review the owner starts by hand may jump; a sweep is never started past the cap, and a Fix session and an Update session stand in no line, so none of the three jumps
+    if (jump === true && !reviewCommands.includes(request.command)) throw new LaunchError('notJumpable', `Start immediately (jump queue) is offered only on a review, a re-review, a self-review, a tandem review, or a stack review, and ${request.command} is not one`)
+    runnerRefusal(request, config)
     checkCommand(request, config)
     const key = store.key(request)
     // one run per PR (one sweep per repository) in flight, counting a start still between its checks and its row
@@ -4513,6 +4768,20 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
 
   // a scheduled start reads its row again, and writes to it, only while the engine is open. One that a close finds at any of its awaits (the identity check, the clone check, its turn in the line, or the worktree) is not waited for, since the first and the last reach the network, so from its next step on it reads and writes nothing of the cache: it ends no row, gives back the row as it held it in memory, and lets go of what it held in the engine and the line. The row stays queued, for the next server's scheduler to start, since a restart fails only a manual queued row; or, once its worktree was asked for, running with no process, for the next start to settle as serverRestarted
+  // what a scheduled row takes from its session plan as it leaves its table: the arguments with the flags it carried, its leave to post, which a carried --no-post takes away, and the runner and session id of a resume on another runner. A plan that changes nothing changes nothing
+  const sessionChangesOf = (queued: T, planned: StartRequest, changes: RunChanges): RunChanges => {
+    if (planned.session === undefined) return {}
+    if (planned.session.resume === null) return { sessionStart: planned.session.start }
+    const runner = planned.runner ?? queued.runner
+    const posting = (changes.posting ?? queued.posting) && mayPost(planned.command, planned.args)
+    return {
+      args: planned.args,
+      posting,
+      sessionStart: planned.session.start,
+      ...(runner === queued.runner ? {} : { runner, sessionId: runner === 'claude' ? options.newSessionId() : null }),
+    }
+  }
+
   const startScheduled = async (id: number, request: StartRequest, changes: RunChanges, prepare: (run: T) => Promise<string>): Promise<T | null> => {
     // a closed engine has handed every row on, and reads none
     if (closed) return null
@@ -4551,6 +4820,10 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         log(`${noun} ${id}: cannot start: ${early}`)
         return end(queued, { status: 'failed', finishedAt: now(), note: early }, 'refused: its tandem pair cannot run')
       }
+      // the session is planned before the wait, as for a start by hand: a re-review resumes the PR's latest review session, never this row's own
+      const planned = await sessionPlan(request, config, changes.posting ?? queued.posting, id)
+      if (closed) return queued
+      const sessionChanges = sessionChangesOf(queued, planned, changes)
       // as for any start: a check made before a wait is stale after it, so one that waited stays queued for a later tick
       const waited = turn.behind()
       await turn.ahead
@@ -4565,7 +4838,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       turn.decided()
       launching.set(id, false)
       try {
-        const marked = store.update(id, { ...changes, status: 'running', startedAt: now() })
+        const marked = store.update(id, { ...changes, ...sessionChanges, status: 'running', startedAt: now() })
         watching(marked)
         changed(marked)
         const stopAsked = (): boolean => launching.get(id) === true
@@ -4595,7 +4868,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
           return end(placed, { status: 'stopped', finishedAt: now() }, 'stopped before it started')
         }
         try {
-          return await launch(request, current, path, placed, { slot: 'review', attempt, viewer: current.viewer }, fresh.startedAt)
+          return await launch(planned, current, path, placed, { slot: 'review', attempt, viewer: current.viewer }, fresh.startedAt)
         } catch (error) {
           // a close during the launch's own awaits before its spawn: launch has let go of the mark and written nothing, and the row stays running, with its worktree, for recovery
           if (closed) return placed
