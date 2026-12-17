@@ -65,9 +65,9 @@ export const defaultHermesProfile = 'pitview'
 
 export const defaultClaudeModel = 'sonnet'
 
-// what a run works under from extra-instructions.txt (section 8 of DESIGN.md, Extra instructions): a review's standing instructions from Settings and its special instructions from its confirmation, each null when it does not apply and never both null, or for a Fix session the prompt a relevancy check wrote (section 8 of DESIGN.md, Relevancy command)
+// what a run works under from extra-instructions.txt (section 8 of DESIGN.md, Extra instructions): a review's standing instructions from Settings and its special instructions from its confirmation, each null when it does not apply and never both null, for a Fix session the prompt a relevancy check wrote (section 8 of DESIGN.md, Relevancy command), or for a Resolve P3s session the P3 findings an approval named (section 8 of DESIGN.md, Resolve P3s)
 export type ReviewInstructions = { source: 'review', standing: string | null, special: string | null }
-export type ExtraInstructions = ReviewInstructions | { source: 'relevancy', text: string }
+export type ExtraInstructions = ReviewInstructions | { source: 'relevancy', text: string } | { source: 'p3', text: string }
 
 // a recorded value read back from runs.extra_instructions: today's shape as it is, and a row from before standing and special instructions were told apart as the one it was, where 'default' was the standing text and 'box' the text typed for that run in its place. Anything else reads as none, so a damaged row never breaks the page
 export const readExtraInstructions = (value: unknown): ExtraInstructions | null => {
@@ -75,6 +75,7 @@ export const readExtraInstructions = (value: unknown): ExtraInstructions | null 
   const record = value as Record<string, unknown>
   const text = (field: unknown): string | null => typeof field === 'string' && field.trim() !== '' ? field : null
   if (record.source === 'relevancy') return text(record.text) === null ? null : { source: 'relevancy', text: record.text as string }
+  if (record.source === 'p3') return text(record.text) === null ? null : { source: 'p3', text: record.text as string }
   if (record.source === 'default' && text(record.text) !== null) return { source: 'review', standing: record.text as string, special: null }
   if (record.source === 'box' && text(record.text) !== null) return { source: 'review', standing: null, special: record.text as string }
   if (record.source !== 'review') return null

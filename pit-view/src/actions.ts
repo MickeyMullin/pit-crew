@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Cache, Run } from './cache.ts'
 import { isHeadNotOnRecord } from './cache.ts'
 import type { Config } from './config.ts'
-import { deriveIssues, deriveMerge, isBotLogin, isPrimaryBase, offersMerge } from './derive.ts'
+import { deriveIssues, deriveMerge, isBotLogin, isPrimaryBase, offersMerge, p3OfferFor } from './derive.ts'
 import type { MergeAuthor } from '../public/mergeoffer.ts'
 import { GhError, GhTimeoutError, WriteIdentityError } from './github.ts'
 import type { Gh, GhErrorKind, RawOpenPr, WriteLimits } from './github.ts'
@@ -14,11 +14,12 @@ import { namesInText, resolveModels, scanRegistry } from './models.ts'
 import type { ModelRole } from './models.ts'
 import type { PostedTextHit } from './models.ts'
 import { parseReviewedCommit, readReport, reportHash, ReportReadError } from './reports.ts'
+import { p3Requests } from './p3.ts'
 import { sweepOfferOf } from './sweeps.ts'
 import type { SweepView } from './sweeps.ts'
 
-// direct actions (section 9 of DESIGN.md): explicit GitHub writes on the viewer's own open PRs, and Merge alone on a bot's open PR that reads Ready, each through gh with the viewer's own token. This module decides whether an action is allowed and what gh is asked; it never trusts the page, so every rule is checked here again. merge is always a squash into the repository's primary branch; the method is fixed, not a setting, and a PR whose base is anything else (a stacked PR's parent, a release branch) is refused. update writes nothing itself: it starts an agent session through the launcher, which brings the PR's branch up to date with the primary branch and pushes it. resolveConflicts is that same session, asked for on a PR the cache holds as conflicting. close closes the PR without merging it, offered only once the latest relevancy check of its current head found it irrelevant, and takes the one comment Pit View ever posts besides a review report: the closing comment the viewer confirmed, which may be empty. No action approves, and no other action comments
-export const actionNames = ['merge', 'markReady', 'convertToDraft', 'requestReview', 'update', 'resolveConflicts', 'close'] as const
+// direct actions (section 9 of DESIGN.md): explicit GitHub writes on the viewer's own open PRs, and Merge alone on a bot's open PR that reads Ready, each through gh with the viewer's own token. This module decides whether an action is allowed and what gh is asked; it never trusts the page, so every rule is checked here again. merge is always a squash into the repository's primary branch; the method is fixed, not a setting, and a PR whose base is anything else (a stacked PR's parent, a release branch) is refused. update writes nothing itself: it starts an agent session through the launcher, which brings the PR's branch up to date with the primary branch and pushes it. resolveConflicts is that same session, asked for on a PR the cache holds as conflicting. close closes the PR without merging it, offered only once the latest relevancy check of its current head found it irrelevant, and takes the one comment Pit View ever posts besides a review report: the closing comment the viewer confirmed, which may be empty. No action approves, and no other action comments. resolveP3 writes nothing itself either: on an approved PR of the viewer's whose approver's latest post names P3 findings, it starts a Resolve P3s session through the launcher, which branches from the PR's head, pushes a new branch, and opens a PR from it to the primary branch (section 8 of DESIGN.md, Resolve P3s)
+export const actionNames = ['merge', 'markReady', 'convertToDraft', 'requestReview', 'update', 'resolveConflicts', 'close', 'resolveP3'] as const
 export type ActionName = typeof actionNames[number]
 
 // every request names the repository the confirmation displayed; a merge also names the full head SHA and the base branch it displayed, an update or a resolveConflicts all of those and the viewer, and a requestReview whether the PR it displayed was a draft, which decides whether it is marked ready first
@@ -32,11 +33,13 @@ export type ActionRequest =
   | { action: 'requestReview', repo: string, reviewer: string, draft: boolean }
   // the relevancy check the confirmation showed, by its run, and the closing comment cleaned, empty for none
   | { action: 'close', repo: string, viewer: string, headSha: string, runId: number, comment: string }
+  // the head, the primary branch, the new branch, and the findings the confirmation showed, every one of which must still be the offer's
+  | { action: 'resolveP3', repo: string, viewer: string, headSha: string, base: string, branch: string, findings: string[] }
 
 // an update or a resolveConflicts answers once its session has started, with the run. markedReady is set only on a requestReview that took a draft out of draft before requesting the review
 export type ActionResult =
-  | { number: number, action: Exclude<ActionName, UpdateAction>, done: true, reviewer?: string, markedReady?: true }
-  | { number: number, action: UpdateAction, started: true, run: RunView }
+  | { number: number, action: Exclude<ActionName, UpdateAction | 'resolveP3'>, done: true, reviewer?: string, markedReady?: true }
+  | { number: number, action: UpdateAction | 'resolveP3', started: true, run: RunView }
 
 // the actions that start the Update session rather than write through gh
 const updateActions: readonly string[] = ['update', 'resolveConflicts'] satisfies UpdateAction[]
@@ -87,7 +90,7 @@ const authorKind = (login: string, config: Config): MergeAuthor => {
   return isBotLogin(login, config) ? 'bot' : 'other'
 }
 
-const usage = 'send { "action": "merge", "repo": "<owner/name shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "update" | "resolveConflicts", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "markReady" | "convertToDraft", "repo": "<owner/name shown>" }, { "action": "requestReview", "repo": "<owner/name shown>", "reviewer": "<login from people>", "draft": <whether the PR shown was a draft> }, or { "action": "close", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "runId": <the relevancy check\'s run shown>, "comment": "<the closing comment, optional>" }'
+const usage = 'send { "action": "merge", "repo": "<owner/name shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "update" | "resolveConflicts", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "markReady" | "convertToDraft", "repo": "<owner/name shown>" }, { "action": "requestReview", "repo": "<owner/name shown>", "reviewer": "<login from people>", "draft": <whether the PR shown was a draft> }, { "action": "close", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "runId": <the relevancy check\'s run shown>, "comment": "<the closing comment, optional>" }, or { "action": "resolveP3", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "base": "<primary branch shown>", "branch": "<new branch shown>", "findings": ["<each P3 shown>"] }'
 
 // "a", "a or b", "a, b, or c": the words for a choice among the items
 export const orList = (items: readonly string[]): string =>
@@ -109,7 +112,7 @@ export const cleanComment = (text: string): string =>
 // the body, checked field by field: an unknown field is refused rather than ignored
 export const parseAction = (body: unknown): ActionRequest => {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new ActionError('badRequest', usage)
-  const { action, repo, reviewer, headSha, base, viewer, runId, comment, draft, ...rest } = body as Record<string, unknown>
+  const { action, repo, reviewer, headSha, base, viewer, runId, comment, draft, branch, findings, ...rest } = body as Record<string, unknown>
   if (typeof action !== 'string' || !actionNames.includes(action as ActionName)) {
     throw new ActionError('badRequest', `action must be one of ${orList(actionNames)}; ${usage}`)
   }
@@ -118,6 +121,9 @@ export const parseAction = (body: unknown): ActionRequest => {
   if (action !== 'close' && runId !== undefined) throw new ActionError('badRequest', `${action} takes no runId; ${usage}`)
   // the draft state the confirmation showed is a review request's alone
   if (action !== 'requestReview' && draft !== undefined) throw new ActionError('badRequest', `${action} takes no draft; ${usage}`)
+  // the new branch and the findings are a resolveP3's alone
+  if (action !== 'resolveP3' && branch !== undefined) throw new ActionError('badRequest', `${action} takes no branch; ${usage}`)
+  if (action !== 'resolveP3' && findings !== undefined) throw new ActionError('badRequest', `${action} takes no findings; ${usage}`)
   const extra = Object.keys(rest)[0]
   if (extra !== undefined) throw new ActionError('badRequest', `unknown field ${extra}; ${usage}`)
   if (typeof repo !== 'string' || repo === '') throw new ActionError('badRequest', `${action} needs repo, the repository the confirmation showed; ${usage}`)
@@ -132,6 +138,14 @@ export const parseAction = (body: unknown): ActionRequest => {
     const length = [...cleaned].length
     if (length > maxCloseComment) throw new ActionError('badRequest', `comment must be at most ${maxCloseComment.toLocaleString('en-US')} characters; it has ${length.toLocaleString('en-US')}`)
     return { action, repo, viewer, headSha: headSha.toLowerCase(), runId: runId as number, comment: cleaned }
+  }
+  if (action === 'resolveP3') {
+    if (reviewer !== undefined) throw new ActionError('badRequest', `resolveP3 takes no reviewer; ${usage}`)
+    if (typeof viewer !== 'string' || viewer === '') throw new ActionError('badRequest', `resolveP3 needs viewer, the login the confirmation showed; ${usage}`)
+    if (typeof headSha !== 'string' || !/^[0-9a-f]{40}$/i.test(headSha)) throw new ActionError('badRequest', `resolveP3 needs headSha, the full 40-character head SHA the confirmation showed; ${usage}`)
+    if (typeof base !== 'string' || base === '' || typeof branch !== 'string' || branch === '') throw new ActionError('badRequest', `resolveP3 needs base and branch, the primary branch and the new branch the confirmation showed; ${usage}`)
+    if (!Array.isArray(findings) || findings.length === 0 || !findings.every((finding) => typeof finding === 'string')) throw new ActionError('badRequest', `resolveP3 needs findings, the P3 findings the confirmation showed, as a list of strings; ${usage}`)
+    return { action, repo, viewer, headSha: headSha.toLowerCase(), base, branch, findings: findings as string[] }
   }
   if (!isUpdateAction(action) && viewer !== undefined) throw new ActionError('badRequest', `${action} takes no viewer; ${usage}`)
   if (isUpdateAction(action)) {
@@ -159,7 +173,7 @@ export const parseAction = (body: unknown): ActionRequest => {
 }
 
 // exactly what gh is asked for each action that writes through gh. Close is `gh pr close`, which never merges, with no --delete-branch, so the branch is kept and the PR can be reopened; its comment rides along only when the box held one. Merge uses GitHub's REST merge endpoint rather than `gh pr merge`: that endpoint refuses when branch rules require a queue, so one click cannot silently enable auto-merge or enqueue anything. The method is fixed to squash. The merge carries the head SHA the viewer's confirmation showed as GitHub's `sha` precondition, so a push after that is refused by GitHub (409) instead of merged.
-export const ghArgs = (repo: string, number: number, request: Exclude<ActionRequest, { action: UpdateAction }>, headSha = ''): string[] => {
+export const ghArgs = (repo: string, number: number, request: Exclude<ActionRequest, { action: UpdateAction | 'resolveP3' }>, headSha = ''): string[] => {
   switch (request.action) {
     case 'merge': return ['api', '--method', 'PUT', `repos/${repo}/pulls/${number}/merge`, '-f', 'merge_method=squash', '-f', `sha=${headSha}`]
     case 'markReady': return ['pr', 'ready', String(number), '--repo', repo]
@@ -298,6 +312,8 @@ export type ActionsOptions = {
   refreshPr: (repo: string, number: number) => Promise<unknown>
   // starts the Update session through the launcher, labeled for the action that asked for it, which makes the identity, clone, and one-run-per-PR checks and throws LaunchError when one refuses
   startUpdate: (repo: string, number: number, headSha: string, action: UpdateAction) => Promise<RunView>
+  // starts a Resolve P3s session through the launcher (resolveP3Request), with the same checks, handing it the requests built from the offer
+  startResolveP3: (repo: string, number: number, branch: string, requests: string) => Promise<RunView>
   // the folder reportsDir resolves to, read afresh at every post
   reportsFolder: () => string
   // where a post's private copy of its report goes
@@ -375,6 +391,35 @@ export const createActions = (options: ActionsOptions): Actions => {
     }
   }
 
+  // Resolve P3s: offered on the viewer's own approved PRs whose approver's latest post names P3 findings, bound to the head, the primary branch, the new branch, and the findings the confirmation displayed, and started through the launcher, never twice at once. The offer is derived again from the cached PR, never taken from the page
+  const resolveP3 = async (number: number, request: Extract<ActionRequest, { action: 'resolveP3' }>, pr: RawOpenPr, defaultBranch: string | null, config: Config): Promise<ActionResult> => {
+    const { repo } = config
+    if (!offersFix(pr, config)) throw new ActionError('notYours', `#${number} is not your PR; Resolve P3s applies to your own PRs only`)
+    const offer = p3OfferFor(pr, config, defaultBranch)
+    if (offer === null) throw new ActionError('notAllowed', `#${number} offers no P3s to resolve: it must be approved on GitHub, and its approver's latest review or comment must name at least one P3`)
+    const changed = request.headSha !== pr.headRefOid.toLowerCase()
+      ? 'it has new commits'
+      : request.base !== offer.base
+        ? `the primary branch is now ${offer.base}, not ${request.base}`
+        : request.branch !== offer.branch
+          ? `its new branch would now be ${offer.branch}, not ${request.branch}`
+          : JSON.stringify(request.findings) !== JSON.stringify(offer.findings) ? 'the P3 findings its approval names have changed' : null
+    if (changed !== null) {
+      refresh(repo, number)
+      throw new ActionError('stale', `#${number} changed since you saw it (${changed}); nothing was started. Reload its confirmation to see the current state`)
+    }
+    const key = `${repo}#${number}`
+    if (inFlight.has(key)) throw new ActionError('busy', `an action on #${number} is already in progress`)
+    inFlight.add(key)
+    try {
+      const run = await options.startResolveP3(repo, number, offer.branch, p3Requests(pr, offer))
+      log(`PR #${number}: Resolve P3s session ${run.id} started on ${offer.branch}`)
+      return { number, action: 'resolveP3', started: true, run }
+    } finally {
+      inFlight.delete(key)
+    }
+  }
+
   const run = async (number: number, body: unknown): Promise<ActionResult> => {
     const request = parseAction(body)
     const config = options.config()
@@ -382,7 +427,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     // the repository the confirmation displayed must still be the one in effect: the page learns of a change in Settings only when its feed patch arrives, and #<n> in another repository is another PR. Nothing is read, written, or held in flight
     if (request.repo !== repo) throw new ActionError('stale', `the repository is now ${repo}, not ${request.repo}; the confirmation was for ${request.repo}, so nothing was done`)
     // an update's session pushes as the viewer, so the viewer the confirmation displayed must still be the one in effect too
-    if ((request.action === 'update' || request.action === 'resolveConflicts' || request.action === 'close') && !sameLogin(request.viewer, viewer)) {
+    if ((request.action === 'update' || request.action === 'resolveConflicts' || request.action === 'close' || request.action === 'resolveP3') && !sameLogin(request.viewer, viewer)) {
       throw new ActionError('stale', `the viewer is now ${viewer || 'nobody'}, not ${request.viewer}; the confirmation was for ${request.viewer}, so nothing was started`)
     }
     const cached = cache.readView(repo)
@@ -394,6 +439,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     if (kind === 'bot' && request.action !== 'merge') throw new ActionError('notYours', `#${number} is a bot's PR, not yours; of the direct actions only Merge applies to it`)
     if (kind === 'other') throw new ActionError('notYours', `#${number} is not your PR; direct actions apply to your own PRs only, and Merge to a bot's PR`)
     if (request.action === 'update' || request.action === 'resolveConflicts') return update(number, request, row.pr, cached.defaultBranch, config)
+    if (request.action === 'resolveP3') return resolveP3(number, request, row.pr, cached.defaultBranch, config)
     let reviewer: string | undefined
     let merging: { base: string, headSha: string } | undefined
     let closing: { base: string, headSha: string } | undefined

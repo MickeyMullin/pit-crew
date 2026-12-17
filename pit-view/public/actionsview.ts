@@ -1,14 +1,14 @@
 // public/actionsview.ts
 // the drawer's direct actions (section 9 of DESIGN.md) as pure functions of the open row and the people the config lists: which actions a row offers, the confirmation each one asks, the request it sends, and the words for a refusal. drawer.ts makes the elements. Nothing here reads the DOM or the clock
-import type { OpenRow } from '../src/derive.ts'
+import type { MineRow, OpenRow } from '../src/derive.ts'
 import { runnerLabels, sentence, showsMerge, tokenHeader } from './agent.ts'
 import { mergeAuthorOfRow } from './mergeoffer.ts'
 import type { RunRequest } from './agent.ts'
 
-// the actions this page offers; merge is always a squash into the PR's base branch, update starts an agent session that brings the PR's branch up to date with it, resolveConflicts starts that same session on a conflicting PR, and close closes a PR a relevancy check found irrelevant, without merging it
-export type ActionKind = 'merge' | 'markReady' | 'convertToDraft' | 'requestReview' | 'update' | 'resolveConflicts' | 'close'
+// the actions this page offers; merge is always a squash into the PR's base branch, update starts an agent session that brings the PR's branch up to date with it, resolveConflicts starts that same session on a conflicting PR, close closes a PR a relevancy check found irrelevant, without merging it, and resolveP3 starts a session that resolves an approval's P3 findings on a new branch and opens a PR from it to the primary branch (section 8 of DESIGN.md, Resolve P3s)
+export type ActionKind = 'merge' | 'markReady' | 'convertToDraft' | 'requestReview' | 'update' | 'resolveConflicts' | 'close' | 'resolveP3'
 
-export const actionKinds: readonly ActionKind[] = ['merge', 'markReady', 'convertToDraft', 'requestReview', 'update', 'resolveConflicts', 'close']
+export const actionKinds: readonly ActionKind[] = ['merge', 'markReady', 'convertToDraft', 'requestReview', 'update', 'resolveConflicts', 'close', 'resolveP3']
 
 // the actions that start the Update session, and so are bound to the viewer, the head, and the base their confirmation showed
 const startsUpdate = (action: ActionKind): boolean => action === 'update' || action === 'resolveConflicts'
@@ -17,7 +17,8 @@ const startsUpdate = (action: ActionKind): boolean => action === 'update' || act
 export type PersonChoice = { login: string, alias: string }
 
 // repo and viewer are the repository and the login the page showed when the action was asked; every request carries the repository back, and an update, a resolveConflicts, or a close the viewer too, since its session pushes, or the close posts, as the viewer. headSha and baseRef are what the row showed when the action was asked, in full, and a merge, an update, or a resolveConflicts request carries them, a close the head alone; the other actions have nothing more of the row to be bound to. runId and comment are a close's alone: the relevancy check the confirmation showed, and what its comment box holds, which starts as the check's reason. draft is a review request's alone: whether the PR was a draft when the action was asked, which its text and its request follow, since a draft is marked ready before the review is requested
-export type ActionConfirm = { type: 'action', action: ActionKind, repo: string, viewer: string, reviewer: string, headSha: string, baseRef: string, runId?: number, comment?: string, draft?: boolean }
+// branch and findings are a resolveP3's alone: the new branch and the P3 findings the confirmation showed, with baseRef the primary branch its PR targets
+export type ActionConfirm = { type: 'action', action: ActionKind, repo: string, viewer: string, reviewer: string, headSha: string, baseRef: string, runId?: number, comment?: string, draft?: boolean, branch?: string, findings?: string[] }
 
 // reason is set only on an offer that cannot be taken now, whose button is shown disabled with it: Update branch and Resolve conflicts while Claude's update-pr command is not installed
 export type ActionOffer = { action: ActionKind, text: string, reason?: string }
@@ -28,8 +29,11 @@ const updateRefusal = (row: { agent?: OpenRow['agent'] }): string | null => {
   return refused === undefined ? null : sentence(refused)
 }
 
-// the row fields an offer reads; agent is absent on a row that has no Agent cell
-type OfferRow = Pick<OpenRow, 'section' | 'merge' | 'primaryBase' | 'issues' | 'group'> & { agent?: OpenRow['agent'] }
+// the row fields an offer reads; agent is absent on a row that has no Agent cell, and p3 on any row but a Mine one
+type OfferRow = Pick<OpenRow, 'section' | 'merge' | 'primaryBase' | 'issues' | 'group'> & { agent?: OpenRow['agent'], p3?: MineRow['p3'] }
+
+// why Resolve P3s cannot start now, shown under its disabled button: a run of the PR is in flight, and one run per PR runs at a time
+export const p3BusyReason = 'A run of this PR is in flight. Resolve P3s can start once it ends, since one run per PR runs at a time.'
 
 // the relevancy check a row's Close PR acts on: the cell's latest run, still standing for the current head, a done check that found the PR irrelevant; null otherwise
 const irrelevantCheck = (row: OfferRow): { runId: number, reason: string } | null => {
@@ -60,7 +64,33 @@ export const actionOffers = (row: OfferRow, open: boolean): ActionOffer[] => {
     ...updates ? [{ action: 'update', text: 'Update branch', ...why } as const] : [],
     ...updates && row.issues.some((issue) => issue.kind === 'conflicts') ? [{ action: 'resolveConflicts', text: 'Resolve conflicts', ...why } as const] : [],
     ...irrelevantCheck(row) === null ? [] : [{ action: 'close', text: 'Close PR' } as const],
+    ...row.p3 == null ? [] : [{ action: 'resolveP3', text: 'Resolve P3s in a new PR', ...(status === 'running' || status === 'queued' ? { reason: p3BusyReason } : {}) } as const],
   ]
+}
+
+// the confirmation Resolve P3s asks, bound to the head, the primary branch, the new branch, and the findings the row shows; null when the row does not offer it
+export const p3Ask = (row: OfferRow & Pick<OpenRow, 'headSha'>, repo: string, viewer: string): ActionConfirm | null => {
+  const offer = row.p3
+  if (offer == null || row.section !== 'mine') return null
+  return { type: 'action', action: 'resolveP3', repo, viewer, reviewer: '', headSha: row.headSha, baseRef: offer.base, branch: offer.branch, findings: [...offer.findings] }
+}
+
+// the drawer's P3 findings section (section 8 of DESIGN.md, Resolve P3s): whose post names them, a link to it, the findings, the prompt the dialog shows, and Resolve P3s as the row offers it; null for a row that makes no offer or a PR that left the open tables
+export type P3Model = { line: string, postUrl: string | null, linkText: string, findings: string[], prompt: string, resolve: ActionOffer | null }
+
+export const p3Model = (row: OfferRow, open: boolean): P3Model | null => {
+  const offer = row.p3
+  if (!open || offer == null || row.section !== 'mine') return null
+  const count = offer.findings.length
+  const post = offer.source === 'review' ? 'approving review' : 'latest comment'
+  return {
+    line: `Approved on GitHub. ${offer.reviewer}'s ${post} names ${count} P3 ${count === 1 ? 'finding' : 'findings'}:`,
+    postUrl: offer.url,
+    linkText: offer.source === 'review' ? 'Open the review on GitHub' : 'Open the comment on GitHub',
+    findings: [...offer.findings],
+    prompt: offer.prompt,
+    resolve: actionOffers(row, open).find((candidate) => candidate.action === 'resolveP3') ?? null,
+  }
 }
 
 // the confirmation Close PR asks, bound to the check and the head the row shows, its box prefilled with the check's reason; null when the row does not offer it
@@ -95,6 +125,8 @@ export type ActionConfirmModel = {
   caution: string | null
   // Close PR's comment box: its label, what it holds now, and the line under it; null for every other action
   comment: { label: string, text: string, detail: string } | null
+  // Resolve P3s's new branch, the base its PR targets, and the findings it addresses; null for every other action
+  p3: { branch: string, base: string, findings: string[] } | null
   confirm: string
   busy: string
 }
@@ -102,7 +134,7 @@ export type ActionConfirmModel = {
 const aliasOf = (people: readonly PersonChoice[], login: string): string =>
   people.find((person) => person.login === login)?.alias ?? login
 
-type ConfirmRow = Pick<OpenRow, 'number' | 'title' | 'author' | 'section' | 'merge' | 'group' | 'issues' | 'headRef' | 'baseRef' | 'primaryBase' | 'headOid' | 'headSha'> & { agent?: OpenRow['agent'] }
+type ConfirmRow = Pick<OpenRow, 'number' | 'title' | 'author' | 'section' | 'merge' | 'group' | 'issues' | 'headRef' | 'baseRef' | 'primaryBase' | 'headOid' | 'headSha'> & { agent?: OpenRow['agent'], p3?: MineRow['p3'] }
 
 // null when the row no longer offers that action. The chosen reviewer is kept when still listed, otherwise the first choice. Close PR alone has a comment box, which shows what the confirmation holds
 export const actionConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: readonly PersonChoice[]): ActionConfirmModel | null => {
@@ -119,15 +151,37 @@ export const actionConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: 
       canConfirm: true,
       caution: null,
       comment: { label: 'Closing comment', text: ask.comment ?? '', detail: `Prefilled with the relevancy check's reason. What the box holds when you confirm is posted, at most ${maxCloseComment.toLocaleString('en-US')} characters.` },
+      p3: null,
       confirm: 'Close PR',
       busy: 'Closing…',
     }
   }
+  if (ask.action === 'resolveP3') {
+    const n = row.number
+    const branch = ask.branch ?? ''
+    const base = ask.baseRef
+    return {
+      action: ask.action,
+      heading: `Resolve #${n}'s P3s in a new PR from ${branch} into ${base}?`,
+      title: row.title,
+      effect: `Starts an agent session that creates ${branch} from #${n}'s head ${row.headOid} in a throwaway worktree, addresses the P3 findings listed here with new commits, runs the repository's checks, pushes ${branch} once without force under your account, and opens a draft PR from ${branch} into ${base}, not into ${row.headRef}. It changes only files in #${n}'s diff plus a test covering them, posts no replies, resolves no review threads, leaves #${n} and ${row.headRef} as they are, and stops to ask when a finding needs your judgment.`,
+      reviewers: null,
+      reviewer: '',
+      // a Resolve P3s session always runs in Claude, as resolveP3Request names it
+      session: row.agent == null ? null : { runner: runnerLabels.claude, model: row.agent.models.claude },
+      canConfirm: true,
+      caution: `${branch} starts at #${n}'s head, so until #${n} merges, the new PR's diff also includes #${n}'s commits.`,
+      comment: null,
+      p3: { branch, base, findings: [...ask.findings ?? []] },
+      confirm: 'Start Resolve P3s',
+      busy: 'Starting session…',
+    }
+  }
   const model = otherConfirmModel(row, ask, people)
-  return { ...model, comment: null }
+  return { ...model, comment: null, p3: null }
 }
 
-const otherConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: readonly PersonChoice[]): Omit<ActionConfirmModel, 'comment'> => {
+const otherConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: readonly PersonChoice[]): Omit<ActionConfirmModel, 'comment' | 'p3'> => {
   const n = row.number
   const fallback = (branch: string, base: string): string => `If a rebase is not workable (someone else has commits on the branch, another PR is based on it, or it already holds a merge), it merges ${base} into ${branch} instead and pushes without force.`
   const rewrite = (branch: string, base: string): string => `A rebase rewrites the PR's own commits and replaces ${branch} on GitHub. Nothing on ${base} is rewritten.`
@@ -259,7 +313,9 @@ type BoundRow = OfferRow & Pick<OpenRow, 'headSha' | 'baseRef'>
 export const actionHolds = (ask: ActionConfirm, row: BoundRow, open: boolean): boolean =>
   actionOffers(row, open).some((offer) => offer.action === ask.action) &&
   (ask.action !== 'requestReview' || (row.merge.state === 'draft') === (ask.draft === true)) &&
-  (ask.action === 'close'
+  (ask.action === 'resolveP3'
+    ? row.headSha === ask.headSha && row.p3 != null && row.p3.base === ask.baseRef && row.p3.branch === ask.branch && JSON.stringify(row.p3.findings) === JSON.stringify(ask.findings ?? [])
+    : ask.action === 'close'
     ? row.headSha === ask.headSha && irrelevantCheck(row)?.runId === ask.runId
     : (ask.action !== 'merge' && !startsUpdate(ask.action)) || (row.headSha === ask.headSha && row.baseRef === ask.baseRef))
 
@@ -274,7 +330,9 @@ export const actionRequest = (number: number, ask: ActionConfirm, token: string)
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [tokenHeader]: token },
     body: JSON.stringify(
-      ask.action === 'close'
+      ask.action === 'resolveP3'
+        ? { action: ask.action, repo: ask.repo, viewer: ask.viewer, headSha: ask.headSha, base: ask.baseRef, branch: ask.branch ?? '', findings: ask.findings ?? [] }
+        : ask.action === 'close'
         ? { action: ask.action, repo: ask.repo, viewer: ask.viewer, headSha: ask.headSha, runId: ask.runId, comment: ask.comment ?? '' }
         : ask.action === 'requestReview'
         ? { action: ask.action, repo: ask.repo, reviewer: ask.reviewer, draft: ask.draft === true }
@@ -299,6 +357,7 @@ export const actionDoneText = (number: number, ask: ActionConfirm, people: reado
   if (ask.action === 'update') return `#${number}: update session started. The row is refreshed when it ends.`
   if (ask.action === 'resolveConflicts') return `#${number}: session to resolve conflicts started. The row is refreshed when it ends.`
   if (ask.action === 'close') return `#${number}: closed without merging. The row is refreshing.`
+  if (ask.action === 'resolveP3') return `#${number}: Resolve P3s session started on ${ask.branch ?? 'a new branch'}. Its new PR shows on the run's card once it is open.`
   const done = ask.action === 'merge'
     ? 'merge requested (squash)'
     : ask.action === 'markReady'

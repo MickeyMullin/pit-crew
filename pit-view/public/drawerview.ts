@@ -6,8 +6,8 @@ import type { ClosedRow, LastReadings, OpenRow, ReviewerState } from '../src/der
 import type { RunModels } from '../src/models.ts'
 import type { SessionStart } from '../src/cache.ts'
 import type { ReportListing } from '../src/reports.ts'
-import { actionConfirmModel, actionOffers } from './actionsview.ts'
-import type { ActionConfirm, ActionConfirmModel, ActionOffer, PersonChoice } from './actionsview.ts'
+import { actionConfirmModel, actionOffers, p3Model } from './actionsview.ts'
+import type { ActionConfirm, ActionConfirmModel, ActionOffer, P3Model, PersonChoice } from './actionsview.ts'
 import { commandLine, doneTone, runnerLabels, sentence, stepTitle } from './agent.ts'
 import type { AgentCell, AgentResult, DoneTone, FixPromptAsk, PostForm, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
@@ -340,12 +340,13 @@ export const sessionLine = (start: SessionStart | null | undefined): string | nu
 export const jumpedLine = (jumped: boolean | undefined): string | null => jumped === true ? 'Started ahead of the queue with Start immediately (jump queue).' : null
 
 // the instructions a run used, for its card and its line in the previous runs: one line each for its standing and its special instructions, in the order its file has them, and nothing for a run without any
-export type ExtraLine = { kind: 'standing' | 'special' | 'relevancy', term: string, text: string }
+export type ExtraLine = { kind: 'standing' | 'special' | 'relevancy' | 'p3', term: string, text: string }
 
-// a Fix session started from the relevancy check's prompt ran under that prompt, which its line names
+// a Fix session started from the relevancy check's prompt ran under that prompt, and a Resolve P3s session under the P3 findings it was handed, which its line names
 export const extraLines = (extra: AgentCell['extraInstructions']): ExtraLine[] => {
   if (extra === null) return []
   if (extra.source === 'relevancy') return [{ kind: 'relevancy', term: 'Fix prompt, from the relevancy check', text: extra.text }]
+  if (extra.source === 'p3') return [{ kind: 'p3', term: 'P3 findings, from the approval', text: extra.text }]
   return [
     ...(extra.standing === null ? [] : [{ kind: 'standing' as const, term: 'Standing instructions', text: extra.standing }]),
     ...(extra.special === null ? [] : [{ kind: 'special' as const, term: 'Special instructions', text: extra.special }]),
@@ -719,6 +720,8 @@ export type FixCheckModel = { name: string, text: string, tone: Tone }
 
 export type FixModel = {
   pushed: { branch: string, commits: { sha: string, subject: string }[] } | null
+  // only a Resolve P3s session's fix has this: its new PR in words (Opened, the PR's number, the new branch, and the base) with the PR's address, or, before it opened one, the branch and base it was for and no address
+  newPr?: { text: string, url: string | null }
   // "3 requests: 2 clear, 1 out of scope"
   requests: string
   // "2 fixed, 1 not fixed"; null when there were no requests
@@ -763,8 +766,14 @@ export const reportName = (path: string | null): string | null => {
 export const fixModel = (result: FixSummary): FixModel => {
   const kinds = counted(result.triage, triageWords)
   const name = reportName(result.report)
+  const newPr = result.newPr ?? null
   return {
     pushed: result.pushed === null ? null : { branch: result.pushed.branch, commits: result.pushed.commits.map((commit) => ({ ...commit })) },
+    ...newPr === null ? {} : {
+      newPr: newPr.opened === null
+        ? { text: `No PR opened from ${newPr.branch} into ${newPr.base}`, url: null }
+        : { text: `Opened #${newPr.opened.number} from ${newPr.branch} into ${newPr.base}`, url: newPr.opened.url },
+    },
     requests: result.requests === 0 ? 'No requests to act on' : `${result.requests} ${result.requests === 1 ? 'request' : 'requests'}${kinds === '' ? '' : `: ${kinds}`}`,
     outcomes: result.requests === 0 ? null : counted(result.outcomes, outcomeWords) || null,
     checks: result.checks.map((check) => ({ name: check.name, ...(checkWords[check.result] ?? { text: check.result, tone: 'gray' }) })),
@@ -967,7 +976,9 @@ const updateDoneText = (result: Pick<UpdateResultJson, 'pushed' | 'notPushedReas
   return result.notPushedReason === null ? 'Done' : notPushedTexts[result.notPushedReason] ?? 'Not pushed'
 }
 
-const fixDoneText = (result: Pick<FixResultJson, 'pushed' | 'notPushedReason'>): string => {
+const fixDoneText = (result: Pick<FixResultJson, 'pushed' | 'notPushedReason' | 'newPr'>): string => {
+  const opened = result.newPr?.opened ?? null
+  if (result.pushed !== null && opened !== null) return `Fixed · opened #${opened.number}`
   if (result.pushed !== null) {
     const count = result.pushed.commits.length
     return `Fixed · pushed ${count} ${count === 1 ? 'commit' : 'commits'}`
@@ -1208,6 +1219,8 @@ export type DrawerModel = {
   // direct actions: what the row offers (Squash and merge alone on a bot's PR that reads Ready, none for other Others' rows and PRs that left the open tables), and the confirmation being asked
   actions: ActionOffer[]
   actionAsk: ActionConfirmModel | null
+  // the P3 findings section of an approved PR of the viewer's whose approval names P3s, with its prompt and Resolve P3s; null otherwise (section 8 of DESIGN.md, Resolve P3s)
+  p3: P3Model | null
   card: CardKind
   queued: QueuedModel | null
   running: RunningModel | null
@@ -1252,6 +1265,7 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
     confirm: startAsk,
     actions: actionOffers(row, input.open),
     actionAsk: confirm?.type === 'action' ? actionConfirmModel(row, confirm, input.people ?? []) : null,
+    p3: act ? p3Model(row, input.open) : null,
     card,
     queued: cell !== null && card === 'queued' ? queuedModel(cell) : null,
     running: cell !== null && card === 'running' ? runningModel(row, cell) : null,
@@ -1300,6 +1314,7 @@ export const summaryOf = (result: RunView['result']): AgentResult | null => {
         commits: result.pushed.commits.map((commit) => ({ sha: commit.sha.slice(0, 7), subject: commit.subject })),
       },
       notPushedReason: result.notPushedReason,
+      ...result.newPr == null ? {} : { newPr: result.newPr },
       checks: result.checks,
       worktree: result.worktree,
       report: result.report,

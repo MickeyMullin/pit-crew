@@ -270,12 +270,13 @@ test('the one comment Pit View posts is Close PR\'s: every other action refuses 
     for (const action of ['comment', 'approve', 'requestChanges', 'review']) {
       const refused = await send(h, '/api/prs/104/actions', { action, repo: scenario.repo, body: 'LGTM' })
       assert.equal(refused.status, 400, action)
-      assert.match(String(refused.body.error), /^action must be one of merge, markReady, convertToDraft, requestReview, update, resolveConflicts, or close/)
+      assert.match(String(refused.body.error), /^action must be one of merge, markReady, convertToDraft, requestReview, update, resolveConflicts, close, or resolveP3/)
     }
     // each action but close, from the server's own list, with an otherwise valid body
     const bodies: Readonly<Record<string, Record<string, unknown>>> = {
       merge: { headSha: 'a'.repeat(40), base: 'main' }, markReady: {}, convertToDraft: {}, requestReview: { reviewer: 'alex-mendez', draft: false },
       update: { viewer: scenario.viewer, headSha: 'a'.repeat(40), base: 'main' }, resolveConflicts: { viewer: scenario.viewer, headSha: 'a'.repeat(40), base: 'main' },
+      resolveP3: { viewer: scenario.viewer, headSha: 'a'.repeat(40), base: 'main', branch: 'feature/x-p3', findings: ['An invented finding'] },
     }
     const others = actionNames.filter((action) => action !== 'close')
     assert.deepEqual(others.filter((action) => bodies[action] === undefined), [], 'every other action has a body here')
@@ -285,7 +286,7 @@ test('the one comment Pit View posts is Close PR\'s: every other action refuses 
       assert.match(String(refused.body.error), new RegExp(`^${action} takes no comment`))
     }
     assert.deepEqual(writesOf(h.gh), [])
-    assert.equal(h.launch.children.length, 0, 'neither update nor resolveConflicts started a session')
+    assert.equal(h.launch.children.length, 0, 'neither update, resolveConflicts, nor resolveP3 started a session')
   } finally {
     await h.cleanup()
   }

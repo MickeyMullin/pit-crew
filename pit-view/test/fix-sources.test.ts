@@ -115,7 +115,7 @@ test('/fix-pr\'s report and result record the source used, the floor, each item 
 
 test('the command and the skill name both flags, and any other flag is still bad usage', async () => {
   const command = await read('commands/claude/fix-pr.md')
-  assert.match(command, /argument-hint: "\[PR number \| branch \| PR URL\] \[--source=remote\|local\|both\] \[--severity=P0\|P1\|P2\|P3\] \[--extra-instructions\] \[--emit-json=<run-dir>\]"/)
+  assert.match(command, /argument-hint: "\[PR number \| branch \| PR URL\] \[--source=remote\|local\|both\] \[--severity=P0\|P1\|P2\|P3\] \[--extra-instructions\] \[--new-pr=<branch>\] \[--emit-json=<run-dir>\]"/)
   assert.match(command, /`--source=<remote\|local\|both>` and `--severity=<P0\|P1\|P2\|P3>`/)
   assert.match(command, /Any other flag is bad usage/)
   const skill = await read('commands/skills/fix-pr/SKILL.md')
@@ -182,7 +182,7 @@ test('the drawer paints the sources line under the facts, the styles carry its c
   assert.match(drawer, /ask\.sources === null \? null : h\('p', \{ class: 'confirm-sources' \}, ask\.sources\)/)
   assert.match(await read('pit-view/public/styles.css'), /\.confirm-sources \{/)
   const design = await read('pit-view/DESIGN.md')
-  assert.match(design, /`fix-pr <n> \[--source=remote\|local\|both\] \[--severity=P0\|P1\|P2\|P3\] \[--extra-instructions\]`/)
+  assert.match(design, /`fix-pr <n> \[--source=remote\|local\|both\] \[--severity=P0\|P1\|P2\|P3\] \[--extra-instructions\] \[--new-pr=<new-branch>\]`/)
   assert.match(design, /A stale report is never addressed/)
   assert.match(design, /A request or finding with no P# is always addressed, whatever the floor/)
   assert.match(design, /a tie goes to `remote`/)

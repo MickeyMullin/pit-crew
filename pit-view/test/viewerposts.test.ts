@@ -64,10 +64,10 @@ test('the open list, the one-PR refresh, and Get new all ask for the newest 50 p
   }
 })
 
-test('the open list, the one-PR refresh, and Get new all ask for the newest 50 submitted reviews, which keep what a re-request or a newer review drops from latestReviews', () => {
+test('the open list, the one-PR refresh, and Get new all ask for the newest 50 submitted reviews with their bodies, which keep what a re-request or a newer review drops from latestReviews and are read for their P3 findings', () => {
   assert.equal(reviewsPageSize, 50)
   for (const query of [openPrsQuery, singlePrQuery, newPrsQuery]) {
-    assert.match(query, /\bsubmittedReviews: reviews\(last: 50, states: \[APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED\]\) \{ totalCount nodes \{ databaseId author \{ login \} state submittedAt commit \{ oid \} \} \}/)
+    assert.match(query, /\bsubmittedReviews: reviews\(last: 50, states: \[APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED\]\) \{ totalCount nodes \{ databaseId author \{ login \} state submittedAt commit \{ oid \} body \} \}/)
   }
 })
 
@@ -277,8 +277,8 @@ test('every read of the open-PR query drops each comment\'s body and keeps the c
 // the cache schema
 
 test('version 27 added the submitted reviews and the comments to the open-PR query, so a cache from version 26 has its cached PRs refetched and keeps its runs', async () => {
-  assert.equal(schemaVersion, 28)
-  assert.equal(githubTablesVersion, 27)
+  assert.equal(schemaVersion, 29)
+  assert.equal(githubTablesVersion, 29)
   const { dir, cleanup } = await tempDir()
   try {
     const path = join(dir, 'cache.sqlite')

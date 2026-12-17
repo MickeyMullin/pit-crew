@@ -86,8 +86,8 @@ const count = (cache: Cache): number => Number(cache.db.prepare('SELECT count(*)
 // the cache
 
 test('the reports tables are as versions 24 and 25 made them: version 24 added the reports and report_sweeps tables, version 25 the repository of each sweep, and neither changed a GitHub table, nor did version 26 after them, while version 27 did', () => {
-  assert.equal(schemaVersion, 28)
-  assert.equal(githubTablesVersion, 27)
+  assert.equal(schemaVersion, 29)
+  assert.equal(githubTablesVersion, 29)
   const cache = openCache({ path: ':memory:', clock: fakeTime().clock })
   const columns = cache.db.prepare('PRAGMA table_info(reports)').all().map((column) => String(column.name))
   assert.deepEqual(columns, [
