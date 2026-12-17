@@ -464,9 +464,9 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
   const syncPrStates = (repo: string, seen: SeenPrs): void => atomically(() => {
     const open = new Set(seen.open)
     const at = now()
-    // a closing time once set is kept; the closed search's own time comes before a PR that only left the list, and an open PR is cleared last, so a reopened PR the closed search still lists reads as open
+    // a closing time once set only moves later: the closed search's time replaces an earlier one, so a PR that reopened and closed again with no cycle seeing it open takes its newest close, and an earlier time never replaces a later one. The closed search's own time comes before a PR that only left the list, and an open PR is cleared last, so a reopened PR the closed search still lists reads as open. Every stamp is the same ISO form, so text order is time order
     for (const { number, closedAt } of seen.closed) {
-      if (!open.has(number)) exec('UPDATE reports SET pr_closed_at = $closedAt WHERE repo = $repo AND pr_number = $number AND pr_closed_at IS NULL', { repo, number, closedAt: stamp(closedAt) })
+      if (!open.has(number)) exec('UPDATE reports SET pr_closed_at = $closedAt WHERE repo = $repo AND pr_number = $number AND (pr_closed_at IS NULL OR pr_closed_at < $closedAt)', { repo, number, closedAt: stamp(closedAt) })
     }
     for (const number of seen.gone) {
       if (!open.has(number)) exec('UPDATE reports SET pr_closed_at = $at WHERE repo = $repo AND pr_number = $number AND pr_closed_at IS NULL', { repo, number, at })

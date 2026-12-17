@@ -677,6 +677,45 @@ test('a PR\'s closing time is set when a cycle sees it closed or merged, kept on
   }
 })
 
+test('a PR that closed, reopened, and closed again with no cycle seeing it open takes its newest closing time, so its reports are swept 14 days after the last close; an earlier time never replaces a later one', async () => {
+  const w = await world()
+  try {
+    await w.store.ingestRun(await w.finish(reportCases.tandem), w.context())
+    await w.store.ingestRun(await w.finish(reportCases.degraded), w.context())
+    const closedAt = (number: number): (string | null)[] => w.store.list(repo, number).map((row) => row.prClosedAt)
+    const start = w.time.clock.now()
+    const firstClose = isoOf(start - 20 * day)
+    const secondClose = isoOf(start - 2 * day)
+    // a cycle sees #106 closed
+    w.store.syncPrStates(repo, { open: [], closed: [{ number: 106, closedAt: firstClose }], gone: [] })
+    assert.deepEqual(closedAt(106), [firstClose, firstClose, firstClose])
+    // it reopened and closed again between cycles, so the next cycle sees it closed with GitHub's newer closedAt
+    w.store.syncPrStates(repo, { open: [], closed: [{ number: 106, closedAt: secondClose }], gone: [] })
+    assert.deepEqual(closedAt(106), [secondClose, secondClose, secondClose])
+    // a stale closed search naming the first close again moves nothing back
+    w.store.syncPrStates(repo, { open: [], closed: [{ number: 106, closedAt: firstClose }], gone: [] })
+    assert.deepEqual(closedAt(106), [secondClose, secondClose, secondClose])
+    // the sweep keeps them though the first close is more than 14 days ago, and takes them 14 days after the second
+    assert.equal(w.cache.sweepReports(start, repo), 0)
+    assert.equal(w.store.list(repo, 106).length, 3)
+    w.time.advance(12 * day)
+    assert.equal(w.cache.sweepReports(w.time.clock.now(), repo), 3)
+    assert.deepEqual(w.store.list(repo, 106), [])
+    // a PR that left the open list takes the cycle's time; the closed search's earlier closedAt for it leaves that time, and a later one replaces it
+    const goneAt = isoOf(w.time.clock.now())
+    w.store.syncPrStates(repo, { open: [], closed: [], gone: [107] })
+    assert.deepEqual(closedAt(107), [goneAt, goneAt])
+    w.store.syncPrStates(repo, { open: [], closed: [{ number: 107, closedAt: isoOf(w.time.clock.now() - 1000) }], gone: [] })
+    assert.deepEqual(closedAt(107), [goneAt, goneAt])
+    w.time.advance(day)
+    const reclosed = isoOf(w.time.clock.now() - 1000)
+    w.store.syncPrStates(repo, { open: [], closed: [{ number: 107, closedAt: reclosed }], gone: [] })
+    assert.deepEqual(closedAt(107), [reclosed, reclosed])
+  } finally {
+    await w.cleanup()
+  }
+})
+
 test('the sweep deletes the reports, drafts included, of the repository\'s PRs closed 14 or more days before it, never an open PR\'s nor another repository\'s, in one indexed query, and records when it ran', async () => {
   const w = await world()
   try {
