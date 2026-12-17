@@ -1,7 +1,7 @@
 // src/inbox.ts
 // the intake's second door (section 16 of DESIGN.md): a pit-view/intake@1 batch written as a .json file into the instance's inbox folder is imported at the next refresh cycle, as the API would import it, and moved to inbox/done/; one that is not a batch is moved to inbox/failed/ with the reason beside it
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, readdir, rename, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { IntakeError } from './intake.ts'
 import type { BatchResult, Intake } from './intake.ts'
@@ -38,6 +38,21 @@ const moveInto = async (dir: string, from: string, name: string): Promise<string
   await mkdir(dir, { recursive: true, mode: 0o700 })
   const target = await freeName(dir, name)
   await rename(from, join(dir, target))
+  return target
+}
+
+// the reason is written first and the file moved after it, so a failure at either step leaves the file in the inbox for the next pass, never in failed/ without its reason
+const moveToFailed = async (dir: string, from: string, name: string, reason: string): Promise<string> => {
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  const target = await freeName(dir, name)
+  const record = join(dir, `${target}.error.txt`)
+  await writeFile(record, `${reason}\n`, { mode: 0o600 })
+  try {
+    await rename(from, join(dir, target))
+  } catch (error) {
+    await unlink(record).catch(() => {})
+    throw error
+  }
   return target
 }
 
@@ -98,9 +113,7 @@ export const importInbox = async ({ dir, intake, log }: { dir: string, intake: I
         outcomes.push({ name, outcome: 'imported', result })
       } else {
         const reason = failure ?? 'unknown'
-        const failed = join(dir, 'failed')
-        const moved = await moveInto(failed, path, name)
-        await writeFile(join(failed, `${moved}.error.txt`), `${reason}\n`, { mode: 0o600 })
+        const moved = await moveToFailed(join(dir, 'failed'), path, name, reason)
         log(`inbox: ${name} is not imported, moved to failed/${moved}: ${reason}`)
         outcomes.push({ name, outcome: 'failed', reason })
       }

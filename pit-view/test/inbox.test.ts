@@ -2,7 +2,7 @@
 // the inbox folder: a batch file imported once and moved to done/, a repeat moved without a change, a file that is no batch moved to failed/ with its reason, other names left alone, and a file kept when the store itself fails. Every batch is invented
 import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { mkdir, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { importInbox, inboxDir } from '../src/inbox.ts'
@@ -103,4 +103,22 @@ test('a file the store cannot take for a reason of its own is kept for the next 
   assert.deepEqual(logs, ['inbox: standup.json is kept for the next pass: invented: database is locked'])
   const [later] = await importInbox({ dir, intake, log: () => {} })
   assert.equal(later?.outcome, 'imported')
+}))
+
+test('a refused file whose reason cannot be written stays in the inbox for the next pass, and is never in failed/ without its reason', () => withInbox(async ({ dir, intake }) => {
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'broken.json'), '{"schema"')
+  // a folder where the reason must go: the move into failed/ would work, the reason's write does not
+  const failed = join(dir, 'failed')
+  await mkdir(join(failed, 'broken.json.error.txt'), { recursive: true })
+  const [kept] = await importInbox({ dir, intake, log: () => {} })
+  assert.equal(kept?.outcome, 'kept')
+  assert.deepEqual(files(dir), ['broken.json', 'failed'])
+  assert.deepEqual(files(failed), ['broken.json.error.txt'])
+  await rm(join(failed, 'broken.json.error.txt'), { recursive: true })
+  const [later] = await importInbox({ dir, intake, log: () => {} })
+  assert.equal(later?.outcome, 'failed')
+  assert.deepEqual(files(dir), ['failed'])
+  assert.deepEqual(files(failed), ['broken.json', 'broken.json.error.txt'])
+  assert.equal(readFileSync(join(failed, 'broken.json.error.txt'), 'utf8'), 'it is not valid JSON\n')
 }))

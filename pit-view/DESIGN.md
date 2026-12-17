@@ -1910,7 +1910,7 @@ Meeting notes, the statement of work, Jira, research, and the planner arrive as 
 ```
 
 - `schema` must be `pit-view/intake@1`. `source.kind` is `meeting`, `sow`, `jira`, `research`, or `planner`, and `source.id` is a non-empty string. `source.title`, `source.url`, `source.date`, `window`, `items`, `today`, and `tickets` may be left out.
-- An item needs `key` (1 to 200 characters). `number` is a positive whole number or null. Every other field is optional: `text`, `owner`, `askedBy`, `due`, `status`, `verdict`, `evidence`, `group`, and `detail` are strings or null; `sourceUrl` is an http or https URL or null; `weeks` is a string or a number (kept as text); `tickets` is a list of keys and `prs` a list of PR numbers.
+- An item needs `key` (1 to 200 characters); any string is a key, `__proto__` included, and is mapped in the answer like any other. `number` is a positive whole number or null. Every other field is optional: `text`, `owner`, `askedBy`, `due`, `status`, `verdict`, `evidence`, `group`, and `detail` are strings or null; `sourceUrl` is an http or https URL or null; `weeks` is a string or a number (kept as text); `tickets` is a list of keys and `prs` a list of PR numbers.
 - The check is strict, so a typo is caught rather than lost: a field the schema does not know, at any level, refuses the whole batch, as do a wrong type, a repeated item key or number, a repeated ticket key, a URL that is not http or https (so no `javascript:` or `data:` address is ever stored), a text field over 20,000 characters, and more than 5,000 items or tickets. The answer is 400 with the path of the first problem (`items[3] has a field this schema does not know: "askedby"`), and nothing of the batch is written.
 
 ### Numbering and updates
@@ -1941,8 +1941,8 @@ A caller that cannot reach the port writes the same JSON as a file in the instan
 - A pass takes every file whose name ends in `.json` and does not start with a dot, in name order. A writer writes under another name (`standup.json.tmp`) and renames into place, so a pass never reads half a file. Other names are left alone.
 - The file is opened without following a symbolic link and without blocking, and read only when it is a plain file of the owner's no larger than 1 MiB.
 - A batch is imported as the API would import it, with actor `inbox`, and the file is moved to `inbox/done/`. A repeat is moved there too and changes nothing. A name already in `done/` gets `-2`, `-3`, and so on before `.json`.
-- A file that is not a batch (not JSON, refused by the check, a symbolic link, a folder, another user's, too large) is moved to `inbox/failed/`, with the reason in `failed/<name>.error.txt` (mode 0600), and logged once.
-- A file that fails for a reason of the store's or the disk's (a locked database, a move that fails) is left where it is, logged, and tried again at the next pass.
+- A file that is not a batch (not JSON, refused by the check, a symbolic link, a folder, another user's, too large) is moved to `inbox/failed/`, with the reason in `failed/<name>.error.txt` (mode 0600), and logged once. The reason is written before the file is moved, so a file is never in `failed/` without its reason.
+- A file that fails for a reason of the store's or the disk's (a locked database, a move that fails, a reason that cannot be written) is left where it is, logged, and tried again at the next pass.
 
 ### Routes
 
@@ -1951,7 +1951,7 @@ A caller that cannot reach the port writes the same JSON as a file in the instan
 | `POST /api/intake/batches` | write | write | token and Origin | The batch's answer above; 201, or 200 for a repeat; 400 for a refused batch. |
 | `GET /api/intake/batches` | read | read | none | `{ "batches": [ { "id", "sourceKind", "sourceId", "title", "url", "windowFrom", "windowTo", "receivedAt", "actor", "payloadSha", "items", "numbers" } ] }`, newest first; query `limit` (1 to 500, default 50). |
 | `GET /api/register` | read | read | none | `{ "lines": [...], "today": { "batch", "items": [ { "rank", "number", "why" } ] } or null }`, lines by number; query `source` (a source kind), `status`, and `dismissed` (`true` or `false`). |
-| `PATCH /api/register/{number}` | write | write | token and Origin | `{ "dismissed": true, "why": "..." }` dismisses a line, `{ "dismissed": false }` takes it back, and `status` may be set beside either or alone; answers the line, 404 for a number not on file. |
+| `PATCH /api/register/{number}` | write | write | token and Origin | `{ "dismissed": true, "why": "..." }` dismisses a line, `{ "dismissed": false }` takes it back, and `status` may be set beside either or alone; answers the line, 404 for a number not on file. `{number}` takes any positive safe integer, the range a batch's number takes. |
 | `GET /api/tickets` | read | read | none | `{ "tickets": [ { "key", "summary", "status", "statusCategory", "assignee", "parent", "url", "updated", "fetchedAt", "source" } ] }`, by key. |
 
 A line is `{ "number", "sourceKind", "key", "text", "owner", "askedBy", "due", "status", "verdict", "evidence", "sourceUrl", "group", "detail", "weeks", "tickets", "prs", "firstBatch", "lastBatch", "dismissedAt", "dismissedWhy", "dismissedBy" }`. The two writes are the first routes a write token may call (section 17); neither writes to GitHub. The actor recorded on a batch and on a dismissal is the token's name, `page` for the page's own request, or `inbox`. A dismissal keeps its first time when restated, and a later batch that updates a dismissed line leaves it dismissed.

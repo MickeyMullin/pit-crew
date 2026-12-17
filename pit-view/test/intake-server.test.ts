@@ -157,3 +157,23 @@ test('an inbox folder that cannot be read is logged and stops nothing', async ()
     await cleanup()
   }
 })
+
+test('PATCH takes every line number a batch may create, up to the largest safe integer, and nothing beyond it', async () => {
+  const { server, cleanup } = await startPlain({ files: { 'tokens.json': tokensFile } })
+  try {
+    for (const number of [10_000_000_000, Number.MAX_SAFE_INTEGER]) {
+      const posted = await ask(server.port, 'POST', '/api/intake/batches', bearer(writeToken), JSON.stringify({ schema: 'pit-view/intake@1', source: { kind: 'meeting', id: `big-${number}` }, items: [{ key: `big/${number}`, number }] }))
+      assert.equal(posted.status, 201, posted.body)
+      const patched = await ask(server.port, 'PATCH', `/api/register/${number}`, bearer(writeToken), JSON.stringify({ dismissed: true, why: 'invented' }))
+      assert.equal(patched.status, 200, patched.body)
+      assert.equal(jsonOf(patched).number, number)
+    }
+    for (const raw of ['9007199254740992', '12345678901234567', '01', '1.5']) {
+      const answer = await ask(server.port, 'PATCH', `/api/register/${raw}`, bearer(writeToken), JSON.stringify({ dismissed: true }))
+      assert.equal(answer.status, 400, raw)
+      assert.deepEqual(jsonOf(answer), { error: 'the line number must be a positive integer' })
+    }
+  } finally {
+    await cleanup()
+  }
+})

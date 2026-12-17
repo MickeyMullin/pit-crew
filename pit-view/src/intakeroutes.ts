@@ -17,8 +17,9 @@ export type IntakeRouteDeps = {
 // the name a write is recorded under: the token's, or page for the page's own request
 export const actorName = (actor: Actor): string => actor.kind === 'token' ? actor.name : 'page'
 
+// the same range a batch's number takes: any positive safe integer (at most 16 digits)
 const lineNumber = (raw: string): number => {
-  if (!/^[1-9]\d{0,9}$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new IntakeError('the line number must be a positive integer')
+  if (!/^[1-9]\d{0,15}$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new IntakeError('the line number must be a positive integer')
   return Number(raw)
 }
 

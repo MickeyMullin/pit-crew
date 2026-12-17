@@ -340,7 +340,8 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
       const inserted = db.prepare('INSERT INTO intake_batches (source_kind, source_id, title, url, window_from, window_to, received_at, actor, payload_sha, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(kind, batch.source.id, batch.source.title, batch.source.url, batch.window.from, batch.window.to, receivedAt, actor, sha, JSON.stringify(body))
       const id = Number(inserted.lastInsertRowid)
-      const numbers: Record<string, number> = {}
+      // a Map, so a key such as __proto__ is an entry like any other
+      const numbers = new Map<string, number>()
       const added: number[] = []
       const updated: number[] = []
       batch.items.forEach((item, index) => {
@@ -365,12 +366,12 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
           number = insertLine(kind, item, id, batch.source.url)
           added.push(number)
         }
-        numbers[item.key] = number
+        numbers.set(item.key, number)
       })
       if (batch.today !== null) {
         const rank = db.prepare('INSERT INTO today (batch_id, rank, number, why) VALUES (?, ?, ?, ?)')
         batch.today.forEach((entry, index) => {
-          const number = entry.number ?? (entry.key === null ? undefined : numbers[entry.key] ?? integer(byKey.get(kind, entry.key)?.number) ?? undefined)
+          const number = entry.number ?? (entry.key === null ? undefined : numbers.get(entry.key) ?? integer(byKey.get(kind, entry.key)?.number) ?? undefined)
           if (number === undefined || byNumber.get(number) === undefined) throw new IntakeError(`today[${index}] names no line in the register or in this batch`)
           rank.run(id, index + 1, number, entry.why)
         })
@@ -378,7 +379,8 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
       // the snapshot of each ticket named, replaced whole
       const ticket = db.prepare('INSERT OR REPLACE INTO tickets (key, summary, status, status_category, assignee, parent_key, url, updated, fetched_at, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       for (const entry of batch.tickets) ticket.run(entry.key, entry.summary, entry.status, entry.statusCategory, entry.assignee, entry.parent, entry.url, entry.updated, receivedAt, kind)
-      const result = { batch: id, numbers, added, updated, tickets: batch.tickets.length }
+      // fromEntries defines each key as an own property, __proto__ included, so the answer and the stored repeat carry every key
+      const result = { batch: id, numbers: Object.fromEntries(numbers) as Record<string, number>, added, updated, tickets: batch.tickets.length }
       db.prepare('UPDATE intake_batches SET result = ? WHERE id = ?').run(JSON.stringify(result), id)
       return { ...result, repeat: false }
     })

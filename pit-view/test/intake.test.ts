@@ -188,3 +188,16 @@ test('a line is dismissed with why and by whom, keeps its number and its dismiss
   assert.throws(() => intake.patchLine(1, { dismissed: 'yes' }, 'viewer'), /dismissed must be true or false/)
   assert.throws(() => intake.patchLine(1, { number: 4 }, 'viewer'), /does not know: "number"/)
 }))
+
+test('a key such as __proto__ is an item key like any other: mapped in the answer and the stored repeat, and resolvable in today', () => withIntake((intake) => {
+  const batch = meeting([item('__proto__'), item('constructor')], { today: [{ key: '__proto__', why: 'invented' }] })
+  const first = intake.importBatch(batch, 'cowork')
+  assert.ok(Object.hasOwn(first.numbers, '__proto__'))
+  assert.deepEqual(JSON.parse(JSON.stringify(first.numbers)), JSON.parse('{"__proto__":1,"constructor":2}'))
+  const again = intake.importBatch(structuredClone(batch), 'cowork')
+  assert.equal(again.repeat, true)
+  assert.ok(Object.hasOwn(again.numbers, '__proto__'))
+  assert.equal(JSON.stringify(again.numbers), JSON.stringify(first.numbers))
+  assert.deepEqual(intake.register({}).today, { batch: 1, items: [{ rank: 1, number: 1, why: 'invented' }] })
+  assert.deepEqual(intake.listBatches(5)[0]?.items, 2)
+}))
