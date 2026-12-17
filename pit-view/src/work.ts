@@ -687,7 +687,11 @@ export const createWork = (deps: WorkDeps): Work => {
         if (other !== undefined) throw new WorkError(409, `PR #${prNumberOfRef(repo(), ref)} is linked to work item #${other.dispatchId}; remove that link first`)
       }
       const existing = db.prepare('SELECT * FROM links WHERE dispatch_id = ? AND kind = ? AND ref = ?').get(id, kind, ref)
-      if (existing !== undefined && existing.removed_at === null) return { link: linkView(linkOf(existing)), created: false }
+      if (existing !== undefined && existing.removed_at === null) {
+        // linking by hand what auto-linking already made makes it a hand link, so a later pass never moves or drops it
+        if (existing.origin === 'auto') db.prepare('UPDATE links SET origin = \'manual\', actor = ? WHERE id = ?').run(actor, Number(existing.id))
+        return { link: linkView(linkOf(db.prepare('SELECT * FROM links WHERE id = ?').get(Number(existing.id)) as Record<string, unknown>)), created: false }
+      }
       if (existing !== undefined) db.prepare('UPDATE links SET origin = \'manual\', actor = ?, created_at = ?, removed_at = NULL WHERE id = ?').run(actor, at, Number(existing.id))
       else db.prepare('INSERT INTO links (dispatch_id, kind, ref, origin, actor, created_at, removed_at) VALUES (?, ?, ?, \'manual\', ?, ?, NULL)').run(id, kind, ref, actor, at)
       return { link: linkView(linkOf(db.prepare('SELECT * FROM links WHERE dispatch_id = ? AND kind = ? AND ref = ?').get(id, kind, ref) as Record<string, unknown>)), created: true }

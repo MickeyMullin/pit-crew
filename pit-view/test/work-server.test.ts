@@ -267,6 +267,32 @@ test('POST /api/work makes the Dispatch task in the project with its ticket, as 
   }
 })
 
+test('linking by hand a PR auto-linking already linked makes it a hand link, which a later key clash leaves in place', async () => {
+  const world = fakeDispatch()
+  const ids = seedWorld(world)
+  const { server, cleanup } = await start(world)
+  try {
+    await cycle(server)
+    const before = body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${ids.retry}`)).prs
+    assert.deepEqual(before.map((pr) => [pr.number, pr.origin]), [[101, 'auto']])
+    const claimed = await ask(server.port, 'POST', `/api/work/${ids.retry}/links`, bearer(writeToken), JSON.stringify({ kind: 'pr', ref: 101 }))
+    assert.equal(claimed.status, 200)
+    assert.deepEqual(body<{ id: number, origin: string, actor: string, removedAt: null }>(claimed), { ...body<object>(claimed), id: before[0]?.linkId, origin: 'manual', actor: 'builder', removedAt: null })
+    // a second task taking the key would unlink an automatic link; the hand link stays
+    world.add({ title: 'Invented webhook retries, again', externalTicket: { system: 'jira', key: 'ORB-251', url: null } })
+    await cycle(server)
+    const list = body<WorkList>(await ask(server.port, 'GET', '/api/work'))
+    assert.deepEqual(list.items.find((item) => item.id === ids.retry)?.prs.map((pr) => [pr.number, pr.origin]), [[101, 'manual']])
+    assert.equal(list.unlinked.some((pr) => pr.number === 101), false)
+    // a repeat of a hand link leaves it as it is
+    const repeat = await ask(server.port, 'POST', `/api/work/${ids.retry}/links`, page(server), JSON.stringify({ kind: 'pr', ref: 101 }))
+    assert.equal(repeat.status, 200)
+    assert.equal(body<{ actor: string }>(repeat).actor, 'builder')
+  } finally {
+    await cleanup()
+  }
+})
+
 test('links by hand: a PR belongs to one work item, a repeat is answered as it stands, and bad input is refused', async () => {
   const world = fakeDispatch()
   const ids = seedWorld(world)
