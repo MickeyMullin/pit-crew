@@ -338,7 +338,7 @@ test('with no workflow configured nothing is read from Actions and the section s
     const rows = page.table().querySelectorAll('tbody tr')
     assert.equal(rows.length, 1)
     assert.equal(rows[0]!.textContent, `${noWorkflowsText} Open Settings`)
-    assert.equal(rows[0]!.querySelector('a')!.getAttribute('href'), '/settings.html#actions')
+    assert.equal(rows[0]!.querySelector('a')!.getAttribute('href'), '/settings.html#dashboard/f-actionsWorkflows')
   } finally {
     page.close()
   }

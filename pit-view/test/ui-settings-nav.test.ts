@@ -1,7 +1,7 @@
 // test/ui-settings-nav.test.ts
 // the Settings page's panes: the pure rules in public/settings-nav.ts, and the page driven through the real public/settings.ts against test/fake-dom.ts (panes, the sidebar and phone select, the address, marks, the save bar, Find a setting, and More). Expected values are literals written here
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
@@ -50,6 +50,30 @@ test('a route opens a pane, and a pane and an element; an old card anchor opens 
   // every target an old anchor names is in the page
   for (const [anchor, route] of Object.entries(legacyAnchors)) {
     if (route.target !== null) assert.ok(settingsHtml.includes(`id="${route.target}"`), anchor)
+  }
+})
+
+test('every link into Settings the app writes uses a pane route, never an old card anchor, and lands on an element in the pane it names', () => {
+  const found: string[] = []
+  for (const folder of ['../public/', '../src/']) {
+    const dir = new URL(folder, import.meta.url)
+    for (const name of readdirSync(dir)) {
+      if (!/\.(ts|html)$/.test(name) || name.startsWith('settings')) continue
+      const text = readFileSync(new URL(name, dir), 'utf8')
+      for (const match of text.matchAll(/settings\.html#([A-Za-z0-9/_-]+)/g)) found.push(`${name}#${match[1] ?? ''}`)
+    }
+  }
+  assert.deepEqual(found.sort(), ['autoreviewmenu.ts#auto-review', 'index.html#general/f-repo', 'workflowsection.ts#dashboard/f-actionsWorkflows'])
+  for (const link of found) {
+    const hash = link.slice(link.indexOf('#'))
+    // a route that reads back as written is a pane route; an old anchor reads back as the pane it maps to
+    const route = parseRoute(hash)
+    assert.equal(routeHash(route.pane, route.target), hash.slice(1), `${link} is a pane route as written`)
+    if (route.target !== null) {
+      const at = settingsHtml.indexOf(`id="${route.target}"`)
+      assert.notEqual(at, -1, link)
+      assert.equal([...settingsHtml.slice(0, at).matchAll(/<section id="pane-([a-z-]+)"/g)].pop()?.[1], route.pane, link)
+    }
   }
 })
 
