@@ -4,6 +4,7 @@
 // elements. Nothing here reads the DOM or the clock: every time is passed in
 import type { ClosedRow, LastReadings, OpenRow, ReviewerState } from '../src/derive.ts'
 import type { RunModels } from '../src/models.ts'
+import type { SessionStart } from '../src/cache.ts'
 import type { ReportListing } from '../src/reports.ts'
 import { actionConfirmModel, actionOffers } from './actionsview.ts'
 import type { ActionConfirm, ActionConfirmModel, ActionOffer, PersonChoice } from './actionsview.ts'
@@ -18,8 +19,8 @@ export type Loadable<T> = { state: 'loading' } | { state: 'error', message: stri
 
 // what the drawer is asking about: a start waiting for its Start, a stop waiting for its Stop, or a direct action on the PR waiting for its confirmation
 export type Confirm =
-  // model is the registry id the confirmation's model picker names for this run alone, undefined while none is picked. checkComments is the Self-review's box, omitStanding the checkbox that leaves the standing instructions out of this start (unchecked until clicked), extraOn the checkbox of a review's Special instructions box (unchecked until clicked), and extraText what was typed in that box, undefined until then: all four live here, so they last as long as this confirmation and no longer, and none is ever stored. fixPrompt is set only on a Fix session asked for from the relevancy check's prompt, which it hands over
-  | { type: 'start', kind: StartKind, runner: RunRunner, model?: string, checkComments?: boolean, omitStanding?: boolean, extraOn?: boolean, extraText?: string, fixPrompt?: FixPromptAsk }
+  // model is the registry id the confirmation's model picker names for this run alone, undefined while none is picked. checkComments is the Self-review's box, omitStanding the checkbox that leaves the standing instructions out of this start (unchecked until clicked), extraOn the checkbox of a review's Special instructions box (unchecked until clicked), and extraText what was typed in that box, undefined until then; freshSession is the Start in a fresh session box of a start that would resume an earlier session (unchecked until clicked): all five live here, so they last as long as this confirmation and no longer, and none is ever stored. fixPrompt is set only on a Fix session asked for from the relevancy check's prompt, which it hands over
+  | { type: 'start', kind: StartKind, runner: RunRunner, model?: string, checkComments?: boolean, omitStanding?: boolean, extraOn?: boolean, extraText?: string, fixPrompt?: FixPromptAsk, freshSession?: boolean }
   | { type: 'stop', andOpen: boolean, runId: number }
   // a re-read of the latest run's result, with everything its confirmation showed
   | { type: 'reread', runId: number, repo: string, viewer: string, headSha: string, baseRef: string }
@@ -74,7 +75,7 @@ export const goneRow = (number: number, title: string | null, url: string): Open
     models: { claude: '', codex: '' }, lastReviewAt: null,
     runId: null, runner: null, command: null, args: null, status: null, startedAt: null, lastStepAt: null, step: null,
     steps: [], tandem: false, commit: null, finishedAt: null, text: null, result: null, question: null, note: null, jumped: false, resolvedByHand: false, firstNote: null, resume: null, costUsd: null,
-    extraInstructions: null, recorded: null, origin: null, queuedAt: null, posted: null, postOffer: null, storedOffer: null, stackRun: null,
+    extraInstructions: null, recorded: null, sessionStart: null, origin: null, queuedAt: null, posted: null, postOffer: null, storedOffer: null, stackRun: null,
   },
 } as unknown as OpenRow)
 
@@ -194,6 +195,9 @@ export type StartConfirmModel = {
   standing: { label: string, note: string, text: string, omit: { label: string, detail: string, checked: boolean } } | null
   // a review's Special instructions box, behind a checkbox; null for a start that does not offer it. The text is kept while the box is unchecked and hidden
   extraBox: { label: string, toggle: string, detail: string, checked: boolean, text: string } | null
+  // a start that would resume the PR's latest review session (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): the box that starts it fresh instead, unchecked until clicked, and the line that names the session and the run it resumes, or says it starts fresh; both null for every other start
+  freshBox: { label: string, detail: string, checked: boolean } | null
+  session: string | null
   effect: string
   effectKind: StartOption['posts']['kind']
   // a Fix session's line about what it acts on; null for every other start, and for an entry from before the field
@@ -230,7 +234,7 @@ export const fixSourcesLine = (fix: StartOption['fix']): string | null => {
   return fix.remote ? `${named}.` : `${named}; GitHub shows no request, so it addresses that report.`
 }
 
-export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headRef'>, cell: AgentCell, kind: StartKind, runner: RunRunner, checkComments = false, extraText?: string, extraOn = false, fixPrompt?: FixPromptAsk, model?: string, omitStanding = false): StartConfirmModel | null => {
+export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headRef'>, cell: AgentCell, kind: StartKind, runner: RunRunner, checkComments = false, extraText?: string, extraOn = false, fixPrompt?: FixPromptAsk, model?: string, omitStanding = false, freshSession = false): StartConfirmModel | null => {
   const option = optionOf(cell, kind)
   if (option === undefined) return null
   // the prompt rides on a Fix session alone, as the file the flag names; the command shows the flag, never the text
@@ -246,23 +250,29 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
   const posts = picked?.posts ?? option.posts
   const push = posts.kind === 'push'
   const checked = commentsCheckOn({ checkComments }, option)
-  const args = checked ? option.checkCommentsArgs ?? option.args : picked?.args ?? option.args
+  // a start that resumes runs on the earlier session's runner and model, so its arguments are the start's own, never a fresh pick's (a Hermes or agy pick's --no-post); the runner and model chosen here are what it starts with only if it starts fresh
+  const resumable = option.resumable
+  const resuming = resumable !== undefined && !freshSession
+  const args = checked ? option.checkCommentsArgs ?? option.args : resuming ? option.args : picked?.args ?? option.args
   const sent = specialInstructionsSent({ extraOn, ...(extraText === undefined ? {} : { extraText }) }, option)
   const kept = standingInstructionsSent({ omitStanding }, option)
   // the command shows the flag, and never the text, when standing or special instructions are sent
   const flagged = handed !== null
     ? [...args, '--extra-instructions']
     : option.extraInstructions !== undefined && (sent !== undefined || kept !== undefined) ? [...args, option.extraInstructions.flag] : args
+  // what the resumed run starts with, built as the server builds it: the flags of the earlier run it carries, and review only on Hermes or agy
+  const shown = resuming ? resumedArgsShown(flagged, resumable.carried, resumable.runner) : flagged
+  const effects = resuming ? resumable.posts : posts
   return {
     kind,
     heading: push ? `Push fixes to ${row.headRef}?` : `${option.label} #${row.number}?`,
     title: row.title,
-    command: commandLine({ command: option.command, args: flagged }, chosen),
+    command: commandLine({ command: option.command, args: shown }, resuming ? resumable.runner : chosen),
     runners: runners.map((name) => ({ name, label: runnerLabels[name] })),
     runner: chosen,
     runnerLabel: runnerLabels[chosen],
     // a review in tandem names the primary, which is the model its own runner starts with
-    model: `${secondary === undefined ? '' : 'Primary: '}${pick?.text ?? picked?.text ?? (chosen === 'hermes' || chosen === 'agy' ? runnerLabels[chosen] : cell.models[chosen])}`,
+    model: `${secondary === undefined ? '' : 'Primary: '}${resuming ? `${resumable.text}, the model of the session it resumes` : pick?.text ?? picked?.text ?? (chosen === 'hermes' || chosen === 'agy' ? runnerLabels[chosen] : cell.models[chosen])}`,
     models: cell.models,
     modelNotice: option.choice?.notice ?? null,
     picks: option.choice === undefined ? null : pickChoices(option.choice, chosen),
@@ -291,8 +301,16 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
       checked: extraOn,
       text: extraText ?? '',
     },
-    effect: posts.text,
-    effectKind: posts.kind,
+    freshBox: resumable === undefined ? null : {
+      label: 'Start in a fresh session',
+      detail: `Starts this review as a first review does, on the runner and model chosen here, instead of resuming the session of run ${resumable.runId}. For this start only; it is never remembered.`,
+      checked: freshSession,
+    },
+    session: resumable === undefined ? null : resuming
+      ? `Resumes session ${resumable.sessionId.slice(0, 8)} of run ${resumable.runId} on ${resumable.text}, as a re-review of the current head. The runner and model below apply only if it starts fresh.`
+      : `Starts in a fresh session; the session of run ${resumable.runId} is not resumed.`,
+    effect: effects.text,
+    effectKind: effects.kind,
     sources: option.kind !== 'fix' ? null : handed === null ? fixSourcesLine(option.fix) : fixPromptSourcesLine(option.fix),
     prompt: handed?.text ?? null,
     caution: push ? `It pushes new commits to ${row.headRef} on GitHub under your account, and never force-pushes.` : null,
@@ -302,6 +320,20 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
     replaces: option.replaces ?? null,
     refusal: chosen === 'claude' && option.commandMissing !== undefined ? sentence(option.commandMissing) : null,
   }
+}
+
+// the page's copy of resumedArgs in src/launcher.ts, which a test keeps in step with it: a resumed run's arguments are the start's own with the earlier run's carried flags after the PR number, and a resume on Hermes or agy is review only, its --no-post going before the extra-instructions flag, which stays last
+export const resumedArgsShown = (args: readonly string[], carried: readonly string[], runner: RunRunner): string[] => {
+  const kept = carried.length === 0 ? [...args] : [args[0] ?? '', ...carried, ...args.slice(1)]
+  if ((runner !== 'hermes' && runner !== 'agy') || kept.includes('--no-post')) return kept
+  const flag = '--extra-instructions'
+  return [...kept.filter((arg) => arg !== flag), '--no-post', ...(kept.includes(flag) ? [flag] : [])]
+}
+
+// how a run's session started, for its card and its line in the previous runs (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session); null for every command but review-pr, and for a run from before it was recorded
+export const sessionLine = (start: SessionStart | null | undefined): string | null => {
+  if (start == null) return null
+  return start.mode === 'resumed' ? `Resumed the session of run ${start.fromRun}` : `Fresh session: ${start.reason}`
 }
 
 // what the run details say of a run the owner started ahead of the queue; null for every other run, and for a run from before it was recorded
@@ -328,7 +360,7 @@ const modelRunnerLabels: Readonly<Record<string, string>> = { ...runnerLabels, h
 const capitalized = (word: string): string => `${word.slice(0, 1).toUpperCase()}${word.slice(1)}`
 
 // where a role's model came from, for a run whose start read a slot; a run recorded before the source was, and a start that reads no slot, has none
-const choiceWords: Readonly<Record<string, string>> = { slot: 'from its slot', override: 'a per-run override', fallback: 'the fallback in the agent settings', launcher: 'the tandem launcher\'s default' }
+const choiceWords: Readonly<Record<string, string>> = { slot: 'from its slot', override: 'a per-run override', fallback: 'the fallback in the agent settings', launcher: 'the tandem launcher\'s default', resumed: 'the session it resumed' }
 
 // a response from before the field existed lacks it entirely, which reads the same as null
 export const modelsLine = (models: RunModels | null | undefined): ModelsLine => {
@@ -392,6 +424,8 @@ export type RunningModel = {
   models: ModelsLine
   // whether the run was started ahead of the queue, in words; null when it was not
   jumped: string | null
+  // how its session started, in words; null when nothing was recorded
+  session: string | null
   label: string
   tandem: boolean
   runnerLabel: string
@@ -415,6 +449,7 @@ export const runningModel = (row: Pick<OpenRow, 'headOid'>, cell: AgentCell): Ru
     extra: extraLines(cell.extraInstructions),
     models: modelsLine(cell.recorded),
     jumped: jumpedLine(cell.jumped),
+    session: sessionLine(cell.sessionStart),
   }
 }
 
@@ -587,7 +622,7 @@ export const storedAskModel = (row: Pick<OpenRow, 'number' | 'title'>, cell: Age
   }
 }
 
-export type WaitingModel = { question: string, resume: string | null, copyName: string, extra: ExtraLine[], models: ModelsLine, jumped: string | null }
+export type WaitingModel = { question: string, resume: string | null, copyName: string, extra: ExtraLine[], models: ModelsLine, jumped: string | null, session: string | null }
 
 export const waitingModel = (cell: AgentCell, number: number): WaitingModel => ({
   question: cell.question ?? 'The run stopped to ask a question but did not record it. Open its session to see it.',
@@ -596,6 +631,7 @@ export const waitingModel = (cell: AgentCell, number: number): WaitingModel => (
   extra: extraLines(cell.extraInstructions),
   models: modelsLine(cell.recorded),
   jumped: jumpedLine(cell.jumped),
+  session: sessionLine(cell.sessionStart),
 })
 
 // why a run failed, in words; the kinds are Pit View's own, and a detail after the colon is kept
@@ -757,6 +793,8 @@ export type ResultModel = {
   models: ModelsLine
   // whether the run was started ahead of the queue, in words; null when it was not
   jumped: string | null
+  // how its session started, in words; null when nothing was recorded
+  session: string | null
   text: string
   tone: DoneTone
   runnerLabel: string
@@ -882,6 +920,7 @@ export const resultModel = (cell: AgentCell, number: number, headOid: string, of
   extra: extraLines(cell.extraInstructions),
   models: modelsLine(cell.recorded),
   jumped: jumpedLine(cell.jumped),
+  session: sessionLine(cell.sessionStart),
 })
 
 // which card the latest run gets
@@ -897,7 +936,7 @@ export const cardKind = (cell: AgentCell): CardKind => {
 }
 
 // previous runs: a compact line each
-export type RunRow = { id: number, label: string, runner: string, text: string, tone: Tone, startedAt: string, cost: string | null, extra: ExtraLine[], models: ModelsLine, jumped: string | null }
+export type RunRow = { id: number, label: string, runner: string, text: string, tone: Tone, startedAt: string, cost: string | null, extra: ExtraLine[], models: ModelsLine, jumped: string | null, session: string | null }
 
 const failureShort: Readonly<Record<string, string>> = {
   badResult: 'bad result',
@@ -987,6 +1026,7 @@ export const runRows = (runs: readonly RunView[], shownId: number | null): RunRo
     extra: extraLines(run.extraInstructions),
     models: modelsLine(run.models),
     jumped: jumpedLine(run.jumped),
+    session: sessionLine(run.sessionStart),
   }))
 
 // the Auto-review list: each auto run of the PR (section 10, In the UI). startedAt is null until the run really started: a queued run, or one that failed or was skipped before its process, holds only the time it was queued
@@ -1002,6 +1042,8 @@ export type AutoRunRow = {
   note: string | null
   // why a run that ended without running ended, in plain words; null for any other run
   why: string | null
+  // how its session started, in words; null when nothing was recorded
+  session: string | null
   queuedAt: string | null
   startedAt: string | null
   finishedAt: string | null
@@ -1052,6 +1094,7 @@ export const autoRunRows = (runs: readonly RunView[], stored: StoredButtonsModel
     posted: autoPostedWords(run),
     note: run.note,
     why: run.status === 'skipped' ? skippedWhy[run.note ?? ''] ?? null : null,
+    session: sessionLine(run.sessionStart),
     queuedAt: run.queuedAt,
     // started_at holds the queue time until the run really starts (section 10, Recording)
     startedAt: run.status === 'queued' || (run.status !== 'running' && run.pid === null) ? null : run.startedAt,
@@ -1197,7 +1240,7 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
   // the read-only form has no Stop, so a run still going there is a line of its history
   const card = closed !== null && (kind === 'queued' || kind === 'running') ? 'none' : kind
   const act = closed === null
-  const startAsk = confirm?.type === 'start' && cell !== null ? startConfirmModel(row, cell, confirm.kind, confirm.runner, confirm.checkComments, confirm.extraText, confirm.extraOn, confirm.fixPrompt, confirm.model, confirm.omitStanding) : null
+  const startAsk = confirm?.type === 'start' && cell !== null ? startConfirmModel(row, cell, confirm.kind, confirm.runner, confirm.checkComments, confirm.extraText, confirm.extraOn, confirm.fixPrompt, confirm.model, confirm.omitStanding, confirm.freshSession) : null
   const runs = input.runs
   const reports = input.reports
   return {

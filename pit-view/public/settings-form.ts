@@ -234,7 +234,13 @@ const extraProblem = (text: string): string | null => {
   return length > 2000 ? `Must be at most 2,000 characters; it has ${length.toLocaleString('en-US')}.` : null
 }
 
-// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, and autoReviewLogDays) are carried over from the config it loaded
+// the size limit a re-review resumes under when the config does not say: a copy of defaultResumeSessionLimitMb in src/config.ts, which a test keeps in step (the page cannot import that module's code)
+export const defaultResumeLimitMb = 6
+
+// Keys and status' read-only line for resumeSessionLimitMb, as saved: the megabytes, and whether they are the default
+export const resumeLimitText = (mb: number | undefined): string => mb === undefined ? `${defaultResumeLimitMb} MB (the default)` : `${mb} MB`
+
+// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, autoReviewLogDays, and resumeSessionLimitMb) are carried over from the config it loaded
 export const toConfig = (form: Form, base: Config): Config => {
   const config: Config = {
     repo: form.repo.trim(),
@@ -285,6 +291,7 @@ export const toConfig = (form: Form, base: Config): Config => {
   if (base.autoReview !== undefined || JSON.stringify(auto) !== JSON.stringify(autoDefaults)) config.autoReview = auto
   // the log's days are not on the page; a value in the file is carried over, and an absent one stays absent
   if (base.autoReviewLogDays !== undefined) config.autoReviewLogDays = base.autoReviewLogDays
+  if (base.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = base.resumeSessionLimitMb
   return config
 }
 

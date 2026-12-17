@@ -63,7 +63,7 @@ const idle = (patch: Partial<AgentCell> = {}): AgentCell => ({
   lastReviewAt: null,
   runId: null, runner: null, command: null, args: null, status: null, startedAt: null, lastStepAt: null, step: null,
   steps: slots(), tandem: false, commit: null,
-  extraInstructions: null, recorded: null, origin: null, queuedAt: null, posted: null,
+  extraInstructions: null, recorded: null, sessionStart: null, origin: null, queuedAt: null, posted: null,
   finishedAt: null, text: null, result: null, question: null, note: null, firstNote: null, resolvedByHand: false, resume: null, costUsd: null, postOffer: null, storedOffer: null, stackRun: null,
   ...patch,
 })
@@ -226,6 +226,7 @@ test('a run waiting for an answer shows the question and the resume command to c
     extra: [],
     models: { term: 'Models', text: 'not recorded', flags: [] },
     jumped: null,
+    session: null,
   })
   assert.equal(model.result, null)
   assert.match(drawerModel(input(finished({ status: 'needsInput', question: null }))).waiting?.question ?? '', /did not record/)
@@ -935,7 +936,7 @@ test('a run start names the repository and viewer of the option the confirmation
   const source = await readFile(join(import.meta.dirname, '..', 'public', 'drawer.ts'), 'utf8')
   // the confirmation's signature holds every option, so a change of repository rebuilds it too
   assert.match(source, /sig: JSON\.stringify\(\[model\.starts,/)
-  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\)\)\)/)
+  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && option\.resumable !== undefined\)\)/)
 })
 
 // an Update session's finished run: its method and why, the push, and its conflicts and checks
@@ -1508,7 +1509,7 @@ test('the real caller builds the confirmation closed and sends through the one r
   assert.match(source, /'data-confirm': 'standing-text'/)
   assert.match(source, /standing: model\.confirm\.standing === null \? null : \{ \.\.\.model\.confirm\.standing, omit: '' \}/)
   // the request is built from the two rules
-  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\)\)\)/)
+  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && option\.resumable !== undefined\)\)/)
   // the checkbox rebuilds the confirmation (it shows or hides the box), so its state is in the signature and the text is not
   assert.match(source, /extraBox: model\.confirm\.extraBox === null \? null : model\.confirm\.extraBox\.checked/)
   assert.match(source, /name: 'drawer-extra-on'/)

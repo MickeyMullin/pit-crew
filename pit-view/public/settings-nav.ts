@@ -79,7 +79,7 @@ export const paneOfField = (key: FieldKey): PaneName => {
   return defaultPane
 }
 
-// the pane each saved setting is edited in; settings the page carries over (allowedHosts, agent, autoReviewLogDays) are edited in none. autoReview is split below, since its concurrency is edited in Reviews
+// the pane each saved setting is edited in; settings the page carries over (allowedHosts, agent, autoReviewLogDays, and resumeSessionLimitMb) are edited in none. autoReview is split below, since its concurrency is edited in Reviews
 const configPanes: Readonly<Record<string, PaneName>> = {
   repo: 'general', viewer: 'general', refreshSeconds: 'general', idleMinutes: 'general', todayStartsAt: 'general', density: 'general', timeFormat: 'general',
   people: 'people', tickets: 'people', bots: 'people',
@@ -163,6 +163,7 @@ export const settingEntries: readonly SettingEntry[] = [
   { pane: 'status', label: 'Start at login', target: 'login-agent-status' },
   { pane: 'status', label: 'Proxy hosts', target: 'status-hosts' },
   { pane: 'status', label: 'Auto-review log', target: 'log-ref' },
+  { pane: 'status', label: 'Resume size limit', target: 'status-resume-limit' },
   { pane: 'maintenance', label: 'Maintenance', target: null },
 ]
 

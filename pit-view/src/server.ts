@@ -23,6 +23,7 @@ import type { Cache } from './cache.ts'
 import { createClients, keepsSchedule } from './clients.ts'
 import type { ClientState, Clients } from './clients.ts'
 import { readMissingCommands } from './commands.ts'
+import { sessionFiles } from './sessionfiles.ts'
 import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
@@ -32,7 +33,7 @@ import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedSta
 import type { ClosedAnswer } from './derive.ts'
 import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
 import { chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
-import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, Spawn, StartChoice, StartKind } from './launcher.ts'
+import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, SessionFile, Spawn, StartChoice, StartKind } from './launcher.ts'
 import { modelsSaveProblem, modelsView } from './models.ts'
 import { hermesUnread, keyStatus, openRouterFileName, profileEnvPath, readHermesState, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
 import type { HermesState } from './openrouter.ts'
@@ -52,7 +53,7 @@ import type { OAuthEndpoints } from './signin.ts'
 import { createSweepMemory, sweepRequest, sweepView } from './sweeps.ts'
 import type { SweepMemory } from './sweeps.ts'
 import { createTokenStore, tokensFileName } from './tokens.ts'
-import type { Session, Sweep } from './cache.ts'
+import type { Run, Session, Sweep } from './cache.ts'
 
 export const defaultPort = 4791
 // a named instance's port when PIT_VIEW_PORT is unset; any other name must set it
@@ -75,6 +76,8 @@ export type LaunchDeps = {
   newSessionId: () => string
   // the Claude commands not installed now (src/commands.ts), read at every call; none missing when left out. The real read checks ~/.claude/commands
   missingCommands?: () => MissingCommands
+  // the lookup of an earlier run's session file, given the Hermes profile in effect (src/sessionfiles.ts); none is ever found when left out. The real one reads only names and sizes under ~/.claude, ~/.codex, and the profile's state.db
+  sessionFiles?: (hermesProfile: () => string) => (runner: RunRunner, run: Pick<Run, 'id' | 'sessionId' | 'cwd'>) => Promise<SessionFile | null>
   pollMs?: number
   watchedPollMs?: number
   stopGraceMs?: number
@@ -582,6 +585,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     env: options.launch.env,
     openRouterKeyFile,
     ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
+    ...(options.launch.sessionFiles === undefined ? {} : { sessionFile: options.launch.sessionFiles(() => effective().agent.hermesProfile ?? defaultHermesProfile) }),
+    hermes: readHermes,
     newSessionId: options.launch.newSessionId,
     onWatch: (run) => {
       poller.runWatched(run)
@@ -819,11 +824,11 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // a start from the drawer (section 8 of DESIGN.md): the row's default run, the same review in tandem, a review of its stack, or a relevancy check or a fix session on the viewer's own PR, with the configured runner or the one asked for
   const startRun = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
     const number = prNumber(raw)
-    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "standingInstructions": "the standing instructions the confirmation showed", "extraInstructions": "special instructions", "jump": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" } }'
+    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "standingInstructions": "the standing instructions the confirmation showed", "extraInstructions": "special instructions", "jump": true | false, "freshSession": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" } }'
     const length = Number(req.headers['content-length'] ?? 0)
     const body = length > 0 || req.headers['transfer-encoding'] !== undefined ? await readJson(req) : {}
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, usage)
-    const { runner: asked, model: askedModel, kind: askedKind, repo: confirmedRepo, viewer: confirmed, checkComments, standingInstructions: standingSent, extraInstructions: box, jump, fixPrompt, ...rest } = body as Record<string, unknown>
+    const { runner: asked, model: askedModel, kind: askedKind, repo: confirmedRepo, viewer: confirmed, checkComments, standingInstructions: standingSent, extraInstructions: box, jump, freshSession, fixPrompt, ...rest } = body as Record<string, unknown>
     if (Object.keys(rest).length > 0) throw new HttpError(400, `unknown field ${Object.keys(rest)[0]}; ${usage}`)
     // the page always names the repository its confirmation showed; a start that does not is from an older page and is refused rather than guessed at
     if (typeof confirmedRepo !== 'string') throw new HttpError(400, `repo is required and must be a string; ${usage}`)
@@ -833,6 +838,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (askedKind !== undefined && !startKinds.includes(askedKind as StartKind)) throw new HttpError(400, 'kind must be default, tandem, stack, relevancy, or fix')
     if (checkComments !== undefined && typeof checkComments !== 'boolean') throw new HttpError(400, 'checkComments must be true or false')
     if (jump !== undefined && typeof jump !== 'boolean') throw new HttpError(400, 'jump must be true or false')
+    if (freshSession !== undefined && typeof freshSession !== 'boolean') throw new HttpError(400, 'freshSession must be true or false')
     if (standingSent !== undefined && typeof standingSent !== 'string') throw new HttpError(400, 'standingInstructions must be a string')
     if (box !== undefined && typeof box !== 'string') throw new HttpError(400, 'extraInstructions must be a string')
     const boxProblem = box === undefined ? null : extraInstructionsProblem(box as string)
@@ -862,6 +868,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // the comments check rides on a Self-review alone: the option carries the args it runs with, and no other start has them
     const args = checkComments === true ? option.checkCommentsArgs : option.args
     if (args === undefined) throw new HttpError(422, `Check the latest comments is offered only on a Self-review of your own PR, and this start of #${number} is not one`)
+    // the choice of a fresh session rides on a review-pr start alone, the one command whose re-review resumes a session
+    if (freshSession === true && option.command !== 'review-pr') throw new HttpError(422, `Start in a fresh session is offered only on a review, a re-review, a self-review, or a tandem review of one PR, and this start of #${number} is not one`)
     // standing and special instructions ride on a review's start of a human-authored PR alone, as the option says, so a Fix session or a Dependabot review takes neither
     if ((standingSent !== undefined || box !== undefined) && option.extraInstructions === undefined) throw new HttpError(422, `Standing and special instructions are offered only on a review, a re-review, a self-review, a tandem review, or a stack review of a human-authored PR, and this start of #${number} is not one`)
     // a manual start runs under the standing instructions its confirmation showed and did not omit, and only while they are still the ones in effect, so the run never takes standing instructions the viewer did not see. No field, or an empty one, is a start without them: its confirmation showed none, or the viewer omitted them
@@ -910,6 +918,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         ...(choice === null ? {} : { choice: { source: choice.source, notice: choice.notice, id: choice.id, provider: choice.provider, model: choice.model, ...(tandem ? { secondary: tandemSecondaryOf(config) } : {}) } }),
         // the launcher reads its own answer again as it decides the start, so a jump whose start would no longer wait is the ordinary start, and one on a Fix session is refused
         ...(jump === true ? { jump: true } : {}),
+        // the owner's choice to start fresh, which the launcher reads as it plans the session; a review-pr start without it resumes the PR's latest review session when it can
+        ...(freshSession === true ? { freshSession: true } : {}),
       }, extra))
       json(res, 200, runView(run))
     } catch (error) {
@@ -1552,6 +1562,7 @@ export const main = async (): Promise<void> => {
         env: process.env,
         newSessionId: randomUUID,
         missingCommands: () => readMissingCommands(home, isRegularFile),
+        sessionFiles: (hermesProfile) => sessionFiles(home, hermesProfile),
       },
       deliver: systemDeliver(process.platform, systemExec),
       log,

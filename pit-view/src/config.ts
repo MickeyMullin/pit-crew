@@ -145,6 +145,8 @@ export type Config = {
   autoReview?: AutoReviewSettings
   // how many days the auto-review log keeps; absent means autoReviewLogDays in src/autoreviewlog.ts
   autoReviewLogDays?: number
+  // the largest session file, in megabytes, a re-review resumes; absent means defaultResumeSessionLimitMb
+  resumeSessionLimitMb?: number
 }
 
 export class ConfigError extends Error {
@@ -298,7 +300,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb',
 ] as const
 
 // the days the auto-review log may keep: at least one, and at most a year
@@ -308,6 +310,19 @@ const toLogDays = (value: unknown): number =>
   Number.isInteger(value) && (value as number) >= logDaysRange.min && (value as number) <= logDaysRange.max
     ? value as number
     : fail(`config.autoReviewLogDays must be a whole number of days from ${logDaysRange.min} to ${logDaysRange.max}`)
+
+// the largest session file a re-review resumes, in megabytes (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): a whole number from 1 to 1024, and 6 when the key is absent
+export const defaultResumeSessionLimitMb = 6
+export const resumeLimitRange = { min: 1, max: 1024 } as const
+
+const toResumeLimit = (value: unknown): number =>
+  Number.isInteger(value) && (value as number) >= resumeLimitRange.min && (value as number) <= resumeLimitRange.max
+    ? value as number
+    : fail(`config.resumeSessionLimitMb must be a whole number of megabytes from ${resumeLimitRange.min} to ${resumeLimitRange.max}`)
+
+// the limit in bytes, where a megabyte is 1024 × 1024 bytes: a session file of exactly this size still resumes
+export const resumeLimitBytes = (config: Pick<Config, 'resumeSessionLimitMb'>): number =>
+  (config.resumeSessionLimitMb ?? defaultResumeSessionLimitMb) * 1024 * 1024
 
 // a bare DNS name: dot-separated labels of letters, digits and inner hyphens, with no scheme,
 // port, path or wildcard
@@ -514,6 +529,7 @@ export const validateConfig = (input: unknown): Config => {
   if (input.notifications !== undefined) config.notifications = toNotifications(input.notifications)
   if (input.autoReview !== undefined) config.autoReview = toAutoReview(input.autoReview)
   if (input.autoReviewLogDays !== undefined) config.autoReviewLogDays = toLogDays(input.autoReviewLogDays)
+  if (input.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = toResumeLimit(input.resumeSessionLimitMb)
   return config
 }
 

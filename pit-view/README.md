@@ -28,6 +28,8 @@ The deployed app is a clone of `master` at `~/app/pit-crew`, kept running from l
 
 The tandem review is the first Start for a review, a re-review, and a self-review, with the plain review as the next entry. Auto-review of a human's PR or of your own draft starts a tandem on Claude, and fails the run, with a notification, when the configured pair cannot run a tandem or the tandem stops to ask. The stack review and the Dependabot sweep stay single reviews. DESIGN.md, section 8, has the rules.
 
+A re-review, by hand or by auto-review, resumes the PR's latest review session on that session's runner and model, and tells it to treat its earlier verdict as unverified and review the whole diff fresh. It starts fresh instead, and the drawer says why, when the session file is gone or larger than `resumeSessionLimitMb` (a whole number of megabytes from 1 to 1024, 6 by default, set in the config file), when that runner or model cannot run now, or when you check "Start in a fresh session" on the confirmation. DESIGN.md, section 8, Launching runs, Resuming a re-review's session, has the rules.
+
 ## Posting a review
 
 Pit View grants a review run no permission to post. A run's post goes through or is refused under your own Claude Code settings and auto mode's classifier. When the classifier refuses it, the run reads "review done, post not made," and you post the saved report with the drawer's confirmed Post it button. DESIGN.md, section 8, has the rules.
