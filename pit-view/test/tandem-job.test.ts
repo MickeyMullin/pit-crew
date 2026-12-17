@@ -1051,3 +1051,33 @@ test('a status check asks whether the conductor is ending before it spawns, and 
     await w.cleanup()
   }
 })
+
+test('a Stop that arrives while a status check is still making its folder spawns no check, and does not exit until that check has settled', async () => {
+  const conductmain = await import('../src/conductmain.ts') as Record<string, unknown>
+  const stopThenExit = conductmain.stopThenExit as ((...args: unknown[]) => Promise<void>) | undefined
+  assert.equal(typeof stopThenExit, 'function', 'src/conductmain.ts has a stopThenExit')
+  const checkTracker = conductmain.checkTracker as () => { track: (check: Promise<unknown>) => void, closed: () => boolean }
+  const quiet: Behavior = { exitAfterMs: 7 * minute, grows: false, files: { 'draft.md': draftText([]) } }
+  const w = await world(healthy({ 'Reviewer 2': quiet }))
+  try {
+    const gate = heldStatusDirs(w.deps.fs)
+    const checks = checkTracker()
+    let stopping = false
+    const done = runTandem(w.plan, { ...w.deps, fs: gate.fs, halted: () => stopping || checks.closed(), track: checks.track } as typeof w.deps)
+    assert.ok(await w.runUntil(() => gate.held.length > 0, 10 * minute), 'the status check reached its folder')
+    // Stop arrives while the check's mkdir is held; the bound never passes here
+    stopping = true
+    const exits: string[] = []
+    const stopped = stopThenExit!(checks, new Set<number>(), { signal: () => {}, alive: () => false, sleep: async () => {} }, () => {}, () => exits.push('exit'), () => new Promise<void>(() => {}))
+    await w.runUntil(() => false, 0)
+    assert.equal(checks.closed(), true)
+    assert.deepEqual(exits, [], 'Stop does not exit while the check is still out')
+    gate.release()
+    await stopped
+    assert.deepEqual(exits, ['exit'])
+    assert.deepEqual(w.spawned.filter((child) => child.role === 'statusCheck'), [], 'the check spawned nothing')
+    await w.settle(done)
+  } finally {
+    await w.cleanup()
+  }
+})

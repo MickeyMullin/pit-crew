@@ -387,6 +387,69 @@ test('the conductor\'s way out first refuses any new status check, then waits fo
   assert.deepEqual(sent, [[71, 'SIGTERM']], 'the group the check spawned was reaped')
 })
 
+test('Stop closes the status check list, ends every group, then waits for every check still out before it reaps the live set once more and exits', async () => {
+  const stopThenExit = part<typeof conductmain.stopThenExit>('stopThenExit')
+  const checkTracker = part<typeof conductmain.checkTracker>('checkTracker')
+  const checks = checkTracker()
+  const live = new Set([91])
+  const alive = new Set([91])
+  const sent: [number, string][] = []
+  const ops = {
+    signal: (pgid: number, name: 'SIGTERM' | 'SIGKILL') => {
+      sent.push([pgid, name])
+      alive.delete(pgid)
+    },
+    alive: (pgid: number) => alive.has(pgid),
+    sleep: async () => {},
+  }
+  let release: () => void = () => {}
+  checks.track(new Promise<void>((open) => {
+    release = open
+  }))
+  const order: string[] = []
+  // the bound never passes here, so only the check's settling lets Stop exit
+  const stopped = stopThenExit(checks, live, ops, (left) => order.push(`report ${left.join(',')}`), () => order.push('exit'), () => new Promise<void>(() => {}))
+  await wait(20)
+  assert.equal(checks.closed(), true, 'no new check starts once Stop is received')
+  assert.deepEqual(sent, [[91, 'SIGTERM']], 'Stop ends every group at once, so a check already out ends with its group')
+  assert.deepEqual(order, [], 'Stop does not exit while a check is still out')
+  // a group that joins the live set while the check settles is reaped before the exit
+  live.add(92)
+  alive.add(92)
+  release()
+  await stopped
+  assert.deepEqual(sent, [[91, 'SIGTERM'], [92, 'SIGTERM']])
+  assert.deepEqual(order, ['exit'])
+})
+
+test('Stop waits for a check still out only up to its bound, then reaps, reports any group left, and exits', async () => {
+  const stopThenExit = part<typeof conductmain.stopThenExit>('stopThenExit')
+  const checkTracker = part<typeof conductmain.checkTracker>('checkTracker')
+  const checks = checkTracker()
+  // a check that never settles
+  checks.track(new Promise<void>(() => {}))
+  const waits: number[] = []
+  let pass: () => void = () => {}
+  const order: string[] = []
+  const stopped = stopThenExit(checks, new Set([93]), { signal: () => {}, alive: () => true, sleep: async () => {} }, (left) => order.push(`report ${left.join(',')}`), () => order.push('exit'), (ms) => {
+    waits.push(ms)
+    return new Promise<void>((open) => {
+      pass = open
+    })
+  })
+  await wait(20)
+  assert.deepEqual(waits, [30_000], 'the wait for checks is bounded by the stop bound')
+  assert.deepEqual(order, [], 'Stop does not exit before the bound passes')
+  pass()
+  await stopped
+  assert.deepEqual(order, ['report 93', 'exit'])
+})
+
+test('the conductor process ends on Stop through that wait for its status checks', async () => {
+  const source = await readFile(join(import.meta.dirname, '..', 'src', 'conductmain.ts'), 'utf8')
+  assert.match(source, /stopped = stopThenExit\(checks, live, groupOps, groupsLeft, \(\) => process\.exit\(name === 'SIGTERM' \? 143 : 130\)\)/)
+})
+
 test('groups the conductor leaves behind are recorded in the run\'s result.json, not only in stderr.log', async () => {
   const runThenReap = part<typeof conductmain.runThenReap>('runThenReap')
   const recordGroupsLeft = part<typeof conductmain.recordGroupsLeft>('recordGroupsLeft')
@@ -417,7 +480,7 @@ test('the conductor process records groups left in the result on its way out and
   const source = await readFile(join(import.meta.dirname, '..', 'src', 'conductmain.ts'), 'utf8')
   assert.match(source, /recordGroupsLeft\(systemTandemFs, runDir, left\)/)
   assert.match(source, /\}\), live, groupOps, groupsLeft/)
-  assert.match(source, /if \(left\.length > 0\) await groupsLeft\(left\)/)
+  assert.match(source, /stopThenExit\(checks, live, groupOps, groupsLeft,/)
 })
 
 test('the conductor process hands its status checks to its way out, and starts nothing once that has begun', async () => {

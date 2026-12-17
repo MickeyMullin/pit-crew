@@ -118,6 +118,34 @@ test('outside its ## Findings section a draft\'s own finding heading is never re
   assert.equal(problem(nullCheck.replace('- P1 Null check missing', '- **P1**\n  - Null check missing (src/parser.ts)'), 'changesRequested'), null)
 })
 
+test('a draft line is read the same way by the parser and by every scan: an indented, tab-indented, or blockquoted finding heading under ## Findings is read, so the record check requires it, and the same heading elsewhere makes the draft invalid', async () => {
+  const problem = (tandem as unknown as { draftFindingsProblem: (text: string, verdict: 'clean' | 'changesRequested' | null) => string | null }).draftFindingsProblem
+  const unread = (line: string): string => `the draft has a finding heading outside its ## Findings section that Pit View did not read: "${line}"; every finding is written **[P1] Title** under ## Findings`
+  const p3 = draft(['P3 Typo in a log line'])
+  for (const heading of ['  **[P1] Data loss**', '\t**[P1] Data loss**', '> **[P1] Data loss**', '  **[P1] Data loss**  ']) {
+    // a valid P3 under ## Findings, then the P1 written off the left margin in the same section
+    const text = `${p3}\n${heading}\n\nThe sync drops rows on retry.\n`
+    assert.deepEqual(draftFindings(text), [{ priority: 'P3', summary: 'Typo in a log line' }, { priority: 'P1', summary: 'Data loss' }], JSON.stringify(heading))
+    assert.equal(problem(text, 'changesRequested'), null, JSON.stringify(heading))
+    // the record check then requires the P1: a record holding only the P3 is not accepted
+    const raised = [{ slot: 1, findings: draftFindings(text) }]
+    const onlyP3 = record([finding({ slot: 1, summary: 'Typo in a log line', original: 'P3', final: 'P3' })])
+    assert.deepEqual((await checkRecord(onlyP3, raised, files())).problems, ['Reviewer 1\'s P1 "Data loss" is not in the record.'], JSON.stringify(heading))
+    // the same heading outside ## Findings is never read, so it makes the draft invalid
+    assert.equal(problem(`${p3}\n## Notes\n\n${heading}\n\nThe sync drops rows on retry.\n`, null), unread('**[P1] Data loss**'), JSON.stringify(heading))
+  }
+  // a heading in another form, indented or quoted under ## Findings, is still one Pit View cannot read
+  assert.equal(problem(`${p3}\n> - [P1] Data loss\n`, null), 'its ## Findings section has a finding heading Pit View cannot read: "- [P1] Data loss"; a finding is written **[P1] Title**')
+  // the consolidated report is read the same way, so an indented finding the record keeps is one the report holds
+  const kept = record([finding({ slot: 2, summary: 'Timeout is not configurable', original: 'P2', final: 'P2' })])
+  assert.deepEqual(tandem.reportDisagreements(kept, '## Summary\n\n- **P2**\n  - Timeout is not configurable (src/config.ts)\n\n## Findings\n\n  **[P2] Timeout is not configurable**\n'), [])
+  // guards: drafts that were valid stay valid, and read the same findings
+  assert.equal(problem(p3, 'changesRequested'), null)
+  assert.equal(problem(draft(['P1 Retry loop never backs off', 'P3 Typo in a log line']), 'changesRequested'), null)
+  assert.deepEqual(draftFindings(draft(['P1 Retry loop never backs off'])), [{ priority: 'P1', summary: 'Retry loop never backs off' }])
+  assert.equal(problem(`${draft()}\n---\n\n> Nothing here rises to P1.\n\n- Merge recommendation: approve\n`, null), null)
+})
+
 const finding = (patch: Partial<RecordFinding>): RecordFinding => ({
   slot: 1, summary: 'A finding', original: 'P2', final: 'P2', disposition: 'kept', mergedInto: null, refutation: null, ...patch,
 })
