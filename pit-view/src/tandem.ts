@@ -49,7 +49,7 @@ export const draftFindings = (text: string): DraftFinding[] => {
   return [...text.slice(start).matchAll(/^\*\*\[(P[0-3])\]\s+(.+?)\*\*\s*$/gm)].map((match) => ({ priority: match[1] as Priority, summary: match[2]!.trim() }))
 }
 
-// the consolidation record the consolidator writes into the run folder (consolidation.json): every finding any draft raised, with the reviewer slot that raised it, its original and final priority, what became of it, and for a finding dropped or lowered, the code that refutes it. Pit View checks it; it is never posted
+// the consolidation record the consolidator writes into its own folder (consolidator/consolidation.json, the one folder of the run's that a sandboxed runner may write besides the reports folder): every finding any draft raised, with the reviewer slot that raised it, its original and final priority, what became of it, and for a finding dropped or lowered, the code that refutes it. Pit View checks it; it is never posted
 export type Disposition = 'kept' | 'merged' | 'dropped' | 'reranked'
 export const dispositions: readonly Disposition[] = ['kept', 'merged', 'dropped', 'reranked']
 export type Refutation = { file: string, line: number, reason: string }
@@ -468,7 +468,7 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
   const report = await fs.read(plan.reportFile)
   if (report === null) return end(finalResult(plan, { status: 'failed', error: `noReport: ${plan.report} does not exist` }))
   const base = { verdict: merged.verdict, findings: merged.findings, fixAttempts: merged.fixAttempts, report: plan.report }
-  const recordPath = join(plan.runDir, 'consolidation.json')
+  const recordPath = join(plan.consolidator.dir, 'consolidation.json')
   const recordText = await fs.read(recordPath)
   const parsedRecord = recordText === null ? null : parseRecord(recordText)
   if (parsedRecord === null || !parsedRecord.ok) {

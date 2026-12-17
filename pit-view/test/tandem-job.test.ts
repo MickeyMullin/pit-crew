@@ -131,7 +131,7 @@ const healthy = (overrides: Partial<Record<string, Behavior>> = {}, consolidatio
   const own = overrides[child.label]
   if (own !== undefined) return own
   if (child.role === 'reviewer') return { exitAfterMs: 4 * minute, grows: true, files: { 'draft.md': draftText([]), 'result.json': reviewResult({ findings: [] }) } }
-  if (child.role === 'consolidator') return { exitAfterMs: 2 * minute, grows: true, files: { '@report': finalReport, 'result.json': consolidated, [join('..', 'consolidation.json')]: consolidation } }
+  if (child.role === 'consolidator') return { exitAfterMs: 2 * minute, grows: true, files: { '@report': finalReport, 'result.json': consolidated, 'consolidation.json': consolidation } }
   if (child.role === 'poster') return { exitAfterMs: minute, grows: true, files: { 'result.json': reviewResult({ posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/101' }, notPostedReason: null, ci: 'green' }) } }
   return { exitAfterMs: 10_000, grows: false, files: { 'stream.jsonl': 'working: reading the diff\n' } }
 }
@@ -261,7 +261,7 @@ test('a two-reviewer run where one draft\'s P1 and P2 are both dropped with refu
     assert.equal((await w.settle(done)).status, 'done')
     const conductor = await w.json('conductor.json')
     assert.deepEqual(conductor.problems, [])
-    assert.equal(conductor.record, join(w.runDir, 'consolidation.json'))
+    assert.equal(conductor.record, join(w.runDir, 'consolidator', 'consolidation.json'))
     assert.ok(w.spawned.some((child) => child.role === 'poster'))
   } finally {
     await w.cleanup()
@@ -288,7 +288,7 @@ test('the same drops without refutations post no approval: the run stops for the
 
 test('a report that names a registry model is not posted: the scan runs before the post phase is started', async () => {
   const named = '## Summary\n\nNo actionable findings, as gpt-6.1-terra agreed.\n'
-  const w = await world((child) => child.role === 'consolidator' ? { exitAfterMs: minute, grows: true, files: { '@report': named, 'result.json': reviewResult({}), [join('..', 'consolidation.json')]: record([]) } } : healthy()(child), 2, { posting: true })
+  const w = await world((child) => child.role === 'consolidator' ? { exitAfterMs: minute, grows: true, files: { '@report': named, 'result.json': reviewResult({}), 'consolidation.json': record([]) } } : healthy()(child), 2, { posting: true })
   try {
     const done = runTandem(w.plan, w.deps)
     assert.equal((await w.settle(done)).status, 'done')
