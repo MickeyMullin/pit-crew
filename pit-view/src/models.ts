@@ -25,7 +25,8 @@ export const builtInRegistry: readonly ModelEntry[] = [
 // the pinned fallback: a reviewer that fails is retried once on it, and its cost is bounded by the quotas that gate unattended auto-reviews
 export const builtInFallbackId = 'kimi-code'
 
-export const slotNames = ['review', 'stack', 'sweep', 'autoReviewHuman', 'autoReviewBot'] as const
+// consolidator is the model that merges a review in tandem's drafts into its one report (section 8 of DESIGN.md, Launching runs, Tandem)
+export const slotNames = ['review', 'stack', 'sweep', 'autoReviewHuman', 'autoReviewBot', 'consolidator'] as const
 export type SlotName = typeof slotNames[number]
 
 // review and autoReviewHuman hold a pair (primary, then secondary); the others hold one model
@@ -176,7 +177,7 @@ const credentialProblem = (raw: unknown): string | null => {
 const shapeProblem = (raw: Record<string, unknown>): string | null => {
   if (raw.fallback !== undefined && !isText(raw.fallback)) return 'models.fallback must be a model id, a string of at most 200 characters'
   if (raw.slots === undefined) return null
-  if (!isObject(raw.slots)) return 'models.slots must be an object with the slot names review, stack, sweep, autoReviewHuman, and autoReviewBot'
+  if (!isObject(raw.slots)) return 'models.slots must be an object with the slot names review, stack, sweep, autoReviewHuman, autoReviewBot, and consolidator'
   for (const slot of slotNames) {
     const value = raw.slots[slot]
     if (value === undefined || isText(value)) continue

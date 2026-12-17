@@ -1164,3 +1164,13 @@ test('the stylesheet styles the Auto-review card\'s groups, chips, Now line, not
   const block = css.slice(css.indexOf('/* the Auto-review card: the Now line'))
   assert.doesNotMatch(block, /#[0-9a-fA-F]{3,8}\b|rgba?\(/)
 })
+
+test('a save carries over the reviewer timeout and the conductor wake, which the page does not edit', () => {
+  const saved: Config = { ...sample(), reviewerTimeoutMinutes: 45, conductorWakeSeconds: 10 }
+  const back = toConfig(formOf(saved), saved)
+  assert.equal(back.reviewerTimeoutMinutes, 45)
+  assert.equal(back.conductorWakeSeconds, 10)
+  const plain = toConfig(formOf(sample()), sample())
+  assert.equal('reviewerTimeoutMinutes' in plain, false)
+  assert.equal('conductorWakeSeconds' in plain, false)
+})

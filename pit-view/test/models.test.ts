@@ -56,12 +56,16 @@ test('one bad entry drops only that entry', () => {
 
 test('every slot defaults to sonnet, and a pair to sonnet then gpt-6.1-terra', () => {
   const { slots } = resolveModels(undefined)
-  assert.deepEqual([...slotNames], ['review', 'stack', 'sweep', 'autoReviewHuman', 'autoReviewBot'])
+  assert.deepEqual([...slotNames], ['review', 'stack', 'sweep', 'autoReviewHuman', 'autoReviewBot', 'consolidator'])
   assert.deepEqual(slots.review.map((entry) => entry.id), ['sonnet', 'gpt-6.1-terra'])
   assert.deepEqual(slots.autoReviewHuman.map((entry) => entry.id), ['sonnet', 'gpt-6.1-terra'])
   assert.equal(slots.stack.id, 'sonnet')
   assert.equal(slots.sweep.id, 'sonnet')
   assert.equal(slots.autoReviewBot.id, 'sonnet')
+  // the model that merges a review in tandem's drafts, Sonnet unless the owner names another
+  assert.equal(slots.consolidator.id, 'sonnet')
+  assert.equal(resolveModels({ slots: { consolidator: 'opus' } }).slots.consolidator.id, 'opus')
+  assert.equal(resolveModels({ slots: { consolidator: ['opus', 'sonnet'] } }).slots.consolidator.id, 'sonnet')
 })
 
 test('review and autoReviewHuman hold a pair; stack, sweep, and autoReviewBot hold one model; the two auto slots are separate', () => {

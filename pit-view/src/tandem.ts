@@ -1,7 +1,7 @@
 // src/tandem.ts
 import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import type { Clock } from './config.ts'
+import type { Clock, Config } from './config.ts'
 import { runStep } from './conductor.ts'
 import type { AttemptEnd, AttemptRecord, Child, ChildExit, ConductorDeps, ConductorEvent, ConductorSettings, Judged, RunOutcome, StepRun } from './conductor.ts'
 import type { ModelEntry, ModelRunner } from './models.ts'
@@ -19,6 +19,16 @@ export const statusCheckModel = 'haiku'
 // the settings' defaults (section 1 of DESIGN.md, Configuration)
 export const defaultReviewerTimeoutMinutes = 30
 export const defaultConductorWakeSeconds = 30
+// how long the conductor waits after a SIGTERM before it sends SIGKILL to a child's group
+const killGraceMs = 10_000
+
+// the watcher's settings under a config: its wake and the reviewer timeout from the file, absent meaning the defaults, and the stall window and kill grace fixed
+export const conductorSettingsOf = (config: Pick<Config, 'reviewerTimeoutMinutes' | 'conductorWakeSeconds'>): ConductorSettings => ({
+  wakeMs: (config.conductorWakeSeconds ?? defaultConductorWakeSeconds) * 1000,
+  timeoutMs: (config.reviewerTimeoutMinutes ?? defaultReviewerTimeoutMinutes) * 60_000,
+  stallMs: stallMinutes * 60_000,
+  killGraceMs,
+})
 
 const priorities: readonly Priority[] = ['P0', 'P1', 'P2', 'P3']
 const rank = (priority: Priority): number => priorities.indexOf(priority)
