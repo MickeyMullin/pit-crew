@@ -9,6 +9,7 @@ import { defaultAutoReview } from '../src/autoreview.ts'
 import { openCache } from '../src/cache.ts'
 import type { Config } from '../src/config.ts'
 import type { Notice } from '../src/notify.ts'
+import { serializeReleaseLog } from '../src/releaselog.ts'
 import type { Patch, View } from '../src/poller.ts'
 import { keyPrefix } from '../src/openrouter.ts'
 import { readMissingCommands } from '../src/commands.ts'
@@ -25,7 +26,7 @@ import type { FakeLaunch, FakeRunner, FakeTime, Gate } from './helpers.ts'
 
 type Harness = { server: PitServer, time: FakeTime, runner: FakeRunner, launch: FakeLaunch, home: string, configPath: string, base: string, cleanup: () => Promise<void> }
 
-const setup = async ({ config = {}, runner = fixtureRunner(), files = {}, launch = fakeLaunch(), deliver }: {
+const setup = async ({ config = {}, runner = fixtureRunner(), files = {}, launch = fakeLaunch(), deliver, releaseLog, log = () => {} }: {
   config?: Partial<Config>
   runner?: FakeRunner
   launch?: FakeLaunch
@@ -33,6 +34,9 @@ const setup = async ({ config = {}, runner = fixtureRunner(), files = {}, launch
   deliver?: (notice: Notice) => Promise<void>
   // files under the temp home, path to contents
   files?: Record<string, string | Buffer>
+  // a path under the temp home for the release log the version label reads; no label when left out
+  releaseLog?: string
+  log?: (line: string) => void
 } = {}): Promise<Harness> => {
   const { dir: home, cleanup: removeHome } = await tempDir()
   for (const [path, contents] of Object.entries(files)) {
@@ -54,8 +58,9 @@ const setup = async ({ config = {}, runner = fixtureRunner(), files = {}, launch
     cachePath: join(home, '.local', 'state', 'pit-view', 'cache.sqlite'),
     stateDir: join(home, '.local', 'state', 'pit-view'),
     publicDir: join(home, 'public'),
+    ...(releaseLog === undefined ? {} : { releaseLogPath: join(home, releaseLog) }),
     launch: launch.deps,
-    log: () => {},
+    log,
     pageSize: scenario.pageSize,
     deliver,
   })
@@ -1282,6 +1287,81 @@ test('each served page carries this start\'s token in a meta tag, added at serve
     assert.ok(!(await (await fetch(`${h.base}/app.ts`)).text()).includes(h.server.token))
   } finally {
     await h.cleanup()
+  }
+})
+
+test('each served page carries the release log\'s top version and its key in meta tags, read once a start, and neither when the log is missing or cannot be read', async () => {
+  const files = { 'public/index.html': page('index'), 'public/settings.html': page('settings'), 'release-log.json': serializeReleaseLog({ entries: [
+    { key: 2, version: 'v 2026 Dec 15 (2)', date: '2026-12-15', branch: 'night-crew/b', tasks: [] },
+    { key: 1, version: 'v 2026 Dec 15', date: '2026-12-15', branch: 'night-crew/a', tasks: [] },
+  ] }) }
+  const h = await setup({ files, releaseLog: 'release-log.json' })
+  try {
+    for (const path of ['/', '/settings.html']) {
+      const body = await (await fetch(`${h.base}${path}`)).text()
+      assert.ok(body.includes('<meta name="pit-view-version" content="v 2026 Dec 15 (2)">\n<meta name="pit-view-release" content="2">\n</head>'), `${path} carries the version and its key`)
+      assert.ok(body.includes(`<meta name="pit-view-token" content="${h.server.token}">`), `${path} still carries the token`)
+    }
+    // a change to the file waits for the next start
+    await writeFile(join(h.home, 'release-log.json'), serializeReleaseLog({ entries: [] }))
+    assert.ok((await (await fetch(`${h.base}/`)).text()).includes('content="v 2026 Dec 15 (2)"'))
+  } finally {
+    await h.cleanup()
+  }
+  for (const [contents, problem] of [[null, /ENOENT/], ['{ broken', /JSON/], [serializeReleaseLog({ entries: [] }), /no entries/]] as const) {
+    const lines: string[] = []
+    const broken = await setup({ files: { 'public/index.html': page('index'), ...(contents === null ? {} : { 'release-log.json': contents }) }, releaseLog: 'release-log.json', log: (line) => lines.push(line) })
+    try {
+      const body = await (await fetch(`${broken.base}/`)).text()
+      assert.ok(!body.includes('pit-view-version') && !body.includes('pit-view-release'))
+      assert.ok(lines.some((line) => line.startsWith('version label off: ') && problem.test(line)), lines.join('\n'))
+    } finally {
+      await broken.cleanup()
+    }
+  }
+  // a server started without a log, as every other test here starts one, shows no label and says nothing
+  const none = await setup({ files: { 'public/index.html': page('index') } })
+  try {
+    assert.ok(!(await (await fetch(`${none.base}/`)).text()).includes('pit-view-version'))
+  } finally {
+    await none.cleanup()
+  }
+})
+
+test('GET /api/release-notes answers the log as it is on disk, the release this start runs, and the board\'s address only when the config names one', async () => {
+  const task = { id: 7, title: 'Invented task 7', date: '2026-12-15', summary: 'Adds the invented thing.' }
+  const two = serializeReleaseLog({ entries: [
+    { key: 2, version: 'v 2026 Dec 15 (2)', date: '2026-12-15', branch: 'night-crew/b', tasks: [task] },
+    { key: 1, version: 'v 2026 Dec 15', date: '2026-12-15', branch: 'night-crew/a', tasks: [] },
+  ] })
+  const h = await setup({ files: { 'release-log.json': two }, releaseLog: 'release-log.json', config: { dispatchUrl: 'https://board.example.test' } })
+  try {
+    const notes = await (await fetch(`${h.base}/api/release-notes`)).json() as Record<string, unknown>
+    assert.deepEqual(notes, { running: { key: 2, version: 'v 2026 Dec 15 (2)' }, dispatchUrl: 'https://board.example.test', entries: JSON.parse(two).entries, problem: null })
+    // a newer entry written while it runs is listed, and the running release stays the one read at the start
+    const three = JSON.parse(two) as { entries: unknown[] }
+    await writeFile(join(h.home, 'release-log.json'), serializeReleaseLog({ entries: [{ key: 3, version: 'v 2026 Dec 16', date: '2026-12-16', branch: 'night-crew/c', tasks: [{ ...task, id: 8 }] }, ...three.entries] as never }))
+    const later = await (await fetch(`${h.base}/api/release-notes`)).json() as { running: unknown, entries: { key: number }[] }
+    assert.deepEqual(later.entries.map((e) => e.key), [3, 2, 1])
+    assert.deepEqual(later.running, { key: 2, version: 'v 2026 Dec 15 (2)' })
+    // a log broken on disk says why, with no entries
+    await writeFile(join(h.home, 'release-log.json'), '{ broken')
+    const broken = await (await fetch(`${h.base}/api/release-notes`)).json() as { entries: unknown[], problem: string }
+    assert.deepEqual(broken.entries, [])
+    assert.match(broken.problem, /JSON/)
+    // it is listed in the route catalog as a read
+    const routes = await (await fetch(`${h.base}/api/routes`)).json() as { routes?: { path: string, scope: string }[] } | { path: string, scope: string }[]
+    const list = Array.isArray(routes) ? routes : routes.routes ?? []
+    assert.equal(list.find((route) => route.path === '/api/release-notes')?.scope, 'read')
+  } finally {
+    await h.cleanup()
+  }
+  // no board in the config and no log: no address, no entries, and the reason
+  const bare = await setup()
+  try {
+    assert.deepEqual(await (await fetch(`${bare.base}/api/release-notes`)).json(), { running: null, dispatchUrl: null, entries: [], problem: 'this server was started without a release log' })
+  } finally {
+    await bare.cleanup()
   }
 })
 

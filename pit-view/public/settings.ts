@@ -15,7 +15,7 @@ import { tokenHeader } from './agent.ts'
 import { byId, h, setText, svg } from './dom.ts'
 import type { Shape } from './dom.ts'
 import { browserTimeZone, formatClock, parseTimeFormat, setTimeFormat } from './format.ts'
-import { loadInstance, loginAgentText, showInstance, showSignOut } from './instance.ts'
+import { loadInstance, loginAgentText, showInstance, showSignOut, showVersion } from './instance.ts'
 import {
   atPaneDefaults, autoCapError, avatarChoices, changeKind, configChannel, configPathText, dayNames, densityChoices, errorId, fieldId, inertPostKinds, inertPostNote, instructionsLine, intervalLegacyNote, intervalOptions, isDirty,
   kindChoices, needsRefresh, nowLine, nowUnsavedNote, postingAsLine, resetPane, scheduleSummary,
@@ -1308,6 +1308,7 @@ mountStickyHeader(byId('site-header'))
 trackHeight(byId('save-bar'), '--save-bar-height')
 mountThemeToggle(byId<HTMLButtonElement>('theme'))
 showSignOut(document)
+showVersion(document)
 bindStatic()
 
 byId('settings-form').addEventListener('submit', (event) => {

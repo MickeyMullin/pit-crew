@@ -17,7 +17,8 @@
     "service:install": "node scripts/service.ts install",
     "service:uninstall": "node scripts/service.ts uninstall",
     "service:status": "node scripts/service.ts status",
-    "service:restart": "node scripts/service.ts restart"
+    "service:restart": "node scripts/service.ts restart",
+    "release:entry": "node scripts/release-entry.ts"
   },
   "devDependencies": {
     "@types/node": "26.6.5",

@@ -62,6 +62,8 @@ const issueTones: Record<IssueKind, Tone> = {
   blockedByGithub: 'amber',
 }
 
+export const issueTone = (kind: IssueKind): Tone => issueTones[kind]
+
 // a failing check links to its job run, with the job name as its tooltip
 export const issueChip = (issue: Issue, reviewHref?: string): HTMLElement => {
   const href = safeHref(issue.kind === 'changesRequested' ? reviewHref : issue.url)
@@ -84,6 +86,8 @@ const mergeAttributes: Partial<Record<MergeStateKind, Record<string, string>>> =
   draft: { 'aria-label': 'draft' },
   checking: { title: 'GitHub has not worked out whether this merges cleanly yet; the next refresh asks again' },
 }
+
+export const mergeTone = (state: MergeStateKind): Tone => mergeTones[state]
 
 export const mergeChip = (state: MergeStateKind, label: string): HTMLSpanElement =>
   chip(label, mergeTones[state], mergeAttributes[state] ?? {})

@@ -25,7 +25,8 @@ import { countRunsInFlight, openRows } from './state.ts'
 import { sweepHeaderModel } from './sweepview.ts'
 import { offlineBadge, offlineBanner, sectionMarker, syncStatus, tableState } from './status.ts'
 import type { SyncStatus } from './status.ts'
-import { closedColumns, countText, mineColumns, openFreshness, othersColumns, renderTable } from './tables.ts'
+import { stackPlan } from './stacks.ts'
+import { closedColumns, countText, mineColumns, openFreshness, othersColumns, renderTable, stackHead } from './tables.ts'
 import type { CellContext, Column, TableKey } from './tables.ts'
 import { drawWorkflows } from './workflowsection.ts'
 
@@ -37,7 +38,7 @@ export type Settings = { density: Density, showAgentColumn: boolean, idleMinutes
 // this page's own state: none of it is part of the view, and only paused outlives a reload, idle
 // never; filters, sort, grouping and the active tile live in memory (Controls in filters.ts)
 export type UiState = Controls & {
-  // collapsible groups the viewer opened, as 'mine:drafts', 'others:bots', and 'others:drafts'
+  // collapsible groups the viewer opened, as 'mine:drafts', 'others:bots', and 'others:drafts', and stacks the viewer opened, as 'others:stack-110'
   openGroups: Set<string>
   paused: boolean
   // no user activity for idleMinutes; the server counts the page as not active
@@ -375,6 +376,7 @@ export const render = (frame: Frame, actions: Actions): void => {
     filtered: isFiltered('mine', ui.filters) || searching,
     openGroups: ui.openGroups,
     attention: openAttention,
+    stacks: stackPlan(view.mine.groups.flatMap((group) => group.rows)),
   })
   const minePage = searching ? view.mine.groups.flatMap((group) => group.rows).filter(page).length : null
   sectionChrome('mine', frame, searching ? searchCount(mine, minePage ?? 0) : countText('mine', view, range), actions)
@@ -396,6 +398,7 @@ export const render = (frame: Frame, actions: Actions): void => {
     rowClass: (row) => row.group === 'changesRequested' ? 'row row-changes' : 'row',
     freshnessOf: freshness,
     onToggleGroup: (key) => actions.toggleGroup('mine', key),
+    stackHead: (stack) => stackHead('mine', mineCols.length, stack, (key) => actions.toggleGroup('mine', key)),
     sort: ui.sort.mine,
     onSort: (key) => actions.sortBy('mine', key),
   })
@@ -410,6 +413,7 @@ export const render = (frame: Frame, actions: Actions): void => {
     filtered: isFiltered('others', ui.filters) || searching,
     openGroups: ui.openGroups,
     attention: openAttention,
+    stacks: stackPlan(view.others.groups.flatMap((group) => group.rows)),
   })
   const othersPage = searching ? view.others.groups.flatMap((group) => group.rows).filter(page).length : null
   sectionChrome('others', frame, searching ? searchCount(others, othersPage ?? 0) : countText('others', view, range), actions)
@@ -431,6 +435,7 @@ export const render = (frame: Frame, actions: Actions): void => {
     rowClass: () => 'row',
     freshnessOf: freshness,
     onToggleGroup: (key) => actions.toggleGroup('others', key),
+    stackHead: (stack) => stackHead('others', othersCols.length, stack, (key) => actions.toggleGroup('others', key)),
     // Run sweep and the latest sweep's state, in the bot group's header
     sweep: sweepHeaderModel(view.sweeps, nowMs),
     sort: ui.sort.others,

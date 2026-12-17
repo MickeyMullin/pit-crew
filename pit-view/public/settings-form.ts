@@ -248,7 +248,7 @@ export const defaultWakeSeconds = 30
 export const reviewerTimeoutText = (minutes: number | undefined): string => minutes === undefined ? `${defaultTimeoutMinutes} minutes (the default)` : `${minutes} minute${minutes === 1 ? '' : 's'}`
 export const conductorWakeText = (seconds: number | undefined): string => seconds === undefined ? `${defaultWakeSeconds} seconds (the default)` : `${seconds} seconds`
 
-// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, and conductorWakeSeconds) are carried over from the config it loaded
+// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, and dispatchUrl) are carried over from the config it loaded
 export const toConfig = (form: Form, base: Config): Config => {
   const config: Config = {
     repo: form.repo.trim(),
@@ -303,6 +303,7 @@ export const toConfig = (form: Form, base: Config): Config => {
   if (base.reviewerTimeoutMinutes !== undefined) config.reviewerTimeoutMinutes = base.reviewerTimeoutMinutes
   if (base.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = base.conductorWakeSeconds
   if (base.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = base.resumeSessionLimitMb
+  if (base.dispatchUrl !== undefined) config.dispatchUrl = base.dispatchUrl
   return config
 }
 
@@ -789,8 +790,8 @@ export const timeFormatChoices: Choice<Config['timeFormat']>[] = [
 ]
 
 export const avatarChoices: Choice<AvatarMode>[] = [
-  { value: 'initials', label: 'Initials' },
   { value: 'github', label: 'GitHub avatar' },
+  { value: 'initials', label: 'Initials' },
   { value: 'image', label: 'Image file' },
 ]
 

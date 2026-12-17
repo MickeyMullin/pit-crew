@@ -46,6 +46,7 @@ import { createPoller, systemTimers } from './poller.ts'
 import type { Patch, Poller, Timers } from './poller.ts'
 import { listPrReports, readReport, ReportReadError } from './reports.ts'
 import { createReportSweeper, openReportStore } from './reportstore.ts'
+import { readReleaseLog, readRunningRelease, releaseLogName } from './releaselog.ts'
 import type { IngestContext, ReportStore } from './reportstore.ts'
 import type { ReportReadErrorCode } from './reports.ts'
 import { clearCookie, createSignIn, githubEndpoints, loopbackNames, openLoopback, sessionCookieName, stateCookieName } from './signin.ts'
@@ -53,6 +54,12 @@ import type { OAuthEndpoints } from './signin.ts'
 import { createSweepMemory, sweepRequest, sweepView } from './sweeps.ts'
 import type { SweepMemory } from './sweeps.ts'
 import { createTokenStore, tokensFileName } from './tokens.ts'
+import { importInbox, inboxDir } from './inbox.ts'
+import { openIntake } from './intake.ts'
+import type { Intake } from './intake.ts'
+import { intakeHandlers } from './intakeroutes.ts'
+import { openWorkStore } from './workstore.ts'
+import type { WorkStore } from './workstore.ts'
 import type { Run, Session, Sweep } from './cache.ts'
 
 export const defaultPort = 4791
@@ -130,6 +137,8 @@ export type ServerOptions = {
   autoReviewLog?: boolean
   // what GET /api names as the version; package.json's when absent
   version?: string
+  // the committed release log whose top entry the header's version label shows; main passes pit-view/release-log.json, and a server started without one shows no label
+  releaseLogPath?: string
   // routes a test adds after the real table, with their handlers, to show the bearer rules on a route no real entry has yet; never set outside tests
   extraRoutes?: readonly ExtraRoute[]
 }
@@ -152,6 +161,8 @@ export type PitServer = {
   autoLog: AutoReviewLog | null
   // the stored reports, in the cache file too (section 10 of DESIGN.md, Report storage)
   reports: ReportStore
+  // the intake over work.sqlite (section 16 of DESIGN.md); null when the work store could not be opened, which the server logs and its intake routes answer with 503
+  intake: Intake | null
   // the token this start injected into its pages
   token: string
   // closes the streams, fails a running cycle, stops watching runs (which keep going), stops
@@ -262,6 +273,12 @@ export const injectToken = (html: string, token: string): string => injectMeta(h
 
 // a page served through the proxy names who signed in, so it can offer Sign out
 export const signedInMeta = 'pit-view-signed-in'
+
+// the release this start is running, the top entry of the committed release log, for the header's version label
+export const versionMeta = 'pit-view-version'
+
+// that release's key, so the label links to its own card on the release notes page (`#release-<key>`), the second entry of a day included
+export const releaseKeyMeta = 'pit-view-release'
 
 // the sign-in pages are the server's own: no script, no outside request, no token, and no referrer, since the callback's address holds GitHub's code
 const authPage = (res: ServerResponse, status: number, title: string, message: string, { cookies = [], refresh = false, signInLink = true }: { cookies?: string[], refresh?: boolean, signInLink?: boolean } = {}): void => {
@@ -416,6 +433,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // the one table the server dispatches from (section 17 of DESIGN.md), checked before anything starts: a route that writes to GitHub and takes a token is refused here
   const table: CompiledRoute[] = compileRoutes([...routeTable, ...(options.extraRoutes ?? []).map((route) => route.entry)])
   const version = options.version ?? await packageVersion()
+  // read once a start: a deploy restarts the server, so a running server's release never changes; a log that cannot be read leaves the label off
+  const running = options.releaseLogPath === undefined ? { release: null, problem: null } : await readRunningRelease(options.releaseLogPath)
+  if (running.problem !== null) log(`version label off: ${options.releaseLogPath}: ${running.problem}`)
+  const release = running.release
   const token = options.token ?? randomBytes(32).toString('base64url')
   const keepaliveMs = options.keepaliveMs ?? 30_000
   const publicDir = resolve(options.publicDir)
@@ -458,12 +479,33 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     server.close()
     throw error
   }
+  // the durable work store beside the cache (section 13 of DESIGN.md). A store that cannot be opened (a later version, or not a work store) is logged and left as it is; the PR page works without it, and the intake's routes say it is not open
+  let workStore: WorkStore | null = null
+  let intake: Intake | null = null
+  try {
+    workStore = openWorkStore({ stateDir: options.stateDir })
+    intake = openIntake({ db: workStore.db, clock })
+  } catch (error) {
+    log(`work store: cannot open it: ${messageOf(error)}`)
+  }
+  // the inbox folder, imported at server start and at the start of every refresh cycle; one pass at a time, and a failure is logged and stops nothing
+  let inboxPass: Promise<void> | null = null
+  const importInboxNow = async (): Promise<void> => {
+    const store = intake
+    if (store === null) return
+    inboxPass ??= importInbox({ dir: inboxDir(options.stateDir), intake: store, log }).then(() => undefined, (error: unknown) => {
+      log(`inbox: cannot read ${tildePath(inboxDir(options.stateDir), home)}: ${messageOf(error)}`)
+    }).finally(() => {
+      inboxPass = null
+    })
+    await inboxPass
+  }
   // the log of what the scheduler decided, a table of its own in the cache file
   const autoLog = options.autoReviewLog === false ? null : openAutoReviewLog({ db: cache.db, clock })
   // what reached the notifier, a table of its own in the cache file too
   const notifications = openNotifications({ db: cache.db, clock, timers, log })
   // the stored reports, and their weekly sweep (section 10 of DESIGN.md, Report storage)
-  const reports = openReportStore({ db: cache.db, clock, home, log })
+  const reports = openReportStore({ db: cache.db, clock, home, currentRun: cache.getRun, log })
   const reportSweeper = createReportSweeper({ cache, clock, timeZone: options.timeZone, log })
   // what an ingest knows of a repository's PRs, read from the cache once per ingest: the open rows, the closed search with each PR's closing time, and a PR the cache still holds
   const reportContext = (repo: string): IngestContext => {
@@ -551,6 +593,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // the start of every refresh cycle, before its first GitHub call: the reports folder is imported (section 10 of DESIGN.md, Report storage); then, only when gh's config named no account, the viewer is asked for at the first cycle, never at startup
     beforeCycle: async () => {
       await importReports()
+      await importInboxNow()
       if (effective().viewer !== '') return
       ghLogin = await fetchViewerLogin(gh)
       poller.identityChanged()
@@ -664,6 +707,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // at server start, before anything reads the stored reports: the folder is imported and the closing times follow the cache; local only, no GitHub call. No sweep runs here: the cached states may be stale, so a sweep the server was not running for waits for the first finished cycle
   await importReports()
+  await importInboxNow()
   try {
     syncReportStates(effective().repo, [])
   } catch (error) {
@@ -1296,7 +1340,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     let body: Buffer | string
     if (extension === '.html') {
       // through the proxy a page is served only to a session, so the token reaches signed-in pages alone
-      const page = injectToken(await readFile(file, 'utf8'), token)
+      const tokened = injectToken(await readFile(file, 'utf8'), token)
+      const page = release === null ? tokened : injectMeta(injectMeta(tokened, versionMeta, release.version), releaseKeyMeta, String(release.key))
       body = signedIn === null ? page : injectMeta(page, signedInMeta, signedIn)
     } else if (extension === '.ts') {
       const hit = stripped.get(file)
@@ -1371,6 +1416,15 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       await readHermes()
       json(res, 200, await keyView())
     },
+    // the release notes page's data: the committed log as it is on disk now, the release this start
+    // is running (marked on the page), and the board's address for the task links when the config
+    // carries one; a read, no token
+    releaseNotes: async (_req, res) => {
+      const { log: notes, problem } = options.releaseLogPath === undefined
+        ? { log: null, problem: 'this server was started without a release log' }
+        : await readReleaseLog(options.releaseLogPath)
+      json(res, 200, { running: running.release, dispatchUrl: effective().dispatchUrl ?? null, entries: notes?.entries ?? [], problem })
+    },
     configRead: (_req, res) => json(res, 200, stored),
     configSave: (req, res) => putConfig(req, res),
     people: (_req, res) => json(res, 200, suggestions()),
@@ -1379,6 +1433,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     signIn: (req, res) => startSignIn(req, res),
     signInCallback: (req, res, url) => finishSignIn(req, res, url),
     signOut: (req, res) => signOut(req, res),
+    ...intakeHandlers({ intake: () => intake, readJson, json }),
   }
   const extraHandlers = new Map((options.extraRoutes ?? []).map((route) => [route.entry.id, route.handle]))
   const handlerOf = (entry: RouteEntry): Handler => (handlers as Record<string, Handler>)[entry.id] ?? extraHandlers.get(entry.id) ?? (() => {
@@ -1520,9 +1575,12 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     await engines
     notifications.close()
     cache.close()
+    // an inbox pass a cycle began finishes its file before the store closes under it
+    await inboxPass
+    workStore?.close()
   }
 
-  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, token, close }
+  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, intake, token, close }
 }
 
 export type Runtime = { instance: string, port: number, configPath: string, cachePath: string, stateDir: string }
@@ -1564,6 +1622,7 @@ export const main = async (): Promise<void> => {
       cachePath: runtime.cachePath,
       stateDir: runtime.stateDir,
       publicDir: fileURLToPath(new URL('../public', import.meta.url)),
+      releaseLogPath: fileURLToPath(new URL(`../${releaseLogName}`, import.meta.url)),
       launch: {
         spawn: systemSpawn,
         fs: systemFs,

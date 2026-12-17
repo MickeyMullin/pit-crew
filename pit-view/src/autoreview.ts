@@ -211,8 +211,8 @@ const isOthersCandidate = (row: OpenRow): row is OtherRow => row.section === 'ot
 const isOwnCandidate = (row: OpenRow): boolean =>
   row.section === 'mine' && row.stage === 'draft' && (row.selfReview.state === 'none' || row.selfReview.state === 'stale')
 
-// others' PRs are queued flags first and then most recent activity, which is section 5's rule for every group but Your move; the group is overridden so the shared comparator applies it
-const queueOrder = (a: OtherRow, b: OtherRow): number => attentionOrder({ ...a, group: 'bots' }, { ...b, group: 'bots' })
+// others' PRs queue in the order the Others table shows Your move (section 5): Re-review first, then the rest, each oldest last activity first. Only ties differ: they go to the lower number, the PR opened first, where the table puts the higher number first
+const queueOrder = (a: OtherRow, b: OtherRow): number => attentionOrder({ ...a, number: 0 }, { ...b, number: 0 }) || a.number - b.number
 
 // a Your move row is requested of the viewer or has commits since the viewer's latest review, which is what the Re-review flag reads, so the reason is one of the two; `new` is never given now that an unrequested PR the viewer never reviewed waits on its author
 const othersReason = (row: OtherRow): 'requested' | 'pushed' =>
@@ -277,6 +277,7 @@ export const buildQueue = ({ rows, openPrs, settings, reports, runs, sweeps, las
     for (const row of reviewable.filter(isOthersCandidate).sort(queueOrder)) consider(row, 'others', othersReason(row))
   }
   if (settings.own) {
+    // own drafts keep Mine's order: flags first, then most recent activity first
     for (const row of reviewable.filter(isOwnCandidate).sort(attentionOrder)) consider(row, 'own', 'selfReview')
   }
   // a sweep reviews the whole set, one attempt and one retry
@@ -1168,7 +1169,28 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
         }
       }
     }
+    keepDay()
     announce()
+  }
+
+  // a new local day starts startedToday over and lifts a dailyLimit skip that no longer blocks, so while the config has autoReview one timer announces the view at each local midnight, and an open page gets the new day's count with no tick or run. The announce patches only a changed view; each plan arms the timer once, or clears it when autoReview goes
+  let dayTimer: unknown = null
+  const clearDay = (): void => {
+    if (dayTimer !== null) timers.clear(dayTimer)
+    dayTimer = null
+  }
+  const keepDay = (): void => {
+    if (stopped || config().autoReview === undefined) return clearDay()
+    if (dayTimer !== null) return
+    const at = clock.now()
+    const next = startOfDate(addDays(localDateOf(at, timeZone), 1), timeZone)
+    dayTimer = timers.set(() => {
+      dayTimer = null
+      if (stopped) return
+      // a wait cut short by the longest timer arms again for the same midnight
+      if (clock.now() >= next) announce()
+      keepDay()
+    }, Math.min(longestTimer, Math.max(0, next - at)))
   }
 
   // the window is open again after a closed stretch: the stretch goes in the log, from when the window closed to now, before the tick that ends it
@@ -1313,6 +1335,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     stop: () => {
       stopped = true
       disarm()
+      clearDay()
     },
   }
 }

@@ -18,7 +18,7 @@ import { parseTimeFormat, setTimeFormat } from './format.ts'
 import { requestNew } from './getnew.ts'
 import { createHoverCard } from './hovercard.ts'
 import { createIdleTracker } from './idle.ts'
-import { loadInstance, showInstance, showSignOut } from './instance.ts'
+import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
 import { createLive } from './live.ts'
 import { openNotice } from './noticeopen.ts'
 import { createNotices } from './notices.ts'
@@ -553,6 +553,7 @@ try {
 mountStickyHeader(byId('site-header'))
 mountThemeToggle(byId<HTMLButtonElement>('theme'))
 showSignOut(document)
+showVersion(document)
 void loadInstance().then((info) => {
   if (info !== null) showInstance(info)
 })

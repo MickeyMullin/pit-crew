@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { indicatorWords } from '../public/autoreviewbar.ts'
 import { nowLine } from '../public/settings-form.ts'
 import { defaultAutoReview, toAutoRun, toAutoSweep } from '../src/autoreview.ts'
+import { groupRows } from '../src/derive.ts'
 import type { AutoReviewSettings } from '../src/autoreview.ts'
 import type { Run, Sweep } from '../src/cache.ts'
 import type { Config } from '../src/config.ts'
@@ -1720,6 +1721,53 @@ test('a daily limit saved as 0 after a dailyLimit skip stops that skip counting 
   }
 })
 
+test('at local midnight the scheduler announces its view, so an open page sees the new day\'s count start over, and a daily limit lift, with nothing else happening', async () => {
+  const world = await setup({ auto: { dailyLimit: 1, concurrency: 1 } })
+  const patches: Patch[] = []
+  const controller = new AbortController()
+  try {
+    await tick(world)
+    await finish(world, running(world)[0]!)
+    await world.server.scheduler.idle()
+    assert.equal(world.server.scheduler.view()?.startedToday, 1)
+    const stream = await fetch(`${world.server.url}/api/events?client=midnight-test`, { signal: controller.signal })
+    const decoder = new TextDecoder()
+    void (async () => {
+      let buffer = ''
+      for await (const chunk of stream.body as unknown as AsyncIterable<Uint8Array>) {
+        buffer += decoder.decode(chunk, { stream: true })
+        for (;;) {
+          const at = buffer.indexOf('\n\n')
+          if (at < 0) break
+          const frame = buffer.slice(0, at)
+          buffer = buffer.slice(at + 2)
+          if (frame.startsWith('event: patch\n')) patches.push(JSON.parse(frame.slice(frame.indexOf('data: ') + 6)) as Patch)
+        }
+      }
+    })().catch(() => {})
+    await waitFor(() => world.server.clients.activeCount() === 1)
+    // the day's remaining ticks skip at the limit; then a minute before Tuesday's midnight in the machine's zone, outside the hours, no tick runs and nothing else announces
+    await tick(world)
+    world.time.advance(Date.parse('2026-10-27T03:59:00Z') - world.time.clock.now())
+    await world.server.scheduler.idle()
+    assert.equal(world.server.scheduler.view()?.startedToday, 1)
+    patches.length = 0
+    world.time.advance(60_000)
+    await waitFor(() => patches.some((patch) => patch.autoReview?.startedToday === 0))
+    assert.equal(world.server.scheduler.view()?.startedToday, 0)
+    assert.equal(world.server.scheduler.view()?.state, 'outsideHours')
+    // the evening's dailyLimit skips no longer speak for the new day
+    assert.equal(ticks(world)[0]?.skipReason, 'dailyLimit')
+    assert.equal(world.server.scheduler.view()?.lastTick, null)
+    // the page leaves before the server stops, so its leaving is not read against a closed cache
+    controller.abort()
+    await waitFor(() => world.server.clients.activeCount() === 0)
+  } finally {
+    controller.abort()
+    await world.cleanup()
+  }
+})
+
 test('a daily limit raised above the runs started today stops a dailyLimit skip counting too, and the next tick records its own state', async () => {
   const world = await setup({ auto: { dailyLimit: 1, concurrency: 1 } })
   try {
@@ -2507,6 +2555,25 @@ test('a scheduled run that ends starts the next queued one at once, in queue ord
     // one worktree and one process per started row
     assert.equal(world.git.verbs('worktree', 'add').length, 3)
     assert.equal(new Set(world.launch.children.map((child) => child.request.cwd)).size, 3)
+  } finally {
+    await world.cleanup()
+  }
+})
+
+test('a tick queues others\' PRs in the order the Others table shows Your move, and they start in that order', async () => {
+  const world = await setup({ auto: { concurrency: 1 }, config: { maxConcurrentReviews: 3 }, asked: [113] })
+  try {
+    await tick(world)
+    const table = groupRows(world.server.poller.openRows()).others.groups.find((group) => group.key === 'yourMove')!.rows.map((row) => row.number)
+    // Re-review first, oldest last activity first (107, then 106), then the rest, oldest first (113, then 109)
+    assert.deepEqual(table, [107, 106, 113, 109])
+    assert.deepEqual(autoRuns(world).sort((a, b) => a.id - b.id).map((run) => run.number), table)
+    const started: number[] = []
+    for (let next = running(world)[0]; next !== undefined; next = running(world)[0]) {
+      started.push(next.number)
+      await finish(world, next)
+    }
+    assert.deepEqual(started, table)
   } finally {
     await world.cleanup()
   }

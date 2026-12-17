@@ -9,6 +9,7 @@ import { githubTablesVersion, openCache, reportSweepQuery, schemaVersion } from 
 import type { Cache, Run } from '../src/cache.ts'
 import { createReportSweeper, lastScheduledSweep, maxStoredReportBytes, modelAccessOf, nextScheduledSweep, openReportStore, reportRetentionDays, reportSweepHour, sweepDue } from '../src/reportstore.ts'
 import type { IngestContext, PrFacts, ReportStore, StoredReport } from '../src/reportstore.ts'
+import { foldSteps, stepsOf } from '../src/launcher.ts'
 import { reportHash } from '../src/reports.ts'
 import { fixBody, fixModels, heads, reportCases, reportsRepo, reviewBody } from './fixtures/reports.ts'
 import type { ReportCase } from './fixtures/reports.ts'
@@ -48,7 +49,7 @@ const world = async (start = monday): Promise<World> => {
   const time = fakeTime(start)
   const cache = openCache({ path: ':memory:', clock: time.clock })
   const logs: string[] = []
-  const store = openReportStore({ db: cache.db, clock: time.clock, home, log: (line) => logs.push(line) })
+  const store = openReportStore({ db: cache.db, clock: time.clock, home, currentRun: cache.getRun, log: (line) => logs.push(line) })
   const facts = new Map<number, PrFacts>([
     [106, openFacts(false, reportCases.tandem.branch)],
     [107, openFacts(false, reportCases.degraded.branch)],
@@ -676,6 +677,45 @@ test('a PR\'s closing time is set when a cycle sees it closed or merged, kept on
   }
 })
 
+test('a PR that closed, reopened, and closed again with no cycle seeing it open takes its newest closing time, so its reports are swept 14 days after the last close; an earlier time never replaces a later one', async () => {
+  const w = await world()
+  try {
+    await w.store.ingestRun(await w.finish(reportCases.tandem), w.context())
+    await w.store.ingestRun(await w.finish(reportCases.degraded), w.context())
+    const closedAt = (number: number): (string | null)[] => w.store.list(repo, number).map((row) => row.prClosedAt)
+    const start = w.time.clock.now()
+    const firstClose = isoOf(start - 20 * day)
+    const secondClose = isoOf(start - 2 * day)
+    // a cycle sees #106 closed
+    w.store.syncPrStates(repo, { open: [], closed: [{ number: 106, closedAt: firstClose }], gone: [] })
+    assert.deepEqual(closedAt(106), [firstClose, firstClose, firstClose])
+    // it reopened and closed again between cycles, so the next cycle sees it closed with GitHub's newer closedAt
+    w.store.syncPrStates(repo, { open: [], closed: [{ number: 106, closedAt: secondClose }], gone: [] })
+    assert.deepEqual(closedAt(106), [secondClose, secondClose, secondClose])
+    // a stale closed search naming the first close again moves nothing back
+    w.store.syncPrStates(repo, { open: [], closed: [{ number: 106, closedAt: firstClose }], gone: [] })
+    assert.deepEqual(closedAt(106), [secondClose, secondClose, secondClose])
+    // the sweep keeps them though the first close is more than 14 days ago, and takes them 14 days after the second
+    assert.equal(w.cache.sweepReports(start, repo), 0)
+    assert.equal(w.store.list(repo, 106).length, 3)
+    w.time.advance(12 * day)
+    assert.equal(w.cache.sweepReports(w.time.clock.now(), repo), 3)
+    assert.deepEqual(w.store.list(repo, 106), [])
+    // a PR that left the open list takes the cycle's time; the closed search's earlier closedAt for it leaves that time, and a later one replaces it
+    const goneAt = isoOf(w.time.clock.now())
+    w.store.syncPrStates(repo, { open: [], closed: [], gone: [107] })
+    assert.deepEqual(closedAt(107), [goneAt, goneAt])
+    w.store.syncPrStates(repo, { open: [], closed: [{ number: 107, closedAt: isoOf(w.time.clock.now() - 1000) }], gone: [] })
+    assert.deepEqual(closedAt(107), [goneAt, goneAt])
+    w.time.advance(day)
+    const reclosed = isoOf(w.time.clock.now() - 1000)
+    w.store.syncPrStates(repo, { open: [], closed: [{ number: 107, closedAt: reclosed }], gone: [] })
+    assert.deepEqual(closedAt(107), [reclosed, reclosed])
+  } finally {
+    await w.cleanup()
+  }
+})
+
 test('the sweep deletes the reports, drafts included, of the repository\'s PRs closed 14 or more days before it, never an open PR\'s nor another repository\'s, in one indexed query, and records when it ran', async () => {
   const w = await world()
   try {
@@ -747,6 +787,32 @@ test('a post the post button makes later is recorded on the stored report: a run
     assert.equal(w.store.list(repo, 113)[0]?.postedForm, null)
     w.store.recordRowPost(repo, 113, reportHash(reportCases.byHand.files['PR-113.md']), { form: 'comment', url: 'https://github.com/octo-example/orbit/pull/113#issuecomment-1' })
     assert.equal(w.store.list(repo, 113)[0]?.postedForm, 'comment')
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a post Post it or the post button records on the run before its ingest has stored the report is on the stored report', async () => {
+  const w = await world()
+  try {
+    // the run as the launcher hands it to ingest, settled and not posted
+    const run = await w.finish(reportCases.degraded)
+    const url = 'https://github.com/octo-example/orbit/pull/107#pullrequestreview-8'
+    // the post lands while the report is still being read: on the run, and on no stored row yet
+    w.time.advance(30_000)
+    const postedAt = isoOf(w.time.clock.now())
+    assert.ok(run.result?.schema === 'pit-crew/review-result@1')
+    w.cache.updateRun(run.id, {
+      result: { ...run.result, posted: { form: 'approve', url }, notPostedReason: null },
+      steps: foldSteps(stepsOf(run), [{ at: postedAt, step: 'post', state: 'done', note: 'posted from Pit View' }]),
+    })
+    w.store.recordRunPost(run.id, { form: 'approve', url })
+    assert.deepEqual(w.store.list(repo, 107), [])
+    w.time.advance(30_000)
+    const stored = await w.store.ingestRun(run, w.context())
+    const [final] = finals(stored)
+    assert.deepEqual([final?.postedForm, final?.postedUrl, final?.postedAt, final?.notPostedReason], ['approve', url, postedAt, null])
+    assert.equal(drafts(stored)[0]?.postedForm, null)
   } finally {
     await w.cleanup()
   }

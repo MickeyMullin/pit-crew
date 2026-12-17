@@ -1,0 +1,977 @@
+{
+  "//": "Pit View's release log, newest entry first; the header's version label reads the top entry, and the release notes page (/release-notes.html) shows every entry. Do not edit it by hand: before a branch's last commit, run `pnpm release:entry --task <id>` in pit-view/, naming each Dispatch task the branch lands, which adds one entry for the branch at the top (or replaces the branch's entry on a re-run, keeping its key). An entry lists the tasks it brings: those named with --task, and every finished task of the Dispatch project Pit View, of any kind and whenever it was finished, that no entry lists yet, each with its day and a one-sentence summary; a branch that brings none adds no entry and takes no version number. An entry's key is an autonumber surrogate, one more than the largest key on master; its version is the date the entry was written, in Eastern time, with (2), (3) and so on for a second or later entry that day; its branch names the branch that wrote it, so no two branches ever write the same entry. Two branches in flight on the same day both take the same key and day number from master's copy, and since their branches differ, the second to merge conflicts at the top of this file: merge master into that branch and run `pnpm release:entry` again, which rebuilds the file from master's copy and renumbers the branch's entry above it, carrying its task list over from the branch's last commit and dropping any task master now lists. `pnpm release:entry --check` fails whenever this file is not what the writer would write from the tasks it already lists, so a stale entry is caught before landing; it never reads the board, so it cannot tell that a task is missing.",
+  "entries": [
+    {
+      "key": 5,
+      "version": "v 2026 Dec 17 (5)",
+      "date": "2026-12-17",
+      "branch": "night-crew/1113-bug-auto-reviews-should-queue-prs-in-the",
+      "tasks": [
+        {
+          "id": 1113,
+          "title": "Bug: auto-reviews should queue PRs in the Others' Your move order (re-reviews first, then new, oldest activity first)",
+          "date": "2026-12-17",
+          "summary": "Others' PRs now queue for auto-review in the Others' Your move order, re-reviews first and then the rest, each oldest last activity first, and start in that order."
+        }
+      ]
+    },
+    {
+      "key": 4,
+      "version": "v 2026 Dec 17 (4)",
+      "date": "2026-12-17",
+      "branch": "night-crew/762-v3-1-grouped-stacks-with-v1-behavior",
+      "tasks": [
+        {
+          "id": 762,
+          "title": "V3.1: Grouped stacks with v1 behavior",
+          "date": "2026-12-17",
+          "summary": "Mine and Others' now group the PRs of each stack GitHub marks under a collapsible stack header row, collapsed by default, placed in its most urgent member's group, with each member keeping its stack n/m chip."
+        }
+      ]
+    },
+    {
+      "key": 3,
+      "version": "v 2026 Dec 17 (3)",
+      "date": "2026-12-17",
+      "branch": "night-crew/1227-link-the-pit-view-header-version-label-t",
+      "tasks": [
+        {
+          "id": 1227,
+          "title": "Link the Pit View header version label to its release notes",
+          "date": "2026-12-17",
+          "summary": "Links the header version label to its own entry on the release notes page, so a day's second release opens its own card."
+        }
+      ]
+    },
+    {
+      "key": 2,
+      "version": "v 2026 Dec 17 (2)",
+      "date": "2026-12-17",
+      "branch": "night-crew/1219-pit-view-release-notes-each-landed-branc",
+      "tasks": [
+        {
+          "id": 1247,
+          "title": "Expansion I1: the intake API, the inbox folder, and the register",
+          "date": "2026-12-17"
+        },
+        {
+          "id": 1219,
+          "title": "Pit View release notes: each landed branch prepends the tasks it brings",
+          "date": "2026-12-17",
+          "summary": "Adds the release notes page, linked from the version label, and fills each release entry with the tasks it brings."
+        },
+        {
+          "id": 1217,
+          "title": "Show a version label just right of the repo name in Pit View's header (v 2026 Dec 15)",
+          "date": "2026-12-17"
+        },
+        {
+          "id": 1207,
+          "title": "Show count of auto-reviews",
+          "date": "2026-12-17"
+        },
+        {
+          "id": 1179,
+          "title": "Request review on a draft PR also marks it ready",
+          "date": "2026-12-17"
+        },
+        {
+          "id": 1172,
+          "title": "Settings People: list GitHub avatar before Initials in the Avatar dropdown",
+          "date": "2026-12-17"
+        },
+        {
+          "id": 1170,
+          "title": "Pit View: a PR that closed, reopened, and closed again keeps its first closing time for the report sweep",
+          "date": "2026-12-17"
+        },
+        {
+          "id": 1169,
+          "title": "Pit View: a post made before a run report ingest finishes is not recorded on the stored report",
+          "date": "2026-12-17"
+        },
+        {
+          "id": 1232,
+          "title": "Expansion A2: the work store (work.sqlite) with forward-only migrations",
+          "date": "2026-12-16",
+          "summary": "Landed #1232 on master: fast-forward to 4546bde (one commit, builder branch pit-view/1232-work-store), pushed to origin/master, and ~/app/pit-crew pulled to the same commit."
+        },
+        {
+          "id": 1231,
+          "title": "Expansion A1: API suite, route catalog, and bearer tokens",
+          "date": "2026-12-16",
+          "summary": "Landed and deployed #1231."
+        },
+        {
+          "id": 1208,
+          "title": "Settings: redesign into sidebar panes, per the mockup, before adding more settings",
+          "date": "2026-12-16",
+          "summary": "Landed and deployed."
+        },
+        {
+          "id": 1173,
+          "title": "Re-reviews resume the PR's latest review session, with a \"Start in a fresh session\" checkbox",
+          "date": "2026-12-16",
+          "summary": "Landed and deployed."
+        },
+        {
+          "id": 1166,
+          "title": "P4.9b: Report storage: read the viewer's posted reviews and comments from GitHub",
+          "date": "2026-12-16"
+        },
+        {
+          "id": 1164,
+          "title": "An auto-review tick that cannot reach GitHub says gh login differs from viewer",
+          "date": "2026-12-16"
+        },
+        {
+          "id": 1163,
+          "title": "Notifications follow-ups from the #877 review: a new PR after an empty poll, expired rows, and a repo change with the panel open",
+          "date": "2026-12-16"
+        },
+        {
+          "id": 1158,
+          "title": "Bug: Closed list misses PRs GitHub's closed: search index omits (#1209, #1210)",
+          "date": "2026-12-16"
+        },
+        {
+          "id": 1156,
+          "title": "Disable a start with a stated reason when its Claude command is not installed",
+          "date": "2026-12-16"
+        },
+        {
+          "id": 1130,
+          "title": "\"Get new\" button on the Mine and Others' headings: look for new PRs without a full refresh",
+          "date": "2026-12-16"
+        },
+        {
+          "id": 1126,
+          "title": "Others' Drafts group: collapsed by default, ignored by Your move and auto-review",
+          "date": "2026-12-16"
+        },
+        {
+          "id": 1119,
+          "title": "Stacked PRs show the PR they are based on, as unstacked PRs do",
+          "date": "2026-12-16"
+        },
+        {
+          "id": 891,
+          "title": "Closed section: date range, with Today and Yesterday filling it and applying",
+          "date": "2026-12-16"
+        },
+        {
+          "id": 1155,
+          "title": "Reviews never post a stand-in comment before CI is done: wait or post nothing, newest run only, head re-read",
+          "date": "2026-12-15",
+          "summary": "Triage #1200: verified finished, closing."
+        },
+        {
+          "id": 1121,
+          "title": "Bug: the special instructions checkbox is middle-aligned with its label, not top-aligned",
+          "date": "2026-12-15"
+        },
+        {
+          "id": 1120,
+          "title": "Bug: no space between \"Sweep\" and \"running {time}\" in the bot group header",
+          "date": "2026-12-15"
+        },
+        {
+          "id": 938,
+          "title": "Standing instructions in Settings, with an omit checkbox in the pre-run dialog, separate from special instructions",
+          "date": "2026-12-15",
+          "summary": "Checked against the code and closed at Mickey's request, 2026-12-15."
+        },
+        {
+          "id": 892,
+          "title": "Settings: time format preference, 12 hour (default) or 24 hour, applied everywhere",
+          "date": "2026-12-15",
+          "summary": "Closing at Mickey's request (\"If 892 is otherwise done, mark it done and cleanup its worktree, branch, etc.\")."
+        },
+        {
+          "id": 1147,
+          "title": "Sweep reports carry their hash in result.json, and Pit View uses it to prove the reviewer wrote the report",
+          "date": "2026-12-10"
+        },
+        {
+          "id": 1146,
+          "title": "/fix-pr local source: use the report only when it belongs to the latest finished self-review",
+          "date": "2026-12-10",
+          "summary": "Implemented and independently reviewed the local-source rule."
+        },
+        {
+          "id": 1123,
+          "title": "Others' PRs not requested of the viewer and never reviewed by them go to Waiting on author, not Your move",
+          "date": "2026-12-10"
+        },
+        {
+          "id": 1114,
+          "title": "Move Cancel and Start to the top of the drawer's review confirmation, left-aligned",
+          "date": "2026-12-09"
+        },
+        {
+          "id": 928,
+          "title": "Add 15 minutes to the refresh interval options",
+          "date": "2026-12-09"
+        },
+        {
+          "id": 927,
+          "title": "Combine the Review and Self-review columns in the Mine table",
+          "date": "2026-12-09"
+        },
+        {
+          "id": 926,
+          "title": "Bug: PRs not based on the primary branch show as Ready to merge without an approval",
+          "date": "2026-12-09"
+        },
+        {
+          "id": 925,
+          "title": "Actions panel: latest, last successful, and running runs for chosen workflows, with who started each",
+          "date": "2026-12-09"
+        },
+        {
+          "id": 924,
+          "title": "Test flake: ENOTEMPTY on rmdir of runs/<n> in launcher test cleanup",
+          "date": "2026-12-08",
+          "summary": "Landed and deployed commit 6abf671 on master."
+        },
+        {
+          "id": 922,
+          "title": "Time guard: catch Intl.DateTimeFormat instances outside public/format.ts",
+          "date": "2026-12-08"
+        },
+        {
+          "id": 920,
+          "title": "Merge for approved, ready Dependabot PRs",
+          "date": "2026-12-08"
+        },
+        {
+          "id": 905,
+          "title": "The Agent runs summary tile also counts and shows queued runs when it is active",
+          "date": "2026-12-08",
+          "summary": "Landed Dispatch #905 on master at 203bb3f (commits e77e495 and 203bb3f) from dispatch/905-the-agent-runs-summary-tile-also-counts-and-show; pushed 1440fc6..203bb3f."
+        },
+        {
+          "id": 1180,
+          "title": "Bug: a PR the author re-requested after the viewer's review is never auto-reviewed while a review-triggered CI run shows it failing (Port-City/meridian#1296)",
+          "date": "2026-12-04",
+          "summary": "Implemented and landed #1180 on master."
+        },
+        {
+          "id": 1174,
+          "title": "Add Gemini to the built-in model list: an agy runner for the owner's Gemini subscription",
+          "date": "2026-12-04",
+          "summary": "Done."
+        },
+        {
+          "id": 1128,
+          "title": "Per-command model pickers in Settings, read by manual starts, with the existing settings as fallbacks",
+          "date": "2026-12-01",
+          "summary": "Landed on the owner's \"Merge and deploy\"."
+        },
+        {
+          "id": 1162,
+          "title": "Header updates: no chevron on the repo name, a portrait menu, a clock and a robot icon, and Refresh paired with Pause",
+          "date": "2026-11-30",
+          "summary": "Deployed (owner said ship it): ~/app/pit-crew pulled ff-only to 2df127b, no lockfile, plist, or prompt change; no run in flight at restart (the client run 583 had ended); cache backed up with sqlite .backup to…"
+        },
+        {
+          "id": 1161,
+          "title": "Clicking a row closes its own drawer if it is open (toggle)",
+          "date": "2026-11-30",
+          "summary": "Deployed (owner said ship it): ~/app/pit-crew pulled ff-only to 0dea62b, source-only (no lockfile, plist, prompt, or schema change, so no cache backup); no run in flight at the restart (run 584 had ended; count read 0 in its own call)."
+        },
+        {
+          "id": 773,
+          "title": "P4.9a: Report storage: the reports table, ingest, import, and the weekly sweep",
+          "date": "2026-11-30",
+          "summary": "Deployed (owner said ship it): ~/app/pit-crew pulled ff-only to 2df127b, no lockfile, plist, or prompt change; no run in flight at restart (the client run 583 had ended); cache backed up with sqlite .backup to…"
+        },
+        {
+          "id": 877,
+          "title": "In-app notifications area (replaces macOS banners as the primary surface)",
+          "date": "2026-11-27",
+          "summary": "Landed on master at 923fa0b (fast-forward from cdb67b8; four commits; remote head confirmed with ls-remote) and deployed."
+        },
+        {
+          "id": 779,
+          "title": "Decide report-storage design (P4.9)",
+          "date": "2026-11-27",
+          "summary": "Mickey (2026-11-02): \"It be more efficient to check once per week and clean up PRs two weeks old and older, rather than constantly looking for things over 14 days old."
+        },
+        {
+          "id": 775,
+          "title": "Relevancy",
+          "date": "2026-11-27",
+          "summary": "Landed on the owner's \"Ship it\"."
+        },
+        {
+          "id": 1160,
+          "title": "Replace Pit View's favicon and app icon with the new logo",
+          "date": "2026-11-25",
+          "summary": "Landed and deployed at 67436f1 and cdb67b8 (pushed, service restarted): favicon, apple-touch and app icons, site.webmanifest, header logo."
+        },
+        {
+          "id": 1159,
+          "title": "Bug: A manual review cannot start on a PR whose auto-review is only queued (daily limit reached)",
+          "date": "2026-11-25",
+          "summary": "Landed and deployed at 1c12b5f (master now cdb67b8, pushed, service restarted)."
+        },
+        {
+          "id": 1122,
+          "title": "Start immediately (jump queue): start a review past the cap when it would otherwise wait",
+          "date": "2026-11-25",
+          "summary": "Landed and deployed at f7ef2b4 (master now cdb67b8, pushed, service restarted); cache schema 22 (runs.jumped)."
+        },
+        {
+          "id": 1118,
+          "title": "Bug: a description edit by the author does not move an Others' PR out of Waiting on author",
+          "date": "2026-11-25",
+          "summary": "Landed and deployed at 8f5499f (master now cdb67b8, pushed, service restarted); cache schema 21."
+        },
+        {
+          "id": 875,
+          "title": "Improve UI cues: repeated headers, Re-review button, Copilot changes, row click opens the drawer",
+          "date": "2026-11-25",
+          "summary": "Landed and deployed at aa04f40 (master now cdb67b8, pushed, service restarted)."
+        },
+        {
+          "id": 921,
+          "title": "Tandem review as the default start and as the auto-review mode",
+          "date": "2026-11-23",
+          "summary": "Landed and deployed on the owner's go-ahead (\"Ship #921\"), at 69d9e80."
+        },
+        {
+          "id": 889,
+          "title": "Bug: /update-pr command is not installed, so the Update and Resolve conflicts buttons have nothing to run",
+          "date": "2026-11-23",
+          "summary": "Closing on the owner's instruction (2026-11-23): \"Split the latter #889 into its own task and, if that's it, close out #889.\""
+        },
+        {
+          "id": 873,
+          "title": "Settings \"Post auto-reviews?\" and drawer post button",
+          "date": "2026-11-23",
+          "summary": "Landed and deployed on the owner's go-ahead (\"Ship #873\"), at 608718f."
+        },
+        {
+          "id": 1143,
+          "title": "Auto-review log: a kept, readable history of what the scheduler decided and why",
+          "date": "2026-11-20",
+          "summary": "Landed on the owner's go-ahead (\"ship it\")."
+        },
+        {
+          "id": 1116,
+          "title": "Fix a self-review's requested changes (a fix path beside /fix-pr's GitHub requests)",
+          "date": "2026-11-20",
+          "summary": "Landing notice posted to #builds on the owner's request (Discord message 1573393639386652753)."
+        },
+        {
+          "id": 780,
+          "title": "Approve retiring the 15-minute attention cron job (P4.8)",
+          "date": "2026-11-19",
+          "summary": "Gate #780 — approval is already recorded; evidence attached, closing."
+        },
+        {
+          "id": 772,
+          "title": "P4.8: Retire the attention cron job",
+          "date": "2026-11-19"
+        },
+        {
+          "id": 771,
+          "title": "P4.7: Auto-review working-day end-to-end",
+          "date": "2026-11-19"
+        },
+        {
+          "id": 1141,
+          "title": "Auto-review should self-review only my draft PRs, not ones that are ready",
+          "date": "2026-11-18"
+        },
+        {
+          "id": 1140,
+          "title": "Drawer: a Copy button (two-square glyph) on a review report that copies its raw markdown",
+          "date": "2026-11-18"
+        },
+        {
+          "id": 1139,
+          "title": "Bug: A stopped manual review over an auto-review hides Accept/Comment for the auto-review's stored report",
+          "date": "2026-11-18"
+        },
+        {
+          "id": 1138,
+          "title": "Bug: \"degraded\" blocks posting a review; a second Post click must override a posted-text scan hit",
+          "date": "2026-11-17"
+        },
+        {
+          "id": 1136,
+          "title": "Bug: Update branch and Fix sessions fail when the repo's pre-push hook demands formatting; run the formatter, commit, and retry the push",
+          "date": "2026-11-17"
+        },
+        {
+          "id": 1135,
+          "title": "Bug: An approved PR that cannot merge reads Blocked with an empty Issues cell; rename Mine's \"Awaiting review\" to \"Waiting for user action\"",
+          "date": "2026-11-17"
+        },
+        {
+          "id": 835,
+          "title": "Hermes runner: run reviews on OpenRouter models through Luci (hermes chat)",
+          "date": "2026-11-16"
+        },
+        {
+          "id": 1129,
+          "title": "Models settings as controls: a registry table, the pinned fallback, and one choice per slot, not a JSON text area",
+          "date": "2026-11-14",
+          "summary": "Independent review round 6 (head 9d42c38, raw output out-1129-round6.json in the review artifacts folder): clean."
+        },
+        {
+          "id": 836,
+          "title": "Model registry and per-command model defaults",
+          "date": "2026-11-14",
+          "summary": "Deployed 2026-11-13: app clone at 8070444, service restarted (pid 36855) with the run count at 0 after waiting out run 331; service:status exit 0, /api/instance same pid, / 200, runs.models column present (schema 17), cache backed up first."
+        },
+        {
+          "id": 758,
+          "title": "P2.8: Sign-in through reverse proxy",
+          "date": "2026-11-14",
+          "summary": "Deployed 2026-11-13: app clone at 8070444, service restarted (pid 36855) with the run count at 0 after waiting out run 331; service:status exit 0, /api/instance same pid, / 200, runs.models column present (schema 17), cache backed up first."
+        },
+        {
+          "id": 1127,
+          "title": "Bug: CI failing shows a superseded run's cancelled and gate-job failures, before and after the new run passes",
+          "date": "2026-11-13",
+          "summary": "Landed and deployed."
+        },
+        {
+          "id": 1111,
+          "title": "Bug: the drawer has no \"Post review\" button for a completed auto-review",
+          "date": "2026-11-13",
+          "summary": "Closed: the work landed with #1108 (master 7b766dd through 835fc44, deployed)."
+        },
+        {
+          "id": 1108,
+          "title": "P4.5b: Post buttons in the drawer for an auto-review that did not post",
+          "date": "2026-11-13"
+        },
+        {
+          "id": 1112,
+          "title": "Bug: queued auto-reviews wait for the next tick to start, so the tick interval paces reviews instead of board checks",
+          "date": "2026-11-10",
+          "summary": "Landed on master and pushed: 2719df1 (fast-forward from 6efb4ca, five commits 7f9d4e8, cd4c8bc, b71ddc3, 77e4120, 2719df1)."
+        },
+        {
+          "id": 776,
+          "title": "Decide U2 page-search behavior",
+          "date": "2026-11-10"
+        },
+        {
+          "id": 1110,
+          "title": "Auto-review Settings card: a status line, grouped sections, and the posting login in view",
+          "date": "2026-11-09"
+        },
+        {
+          "id": 936,
+          "title": "Special instructions: a per-review box behind a checkbox that is unchecked by default, sent only when checked and not empty",
+          "date": "2026-11-09"
+        },
+        {
+          "id": 935,
+          "title": "Extra instructions: leave the instruction text out of the report and the posted comment unless the text asks for it",
+          "date": "2026-11-09"
+        },
+        {
+          "id": 770,
+          "title": "P4.6: Dependabot auto-sweep integration",
+          "date": "2026-11-09",
+          "summary": "Owner decision (2026-11-09, chat): \"Close 770.\""
+        },
+        {
+          "id": 769,
+          "title": "P4.5: Auto-review interface and settings",
+          "date": "2026-11-09",
+          "summary": "Owner decision (Mickey, 2026-11-06, in the #836 design session), verbatim: \"Follow the recommendation.\""
+        },
+        {
+          "id": 929,
+          "title": "Extra review instructions: add your own text to the review prompt",
+          "date": "2026-11-08",
+          "summary": "#929 (Extra review instructions: add your own text to the review prompt) landed on master at f3184cf and pushed."
+        },
+        {
+          "id": 768,
+          "title": "P4.4: Scheduler runtime and worktrees",
+          "date": "2026-11-07",
+          "summary": "Landed on master at de29ce9 (fast-forward from pit-view/768-scheduler-runtime; remote was 029378b; pushed over HTTPS)."
+        },
+        {
+          "id": 919,
+          "title": "Bug: \"Merge\" is missing from the Agent drawer for approved PRs with no conflicts",
+          "date": "2026-11-06",
+          "summary": "Owner decision (2026-11-06): an approved, conflict-free PR whose merge state is UNSTABLE stays Blocked and never offers Merge in Pit View."
+        },
+        {
+          "id": 913,
+          "title": "PFR: Every PR in a stack under review shows it in its Agent column",
+          "date": "2026-11-06",
+          "summary": "Landed on master at 0be5e3d (fast-forward, pushed) and deployed: live app pid 3874 after a fresh zero-active-runs count, no schema change, no lockfile, plist, or prompt change."
+        },
+        {
+          "id": 896,
+          "title": "Strict FIFO for review starts: a direct start and a self-review can pass an earlier queued review",
+          "date": "2026-11-06",
+          "summary": "Landed and deployed: #896 (Strict FIFO for review starts) at master 184ea4e (fast-forward of pit-view/896-identity-recheck, three commits 0117c74, 56b0e9f, 184ea4e on 0be5e3d), pushed to GitHub and live at ~/app/pit-crew (service pid…"
+        },
+        {
+          "id": 894,
+          "title": "A recovered or newly started run's pid can be reused before polling or Stop, so liveness alone may watch or signal another process",
+          "date": "2026-11-06",
+          "summary": "Landed and deployed: #894 (Recovered/started run's pid reuse) at master 7f4db42 (fast-forward of pit-view/894-pid-reuse: 6ba91c9, 70c537b, 5ed440f, and a clean merge of master 184ea4e as 7f4db42), pushed to GitHub and live at…"
+        },
+        {
+          "id": 767,
+          "title": "P4.3: Auto-review qualification and queue",
+          "date": "2026-11-06",
+          "summary": "Landed: #767 (P4.3: Auto-review qualification and queue) at master 2eef732 (fast-forward of pit-view/767-autoreview-queue: 9126bf9, 7989fa1, e22d861, 431dc0d, and a clean merge of master 7f4db42 as 2eef732), pushed to GitHub."
+        },
+        {
+          "id": 914,
+          "title": "Bug: Clicking outside the Sweep drawer does not close it",
+          "date": "2026-11-05",
+          "summary": "Landed on master at 60e2c0a and deployed (pid 30740, source-only, no schema change, 0 active runs at restart)."
+        },
+        {
+          "id": 912,
+          "title": "Bug: PRs based on another PR's branch are treated as a stack when GitHub does not mark them as one",
+          "date": "2026-11-05",
+          "summary": "Landed on master at 1c51fe8 and deployed (Pit View pid 84604, schema 13, 0 active runs at the restart, cache backed up to cache.sqlite.pre-schema13.bak, runs and sweeps kept)."
+        },
+        {
+          "id": 911,
+          "title": "Sweeps the owner starts by hand count against the review cap and queue behind it",
+          "date": "2026-11-05",
+          "summary": "Landed on master at 43387f3 and deployed (pid 78953, source-only, no schema change, 0 active runs at restart)."
+        },
+        {
+          "id": 910,
+          "title": "Hooks: every run Pit View launches must disable git hooks (core.hooksPath=/dev/null)",
+          "date": "2026-11-05",
+          "summary": "Landed and deployed."
+        },
+        {
+          "id": 909,
+          "title": "Agent cell: show Merge as the default action when the PR is approved and ready to merge",
+          "date": "2026-11-05",
+          "summary": "Landed on master and deployed."
+        },
+        {
+          "id": 904,
+          "title": "Bug: \"Changes requested\" (banner Open review and Issues chip) does not link to the review that requested changes",
+          "date": "2026-11-05",
+          "summary": "Landed on master and deployed."
+        },
+        {
+          "id": 826,
+          "title": "Drawer shows which model a command will use",
+          "date": "2026-11-05",
+          "summary": "Landed on master at a00b8e7 and deployed (no schema change, 0 active runs at the restart)."
+        },
+        {
+          "id": 821,
+          "title": "Review prompts: two \"read this file before doing anything else\" bullets conflict when --emit-json and --no-post are both present",
+          "date": "2026-11-05",
+          "summary": "Landed on master at decb938 and deployed: the app clone is at decb938 (no source change, so no restart was needed; the live app is still pid 30740), and `scripts/deploy-reviews.sh --force` rendered the prompts (the first run refused only…"
+        },
+        {
+          "id": 906,
+          "title": "Self-review option to check the latest PR comments (--check-comments flag and drawer checkbox)",
+          "date": "2026-11-04",
+          "summary": "Landed on master at d435490 and pushed."
+        },
+        {
+          "id": 901,
+          "title": "Bug: Unattended posting reviews are blocked by auto mode at gh pr review, and the blocked post is not usable",
+          "date": "2026-11-04",
+          "summary": "Landed on master at c9f8cc5 (fast-forward of 1366969, b00a642, e920eb8, the master merge ab88c33, and c9f8cc5), pushed over HTTPS, and deployed to ~/app/pit-crew (pid 70343, /api/instance matches, / answers 200, no run was in flight)."
+        },
+        {
+          "id": 900,
+          "title": "Review button says it will queue when the concurrent review cap is reached",
+          "date": "2026-11-04",
+          "summary": "Landed and deployed (Review button says it will queue when the concurrent review cap is reached)."
+        },
+        {
+          "id": 823,
+          "title": "Spike: other OpenRouter models for reviews",
+          "date": "2026-11-04"
+        },
+        {
+          "id": 817,
+          "title": "Cache: a one-PR refresh that finishes after a newer full-cycle page overwrites the newer row",
+          "date": "2026-11-04"
+        },
+        {
+          "id": 812,
+          "title": "Bug: A rapid repo or viewer change away and back can notify instead of rebuilding the baseline silently",
+          "date": "2026-11-04",
+          "summary": "Landed on master at d24090c (fast-forward of three commits: 63b7614, 0871771, d24090c), pushed over HTTPS, and deployed to the app at ~/app/pit-crew (pid 52505, /api/instance matches, / answers 200, no run was in flight, no schema…"
+        },
+        {
+          "id": 765,
+          "title": "P4.1: Auto-review design check",
+          "date": "2026-11-04",
+          "summary": "Landed on master at 7b58a7a and pushed (docs only: pit-view/DESIGN.md; no app restart or prompt render needed)."
+        },
+        {
+          "id": 899,
+          "title": "Move the agent-specific settings into their own Settings group",
+          "date": "2026-11-02"
+        },
+        {
+          "id": 897,
+          "title": "Others' Your move: default order puts re-reviews first, oldest activity first",
+          "date": "2026-11-02"
+        },
+        {
+          "id": 887,
+          "title": "Move the subsection expand/collapse control (for example Drafts) to the left, with the section glyph and behavior",
+          "date": "2026-11-02",
+          "summary": "Review round 1 on 979b33a (be927ff plus a merge of master 1fd7b49 with one hand-resolved DESIGN.md conflict, gates 753 of 753, check clean, grep empty; out-887-round1.json): AC-4, AC-7, and AC-8 supports, no findings; AC-5 inconclusive…"
+        },
+        {
+          "id": 886,
+          "title": "Highlight matches as you type in each table's own search, as the page search does",
+          "date": "2026-11-02",
+          "summary": "Review round 1 of effcedd (out-886-round1.json): AC-4, AC-5, AC-7, AC-8 supports; AC-6 contradicts."
+        },
+        {
+          "id": 882,
+          "title": "launch: a database write that throws after spawn leaves a process unwatched and uncounted, and one that throws while failing a run strands it running",
+          "date": "2026-11-02",
+          "summary": "Landed as 87045b1 on master (fast-forward, pushed)."
+        },
+        {
+          "id": 874,
+          "title": "A run that starts needsInput with no note and then fails on a re-read loses its null original",
+          "date": "2026-11-02",
+          "summary": "Landed as ce6a550 (fast-forward onto master 77c3fc2), pushed."
+        },
+        {
+          "id": 870,
+          "title": "Add favicon",
+          "date": "2026-11-02"
+        },
+        {
+          "id": 842,
+          "title": "Re-read keeps the original denial note when a run fails again before it is finished by hand",
+          "date": "2026-11-02"
+        },
+        {
+          "id": 841,
+          "title": "Add setting for max number of concurrent reviews",
+          "date": "2026-11-02",
+          "summary": "Acceptance review round 1 rejected the work (1 of 3 rounds used)."
+        },
+        {
+          "id": 831,
+          "title": "Resolve conflicts agent command",
+          "date": "2026-11-02"
+        },
+        {
+          "id": 830,
+          "title": "Mark ready action for the viewer's own draft PRs",
+          "date": "2026-11-02"
+        },
+        {
+          "id": 829,
+          "title": "Summary tile: current agent runs",
+          "date": "2026-11-02",
+          "summary": "Builder round 1 (296dbb1: pure count and predicate, 649/649, check clean, grep empty) stopped on an open UI question: a running run can sit in Mine or Others', but every tile has one target section."
+        },
+        {
+          "id": 828,
+          "title": "Link Last activity and \"push since your review\" to GitHub anchors",
+          "date": "2026-11-02"
+        },
+        {
+          "id": 827,
+          "title": "Clicking outside the Agent drawer closes it",
+          "date": "2026-11-02",
+          "summary": "Acceptance review round 1 is queued, but the bridge launched no reviewer: no strategy in the operator strategy file is marked \"review\": true, so no reviewer run can be launched."
+        },
+        {
+          "id": 825,
+          "title": "Latest run card shows the commit SHA",
+          "date": "2026-11-02",
+          "summary": "Picked up."
+        },
+        {
+          "id": 778,
+          "title": "Confirm auto-review posting default (P4.1)",
+          "date": "2026-11-02",
+          "summary": "Mickey (2026-11-02, third message): \"Good point."
+        },
+        {
+          "id": 813,
+          "title": "V3.2b: Update a PR branch from the primary branch",
+          "date": "2026-11-01",
+          "summary": "Picked up in Pit View session 2."
+        },
+        {
+          "id": 761,
+          "title": "U2: Page search across tables",
+          "date": "2026-11-01",
+          "summary": "Picked up in Pit View session 2."
+        },
+        {
+          "id": 840,
+          "title": "Bug: Codex review runs cannot fetch the base branch inside the sandbox",
+          "date": "2026-10-30",
+          "summary": "Acceptance review round 1 is queued, but the bridge launched no reviewer: no strategy in the operator strategy file is marked \"review\": true, so no reviewer run can be launched."
+        },
+        {
+          "id": 834,
+          "title": "Bug: Codex runs cannot write to the run directory, so every --emit-json review fails as noResult",
+          "date": "2026-10-30",
+          "summary": "Acceptance review round 1 is queued, but the bridge launched no reviewer: no strategy in the operator strategy file is marked \"review\": true, so no reviewer run can be launched."
+        },
+        {
+          "id": 824,
+          "title": "Handle comment-only reviews (no approval, no changes requested)",
+          "date": "2026-10-30"
+        },
+        {
+          "id": 810,
+          "title": "Bug: A run finished by hand keeps showing its original failure",
+          "date": "2026-10-30",
+          "summary": "Picked up in Pit View session 2."
+        },
+        {
+          "id": 766,
+          "title": "P4.2: Pit-crew Dependabot no-post support",
+          "date": "2026-10-30",
+          "summary": "Acceptance review round 2 is queued, but the bridge launched no reviewer: no strategy in the operator strategy file is marked \"review\": true, so no reviewer run can be launched."
+        },
+        {
+          "id": 764,
+          "title": "V3.3: OS notifications for state transitions",
+          "date": "2026-10-30"
+        },
+        {
+          "id": 814,
+          "title": "Run Pit View's Claude sessions on Sonnet instead of the global Opus default",
+          "date": "2026-10-29"
+        },
+        {
+          "id": 811,
+          "title": "Bug: A re-requested review drops out of latestReviews, so Others' PRs stay in Waiting on author",
+          "date": "2026-10-29",
+          "summary": "Landed and deployed on Mickey's go-ahead (\"Merge, push, deploy\")."
+        },
+        {
+          "id": 808,
+          "title": "Post-M13: Links and Ready to merge",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-27] Links and Ready to merge: every link to GitHub or a ticket system (the PR number in all three tables, the banner's `#n` and Open review, the CI failing chip, ticket and linked-issue chips)…"
+        },
+        {
+          "id": 807,
+          "title": "Post-M13: Inactivity stop",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-27] Inactivity stop: a visible page with no user activity (pointer, keys, wheel or scroll, touch, focus, becoming visible) for the new `idleMinutes` setting (default 90, 0 for never, otherwise 5…"
+        },
+        {
+          "id": 806,
+          "title": "Post-M13: One-PR refresh",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-27] One-PR refresh: `POST /api/prs/<number>/refresh` fetches a single PR with a `SinglePullRequest` query sharing the open query's PR fields, writes it to the cache stamped with the repo's…"
+        },
+        {
+          "id": 805,
+          "title": "Post-M13: Mine's answered changes requests",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-27] Mine's answered changes requests: a PR of the viewer's whose review decision is Changes requested, but where every reviewer requesting changes has been re-requested or commits landed after…"
+        },
+        {
+          "id": 804,
+          "title": "Post-M13: Reverse proxy support",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-27] Reverse proxy support for the app: the `allowedHosts` config key (bare host names, validated, empty by default, carried over by Settings) widens the Host check to those names with any port…"
+        },
+        {
+          "id": 803,
+          "title": "U1: Sticky header",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-28] U1 landed, merged from `work/pit-view-sticky-header-9c96de` (two commits, built in a separate session): the header bar stays pinned on both pages (`public/sticky.ts`, `--save-bar-height` for…"
+        },
+        {
+          "id": 802,
+          "title": "P2.6: Fix-session start from the",
+          "date": "2026-10-29",
+          "summary": "(This entry covers P2.6 and P2.6 check.) [Ported from DESIGN.md session log, 2026-10-28] P2.6 landed, both halves."
+        },
+        {
+          "id": 801,
+          "title": "P2.5: Agent drawer",
+          "date": "2026-10-29",
+          "summary": "(This entry covers P2.5, P2.9, and P2.10.) [Ported from DESIGN.md session log, 2026-10-28] P2.5 landed, both halves."
+        },
+        {
+          "id": 800,
+          "title": "P2.4: Agent column states and",
+          "date": "2026-10-29",
+          "summary": "(This entry covers P2.4 and P2.10.) [Ported from DESIGN.md session log, 2026-10-28] P2.4 landed, both halves."
+        },
+        {
+          "id": 799,
+          "title": "P2.3: pit-crew sweep",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-28] P2.3 landed in pit-crew: `review-dependabot-sweep.md` accepts `--emit-json` as a new argument (its rule against unknown arguments unchanged) and records the five steps as a sweep means them…"
+        },
+        {
+          "id": 798,
+          "title": "P2.2: pit-crew review prompts",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-28] P2.2 landed in pit-crew: `prompts/review/emit-json.md` holds the whole machine-readable contract (the flag, checked as an existing absolute directory before anything else; `events.jsonl`…"
+        },
+        {
+          "id": 797,
+          "title": "P2.1: Design session launching from",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-28] P2.1 design session: the launcher, both result schemas and the events line are pinned in section 8 (Launching runs, and the `review-result@1` and `sweep-result@1` field tables), from a…"
+        },
+        {
+          "id": 796,
+          "title": "M13 checks: first deployment",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-28] M13 checks passed on the deployed app (`~/app/pit-crew` at `4d48632`, under `com.mickey.pit-view`): a manual refresh under the agent finished with no auth error, so `gh auth token` works…"
+        },
+        {
+          "id": 795,
+          "title": "M13: Hosting under the `~/app` convention",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-27] M13 landed: the deployed app follows the `~/app` convention as a clone of `master` at `~/app/pit-crew` under the `com.mickey.pit-view` launch agent (replacing the earlier `local.pit-view`…"
+        },
+        {
+          "id": 794,
+          "title": "M12: pit-crew integration",
+          "date": "2026-10-29",
+          "summary": "(This entry covers M11 and M12.) [Ported from DESIGN.md session log, 2026-10-27] M11 and M12 landed: an end-to-end run against the default repository with the real `gh`, a temporary home and a logging `gh` shim on `PATH` (desktop and…"
+        },
+        {
+          "id": 793,
+          "title": "M11: End-to-end check against the",
+          "date": "2026-10-29",
+          "summary": "(This entry covers M11 and M12.) [Ported from DESIGN.md session log, 2026-10-27] M11 and M12 landed: an end-to-end run against the default repository with the real `gh`, a temporary home and a logging `gh` shim on `PATH` (desktop and…"
+        },
+        {
+          "id": 792,
+          "title": "M10: Settings page",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-27] Theme toggle and M10 landed: the header's System / Light / Dark toggle on both pages (`public/theme.ts`, `localStorage` with a System fallback, applied before first paint by an inline head…"
+        },
+        {
+          "id": 791,
+          "title": "M9: Offline, stale and paused",
+          "date": "2026-10-29",
+          "summary": "(This entry covers M8 and M9.) [Ported from DESIGN.md session log, 2026-10-27] M8 and M9 landed: `public/closed.ts` (pure: range days, summary, the Today / Yesterday buttons, the Monday footnote, whether the Ticket column shows) and the…"
+        },
+        {
+          "id": 790,
+          "title": "M8: Closed section",
+          "date": "2026-10-29",
+          "summary": "(This entry covers M8 and M9.) [Ported from DESIGN.md session log, 2026-10-27] M8 and M9 landed: `public/closed.ts` (pure: range days, summary, the Today / Yesterday buttons, the Monday footnote, whether the Ticket column shows) and the…"
+        },
+        {
+          "id": 789,
+          "title": "M7: Filters, sorting and grouping",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-27] M7 landed: `public/filters.ts` (pure: filter predicates, the sort cycle and per-column sort values, Group by status and the flat list, tile presets with release on a hand-made filter change…"
+        },
+        {
+          "id": 788,
+          "title": "M6: UI shell and tables",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-27] M6 landed: `public/index.html`, `styles.css` (every color a `light-dark()` token, dark halves contrast-checked by a test) and modules `app.ts`, `live.ts` (event stream, client reports…"
+        },
+        {
+          "id": 787,
+          "title": "M5: Server, cycles and patches",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-27] M5 landed: `src/clients.ts`, `src/poller.ts` and `src/server.ts` (triggers, per-response patches with consecutive versions, the event stream, cache-first `/api/view`, static serving with…"
+        },
+        {
+          "id": 786,
+          "title": "M4: Derivation engine",
+          "date": "2026-10-29",
+          "summary": "Ported from DESIGN.md section 12 on 2026-10-29: this milestone was already marked complete ([x]) there, and its progress was recorded in the session log (entries below, if any)."
+        },
+        {
+          "id": 785,
+          "title": "M3: Cache",
+          "date": "2026-10-29",
+          "summary": "Ported from DESIGN.md section 12 on 2026-10-29: this milestone was already marked complete ([x]) there, and its progress was recorded in the session log (entries below, if any)."
+        },
+        {
+          "id": 784,
+          "title": "M2: GitHub fetch",
+          "date": "2026-10-29",
+          "summary": "(This entry covers M1 and M2.) [Ported from DESIGN.md session log, 2026-10-27] M1 and M2 landed: scaffold, `src/config.ts`, `src/github.ts`, invented fixtures (`test/fixtures/open-page-1.json`, `open-page-2.json`, `closed.json`, described…"
+        },
+        {
+          "id": 783,
+          "title": "M1: Scaffold",
+          "date": "2026-10-29",
+          "summary": "(This entry covers M1 and M2.) [Ported from DESIGN.md session log, 2026-10-27] M1 and M2 landed: scaffold, `src/config.ts`, `src/github.ts`, invented fixtures (`test/fixtures/open-page-1.json`, `open-page-2.json`, `closed.json`, described…"
+        },
+        {
+          "id": 782,
+          "title": "M0: Design and progress doc",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-27] Design revised: renamed to Pit View (folder `pit-view/`); pnpm as package manager; code conventions added (section 4); cache-first loading with per-element patches and freshness; phase 2…"
+        },
+        {
+          "id": 781,
+          "title": "M0: Mockup approved",
+          "date": "2026-10-29",
+          "summary": "[Ported from DESIGN.md session log, 2026-10-27] Mockup iterated to version 41 and approved; this design doc written."
+        },
+        {
+          "id": 763,
+          "title": "V3.2: Direct PR actions with confirmation",
+          "date": "2026-10-29",
+          "summary": "Acceptance review round 1 is queued, but the bridge launched no reviewer: no strategy in the operator strategy file is marked \"review\": true, so no reviewer run can be launched."
+        },
+        {
+          "id": 757,
+          "title": "P2.7: Dependabot sweep result rendering",
+          "date": "2026-10-29",
+          "summary": "Acceptance review round 1 is queued, but the bridge launched no reviewer: no strategy in the operator strategy file is marked \"review\": true, so no reviewer run can be launched."
+        },
+        {
+          "id": 755,
+          "title": "Post-M13 changes (done)",
+          "date": "2026-10-29"
+        },
+        {
+          "id": 754,
+          "title": "UI changes (done)",
+          "date": "2026-10-29"
+        },
+        {
+          "id": 753,
+          "title": "Phase 2: agent integration (done)",
+          "date": "2026-10-29"
+        },
+        {
+          "id": 752,
+          "title": "Pit View v1 (M0 to M13)",
+          "date": "2026-10-29"
+        }
+      ]
+    },
+    {
+      "key": 1,
+      "version": "v 2026 Dec 17",
+      "date": "2026-12-17",
+      "branch": "night-crew/1217-show-a-version-label-just-right-of-the-r",
+      "tasks": []
+    }
+  ]
+}

@@ -558,14 +558,14 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       }
       people = answer.value.people.map((person) => ({ login: person.login, alias: person.alias }))
     }
-    // the head and base shown now are the ones a merge or an update is bound to; a close is bound to the head and the relevancy check shown now, and opens with the check's reason in its box
+    // the head and base shown now are the ones a merge or an update is bound to, and whether the PR is a draft now is what a review request's text and request follow; a close is bound to the head and the relevancy check shown now, and opens with the check's reason in its box
     const row = options.rowOf(n)
     if (row === undefined) return
     if (action === 'close') {
       const ask = closeAsk(row, options.repo(), options.viewer())
       if (ask === null) return
       confirm = ask
-    } else confirm = { type: 'action', action, repo: options.repo(), viewer: options.viewer(), reviewer: '', headSha: row.headSha, baseRef: row.baseRef }
+    } else confirm = { type: 'action', action, repo: options.repo(), viewer: options.viewer(), reviewer: '', headSha: row.headSha, baseRef: row.baseRef, ...(action === 'requestReview' ? { draft: row.merge.state === 'draft' } : {}) }
     confirmFrom = `action:${action}`
     error = ''
     render()

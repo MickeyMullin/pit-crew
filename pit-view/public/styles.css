@@ -221,6 +221,42 @@ button {
   display: none;
 }
 
+/* the repository's link and the version label just right of it, one unit that wraps together and
+   follows the name's length. It is never wider than the header: a long name shrinks and ends in an
+   ellipsis, while the label keeps its full width beside it */
+.repo-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.repo-group .repo {
+  min-width: 0;
+}
+
+#repo-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* the release this server is running, from the top entry of the release log: just right of the
+   repository's name (after the title and instance badge on Settings), a size under it and in the
+   secondary text color, so it reads as a note on the name rather than a control */
+.version-label {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.version-label[hidden] {
+  display: none;
+}
+
 /* the header's Sign out, a form so it posts without script; only a page served through the proxy shows it */
 .sign-out {
   display: contents;
@@ -628,6 +664,12 @@ button {
   margin: 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+.auto-today {
+  margin: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .auto-state.auto-warn {
@@ -1325,6 +1367,52 @@ button {
 .group-sub {
   color: var(--muted);
   font-size: 12px;
+}
+
+/* a stack's header row: lighter than a group's, on the surface, with its members set in beneath it by a rule down their left edge */
+.stack-head th {
+  padding: 6px 16px;
+  font-weight: 400;
+}
+
+.stack-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.stack-bar .disclosure {
+  gap: 6px;
+  font-size: 13px;
+}
+
+.stack-label {
+  font-weight: 600;
+}
+
+.stack-count,
+.stack-next {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.stack-top {
+  display: inline-flex;
+  gap: 4px;
+  min-width: 0;
+  max-width: 48ch;
+}
+
+.stack-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prs tr.stack-member td:first-child {
+  box-shadow: inset 3px 0 0 var(--line-control);
 }
 
 .tone-text-blue {
@@ -3105,6 +3193,101 @@ button.agent:hover {
   .tiles {
     grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
   }
+}
+
+/* release notes page: one card per release, newest first, the running one marked */
+
+.release-notes {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 24px 32px 48px;
+}
+
+.releases {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.releases[hidden] {
+  display: none;
+}
+
+.release-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  scroll-margin-top: calc(var(--header-height, 56px) + 16px);
+}
+
+.release-running {
+  border-color: var(--blue-fg);
+}
+
+.release-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.release-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.release-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--blue-bg);
+  color: var(--blue-fg);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.release-empty {
+  margin: 0;
+}
+
+.release-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.release-task-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.release-task-id {
+  flex: none;
+  font-size: 12px;
+}
+
+.release-task-title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.release-task-date {
+  flex: none;
+  white-space: nowrap;
+}
+
+.release-task-summary {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
 }
 
 /* settings page */
