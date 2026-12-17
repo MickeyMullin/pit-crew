@@ -1,5 +1,5 @@
 // test/reportstore-conductor.test.ts
-// a review in tandem's reports as the conductor leaves them (section 10 of DESIGN.md, Report storage): a row for each draft a reviewer left in its own folder, with its slot, attempt, fallback, outcome, and model, the final report's row on the consolidator's model, the consolidation record in its own table keyed to the reports by group, and the weekly sweep that deletes a record with the reports it belongs to, through the indexes cache version 28 added. Every fixture is invented
+// a review in tandem's reports as the conductor leaves them (section 10 of DESIGN.md, Report storage): a row for each draft a reviewer left in its own folder, with its slot, attempt, fallback, outcome, and model, the final report's row on the consolidator's model, the consolidation record in its own table keyed to the reports by group, and the weekly sweep that deletes a record with the reports it belongs to, through the indexes cache version 29 added. Every fixture is invented
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { consolidationSweepQuery, githubTablesVersion, openCache, schemaVersion } from '../src/cache.ts'
 import type { Cache, Run } from '../src/cache.ts'
 import type { RunModels } from '../src/models.ts'
+import { foldSteps, stepsOf } from '../src/launcher.ts'
 import { openReportStore } from '../src/reportstore.ts'
 import type { IngestContext, ReportStore } from '../src/reportstore.ts'
 import { reportHash } from '../src/reports.ts'
@@ -29,7 +30,7 @@ const world = async (): Promise<World> => {
   await mkdir(reportsDir, { recursive: true })
   const time = fakeTime(monday)
   const cache = openCache({ path: ':memory:', clock: time.clock })
-  const store = openReportStore({ db: cache.db, clock: time.clock, home })
+  const store = openReportStore({ db: cache.db, clock: time.clock, home, currentRun: cache.getRun })
   const context = (): IngestContext => ({ repo, reportsDir, facts: () => ({ state: 'open', closedAt: null, own: false, headRef: branch }) })
   return { home, reportsDir, time, cache, store, context, cleanup }
 }
@@ -224,6 +225,70 @@ test('a run\'s consolidation record is the stored one, or for a run whose report
     assert.deepEqual(w.store.list(repo, 106).filter((row) => row.runId === asked.id), [])
     assert.deepEqual(await w.store.runConsolidation(waiting), record)
     assert.equal(await w.store.runConsolidation({ ...waiting, args: ['106'] }), null)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a post Post it or the post button records on a review in tandem before its ingest has stored the report goes on the final report\'s row, never on a reviewer\'s draft, and so does one recorded after it', async () => {
+  const w = await world()
+  try {
+    const run = await finishConductor(w, twoReviewers, { '1-1': reviewBody(106, branch, sha, ['P1']), '2-1': reviewBody(106, branch, sha, ['P2']) }, false, record)
+    const url = 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-11'
+    // the post lands while the report is still being read: on the run, and on no stored row yet
+    w.time.advance(30_000)
+    const postedAt = new Date(w.time.clock.now()).toISOString()
+    assert.ok(run.result?.schema === 'pit-crew/review-result@1')
+    w.cache.updateRun(run.id, {
+      result: { ...run.result, posted: { form: 'comment', url }, notPostedReason: null },
+      steps: foldSteps(stepsOf(run), [{ at: postedAt, step: 'post', state: 'done', note: 'posted from Pit View' }]),
+    })
+    w.store.recordRunPost(run.id, { form: 'comment', url })
+    assert.deepEqual(w.store.list(repo, 106), [])
+    w.time.advance(30_000)
+    await w.store.ingestRun(run, w.context())
+    const posts = (): unknown[][] => w.store.list(repo, 106).map((row) => [row.role, row.slot, row.postedForm, row.postedUrl, row.postedAt, row.notPostedReason])
+    assert.deepEqual(posts(), [
+      ['consolidator', null, 'comment', url, postedAt, null],
+      ['reviewer', 1, null, null, null, null],
+      ['reviewer', 2, null, null, null, null],
+    ])
+    // a second post recorded on the run later replaces the final row's, and still touches no draft
+    w.time.advance(60_000)
+    const laterUrl = 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-12'
+    w.store.recordRunPost(run.id, { form: 'approve', url: laterUrl })
+    assert.deepEqual(posts(), [
+      ['consolidator', null, 'approve', laterUrl, new Date(w.time.clock.now()).toISOString(), null],
+      ['reviewer', 1, null, null, null, null],
+      ['reviewer', 2, null, null, null, null],
+    ])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a review in tandem\'s rows, drafts included, take the PR\'s newest closing time, so the weekly sweep deletes them and their consolidation record 14 days after the last close and not before', async () => {
+  const w = await world()
+  try {
+    const run = await finishConductor(w, twoReviewers, { '1-1': reviewBody(106, branch, sha, ['P1']), '2-1': reviewBody(106, branch, sha, ['P2']) }, false, record)
+    await w.store.ingestRun(run, w.context())
+    const day = 24 * 60 * 60_000
+    const start = w.time.clock.now()
+    const firstClose = new Date(start - 20 * day).toISOString()
+    const secondClose = new Date(start - 2 * day).toISOString()
+    const closedAt = (): (string | null)[] => w.store.list(repo, 106).map((row) => row.prClosedAt)
+    w.store.syncPrStates(repo, { open: [], closed: [{ number: 106, closedAt: firstClose }], gone: [] })
+    assert.deepEqual(closedAt(), [firstClose, firstClose, firstClose])
+    // it reopened and closed again with no cycle seeing it open
+    w.store.syncPrStates(repo, { open: [], closed: [{ number: 106, closedAt: secondClose }], gone: [] })
+    assert.deepEqual(closedAt(), [secondClose, secondClose, secondClose])
+    // the first close is more than 14 days ago, but the newest is not: the rows and the record stay
+    assert.equal(w.cache.sweepReports(start, repo), 0)
+    assert.deepEqual(w.store.consolidation(repo, `run-${run.id}`), record)
+    w.time.advance(12 * day)
+    assert.equal(w.cache.sweepReports(w.time.clock.now(), repo), 3)
+    assert.deepEqual(w.store.list(repo, 106), [])
+    assert.equal(w.store.consolidation(repo, `run-${run.id}`), null)
   } finally {
     await w.cleanup()
   }
