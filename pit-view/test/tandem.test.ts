@@ -98,6 +98,26 @@ test('a finding marker anywhere in a draft, in any section, that is not a findin
   assert.equal(problem(draft(['P3 Typo in a log line']).replace('- P3 Typo in a log line', '- P1 Typo in a log line'), null), unread('- P1 Typo in a log line'))
 })
 
+test('outside its ## Findings section a draft\'s own finding heading is never read, so it always makes the draft invalid, and any other marker stands only as a Summary priority label or as a read finding\'s exact title at its priority', () => {
+  const problem = (tandem as unknown as { draftFindingsProblem: (text: string, verdict: 'clean' | 'changesRequested' | null) => string | null }).draftFindingsProblem
+  const unread = (line: string): string => `the draft has a finding heading outside its ## Findings section that Pit View did not read: "${line}"; every finding is written **[P1] Title** under ## Findings`
+  // a valid P3 under ## Findings, then the format's own heading for a P1 under ## Notes, which draftFindings never reads
+  const p3 = draft(['P3 Typo in a log line'])
+  assert.equal(problem(`${p3}\n## Notes\n\n**[P1] Data loss**\n\nThe sync drops rows on retry.\n`, null), unread('**[P1] Data loss**'))
+  // the same heading in the Summary, even when it repeats a finding that was read
+  const nullCheck = draft(['P1 Null check missing'])
+  assert.equal(problem(nullCheck.replace('- P1 Null check missing', '**[P1] Null check missing**'), 'changesRequested'), unread('**[P1] Null check missing**'))
+  // a marker whose title only contains a read finding's title is not that finding, in a later section or in the Summary
+  assert.equal(problem(`${nullCheck}\n## Notes\n\n- [P1] Null check missing in parser\n`, 'changesRequested'), unread('- [P1] Null check missing in parser'))
+  assert.equal(problem(nullCheck.replace('- P1 Null check missing', '- P1 Null check missing in parser'), 'changesRequested'), unread('- P1 Null check missing in parser'))
+  // a priority label counts as one only in the Summary
+  assert.equal(problem(`${nullCheck}\n## Notes\n\n- **P1**\n`, 'changesRequested'), unread('- **P1**'))
+  // guards: a Summary line that names a read finding exactly, with or without Markdown around its priority, and the Summary's priority label, stay valid
+  assert.equal(problem(nullCheck, 'changesRequested'), null)
+  assert.equal(problem(nullCheck.replace('- P1 Null check missing', '- **[P1]** Null  check MISSING'), 'changesRequested'), null)
+  assert.equal(problem(nullCheck.replace('- P1 Null check missing', '- **P1**\n  - Null check missing (src/parser.ts)'), 'changesRequested'), null)
+})
+
 const finding = (patch: Partial<RecordFinding>): RecordFinding => ({
   slot: 1, summary: 'A finding', original: 'P2', final: 'P2', disposition: 'kept', mergedInto: null, refutation: null, ...patch,
 })
