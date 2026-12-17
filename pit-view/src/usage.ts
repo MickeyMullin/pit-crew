@@ -278,25 +278,22 @@ export const lastCodexLimits = (text: string): { readings: Reading[], at: string
   return null
 }
 
-// the day folders of ~/.codex/sessions (YYYY/MM/DD), newest first
-const codexDayDirs = async (root: string, limit: number): Promise<string[]> => {
+// every day folder of ~/.codex/sessions (YYYY/MM/DD). A session stays in the folder of the day it was created, and a resumed one keeps writing there, so no folder can be skipped for its date: the files' own modification times pick the newest
+const codexDayDirs = async (root: string): Promise<string[]> => {
   const days: string[] = []
-  const desc = (names: string[]): string[] => names.filter((name) => /^\d+$/.test(name)).sort((a, b) => Number(b) - Number(a))
-  for (const year of desc(await subdirs(root))) {
-    for (const month of desc(await subdirs(join(root, year)))) {
-      for (const dayName of desc(await subdirs(join(root, year, month)))) {
-        days.push(join(root, year, month, dayName))
-        if (days.length >= limit) return days
-      }
+  const numbered = (names: string[]): string[] => names.filter((name) => /^\d+$/.test(name))
+  for (const year of numbered(await subdirs(root))) {
+    for (const month of numbered(await subdirs(join(root, year)))) {
+      for (const dayName of numbered(await subdirs(join(root, year, month)))) days.push(join(root, year, month, dayName))
     }
   }
   return days
 }
 
-// Codex's reader: the newest rate_limits among the newest session files
+// Codex's reader: the newest rate_limits among the most recently written session files, wherever their day folder
 export const codexReader = (sessionsRoot: string): Reader => async () => {
   const files: string[] = []
-  for (const dir of await codexDayDirs(sessionsRoot, 3)) {
+  for (const dir of await codexDayDirs(sessionsRoot)) {
     try {
       files.push(...(await readdir(dir)).filter((name) => name.startsWith('rollout-') && name.endsWith('.jsonl')).map((name) => join(dir, name)))
     } catch {
@@ -314,7 +311,7 @@ export const codexReader = (sessionsRoot: string): Reader => async () => {
     const found = lastCodexLimits(text)
     if (found !== null && (best === null || Date.parse(found.at) > Date.parse(best.at))) best = found
   }
-  return best === null ? { unavailable: 'no Codex session file of the last few days reports rate limits' } : { readings: best.readings }
+  return best === null ? { unavailable: 'no recently written Codex session file reports rate limits' } : { readings: best.readings }
 }
 
 // Gemini: agy usage --json. The Gemini group's buckets give remaining_fraction and reset_time per window; an agy that prints only the tab-separated response string (group, limit, remaining percent, reset time) is read from that. Only the Gemini rows count

@@ -160,6 +160,34 @@ test('Claude shows one bar when only the weekly window is reported, and two once
   })
 })
 
+test('a resumed Codex session in an older day folder is read when its file was written last, however many newer day folders there are', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const root = join(dir, 'sessions')
+    const at = (iso: string): Date => new Date(iso)
+    // three sessions created on later days, each last written before the resumed one
+    for (const [day, minute] of [['05', '01'], ['06', '02'], ['07', '03']] as const) {
+      const folder = join(root, '2026', '03', day)
+      await mkdir(folder, { recursive: true })
+      const file = join(folder, `rollout-2026-03-${day}T08-00-00-invented.jsonl`)
+      await writeFile(file, (await fixture('codex-rollout.jsonl')).replaceAll('2026-03-04T08', `2026-03-${day}T08`).replace('"used_percent":81.0', `"used_percent":${minute}.0`))
+      await utimes(file, at(`2026-03-${day}T08:06:00Z`), at(`2026-03-${day}T08:06:00Z`))
+    }
+    // the session created on the 2nd, resumed on the 8th, still in its own day folder
+    const resumed = join(root, '2026', '03', '02')
+    await mkdir(resumed, { recursive: true })
+    const file = join(resumed, 'rollout-2026-03-02T08-00-00-invented.jsonl')
+    await writeFile(file, (await fixture('codex-rollout.jsonl')).replaceAll('2026-03-04T08', '2026-03-08T08').replace('"used_percent":81.0', '"used_percent":95.0'))
+    await utimes(file, at('2026-03-08T08:06:00Z'), at('2026-03-08T08:06:00Z'))
+    const result = await codexReader(root)()
+    assert.ok('readings' in result)
+    const weekly = result.readings.find((reading) => reading.window === 'week')
+    assert.deepEqual(weekly && [weekly.usedPct, weekly.readAt], [95, '2026-03-08T08:06:00.000Z'])
+  } finally {
+    await cleanup()
+  }
+})
+
 test('the Codex reader takes rate_limits from the newest session file, with the window from window_minutes', async () => {
   const { dir, cleanup } = await tempDir()
   try {
@@ -245,7 +273,7 @@ test('a missing source is unavailable with its reason, and the strip still draws
     ]
     assert.deepEqual(missing, [
       { unavailable: 'no Pit View Claude run has reported its usage yet' },
-      { unavailable: 'no Codex session file of the last few days reports rate limits' },
+      { unavailable: 'no recently written Codex session file reports rate limits' },
       { unavailable: 'agy is not installed' },
       { unavailable: 'agy usage did not print JSON' },
       { unavailable: "Pit View's OpenRouter key is not set (~/invented/openrouter.json)" },
@@ -296,14 +324,14 @@ test('the store keeps one row per change, moves seen_at while a value holds, and
     assert.equal(rows(), 2)
     const [latest] = store.latest('codex')
     assert.deepEqual([latest!.usedPct, latest!.readAt, latest!.seenAt], [31, new Date(now + 2 * hour).toISOString(), new Date(now + 2 * hour).toISOString()])
-    result = { unavailable: 'no Codex session file of the last few days reports rate limits' }
+    result = { unavailable: 'no recently written Codex session file reports rate limits' }
     clockNow = now + 5 * hour
     await monitor.readNow()
     const codex = monitor.view().providers.find((provider) => provider.provider === 'codex')!
     assert.equal(codex.meters.length, 1)
     assert.equal(codex.meters[0]!.stale, true)
     assert.equal(codex.meters[0]!.ageMs, 3 * hour)
-    assert.equal(codex.problem, 'no Codex session file of the last few days reports rate limits')
+    assert.equal(codex.problem, 'no recently written Codex session file reports rate limits')
     assert.match(usageBlocks(monitor.view(), clockNow, 'UTC')[1]!.bars[0]!.text, /as of 3h ago$/)
   })
 })
