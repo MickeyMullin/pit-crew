@@ -32,9 +32,9 @@ const record: ConsolidationRecord = {
   schema: 'pit-view/consolidation@1',
   findings: [
     { slot: 1, summary: 'Retry loop never backs off', original: 'P1', final: 'P1', disposition: 'kept', mergedInto: null, refutation: null },
-    { slot: 1, summary: 'Log line repeats the key name', original: 'P2', final: 'P3', disposition: 'reranked', mergedInto: null, refutation: { file: 'src/log.ts', line: 12, reason: 'The key name is masked before the line is written.' } },
-    { slot: 2, summary: 'Unused import', original: 'P3', final: null, disposition: 'dropped', mergedInto: null, refutation: { file: 'src/retry.ts', line: 4, reason: 'The backoff helper uses it.' } },
-    { slot: 2, summary: 'Dead branch in parse', original: 'P3', final: null, disposition: 'dropped', mergedInto: null, refutation: { file: 'src/parse.ts', line: 30, reason: 'The branch handles an empty body.' } },
+    { slot: 1, summary: 'Log line repeats the key name', original: 'P2', final: 'P3', disposition: 'reranked', mergedInto: null, refutation: { file: 'src/log.ts', line: 12, quote: 'return backoff(attempt)', reason: 'The key name is masked before the line is written.' } },
+    { slot: 2, summary: 'Unused import', original: 'P3', final: null, disposition: 'dropped', mergedInto: null, refutation: { file: 'src/retry.ts', line: 4, quote: 'return backoff(attempt)', reason: 'The backoff helper uses it.' } },
+    { slot: 2, summary: 'Dead branch in parse', original: 'P3', final: null, disposition: 'dropped', mergedInto: null, refutation: { file: 'src/parse.ts', line: 30, quote: 'return backoff(attempt)', reason: 'The branch handles an empty body.' } },
     { slot: 3, summary: 'Retries forever', original: 'P2', final: null, disposition: 'merged', mergedInto: 'Retry loop never backs off', refutation: null },
     { slot: 3, summary: 'Missing timeout', original: 'P2', final: 'P1', disposition: 'reranked', mergedInto: null, refutation: null, restored: true },
   ],

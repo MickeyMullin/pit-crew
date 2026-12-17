@@ -1,13 +1,24 @@
 // test/conductmain.test.ts
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { appendFile, mkdir } from 'node:fs/promises'
+import { appendFile, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { childSpawner, gitFileAt, groupCpuTime, parseCpuSeconds, stopGroups } from '../src/conductmain.ts'
+import { childSpawner } from '../src/conductmain.ts'
+import * as conductmain from '../src/conductmain.ts'
 import type { Exit, SpawnRequest } from '../src/launcher.ts'
 import { systemTandemFs } from '../src/tandem.ts'
 import type { ChildLaunch } from '../src/tandem.ts'
+import { execFile } from 'node:child_process'
 import { tempDir } from './helpers.ts'
+
+// the parts this file tests, read through the module so the file still loads against a conductmain.ts that lacks one: a missing part fails its own tests, one by one
+const part = <T>(name: string): T => ((conductmain as Record<string, unknown>)[name] ?? (() => {
+  throw new Error(`src/conductmain.ts has no ${name}`)
+})) as T
+const gitTextAt = part<typeof conductmain.gitTextAt>('gitTextAt')
+const groupCpuTime = part<typeof conductmain.groupCpuTime>('groupCpuTime')
+const parseCpuSeconds = part<typeof conductmain.parseCpuSeconds>('parseCpuSeconds')
+const stopGroups = part<typeof conductmain.stopGroups>('stopGroups')
 
 const launchIn = (dir: string, patch: Partial<ChildLaunch>): ChildLaunch => ({
   label: 'Reviewer 1', role: 'reviewer', id: 'sonnet', runner: 'claude', provider: 'anthropic', model: 'sonnet',
@@ -77,11 +88,31 @@ test('a status check, and a runner that reads no stdin, get theirs closed at onc
   }
 })
 
-test('a refutation\'s file is looked up at the pinned commit only as a plain relative path', async () => {
-  const at = gitFileAt('/nowhere', 'abc1234')
-  assert.equal(await at('../outside.ts'), false)
-  assert.equal(await at('/etc/passwd'), false)
-  assert.equal(await at(''), false)
+test('a refutation\'s file is read at the pinned commit only as a plain relative path, and only as a file', async () => {
+  const at = gitTextAt('/nowhere', 'abc1234')
+  assert.equal(await at('../outside.ts'), null)
+  assert.equal(await at('/etc/passwd'), null)
+  assert.equal(await at(''), null)
+  const { dir, cleanup } = await tempDir()
+  const git = (...args: string[]): Promise<string> => new Promise((resolveGit, rejectGit) => {
+    execFile('git', ['-C', dir, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' } }, (error, stdout) => error === null ? resolveGit(stdout) : rejectGit(error))
+  })
+  try {
+    await git('init', '-q')
+    await mkdir(join(dir, 'src'), { recursive: true })
+    await writeFile(join(dir, 'src', 'retry.ts'), 'line one\nline two\n')
+    await git('add', '.')
+    await git('commit', '-q', '-m', 'first')
+    const commit = (await git('rev-parse', 'HEAD')).trim()
+    // a later edit is not what the pinned commit holds
+    await writeFile(join(dir, 'src', 'retry.ts'), 'changed\n')
+    const pinned = gitTextAt(dir, commit)
+    assert.equal(await pinned('src/retry.ts'), 'line one\nline two\n')
+    assert.equal(await pinned('src/missing.ts'), null)
+    assert.equal(await pinned('src'), null, 'a folder is not a file')
+  } finally {
+    await cleanup()
+  }
 })
 
 test('a spawned child carries its process group\'s id, so the watcher can read the group\'s CPU time', async () => {

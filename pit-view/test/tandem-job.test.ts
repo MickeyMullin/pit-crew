@@ -75,7 +75,8 @@ const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, p
     clock: time.clock,
     timers: time.timers,
     fs,
-    fileAt: async (path: string): Promise<boolean> => ['src/retry.ts', 'src/config.ts'].includes(path),
+    // the pinned commit holds these two files, each of 60 lines that say which line they are
+    textAt: async (path: string): Promise<string | null> => ['src/retry.ts', 'src/config.ts'].includes(path) ? Array.from({ length: 60 }, (_, index) => `const line${index + 1} = ${index + 1}`).join('\n') : null,
     log: (line: string) => {
       logged.push(line)
     },
@@ -265,8 +266,8 @@ test('a run that may post, with a clean record and a clean report, posts through
 })
 
 const twoDropped = (refuted: boolean): string => record([
-  { slot: 2, summary: 'Retry loop never backs off', original: 'P1', final: null, disposition: 'dropped', mergedInto: null, refutation: refuted ? { file: 'src/retry.ts', line: 42, reason: 'The loop sleeps for backoff(attempt) before each retry.' } : null },
-  { slot: 2, summary: 'Timeout is not configurable', original: 'P2', final: null, disposition: 'dropped', mergedInto: null, refutation: refuted ? { file: 'src/config.ts', line: 7, reason: 'timeoutMs is read from the config file.' } : { file: '', line: 0, reason: 'The weekly sweep covers it.' } },
+  { slot: 2, summary: 'Retry loop never backs off', original: 'P1', final: null, disposition: 'dropped', mergedInto: null, refutation: refuted ? { file: 'src/retry.ts', line: 42, quote: 'const line42 = 42', reason: 'The loop sleeps for backoff(attempt) before each retry.' } : null },
+  { slot: 2, summary: 'Timeout is not configurable', original: 'P2', final: null, disposition: 'dropped', mergedInto: null, refutation: refuted ? { file: 'src/config.ts', line: 7, quote: 'const line7 = 7', reason: 'timeoutMs is read from the config file.' } : { file: '', line: 0, reason: 'The weekly sweep covers it.' } },
 ])
 
 const reviewer2Raises: Behavior = { exitAfterMs: 4 * minute, grows: true, files: { 'draft.md': draftText(['P1 Retry loop never backs off', 'P2 Timeout is not configurable']), 'result.json': reviewResult({ verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'] }, { priority: 'P2', summary: 'Timeout is not configurable', files: ['src/config.ts'] }] }) } }
@@ -461,5 +462,25 @@ test('a reused draft keeps the provenance of the attempt that wrote it: a draft 
   } finally {
     await w.cleanup()
     await removeEarlier()
+  }
+})
+
+test('a P1 dropped as "The weekly sweep covers it." stops the run for the owner even with a real line quoted: no approval is posted, and the record is stored with its problem', async () => {
+  const sweep = record([
+    { slot: 2, summary: 'Retry loop never backs off', original: 'P1', final: null, disposition: 'dropped', mergedInto: null, refutation: { file: 'src/retry.ts', line: 42, quote: 'const line42 = 42', reason: 'The weekly sweep covers it.' } },
+    { slot: 2, summary: 'Timeout is not configurable', original: 'P2', final: 'P2', disposition: 'kept', mergedInto: null, refutation: null },
+  ])
+  const w = await world(healthy({ 'Reviewer 2': reviewer2Raises }, sweep), 2, { posting: true })
+  try {
+    assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'needsInput')
+    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    const result = await w.json('result.json')
+    assert.equal(result.posted, null)
+    assert.match(String(result.question), /Reviewer 2's P1 "Retry loop never backs off" was dropped on a severity argument \("the weekly sweep"\), not on the code at src\/retry\.ts:42\./)
+    const conductor = await w.json('conductor.json')
+    assert.deepEqual(conductor.problems, ['Reviewer 2\'s P1 "Retry loop never backs off" was dropped on a severity argument ("the weekly sweep"), not on the code at src/retry.ts:42.'])
+    assert.ok(conductor.checked !== null, 'the record is stored for the owner to read')
+  } finally {
+    await w.cleanup()
   }
 })

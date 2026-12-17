@@ -29,7 +29,7 @@ const record: ConsolidationRecord = {
   schema: 'pit-view/consolidation@1',
   findings: [
     { slot: 1, summary: 'Retry loop never backs off', original: 'P2', final: 'P2', disposition: 'kept', mergedInto: null, refutation: null },
-    { slot: 1, summary: 'Unused import', original: 'P3', final: null, disposition: 'dropped', mergedInto: null, refutation: { file: 'src/retry.ts', line: 4, reason: 'The backoff helper uses it.' } },
+    { slot: 1, summary: 'Unused import', original: 'P3', final: null, disposition: 'dropped', mergedInto: null, refutation: { file: 'src/retry.ts', line: 4, quote: 'return backoff(attempt)', reason: 'The backoff helper uses it.' } },
   ],
 }
 

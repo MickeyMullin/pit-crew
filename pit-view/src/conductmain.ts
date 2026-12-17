@@ -76,13 +76,13 @@ export const childSpawner = (spawn: Spawn, fs: TandemFs, signal: (pid: number, n
   }
 }
 
-// whether a path is a file at the pinned commit in the run's checkout, asked of git with no shell
-export const gitFileAt = (cwd: string, commit: string) => (path: string): Promise<boolean> => new Promise((resolveAt) => {
+// a file's text at the pinned commit in the run's checkout, asked of git with no shell, or null when the path is not a plain relative path or names no file there: the record check reads the line a refutation cites, and the quote it carries, from this
+export const gitTextAt = (cwd: string, commit: string) => (path: string): Promise<string | null> => new Promise((resolveAt) => {
   if (path === '' || path.startsWith('/') || path.split('/').includes('..')) {
-    resolveAt(false)
+    resolveAt(null)
     return
   }
-  execFile('git', ['-C', cwd, 'cat-file', '-e', `${commit}:${path}`], (error) => resolveAt(error === null))
+  execFile('git', ['-C', cwd, 'cat-file', 'blob', `${commit}:${path}`], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => resolveAt(error === null ? stdout : null))
 })
 
 // what Stop needs of the system: a signal to a whole group, whether any process of a group is left, and a pause
@@ -189,7 +189,7 @@ const main = async (): Promise<number> => {
     timers: systemTimers,
     fs: systemTandemFs,
     spawn: childSpawner(systemSpawn, systemTandemFs, signal, live, streamReadMs, groupAlive),
-    fileAt: gitFileAt(plan.consolidator.cwd, plan.commit),
+    textAt: gitTextAt(plan.consolidator.cwd, plan.commit),
     cpuTime: groupCpuTime(systemExec),
     log: (line) => console.log(`conductor: ${line}`),
   })

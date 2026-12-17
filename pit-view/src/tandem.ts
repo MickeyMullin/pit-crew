@@ -62,7 +62,8 @@ export const draftFindings = (text: string): DraftFinding[] => {
 // the consolidation record the consolidator writes into its own folder (consolidator/consolidation.json, the one folder of the run's that a sandboxed runner may write besides the reports folder): every finding any draft raised, with the reviewer slot that raised it, its original and final priority, what became of it, and for a finding dropped or lowered, the code that refutes it. Pit View checks it; it is never posted
 export type Disposition = 'kept' | 'merged' | 'dropped' | 'reranked'
 export const dispositions: readonly Disposition[] = ['kept', 'merged', 'dropped', 'reranked']
-export type Refutation = { file: string, line: number, reason: string }
+// quote is the code at line, copied from the pinned commit: Pit View reads that line there and compares the two
+export type Refutation = { file: string, line: number, quote: string, reason: string }
 export type RecordFinding = {
   slot: number
   summary: string
@@ -95,9 +96,10 @@ const parseFinding = (value: unknown, index: number): RecordFinding => {
   let parsed: Refutation | null = null
   if (refutation !== undefined && refutation !== null) {
     if (!isObject(refutation)) throw new Error(`${where}.refutation must be an object or null`)
-    const { file, line, reason } = refutation
-    if (typeof file !== 'string' || typeof reason !== 'string' || typeof line !== 'number') throw new Error(`${where}.refutation must hold file, line, and reason`)
-    parsed = { file, line, reason }
+    const { file, line, quote, reason } = refutation
+    if (typeof file !== 'string' || typeof reason !== 'string' || typeof line !== 'number') throw new Error(`${where}.refutation must hold file, line, quote, and reason`)
+    if (quote !== undefined && typeof quote !== 'string') throw new Error(`${where}.refutation.quote must be text`)
+    parsed = { file, line, quote: quote ?? '', reason }
   }
   return { slot: slot as number, summary, original, final: final as Priority | null, disposition: disposition as Disposition, mergedInto: (mergedInto as string | null | undefined) ?? null, refutation: parsed }
 }
@@ -121,43 +123,114 @@ export const parseRecord = (text: string): Parsed<ConsolidationRecord> => {
 export type Raised = { slot: number, findings: readonly DraftFinding[] }
 export type RecordCheck = { record: ConsolidationRecord, problems: string[] }
 
-// Pit View's check of the record, which the model cannot waive: every finding a draft raised is listed; a finding dropped, or lowered below its original priority, carries a refutation naming a file present at the pinned commit, a line, and a sentence, since with no file:line in the code there is no refutation, only a severity argument; and a lowered finding without one is put back to its original priority. Any problem stops the run for the owner
-export const checkRecord = async (record: ConsolidationRecord, raised: readonly Raised[], fileAt: (path: string) => Promise<boolean>): Promise<RecordCheck> => {
+// the reasons that argue severity rather than code, which a P0, P1, or P2 dropped may not rest on, matched as whole words in any case. This list is the only check of what a reason says: Pit View verifies that a refutation cites a real line at the pinned commit and quotes it, but a reason that argues severity in other words, while citing real code, passes
+export const severityPhrases: readonly string[] = ['covered by', 'the weekly sweep', 'low risk', 'unlikely', 'out of scope', 'not important', 'minor']
+
+// a title as the record and a draft are matched by: whitespace collapsed, in any case
+const titleKey = (summary: string): string => summary.replace(/\s+/g, ' ').trim().toLowerCase()
+const flatCode = (text: string): string => text.replace(/\s+/g, ' ').trim()
+const fileLines = (text: string): string[] => {
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
+  if (lines.at(-1) === '') lines.pop()
+  return lines
+}
+const severityPhrase = (reason: string): string | null =>
+  severityPhrases.find((phrase) => new RegExp(`(?<![\\p{L}\\p{N}_])${phrase.replace(/ /g, '\\s+')}(?![\\p{L}\\p{N}_])`, 'iu').test(reason)) ?? null
+
+// Pit View's check of the record, which the model cannot waive (section 8 of DESIGN.md, Launching runs, Tandem). The record is matched to the drafts, not counted: every finding each draft raised (by its slot and its title) appears exactly once, with its true original priority, and an entry no draft raised is refused. A finding dropped, or lowered below its original priority (merged into a finding of lower priority counts as lowered, the target's priority being the merged finding's), carries a refutation that cites a line that exists at the pinned commit, quotes that line, and gives a sentence; a P0, P1, or P2 dropped on a reason that argues severity (severityPhrases) is refused even so. A lowered finding without a sound refutation is put back to its original priority, a merge target raised to it. Any problem stops the run for the owner
+export const checkRecord = async (record: ConsolidationRecord, raised: readonly Raised[], textAt: (path: string) => Promise<string | null>): Promise<RecordCheck> => {
   const problems: string[] = []
+  // each entry's true original priority: the draft's, once the entry is matched to a finding the draft raised
+  const truth: Priority[] = record.findings.map((entry) => entry.original)
+  const matched = new Set<number>()
   for (const reviewer of raised) {
-    const listed = record.findings.filter((entry) => entry.slot === reviewer.slot).length
-    if (listed < reviewer.findings.length) problems.push(`Reviewer ${reviewer.slot} raised ${reviewer.findings.length} finding${reviewer.findings.length === 1 ? '' : 's'} and the record lists ${listed}.`)
+    const titles = [...new Set(reviewer.findings.map((found) => titleKey(found.summary)))]
+    for (const title of titles) {
+      const drafted = reviewer.findings.filter((found) => titleKey(found.summary) === title)
+      const entries = record.findings.flatMap((entry, index) => entry.slot === reviewer.slot && titleKey(entry.summary) === title ? [index] : [])
+      entries.forEach((index) => matched.add(index))
+      const shown = drafted[0]!.summary
+      // the same priority first, then what is left paired in order: a pair that differs is a wrong original priority
+      const leftDrafted = [...drafted.map((found) => found.priority)]
+      const leftEntries: number[] = []
+      for (const index of entries) {
+        const at = leftDrafted.indexOf(record.findings[index]!.original)
+        if (at >= 0) leftDrafted.splice(at, 1)
+        else leftEntries.push(index)
+      }
+      while (leftDrafted.length > 0 && leftEntries.length > 0) {
+        const priority = leftDrafted.shift()!
+        const index = leftEntries.shift()!
+        truth[index] = priority
+        problems.push(`Reviewer ${reviewer.slot}'s "${shown}" is recorded as ${record.findings[index]!.original}, but its draft raised it as ${priority}.`)
+      }
+      for (const priority of leftDrafted) problems.push(`Reviewer ${reviewer.slot}'s ${priority} "${shown}" is not in the record.`)
+      if (leftEntries.length > 0) problems.push(`Reviewer ${reviewer.slot}'s "${shown}" is in the record ${entries.length} times, but its draft raised it ${drafted.length === 1 ? 'once' : `${drafted.length} times`}.`)
+    }
   }
-  const findings: RecordFinding[] = []
-  for (const entry of record.findings) {
+  record.findings.forEach((entry, index) => {
+    if (!matched.has(index)) problems.push(`The record lists Reviewer ${entry.slot}'s "${entry.summary}", which no draft raised.`)
+  })
+
+  // why a refutation does not stand, or null when it does
+  const refutationProblem = async (refutation: Refutation | null, what: string, severityMatters: boolean): Promise<string | null> => {
+    if (refutation === null || refutation.file.trim() === '' || !Number.isInteger(refutation.line) || refutation.line < 1) return `${what} with no file:line in the code that refutes it`
+    const where = `${refutation.file}:${refutation.line}`
+    const text = await textAt(refutation.file).catch(() => null)
+    if (text === null) return `${what} citing ${refutation.file}, which is not in the pinned commit`
+    const lines = fileLines(text)
+    if (refutation.line > lines.length) return `${what} citing ${where}, past the end of the file (${lines.length} line${lines.length === 1 ? '' : 's'}) at the pinned commit`
+    const quoted = refutation.quote.replace(/\r\n/g, '\n').replace(/^\n+|\n+$/g, '')
+    if (flatCode(quoted) === '') return `${what} citing ${where} with no quote of the code there`
+    const span = quoted.split('\n').length
+    if (flatCode(lines.slice(refutation.line - 1, refutation.line - 1 + span).join('\n')) !== flatCode(quoted)) return `${what} citing ${where}, whose quote is not the code at that line`
+    if (refutation.reason.trim() === '') return `${what} with no sentence saying how ${where} refutes it`
+    const phrase = severityMatters ? severityPhrase(refutation.reason) : null
+    if (phrase !== null) return `${what} on a severity argument ("${phrase}"), not on the code at ${where}`
+    return null
+  }
+
+  const findings: RecordFinding[] = [...record.findings]
+  // every entry but a merged one: a drop or a lowered priority needs a sound refutation
+  for (const [index, entry] of record.findings.entries()) {
+    if (entry.disposition === 'merged') continue
+    const original = truth[index]!
+    if (entry.disposition !== 'dropped' && entry.final === null) {
+      problems.push(`Reviewer ${entry.slot}'s ${original} "${entry.summary}" is ${entry.disposition} with no final priority.`)
+      continue
+    }
     const dropped = entry.disposition === 'dropped'
-    const lowered = !dropped && entry.final !== null && rank(entry.final) > rank(entry.original)
-    if (!dropped && !lowered) {
-      findings.push(entry)
-      continue
-    }
-    const what = `Reviewer ${entry.slot}'s ${entry.original} "${entry.summary}" was ${dropped ? 'dropped' : `lowered to ${entry.final}`}`
-    const refutation = entry.refutation
-    let problem: string | null = null
-    if (refutation === null || refutation.file.trim() === '' || !Number.isInteger(refutation.line) || refutation.line < 1) {
-      problem = `${what} with no file:line in the code that refutes it`
-    } else if (!(await fileAt(refutation.file).catch(() => false))) {
-      problem = `${what} citing ${refutation.file}, which is not in the pinned commit`
-    } else if (refutation.reason.trim() === '') {
-      problem = `${what} with no sentence saying how ${refutation.file}:${refutation.line} refutes it`
-    }
-    if (problem === null) {
-      findings.push(entry)
-      continue
-    }
+    const lowered = !dropped && entry.final !== null && rank(entry.final) > rank(original)
+    if (!dropped && !lowered) continue
+    const problem = await refutationProblem(entry.refutation, `Reviewer ${entry.slot}'s ${original} "${entry.summary}" was ${dropped ? 'dropped' : `lowered to ${entry.final}`}`, dropped && rank(original) <= rank('P2'))
+    if (problem === null) continue
     // on a priority disagreement the higher priority stands unless code refutes it
     if (lowered) {
-      problems.push(`${problem}, so it stays ${entry.original}.`)
-      findings.push({ ...entry, final: entry.original, restored: true })
-    } else {
-      problems.push(`${problem}.`)
-      findings.push(entry)
+      problems.push(`${problem}, so it stays ${original}.`)
+      findings[index] = { ...entry, final: original, restored: true }
+    } else problems.push(`${problem}.`)
+  }
+  // a merged entry: its priority is now its target's, so a merge into a finding of lower priority lowers it
+  for (const [index, entry] of record.findings.entries()) {
+    if (entry.disposition !== 'merged') continue
+    const original = truth[index]!
+    const who = `Reviewer ${entry.slot}'s ${original} "${entry.summary}"`
+    if (entry.mergedInto === null || entry.mergedInto.trim() === '') {
+      problems.push(`${who} was merged into nothing the record names.`)
+      continue
     }
+    const targets = findings.flatMap((candidate, at) => at !== index && (candidate.disposition === 'kept' || candidate.disposition === 'reranked') && titleKey(candidate.summary) === titleKey(entry.mergedInto!) ? [at] : [])
+    if (targets.length !== 1) {
+      problems.push(`${who} was merged into "${entry.mergedInto}", which is not one finding in the report.`)
+      continue
+    }
+    const at = targets[0]!
+    const target = findings[at]!
+    if (target.final === null || rank(target.final) <= rank(original)) continue
+    const problem = await refutationProblem(entry.refutation, `${who} was merged into "${target.summary}" at ${target.final}`, false)
+    if (problem === null) continue
+    problems.push(`${problem}, so it stays ${original}.`)
+    findings[at] = { ...target, final: original, restored: true }
   }
   return { record: { ...record, findings }, problems }
 }
@@ -262,8 +335,8 @@ export type TandemDeps = {
   timers: Timers
   fs: TandemFs
   spawn: (launch: ChildLaunch) => Child
-  // whether a path is present at the pinned commit
-  fileAt: (path: string) => Promise<boolean>
+  // a file's text at the pinned commit, or null when the path names no file there
+  textAt: (path: string) => Promise<string | null>
   // the CPU time, in seconds, of every process in a child's process group, or null when it cannot be read; the watcher counts a rise as the child working
   cpuTime: (pgid: number) => Promise<number | null>
   log: (line: string) => void
@@ -528,7 +601,7 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
       const findings: readonly (Finding | DraftFinding)[] = own !== null ? own.findings : draftFindings((await fs.read(draftOf(outcome.launch!))) ?? '')
       raised.push({ slot: outcome.slot, findings: findings.map((found) => ({ priority: found.priority, summary: found.summary })) })
     }
-    const checked = await checkRecord(parsedRecord.value, raised, deps.fileAt)
+    const checked = await checkRecord(parsedRecord.value, raised, deps.textAt)
     record.checked = checked.record
     record.problems = checked.problems
   }

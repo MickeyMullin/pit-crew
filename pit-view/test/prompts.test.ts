@@ -525,7 +525,12 @@ test('a degraded report says so in its summary, and the record has every finding
   assert.match(prompt, /one entry for every finding of every draft/)
   for (const field of ['`slot`', '`summary`', '`original`', '`final`', '`disposition`', '`mergedInto`', '`refutation`']) assert.ok(prompt.includes(`- ${field}:`), field)
   for (const disposition of ['`kept`', '`merged`', '`dropped`', '`reranked`']) assert.ok(prompt.includes(disposition), disposition)
-  assert.ok(prompt.includes('{ "file": "<path in the repository>", "line": <number>, "reason": "<one sentence>" }'))
+  assert.ok(prompt.includes('{ "file": "<path in the repository>", "line": <number>, "quote": "<the code at that line>", "reason": "<one sentence>" }'))
+  // the record is matched to the drafts finding by finding, and a refutation is checked against the pinned commit
+  assert.match(prompt, /exactly once, with its `summary` and `original` exactly as that draft gave them/)
+  assert.match(prompt, /`quote`: the code at that line, copied exactly as the pinned commit has it/)
+  assert.match(prompt, /A merge into a finding of lower priority lowers the merged finding, and needs a refutation as a rerank does\./)
+  assert.match(prompt, /A P1 or P2 dropped with a reason that argues severity \("covered by", "the weekly sweep", "low risk", "unlikely", "out of scope", "not important", or "minor"\) is refused/)
   assert.match(prompt, /The record never reaches GitHub\.\*\* Nothing of it, no reason, no file and line, and no disposition, appears in the report\./)
 })
 

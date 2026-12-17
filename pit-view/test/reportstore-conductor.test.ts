@@ -42,7 +42,7 @@ const record: ConsolidationRecord = {
   findings: [
     { slot: 1, summary: 'Retry loop never backs off', original: 'P1', final: 'P1', disposition: 'kept', mergedInto: null, refutation: null },
     { slot: 2, summary: 'Retries forever', original: 'P2', final: null, disposition: 'merged', mergedInto: 'Retry loop never backs off', refutation: null },
-    { slot: 2, summary: 'Unused import', original: 'P3', final: null, disposition: 'dropped', mergedInto: null, refutation: { file: 'src/retry.ts', line: 4, reason: 'The import is used by the backoff helper below it.' } },
+    { slot: 2, summary: 'Unused import', original: 'P3', final: null, disposition: 'dropped', mergedInto: null, refutation: { file: 'src/retry.ts', line: 4, quote: 'return backoff(attempt)', reason: 'The import is used by the backoff helper below it.' } },
   ],
 }
 
