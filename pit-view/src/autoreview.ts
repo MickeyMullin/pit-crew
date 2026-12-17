@@ -1170,7 +1170,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     announce()
   }
 
-  // a new local day starts startedToday over, and lifts a dailyLimit skip that no longer blocks, so while the config has autoReview the view is announced at each local midnight even when nothing else happens there: an open page then shows the new day's count and status without waiting for the next tick or run. The announce sends a patch only when the view changed, and the timer touches nothing else. Every plan keeps it in step with the config: armed once while autoReview exists, and cleared when it goes
+  // a new local day starts startedToday over and lifts a dailyLimit skip that no longer blocks, so while the config has autoReview one timer announces the view at each local midnight, and an open page gets the new day's count with no tick or run. The announce patches only a changed view; each plan arms the timer once, or clears it when autoReview goes
   let dayTimer: unknown = null
   const clearDay = (): void => {
     if (dayTimer !== null) timers.clear(dayTimer)
