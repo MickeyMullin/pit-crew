@@ -42,17 +42,17 @@ export type StageInput = {
   runs: readonly { status: RunStatus }[]
   // active links of kind branch
   branches: number
-  // active links that carry the delivery (pr, branch, session, or handoff); register lines and tickets are sources, not delivery
-  deliveryLinks: number
+  // active links of every kind, register lines and tickets included
+  links: number
   now: number
 }
 
 // a session counts as working while it wrote to its file this recently
 export const agentWindowMs = 3 * 60_000
 
-// the stage table of section 13 of DESIGN.md, first match wins. A PR closed without merging is set aside: it is no part of the delivery, so it neither holds an item back from Verify nor keeps it Waiting on review
+// the stage table of section 13 of DESIGN.md, first match wins. Every linked PR counts, a PR closed without merging too: it keeps an item out of Verify, and an item with one is past having no PR
 export const stageOf = (input: StageInput): Stage => {
-  const prs = input.prs.filter((pr) => pr.state !== 'closed')
+  const prs = input.prs
   if (input.status === 'done') return 'done'
   if (prs.length > 0 && prs.every((pr) => pr.state === 'merged')) return 'verify'
   if (input.attention.some((record) => record.state === 'needsYou')
@@ -64,7 +64,7 @@ export const stageOf = (input: StageInput): Stage => {
   if (prs.some((pr) => pr.state === 'open') && !input.attention.some((record) => openAttention.includes(record.state))) return 'waitingOnReview'
   if (prs.some((pr) => pr.state === 'draft') || (prs.length === 0 && (input.branches > 0 || input.sessions.length > 0))) return 'building'
   if (input.blockers > 0) return 'blocked'
-  if (input.ready && input.deliveryLinks === 0) return 'ready'
+  if (input.ready && input.links === 0) return 'ready'
   return 'planned'
 }
 
@@ -95,7 +95,6 @@ export const prFactOfClosed = (row: ClosedRow): PrFact => ({
 
 export type LinkKind = 'pr' | 'session' | 'handoff' | 'register' | 'ticket' | 'branch'
 export const linkKinds: readonly LinkKind[] = ['pr', 'session', 'handoff', 'register', 'ticket', 'branch']
-const deliveryKinds: readonly string[] = ['pr', 'session', 'handoff', 'branch']
 export type LinkOrigin = 'auto' | 'manual' | 'launch'
 
 export type LinkRow = { id: number, dispatchId: number, kind: string, ref: string, origin: string | null, actor: string | null, createdAt: string | null, removedAt: string | null }
@@ -114,47 +113,60 @@ export const branchTaskId = (branch: string): number | null => {
   return match === null ? null : Number(match[1])
 }
 
-export type LinkPlan = { add: { dispatchId: number, number: number, ref: string }[], unlinked: Map<number, string | null> }
+export type LinkPlan = { add: { dispatchId: number, number: number, ref: string }[], drop: { id: number }[], unlinked: Map<number, string | null> }
 
-// which PRs to link and which stay unlinked, and why: a PR already linked by hand or automatically is left alone; otherwise the ticket keys Pit View derives are matched against each item's ticket key, and only when none matches, a dispatch-<id> token in the branch. A key on two items links to neither. A link removed by hand is never made again
+// which PRs to link and which stay unlinked, and why: a PR linked by hand or by a launch is left alone; for every other PR the ticket keys Pit View derives are matched against each item's ticket key, and only when none matches, a dispatch-<id> token in the branch. A key on two items links to neither. An automatic link is weighed again on every pass, so one the answer no longer gives is dropped (deleted, not marked removed, so it can be made again later). A link removed by hand is never made again
 export const planLinks = ({ repo, items, prs, links }: { repo: string, items: readonly { id: number, ticketKey: string | null }[], prs: readonly PrFact[], links: readonly LinkRow[] }): LinkPlan => {
-  const plan: LinkPlan = { add: [], unlinked: new Map() }
+  const plan: LinkPlan = { add: [], drop: [], unlinked: new Map() }
   const ids = new Set(items.map((item) => item.id))
-  const active = new Set(links.filter((link) => link.kind === 'pr' && link.removedAt === null && ids.has(link.dispatchId)).map((link) => link.ref))
+  const current = links.filter((link) => link.kind === 'pr' && link.removedAt === null && ids.has(link.dispatchId))
+  const kept = new Set(current.filter((link) => link.origin !== 'auto').map((link) => link.ref))
   const removed = new Set(links.filter((link) => link.kind === 'pr' && link.removedAt !== null).map((link) => `${link.dispatchId} ${link.ref}`))
+  const seen = new Set<string>()
   for (const pr of prs) {
     const ref = prRef(repo, pr.number)
-    if (active.has(ref)) continue
+    if (kept.has(ref) || seen.has(ref)) continue
+    seen.add(ref)
+    const auto = current.filter((link) => link.ref === ref)
+    const settle = (target: number | null, reason: string | null): void => {
+      for (const link of auto) {
+        if (link.dispatchId !== target) plan.drop.push({ id: link.id })
+      }
+      if (target === null) {
+        plan.unlinked.set(pr.number, reason)
+      } else if (!auto.some((link) => link.dispatchId === target)) {
+        plan.add.push({ dispatchId: target, number: pr.number, ref })
+      }
+    }
     const byKey = new Map<number, string>()
     for (const item of items) {
       if (item.ticketKey !== null && pr.tickets.includes(item.ticketKey)) byKey.set(item.id, item.ticketKey)
     }
-    let target: number
     if (byKey.size > 1) {
       const keys = [...new Set(byKey.values())].join(', ')
-      plan.unlinked.set(pr.number, `${keys} is the ticket of more than one work item (${[...byKey.keys()].sort((a, b) => a - b).map((id) => `#${id}`).join(', ')}), so it is linked to none; link it by hand`)
+      settle(null, `${keys} is the ticket of more than one work item (${[...byKey.keys()].sort((a, b) => a - b).map((id) => `#${id}`).join(', ')}), so it is linked to none; link it by hand`)
       continue
     }
+    let target: number
     if (byKey.size === 1) {
       target = [...byKey.keys()][0] as number
     } else {
       const named = branchTaskId(pr.headRef)
       if (named === null) {
-        plan.unlinked.set(pr.number, null)
+        settle(null, null)
         continue
       }
       if (!ids.has(named)) {
-        plan.unlinked.set(pr.number, `its branch names Dispatch task #${named}, which is not a work item of this project`)
+        settle(null, `its branch names Dispatch task #${named}, which is not a work item of this project`)
         continue
       }
       target = named
     }
     if (removed.has(`${target} ${ref}`)) {
-      plan.unlinked.set(pr.number, `its link to work item #${target} was removed by hand, so it is not made again`)
+      settle(null, `its link to work item #${target} was removed by hand, so it is not made again`)
       continue
     }
-    plan.add.push({ dispatchId: target, number: pr.number, ref })
-    active.add(ref)
+    settle(target, null)
   }
   return plan
 }
@@ -417,6 +429,9 @@ export const createWork = (deps: WorkDeps): Work => {
     const openNumbers = new Set(open.map((pr) => pr.number))
     const plan = planLinks({ repo: repo(), items: items().map((item) => ({ id: item.dispatchId, ticketKey: item.ticketKey })), prs: [...open, ...gone], links: links() })
     transaction(() => {
+      for (const drop of plan.drop) {
+        db.prepare('DELETE FROM links WHERE id = ? AND origin = \'auto\' AND removed_at IS NULL').run(drop.id)
+      }
       for (const add of plan.add) {
         db.prepare('INSERT OR IGNORE INTO links (dispatch_id, kind, ref, origin, actor, created_at, removed_at) VALUES (?, \'pr\', ?, \'auto\', \'pit-view\', ?, NULL)').run(add.dispatchId, add.ref, at)
       }
@@ -522,7 +537,7 @@ export const createWork = (deps: WorkDeps): Work => {
       sessions: sessions.map((row) => ({ lastAt: row.last_at === null ? null : String(row.last_at), question: false })),
       runs: numbers.flatMap((number) => deps.runsFor(repo(), number)),
       branches: active.filter((link) => link.kind === 'branch').length,
-      deliveryLinks: active.filter((link) => deliveryKinds.includes(link.kind)).length,
+      links: active.length,
       now: clock.now(),
     })
     return {

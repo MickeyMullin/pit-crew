@@ -1865,16 +1865,17 @@ A save of the config that changes the `work` key starts the follower over for th
 | Waiting on review | An open, non-draft PR with no open attention (`open`, `routed`, or `needsYou`). |
 | Building | A draft PR, or a linked branch or session with no PR yet. |
 | Blocked | Dispatch's `readiness.blockers` is not empty. |
-| Ready | Dispatch says ready and nothing that carries delivery is linked. |
+| Ready | Dispatch says ready and nothing is linked. |
 | Planned | Everything else (for example a `manual` task). |
 
-Two readings the plan's table leaves open, as built: a PR closed without merging is set aside everywhere, so it neither keeps an item from Verify nor counts as linked delivery for Building; and "nothing is linked" for Ready means no link of kind `pr`, `branch`, `session`, or `handoff`, since a register line or a ticket is a source of the work, not its delivery. A PR whose outcome is `unknown` is linked but neither open nor merged. A linked session is one linked by hand or whose `pr_numbers` names a linked PR; nothing records a session's question yet, so that part of Needs you waits for the session scanners (section 14).
+Every linked PR counts in these rules, a PR closed without merging too: it is not merged, so an item with one is not in Verify, and an item with one has a PR, so a linked branch or session beside it does not make the item Building. "Nothing is linked" for Ready means no active link of any kind, a ticket or a register line as much as a PR. A PR whose outcome is `unknown` is linked but neither open nor merged. A linked session is one linked by hand or whose `pr_numbers` names a linked PR; nothing records a session's question yet, so that part of Needs you waits for the session scanners (section 14).
 
 ### Auto-linking
 
-`planLinks` decides, for each open PR and each PR in the closed search, whether to link it and why not:
+`planLinks` decides on every pass, for each open PR and each PR in the closed search, whether to link it and why not:
 
-1. A PR already linked to a work item, by hand or automatically, is left alone: a PR belongs to at most one work item.
+1. A PR linked to a work item by hand or by a launch is left alone: a PR belongs to at most one work item, and a person's choice outranks the rules below.
+1. A PR linked automatically is weighed again by the rules below each time, since the task list may have changed under it. When they still name its item, the link stays. When they name another item, the link moves there. (A link to a task that has left the project no longer counts at all: the PR is weighed as if unlinked.) When they name none, because a second task took the same key or the key left the PR's title and branch, the link is dropped, and the PR is listed as unlinked with the reason the rules give. A dropped automatic link is deleted rather than marked removed, so it is not taken for a removal by hand and is made again once the rules name its item again.
 1. The ticket keys Pit View derives for the PR (section 5, Tickets: the title first, then the branch), other than `no-ticket`, are matched against each work item's `ticket_key`. One item matching is the target. Two or more items matching link to none, and the PR is listed as unlinked with "<key> is the ticket of more than one work item (#a, #b), so it is linked to none; link it by hand".
 1. Only when no key matched, a `dispatch-<id>` token in the head branch, in any case and not inside a longer word or number (`feature/dispatch-12-retries`), names the target. A token that names a task outside the project is listed as unlinked with that reason.
 1. A link to the target that was removed by hand is never made again: the PR is listed as unlinked with "its link to work item #<id> was removed by hand, so it is not made again".

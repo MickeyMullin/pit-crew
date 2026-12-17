@@ -132,6 +132,56 @@ test('a link removed by hand is not made again by the next cycle, and the PR is 
   }
 })
 
+test('automatic links are weighed again each cycle: a key a second task takes later unlinks the PR with the reason, a hand link stays, and the link comes back when the key is one task\'s again', async () => {
+  const world = fakeDispatch()
+  const ids = seedWorld(world)
+  const { server, cleanup } = await start(world)
+  try {
+    await cycle(server)
+    assert.deepEqual(body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${ids.retry}`)).prs.map((pr) => [pr.number, pr.origin]), [[101, 'auto']])
+    // PR 104 carries ORB-260, which no task has yet; link it by hand to the blocked task
+    assert.equal((await ask(server.port, 'POST', `/api/work/${ids.blocked}/links`, page(server), JSON.stringify({ kind: 'pr', ref: 104 }))).status, 201)
+    const second = world.add({ title: 'Invented webhook retries, again', externalTicket: { system: 'jira', key: 'ORB-251', url: null } }).id
+    world.add({ title: 'Invented task taking the hand-linked key', externalTicket: { system: 'jira', key: 'ORB-260', url: null } })
+    await cycle(server)
+    const list = body<WorkList>(await ask(server.port, 'GET', '/api/work'))
+    assert.deepEqual(list.items.filter((item) => item.id === ids.retry || item.id === second).map((item) => item.prs.length), [0, 0])
+    assert.match(list.unlinked.find((pr) => pr.number === 101)?.reason ?? '', /ORB-251 is the ticket of more than one work item/)
+    // the dropped automatic link is not a removal by hand
+    assert.deepEqual(body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${ids.retry}`)).removedLinks, [])
+    // the hand link is left where it was
+    assert.deepEqual(list.items.find((item) => item.id === ids.blocked)?.prs.map((pr) => [pr.number, pr.origin]), [[104, 'manual']])
+    assert.equal(list.unlinked.some((pr) => pr.number === 104), false)
+    // once the key is one task's again, the automatic link is made again
+    const task = world.tasks.get(second)
+    assert.ok(task !== undefined)
+    task.status = 'dismissed'
+    await cycle(server)
+    assert.deepEqual(body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${ids.retry}`)).prs.map((pr) => [pr.number, pr.origin]), [[101, 'auto']])
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a ready item with any link is no longer Ready: a ticket or a register line counts as much as a PR', async () => {
+  const world = fakeDispatch()
+  const ids = seedWorld(world)
+  const { server, cleanup } = await start(world)
+  try {
+    await cycle(server)
+    const stage = async (id: number): Promise<string> => body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${id}`)).stage
+    // the two tasks sharing a key have no PR and Dispatch calls them ready
+    assert.equal(await stage(ids.keysA), 'ready')
+    assert.equal(await stage(ids.keysB), 'ready')
+    assert.equal((await ask(server.port, 'POST', `/api/work/${ids.keysA}/links`, page(server), JSON.stringify({ kind: 'ticket', ref: 'ORB-198' }))).status, 201)
+    assert.equal((await ask(server.port, 'POST', `/api/work/${ids.keysB}/links`, page(server), JSON.stringify({ kind: 'register', ref: 3 }))).status, 201)
+    assert.equal(await stage(ids.keysA), 'planned')
+    assert.equal(await stage(ids.keysB), 'planned')
+  } finally {
+    await cleanup()
+  }
+})
+
 test('with Dispatch unreachable, the PR page answers as it does with work items off, and the work list says why it is empty', async () => {
   const world = fakeDispatch()
   seedWorld(world)
