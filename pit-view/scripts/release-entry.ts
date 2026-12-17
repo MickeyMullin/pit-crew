@@ -28,6 +28,34 @@ const cleanEnv = (env: Record<string, string | undefined>): Record<string, strin
 
 const conflictPattern = /^(<{7}|={7}|>{7})( |$)/m
 
+// the conflicted file as one side of the merge has it: the lines outside every conflict, and each
+// conflict's first side (ours, HEAD's in a merge) or last (theirs, the merged-in commit's), the
+// others dropped, in either conflict style (merge or diff3). null when the markers do not nest the
+// way git writes them. An untouched conflict gives back each side's file exactly, so any
+// difference is an edit made in the working file
+export const conflictSide = (text: string, side: 'ours' | 'theirs'): string | null => {
+  const kept: string[] = []
+  let state: 'outside' | 'ours' | 'base' | 'theirs' = 'outside'
+  for (const line of text.split('\n')) {
+    if (/^<{7}( |$)/.test(line)) {
+      if (state !== 'outside') return null
+      state = 'ours'
+    } else if (/^\|{7}( |$)/.test(line)) {
+      if (state !== 'ours') return null
+      state = 'base'
+    } else if (/^={7}$/.test(line)) {
+      if (state !== 'ours' && state !== 'base') return null
+      state = 'theirs'
+    } else if (/^>{7}( |$)/.test(line)) {
+      if (state !== 'theirs') return null
+      state = 'outside'
+    } else if (state === 'outside' || state === side) {
+      kept.push(line)
+    }
+  }
+  return state === 'outside' ? kept.join('\n') : null
+}
+
 export const runReleaseEntry = (argv: readonly string[], io: Io, deps: ReleaseEntryDeps): number => {
   let base = 'origin/master'
   let date: string | null = null
@@ -53,9 +81,33 @@ export const runReleaseEntry = (argv: readonly string[], io: Io, deps: ReleaseEn
   }
 
   const env = cleanEnv(deps.env)
+  const gitRun = (args: readonly string[], input?: string): { status: number | null, stdout: string, stderr: string } => {
+    const run = spawnSync('git', args, { cwd: deps.cwd, env, encoding: 'utf8', input: input ?? '', stdio: ['pipe', 'pipe', 'pipe'] })
+    return { status: run.status, stdout: run.stdout ?? '', stderr: (run.stderr ?? '').trim() }
+  }
   const git = (...args: string[]): { ok: boolean, stdout: string, stderr: string } => {
-    const run = spawnSync('git', args, { cwd: deps.cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
-    return { ok: run.status === 0, stdout: run.stdout ?? '', stderr: (run.stderr ?? '').trim() }
+    const { status, stdout, stderr } = gitRun(args)
+    return { ok: status === 0, stdout, stderr }
+  }
+  // the conflict git wrote for the log, rebuilt from the index's merge stages (an empty base when
+  // both sides added the file); null when the index holds no unresolved conflict for it
+  const pristineConflict = (): string | null => {
+    const stage = (n: number): string | null => {
+      const id = git('rev-parse', '--quiet', '--verify', `:${n}:${releaseLogPath}`)
+      return id.ok ? id.stdout.trim() : null
+    }
+    const ours = stage(2)
+    const theirs = stage(3)
+    if (ours === null || theirs === null) return null
+    let base = stage(1)
+    if (base === null) {
+      const empty = gitRun(['hash-object', '-w', '--stdin'], '')
+      if (empty.status !== 0) return null
+      base = empty.stdout.trim()
+    }
+    // merge-file exits with the number of conflicts, so only a negative or signal exit is a failure
+    const merged = gitRun(['merge-file', '-p', '--object-id', ours, base, theirs])
+    return merged.status !== null && merged.status >= 0 && merged.status < 128 ? merged.stdout : null
   }
   // the log as committed at a ref, or no entries when the ref predates it
   const logAt = (ref: string): ReleaseLog => git('cat-file', '-e', `${ref}:${releaseLogPath}`).ok
@@ -117,10 +169,29 @@ export const runReleaseEntry = (argv: readonly string[], io: Io, deps: ReleaseEn
     if (text !== null) {
       if (conflictPattern.test(text)) {
         // mid-merge, HEAD is still the branch's last commit, so its copy holds the branch's entry
-        // (and its task list) on top of the older master entries the writer already recognizes
+        // (and its task list) on top of the older master entries the writer already recognizes.
+        // Mid-rebase or mid-cherry-pick it is not, so the branch's entry would be lost
+        if (git('rev-parse', '--quiet', '--verify', 'REBASE_HEAD').ok || git('rev-parse', '--quiet', '--verify', 'CHERRY_PICK_HEAD').ok) {
+          io.err(`${releaseLogPath} is conflicted during a rebase or cherry-pick, where HEAD is not this branch's last commit; resolve it by hand, or finish or abort that first and merge ${base} in instead`)
+          return 1
+        }
+        // the working file is rebuilt from HEAD's copy only when it holds nothing but the conflict
+        // git wrote: each side of it, auto-merged lines included, as git's own merge of the index's
+        // stages gives it. A task list edited in it, or a conflict resolved by hand in part, would
+        // be lost; so would anything in a file whose markers do not nest the way git writes them,
+        // or whose conflict the index no longer holds
         const ours = git('show', `HEAD:${releaseLogPath}`)
-        current = ours.ok ? parseReleaseLog(JSON.parse(ours.stdout)) : null
-        io.out(`${releaseLogPath} holds merge conflict markers; rebuilding it from ${base}'s copy${current === null ? '' : " with this branch's entry from HEAD"}`)
+        const pristine = pristineConflict()
+        const untouched = pristine !== null && (['ours', 'theirs'] as const).every((side) => {
+          const working = conflictSide(text, side)
+          return working !== null && working === conflictSide(pristine, side)
+        })
+        if (!ours.ok || !untouched) {
+          io.err(`${releaseLogPath} is conflicted and also holds edits beyond the conflict git wrote (a changed task list, or a conflict resolved in part), which a rebuild would discard; nothing was written. Finish resolving it by hand, keeping master's entries as master has them and this branch's entry on top, then run pnpm release:entry again`)
+          return 1
+        }
+        current = parseReleaseLog(JSON.parse(ours.stdout))
+        io.out(`${releaseLogPath} holds merge conflict markers; rebuilding it from ${base}'s copy with this branch's entry from HEAD`)
       } else {
         current = parseReleaseLog(JSON.parse(text))
       }

@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { currentVersion, easternDate, formatVersion, parseReleaseLog, readReleaseVersion, releaseLogHeader, ReleaseLogError, serializeReleaseLog, writeBranchEntry } from '../src/releaselog.ts'
 import type { ReleaseEntry, ReleaseLog } from '../src/releaselog.ts'
-import { runReleaseEntry } from '../scripts/release-entry.ts'
+import { conflictSide, runReleaseEntry } from '../scripts/release-entry.ts'
 import { tempDir } from './helpers.ts'
 
 const entry = (key: number, date: string, number: number, branch: string, tasks: Record<string, unknown>[] = []): ReleaseEntry =>
@@ -210,6 +210,118 @@ test('two branches written the same day conflict at the top of the log, and a me
     s.git('commit', '--quiet', '--no-edit')
     assert.equal(s.run(['--check']), 0)
     assert.equal(s.lines.at(-1), 'pit-view/release-log.json is current: v 2026 Dec 15 (2) (key 2) for night-crew/b')
+  } finally {
+    await s.cleanup()
+  }
+})
+
+test('a conflicted file reads as either side, in the merge and diff3 styles, and markers git would not write read as neither', () => {
+  const merge = 'top\n<<<<<<< HEAD\nmine\n=======\nyours\n>>>>>>> master\nmiddle\n<<<<<<< HEAD\n=======\nadded\n>>>>>>> master\nend\n'
+  assert.equal(conflictSide(merge, 'ours'), 'top\nmine\nmiddle\nend\n')
+  assert.equal(conflictSide(merge, 'theirs'), 'top\nyours\nmiddle\nadded\nend\n')
+  const diff3 = 'top\n<<<<<<< HEAD\nmine\n||||||| base\nold\n=======\nyours\n>>>>>>> master\nend\n'
+  assert.equal(conflictSide(diff3, 'ours'), 'top\nmine\nend\n')
+  assert.equal(conflictSide(diff3, 'theirs'), 'top\nyours\nend\n')
+  for (const bad of ['a\n<<<<<<< HEAD\nmine\n', 'a\n=======\nb\n', 'a\n>>>>>>> master\n', '<<<<<<< HEAD\n<<<<<<< HEAD\n=======\n>>>>>>> m\n', '<<<<<<< HEAD\n=======\n||||||| base\n>>>>>>> m\n']) {
+    assert.equal(conflictSide(bad, 'ours'), null, bad)
+    assert.equal(conflictSide(bad, 'theirs'), null, bad)
+  }
+})
+
+// a and b each write their entry from a master with no log, a lands, and b merges master in and conflicts
+const conflicted = async (s: Awaited<ReturnType<typeof scratch>>): Promise<void> => {
+  s.git('switch', '--quiet', '-c', 'night-crew/a')
+  assert.equal(s.run([]), 0)
+  s.git('add', '.')
+  s.git('commit', '--quiet', '-m', 'a log')
+  s.git('switch', '--quiet', 'master')
+  s.git('switch', '--quiet', '-c', 'night-crew/b')
+  assert.equal(s.run([]), 0)
+  s.git('add', '.')
+  s.git('commit', '--quiet', '-m', 'b log')
+  s.git('switch', '--quiet', 'master')
+  s.git('merge', '--quiet', '--squash', 'night-crew/a')
+  s.git('commit', '--quiet', '-m', 'land a')
+  s.git('update-ref', 'refs/remotes/origin/master', 'master')
+  s.git('switch', '--quiet', 'night-crew/b')
+  assert.throws(() => s.git('merge', '--quiet', 'master'))
+}
+
+test('a conflicted log holding an edit or a resolution in part is refused and left as it is, and the conflict git wrote is rebuilt', async () => {
+  const s = await scratch()
+  try {
+    await conflicted(s)
+    const pristine = await readFile(s.logFile, 'utf8')
+    // add/add: git merged every line but the branch's, so the conflict holds only that line
+    assert.match(pristine, /<{7} HEAD\n\s*"branch": "night-crew\/b",\n={7}\n\s*"branch": "night-crew\/a",\n>{7} master\n/)
+    const edits = [
+      // a task list filled in, outside the conflict
+      pristine.replace('"tasks": []', '"tasks": [{ "id": 7 }]'),
+      // an edit on this branch's side of the conflict, and on master's
+      pristine.replace('"branch": "night-crew/b"', '"branch": "night-crew/b2"'),
+      pristine.replace('"branch": "night-crew/a"', '"branch": "night-crew/a2"'),
+      // a resolution under way: master's side already rewritten to this branch's, the markers still in
+      pristine.replace(/(={7}\n\s*)"branch": "night-crew\/a",/, '$1"branch": "night-crew/b",'),
+    ]
+    for (const edited of edits) {
+      await writeFile(s.logFile, edited)
+      assert.equal(s.run([]), 1, edited)
+      assert.match(s.lines.at(-1)!, /^ERR pit-view\/release-log\.json is conflicted and also holds edits beyond the conflict git wrote/)
+      assert.equal(await readFile(s.logFile, 'utf8'), edited, 'nothing was written')
+    }
+    // staged with its markers, the index no longer holds the conflict, so the file is not rebuilt either
+    await writeFile(s.logFile, pristine)
+    s.git('add', 'pit-view/release-log.json')
+    assert.equal(s.run([]), 1)
+    assert.equal(await readFile(s.logFile, 'utf8'), pristine)
+    // the conflict as git wrote it, back in the index, is rebuilt
+    s.git('checkout', '--merge', '--', 'pit-view/release-log.json')
+    // with its own marker labels, which the comparison of each side ignores
+    assert.match(await readFile(s.logFile, 'utf8'), /^<{7} ours$/m)
+    assert.equal(s.run([]), 0)
+    assert.equal(s.lines.at(-1), 'renumbered this branch\'s entry from v 2026 Dec 15 (key 1) to v 2026 Dec 15 (2) (key 2)')
+  } finally {
+    await s.cleanup()
+  }
+})
+
+test('a conflict whose other lines git merged on its own is still rebuilt, in the diff3 style too, and master\'s change to a released entry is kept', async () => {
+  const s = await scratch()
+  try {
+    s.git('config', 'merge.conflictStyle', 'diff3')
+    // x's entry is released first, so the log is on master before a and b leave it
+    s.git('switch', '--quiet', '-c', 'night-crew/x')
+    assert.equal(s.run([]), 0)
+    s.git('add', '.')
+    s.git('commit', '--quiet', '-m', 'x log')
+    s.git('switch', '--quiet', 'master')
+    s.git('merge', '--quiet', '--squash', 'night-crew/x')
+    s.git('commit', '--quiet', '-m', 'land x')
+    s.git('update-ref', 'refs/remotes/origin/master', 'master')
+    for (const branch of ['night-crew/a', 'night-crew/b']) {
+      s.git('switch', '--quiet', '-c', branch, 'master')
+      assert.equal(s.run([]), 0)
+      s.git('add', '.')
+      s.git('commit', '--quiet', '-m', `${branch} log`)
+    }
+    // a lands, and master then fills in x's task list, far from the top
+    s.git('switch', '--quiet', 'master')
+    s.git('merge', '--quiet', '--squash', 'night-crew/a')
+    s.git('commit', '--quiet', '-m', 'land a')
+    const landed = await readFile(s.logFile, 'utf8')
+    const at = landed.lastIndexOf('"tasks": []')
+    await writeFile(s.logFile, `${landed.slice(0, at)}"tasks": [\n        {\n          "id": 3\n        }\n      ]${landed.slice(at + '"tasks": []'.length)}`)
+    s.git('commit', '--quiet', '-am', 'x tasks')
+    s.git('update-ref', 'refs/remotes/origin/master', 'master')
+    s.git('switch', '--quiet', 'night-crew/b')
+    assert.throws(() => s.git('merge', '--quiet', 'master'))
+    const text = await readFile(s.logFile, 'utf8')
+    assert.match(text, /^\|{7} /m)
+    // master's task list was merged outside the conflict, so this branch's side is not HEAD's copy
+    assert.notEqual(conflictSide(text, 'ours'), s.git('show', 'HEAD:pit-view/release-log.json') + '\n')
+    assert.equal(s.run([]), 0)
+    assert.equal(s.lines.at(-1), 'renumbered this branch\'s entry from v 2026 Dec 15 (2) (key 2) to v 2026 Dec 15 (3) (key 3)')
+    assert.deepEqual((await s.read()).entries.map((e) => [e.key, e.branch, e.tasks]), [[3, 'night-crew/b', []], [2, 'night-crew/a', []], [1, 'night-crew/x', [{ id: 3 }]]])
   } finally {
     await s.cleanup()
   }
