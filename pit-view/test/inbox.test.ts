@@ -1,7 +1,7 @@
 // test/inbox.test.ts
 // the inbox folder: a batch file imported once and moved to done/, a repeat moved without a change, a file that is no batch moved to failed/ with its reason, other names left alone, and a file kept when the store itself fails. Every batch is invented
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -37,7 +37,8 @@ test('a file in the inbox folder is imported once and moved to done/; the next p
   await writeFile(join(dir, 'standup.json'), batch('standup-1', ['a', 'b']))
   const first = await importInbox({ dir, intake, log: (line) => logs.push(line) })
   assert.deepEqual(first.map(({ name, outcome }) => [name, outcome]), [['standup.json', 'imported']])
-  assert.deepEqual(files(dir), ['done'])
+  assert.deepEqual(files(dir), ['done', 'processing'])
+  assert.deepEqual(files(join(dir, 'processing')), [])
   assert.deepEqual(files(join(dir, 'done')), ['standup.json'])
   assert.equal(readFileSync(join(dir, 'done', 'standup.json'), 'utf8'), batch('standup-1', ['a', 'b']))
   assert.deepEqual(intake.register({}).lines.map((line) => [line.number, line.key]), [[1, 'a'], [2, 'b']])
@@ -71,7 +72,7 @@ test('files are taken in name order; names not ending in .json and dot files are
   const outcomes = await importInbox({ dir, intake, log: () => {} })
   assert.deepEqual(outcomes.map(({ name, outcome }) => [name, outcome]), [['1-first.json', 'imported'], ['2-second.json', 'imported'], ['later.json', 'failed']])
   assert.deepEqual(intake.register({}).lines.map((line) => [line.number, line.key]), [[1, 'first'], [2, 'second']])
-  assert.deepEqual(files(dir), ['.hidden.json', 'done', 'failed', 'half.json.tmp', 'notes.txt'])
+  assert.deepEqual(files(dir), ['.hidden.json', 'done', 'failed', 'half.json.tmp', 'notes.txt', 'processing'])
 }))
 
 test('a file that is not a batch is moved to failed/ with its reason beside it, and nothing is stored', () => withInbox(async ({ dir, intake, store, logs }) => {
@@ -92,20 +93,21 @@ test('a file that is not a batch is moved to failed/ with its reason beside it, 
   assert.equal(logs.length, 3)
 }))
 
-test('a file the store cannot take for a reason of its own is kept for the next pass', () => withInbox(async ({ dir, intake }) => {
+test('a file the store cannot take for a reason of its own is kept in processing/ and taken up first at the next pass', () => withInbox(async ({ dir, intake }) => {
   await mkdir(dir, { recursive: true })
   await writeFile(join(dir, 'standup.json'), batch('standup-1', ['a']))
   const failing: Intake = { ...intake, importBatch: () => { throw new Error('invented: database is locked') } }
   const logs: string[] = []
   const [kept] = await importInbox({ dir, intake: failing, log: (line) => logs.push(line) })
   assert.deepEqual(kept, { name: 'standup.json', outcome: 'kept', reason: 'invented: database is locked' })
-  assert.deepEqual(files(dir), ['standup.json'])
-  assert.deepEqual(logs, ['inbox: standup.json is kept for the next pass: invented: database is locked'])
+  assert.deepEqual(files(dir), ['processing'])
+  assert.deepEqual(files(join(dir, 'processing')), ['standup.json'])
+  assert.deepEqual(logs, ['inbox: standup.json is kept in processing/ for the next pass: invented: database is locked'])
   const [later] = await importInbox({ dir, intake, log: () => {} })
   assert.equal(later?.outcome, 'imported')
 }))
 
-test('a refused file whose reason cannot be written stays in the inbox for the next pass, and is never in failed/ without its reason', () => withInbox(async ({ dir, intake }) => {
+test('a refused file whose reason cannot be written is kept in processing/ for the next pass, and is never in failed/ without its reason', () => withInbox(async ({ dir, intake }) => {
   await mkdir(dir, { recursive: true })
   await writeFile(join(dir, 'broken.json'), '{"schema"')
   // a folder where the reason must go: the move into failed/ would work, the reason's write does not
@@ -113,12 +115,41 @@ test('a refused file whose reason cannot be written stays in the inbox for the n
   await mkdir(join(failed, 'broken.json.error.txt'), { recursive: true })
   const [kept] = await importInbox({ dir, intake, log: () => {} })
   assert.equal(kept?.outcome, 'kept')
-  assert.deepEqual(files(dir), ['broken.json', 'failed'])
+  assert.deepEqual(files(dir), ['failed', 'processing'])
+  assert.deepEqual(files(join(dir, 'processing')), ['broken.json'])
   assert.deepEqual(files(failed), ['broken.json.error.txt'])
   await rm(join(failed, 'broken.json.error.txt'), { recursive: true })
   const [later] = await importInbox({ dir, intake, log: () => {} })
   assert.equal(later?.outcome, 'failed')
-  assert.deepEqual(files(dir), ['failed'])
+  assert.deepEqual(files(dir), ['failed', 'processing'])
+  assert.deepEqual(files(join(dir, 'processing')), [])
   assert.deepEqual(files(failed), ['broken.json', 'broken.json.error.txt'])
   assert.equal(readFileSync(join(failed, 'broken.json.error.txt'), 'utf8'), 'it is not valid JSON\n')
+}))
+
+test('a newer batch renamed to the same name while a pass reads the older one is left in the inbox, and imported at the next pass', () => withInbox(async ({ dir, intake }) => {
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'standup.json'), batch('standup-1', ['older']))
+  // the writer's atomic replace lands between the pass's read and its move
+  let replaced = false
+  const racing: Intake = {
+    ...intake,
+    importBatch: (body, actor) => {
+      if (!replaced) {
+        replaced = true
+        writeFileSync(join(dir, 'standup.json.tmp'), batch('standup-2', ['newer']))
+        renameSync(join(dir, 'standup.json.tmp'), join(dir, 'standup.json'))
+      }
+      return intake.importBatch(body, actor)
+    },
+  }
+  const first = await importInbox({ dir, intake: racing, log: () => {} })
+  assert.deepEqual(first.map(({ name, outcome }) => [name, outcome]), [['standup.json', 'imported']])
+  assert.equal(readFileSync(join(dir, 'done', 'standup.json'), 'utf8'), batch('standup-1', ['older']), 'the file moved is the file read')
+  assert.equal(readFileSync(join(dir, 'standup.json'), 'utf8'), batch('standup-2', ['newer']), 'the newer batch waits in the inbox')
+  assert.deepEqual(intake.register({}).lines.map((line) => line.key), ['older'])
+  await importInbox({ dir, intake, log: () => {} })
+  assert.deepEqual(intake.register({}).lines.map((line) => line.key), ['older', 'newer'])
+  assert.deepEqual(files(join(dir, 'done')), ['standup-2.json', 'standup.json'])
+  assert.equal(readFileSync(join(dir, 'done', 'standup-2.json'), 'utf8'), batch('standup-2', ['newer']))
 }))

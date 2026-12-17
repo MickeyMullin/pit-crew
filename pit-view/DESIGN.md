@@ -129,7 +129,7 @@ pit-view/
     workstore.ts         the work store (section 13, Storage): its tables, its version, its migrations, and the backup before each
     intake.ts            intake and the register (section 16): the pit-view/intake@1 check, the numbering, the ranking and the ticket snapshot, and the reads
     intakeroutes.ts      the intake's routes, registered in server.ts by their table ids (section 16, Routes)
-    inbox.ts             the inbox folder: one pass that imports each batch file and moves it to done/ or failed/ (section 16, The inbox folder)
+    inbox.ts             the inbox folder: one pass that claims each batch file into processing/, imports it, and moves it to done/ or failed/ (section 16, The inbox folder)
     derive.ts            every rule in section 5, pure functions
     workflows.ts         the Actions section's GitHub side: the read-only REST calls for the configured workflows' runs, the cached snapshot's shape and format version, and the check a cached snapshot passes before it is read
     workflowrows.ts      the Actions section's rows (section 5, Actions), pure: the latest run of each configured workflow, its latest success when one is wanted, and the empty states
@@ -179,7 +179,7 @@ pit-view/
     cache.test.ts
     workstore.test.ts    the work store: its tables and file modes, each refusal, migrations and backups with invented rows, and its bytes through a cache rebuild
     intake.test.ts       the intake over a real work store: a repeat that changes nothing, numbers never used twice, updates by number and by key, the ranking, the ticket snapshot, each refusal, and a dismissal
-    inbox.test.ts        the inbox folder: imported once and moved to done/, a repeat, name order and the names left alone, failed/ with the reason, and a file kept when the store fails
+    inbox.test.ts        the inbox folder: imported once and moved to done/, a repeat, name order and the names left alone, failed/ with the reason, a file kept in processing/ when the store fails, and a newer batch renamed in mid-pass left for the next
     intake-server.test.ts   the intake's routes on a started server: a write token's batch and its actor, the refusals, the reads, a dismissal, the inbox at the next refresh cycle, and a work store that cannot be opened
     poller.test.ts
     clients.test.ts
@@ -1939,10 +1939,11 @@ Nothing in a batch is run, obeyed, or interpreted: every string is checked for t
 A caller that cannot reach the port writes the same JSON as a file in the instance's `inbox/` state folder: `~/.local/state/pit-view/inbox/` for the app, `~/.local/state/pit-view-dev/inbox/` for dev. The server creates the folder (mode 0700) and imports from it at start and at the start of every refresh cycle, just after the reports folder, before the cycle's first GitHub call; with no page open there is no cycle, so a file waits for the next one.
 
 - A pass takes every file whose name ends in `.json` and does not start with a dot, in name order. A writer writes under another name (`standup.json.tmp`) and renames into place, so a pass never reads half a file. Other names are left alone.
-- The file is opened without following a symbolic link and without blocking, and read only when it is a plain file of the owner's no larger than 1 MiB.
+- Each file is first claimed: renamed into `inbox/processing/`, a folder no writer uses, and only then read, so the file moved afterwards is the file that was read. A writer that renames a newer batch to the same name meanwhile leaves it in the inbox, for the next pass. A name already in `processing/` gets `-2`, `-3`, and so on.
+- The claimed file is opened without following a symbolic link and without blocking, and read only when it is a plain file of the owner's no larger than 1 MiB.
 - A batch is imported as the API would import it, with actor `inbox`, and the file is moved to `inbox/done/`. A repeat is moved there too and changes nothing. A name already in `done/` gets `-2`, `-3`, and so on before `.json`.
 - A file that is not a batch (not JSON, refused by the check, a symbolic link, a folder, another user's, too large) is moved to `inbox/failed/`, with the reason in `failed/<name>.error.txt` (mode 0600), and logged once. The reason is written before the file is moved, so a file is never in `failed/` without its reason.
-- A file that fails for a reason of the store's or the disk's (a locked database, a move that fails, a reason that cannot be written) is left where it is, logged, and tried again at the next pass.
+- A file that fails for a reason of the store's or the disk's (a locked database, a move that fails, a reason that cannot be written) stays in `processing/`, is logged, and is taken up first at the next pass, before anything new in the inbox. A file that cannot be claimed stays in the inbox, and one gone before it is claimed is skipped.
 
 ### Routes
 

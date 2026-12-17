@@ -1,5 +1,5 @@
 // src/inbox.ts
-// the intake's second door (section 16 of DESIGN.md): a pit-view/intake@1 batch written as a .json file into the instance's inbox folder is imported at the next refresh cycle, as the API would import it, and moved to inbox/done/; one that is not a batch is moved to inbox/failed/ with the reason beside it
+// the intake's second door (section 16 of DESIGN.md): a pit-view/intake@1 batch written as a .json file into the instance's inbox folder is claimed into inbox/processing/, imported at the next refresh cycle as the API would import it, and moved to inbox/done/; one that is not a batch is moved to inbox/failed/ with the reason beside it
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -78,50 +78,69 @@ const readPlain = async (path: string): Promise<{ text: string } | { refused: st
   }
 }
 
-// one pass over the folder: every file whose name ends in .json and does not start with a dot, in name order. A writer that writes elsewhere first and renames into the folder is never read half-written. A file that cannot be read or stored for a reason of the store's or the disk's is kept, and tried again at the next pass
+// what one claimed file comes to: imported and moved to done/, or refused and moved to failed/ with its reason. It is read and moved from its claimed path, which no writer uses, so the file moved is the file read. A failure of the store's or the disk's leaves it in processing/, where the next pass takes it up first
+const settle = async (dir: string, path: string, name: string, intake: Intake, log: (line: string) => void): Promise<InboxOutcome> => {
+  try {
+    const read = await readPlain(path)
+    let failure: string | null = null
+    let result: BatchResult | null = null
+    if ('refused' in read) {
+      failure = read.refused
+    } else {
+      let body: unknown
+      try {
+        body = JSON.parse(read.text)
+      } catch {
+        failure = 'it is not valid JSON'
+      }
+      if (failure === null) {
+        try {
+          result = intake.importBatch(body, inboxActor)
+        } catch (error) {
+          if (!(error instanceof IntakeError)) throw error
+          failure = error.message
+        }
+      }
+    }
+    if (result !== null) {
+      const moved = await moveInto(join(dir, 'done'), path, name)
+      log(`inbox: imported ${name} as batch ${result.batch}${result.repeat ? ' (a repeat; nothing changed)' : ''}, moved to done/${moved}`)
+      return { name, outcome: 'imported', result }
+    }
+    const reason = failure ?? 'unknown'
+    const moved = await moveToFailed(join(dir, 'failed'), path, name, reason)
+    log(`inbox: ${name} is not imported, moved to failed/${moved}: ${reason}`)
+    return { name, outcome: 'failed', reason }
+  } catch (error) {
+    const reason = (error as NodeJS.ErrnoException).code ?? (error instanceof Error ? error.message : String(error))
+    log(`inbox: ${name} is kept in processing/ for the next pass: ${reason}`)
+    return { name, outcome: 'kept', reason }
+  }
+}
+
+const batchNames = async (dir: string): Promise<string[]> => (await readdir(dir)).filter((name) => name.endsWith('.json') && !name.startsWith('.')).sort()
+
+// one pass over the folder: every file whose name ends in .json and does not start with a dot, in name order. Each is first claimed, renamed into processing/, and only then read, so a writer that renames a newer batch to the same name meanwhile leaves that one in the inbox for the next pass. A writer that writes elsewhere first and renames into the folder is never read half-written. Files an earlier pass claimed and could not finish are taken first
 export const importInbox = async ({ dir, intake, log }: { dir: string, intake: Intake, log: (line: string) => void }): Promise<InboxOutcome[]> => {
   await mkdir(dir, { recursive: true, mode: 0o700 })
-  const names = (await readdir(dir)).filter((name) => name.endsWith('.json') && !name.startsWith('.')).sort()
+  const processing = join(dir, 'processing')
+  await mkdir(processing, { recursive: true, mode: 0o700 })
   const outcomes: InboxOutcome[] = []
-  for (const name of names) {
-    const path = join(dir, name)
+  for (const name of await batchNames(processing)) outcomes.push(await settle(dir, join(processing, name), name, intake, log))
+  for (const name of await batchNames(dir)) {
+    let claimed: string
     try {
-      const read = await readPlain(path)
-      let failure: string | null = null
-      let result: BatchResult | null = null
-      if ('refused' in read) {
-        failure = read.refused
-      } else {
-        let body: unknown
-        try {
-          body = JSON.parse(read.text)
-        } catch {
-          failure = 'it is not valid JSON'
-        }
-        if (failure === null) {
-          try {
-            result = intake.importBatch(body, inboxActor)
-          } catch (error) {
-            if (!(error instanceof IntakeError)) throw error
-            failure = error.message
-          }
-        }
-      }
-      if (result !== null) {
-        const moved = await moveInto(join(dir, 'done'), path, name)
-        log(`inbox: imported ${name} as batch ${result.batch}${result.repeat ? ' (a repeat; nothing changed)' : ''}, moved to done/${moved}`)
-        outcomes.push({ name, outcome: 'imported', result })
-      } else {
-        const reason = failure ?? 'unknown'
-        const moved = await moveToFailed(join(dir, 'failed'), path, name, reason)
-        log(`inbox: ${name} is not imported, moved to failed/${moved}: ${reason}`)
-        outcomes.push({ name, outcome: 'failed', reason })
-      }
+      claimed = await freeName(processing, name)
+      await rename(join(dir, name), join(processing, claimed))
     } catch (error) {
+      // gone before it could be claimed: nothing to do
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
       const reason = (error as NodeJS.ErrnoException).code ?? (error instanceof Error ? error.message : String(error))
       log(`inbox: ${name} is kept for the next pass: ${reason}`)
       outcomes.push({ name, outcome: 'kept', reason })
+      continue
     }
+    outcomes.push(await settle(dir, join(processing, claimed), claimed, intake, log))
   }
   return outcomes
 }

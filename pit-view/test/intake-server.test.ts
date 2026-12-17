@@ -102,7 +102,8 @@ test('a file dropped in the inbox folder is imported at the next refresh cycle a
     assert.deepEqual(jsonOf(await ask(server.port, 'GET', '/api/register')).lines, [])
     await ask(server.port, 'POST', '/api/refresh')
     await server.poller.idle()
-    assert.deepEqual(readdirSync(inbox).sort(), ['done'])
+    assert.deepEqual(readdirSync(inbox).sort(), ['done', 'processing'])
+    assert.deepEqual(readdirSync(join(inbox, 'processing')), [])
     assert.deepEqual(readdirSync(join(inbox, 'done')), ['standup.json'])
     const lines = jsonOf(await ask(server.port, 'GET', '/api/register')).lines as Record<string, unknown>[]
     assert.deepEqual(lines.map((line) => line.number), [1, 2])
@@ -145,13 +146,13 @@ test('an inbox folder that cannot be read is logged and stops nothing', async ()
     await server.poller.idle()
     const inbox = join(home, '.local', 'state', 'pit-view', 'inbox')
     await mkdir(inbox, { recursive: true })
-    // a file where the done/ folder must go makes the move fail; the batch is kept for the next pass
+    // a file where the done/ folder must go makes the move fail; the batch is kept in processing/ for the next pass
     await writeFile(join(inbox, 'done'), 'invented: in the way')
     await writeFile(join(inbox, 'standup.json'), batch)
     await ask(server.port, 'POST', '/api/refresh')
     await server.poller.idle()
-    assert.ok(logs.some((line) => line.startsWith('inbox: standup.json is kept for the next pass: ')), logs.join('\n'))
-    assert.ok(readdirSync(inbox).includes('standup.json'))
+    assert.ok(logs.some((line) => line.startsWith('inbox: standup.json is kept in processing/ for the next pass: ')), logs.join('\n'))
+    assert.deepEqual(readdirSync(join(inbox, 'processing')), ['standup.json'])
     assert.equal((await ask(server.port, 'GET', '/api/view')).status, 200)
   } finally {
     await cleanup()
