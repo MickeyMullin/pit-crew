@@ -467,3 +467,93 @@ test('the specification states the rules the prompt does', async () => {
   assert.ok(!design.includes('a posted report quotes it'), 'the Settings description no longer says a posted report quotes the text')
   assert.match(design, /Include x, y, and z on the posted comment/)
 })
+
+// the conductor's modes: Pit View runs a review in tandem as separate runs of review-pr, one per part, and conductor.md is the file each part loads
+
+const conductorFile = 'prompts/review/conductor.md'
+
+test('review-pr loads the conductor file for any of its three flags, as it loads its other shared files', async () => {
+  const pr = await read('prompts/review/review-pr.md')
+  const section = pr.slice(pr.indexOf('Conductor modes:'), pr.indexOf('Machine-readable output:'))
+  assert.ok(pr.indexOf('Conductor modes:') > pr.indexOf('Tandem mode:'), 'the section follows Tandem mode')
+  const bullet = lineFrom(section, '- If the invocation contains `--reviewer=<dir>@<sha>`, `--consolidate=<run-dir>`, or `--post-checked=<run-dir>`')
+  assert.ok(bullet.includes('read `{{HOME}}/agents/prompts/review/conductor.md` in full before doing anything else, remove the flag, and resolve what remains under "Target" below.'))
+  assert.ok(bullet.includes(pointer), 'points at the ordering rule')
+  assert.match(section, /Pit View writes these flags; a person never types them\./)
+})
+
+test('the three flags are exclusive, the two read-only parts never post, and the comments are the consolidator\'s alone', async () => {
+  const prompt = await read(conductorFile)
+  assert.match(prompt, /More than one of them, or any of them together with `--tandem` \(in any form\) or `--tandem-secondary`, is bad usage/)
+  assert.match(prompt, /`--reviewer=<dir>@<sha>` and `--consolidate=<run-dir>` always come with `--no-post`\. A run of either without it is bad usage/)
+  assert.match(prompt, /`--check-comments` is the consolidator's alone\./)
+  assert.match(prompt, /These flags never carry over to a re-review/)
+})
+
+test('a reviewer reviews the pinned commit read only, in its own worktree, and writes only its draft', async () => {
+  const prompt = await read(conductorFile)
+  const reviewer = prompt.slice(prompt.indexOf('Reviewer (`--reviewer=<dir>@<sha>`):'), prompt.indexOf('Consolidator (`--consolidate=<run-dir>`):'))
+  assert.match(reviewer, /`<sha>` is the full SHA every reviewer reviews\. Fetch, then create your worktree at that SHA instead of `origin\/<branch>`\./)
+  assert.ok(reviewer.includes('`{{HOME}}/agents/worktrees/<repo>-<branch>-<timestamp>-r1-1`'))
+  assert.match(reviewer, /Never post to GitHub in any form, never enter fix mode, never edit a file under review, never commit, and never push\./)
+  assert.match(reviewer, /Write exactly one file: the draft, `<dir>\/draft\.md`\.\*\* Nothing under `\{\{HOME\}\}\/agents\/output\/`/)
+  assert.match(reviewer, /Its first non-blank line is the `Reviewed commit:` line/)
+  assert.match(reviewer, /It has a `## Summary` section/)
+  assert.match(reviewer, /`report` set to null/)
+  assert.ok(!reviewer.includes('check-comments.md'), 'a reviewer reads no comments')
+})
+
+test('the consolidator merges by root cause, keeps the higher priority unless code refutes it, and never drops on severity alone', async () => {
+  const prompt = await read(conductorFile)
+  const consolidator = prompt.slice(prompt.indexOf('Consolidator (`--consolidate=<run-dir>`):'), prompt.indexOf('Post (`--post-checked=<run-dir>`):'))
+  assert.match(consolidator, /Read `<run-dir>\/drafts\.json` first\./)
+  assert.match(consolidator, /Never consolidate drafts of different code\./)
+  assert.match(consolidator, /Merge by root cause, not by title\./)
+  assert.match(consolidator, /Every finding raised by only one reviewer is verified against the code before it goes in or comes out\./)
+  assert.match(consolidator, /Never drop a finding on severity alone\.\*\* A finding is dropped only when code refutes it/)
+  assert.match(consolidator, /On a priority disagreement, the higher priority stands\*\* unless you can refute it with code\./)
+  assert.match(consolidator, /Re-derive every citation from a fresh read/)
+  assert.match(consolidator, /you alone read the PR's comments, as `check-comments\.md` says; the reviewers never do/)
+  assert.ok(consolidator.includes('(`{{HOME}}/agents/output/PR-<number>.md`)'))
+})
+
+test('a degraded report says so in its summary, and the record has every finding with a refutation for each drop or rerank', async () => {
+  const prompt = await read(conductorFile)
+  assert.match(prompt, /When `missing` is not empty, the report says so plainly, once, in its summary\*\*: that it is a single-model review, which reviewer is missing by its slot \("Reviewer 2"\), and why/)
+  assert.ok(prompt.includes('`<run-dir>/consolidator/consolidation.json`'))
+  assert.ok(prompt.includes('{ "schema": "pit-view/consolidation@1", "findings": [...] }'))
+  assert.match(prompt, /one entry for every finding of every draft/)
+  for (const field of ['`slot`', '`summary`', '`original`', '`final`', '`disposition`', '`mergedInto`', '`refutation`']) assert.ok(prompt.includes(`- ${field}:`), field)
+  for (const disposition of ['`kept`', '`merged`', '`dropped`', '`reranked`']) assert.ok(prompt.includes(disposition), disposition)
+  assert.ok(prompt.includes('{ "file": "<path in the repository>", "line": <number>, "reason": "<one sentence>" }'))
+  assert.match(prompt, /The record never reaches GitHub\.\*\* Nothing of it, no reason, no file and line, and no disposition, appears in the report\./)
+})
+
+test('no file a part writes names a model, a runner, or the review mode', async () => {
+  const prompt = await read(conductorFile)
+  assert.match(prompt, /Nothing you write names a model, an agent, a runner, a provider, or a review mode\./)
+  assert.match(prompt, /no "tandem", "conductor", "consolidator", or "degraded", and no count of reviewers/)
+})
+
+test('the post part posts only the file Pit View checked, only on the pinned head, and reviews nothing', async () => {
+  const prompt = await read(conductorFile)
+  const post = prompt.slice(prompt.indexOf('Post (`--post-checked=<run-dir>`):'))
+  assert.match(post, /Read `<run-dir>\/post-check\.json`\./)
+  assert.match(post, /If it differs from `sha256`, or the file is missing, post nothing/)
+  assert.match(post, /The PR's head must still be `commit`\./)
+  assert.match(post, /Post the file's text as it is; never edit it, add to it, or re-review\./)
+  assert.match(post, /Never enter fix mode\*\*, whatever the findings or the PR's author\./)
+})
+
+test('the wrappers and the docs list the conductor flags, and no other prompt accepts them', async () => {
+  const claude = await read('commands/claude/review-pr.md')
+  assert.match(claude, /argument-hint: .*\[--reviewer=<dir>@<sha> \| --consolidate=<run-dir> \| --post-checked=<run-dir>\]/)
+  assert.match(claude, /A `--reviewer=<dir>@<sha>`, `--consolidate=<run-dir>`, or `--post-checked=<run-dir>` flag in the arguments is not part of the target either: follow the prompt's Conductor modes section/)
+  const skill = await read('commands/skills/review-pr/SKILL.md')
+  assert.match(skill, /If the invocation includes `--reviewer=<dir>@<sha>`, `--consolidate=<run-dir>`, or `--post-checked=<run-dir>`, that flag is not part of the target either\. The prompt's Conductor modes section covers it/)
+  assert.match(await read('README.md'), /`prompts\/review\/conductor\.md`/)
+  for (const other of ['review-local', 'review-stack', 'review-dependabot', 'review-dependabot-sweep', 'tandem', 'no-post', 'check-comments']) {
+    const text = await read(`prompts/review/${other}.md`)
+    for (const flag of ['--reviewer=', '--consolidate=', '--post-checked=']) assert.ok(!text.includes(flag), `${other} ${flag}`)
+  }
+})
