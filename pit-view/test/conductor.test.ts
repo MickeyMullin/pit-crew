@@ -282,6 +282,72 @@ test('a reviewer that exits on its own while a process it started lives on in it
   assert.equal((await done)[0]!.state, 'succeeded')
 })
 
+test('a group that outlives the bound is never a success: a child that exits 0 while a process in its group survives every SIGKILL ends its attempt as failed, unjudged, and no fallback starts while that group is there', async () => {
+  const w = world()
+  const judged: string[] = []
+  const deps = { ...w.deps, spawn: (launch: FakeLaunch): Child => {
+    const child = w.deps.spawn(launch)
+    if (launch.name !== 'one') return child
+    // the child exits 0 on its own, and its group never goes, whatever it is sent
+    return { exited: child.exited, alive: () => true, kill: (signal) => w.kills.push({ name: launch.name, signal }) } as Child
+  }, judge: async (launch: FakeLaunch, exit: ChildExit): Promise<Judged> => {
+    judged.push(launch.name)
+    return w.deps.judge(launch, exit)
+  } }
+  let answered = false
+  const done = runStep([run('reviewer-1', 1, healthy('one', minute), healthy('fallback', minute))], deps).then((outcomes) => {
+    answered = true
+    return outcomes
+  })
+  await w.pass(minute)
+  await fine(w.time, 41_000)
+  assert.equal(answered, true)
+  const [outcome] = await done
+  assert.equal(outcome!.state, 'missing')
+  assert.deepEqual(outcome!.attempts.map((attempt) => [attempt.end, attempt.detail]), [['failed', 'its process group was still there 30 seconds after SIGKILL']])
+  assert.deepEqual(judged, [], 'an exit whose group outlived the bound is not judged')
+  assert.deepEqual(w.spawned, ['one'], 'no fallback while that group is there')
+  assert.ok(w.kills.filter((kill) => kill.signal === 'SIGKILL').length >= 2, 'SIGKILL was sent again while the group remained')
+  const ended = w.events.find((event) => event.kind === 'ended')
+  assert.deepEqual(ended, { kind: 'ended', key: 'reviewer-1', slot: 1, attempt: 1, end: 'failed', detail: 'its process group was still there 30 seconds after SIGKILL' })
+})
+
+test('a timed-out attempt whose group outlives the bound ends as failed too, its timeout still said', async () => {
+  const w = world()
+  const deps = { ...w.deps, spawn: (launch: FakeLaunch): Child => {
+    const child = w.deps.spawn(launch)
+    return { exited: child.exited, alive: () => true, kill: (signal) => w.kills.push({ name: launch.name, signal }) } as Child
+  } }
+  const done = runStep([run('reviewer-1', 1, { name: 'endless', exitAfterMs: null, grows: true, valid: true })], deps)
+  await w.pass(30 * minute)
+  await fine(w.time, 41_000)
+  const [outcome] = await done
+  assert.deepEqual(outcome!.attempts.map((attempt) => [attempt.end, attempt.detail]), [['failed', 'ran past 30 minutes; its process group was still there 30 seconds after SIGKILL']])
+})
+
+test('a status check is told whether its attempt has settled, and is told at once when it does, so a check out when its attempt ends can start nothing', async () => {
+  const w = world()
+  const seen: { before: boolean, after: boolean | null }[] = []
+  let ended = false
+  const deps = { ...w.deps, statusCheck: (_checked: StepRun<FakeLaunch>, _launch: FakeLaunch, watch?: { settled: () => boolean, ended: Promise<void> }): Promise<string> => {
+    const entry: { before: boolean, after: boolean | null } = { before: watch?.settled() ?? true, after: null }
+    seen.push(entry)
+    void watch?.ended.then(() => {
+      ended = true
+      entry.after = watch.settled()
+    })
+    return new Promise<string>(() => {})
+  } }
+  const quiet: FakeLaunch = { name: 'quiet', exitAfterMs: 6 * minute, grows: false, valid: true }
+  const done = runStep([run('reviewer-1', 1, quiet)], deps)
+  await w.pass(5 * minute)
+  assert.deepEqual(seen, [{ before: false, after: null }], 'the check started while its attempt ran')
+  await w.pass(2 * minute)
+  await done
+  assert.equal(ended, true, 'the check was told its attempt ended')
+  assert.deepEqual(seen, [{ before: false, after: true }])
+})
+
 test('a reviewer whose model is unavailable never spawns and goes straight to the fallback', async () => {
   const w = world()
   const done = runStep([run('reviewer-2', 2, null, healthy('fallback', minute), 'gone-model is no longer in the registry')], w.deps)

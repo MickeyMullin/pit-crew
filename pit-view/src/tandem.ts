@@ -3,7 +3,7 @@ import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Clock, Config } from './config.ts'
 import { endGroup, runStep } from './conductor.ts'
-import type { AttemptEnd, AttemptRecord, Child, ChildExit, ConductorDeps, ConductorEvent, ConductorSettings, Judged, RunOutcome, StepRun } from './conductor.ts'
+import type { AttemptEnd, AttemptRecord, AttemptWatch, Child, ChildExit, ConductorDeps, ConductorEvent, ConductorSettings, Judged, RunOutcome, StepRun } from './conductor.ts'
 import type { ModelEntry, ModelRunner } from './models.ts'
 import { namesInText, normalizeForScan } from './models.ts'
 import { parseResult } from './launcher.ts'
@@ -509,6 +509,10 @@ export type TandemDeps = {
   // the CPU time, in seconds, of every process in a child's process group, or null when it cannot be read; the watcher counts a rise as the child working
   cpuTime: (pgid: number) => Promise<number | null>
   log: (line: string) => void
+  // whether the conductor is stopping or on its way out, from which point no status check starts; absent, it never is
+  halted?: () => boolean
+  // hands every status check, from its start, to the conductor, whose way out waits for each before it reaps
+  track?: (check: Promise<unknown>) => void
 }
 
 // why a child's exit is not a clean one, or null for exit code 0 with no signal: a part succeeds only on a clean exit and a valid output both, so a draft or a result left behind by a process that failed or was killed is not used
@@ -634,6 +638,48 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
 
   const nameOf = (run: StepRun<ChildLaunch>): string => run.role === 'reviewer' ? `Reviewer ${run.slot}` : run.role === 'consolidator' ? 'The consolidator' : 'The post'
   const checks = new Map<string, number>()
+  // why a status check may not start now, or null when it may: its attempt has settled, or the conductor is stopping or on its way out. It is asked before the check's first wait, after each of its waits, and just before it spawns, so a check whose part ended meanwhile starts nothing
+  const checkBarred = (watch: AttemptWatch): string | null => watch.settled() ? 'unknown: the part ended before its status check started' : deps.halted?.() === true ? 'unknown: the run is ending, so no status check starts' : null
+  const statusCheck = async (run: StepRun<ChildLaunch>, launch: ChildLaunch, watch: AttemptWatch): Promise<string> => {
+    let barred = checkBarred(watch)
+    if (barred !== null) return barred
+    const key = `${run.slot}-${run.key.endsWith('fallback') ? 2 : 1}`
+    const count = (checks.get(key) ?? 0) + 1
+    checks.set(key, count)
+    const dir = join(plan.runDir, 'status', `${run.slot}-${launch === run.first.launch ? 1 : 2}-${count}`)
+    const stream = ((await fs.read(join(launch.dir, 'stream.jsonl'))) ?? '').slice(-3000)
+    barred = checkBarred(watch)
+    if (barred !== null) return barred
+    const tail = stream + ((await fs.read(join(launch.dir, 'stderr.log'))) ?? '').slice(-1000)
+    barred = checkBarred(watch)
+    if (barred !== null) return barred
+    const question = [
+      'You are checking on another agent run that has written no output for several minutes. You only read; you change nothing, run nothing, and post nothing.',
+      'Below is the end of its output. Answer with exactly one line that starts with one word: working (it is still doing something that takes time), stuck (it has stopped making progress or is waiting on something that will not come), or asking (it is waiting for an answer from a person). After the word, a colon and a few words saying why.',
+      'Answer working, stuck, or asking, and nothing else.',
+      '',
+      tail === '' ? '(it has written no output at all)' : tail,
+    ].join('\n')
+    const child: ChildLaunch = { ...plan.statusCheck, label: `Status check of ${nameOf(run)}`, dir, stdin: question, files: [] }
+    await fs.mkdir(dir)
+    // the last ask, with nothing awaited between it and the spawn
+    barred = checkBarred(watch)
+    if (barred !== null) return barred
+    const spawned = deps.spawn(child)
+    let exited = false
+    const ended = spawned.exited.then(() => {
+      exited = true
+    })
+    // the check is short: one that has not answered in two minutes is ended as a timed-out attempt is, and answers nothing, and one whose attempt settles meanwhile is ended at once, since its answer would be acted on by nothing. Either way its answer is read only once its process group is gone, whatever its process left in it included
+    let bound: unknown = null
+    await Promise.race([ended, watch.ended, new Promise<void>((resolveBound) => {
+      bound = deps.timers.set(() => resolveBound(), 2 * 60_000)
+    })])
+    deps.timers.clear(bound)
+    await endGroup(spawned, () => exited, deps.timers, plan.settings.killGraceMs)
+    const answer = ((await fs.read(join(dir, 'stream.jsonl'))) ?? '').split('\n').map((line) => line.trim()).find((line) => line !== '') ?? 'unknown: the status check gave no answer'
+    return clip(scrubbed(answer))
+  }
   const conductorDeps = (step: StepName, judge: (launch: ChildLaunch, exit: ChildExit) => Promise<Judged>): ConductorDeps<ChildLaunch> => ({
     clock: deps.clock,
     timers: deps.timers,
@@ -645,35 +691,10 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
       return `${sizes.reduce((sum, size) => sum + size, 0)}:${cpu ?? '-'}`
     },
     judge,
-    statusCheck: async (run, launch) => {
-      const key = `${run.slot}-${run.key.endsWith('fallback') ? 2 : 1}`
-      const count = (checks.get(key) ?? 0) + 1
-      checks.set(key, count)
-      const dir = join(plan.runDir, 'status', `${run.slot}-${launch === run.first.launch ? 1 : 2}-${count}`)
-      const tail = ((await fs.read(join(launch.dir, 'stream.jsonl'))) ?? '').slice(-3000) + ((await fs.read(join(launch.dir, 'stderr.log'))) ?? '').slice(-1000)
-      const question = [
-        'You are checking on another agent run that has written no output for several minutes. You only read; you change nothing, run nothing, and post nothing.',
-        'Below is the end of its output. Answer with exactly one line that starts with one word: working (it is still doing something that takes time), stuck (it has stopped making progress or is waiting on something that will not come), or asking (it is waiting for an answer from a person). After the word, a colon and a few words saying why.',
-        'Answer working, stuck, or asking, and nothing else.',
-        '',
-        tail === '' ? '(it has written no output at all)' : tail,
-      ].join('\n')
-      const child: ChildLaunch = { ...plan.statusCheck, label: `Status check of ${nameOf(run)}`, dir, stdin: question, files: [] }
-      await fs.mkdir(dir)
-      const spawned = deps.spawn(child)
-      let exited = false
-      const ended = spawned.exited.then(() => {
-        exited = true
-      })
-      // the check is short: one that has not answered in two minutes is ended as a timed-out attempt is, and answers nothing. Either way its answer is read only once its process group is gone, whatever its process left in it included
-      let bound: unknown = null
-      await Promise.race([ended, new Promise<void>((resolveBound) => {
-        bound = deps.timers.set(() => resolveBound(), 2 * 60_000)
-      })])
-      deps.timers.clear(bound)
-      await endGroup(spawned, () => exited, deps.timers, plan.settings.killGraceMs)
-      const answer = ((await fs.read(join(dir, 'stream.jsonl'))) ?? '').split('\n').map((line) => line.trim()).find((line) => line !== '') ?? 'unknown: the status check gave no answer'
-      return clip(scrubbed(answer))
+    statusCheck: (run, launch, watch) => {
+      const check = statusCheck(run, launch, watch)
+      deps.track?.(check)
+      return check
     },
     onEvent: (seen: ConductorEvent) => {
       const name = seen.key === 'consolidator' ? 'The consolidator' : seen.key === 'poster' ? 'The post' : `Reviewer ${seen.slot}`

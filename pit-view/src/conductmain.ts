@@ -20,7 +20,7 @@ export { stopGroups } from './conductor.ts'
 export type { GroupOps } from './conductor.ts'
 
 // a child spawned detached in a group of its own, its output in its folder; Kill signals the whole group, so whatever it started goes with it, and alive says whether any process of the group is left, the child or anything it started. live holds every group the job has started and that may still have a process in it: a group stays in it after its leader exits while anything it started is left, so Stop and the conductor's way out reach that too, and leaves it once the group is seen gone
-// stopping says whether Stop has been received: from then on nothing new is started, no fallback, no status check, no consolidator, and no post, so the throw reads to the watcher as a child that could not start
+// stopping says whether Stop has been received or the conductor's way out has begun: from then on nothing new is started, no fallback, no status check, no consolidator, and no post, so the throw reads to the watcher as a child that could not start
 export const childSpawner = (spawn: Spawn, fs: TandemFs, signal: (pid: number, name: 'SIGTERM' | 'SIGKILL') => void, live: Set<number>, readEveryMs = streamReadMs, alive: (pgid: number) => boolean = () => false, stopping: () => boolean = () => false) => (launch: ChildLaunch): Child => {
   if (stopping()) throw new Error('the run is stopping, so nothing new starts')
   const held = launch.runner === 'claude' && launch.role !== 'statusCheck'
@@ -95,14 +95,54 @@ export const gitTextAt = (cwd: string, commit: string) => (path: string): Promis
   execFile('git', ['-C', cwd, 'cat-file', 'blob', `${commit}:${path}`], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => resolveAt(error === null ? stdout : null))
 })
 
-// the conductor's way out, however its job ended: the job's end, then Stop's ending over every group the job ever started, read from the live set as it stands then and never a copy taken earlier, so no child it started outlives it. Groups still there at the bound are handed to report, and a job's error still reaches the caller once the groups are gone
-export const runThenReap = async <T>(job: () => Promise<T>, groups: Iterable<number>, ops: GroupOps, report: (left: number[]) => void): Promise<T> => {
+// the status checks the job has started and that have not finished: the job hands each one in as it starts (track), and once the way out has closed the list (close), no new check starts (closed) and settled answers when every check on it has finished
+export type CheckTracker = { track: (check: Promise<unknown>) => void, closed: () => boolean, close: () => void, settled: () => Promise<void> }
+export const checkTracker = (): CheckTracker => {
+  const pending = new Set<Promise<void>>()
+  let shut = false
+  return {
+    track: (check) => {
+      const held: Promise<void> = check.then(() => {}, () => {}).finally(() => {
+        pending.delete(held)
+      })
+      pending.add(held)
+    },
+    closed: () => shut,
+    close: () => {
+      shut = true
+    },
+    settled: async () => {
+      while (pending.size > 0) await Promise.allSettled([...pending])
+    },
+  }
+}
+
+// the conductor's way out, however its job ended: the job's end; then the status check list closed, so no new check starts, and every check still out awaited; then Stop's ending over every group the job ever started, read from the live set as it stands then and never a copy taken earlier, so no child it started, a status check's included, outlives it. Groups still there at the bound are handed to report, which is awaited, and a job's error still reaches the caller once the groups are gone
+export const runThenReap = async <T>(job: () => Promise<T>, groups: Iterable<number>, ops: GroupOps, report: (left: number[]) => unknown, checks: CheckTracker = checkTracker()): Promise<T> => {
   try {
     return await job()
   } finally {
+    checks.close()
+    await checks.settled()
     const left = await stopGroups(groups, ops)
-    if (left.length > 0) report(left)
+    if (left.length > 0) await report(left)
   }
+}
+
+// groups the conductor could not end, added to the error of the run's result.json, after any error already there, so the run's own record says so and not only stderr.log; a result.json that is missing or cannot be read is left as it is
+export const recordGroupsLeft = async (fs: TandemFs, runDir: string, left: readonly number[]): Promise<void> => {
+  const path = join(runDir, 'result.json')
+  const text = await fs.read(path)
+  if (text === null) return
+  let result: Record<string, unknown>
+  try {
+    result = JSON.parse(text) as Record<string, unknown>
+  } catch {
+    return
+  }
+  const said = `groupsLeft: ${left.length} child group${left.length === 1 ? ' was' : 's were'} still running ${Math.round(stopBoundMs / 1000)} seconds after SIGKILL when the conductor exited`
+  const error = typeof result.error === 'string' && result.error !== '' ? `${result.error}; ${said}` : said
+  await fs.write(path, `${JSON.stringify({ ...result, error }, null, 2)}\n`)
 }
 
 // whether any process of a group is left, asked with signal 0, which sends nothing; a group the conductor may not signal still counts as there
@@ -170,15 +210,22 @@ const main = async (): Promise<number> => {
   }
   const groupOps: GroupOps = { signal, alive: groupAlive, sleep: (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)) }
   const failedToStop = (left: number[]): void => console.error(`conductor: failed to stop ${left.length} child group${left.length === 1 ? '' : 's'}: still running ${Math.round(stopBoundMs / 1000)} seconds after SIGKILL`)
-  // a Stop reaches the conductor first: from then on it starts nothing new, and it signals every child's group and does not exit until each is gone, sending SIGKILL to any that outlives the grace and again every second, up to its bound, so no reviewer it started outlives the run or its slot. While it waits it is alive, so the launcher's own escalation still finds its children among its descendants; a group still there at the bound is written to stderr.log as a failure
+  // a group still there when the conductor exits is written to stderr.log and to the run's result.json both
+  const groupsLeft = async (left: number[]): Promise<void> => {
+    failedToStop(left)
+    await recordGroupsLeft(systemTandemFs, runDir, left)
+  }
+  // a Stop reaches the conductor first: from then on it starts nothing new, and it signals every child's group and does not exit until each is gone, sending SIGKILL to any that outlives the grace and again every second, up to its bound, so no reviewer it started outlives the run or its slot. While it waits it is alive, so the launcher's own escalation still finds its children among its descendants; a group still there at the bound is written to stderr.log as a failure, and to the run's result.json when that is there
   let stopping = false
   let stopped: Promise<void> | null = null
+  // every status check the job starts, which the way out closes and waits for before it reaps
+  const checks = checkTracker()
   const ending = (name: 'SIGTERM' | 'SIGINT'): void => {
     if (stopping) return
     stopping = true
     console.log(`conductor: ${name}: stopping every child`)
-    stopped = stopGroups(live, groupOps).then((left) => {
-      if (left.length > 0) failedToStop(left)
+    stopped = stopGroups(live, groupOps).then(async (left) => {
+      if (left.length > 0) await groupsLeft(left)
       process.exit(name === 'SIGTERM' ? 143 : 130)
     })
   }
@@ -186,16 +233,18 @@ const main = async (): Promise<number> => {
   process.on('SIGINT', () => ending('SIGINT'))
   // the launcher passes --no-post when its spawn gate took the run's leave to post away after the plan was written
   const posting = plan.posting && !process.argv.slice(3).includes('--no-post')
-  // the job, then, before the conductor exits for any reason, the same ending over every group it ever started; after a Stop, Stop's own ending above runs as well
+  // the job, then, before the conductor exits for any reason, its status checks closed and awaited, and then the same ending over every group it ever started; after a Stop, Stop's own ending above runs as well
   const end = await runThenReap(() => runTandem({ ...plan, posting }, {
     clock: { now: () => Date.now() },
     timers: systemTimers,
     fs: systemTandemFs,
-    spawn: childSpawner(systemSpawn, systemTandemFs, signal, live, streamReadMs, groupAlive, () => stopping),
+    spawn: childSpawner(systemSpawn, systemTandemFs, signal, live, streamReadMs, groupAlive, () => stopping || checks.closed()),
     textAt: gitTextAt(plan.consolidator.cwd, plan.commit),
     cpuTime: groupCpuTime(systemExec),
     log: (line) => console.log(`conductor: ${line}`),
-  }), live, groupOps, failedToStop)
+    halted: () => stopping || checks.closed(),
+    track: checks.track,
+  }), live, groupOps, groupsLeft, checks)
   console.log(`conductor: ended ${end.status}`)
   // after a Stop, the exit is Stop's, with its code, once its own ending is done
   if (stopped !== null) await stopped

@@ -43,6 +43,9 @@ export type ConductorEvent =
   | { kind: 'statusChecked', key: string, slot: number, attempt: number, answer: StatusAnswer, line: string }
   | { kind: 'ended', key: string, slot: number, attempt: number, end: AttemptEnd, detail: string | null }
 
+// what a status check may know of its attempt: whether its end has been decided, and a promise that resolves the moment it is
+export type AttemptWatch = { settled: () => boolean, ended: Promise<void> }
+
 export type ConductorSettings = {
   // how often the watcher wakes to read each child's activity
   wakeMs: number
@@ -62,8 +65,8 @@ export type ConductorDeps<L> = {
   activity: (launch: L, child: Child) => Promise<number | string>
   // whether what the ended child left is usable
   judge: (launch: L, exit: ChildExit) => Promise<Judged>
-  // the status check for a stalled child: one line, starting with working, stuck, or asking
-  statusCheck: (run: StepRun<L>, launch: L) => Promise<string>
+  // the status check for a stalled child: one line, starting with working, stuck, or asking. It is handed its attempt's watch, so it can ask, after each of its own waits and just before it spawns anything, whether the attempt has settled, and learn at once when it does
+  statusCheck: (run: StepRun<L>, launch: L, watch: AttemptWatch) => Promise<string>
   onEvent: (event: ConductorEvent) => void
   settings: ConductorSettings
 }
@@ -118,7 +121,7 @@ export const statusAnswerOf = (line: string): StatusAnswer => {
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
-// one attempt from spawn to end: the child's own exit judged by the caller, the timeout, or a stall the status check calls stuck or asking. The watcher wakes on its interval and never overlaps one wake with the next. A status check runs beside the wakes rather than inside one, so the timeout is still decided on schedule while a check is out, and the stall window counts from the spawn, against a reading taken then. However the attempt ends, it is answered only once the child's process group is gone (endGroup): a child the watcher gives up on is sent SIGTERM and then SIGKILL as Stop sends them, and whatever a child that exited on its own left in its group is ended before the child is judged. A group still there at the bound is said in the detail, and left says so to the run
+// one attempt from spawn to end: the child's own exit judged by the caller, the timeout, or a stall the status check calls stuck or asking. The watcher wakes on its interval and never overlaps one wake with the next. A status check runs beside the wakes rather than inside one, so the timeout is still decided on schedule while a check is out, and the stall window counts from the spawn, against a reading taken then. However the attempt ends, it is answered only once the child's process group is gone (endGroup): a child the watcher gives up on is sent SIGTERM and then SIGKILL as Stop sends them, and whatever a child that exited on its own left in its group is ended before the child is judged. A group still there at the bound ends the attempt as failed, whatever the child's own exit was and unjudged, so it is never a success; it is said in the detail, and left says so to the run
 const attemptOnce = <L>(run: StepRun<L>, launch: L, attempt: number, fallback: boolean, deps: ConductorDeps<L>): Promise<{ end: AttemptEnd, detail: string | null, startedAt: string, left: boolean }> => {
   const { clock, timers, settings } = deps
   const startedAt = new Date(clock.now()).toISOString()
@@ -136,6 +139,10 @@ const attemptOnce = <L>(run: StepRun<L>, launch: L, attempt: number, fallback: b
     let seen: number | string | null = null
     // the attempt's end has been decided: from then on nothing else ends it, and it is answered once its group is gone
     let settled = false
+    let markSettled: () => void = () => {}
+    const watch: AttemptWatch = { settled: () => settled, ended: new Promise<void>((resolveSettled) => {
+      markSettled = resolveSettled
+    }) }
     let wake: unknown = null
     let exited = false
     // a status check that is out: no second one starts until it answers, and the wakes go on meanwhile
@@ -147,16 +154,19 @@ const attemptOnce = <L>(run: StepRun<L>, launch: L, attempt: number, fallback: b
     const settle = (): boolean => {
       if (settled) return false
       settled = true
+      markSettled()
       if (wake !== null) timers.clear(wake)
       wake = null
       return true
     }
     // ends the child's group, or what is left of it, and says why not when it outlived the bound
     const reap = async (): Promise<string | null> => (await endGroup(child, () => exited, timers, settings.killGraceMs)) ? null : `its process group was still there ${Math.round(stopBoundMs / 1000)} seconds after SIGKILL`
+    // a group that outlived the bound makes the attempt failed, however it ended otherwise: it is never a success
     const finish = (end: AttemptEnd, detail: string | null, left: string | null): void => {
       const said = left === null ? detail : detail === null ? left : `${detail}; ${left}`
-      deps.onEvent({ kind: 'ended', ...ids, end, detail: said })
-      resolveAttempt({ end, detail: said, startedAt, left: left !== null })
+      const ended = left === null ? end : 'failed'
+      deps.onEvent({ kind: 'ended', ...ids, end: ended, detail: said })
+      resolveAttempt({ end: ended, detail: said, startedAt, left: left !== null })
     }
     // ends a child the watcher gave up on
     const stop = (end: AttemptEnd, detail: string | null): void => {
@@ -167,14 +177,19 @@ const attemptOnce = <L>(run: StepRun<L>, launch: L, attempt: number, fallback: b
       exited = true
       if (!settle()) return
       const left = await reap()
+      // an exit whose group is still there is not judged: whatever it left behind, the attempt has failed
+      if (left !== null) {
+        finish('failed', null, left)
+        return
+      }
       const judged = await deps.judge(launch, exit).catch((error: unknown): Judged => ({ ok: false, end: 'failed', detail: `cannot read its end: ${messageOf(error)}` }))
       finish(judged.ok ? 'succeeded' : judged.end, judged.ok ? null : judged.detail, left)
     })
-    // the status check of a stall, beside the wakes: its answer is acted on when it comes, unless the attempt has ended by then
+    // the status check of a stall, beside the wakes: its answer is acted on when it comes, unless the attempt has ended by then, and it is handed the attempt's watch, so it starts nothing once the attempt has settled
     const check = (): void => {
       checking = true
       deps.onEvent({ kind: 'stalled', ...ids })
-      void deps.statusCheck(run, launch).catch((error: unknown) => `unknown: the status check failed: ${messageOf(error)}`).then((line) => {
+      void deps.statusCheck(run, launch, watch).catch((error: unknown) => `unknown: the status check failed: ${messageOf(error)}`).then((line) => {
         checking = false
         if (settled) return
         const answer = statusAnswerOf(line)

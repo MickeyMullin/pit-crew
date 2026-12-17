@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import { builtInRegistry, namesInText } from '../src/models.ts'
 import { runTandem, systemTandemFs } from '../src/tandem.ts'
 import * as tandemModule from '../src/tandem.ts'
-import type { ChildLaunch, TandemPlan } from '../src/tandem.ts'
+import type { ChildLaunch, TandemFs, TandemPlan } from '../src/tandem.ts'
 import type { Child, ChildExit } from '../src/conductor.ts'
 import { fakeTime, tempDir } from './helpers.ts'
 
@@ -914,5 +914,140 @@ test('the fake clock moves only while the job waits on it: file work that takes 
     assert.ok(notes.includes('Reviewer 2 stalled; status check: working: reading the diff'), notes.join(' | '))
   } finally {
     await stalled.cleanup()
+  }
+})
+
+// a spawn whose children of one label exit as they behave, while a process each leaves in its group survives every signal
+const undying = (spawn: (launch: ChildLaunch) => Child, label: string, signals: string[]) => (launch: ChildLaunch): Child => {
+  const child = spawn(launch)
+  if (launch.label !== label) return child
+  return { exited: child.exited, pid: child.pid, alive: () => true, kill: (signal) => {
+    signals.push(signal)
+  } } as Child
+}
+
+test('a reviewer that exits 0 with a valid draft while its group outlives every SIGKILL has failed: no fallback starts while that group is there, the reviewer is missing, and the review is degraded, so nothing posts', async () => {
+  const w = await world(healthy(), 2, { posting: true })
+  try {
+    const signals: string[] = []
+    const end = await w.settle(runTandem(w.plan, { ...w.deps, spawn: undying(w.deps.spawn, 'Reviewer 2', signals) }))
+    assert.equal(end.status, 'done')
+    assert.ok(signals.includes('SIGTERM') && signals.includes('SIGKILL'), signals.join(' '))
+    assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Consolidator'])
+    const conductor = await w.json('conductor.json')
+    assert.equal(conductor.degraded, true)
+    const roles = conductor.roles as { role: string, slot: number | null, outcome: string, detail: string | null }[]
+    assert.deepEqual(roles.filter((role) => role.slot === 2).map((role) => [role.outcome, role.detail]), [['failed', 'its process group was still there 30 seconds after SIGKILL']])
+    const result = await w.json('result.json')
+    assert.equal(result.posted, null)
+    assert.equal(result.notPostedReason, 'degraded')
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a consolidator that exits 0 with its report, record, and result while its group outlives every SIGKILL has failed: the run fails with its reason, and no post is started', async () => {
+  const w = await world(healthy(), 2, { posting: true })
+  try {
+    const signals: string[] = []
+    const end = await w.settle(runTandem(w.plan, { ...w.deps, spawn: undying(w.deps.spawn, 'Consolidator', signals) }))
+    assert.equal(end.status, 'failed')
+    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    const result = await w.json('result.json')
+    assert.equal(result.posted, null)
+    assert.match(String(result.error), /^consolidationFailed: it failed \(its process group was still there 30 seconds after SIGKILL\)$/)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a post that exits 0 with a posted result while its group outlives every SIGKILL is no success: the run says the post did not finish, never that it posted', async () => {
+  const w = await world(healthy(), 2, { posting: true })
+  try {
+    const signals: string[] = []
+    const end = await w.settle(runTandem(w.plan, { ...w.deps, spawn: undying(w.deps.spawn, 'Poster', signals) }))
+    assert.equal(end.status, 'done')
+    const result = await w.json('result.json')
+    assert.equal(result.posted, null)
+    assert.equal(result.notPostedReason, 'ghFailed')
+    assert.match(String(result.error), /^the post did not finish: .*its process group was still there 30 seconds after SIGKILL/)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+// holds every mkdir of a status check's folder until release; the held operation is not the job's tracked work, so the fake clock still moves while it waits
+const heldStatusDirs = (fs: TandemFs) => {
+  let release: () => void = () => {}
+  const gate = new Promise<void>((open) => {
+    release = open
+  })
+  const held: string[] = []
+  return { held, release: () => release(), fs: { ...fs, mkdir: (path: string): Promise<void> => {
+    if (!path.includes('/status/')) return fs.mkdir(path)
+    held.push(path)
+    return gate.then(() => fs.mkdir(path))
+  } } }
+}
+
+test('a status check whose folder is still being made when its reviewer exits never spawns, even once the folder is made', async () => {
+  const quiet: Behavior = { exitAfterMs: 6 * minute, grows: false, files: { 'draft.md': draftText([]) } }
+  const w = await world(healthy({ 'Reviewer 2': quiet }))
+  try {
+    const gate = heldStatusDirs(w.deps.fs)
+    const done = runTandem(w.plan, { ...w.deps, fs: gate.fs })
+    assert.ok(await w.runUntil(() => gate.held.length > 0, 10 * minute), 'the status check reached its folder')
+    assert.ok(await w.runUntil(() => w.spawned.some((child) => child.role === 'consolidator'), 10 * minute), 'the reviewer exited and the job went on')
+    gate.release()
+    assert.equal((await w.settle(done)).status, 'done')
+    await w.runUntil(() => false, 0)
+    assert.deepEqual(w.spawned.filter((child) => child.role === 'statusCheck').map((child) => child.label), [])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a status check of the post whose folder is still being made when the post exits never spawns, even once the folder is made', async () => {
+  const quietPost: Behavior = { exitAfterMs: 6 * minute, grows: false, files: { 'result.json': reviewResult({ posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/101' }, notPostedReason: null, ci: 'green' }) } }
+  const w = await world(healthy({ 'Poster': quietPost }), 2, { posting: true })
+  try {
+    const gate = heldStatusDirs(w.deps.fs)
+    const done = runTandem(w.plan, { ...w.deps, fs: gate.fs })
+    assert.ok(await w.runUntil(() => gate.held.length > 0, 30 * minute), 'the status check reached its folder')
+    let returned = false
+    void done.then(() => {
+      returned = true
+    })
+    assert.ok(await w.runUntil(() => returned, 10 * minute), 'the post exited and the job ended')
+    gate.release()
+    await w.runUntil(() => false, 0)
+    assert.equal((await done).status, 'done')
+    assert.equal((await w.json('result.json')).notPostedReason, null)
+    assert.deepEqual(w.spawned.filter((child) => child.role === 'statusCheck').map((child) => child.label), [])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a status check asks whether the conductor is ending before it spawns, and hands itself to the conductor to be awaited on its way out', async () => {
+  const quiet: Behavior = { exitAfterMs: 7 * minute, grows: false, files: { 'draft.md': draftText([]) } }
+  const w = await world(healthy({ 'Reviewer 2': quiet }))
+  try {
+    const gate = heldStatusDirs(w.deps.fs)
+    let halted = false
+    const tracked: Promise<unknown>[] = []
+    const done = runTandem(w.plan, { ...w.deps, fs: gate.fs, halted: () => halted, track: (check: Promise<unknown>) => {
+      tracked.push(check)
+    } } as typeof w.deps)
+    assert.ok(await w.runUntil(() => gate.held.length > 0, 10 * minute), 'the status check reached its folder')
+    assert.equal(tracked.length, 1, 'the check was handed to the conductor')
+    // the conductor begins its way out while the check is still making its folder
+    halted = true
+    gate.release()
+    await w.runUntil(() => false, 0)
+    assert.deepEqual(w.spawned.filter((child) => child.role === 'statusCheck'), [])
+    await w.settle(done)
+  } finally {
+    await w.cleanup()
   }
 })

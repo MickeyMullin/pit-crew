@@ -347,3 +347,82 @@ test('the conductor process runs its job through that reaping, over the live set
   assert.match(source, /runThenReap\(\(\) => runTandem\(/)
   assert.match(source, /\}\), live, groupOps,/)
 })
+
+test('the conductor\'s way out first refuses any new status check, then waits for every check still out, and only then reaps, from the live set as it stands then, a group such a check spawned', async () => {
+  const runThenReap = part<typeof conductmain.runThenReap>('runThenReap')
+  const checkTracker = part<typeof conductmain.checkTracker>('checkTracker')
+  const checks = checkTracker()
+  const live = new Set<number>()
+  const alive = new Set<number>()
+  const sent: [number, string][] = []
+  const ops = {
+    signal: (pgid: number, name: 'SIGTERM' | 'SIGKILL') => {
+      sent.push([pgid, name])
+      alive.delete(pgid)
+    },
+    alive: (pgid: number) => alive.has(pgid),
+    sleep: async () => {},
+  }
+  let release: () => void = () => {}
+  const gate = new Promise<void>((open) => {
+    release = open
+  })
+  // a check the job started that is still out when the job ends: it spawned group 71 before the way out began, and that group joins the live set only as the check answers
+  checks.track(gate.then(() => {
+    live.add(71)
+    alive.add(71)
+  }))
+  assert.equal(checks.closed(), false)
+  let returned = false
+  const out = runThenReap(async () => 'ended done', live, ops, () => {}, checks).then((value) => {
+    returned = true
+    return value
+  })
+  await wait(20)
+  assert.equal(checks.closed(), true, 'no new check starts once the way out has begun')
+  assert.equal(returned, false, 'the way out waits for the check still out')
+  assert.deepEqual(sent, [], 'nothing is reaped while a check is out')
+  release()
+  assert.equal(await out, 'ended done')
+  assert.deepEqual(sent, [[71, 'SIGTERM']], 'the group the check spawned was reaped')
+})
+
+test('groups the conductor leaves behind are recorded in the run\'s result.json, not only in stderr.log', async () => {
+  const runThenReap = part<typeof conductmain.runThenReap>('runThenReap')
+  const recordGroupsLeft = part<typeof conductmain.recordGroupsLeft>('recordGroupsLeft')
+  const { dir, cleanup } = await tempDir()
+  try {
+    await writeFile(join(dir, 'result.json'), `${JSON.stringify({ schema: 'pit-crew/review-result@1', status: 'done', error: null, posted: null })}\n`)
+    const live = new Set([81, 82])
+    const reported: number[][] = []
+    // the way out awaits its report, so the record is written before the conductor exits
+    await runThenReap(async () => 0, live, { signal: () => {}, alive: () => true, sleep: async () => {} }, async (left) => {
+      await recordGroupsLeft(systemTandemFs, dir, left)
+      reported.push(left)
+    })
+    assert.deepEqual(reported, [[81, 82]])
+    const result = JSON.parse(await readFile(join(dir, 'result.json'), 'utf8')) as Record<string, unknown>
+    assert.equal(result.status, 'done')
+    assert.equal(result.error, 'groupsLeft: 2 child groups were still running 30 seconds after SIGKILL when the conductor exited')
+    // an error already there is kept, with the groups after it
+    await writeFile(join(dir, 'result.json'), `${JSON.stringify({ schema: 'pit-crew/review-result@1', status: 'failed', error: 'consolidationFailed: it failed' })}\n`)
+    await recordGroupsLeft(systemTandemFs, dir, [83])
+    assert.equal((JSON.parse(await readFile(join(dir, 'result.json'), 'utf8')) as Record<string, unknown>).error, 'consolidationFailed: it failed; groupsLeft: 1 child group was still running 30 seconds after SIGKILL when the conductor exited')
+  } finally {
+    await cleanup()
+  }
+})
+
+test('the conductor process records groups left in the result on its way out and on Stop', async () => {
+  const source = await readFile(join(import.meta.dirname, '..', 'src', 'conductmain.ts'), 'utf8')
+  assert.match(source, /recordGroupsLeft\(systemTandemFs, runDir, left\)/)
+  assert.match(source, /\}\), live, groupOps, groupsLeft/)
+  assert.match(source, /if \(left\.length > 0\) await groupsLeft\(left\)/)
+})
+
+test('the conductor process hands its status checks to its way out, and starts nothing once that has begun', async () => {
+  const source = await readFile(join(import.meta.dirname, '..', 'src', 'conductmain.ts'), 'utf8')
+  assert.match(source, /track: checks\.track/)
+  assert.match(source, /halted: \(\) => stopping \|\| checks\.closed\(\)/)
+  assert.match(source, /\}\), live, groupOps, groupsLeft, checks\)/)
+})
