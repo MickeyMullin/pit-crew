@@ -290,7 +290,7 @@ test('the queue is others then own then the sweep, with others in the Others\' Y
   assert.deepEqual(numbers(buildQueue(queueInput(rowsOf(drafts), { openPrs: drafts, settings: all })).items), [107, 106, 113, 109, 101, 103, 102, 120, 104, 'dependabot'])
 })
 
-test('a mixed set of re-review, requested, and new PRs queues in the order attentionOrder gives Your move: Re-review first, then the rest, each oldest last activity first, ties to the higher number', async () => {
+test('a mixed set of re-review, requested, and new PRs queues in the order attentionOrder gives Your move: Re-review first, then the rest, each oldest last activity first, and ties to the lower number', async () => {
   const rows = await fixtureRows()
   // #113 here is in Your move with Requested of you alone
   const base = byNumber(rows, 113) as OtherRow
@@ -308,9 +308,15 @@ test('a mixed set of re-review, requested, and new PRs queues in the order atten
     make(905, '2026-10-22T09:00:00Z', [requested]),
     make(906, '2026-10-25T09:00:00Z', [requested]),
   ]
-  const wanted = [901, 902, 900, 905, 906, 903, 904]
-  assert.deepEqual([...set].sort(attentionOrder).map((row) => row.number), wanted)
+  // 900 and 902, and 903 and 906, are tied on last activity, and the lower number of each pair goes first
+  const wanted = [901, 900, 902, 905, 903, 906, 904]
   for (const order of [set, [...set].reverse()]) assert.deepEqual(numbers(buildQueue(queueInput(order)).items), wanted)
+  // with the ties left out the queue is exactly what attentionOrder gives Your move
+  const untied = set.filter((row) => row.number !== 902 && row.number !== 906)
+  assert.deepEqual([...untied].sort(attentionOrder).map((row) => row.number), wanted.filter((number) => number !== 902 && number !== 906))
+  assert.deepEqual(numbers(buildQueue(queueInput([...untied].reverse())).items), [...untied].sort(attentionOrder).map((row) => row.number))
+  // the table breaks the same ties the other way, higher number first, and the queue does not follow it there
+  assert.deepEqual([...set].sort(attentionOrder).map((row) => row.number), [901, 902, 900, 905, 906, 903, 904])
 })
 
 // already reviewed at the head
