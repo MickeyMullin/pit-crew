@@ -67,8 +67,19 @@ const findingHeading = /^\*\*\[(P[0-3])\]\s+(.+?)\*\*\s*$/
 // a draft's or a report's line as the parser and every scan read it, the one normalization applied to each line before any of them looks at it: Unicode NFKC (which folds full-width letters and brackets to ASCII), every format character and every other default-ignorable one (zero-width spaces and joiners, the word joiner, the byte order mark, the soft hyphen, fillers, and the like) removed, every space separator and tab made a plain space, the line trimmed, and any leading blockquote markers removed, so no line reads one way to the parser and another to a scan
 const markerLine = (line: string): string => line.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').replace(/[\p{Zs}\t]/gu, ' ').trim().replace(/^(?:>\s*)+/, '')
 
-// a draft's or a report's text with every line as markerLine gives it, which the parser and every scan read, its sections included
-const markerText = (text: string): string => text.split('\n').map(markerLine).join('\n')
+// a ## Findings heading, as markerLine gives it, in the plural or the singular (## Finding), and the text after it on its line
+const findingsHeading = /^## Findings?(?![\p{L}\p{N}_])(.*)$/su
+
+// a ## Findings heading line as the parser and every scan read it: the heading written ## Findings, and any text after it on its line, its leading separators (a colon, a dash, and whitespace) removed, read as the section's first line below it
+const findingsHeadingLines = (line: string): string[] => {
+  const heading = findingsHeading.exec(line)
+  if (heading === null) return [line]
+  const rest = heading[1]!.replace(/^[\s:–—-]+/u, '')
+  return rest === '' ? ['## Findings'] : ['## Findings', rest]
+}
+
+// a draft's or a report's text with every line as markerLine gives it and its ## Findings heading line as findingsHeadingLines gives it, which the parser and every scan read, its sections included
+const markerText = (text: string): string => text.split('\n').map(markerLine).flatMap(findingsHeadingLines).join('\n')
 
 // a line's marker core: the line, as markerLine gives it, with its leading run of everything that is neither a letter nor a digit (Markdown punctuation, list markup, brackets of any script, symbols, and combining marks) and any numbered-list prefix (1. or 1)) removed
 const markerCore = (line: string): string => line.replace(/^(?:[^\p{L}\p{N}]|\p{Nd}+[.)])+/u, '')
@@ -80,16 +91,24 @@ const upToLastWord = (line: string): string => {
   return line.slice(0, end)
 }
 
-// the priority a line marks a finding with, and the title the line gives it, deny by default: a line, as markerLine gives it, whose marker core opens with P0 to P3, in any case, not followed by a letter, a digit, or a hyphen, whatever the rest of it looks like, or one that ends, once its trailing punctuation is removed, with such a priority set off from the title before it by punctuation (**Title** (P1), Title: P1); null for any other line, so a priority named in a sentence ("this is not a P1", "it rises to P1.") marks nothing
+// a priority as a reviewer may write it, in any case: P1, P-1, P 1, Priority 1, or Priority: 1, its digit 0 to 3 captured, and not followed by a letter, a digit, or a hyphen
+const priorityToken = 'p(?:riority)?[\\s:-]*([0-3])(?![\\p{L}\\p{N}-])'
+const priorityHead = new RegExp(`^${priorityToken}`, 'iu')
+// such a priority in square brackets or parentheses, anywhere in a line: [P1], (P1), or [Priority 1]
+const bracketedPriority = new RegExp(`[[(]\\s*${priorityToken}\\s*[\\])]`, 'iu')
+
+// the priority a line marks a finding with, and the title the line gives it, deny by default: a line, as markerLine gives it, whose marker core opens with a priority (priorityToken: P0 to P3, P-1, P 1, Priority 1, or Priority: 1, in any case), whatever the rest of it looks like, or one that ends, once its trailing punctuation is removed, with P0 to P3 set off from the title before it by punctuation (**Title** (P1), Title: P1), or one that holds a bracketed priority anywhere ([P1] or (P1), so Note: **[P1] Title** and <b>[P1]</b> Title are markers, their title the line without it); null for any other line, so a priority named in a sentence without brackets ("this is not a P1", "it rises to P1.") marks nothing
 const markerOf = (line: string): { priority: Priority, title: string } | null => {
   const core = markerCore(line)
-  const head = /^p([0-3])(?![\p{L}\p{N}-])/iu.exec(core)
-  if (head !== null) return { priority: `P${head[1]}` as Priority, title: core.slice(2) }
+  const head = priorityHead.exec(core)
+  if (head !== null) return { priority: `P${head[1]}` as Priority, title: core.slice(head[0].length) }
   const tail = upToLastWord(line)
   const end = /p([0-3])$/i.exec(tail.slice(-2))
   const before = tail.slice(0, -2).trimEnd()
-  if (end === null || before === '' || /[\p{L}\p{N}]/u.test(before.at(-1)!) || /[\p{L}\p{N}]/u.test(tail.at(-3) ?? '')) return null
-  return { priority: `P${end[1]}` as Priority, title: before }
+  if (end !== null && before !== '' && !/[\p{L}\p{N}]/u.test(before.at(-1)!) && !/[\p{L}\p{N}]/u.test(tail.at(-3) ?? '')) return { priority: `P${end[1]}` as Priority, title: before }
+  const bracketed = bracketedPriority.exec(line)
+  if (bracketed === null) return null
+  return { priority: `P${bracketed[1]}` as Priority, title: `${line.slice(0, bracketed.index)} ${line.slice(bracketed.index + bracketed[0].length)}` }
 }
 
 // a draft's or a report's findings, from the headings of its ## Findings section (**[P1] Title**, each line read as markerLine gives it) in order, up to the next ## heading: what a reviewer raised, read from its draft itself, and what the consolidated report holds
@@ -102,8 +121,8 @@ export const draftFindings = (text: string): DraftFinding[] => {
   })
 }
 
-// a line, as markerLine gives it, that only labels a priority, as the Summary's groups do (- **P1**): not a Markdown heading, and nothing but punctuation after its priority, no title of a finding
-const priorityLabel = (line: string): boolean => !line.startsWith('#') && /^p[0-3][^\p{L}\p{N}]*$/iu.test(markerCore(line))
+// a line, as markerLine gives it, that only labels a priority, as the Summary's groups do (- **P1**, or - **Priority 1**): not a Markdown heading, and nothing but punctuation after its priority, no title of a finding
+const priorityLabel = (line: string): boolean => !line.startsWith('#') && /^p(?:riority)?[\s:-]*[0-3][^\p{L}\p{N}]*$/iu.test(markerCore(line))
 
 // a title as a marker outside ## Findings is compared by: its Markdown punctuation and the separators at either end dropped, and its whitespace collapsed, in any case
 const markerKey = (text: string): string => text.replace(/[*_#`[\]()<>~|]/g, ' ').replace(/^[\s:.–—-]+|[\s:.–—-]+$/g, '').replace(/\s+/g, ' ').trim().toLowerCase()

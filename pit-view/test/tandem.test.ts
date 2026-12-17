@@ -215,6 +215,109 @@ test('deny by default, as a property: a P1 heading behind any prefix of invisibl
   assert.deepEqual(hidden, [])
 })
 
+// a reviewer's plausible drift from the draft format: each form either has its finding read or makes the draft invalid, never accepted with the finding unread
+const drift = {
+  problem: (tandem as unknown as { draftFindingsProblem: (text: string, verdict: 'clean' | 'changesRequested' | null) => string | null }).draftFindingsProblem,
+  cannotRead: (line: string): string => `its ## Findings section has a finding heading Pit View cannot read: "${line}"; a finding is written **[P1] Title**`,
+  unread: (line: string): string => `the draft has a finding heading outside its ## Findings section that Pit View did not read: "${line}"; every finding is written **[P1] Title** under ## Findings`,
+  inFindings: (line: string): string => `${draft(['P3 Typo in a log line'])}\n${line}\n\nThe sync drops rows on retry.\n`,
+  inNotes: (line: string): string => `${draft(['P3 Typo in a log line'])}\n## Notes\n\n${line}\n\nThe sync drops rows on retry.\n`,
+}
+
+test('drift: a priority spelled Priority 1, Priority: 1, P-1, or P 1, in any case, at the start of a line\'s marker core is a finding marker, the same as P1', () => {
+  for (const line of ['Priority 1 Data loss', 'Priority 1: Data loss', '**Priority 1: Data loss**', 'priority: 1 - Data loss', 'PRIORITY 1 Data loss', 'P-1 Data loss', 'p-1: Data loss', '**[P-1] Data loss**', 'P 1 Data loss', '**[P 1] Data loss**', '- p 1: Data loss']) {
+    assert.equal(drift.problem(drift.inFindings(line), null), drift.cannotRead(line), JSON.stringify(line))
+    assert.equal(drift.problem(drift.inNotes(line), null), drift.unread(line), JSON.stringify(line))
+    assert.ok(!draftAccepted(drift.inFindings(line)) && !draftAccepted(drift.inNotes(line)), JSON.stringify(line))
+  }
+  // guards: a Summary's priority label and a Summary line for a read finding in these spellings stand, and a word that only starts with p is no marker
+  const p1 = draft(['P1 Retry loop never backs off'])
+  assert.equal(drift.problem(p1.replace('- P1 Retry loop never backs off', '- **Priority 1**\n  - Retry loop never backs off (src/retry.ts)'), 'changesRequested'), null)
+  assert.equal(drift.problem(p1.replace('- P1 Retry loop never backs off', '- P-1: Retry loop never backs off'), 'changesRequested'), null)
+  assert.equal(drift.problem(drift.inFindings('Priorities 1 and 2 of the plan are unaffected.'), null), null)
+  assert.equal(drift.problem(drift.inFindings('P3-level polish is left for later.'), null), null)
+})
+
+test('drift: a bracketed priority, [P0] to [P3] or (P1), anywhere in a line makes it a finding marker, and a priority named in prose without brackets does not', () => {
+  for (const line of ['Note: **[P1] Data loss**', 'See **[P1] Data loss**', '- Note: **[P1] Data loss**', 'Finding: **[P1] Data loss**', '<b>[P1]</b> Data loss', '<b>[P1] Data loss</b>', 'The sync drops rows (P1) on retry.', 'Raised as [p0] in the last round']) {
+    assert.equal(drift.problem(drift.inFindings(line), null), drift.cannotRead(line), JSON.stringify(line))
+    assert.equal(drift.problem(drift.inNotes(line), null), drift.unread(line), JSON.stringify(line))
+    assert.ok(!draftAccepted(drift.inFindings(line)) && !draftAccepted(drift.inNotes(line)), JSON.stringify(line))
+  }
+  // guards: a priority in prose without brackets, and a citation link to a file named for a priority, stay allowed
+  assert.equal(drift.problem(drift.inFindings('This is not a P1, since the retry is idempotent.'), null), null)
+  assert.equal(drift.problem(drift.inNotes('This is not a P1; data loss would be a P0 if it shipped.'), null), null)
+  assert.equal(drift.problem(drift.inFindings('- [/src/P1.ts#L3](https://example.test/src/P1.ts#L3) (the P1 handler)'), null), null)
+})
+
+test('drift: text after the ## Findings heading on its line is read as a line of the section, and a ## Finding heading is a Findings heading', async () => {
+  const both = [{ priority: 'P1', summary: 'Data loss' }, { priority: 'P3', summary: 'Typo in a log line' }]
+  const headed = (heading: string): string => `Reviewed commit: \`feature/retry\` @ \`abc1234\`\n\n## Summary\n\n- **P1**\n  - Data loss (src/sync.ts)\n- **P3**\n  - Typo in a log line (src/log.ts)\n\n${heading}\n\nThe sync drops rows on retry.\n\n**[P3] Typo in a log line**\n\nExplanation.\n`
+  for (const heading of ['## Findings: **[P1] Data loss**', '## Findings **[P1] Data loss**', '## Finding: **[P1] Data loss**', '## Findings\u2028**[P1] Data loss**']) {
+    const text = headed(heading)
+    assert.deepEqual(draftFindings(text), both, JSON.stringify(heading))
+    assert.equal(drift.problem(text, 'changesRequested'), null, JSON.stringify(heading))
+    // the record check then requires the P1
+    const onlyP3 = record([finding({ slot: 1, summary: 'Typo in a log line', original: 'P3', final: 'P3' })])
+    assert.deepEqual((await checkRecord(onlyP3, [{ slot: 1, findings: draftFindings(text) }], files())).problems, ['Reviewer 1\'s P1 "Data loss" is not in the record.'], JSON.stringify(heading))
+  }
+  // a ## Finding heading alone is the Findings heading
+  const singular = headed('## Finding\n\n**[P1] Data loss**')
+  assert.deepEqual(draftFindings(singular), both)
+  assert.equal(drift.problem(singular, 'changesRequested'), null)
+  // a heading line in another form after it is still a marker Pit View cannot read
+  assert.equal(drift.problem(headed('## Findings: P1 - Data loss'), 'changesRequested'), drift.cannotRead('P1 - Data loss'))
+  // a second Findings heading carrying a finding, after the first section, is never read, so the draft is invalid
+  for (const heading of ['## Finding: **[P1] Data loss**', '## Findings: **[P1] Data loss**']) {
+    assert.ok(!draftAccepted(`${draft(['P3 Typo in a log line'])}\n${heading}\n\nThe sync drops rows on retry.\n`), JSON.stringify(heading))
+  }
+  // guards: a clean draft whose heading line says No actionable findings. stays clean, and a plain ## Findings heading reads as before
+  assert.equal(drift.problem('Reviewed commit: `feature/retry` @ `abc1234`\n\n## Summary\n\nNo actionable findings.\n\n## Findings: No actionable findings.\n', null), null)
+  assert.deepEqual(draftFindings(headed('## Findings\n\n**[P1] Data loss**')), both)
+})
+
+test('drift guards: a draft in the review-pr format with two findings and a Summary stays valid with both findings read, and every earlier valid fixture reads as before', () => {
+  const reviewPr = [
+    'Reviewed commit: `feature/retry` @ `abc1234`',
+    '',
+    '## Summary',
+    '',
+    '- **P1**',
+    '  - Retry loop never backs off (src/retry.ts, src/sync.ts)',
+    '- **P2**',
+    '  - Timeout is not configurable (src/config.ts)',
+    '',
+    '## Findings',
+    '',
+    '**[P1] Retry loop never backs off**',
+    '',
+    'When the upstream returns 503, the loop retries at once, so a short outage becomes a burst of requests. Sleep for backoff(attempt) before each retry. The burst on its own is not a P0, since requests are capped.',
+    '',
+    '- [/src/retry.ts#L40-L52](https://example.test/blob/abc1234/src/retry.ts#L40-L52)',
+    '- [/src/sync.ts#L7](https://example.test/blob/abc1234/src/sync.ts#L7) (the caller that loops)',
+    '',
+    '**[P2] Timeout is not configurable**',
+    '',
+    'The timeout is fixed at 30 seconds; this is not a P1, since the default suits every caller today.',
+    '',
+    '- [/src/config.ts#L75-L77](https://example.test/blob/abc1234/src/config.ts#L75-L77)',
+    '',
+    '---',
+    '',
+    '- Merge recommendation: fix before merge',
+    '- Validation: ran the unit tests locally; CI not inspected.',
+    '',
+  ].join('\n')
+  assert.deepEqual(validateDraft(reviewPr, pin), { ok: true })
+  assert.deepEqual(draftFindings(reviewPr), [{ priority: 'P1', summary: 'Retry loop never backs off' }, { priority: 'P2', summary: 'Timeout is not configurable' }])
+  assert.equal(drift.problem(reviewPr, 'changesRequested'), null)
+  assert.equal(drift.problem(reviewPr, null), null)
+  // the earlier fixtures
+  assert.equal(drift.problem(draft(['P1 Retry loop never backs off', 'P2 Timeout is not configurable', 'P3 Typo in a log line']), 'changesRequested'), null)
+  assert.equal(drift.problem(draft(), null), null)
+  assert.equal(drift.problem(`${draft(['P1 Retry loop never backs off', 'P3 Typo in a log line'])}\n- [/src/P1.ts#L3](https://example.test/src/P1.ts#L3)\n\n## Notes\n\nThe P2 risk in the parser is the P1 above, seen from the caller.\n`, 'changesRequested'), null)
+})
+
 test('the consolidated report is read under the same normalization, so it cannot hide a finding from the record check or from its result.json', () => {
   const kept = record([finding({ slot: 2, summary: 'Timeout is not configurable', original: 'P2', final: 'P2' })])
   assert.deepEqual(tandem.reportDisagreements(kept, '## Summary\n\n- **P2**\n  - Timeout is not configurable (src/config.ts)\n\n## Findings\n\n\u200b**[P2] Timeout is not configurable**\n'), [])
