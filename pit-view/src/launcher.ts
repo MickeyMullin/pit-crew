@@ -1235,7 +1235,8 @@ export const withCommandCheck = <O extends Pick<StartOption, 'command' | 'runner
 
 // the Agent cell on a row (section 8 of DESIGN.md)
 
-export type AgentAction = { kind: RunKind, label: string, command: string, args: string[], runner: RunnerName }
+// runner is the runner the run would go on: the configured one, or for a review in tandem its consolidator's, which may be any runner
+export type AgentAction = { kind: RunKind, label: string, command: string, args: string[], runner: RunRunner }
 
 // the cell's summary of a review's result.json
 export type ReviewSummary = {
@@ -1728,7 +1729,7 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
   const mine = isMine(pr, config)
   const plan = defaultRun(pr, config)
   // the button's text; the run's own label is unchanged
-  const action: AgentAction = { ...plan, label: queueing !== null && reviewCommands.includes(plan.command) && queueing[slotOf(pr, config)] ? queueText(plan.label) : plan.label, runner: isTandemRun(plan.args) ? 'claude' : config.agent.runner }
+  const action: AgentAction = { ...plan, label: queueing !== null && reviewCommands.includes(plan.command) && queueing[slotOf(pr, config)] ? queueText(plan.label) : plan.label, runner: isTandemRun(plan.args) ? resolveModels(config.models).slots.consolidator.runner : config.agent.runner }
   const lastReviewAt = mine ? report?.at ?? null : viewerReview(pr, config)?.submittedAt ?? null
   // the PR's own run decides what can start here, whatever the cell shows
   // an auto-review run still waiting in the scheduler's queue holds no slot, so a start by hand takes its place and the PR is not busy for it

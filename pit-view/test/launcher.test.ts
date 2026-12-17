@@ -199,13 +199,16 @@ test('a row\'s default run: Tandem review, Tandem re-review, Tandem self-review 
 
 // the Agent cell
 
-test('an idle cell offers the tandem run, always with Claude, and says when the last review was', async () => {
+test('an idle cell offers the tandem run on its consolidator\'s runner, whatever runner is configured, and says when the last review was', async () => {
   const config = { ...baseConfig(), agent: { runner: 'codex' as const, claudeModel: 'sonnet' } }
   const others = agentCell(await prOf(106), config, undefined, undefined)
   assert.equal(others.state, 'idle')
   assert.equal(others.label, 'Tandem re-review')
-  // a tandem primary is Claude whatever runner is configured
+  // a review in tandem's row runs on the consolidator slot's runner, Claude by default, whatever runner is configured
   assert.deepEqual(others.action, { kind: 'reReview', label: 'Tandem re-review', command: 'review-pr', args: ['106', '--tandem'], runner: 'claude' })
+  // and on Codex when the consolidator slot names a Codex model, with Claude configured
+  const codexConsolidator = { ...baseConfig(), agent: { runner: 'claude' as const, claudeModel: 'sonnet' }, models: { slots: { consolidator: 'gpt-6.1-terra' } } }
+  assert.equal(agentCell(await prOf(106), codexConsolidator, undefined, undefined).action.runner, 'codex')
   // a Dependabot review has no tandem, so it keeps the configured runner
   assert.deepEqual(agentCell(await prOf(114), config, undefined, undefined).action, { kind: 'review', label: 'Review', command: 'review-dependabot', args: ['114'], runner: 'codex' })
   // the viewer's latest review of an others' PR
