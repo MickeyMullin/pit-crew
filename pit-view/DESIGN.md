@@ -194,7 +194,7 @@ pit-view/
     prompts.test.ts      the review prompt's --check-comments and --extra-instructions rules and the conductor's three modes, read from the prompt sources
     conductor.test.ts, tandem.test.ts, tandemplan.test.ts, conductmain.test.ts   a review in tandem: the watcher on a fake clock, the draft and record checks and the check before a post, the plan, and the process entry
     tandem-job.test.ts, tandem-launch.test.ts   a review in tandem's job with fake children, and its launch, settle, and Retry through the real launcher and conductor process
-    reportstore-conductor.test.ts, ui-tandem-drawer.test.ts   a review in tandem's drafts and consolidation record in report storage, and its roles, record, and Retry in the drawer
+    reportstore-conductor.test.ts, ui-tandem-drawer.test.ts, ui-tandem-drawer-dom.test.ts   a review in tandem's drafts and consolidation record in report storage, and its roles, record, and Retry in the drawer's view model and in the real drawer
     extra-instructions.test.ts   standing and special instructions from the page's request to the run's file, its flag, and its record
     ui-drawer.test.ts, ui-report.test.ts, ui-safeurl.test.ts   the drawer's view model, the report document, the link and image checks
     ui-rereview.test.ts   phase 2: the idle button on a Mine row with a stale self-review, through the real derivation and table

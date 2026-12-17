@@ -608,6 +608,19 @@ test('an auto-started review of a human PR is a tandem whose row runs on the con
   }
 })
 
+test('an auto-started tandem\'s row runs on Codex when the consolidator slot names a Codex model, with Claude configured as the runner', async () => {
+  const world = await setup({ config: { agent: { runner: 'claude', claudeModel: 'sonnet' }, models: { slots: { consolidator: 'gpt-6.1-terra' } } } })
+  try {
+    await tick(world)
+    const started = running(world)[0]
+    assert.ok(started, 'the tandem started')
+    assert.deepEqual([started.command, started.runner], ['review-pr', 'codex'])
+    assert.equal(tandemOf(world.launch.children[0]!).plan.consolidator.id, 'gpt-6.1-terra')
+  } finally {
+    await world.cleanup()
+  }
+})
+
 test('an auto-started tandem with posting on still passes --tandem, and its self-review of an own draft is a tandem that never posts', async () => {
   const world = await setup({ auto: { own: true, others: false, post: { others: true, dependabot: true } }, drafts: [101] })
   try {
