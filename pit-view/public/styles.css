@@ -630,6 +630,12 @@ button {
   font-size: 12px;
 }
 
+.auto-today {
+  margin: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
 .auto-state.auto-warn {
   color: var(--amber-fg);
   font-weight: 600;
