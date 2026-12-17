@@ -1,6 +1,7 @@
 // test/api-characterization.test.ts
 // what every route answers a request that carries no bearer token, pinned before the route table replaced the server's own list: with no credentials, with the page's token and Origin, with a foreign Origin, and through the proxy with no session. A request without a bearer must get exactly these answers whatever the table changes
 import assert from 'node:assert/strict'
+import { readFile, writeFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { ask, proxyHost, startPlain } from './api-world.ts'
 import type { Answer } from './api-world.ts'
@@ -77,19 +78,61 @@ const check = (label: string, answer: Answer, expect: Expect): void => {
   assert.equal(answer.wwwAuthenticate, undefined, `${label}: no request without a bearer is asked for one`)
 }
 
+// The whole answer of every case, stored in test/fixtures/api-characterization.json: the status, every header the server sets, and the body, JSON parsed or text exact. It was recorded against the server without the route table (master as this branch last merged it) and is the pre-change answer; never record it again to make a change pass. Recording is PIT_VIEW_RECORD_CHARACTERIZATION=1, for a new route's case only.
+const storedPath = new URL('./fixtures/api-characterization.json', import.meta.url)
+const recording = process.env.PIT_VIEW_RECORD_CHARACTERIZATION === '1'
+type Whole = { status: number, headers: Record<string, string | string[]>, body: unknown }
+// headers that belong to the connection or the moment, not to the route: the date, the connection's own, and Content-Length, which follows from the body compared whole
+const transient = new Set(['date', 'connection', 'keep-alive', 'transfer-encoding', 'content-length'])
+
+// the three things that differ from one start to the next, and only these, are written as placeholders: the ephemeral port, the per-start page token, and the temp home's path
+const normalize = (text: string, server: { port: number, token: string }, home: string): string =>
+  text.split(home).join('{home}').split(server.token).join('{page-token}').split(`:${server.port}`).join(':{port}')
+
+const wholeOf = (answer: Answer, server: { port: number, token: string }, home: string): Whole => {
+  const headers: Record<string, string | string[]> = {}
+  for (const name of Object.keys(answer.headers).sort()) {
+    const value = answer.headers[name]
+    if (transient.has(name) || value === undefined) continue
+    headers[name] = Array.isArray(value) ? value.map((item) => normalize(item, server, home)) : normalize(value, server, home)
+  }
+  const text = normalize(answer.body, server, home)
+  // an event stream is answered as soon as its headers arrive, so its body is not compared; every other body is, JSON as parsed and anything else as exact text
+  const body = answer.type.startsWith('application/json') && text !== '' ? JSON.parse(text) as unknown : text
+  // one field carries the process: GET /api/instance's pid, the test runner's own, written as a placeholder when it is that
+  if (typeof body === 'object' && body !== null && (body as { pid?: unknown }).pid === process.pid) (body as { pid: unknown }).pid = '{pid}'
+  return { status: answer.status, headers, body }
+}
+
+const wholes: Record<string, Whole> = {}
+
 for (const variant of ['none', 'page', 'foreign'] as const) {
-  test(`characterization on loopback, ${variant === 'none' ? 'no credentials' : variant === 'page' ? 'the page token and Origin' : 'a foreign Origin'}: every route answers as it did before the table`, async () => {
-    const { server, cleanup } = await startPlain()
+  test(`characterization on loopback, ${variant === 'none' ? 'no credentials' : variant === 'page' ? 'the page token and Origin' : 'a foreign Origin'}: every route answers as it did before the table, status, headers, and body`, async () => {
+    const stored = recording ? {} : JSON.parse(await readFile(storedPath, 'utf8')) as Record<string, Whole>
+    const { server, home, cleanup } = await startPlain()
     try {
       const headers: Record<string, string> = variant === 'page' ? { 'X-Pit-View-Token': server.token, Origin: server.url } : variant === 'foreign' ? { Origin: 'http://evil.example.test' } : {}
+      // the refresh cycle a start begins, and any a case begins, settles before the next request, so a body never depends on how far a cycle got (POST /api/refresh answers the cycle it started or joined)
+      await server.poller.idle()
       for (const entry of cases) {
-        check(`${variant} ${entry.method} ${entry.path}`, await ask(server.port, entry.method, entry.path, headers), entry[variant])
+        const label = `${variant} ${entry.method} ${entry.path}`
+        const answer = await ask(server.port, entry.method, entry.path, headers)
+        await server.poller.idle()
+        check(label, answer, entry[variant])
+        const whole = wholeOf(answer, server, home)
+        if (recording) wholes[label] = whole
+        else assert.deepEqual(whole, stored[label], `${label}: the whole answer`)
       }
+      if (!recording) assert.equal(Object.keys(stored).filter((label) => label.startsWith(`${variant} `)).length, cases.length, 'every stored answer has its case')
     } finally {
       await cleanup()
     }
   })
 }
+
+test('characterization: the stored answers are written when recording', { skip: !recording }, async () => {
+  await writeFile(storedPath, `${JSON.stringify(wholes, null, 2)}\n`)
+})
 
 test('characterization on loopback: a page served carries the page token, and a refresh answers its cycle', async () => {
   const { server, cleanup } = await startPlain()
