@@ -724,17 +724,18 @@ test('with the Dependabot opt-in off, its PR is not queued at all, even from You
   assert.equal(queue.qualified, buildQueue(queueInput(rowsOf(fixturePrs))).qualified)
 })
 
-test('an open Dependabot PR the rows hide or put in another group still sweeps', () => {
+test('an open Dependabot PR the rows put in Drafts or another group still sweeps', () => {
   const only = settings({ others: false, dependabot: true })
-  // off the bots list a draft is hidden from the rows altogether
+  // off the bots list a draft is in Others' Drafts, which never qualifies, and the sweep still reads it
   const draft = patchPr(114, { isDraft: true })
-  assert.equal(rowsOf(draft, noDependabotBots).some((row) => row.number === 114), false)
+  assert.equal((byNumber(rowsOf(draft, noDependabotBots), 114) as OtherRow).group, 'drafts')
+  assert.ok(!numbers(buildQueue(queueInput(rowsOf(draft, noDependabotBots), { settings: settings({ others: true, dependabot: true }), openPrs: draft })).items).includes(114))
   assert.deepEqual(buildQueue(queueInput(rowsOf(draft, noDependabotBots), { settings: only, openPrs: draft })).items, [{ kind: 'dependabot', reason: 'dependabot', prs: [114] }])
   // Ready to merge, for an approved clean PR
   const ready = patchPr(114, { mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED' })
   assert.equal((byNumber(rowsOf(ready, noDependabotBots), 114) as OtherRow).group, 'readyToMerge')
   assert.deepEqual(buildQueue(queueInput(rowsOf(ready, noDependabotBots), { settings: only, openPrs: ready })).items, [{ kind: 'dependabot', reason: 'dependabot', prs: [114] }])
-  // a new head on one the rows hide is due again, and the head the last sweep saw is not
+  // a new head on one in Drafts is due again, and the head the last sweep saw is not
   const seen = [{ number: 114, head: fixturePrs.find((pr) => pr.number === 114)!.headRefOid }]
   assert.deepEqual(buildQueue(queueInput(rowsOf(draft, noDependabotBots), { settings: only, openPrs: draft, lastSweepRows: seen })).items, [])
   const moved = patchPr(114, { isDraft: true, headRefOid: 'd'.repeat(40) })
@@ -817,12 +818,20 @@ test('before it starts, a closed PR is dropped and a moved head is recorded', ()
   assert.deepEqual(recheckQueued({ kind: 'dependabot', reason: 'dependabot', prs: [114] }, [], config), { action: 'start', headSha: null })
 })
 
-test('a queued run whose PR became a draft is not closed: it starts, at the head the open list holds', () => {
+test('a queued review of someone else\'s PR that became a draft is not closed: it is dropped as draft, whatever was requested or pushed', () => {
   const prs = patchPr(113, { isDraft: true, headRefOid: 'e'.repeat(40) })
-  // others' drafts are hidden from the rows, so the row is really gone
-  assert.equal(rowsOf(prs).some((row) => row.number === 113), false)
+  // the row is in Others' Drafts, which never qualifies
+  assert.equal((byNumber(rowsOf(prs), 113) as OtherRow).group, 'drafts')
   const item = { kind: 'others' as const, number: 113, reason: 'new' as const, retry: false, headSha: 'abc1234' }
-  assert.deepEqual(recheckQueued(item, prs, config), { action: 'start', headSha: 'e'.repeat(40) })
+  assert.deepEqual(recheckQueued(item, prs, config), { action: 'drop', note: 'draft' })
+  // still requested of the viewer (#113 is in the fixture), and with a push since the viewer's review, it is dropped all the same
+  const reviewedBefore: Partial<RawOpenPr> = { latestReviews: { nodes: [{ databaseId: 7002, author: { login: scenario.viewer }, state: 'COMMENTED', submittedAt: '2026-10-25T17:00:00Z', commit: { oid: '1'.repeat(40) } }] } }
+  assert.deepEqual(recheckQueued({ ...item, reason: 'pushed' }, patchPr(113, { isDraft: true, ...reviewedBefore }), config), { action: 'drop', note: 'draft' })
+  // the same PR marked ready again starts as before
+  assert.deepEqual(recheckQueued(item, patchPr(113, { headRefOid: 'e'.repeat(40) }), config), { action: 'start', headSha: 'e'.repeat(40) })
+  // a bot's draft is not read by the rule, as it stays in Bots
+  const bot = patchPr(114, { isDraft: true })
+  assert.deepEqual(recheckQueued({ ...item, number: 114 }, bot, config), { action: 'start', headSha: bot.find((pr) => pr.number === 114)!.headRefOid })
 })
 
 test('a queued self-review whose PR was marked ready is dropped as ready, one still a draft starts, and a ready PR queued for anyone else is not affected', () => {
@@ -1041,7 +1050,7 @@ test('a waiting or failed run is settled by a newer run that started, not one th
 test('a PR converted to a draft has not closed: its waiting and failed worktrees stay', () => {
   const head = fixturePrs.find((pr) => pr.number === 113)!.headRefOid
   const prs = patchPr(113, { isDraft: true })
-  assert.equal(rowsOf(prs).some((row) => row.number === 113), false)
+  assert.equal((byNumber(rowsOf(prs), 113) as OtherRow).group, 'drafts')
   const runs = [run({ id: 1, number: 113, headOid: head, status: 'needsInput' }), run({ id: 2, number: 113, headOid: head, status: 'failed' })]
   const kept = orphans({ listed: [`${dir}/run-1`, `${dir}/run-2`], dir, runs, sweeps: [], openPrs: prs })
   assert.deepEqual(kept.keep.map((entry) => entry.id), [1, 2])

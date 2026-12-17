@@ -386,6 +386,33 @@ test('another tab\'s marks are taken up when its storage changes, and another ke
   })
 })
 
+test('a repository change with the panel open shows the new repository\'s entries against its own cleared and dismissed marks, and switching back finds the old repository\'s', async () => {
+  const nebula = 'octo-example/nebula'
+  const served: { repo?: string, lastId: number, entries: StoredNotification[] } = { lastId: 10, entries: [notice(10), notice(9)] }
+  await withNotices(served, async ({ notices, bell, badge, panel, doc, stored }) => {
+    // the other repository's own marks: #107 dismissed there, nothing cleared
+    stored.set(readKey(nebula), JSON.stringify(dismissNotice(emptyRead(), 7)))
+    await notices.load()
+    bell.dispatch('click')
+    doc.querySelector('[data-notices-clear]')!.dispatch('click')
+    assert.deepEqual(texts(panel, '.notice-open'), [], 'every entry of this repository is cleared, through #10')
+    // the repository changes while the panel stays open: the next read lists the other's, whose ids are below the cleared ones
+    served.repo = nebula
+    served.entries = [notice(8, { repo: nebula }), notice(7, { repo: nebula }), notice(6, { repo: nebula })]
+    await notices.load()
+    assert.equal(panel.hidden, false)
+    assert.deepEqual(texts(panel, '.notice-open'), ['#108 feat(nav): invented change 8', '#106 feat(nav): invented change 6'], 'its own marks hide only what it dismissed')
+    assert.equal(panel.querySelectorAll('[data-unread]').length, 2, 'what was unread in it reads as new, as if the panel had just opened on it')
+    assert.equal(badge.hidden, true)
+    assert.equal(parseRead(stored.get(readKey(nebula)) ?? null).readThrough, 8)
+    // and back again: the first repository's clear still holds
+    served.repo = repo
+    served.entries = [notice(10), notice(9)]
+    await notices.load()
+    assert.deepEqual(texts(panel, '.notice-open'), [])
+  })
+})
+
 test('marks of a cache file that is gone are dropped from storage too, so they never hide what comes later', async () => {
   await withNotices({ lastId: 6, entries: [notice(6)] }, async ({ notices, badge, stored }) => {
     stored.set(readKey(repo), JSON.stringify({ ...emptyRead(), readThrough: 500, clearedThrough: 500 }))
@@ -799,7 +826,7 @@ test('app.ts hands the stream\'s notifications over, reads the list with every v
   assert.match(app, /if \(patch\.repo !== undefined\) void notices\.load\(\)/)
   assert.ok(app.includes('notices.update()'))
   assert.ok(app.includes('open: openNotice({ drawer, sweepDrawer, logPanel, seedRuns }),'))
-  assert.ok(app.includes('holds: (number) => feed.view !== null && (findOpenRow(feed.view, number) !== undefined || findClosedRow(feed.view, number) !== undefined),'))
+  assert.ok(app.includes('holds: (number) => feed.view !== null && (findOpenRow(feed.view, number) !== undefined || findClosedRow(feed.view, number, page.custom()) !== undefined),'))
   assert.ok(app.includes("window.addEventListener('storage', (event) => notices.storageChanged(event.key))"))
   assert.ok(app.includes('storage: () => window.localStorage,'))
 })

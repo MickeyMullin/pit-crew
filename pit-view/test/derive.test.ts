@@ -72,7 +72,7 @@ const mine = async (number: number, overrides: Partial<DeriveContext> = {}): Pro
   return found as MineRow
 }
 
-test('every open PR lands in its section and group; others\' drafts are hidden', async () => {
+test('every open PR lands in its section and group; an Others\' draft is in Drafts', async () => {
   const placed = Object.fromEntries((await rows()).map((entry) => [entry.number, `${entry.section}/${entry.group}`]))
   assert.deepEqual(placed, {
     101: 'mine/changesRequested',
@@ -92,6 +92,7 @@ test('every open PR lands in its section and group; others\' drafts are hidden',
     118: 'others/waitingOnAuthor',
     114: 'others/bots',
     115: 'others/bots',
+    119: 'others/drafts',
   })
 })
 
@@ -550,8 +551,8 @@ test('a stack is what GitHub marks, with its position and size, whatever page a 
   assert.deepEqual(Object.fromEntries(deriveStacks(await page1())), { 111: { position: 2, size: 3 } })
   assert.deepEqual((await row(111)).stack, { position: 2, size: 3 })
   assert.equal((await row(113)).stack, null)
-  // a marked layer is a stack member, not a based-on PR
-  assert.equal((await row(111)).basedOn, null)
+  // a marked layer stays a stack member, and also names the open PR it is based on, with GitHub's numbers
+  assert.deepEqual((await row(111)).basedOn, { number: 110, position: 2, size: 3 })
 })
 
 test('a PR based on another open PR\'s branch that GitHub does not mark is no stack: it is based on that PR, with the position and size it would have', async () => {
@@ -571,10 +572,14 @@ test('a PR based on another open PR\'s branch that GitHub does not mark is no st
   assert.ok(seen.every((stack) => stack === null))
 })
 
-test('a PR GitHub marks keeps its stack and no based-on even when its base is another PR\'s branch; a half-marked set of fields is no stack', async () => {
+test('a PR GitHub marks keeps its stack and is based on the open PR its base is the branch of; a half-marked set of fields is no stack', async () => {
   const all = await allOpen()
   const rows = deriveOpenRows(all, scenario.defaultBranch, ctx())
-  assert.deepEqual(rows.filter((entry) => entry.stack !== null).map((entry) => [entry.number, entry.basedOn]).sort((a, b) => Number(a[0]) - Number(b[0])), [[110, null], [111, null], [112, null]])
+  assert.deepEqual(rows.filter((entry) => entry.stack !== null).map((entry) => [entry.number, entry.stack, entry.basedOn]).sort((a, b) => Number(a[0]) - Number(b[0])), [
+    [110, { position: 1, size: 3 }, null],
+    [111, { position: 2, size: 3 }, { number: 110, position: 2, size: 3 }],
+    [112, { position: 3, size: 3 }, { number: 111, position: 3, size: 3 }],
+  ])
   const half = find(all, 111)
   assert.equal(deriveStacks([{ ...half, stackEntry: null }]).size, 0)
   assert.equal(deriveStacks([{ ...half, stack: null }]).size, 0)
@@ -602,9 +607,62 @@ test('the based-on rule handles branches, forks named after the default branch, 
   // a fork PR whose head is called main is nobody's base
   assert.equal(deriveBasedOn([pr(5, 'main', 'main'), pr(6, 'x', 'main')], 'main', new Map()).size, 0)
   assert.equal(deriveBasedOn([pr(7, 'p', 'q'), pr(8, 'q', 'p')], 'main', new Map()).size, 0)
-  // a PR GitHub marks is left out
-  assert.deepEqual([...deriveBasedOn([pr(1, 'a', 'main'), pr(2, 'b', 'a')], 'main', new Map([[2, { position: 2, size: 2 }]])).keys()], [])
+  // a PR GitHub marks names the same parent, with the position and size of its marker rather than the chain's
+  assert.deepEqual(Object.fromEntries(deriveBasedOn([pr(1, 'a', 'main'), pr(2, 'b', 'a')], 'main', new Map([[2, { position: 4, size: 5 }]]))), { 2: { number: 1, position: 4, size: 5 } })
+  // a marked PR on the primary branch, on a branch no open PR has, or in a cycle of base links is based on nothing
+  assert.equal(deriveBasedOn([pr(1, 'a', 'main')], 'main', new Map([[1, { position: 1, size: 2 }]])).size, 0)
+  assert.equal(deriveBasedOn([pr(2, 'b', 'a')], 'main', new Map([[2, { position: 2, size: 2 }]])).size, 0)
+  assert.equal(deriveBasedOn([pr(7, 'p', 'q'), pr(8, 'q', 'p')], 'main', new Map([[7, { position: 1, size: 2 }], [8, { position: 2, size: 2 }]])).size, 0)
+  // with no default branch cached, master and main are the primary branch: a marked PR on either is based on nothing, even when a fork PR's head has that name
+  for (const primary of ['main', 'master']) {
+    assert.equal(deriveBasedOn([pr(5, primary, 'x'), pr(6, 'y', primary)], null, new Map([[6, { position: 1, size: 2 }]])).size, 0, primary)
+  }
+  // the marked layer on main ends the chain, so a fork whose head is main and whose base is that layer's branch makes no cycle, and the layer above still names it
+  const forked = [pr(1, 'main', 'a'), pr(2, 'a', 'main'), pr(3, 'b', 'a')]
+  assert.deepEqual(Object.fromEntries(deriveBasedOn(forked, null, new Map([[2, { position: 1, size: 2 }], [3, { position: 2, size: 2 }]]))), {
+    1: { number: 2, position: 2, size: 3 }, 3: { number: 2, position: 2, size: 2 },
+  })
+  // an unmarked PR above it is placed on a chain that starts at the marked layer, which both it and the fork reach
+  assert.deepEqual(deriveBasedOn(forked, null, new Map([[2, { position: 1, size: 2 }]])).get(3), { number: 2, position: 2, size: 3 })
+  // and a marked PR on any other branch an open PR has as its head is still based on that PR
+  assert.deepEqual(Object.fromEntries(deriveBasedOn([pr(5, 'release', 'x'), pr(6, 'y', 'release')], null, new Map([[6, { position: 2, size: 2 }]]))), { 6: { number: 5, position: 2, size: 2 } })
 })
+
+test('with no default branch cached, a stacked row on main shows no based-on even when an open fork PR\'s head is main', async () => {
+  const all = await allOpen()
+  const bottom = find(all, 110)
+  assert.equal(bottom.baseRefName, 'main')
+  const fork = { ...structuredClone(find(all, 113)), headRefName: 'main', baseRefName: 'release/next', stack: null, stackEntry: null } as RawOpenPr
+  const rows = deriveOpenRows([...all.filter((pr) => pr.number !== 113), fork], null, ctx())
+  assert.deepEqual([find(rows, 110).stack, find(rows, 110).basedOn], [{ position: 1, size: 3 }, null])
+  assert.deepEqual(find(rows, 111).basedOn, { number: 110, position: 2, size: 3 })
+})
+
+// the fixtures' marked stack (#110 on main, #111 on #110, #112 on #111) and the same branches unmarked, as Others' rows and as the viewer's own
+const asSection = (prs: readonly RawOpenPr[], section: 'mine' | 'others'): RawOpenPr[] =>
+  section === 'others' ? [...prs] : prs.map((pr) => [110, 111, 112].includes(pr.number) ? { ...structuredClone(pr), author: { __typename: 'User', login: scenario.viewer, avatarUrl: '' } } as RawOpenPr : pr)
+
+for (const section of ['mine', 'others'] as const) {
+  test(`in ${section === 'mine' ? 'Mine' : 'Others\''}, a stacked PR on an open PR is based on it, one on the primary branch or on a PR that is not open is based on nothing, and an unstacked PR keeps its chain's numbers`, async () => {
+    const marked = asSection(await allOpen(), section)
+    const rows = deriveOpenRows(marked, scenario.defaultBranch, ctx())
+    for (const number of [110, 111, 112]) assert.equal(find(rows, number).section, section, `#${number}`)
+    // on an open PR: GitHub's stack, and the PR below it
+    assert.deepEqual([find(rows, 111).stack, find(rows, 111).basedOn], [{ position: 2, size: 3 }, { number: 110, position: 2, size: 3 }])
+    assert.deepEqual([find(rows, 112).stack, find(rows, 112).basedOn], [{ position: 3, size: 3 }, { number: 111, position: 3, size: 3 }])
+    // on the primary branch
+    assert.deepEqual([find(rows, 110).stack, find(rows, 110).basedOn], [{ position: 1, size: 3 }, null])
+    // #110 is no longer open: #111 keeps GitHub's stack and names nothing, and #112 still names #111
+    const closedBelow = deriveOpenRows(marked.filter((pr) => pr.number !== 110), scenario.defaultBranch, ctx())
+    assert.deepEqual([find(closedBelow, 111).stack, find(closedBelow, 111).basedOn], [{ position: 2, size: 3 }, null])
+    assert.deepEqual(find(closedBelow, 112).basedOn, { number: 111, position: 3, size: 3 })
+    // unstacked: the chain's own position and size, which a closed bottom shortens
+    const chain = deriveOpenRows(unmarked(marked), scenario.defaultBranch, ctx())
+    assert.deepEqual([find(chain, 111).stack, find(chain, 111).basedOn], [null, { number: 110, position: 2, size: 3 }])
+    const shortened = deriveOpenRows(unmarked(marked).filter((pr) => pr.number !== 110), scenario.defaultBranch, ctx())
+    assert.deepEqual([find(shortened, 111).basedOn, find(shortened, 112).basedOn], [null, { number: 111, position: 2, size: 2 }])
+  })
+}
 
 test('tickets come from the title, then the branch, then linked issues; bodies only carry no-ticket', async () => {
   const tickets = async (number: number) => (await row(number)).tickets
@@ -712,7 +770,7 @@ test('tiles and counts agree with the tables', async () => {
     closedToday: 2,
     closedPrevious: { count: 6, merged: 4, closed: 2, label: 'Fri–Sun*' },
   })
-  assert.deepEqual(deriveCounts(all), { mine: { open: 5, drafts: 1 }, others: { open: 12 } })
+  assert.deepEqual(deriveCounts(all), { mine: { open: 5, drafts: 1 }, others: { open: 12, drafts: 1 } })
   const tuesday = deriveClosed(await closedPrs(), ctx({ clock: { now: () => Date.parse('2026-10-27T14:00:00Z') } }))
   assert.equal(deriveTiles(all, tuesday).closedPrevious.label, 'yesterday')
 })
@@ -729,6 +787,7 @@ test('groups keep display order, hold rows in attention order, and name a lone b
     // Requested of you first (#108), then newest activity first: #118 (Oct 26 13:50), #113 (10:05), #111 (09:14), #112 (Oct 24 14:58), #116 (13:00)
     ['waitingOnAuthor', 'Waiting on author', [108, 118, 113, 111, 112, 116]],
     ['bots', 'Bots', [114, 115]],
+    ['drafts', 'Drafts', [119]],
   ])
   assert.equal(others.groups.find((group) => group.key === 'yourMove')?.sub, 'requested of you or pushed since your review')
   assert.equal(others.groups.find((group) => group.key === 'waitingOnAuthor')?.sub, 'conflicts, changes requested, no push since your review, or not requested of you')
@@ -745,7 +804,7 @@ test('the derived view has the API shape, with injected freshness', async () => 
   assert.equal(view.now, scenario.now)
   assert.deepEqual(view.viewer, { login: 'vera-quill', alias: 'You', initials: 'VQ', color: '#1D4ED8', avatarUrl: null })
   const shown = [...view.mine.groups, ...view.others.groups].flatMap((group) => group.rows as OpenRow[])
-  assert.equal(shown.length, 17)
+  assert.equal(shown.length, 18)
   assert.deepEqual(find(shown, 113).freshness, { state: 'stale', fetchedAt: '2026-10-26T14:00:00Z' })
   const sample = find(shown, 110)
   assert.deepEqual(Object.keys(sample).sort(), [

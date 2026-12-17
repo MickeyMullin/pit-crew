@@ -5,13 +5,13 @@ import type { View } from '../src/poller.ts'
 import { showsMerge, showsReReview } from './agent.ts'
 import { agentCellNodes, agentCellSig } from './agentcell.ts'
 import { avatar, basedOnChip, chip, icons, issueChip, mergeChip, pip, ticketChip } from './cells.ts'
-import { closedTally, hasTickets } from './closed.ts'
+import { closedTally, hasTickets, showsDate, whenText } from './closed.ts'
 import { copilotNote, copilotRequestsChanges } from './copilot.ts'
 import { h, newTab, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import { closedSortValues, mineSortValues, othersSortValues, shownSelfReview } from './filters.ts'
 import type { Sort, SortValue } from './filters.ts'
-import { formatAge, formatClock, plural, shortSha } from './format.ts'
+import { formatAge, plural, shortSha } from './format.ts'
 import { hiddenHits, highlighted, hitsLine } from './pagesearch.ts'
 import { activityHref, changesRequestedHref, reReviewHref } from './anchors.ts'
 import { safeHref } from './safeurl.ts'
@@ -107,8 +107,8 @@ const titleCell = (aliasShown: boolean) => (row: OpenRow, { view, terms, queryTe
     build: () => [h('span', { class: 'title-cell' },
       h('span', { class: 'title-text', 'data-hover': 'title' }, highlighted(row.title, terms, queryTerms)),
       row.stack === null ? null : chip(`stack ${row.stack.position}/${row.stack.size}`, 'gray', { class: 'chip chip-small tone-gray', title: 'Stacked PR: its position in the stack, as GitHub marks it' }),
-      // a PR GitHub does not mark as a stack but whose base is another open PR's branch: an indication that never says stack
-      row.basedOn === null ? null : basedOnChip(row.basedOn, view.repo),
+      // a PR whose base is another open PR's branch: an indication that never says stack, and that leaves the count to the stack chip on a PR GitHub marks
+      row.basedOn === null ? null : basedOnChip(row.basedOn, view.repo, row.stack !== null),
       hitsLine(hits, terms))],
   }
 }
@@ -288,10 +288,11 @@ export const closedColumns = (range: ClosedRange): Column<ClosedRow>[] => [
   {
     key: 'when',
     label: 'When',
-    width: '112px',
+    // a range of days that shows the date needs room for it, the year included
+    width: showsDate(range) ? '176px' : '112px',
     sort: closedSortValues.when,
-    cell: (row) => {
-      const when = formatClock(row.closedAt, range.isMondayRule)
+    cell: (row, { nowMs }) => {
+      const when = whenText(row.closedAt, range, nowMs)
       return { sig: when, build: () => [h('time', { class: 'mono small', datetime: row.closedAt }, when)] }
     },
   },
@@ -306,6 +307,7 @@ const groupTone: Record<string, string> = {
   'others:readyToMerge': 'green',
   'others:waitingOnAuthor': 'gray',
   'others:bots': 'gray',
+  'others:drafts': 'gray',
 }
 
 const cellParts = <R>(columns: readonly Column<R>[], row: R, ctx: CellContext): Part[] =>
@@ -508,10 +510,12 @@ export const countText = (table: TableKey, view: View, range: ClosedRange): stri
   if (table === 'others') {
     const bots = view.others.groups.find((group) => group.key === 'bots')
     const botCount = bots?.rows.length ?? 0
-    const open = view.counts.others.open
-    if (bots === undefined || botCount === 0) return `${open} open`
+    // open leaves out Others' Drafts, which follow as their own count, as Mine's do
+    const { open, drafts } = view.counts.others
+    const draftText = drafts > 0 ? ` · ${plural(drafts, 'draft', 'drafts')}` : ''
+    if (bots === undefined || botCount === 0) return `${open} open${draftText}`
     const botLabel = bots.label === 'Bots' ? 'bots' : bots.label
-    return `${open} open · ${open - botCount} people's, ${botCount} ${botLabel}`
+    return `${open} open · ${open - botCount} people's, ${botCount} ${botLabel}${draftText}`
   }
   return closedTally(range.rows)
 }

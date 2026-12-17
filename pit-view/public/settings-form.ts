@@ -936,9 +936,12 @@ export const nowLine = ({ saved, view, viewer, reading }: NowInput): NowLine => 
   const login = viewer.trim()
   const posting = kinds.length === 0 ? 'posting off' : `posts ${listWords(kinds)} as ${login === '' ? 'the account gh is signed in as' : `@${login}`}`
   const last = view.lastTick
+  // a check that could not reach GitHub learned nothing about the login, so the line names no account to post as
+  const unreachable = words.tone === 'warn' && last?.skipReason === 'githubUnreachable'
   const fix = words.tone === 'warn' && last?.skipReason === 'identityMismatch' ? `Every check skips until gh is signed in as @${login}.`
-    : words.tone === 'warn' && last?.skipReason === 'noClone' ? 'Set the Clone folder in Reviews.'
-      : words.tone === 'warn' && last?.skipReason === 'dailyLimit' ? 'Runs started today have reached the daily limit; it starts over tomorrow.'
-        : null
-  return { tone: words.tone, text, meta: `${today} \u00b7 ${posting} \u00b7 as of ${formatClock(reading.nowMs, false, reading.timeZone)}`, fix }
+    : unreachable ? 'Nothing starts until a check reaches GitHub again.'
+      : words.tone === 'warn' && last?.skipReason === 'noClone' ? 'Set the Clone folder in Reviews.'
+        : words.tone === 'warn' && last?.skipReason === 'dailyLimit' ? 'Runs started today have reached the daily limit; it starts over tomorrow.'
+          : null
+  return { tone: words.tone, text, meta: `${today} \u00b7 ${unreachable ? '' : `${posting} \u00b7 `}as of ${formatClock(reading.nowMs, false, reading.timeZone)}`, fix }
 }

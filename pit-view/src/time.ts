@@ -121,8 +121,23 @@ export const clockChangeOn = (date: LocalDate, timeZone: string): { at: number, 
 
 export const startOfDay = (ms: number, timeZone: string): number => startOfDate(localDateOf(ms, timeZone), timeZone)
 
-export type Range = { label: string, isMondayRule: boolean, from: string, to: string }
+// from and to are instants; fromDay and toDay are the first and last calendar days the range covers, as YYYY-MM-DD in the zone that drew its days. A custom range with no lower bound has from and fromDay empty; its to is always an instant, now at the latest, and its toDay is empty when it has no upper bound
+export type Range = { label: string, isMondayRule: boolean, from: string, to: string, fromDay: string, toDay: string }
 export type ClosedRanges = { today: Range, yesterday: Range }
+
+// a calendar date as YYYY-MM-DD, which sorts as text
+export const dayKey = (date: LocalDate): string =>
+  `${String(date.year).padStart(4, '0')}-${String(date.month).padStart(2, '0')}-${String(date.day).padStart(2, '0')}`
+
+const dayKeyPattern = /^(\d{4})-(\d{2})-(\d{2})$/
+
+// YYYY-MM-DD naming a real date, or null
+export const parseDayKey = (text: string): LocalDate | null => {
+  const match = dayKeyPattern.exec(text)
+  if (match === null) return null
+  const date = { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) }
+  return date.year >= 1970 && dayKey(addDays(date, 0)) === text ? date : null
+}
 
 // Today runs from the start of the day to now; Yesterday is the previous day, or
 // Friday 00:00 through Sunday 24:00 when today is a Monday
@@ -132,10 +147,35 @@ export const closedRanges = (clock: Clock, options: DayOptions): ClosedRanges =>
   const today = localDateOf(now, zone)
   const todayFrom = startOfDate(today, zone)
   const isMonday = weekdayOf(today) === 1
-  const yesterdayFrom = startOfDate(addDays(today, isMonday ? -3 : -1), zone)
+  const yesterdayFirst = addDays(today, isMonday ? -3 : -1)
+  const yesterdayFrom = startOfDate(yesterdayFirst, zone)
   return {
-    today: { label: 'Today', isMondayRule: false, from: iso(todayFrom), to: iso(now) },
-    yesterday: { label: isMonday ? 'Yesterday*' : 'Yesterday', isMondayRule: isMonday, from: iso(yesterdayFrom), to: iso(todayFrom) },
+    today: { label: 'Today', isMondayRule: false, from: iso(todayFrom), to: iso(now), fromDay: dayKey(today), toDay: dayKey(today) },
+    yesterday: {
+      label: isMonday ? 'Yesterday*' : 'Yesterday',
+      isMondayRule: isMonday,
+      from: iso(yesterdayFrom),
+      to: iso(todayFrom),
+      fromDay: dayKey(yesterdayFirst),
+      toDay: dayKey(addDays(today, -1)),
+    },
+  }
+}
+
+// the Closed section's own dates (section 6 of DESIGN.md, Sections): from the start of fromDay to the end of toDay, in the configured day's zone, never past now; an empty day is no bound on that side. The days must already be valid (parseDayKey)
+export const dayRange = (fromDay: string, toDay: string, clock: Clock, options: DayOptions): Range => {
+  const zone = zoneOf(options)
+  const now = clock.now()
+  const first = parseDayKey(fromDay)
+  const last = parseDayKey(toDay)
+  const end = last === null ? now : Math.min(now, startOfDate(addDays(last, 1), zone))
+  return {
+    label: 'Dates',
+    isMondayRule: false,
+    from: first === null ? '' : iso(startOfDate(first, zone)),
+    to: iso(end),
+    fromDay: first === null ? '' : fromDay,
+    toDay: last === null ? '' : toDay,
   }
 }
 

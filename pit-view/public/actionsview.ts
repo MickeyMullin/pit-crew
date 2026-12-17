@@ -19,7 +19,14 @@ export type PersonChoice = { login: string, alias: string }
 // repo and viewer are the repository and the login the page showed when the action was asked; every request carries the repository back, and an update, a resolveConflicts, or a close the viewer too, since its session pushes, or the close posts, as the viewer. headSha and baseRef are what the row showed when the action was asked, in full, and a merge, an update, or a resolveConflicts request carries them, a close the head alone; the other actions have nothing more of the row to be bound to. runId and comment are a close's alone: the relevancy check the confirmation showed, and what its comment box holds, which starts as the check's reason
 export type ActionConfirm = { type: 'action', action: ActionKind, repo: string, viewer: string, reviewer: string, headSha: string, baseRef: string, runId?: number, comment?: string }
 
-export type ActionOffer = { action: ActionKind, text: string }
+// reason is set only on an offer that cannot be taken now, whose button is shown disabled with it: Update branch and Resolve conflicts while Claude's update-pr command is not installed
+export type ActionOffer = { action: ActionKind, text: string, reason?: string }
+
+// why the Update session cannot start, as the server read it for the row: Claude's update-pr command is not installed; null otherwise
+const updateRefusal = (row: { agent?: OpenRow['agent'] }): string | null => {
+  const refused = row.agent?.updateRefusal
+  return refused === undefined ? null : sentence(refused)
+}
 
 // the row fields an offer reads; agent is absent on a row that has no Agent cell
 type OfferRow = Pick<OpenRow, 'section' | 'merge' | 'primaryBase' | 'issues' | 'group'> & { agent?: OpenRow['agent'] }
@@ -43,12 +50,15 @@ export const actionOffers = (row: OfferRow, open: boolean): ActionOffer[] => {
   const covered = row.agent?.stackRun
   const status = covered == null ? row.agent?.state : covered.ownStatus
   const updates = row.primaryBase && status !== 'running' && status !== 'queued'
+  // an Update session that cannot start keeps its buttons, disabled with the reason, so a missing install is seen rather than silent
+  const refused = updateRefusal(row)
+  const why = refused === null ? {} : { reason: refused }
   return [
     ...showsMerge(row) ? [{ action: 'merge', text: 'Squash and merge' } as const] : [],
     draft ? { action: 'markReady', text: 'Mark ready' } : { action: 'convertToDraft', text: 'Convert to draft' },
     { action: 'requestReview', text: 'Request review' },
-    ...updates ? [{ action: 'update', text: 'Update branch' } as const] : [],
-    ...updates && row.issues.some((issue) => issue.kind === 'conflicts') ? [{ action: 'resolveConflicts', text: 'Resolve conflicts' } as const] : [],
+    ...updates ? [{ action: 'update', text: 'Update branch', ...why } as const] : [],
+    ...updates && row.issues.some((issue) => issue.kind === 'conflicts') ? [{ action: 'resolveConflicts', text: 'Resolve conflicts', ...why } as const] : [],
     ...irrelevantCheck(row) === null ? [] : [{ action: 'close', text: 'Close PR' } as const],
   ]
 }
@@ -79,7 +89,7 @@ export type ActionConfirmModel = {
   reviewer: string
   // the runner and model of the agent session an action starts (Update branch and Resolve conflicts, always Claude); null for an action that starts no agent, and for a row without an Agent cell, which has no model to name
   session: { runner: string, model: string } | null
-  // false when no eligible reviewer exists, so the confirmation control must be disabled
+  // false when no eligible reviewer exists, or an Update session cannot start because Claude's update-pr command is not installed, so the confirmation control must be disabled
   canConfirm: boolean
   // a plain line for an action that rewrites the branch, which gives the confirmation its caution treatment; null for the others
   caution: string | null
@@ -135,7 +145,7 @@ const otherConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: readonly
       reviewers: null,
       reviewer: '',
       session: started,
-      canConfirm: true,
+      canConfirm: updateRefusal(row) === null,
       caution: rewrite(branch, base),
       confirm: 'Start resolving conflicts',
       busy: 'Starting session…',
@@ -152,7 +162,7 @@ const otherConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: readonly
       reviewers: null,
       reviewer: '',
       session: started,
-      canConfirm: true,
+      canConfirm: updateRefusal(row) === null,
       caution: rewrite(branch, base),
       confirm: 'Start update',
       busy: 'Starting update…',

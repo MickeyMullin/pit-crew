@@ -120,6 +120,8 @@ export type SweepConfirmModel = {
   // the model picker, as a review start's, and the value it shows (empty for no pick)
   picks: PickChoice[]
   pick: string
+  // why Start is off for the runner chosen: Claude's sweep command is not installed (src/commands.ts); null otherwise
+  refusal: string | null
   confirm: string
   busy: string
 }
@@ -155,6 +157,7 @@ export const sweepConfirmModel = (start: SweepStart, runner: RunRunner, model?: 
     modelNotice: start.choice.notice,
     picks: pickChoices(start.choice, chosen),
     pick: pick?.id ?? '',
+    refusal: chosen === 'claude' && start.commandMissing !== undefined ? sentence(start.commandMissing) : null,
     confirm: 'Start sweep',
     busy: 'Starting sweep…',
   }
@@ -163,7 +166,7 @@ export const sweepConfirmModel = (start: SweepStart, runner: RunRunner, model?: 
 // everything the confirmation displays, as one string: the confirmation is rebuilt whenever it changes, so a change of repository, viewer, effect text, command, availability, or the models offered never leaves the old text on screen. The runner, the picker's entries, and the model picked are in it, so a runner chosen or a pick rebuilds the confirmation, and the picker's first entry always names the runner's own model
 export const sweepConfirmSignature = (start: SweepStart, runner: RunRunner, model?: string): string => {
   const shown = sweepConfirmModel(start, runner, model)
-  return JSON.stringify([shown.heading, shown.repo, shown.viewer, shown.command, shown.serial, shown.effect, shown.runners.map((choice) => choice.name), shown.runner, start.models, start.choice, shown.picks, shown.pick, start.unavailable])
+  return JSON.stringify([shown.heading, shown.repo, shown.viewer, shown.command, shown.serial, shown.effect, shown.runners.map((choice) => choice.name), shown.runner, start.models, start.choice, shown.picks, shown.pick, start.unavailable, shown.refusal])
 }
 
 export const sweepStopModel = (sweep: Pick<SweepView, 'repo' | 'runner' | 'status'>) => sweep.status === 'queued'

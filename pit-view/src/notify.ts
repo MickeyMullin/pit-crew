@@ -57,26 +57,29 @@ export const rowEvents = (repo: string, before: RowState | null, after: OpenRow)
   return turned.filter((kind) => kind !== 'newForReview' || !turned.includes('reviewRequested')).map((kind) => ({ kind, number: after.number, title: after.title, repo, run: null, detail: null }))
 }
 
-// the previous states of a repo's rows for one viewer, advanced as transitions are compared. There is no flag for the first load: a baseline with no rows, at the start or after every row has been removed, is the first load, and the next comparison that finds open rows only records them.
+// the previous states of a repo's rows for one viewer, advanced as transitions are compared
 export type RowBaseline = {
   repo: string
   viewer: string
+  // whether a successful load is behind it: one built from a cache with a successful cycle recorded, or one a full comparison has advanced. Until then it is the first load, and the next full comparison only records the rows. A baseline with no rows is initialized all the same once a poll has found none, so the next PR to arrive is new
+  initialized: boolean
   rows: Map<number, RowState>
   // the PRs that have awaited the viewer's review under this baseline, kept when their rows go
   awaited: Set<number>
 }
 
-// `loaded` is whether the repo has a successful cycle recorded; without one the cache holds no confirmed rows, so the baseline starts empty
+// `loaded` is whether the repo has a successful cycle recorded: with one the cache's rows, none or many, are a confirmed baseline, and without one the cache holds no confirmed rows, so the baseline starts empty and uninitialized
 export const baselineOf = (repo: string, viewer: string, rows: readonly OpenRow[], loaded: boolean): RowBaseline => {
   const states = new Map(loaded ? rows.map((row) => [row.number, rowState(row)]) : [])
-  return { repo, viewer, rows: states, awaited: new Set([...states].filter(([, state]) => state.newForReview).map(([number]) => number)) }
+  return { repo, viewer, initialized: loaded, rows: states, awaited: new Set([...states].filter(([, state]) => state.newForReview).map(([number]) => number)) }
 }
 
-// compares the baseline with the rows now (or with one row, when `only` is a PR number), advancing the baseline. Nothing fires while the baseline is empty; the first comparison that finds open rows records them as the baseline. A stale row neither fires nor moves its baseline. A row with no previous state is recorded and fires only newForReview, when it awaits the viewer's review. A PR is new for review once while the baseline lasts, so conflicts or a review sending it to Waiting on author and back, or its closing and reopening, never makes it new again.
+// compares the baseline with the rows now (or with one row, when `only` is a PR number), advancing the baseline. Nothing fires until the baseline is initialized; the first full comparison records the rows it finds, none or many, as the baseline and initializes it. A stale row neither fires nor moves its baseline. A row with no previous state is recorded and fires only newForReview, when it awaits the viewer's review. A PR is new for review once while the baseline lasts, so conflicts or a review sending it to Waiting on author and back, or its closing and reopening, never makes it new again.
 export const compareRows = (baseline: RowBaseline, rows: ReadonlyMap<number, OpenRow>, only?: number): NotifyEvent[] => {
-  const silent = baseline.rows.size === 0
+  const silent = !baseline.initialized
   // a single row cannot settle the first load: the cycle that finishes it does
   if (silent && only !== undefined) return []
+  if (only === undefined) baseline.initialized = true
   const events: NotifyEvent[] = []
   const numbers = only === undefined ? new Set([...baseline.rows.keys(), ...rows.keys()]) : new Set([only])
   for (const number of numbers) {

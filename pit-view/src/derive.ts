@@ -27,7 +27,7 @@ export type Reviewer = PersonView & { state: ReviewerState, team?: true }
 export type Ticket = { system: string, label: string, url?: string }
 
 export type Stack = { position: number, size: number }
-// a PR that is based on another open PR's branch but that GitHub does not mark as a stack: number is the PR it is based on, and position and size are what the stack position and size would be if the chain of base branches were a stack. It is an indication only: no Review stack, no grouping, and no stack report
+// a PR whose base is another open PR's branch: number is the PR it is based on. For a PR GitHub does not mark as a stack, position and size are what the stack position and size would be if the chain of base branches were a stack; for one it marks, they are GitHub's own stack numbers. It is an indication only: no Review stack, no grouping, and no stack report
 export type BasedOn = { number: number, position: number, size: number }
 
 export type IssueKind = 'changesRequested' | 'conflicts' | 'behind' | 'ciFailing' | 'ciRunning' | 'ciCanceled' | 'ciNotRun' | 'blockedByGithub'
@@ -83,7 +83,7 @@ export type Flag =
   | { kind: 'reReview', label: string, count?: number, sinceSha?: string }
   | { kind: 'requestedOfYou', label: string }
 
-export type OtherGroup = 'yourMove' | 'readyToMerge' | 'waitingOnAuthor' | 'bots'
+export type OtherGroup = 'yourMove' | 'readyToMerge' | 'waitingOnAuthor' | 'bots' | 'drafts'
 export type OtherRow = PrBase & { section: 'others', group: OtherGroup, flags: Flag[] }
 
 export type MineGroup = 'changesRequested' | 'readyToMerge' | 'awaitingReview' | 'drafts'
@@ -135,7 +135,11 @@ export type ClosedRow = {
 }
 
 export type ClosedRange = Range & { rows: ClosedRow[] }
-export type ClosedView = { today: ClosedRange, yesterday: ClosedRange }
+// limited is true when the closed search behind both ranges reached GitHub's 1000-result cap, so either may be missing PRs
+export type ClosedView = { today: ClosedRange, yesterday: ClosedRange, limited: boolean }
+
+// GET /api/closed: the Closed section's own dates. limited is true when GitHub counted more PRs in the range (total) than its search returns, which stops at 1000; source says where the rows came from: the cached closed search, a GitHub search just made, or neither, for a range that starts after it ends
+export type ClosedAnswer = { repo: string, range: ClosedRange, total: number, limited: boolean, source: 'cache' | 'github' | 'none', fetchedAt: string }
 
 export type Tiles = {
   yourMove: number
@@ -147,7 +151,7 @@ export type Tiles = {
   closedPrevious: { count: number, merged: number, closed: number, label: string }
 }
 
-export type Counts = { mine: { open: number, drafts: number }, others: { open: number } }
+export type Counts = { mine: { open: number, drafts: number }, others: { open: number, drafts: number } }
 
 // everything a derivation reads besides the PRs themselves
 export type DeriveContext = {
@@ -537,10 +541,10 @@ const groupsAsReady = (merge: MergeState): boolean =>
 export const offersMerge = (pr: RawOpenPr, merge: MergeState, issues: readonly Issue[], primaryBase: boolean, author: MergeAuthor = 'viewer'): boolean =>
   mergeOfferedTo(author, { merge, group: author === 'viewer' ? mineGroupAndStage(pr, merge).group : author === 'bot' ? 'bots' : '', issues, primaryBase })
 
-// Others' groups, in precedence order; null means hidden (others' drafts in v1)
-export const otherGroup = (pr: RawOpenPr, issues: readonly Issue[], merge: MergeState, config: Config): OtherGroup | null => {
+// Others' groups, in precedence order. A bot's draft stays in Bots; any other draft is in Drafts whatever was requested of the viewer or reviewed by them, so it is never Your move and never qualifies for auto-review
+export const otherGroup = (pr: RawOpenPr, issues: readonly Issue[], merge: MergeState, config: Config): OtherGroup => {
   if (isBotLogin(pr.author?.login, config)) return 'bots'
-  if (pr.isDraft) return null
+  if (pr.isDraft) return 'drafts'
   if (groupsAsReady(merge)) return 'readyToMerge'
   const has = (kind: IssueKind): boolean => issues.some((issue) => issue.kind === kind)
   // Conflicts here is the chip's own old test, mergeable CONFLICTING: the Conflicts chip a DIRTY status raises, like Behind and Blocked by GitHub, moves no Others row
@@ -755,13 +759,15 @@ export const markedStackMembers = (prs: readonly (StackMark & Omit<BasePr, 'numb
   return members
 }
 
-// the indication for a PR whose base ref is another open PR's head ref and that GitHub does not mark (`marked` holds the ones it does). Recomputed over every open PR, since a PR's base may live on another page; a PR whose head is the default branch (a fork's main) never counts as a base. Walk base links down to a PR whose base is not an open PR's branch: that PR is position 1, and the chain's size is the number of PRs that reach it
-export const deriveBasedOn = (prs: readonly BasePr[], defaultBranch: string | null, marked: ReadonlyMap<number, unknown>): Map<number, BasedOn> => {
+// the indication for a PR whose base ref is another open PR's head ref. Recomputed over every open PR, since a PR's base may live on another page; a PR whose head is the default branch (a fork's main) never counts as a base. For a PR GitHub does not mark, walk base links down to a PR whose base is not an open PR's branch: that PR is position 1, and the chain's size is the number of PRs that reach it. A PR GitHub marks (`marked` holds the stacks it marks) takes its position and size from its marker instead, and the page prints only the PR it is based on beside its stack chip
+export const deriveBasedOn = (prs: readonly BasePr[], defaultBranch: string | null, marked: ReadonlyMap<number, Stack>): Map<number, BasedOn> => {
   const byHead = new Map<string, BasePr>()
   for (const pr of [...prs].sort((a, b) => a.number - b.number)) {
     if (pr.headRefName !== defaultBranch && !byHead.has(pr.headRefName)) byHead.set(pr.headRefName, pr)
   }
+  // a marked layer on the primary branch is the bottom of its stack, and so the end of any chain through it, even when an open fork PR's head carries the fallback name (master or main) because the default branch is not cached
   const parentOf = (pr: BasePr): BasePr | undefined => {
+    if (marked.has(pr.number) && isPrimaryBase(pr.baseRefName, defaultBranch)) return undefined
     const parent = byHead.get(pr.baseRefName)
     return parent === undefined || parent.number === pr.number ? undefined : parent
   }
@@ -788,8 +794,11 @@ export const deriveBasedOn = (prs: readonly BasePr[], defaultBranch: string | nu
   for (const pr of prs) {
     const place = placed.get(pr.number)
     const parent = parentOf(pr)
-    if (place === undefined || parent === undefined || marked.has(pr.number)) continue
-    basedOn.set(pr.number, { number: parent.number, position: place.position, size: sizes.get(place.root) ?? place.position })
+    if (place === undefined || parent === undefined) continue
+    const stack = marked.get(pr.number)
+    basedOn.set(pr.number, stack === undefined
+      ? { number: parent.number, position: place.position, size: sizes.get(place.root) ?? place.position }
+      : { number: parent.number, position: stack.position, size: stack.size })
   }
   return basedOn
 }
@@ -819,7 +828,7 @@ const prBase = (pr: RawOpenPr, ctx: DeriveContext, stacks: ReadonlyMap<number, S
   changedFiles: pr.changedFiles,
   tickets: deriveTickets(pr, isBotLogin(pr.author?.login, ctx.config), ctx.config),
   stack: stacks.get(pr.number) ?? null,
-  basedOn: stacks.has(pr.number) ? null : basedOn.get(pr.number) ?? null,
+  basedOn: basedOn.get(pr.number) ?? null,
   reviewers: reviewerPips(pr, ctx.config),
   issues,
   merge,
@@ -829,8 +838,8 @@ const prBase = (pr: RawOpenPr, ctx: DeriveContext, stacks: ReadonlyMap<number, S
   agent: ctx.agent?.(pr, stacks.get(pr.number) ?? null) ?? null,
 })
 
-// one open PR as a Mine or Others' row; null for rows hidden in v1 (others' drafts)
-export const deriveOpenRow = (pr: RawOpenPr, ctx: DeriveContext, stacks: ReadonlyMap<number, Stack>, defaultBranch: string | null = null, basedOn: ReadonlyMap<number, BasedOn> = new Map()): OpenRow | null => {
+// one open PR as a Mine or Others' row
+export const deriveOpenRow = (pr: RawOpenPr, ctx: DeriveContext, stacks: ReadonlyMap<number, Stack>, defaultBranch: string | null = null, basedOn: ReadonlyMap<number, BasedOn> = new Map()): OpenRow => {
   const issues = deriveIssues(pr)
   const merge = deriveMerge(pr, issues, isPrimaryBase(pr.baseRefName, defaultBranch))
   if (isMine(pr, ctx.config)) {
@@ -843,20 +852,22 @@ export const deriveOpenRow = (pr: RawOpenPr, ctx: DeriveContext, stacks: Readonl
     }
   }
   const group = otherGroup(pr, issues, merge, ctx.config)
-  if (group === null) return null
-  return { ...prBase(pr, ctx, stacks, basedOn, issues, merge, defaultBranch), section: 'others', group, flags: deriveFlags(pr, ctx.config) }
+  // a draft in Drafts keeps Requested of you but never takes Re-review, which asks for a review the author has not made ready
+  const flags = deriveFlags(pr, ctx.config).filter((flag) => group !== 'drafts' || flag.kind !== 'reReview')
+  return { ...prBase(pr, ctx, stacks, basedOn, issues, merge, defaultBranch), section: 'others', group, flags }
 }
 
 // every open PR, with the stacks GitHub marks and the based-on indications computed across all of them
 export const deriveOpenRows = (prs: readonly RawOpenPr[], defaultBranch: string | null, ctx: DeriveContext): OpenRow[] => {
   const stacks = deriveStacks(prs)
   const basedOn = deriveBasedOn(prs, defaultBranch, stacks)
-  return prs.map((pr) => deriveOpenRow(pr, ctx, stacks, defaultBranch, basedOn)).filter((row) => row !== null)
+  return prs.map((pr) => deriveOpenRow(pr, ctx, stacks, defaultBranch, basedOn))
 }
 
-// attention order. Others' Your move: Re-review first, then the rest of the group (the PRs only requested of the viewer), each oldest activity first, so the PR that has waited longest is on top. Every other group keeps Re-review, then Requested of you, then most recent activity first. Across groups, which only the flat list shows, tiers keep this a total order: Re-review in Your move, Re-review elsewhere, the rest of Your move, Requested of you elsewhere, everything else. Ties go to the higher number
+// attention order. Others' Your move: Re-review first, then the rest of the group (the PRs only requested of the viewer), each oldest activity first, so the PR that has waited longest is on top. Every other group keeps Re-review, then Requested of you, then most recent activity first. Across groups, which only the flat list shows, tiers keep this a total order: Re-review in Your move, Re-review elsewhere, the rest of Your move, Requested of you elsewhere, everything else, then Others' Drafts last (Requested of you first inside it). Ties go to the higher number
 const attentionTier = (row: OpenRow): number => {
   if (row.section !== 'others') return 4
+  if (row.group === 'drafts') return row.flags.some((flag) => flag.kind === 'requestedOfYou') ? 5 : 6
   const reReview = row.flags.some((flag) => flag.kind === 'reReview')
   if (row.group === 'yourMove') return reReview ? 0 : 2
   if (reReview) return 1
@@ -881,6 +892,7 @@ const otherGroups: Omit<Group<OtherGroup, OtherRow>, 'rows'>[] = [
   { key: 'readyToMerge', label: 'Ready to merge', sub: 'only the author can act', collapsible: false },
   { key: 'waitingOnAuthor', label: 'Waiting on author', sub: 'conflicts, changes requested, no push since your review, or not requested of you', collapsible: false },
   { key: 'bots', label: 'Bots', sub: 'dependency updates', collapsible: true },
+  { key: 'drafts', label: 'Drafts', sub: 'not ready for review', collapsible: true },
 ]
 
 // the bot group takes the bot's alias when only one bot appears
@@ -946,7 +958,7 @@ export const deriveLastReadings = (pr: RawOpenPr, asOf: string, config: Config, 
 })
 
 // splits the closed search into Today and Yesterday, newest first; search order is not closedAt order
-export const deriveClosed = (prs: readonly RawClosedPr[], ctx: DeriveContext): ClosedView => {
+export const deriveClosed = (prs: readonly RawClosedPr[], ctx: DeriveContext, limited: boolean = false): ClosedView => {
   const { today, yesterday } = closedRanges(ctx.clock, { todayStartsAt: ctx.config.todayStartsAt, timeZone: ctx.timeZone })
   const rows = prs.map((pr) => deriveClosedRow(pr, ctx.config)).sort((a, b) => Date.parse(b.closedAt) - Date.parse(a.closedAt))
   const todayFrom = Date.parse(today.from)
@@ -957,6 +969,7 @@ export const deriveClosed = (prs: readonly RawClosedPr[], ctx: DeriveContext): C
       ...yesterday,
       rows: rows.filter((row) => Date.parse(row.closedAt) >= yesterdayFrom && Date.parse(row.closedAt) < todayFrom),
     },
+    limited,
   }
 }
 
@@ -987,12 +1000,14 @@ export const deriveTiles = (rows: readonly OpenRow[], closed: ClosedView): Tiles
   }
 }
 
-// "12 open · 4 drafts": open counts every row in the section, drafts included
+// "12 open · 4 drafts": Mine's open counts every row in the section, drafts included; Others' open leaves out its Drafts group, which is not waiting on anyone's review, while a bot's draft, in Bots, counts as open
 export const deriveCounts = (rows: readonly OpenRow[]): Counts => {
   const mine = rows.filter((row) => row.section === 'mine')
+  const others = rows.filter((row) => row.section === 'others')
+  const otherDrafts = others.filter((row) => row.group === 'drafts').length
   return {
     mine: { open: mine.length, drafts: mine.filter((row) => row.group === 'drafts').length },
-    others: { open: rows.length - mine.length },
+    others: { open: others.length - otherDrafts, drafts: otherDrafts },
   }
 }
 
@@ -1011,11 +1026,13 @@ export type ViewInput = {
   open: readonly RawOpenPr[]
   defaultBranch: string | null
   closed: readonly RawClosedPr[]
+  // the closed search reached GitHub's 1000-result cap
+  closedLimited?: boolean
 }
 
-export const deriveView = ({ open, defaultBranch, closed }: ViewInput, ctx: DeriveContext): DerivedView => {
+export const deriveView = ({ open, defaultBranch, closed, closedLimited = false }: ViewInput, ctx: DeriveContext): DerivedView => {
   const rows = deriveOpenRows(open, defaultBranch, ctx)
-  const closedView = deriveClosed(closed, ctx)
+  const closedView = deriveClosed(closed, ctx, closedLimited)
   return {
     viewer: viewerView(ctx.config),
     now: iso(ctx.clock.now()),

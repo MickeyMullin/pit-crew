@@ -23,9 +23,10 @@ export const runInFlight = (row: { agent: InFlightCell | null }): boolean => {
 
 export const countRunsInFlight = (rows: readonly { agent: InFlightCell | null }[]): number => rows.filter(runInFlight).length
 
-// attention order, as the server sorts. Others' Your move: Re-review first, then the rest of the group (the PRs only requested of the viewer), each oldest activity first, so the PR that has waited longest is on top. Every other group keeps Re-review, then Requested of you, then most recent activity first. Across groups, which only the flat list shows, tiers keep this a total order: Re-review in Your move, Re-review elsewhere, the rest of Your move, Requested of you elsewhere, everything else. Ties go to the higher number
+// attention order, as the server sorts. Others' Your move: Re-review first, then the rest of the group (the PRs only requested of the viewer), each oldest activity first, so the PR that has waited longest is on top. Every other group keeps Re-review, then Requested of you, then most recent activity first. Across groups, which only the flat list shows, tiers keep this a total order: Re-review in Your move, Re-review elsewhere, the rest of Your move, Requested of you elsewhere, everything else, then Others' Drafts last (Requested of you first inside it). Ties go to the higher number
 const attentionTier = (row: OpenRow): number => {
   if (row.section !== 'others') return 4
+  if (row.group === 'drafts') return row.flags.some((flag) => flag.kind === 'requestedOfYou') ? 5 : 6
   const reReview = row.flags.some((flag) => flag.kind === 'reReview')
   if (row.group === 'yourMove') return reReview ? 0 : 2
   if (reReview) return 1
@@ -134,9 +135,9 @@ export const rowFreshness = (row: Pick<OpenRow, 'freshness'>, sync: Pick<Sync, '
   return row.freshness.state
 }
 
-// a Closed row of either range, whichever the table shows
-export const findClosedRow = (view: { closed: ClosedView }, number: number): ClosedRow | undefined =>
-  [...view.closed.today.rows, ...view.closed.yesterday.rows].find((row) => row.number === number)
+// a Closed row of either range, whichever the table shows, or of the viewer's own dates as last read
+export const findClosedRow = (view: { closed: ClosedView }, number: number, custom: { answer: { range: { rows: readonly ClosedRow[] } } | null } | null = null): ClosedRow | undefined =>
+  [...view.closed.today.rows, ...view.closed.yesterday.rows, ...custom?.answer?.range.rows ?? []].find((row) => row.number === number)
 
 export const findOpenRow = (view: View, number: number): OpenRow | undefined =>
   openRows(view).find((row) => row.number === number)

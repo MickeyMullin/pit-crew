@@ -215,7 +215,7 @@ const newRun = (number: number): NewRun => ({
   finishedAt: null, status: 'running', result: null, note: null, costUsd: null, resume: null,
 })
 
-test('a version 25 cache gains the empty workflow_runs table and keeps its cached PRs and runs', async () => {
+test('a version 25 cache gains the empty workflow_runs table and keeps its runs, and version 27 refetches its cached PRs', async () => {
   const { dir, cleanup } = await tempDir()
   try {
     const path = join(dir, 'cache.sqlite')
@@ -227,9 +227,9 @@ test('a version 25 cache gains the empty workflow_runs table and keeps its cache
     old.exec('DROP TABLE workflow_runs')
     old.exec('UPDATE meta SET value = \'25\' WHERE key = \'schemaVersion\'')
     old.close()
-    assert.equal(schemaVersion, 26)
+    assert.equal(schemaVersion, 27)
     const cache = openCache({ path, clock: handClock().clock })
-    assert.equal(cache.db.prepare('SELECT COUNT(*) AS n FROM prs').get()?.n, 1, 'no GitHub table was rebuilt')
+    assert.equal(cache.db.prepare('SELECT COUNT(*) AS n FROM prs').get()?.n, 0, 'version 27 changed what a PR row holds, so the GitHub tables are rebuilt')
     assert.equal(cache.getRun(created.id)?.number, 106)
     assert.equal(cache.db.prepare('SELECT COUNT(*) AS n FROM workflow_runs').get()?.n, 0)
     assert.equal(cache.readWorkflows(scenario.repo).freshness.state, 'loading')

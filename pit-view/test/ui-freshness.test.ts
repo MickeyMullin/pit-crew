@@ -94,7 +94,7 @@ test('a cycle that cannot reach GitHub reads offline, with the banner, stale row
 
   // every row is shown from the cache, each with the stale dot; both sections too
   const rows = openRows(down)
-  assert.equal(rows.length, 17)
+  assert.equal(rows.length, 18)
   for (const row of rows) assert.deepEqual(rowMarker(row, down.sync, live(now)), { kind: 'stale', tip: 'cached 10:05 AM, refresh failed' })
   for (const section of [down.sync.sections.open, down.sync.sections.closed]) {
     assert.deepEqual(sectionMarker(section, live(now)), { kind: 'stale', tip: 'cached 10:05 AM, refresh failed' })

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Clock } from '../src/config.ts'
-import { addDays, clockChangeOn, closedRanges, closedSearchWindow, formatAge, instantAt, localDateOf, minutesOfDay, startOfDay, weekdayOf } from '../src/time.ts'
+import { addDays, clockChangeOn, closedRanges, closedSearchWindow, dayRange, formatAge, instantAt, localDateOf, minutesOfDay, parseDayKey, startOfDay, weekdayOf } from '../src/time.ts'
 import { scenario } from './fixtures/scenario.ts'
 
 const at = (time: string): Clock => ({ now: () => Date.parse(time) })
@@ -39,15 +39,39 @@ test('calendar arithmetic crosses months and knows weekdays', () => {
 
 test('on a Monday Yesterday* covers Friday 00:00 through Sunday 24:00', () => {
   const { today, yesterday } = closedRanges(at(scenario.now), local)
-  assert.deepEqual(today, { label: 'Today', isMondayRule: false, from: scenario.todayFrom, to: scenario.now })
-  assert.deepEqual(yesterday, { label: 'Yesterday*', isMondayRule: true, from: scenario.yesterdayFrom, to: scenario.yesterdayTo })
+  assert.deepEqual(today, { label: 'Today', isMondayRule: false, from: scenario.todayFrom, to: scenario.now, fromDay: '2026-10-26', toDay: '2026-10-26' })
+  assert.deepEqual(yesterday, { label: 'Yesterday*', isMondayRule: true, from: scenario.yesterdayFrom, to: scenario.yesterdayTo, fromDay: '2026-10-23', toDay: '2026-10-25' })
 })
 
 test('other days have a plain Yesterday', () => {
   const tuesday = closedRanges(at('2026-10-27T14:05:38Z'), local)
-  assert.deepEqual(tuesday.yesterday, { label: 'Yesterday', isMondayRule: false, from: '2026-10-26T04:00:00Z', to: '2026-10-27T04:00:00Z' })
+  assert.deepEqual(tuesday.yesterday, { label: 'Yesterday', isMondayRule: false, from: '2026-10-26T04:00:00Z', to: '2026-10-27T04:00:00Z', fromDay: '2026-10-26', toDay: '2026-10-26' })
   const sunday = closedRanges(at('2026-10-25T12:00:00Z'), local)
-  assert.deepEqual(sunday.yesterday, { label: 'Yesterday', isMondayRule: false, from: '2026-10-24T04:00:00Z', to: '2026-10-25T04:00:00Z' })
+  assert.deepEqual(sunday.yesterday, { label: 'Yesterday', isMondayRule: false, from: '2026-10-24T04:00:00Z', to: '2026-10-25T04:00:00Z', fromDay: '2026-10-24', toDay: '2026-10-24' })
+})
+
+test('a day key must name a real date from 1970 on, written YYYY-MM-DD', () => {
+  assert.deepEqual(parseDayKey('2026-10-26'), { year: 2026, month: 10, day: 26 })
+  assert.deepEqual(parseDayKey('2028-02-29'), { year: 2028, month: 2, day: 29 })
+  for (const bad of ['', '2026-02-30', '2027-02-29', '2026-13-01', '2026-1-5', '26-10-26', '0002-10-26', '2026-10-26T00:00', ' 2026-10-26']) {
+    assert.equal(parseDayKey(bad), null, bad)
+  }
+})
+
+test('the Closed section\'s own dates run from the start of the first day to the end of the last, never past now, an empty day being no bound', () => {
+  const now = at(scenario.now)
+  // a week ending on Sunday: the end is Monday's start
+  assert.deepEqual(dayRange('2026-10-19', '2026-10-25', now, local), { label: 'Dates', isMondayRule: false, from: '2026-10-19T04:00:00Z', to: '2026-10-26T04:00:00Z', fromDay: '2026-10-19', toDay: '2026-10-25' })
+  // a last day of today or later stops at now
+  assert.equal(dayRange('2026-10-20', '2026-10-26', now, local).to, scenario.now)
+  assert.equal(dayRange('2026-10-20', '2026-12-31', now, local).to, scenario.now)
+  // no bounds
+  assert.deepEqual(dayRange('', '', now, local), { label: 'Dates', isMondayRule: false, from: '', to: scenario.now, fromDay: '', toDay: '' })
+  assert.deepEqual([dayRange('', '2026-10-01', now, local).from, dayRange('', '2026-10-01', now, local).to], ['', '2026-10-02T04:00:00Z'])
+  // UTC days, and a day DST lengthens: Sunday Nov 1 2026 runs 04:00Z to 05:00Z the next day
+  assert.deepEqual([dayRange('2026-10-20', '2026-10-21', now, utc).from, dayRange('2026-10-20', '2026-10-21', now, utc).to], ['2026-10-20T00:00:00Z', '2026-10-22T00:00:00Z'])
+  const later = at('2026-11-10T12:00:00Z')
+  assert.deepEqual([dayRange('2026-11-01', '2026-11-01', later, local).from, dayRange('2026-11-01', '2026-11-01', later, local).to], ['2026-11-01T04:00:00Z', '2026-11-02T05:00:00Z'])
 })
 
 test('the day is the local day, not the UTC one', () => {

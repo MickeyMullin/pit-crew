@@ -5,11 +5,13 @@ import { expandHome } from './config.ts'
 import type { Clock, Config } from './config.ts'
 import { deriveView, isMine } from './derive.ts'
 import type { ClosedView, Counts, DerivedView, Freshness, MineSection, OpenRow, OthersSection, PersonView, RowRefresh, Tiles } from './derive.ts'
-import { fetchClosedPrs, fetchOpenPrs, fetchPr, GhError } from './github.ts'
+import { closedSearchLimited, fetchClosedPrs, fetchNewPrs, fetchOpenPrs, fetchPr, GhError } from './github.ts'
 import type { Gh, RawOpenPr } from './github.ts'
 import { agentCell, stackRunCover } from './launcher.ts'
 import type { Queueing } from './launcher.ts'
 import { runDetail } from './notifications.ts'
+import { noneMissing } from './commands.ts'
+import type { MissingCommands } from './commands.ts'
 import { hermesUnread } from './openrouter.ts'
 import type { HermesState } from './openrouter.ts'
 import type { PushedNotification } from './notifications.ts'
@@ -105,6 +107,18 @@ export type PrRefreshResult = {
   errorKind: Extract<RowRefresh, { state: 'failed' }>['errorKind'] | null
 }
 
+// Get new: the PRs it added to the cache, by number and by the table each lands in, or why the query failed; joined when it rode along with a Get new already in flight
+export type NewPrsResult = {
+  repo: string
+  outcome: 'done' | 'failed'
+  found: number[]
+  mine: number[]
+  others: number[]
+  joined: boolean
+  error: string | null
+  errorKind: Extract<RowRefresh, { state: 'failed' }>['errorKind'] | null
+}
+
 export type Poller = {
   // the whole dashboard from the cache, never waiting on GitHub
   view: () => Promise<View>
@@ -112,6 +126,8 @@ export type Poller = {
   refresh: (trigger: Exclude<Trigger, 'active' | 'interval'>) => RefreshResult
   // fetches one PR and patches its row, outside any cycle; joins a refresh of that PR in flight
   refreshPr: (number: number, repo?: string) => Promise<PrRefreshResult>
+  // Get new: one small query for open PRs the cache has never held, added in place and patched, outside any cycle; joins one in flight for the same repo
+  fetchNew: (repo?: string) => Promise<NewPrsResult>
   // the refresh that follows a GitHub write: starts after the write settled, so an earlier one in flight, which may have read before the write, is followed by exactly one more
   refreshPrAfterWrite: (repo: string, number: number) => Promise<PrRefreshResult>
   // the clients changed; returns the cycle started or joined under the active rule, or null
@@ -136,7 +152,7 @@ export type Poller = {
   openRows: () => OpenRow[]
   // resolves once no cycle is running, including any follow-up cycle
   idle: () => Promise<void>
-  // how many cycles and one-PR refreshes hold an open record of what patches carried: one each while in flight, and none once they end or the poller stops
+  // how many cycles, one-PR refreshes, and Get new requests hold an open record of what patches carried: one each while in flight, and none once they end or the poller stops
   patchRecords: () => number
   // clears the timer and fails a running cycle; nothing starts afterward
   stop: () => void
@@ -171,6 +187,8 @@ export type PollerOptions = {
   queueing?: () => Queueing
   // whether a Hermes model can be chosen now, as the server last read it; a slot start's confirmation offers a Hermes slot's model only while it can. Unread when left out
   hermes?: () => HermesState
+  // the Claude commands not installed now, read again for every view, so the buttons that start them follow an install without a restart (src/commands.ts). None missing when left out
+  missingCommands?: () => MissingCommands
   // the scheduler's state for the view and its patches; null when left out
   autoReview?: () => AutoReviewView | null
   // reads the reports folder; the real scan when left out, and a test holds it open to pin the order of events around a config save
@@ -264,14 +282,15 @@ export const createPoller = (options: PollerOptions): Poller => {
   }
 
   // own PRs a page brings that the cycle's scan did not cover (new, or on a new branch), or with
-  // force every own PR given, since a one-PR refresh may be after a new report
-  const scanNew = async (prs: readonly RawOpenPr[], settings: Config, force = false): Promise<void> => {
+  // force every own PR given, since a one-PR refresh may be after a new report; keep, checked once the scan answers, drops a target a newer read has moved on from
+  const scanNew = async (prs: readonly RawOpenPr[], settings: Config, force = false, keep: (target: ReportTarget) => boolean = () => true): Promise<void> => {
     const known = scanned ?? new Map<number, string>()
     const targets = ownTargets(prs, settings).filter((target) => force || known.get(target.number) !== target.headRefName)
     if (targets.length === 0) return
     try {
       const found = await scan(reportsDir(settings), targets)
       for (const target of targets) {
+        if (!keep(target)) continue
         known.set(target.number, target.headRefName)
         const report = found.get(target.number)
         if (report === undefined) {
@@ -298,7 +317,7 @@ export const createPoller = (options: PollerOptions): Poller => {
   // the sweeps as the page holds them, with the post button's offer of every open PR in the cache, rendered or not
   const sweepsNow = (settings: Config, queueing: Queueing): SweepsView => {
     const offers = sweepOffersOf(settings, cache.readView(settings.repo).open.map((row) => row.pr), cache.sweepsFor(settings.repo), cache.runsByPr(settings.repo), cache.postRecords(settings.repo))
-    return sweepsView(settings, sweeps, queueing, offers, options.hermes?.() ?? hermesUnread)
+    return sweepsView(settings, sweeps, queueing, offers, options.hermes?.() ?? hermesUnread, options.missingCommands?.() ?? noneMissing)
   }
 
   // the Actions section from the cache as it is now and the config given; derived on every read, so nothing remembers what any page received
@@ -315,11 +334,14 @@ export const createPoller = (options: PollerOptions): Poller => {
     const posts = cache.postRecords(settings.repo)
     // derived on every read from the runs and the PRs as they are now, so nothing remembers which layers a stack run covered
     const cover = stackRunCover(runs.values(), cached.open.map((row) => row.pr))
+    // one read of the command files for the whole view, so every row's buttons agree
+    const missing = options.missingCommands?.() ?? noneMissing
     const freshness = new Map<number, Freshness>(cached.open.map((row) => [row.number, { state: row.freshness.state, fetchedAt: row.freshness.fetchedAt }]))
     const view = deriveView({
       open: cached.open.map((row) => row.pr),
       defaultBranch: cached.defaultBranch,
       closed: cached.closed?.result.prs ?? [],
+      closedLimited: cached.closed !== null && closedSearchLimited(cached.closed.result),
     }, {
       config: settings,
       clock,
@@ -327,7 +349,7 @@ export const createPoller = (options: PollerOptions): Poller => {
       reports: reportMap,
       freshness: (number) => freshness.get(number) ?? { state: 'current', fetchedAt: iso(clock.now()) },
       refresh: (number) => rowRefreshes.get(prKey(settings.repo, number)) ?? null,
-      agent: (pr, stack) => agentCell(pr, settings, runs.get(pr.number), reportMap.get(pr.number), stack, queueing, cover.get(pr.number), history.get(pr.number), posts.get(pr.number), options.hermes?.() ?? hermesUnread),
+      agent: (pr, stack) => agentCell(pr, settings, runs.get(pr.number), reportMap.get(pr.number), stack, queueing, cover.get(pr.number), history.get(pr.number), posts.get(pr.number), options.hermes?.() ?? hermesUnread, missing),
     })
     const rows = new Map<number, OpenRow>()
     for (const group of [...view.mine.groups, ...view.others.groups]) {
@@ -336,7 +358,7 @@ export const createPoller = (options: PollerOptions): Poller => {
     return { cached, view, rows }
   }
 
-  // the previous state transitions are compared against, taken from the cache before a fetch changes it; the first load (nothing ever fetched, or no rows) fires nothing. It is kept for one repo and viewer: a change of either rebuilds it silently, and while the viewer is still unresolved (empty) there is none, so nothing compares.
+  // the previous state transitions are compared against, taken from the cache before a fetch changes it; the first load (no successful cycle recorded) fires nothing, while a successful one that found no rows is a baseline like any other, so the next PR to arrive fires. It is kept for one repo and viewer: a change of either rebuilds it silently, and while the viewer is still unresolved (empty) there is none, so nothing compares.
   const ensureBaseline = (settings: Config): void => {
     if (settings.viewer === '') {
       baseline = null
@@ -386,7 +408,7 @@ export const createPoller = (options: PollerOptions): Poller => {
 
   const syncNow = (): Sync => syncOf(cache.readView(config().repo), config())
 
-  // the numbers of the rows every patch carried, kept by each cycle and one-PR refresh for as long as it is in flight: it compares its end against what it knew before an await, and a row another path sent in between can read as that again while the page holds what was sent. Numbers only, so nothing remembers an answer, and each record ends with its owner
+  // the numbers of the rows every patch carried, kept by each cycle, one-PR refresh, and Get new for as long as it is in flight: it compares its end against what it knew before an await, and a row another path sent in between can read as that again while the page holds what was sent. Numbers only, so nothing remembers an answer, and each record ends with its owner
   const records = new Set<Set<number>>()
   const recordingPatches = async <T>(work: (carried: Set<number>) => Promise<T>): Promise<T> => {
     const carried = new Set<number>()
@@ -448,7 +470,7 @@ export const createPoller = (options: PollerOptions): Poller => {
     }, Math.max(0, due - clock.now()))
   }
 
-  // one patch per arrived open-PR page: its rows (or their removal when now hidden), tiles, counts, sync
+  // one patch per arrived open-PR page: its rows (or their removal when the snapshot holds no row for one), tiles, counts, sync
   const applyPage = (numbers: readonly number[], sent: Map<number, string>, carried: Set<number>): void => {
     const settings = config()
     const snap = snapshot(settings, reports)
@@ -695,6 +717,68 @@ export const createPoller = (options: PollerOptions): Poller => {
     return job
   }
 
+  // Get new (section 3 of DESIGN.md, POST /api/prs/new): every PR created after the newest one the cache holds is new, read page by page, and only those are added, each only while the cache holds no row for it. No cycle is started, joined, or delayed; one patch carries what it added, and a failure or nothing new sends none
+  const newJobs = new Map<string, Promise<NewPrsResult>>()
+  const runFetchNew = async (repo: string, carried: ReadonlySet<number>): Promise<NewPrsResult> => {
+    const startedGeneration = generation
+    const shown = (): boolean => !stopped && config().repo === repo
+    const before = shown() ? snapshot(config(), reports) : null
+    if (shown()) ensureBaseline(config())
+    const added: RawOpenPr[] = []
+    let failure: Extract<RowRefresh, { state: 'failed' }> | null = null
+    try {
+      // numbered before the read begins, so a cycle that started later and listed every open PR wins over this older answer
+      const ticket = cache.beginRefresh()
+      // the PRs held when the press began mark where the new ones end, so a newer PR another read writes between pages does not cut the walk short; addPr still refuses it. Every page answers before anything is added, so a failure partway leaves the cache as it was
+      const held = cache.heldNumbers(repo)
+      const newest = await fetchNewPrs(gh, repo, (number) => held.has(number))
+      const fresh = newest.prs
+      if (!stopped) {
+        for (const pr of fresh) {
+          if (cache.addPr(repo, pr, newest.defaultBranch, ticket) !== null) added.push(pr)
+        }
+      }
+      // the viewer's new PRs may already have a self-review report; a newer read that moved one to another branch while the scan ran keeps its own
+      if (added.length > 0 && shown()) await scanNew(added, config(), false, (target) => cache.readPr(repo, target.number)?.pr.headRefName === target.headRefName)
+    } catch (error) {
+      failure = { state: 'failed', at: iso(clock.now()), error: messageOf(error), errorKind: error instanceof GhError ? error.kind : 'internal' }
+      log(`get new: ${repo}: failed: ${failure.error}`)
+    }
+    const numbers = added.map((pr) => pr.number)
+    if (added.length > 0) log(`get new: ${repo}: added ${numbers.map((number) => `#${number}`).join(', ')}`)
+    if (added.length > 0 && shown()) {
+      const next = snapshot(config(), reports)
+      const rows = [...next.rows.values()].filter((row) => numbers.includes(row.number) || carried.has(row.number) || !same(row, before?.rows.get(row.number)))
+      const removed = [...new Set([...(before?.rows.keys() ?? []), ...carried])].filter((known) => !next.rows.has(known))
+      patch({ rows, removed, tiles: next.view.tiles, counts: next.view.counts })
+      if (startedGeneration !== generation) {
+        installEmptyBaseline(config())
+      } else {
+        const known = baselineFor(config())
+        if (known !== null) notify(numbers.flatMap((number) => compareRows(known, next.rows, number)))
+      }
+    }
+    const settings = config()
+    return {
+      repo,
+      outcome: failure === null ? 'done' : 'failed',
+      found: numbers,
+      mine: added.filter((pr) => isMine(pr, settings)).map((pr) => pr.number),
+      others: added.filter((pr) => !isMine(pr, settings)).map((pr) => pr.number),
+      joined: false,
+      error: failure?.error ?? null,
+      errorKind: failure?.errorKind ?? null,
+    }
+  }
+
+  const fetchNew = (repo: string = config().repo): Promise<NewPrsResult> => {
+    const running = newJobs.get(repo)
+    if (running !== undefined) return running.then((result) => ({ ...result, joined: true }))
+    const job = recordingPatches((carried) => runFetchNew(repo, carried)).finally(() => newJobs.delete(repo))
+    newJobs.set(repo, job)
+    return job
+  }
+
   // a refresh in flight may have read GitHub before the write, so joining it could show the old state; one more starts when it ends, and any number of asks meanwhile share that one
   const afterWrite = new Map<string, Promise<PrRefreshResult>>()
   const refreshPrAfterWrite = (repo: string, number: number): Promise<PrRefreshResult> => {
@@ -860,5 +944,5 @@ export const createPoller = (options: PollerOptions): Poller => {
     }
   }
 
-  return { view, refresh, refreshPr, refreshPrAfterWrite, setActive, identityChanged, configChanged, runWatched, runChanged, queueingChanged, sweepsChanged, autoReviewChanged, notified, openRows, idle, patchRecords: () => records.size, stop, version: () => version }
+  return { view, refresh, refreshPr, fetchNew, refreshPrAfterWrite, setActive, identityChanged, configChanged, runWatched, runChanged, queueingChanged, sweepsChanged, autoReviewChanged, notified, openRows, idle, patchRecords: () => records.size, stop, version: () => version }
 }

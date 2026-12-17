@@ -14,6 +14,8 @@ import { fetchViewerLogin } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
 import { modelRunners, projectModels, resolveModels, roleFor, slotShapeProblem, tandemPairProblem } from './models.ts'
 import type { ModelEntry, ModelSource, RequestModels, RunModels } from './models.ts'
+import { commandRefusal, noneMissing } from './commands.ts'
+import type { MissingCommands } from './commands.ts'
 import { hermesUnread, keyStatus, profileEnvPath, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
 import type { HermesState, KeyRead } from './openrouter.ts'
 import type { Timers } from './poller.ts'
@@ -971,8 +973,10 @@ export type StartOption = {
   // the repository and viewer the confirmation names, which the start request carries back so the server refuses it when either is no longer the one in effect
   repo: string
   viewer: string
-  // why it cannot start right now, from what the server knows without asking GitHub; null otherwise
+  // why it cannot start right now, from what the server knows without asking GitHub; null otherwise. A start that runs on Claude alone and whose Claude command is not installed has that reason here
   unavailable: string | null
+  // only a start whose Claude command is not installed has this: why a start of it on Claude is refused (src/commands.ts). A start that another runner can run keeps its button, and its confirmation refuses Start while Claude is the runner chosen
+  commandMissing?: string
   // only a Self-review's default start has this: its args with the comments check on, which the page shows and the server runs, so neither builds the flag itself
   checkCommentsArgs?: string[]
   // only a Fix session's start has this: what it has to act on, which the confirmation names
@@ -1142,7 +1146,7 @@ export const replacesText = 'This PR has an auto-review waiting in the queue. St
 const buttons: Readonly<Record<RunKind, string>> = { review: 'Review PR', reReview: 'Re-review PR', selfReview: 'Self-review' }
 
 // the starts a PR offers now; busy is whether a run for it is in flight, and replaces whether the only run in flight is an auto-review run still queued, which a start takes the place of (so the PR is not busy and each start says it replaces that run)
-export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null, busy: boolean, queueing: Queueing | null = null, runs: readonly Run[] = [], replaces = false, hermes: HermesState = hermesUnread): StartOption[] => {
+export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null, busy: boolean, queueing: Queueing | null = null, runs: readonly Run[] = [], replaces = false, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing): StartOption[] => {
   // a slot start carries what each of its runners would start with, the registry models it can pick, and Hermes as a runner when its slot names a Hermes model that can run
   const chosen = (command: string, args: readonly string[], runners: RunRunner[]): Pick<StartOption, 'runners' | 'choice'> => {
     const found = startChoicesFor(config, command, args, runners, hermes)
@@ -1210,7 +1214,15 @@ export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null,
       ...replacing,
     })
   }
-  return options
+  return options.map((option) => withCommandCheck(option, missing))
+}
+
+// a start whose Claude command is not installed says so (section 8 of DESIGN.md, Launching runs, Installed commands): one that runs on Claude alone cannot start, and its button says why, unless something else already stops it; one that another runner can run keeps its button and carries the reason for its confirmation
+export const withCommandCheck = <O extends Pick<StartOption, 'command' | 'runners' | 'unavailable'>>(option: O, missing: MissingCommands): O & Pick<StartOption, 'commandMissing'> => {
+  const refused = commandRefusal(missing, option.command, 'claude')
+  if (refused === null) return option
+  const claudeAlone = option.runners.every((runner) => runner === 'claude')
+  return { ...option, commandMissing: refused, ...(claudeAlone && option.unavailable === null ? { unavailable: refused } : {}) }
 }
 
 // the Agent cell on a row (section 8 of DESIGN.md)
@@ -1284,6 +1296,8 @@ export type AgentCell = {
   action: AgentAction
   // what the drawer's Start buttons can start now; the default is the first
   starts: StartOption[]
+  // only while Claude's update-pr command is not installed: why Update branch and Resolve conflicts, which start an Update session on Claude, cannot start (src/commands.ts)
+  updateRefusal?: string
   // the model each runner will start with, named for the confirmations that ask before a click starts a run; the same configuration the command line is built from
   models: RunnerModels
   // own PRs: the self-review report's time; others': the viewer's latest review
@@ -1569,7 +1583,7 @@ export type StoredOffer = {
   commands: Partial<Record<PostForm, string>>
 }
 
-// what the post button on a sweep row would do for the stored report a scheduled Dependabot sweep that ran with --no-post wrote for one PR (section 10, Posting). It reaches the page with the sweeps, never on a row, so a PR the open tables hide still gets it; the drawer and the server at click time both judge it by sweepOfferOf in sweeps.ts, against the cache as it is then
+// what the post button on a sweep row would do for the stored report a scheduled Dependabot sweep that ran with --no-post wrote for one PR (section 10, Posting). It reaches the page with the sweeps, never on a row, so it does not depend on the PR's row; the drawer and the server at click time both judge it by sweepOfferOf in sweeps.ts, against the cache as it is then
 export type SweepOffer = {
   sweepId: number
   number: number
@@ -1702,7 +1716,7 @@ export const currentOffers = (pr: RawOpenPr, config: Config, ownRun: Run | undef
   }
 }
 
-export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: ReportInfo | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread): AgentCell => {
+export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: ReportInfo | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing): AgentCell => {
   const mine = isMine(pr, config)
   const plan = defaultRun(pr, config)
   // the button's text; the run's own label is unchanged
@@ -1713,10 +1727,11 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
   const queuedAuto = ownRun?.status === 'queued' && ownRun.origin === 'auto'
   const ownInFlight = (ownRun?.status === 'running' || ownRun?.status === 'queued') && !queuedAuto
   const idle: AgentCell = {
-    state: 'idle', label: plan.label, action, models: modelLabels(config.agent), starts: startOptions(pr, config, stack, ownInFlight, queueing, ownRun === undefined || history.some((entry) => entry.id === ownRun.id) ? history : [ownRun, ...history], queuedAuto, hermes), lastReviewAt,
+    state: 'idle', label: plan.label, action, models: modelLabels(config.agent), starts: startOptions(pr, config, stack, ownInFlight, queueing, ownRun === undefined || history.some((entry) => entry.id === ownRun.id) ? history : [ownRun, ...history], queuedAuto, hermes, missing), lastReviewAt,
     runId: null, runner: null, command: null, args: null, status: null, startedAt: null, lastStepAt: null, step: null,
     steps: emptySteps(), tandem: false, commit: null,
     finishedAt: null, text: null, result: null, question: null, note: null, jumped: false, resolvedByHand: false, firstNote: null, resume: null, costUsd: null, extraInstructions: null, recorded: null, origin: null, queuedAt: null, posted: null, postOffer: null, storedOffer: null, stackRun: null,
+    ...updateRefusalOf(missing),
   }
   const { run, covered } = cellRunOf(ownRun, cover)
   if (run === undefined) return idle
@@ -1765,6 +1780,12 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
     postOffer: offers.postOffer,
     storedOffer: offers.storedOffer,
   }
+}
+
+// the Update session runs update-pr on Claude alone (updateRequest), so its refusal is Claude's
+const updateRefusalOf = (missing: MissingCommands): Pick<AgentCell, 'updateRefusal'> => {
+  const refused = commandRefusal(missing, 'update-pr', 'claude')
+  return refused === null ? {} : { updateRefusal: refused }
 }
 
 // a run as the API serves it: the row, with its five step slots always present and whether it was a tandem review
@@ -2788,7 +2809,7 @@ export const createPostGuard = (onRelease: () => void = () => {}): PostGuard => 
 // the launcher
 
 export type LaunchErrorCode =
-  | 'noClone' | 'notAClone' | 'identityMismatch' | 'identityUnknown' | 'busy' | 'unknownRun' | 'notRunning' | 'tandemRunner' | 'fixRunner' | 'updateRunner' | 'hermesModel' | 'agyModel' | 'modelRunner' | 'notRereadable' | 'rereadRefused' | 'tandemPair' | 'notJumpable'
+  | 'noClone' | 'notAClone' | 'identityMismatch' | 'identityUnknown' | 'busy' | 'unknownRun' | 'notRunning' | 'tandemRunner' | 'fixRunner' | 'updateRunner' | 'hermesModel' | 'agyModel' | 'modelRunner' | 'notRereadable' | 'rereadRefused' | 'tandemPair' | 'notJumpable' | 'commandMissing'
 
 export class LaunchError extends Error {
   override name = 'LaunchError'
@@ -2962,6 +2983,8 @@ export type LauncherOptions<T extends Session = Run> = {
   log?: (line: string) => void
   // the file Pit View's OpenRouter key is in (section 8 of DESIGN.md, The OpenRouter key); only read, to warn when it differs from the profile's copy and to take the key out of a stderr tail
   openRouterKeyFile?: string
+  // the Claude commands not installed now, read again at every call (src/commands.ts); none when left out
+  missingCommands?: () => MissingCommands
   // how often a run's files are read when the folder cannot be watched, and the safety
   // net when it can; a recovered run's liveness is checked as often
   pollMs?: number
@@ -3272,6 +3295,12 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (result.code !== 0) throw new LaunchError('notAClone', `cloneDir ${config.cloneDir} is not a git clone: ${result.stderr.trim().split('\n')[0] ?? ''}`)
     if (!remoteNamesRepo(result.stdout, config.repo)) throw new LaunchError('notAClone', `cloneDir ${config.cloneDir} has no remote for ${config.repo}`)
     return dir
+  }
+
+  // a start on Claude of a command whose file is missing is refused, read again at each check, so an install made meanwhile counts and a removal made meanwhile is caught (section 8 of DESIGN.md, Launching runs, Installed commands)
+  const checkCommand = (request: StartRequest, config: Config): void => {
+    const refused = commandRefusal(options.missingCommands?.() ?? noneMissing, request.command, request.runner ?? config.agent.runner)
+    if (refused !== null) throw new LaunchError('commandMissing', refused)
   }
 
   // --add-dir refuses a path with a symlink in it
@@ -4067,6 +4096,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       if (request.command === 'update-pr') throw new LaunchError('updateRunner', 'Update session runs with Claude only')
       throw new LaunchError('fixRunner', 'Fix session runs with Claude only; send runner claude or leave it out')
     }
+    checkCommand(request, config)
     const key = store.key(request)
     // one run per PR (one sweep per repository) in flight, counting a start still between its checks and its row
     // except a run that is only an auto-review run waiting in the scheduler's queue: it holds no slot, and the start takes its place below
@@ -4140,6 +4170,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     rowGone: () => store.get(run.id) === null,
     slot: (current) => store.slot(request, current),
     check: async (current) => {
+      checkCommand(request, current)
       await checkIdentity(current)
       return checkClone(current)
     },
@@ -4505,6 +4536,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       }
       if (closed) return queued
       try {
+        checkCommand(request, config)
         await checkClone(config)
       } catch (error) {
         if (closed) return queued

@@ -2,6 +2,7 @@
 // the page: opens the event stream, then fetches the view, applies patches in order and draws;
 // reports visibility, pause and idle; keeps focus, the hover card and scroll across every update
 import type { Config } from '../src/config.ts'
+import type { ClosedAnswer } from '../src/derive.ts'
 import type { Patch, View } from '../src/poller.ts'
 import { createAccountMenu } from './accountmenu.ts'
 import { announcements } from './agent.ts'
@@ -14,6 +15,7 @@ import { createDrawer } from './drawer.ts'
 import { closeOnOutsidePress, escapeApplies } from './drawerview.ts'
 import { initialControls } from './filters.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
+import { requestNew } from './getnew.ts'
 import { createHoverCard } from './hovercard.ts'
 import { createIdleTracker } from './idle.ts'
 import { loadInstance, showInstance, showSignOut } from './instance.ts'
@@ -25,7 +27,7 @@ import { slashApplies } from './pagesearch.ts'
 import { createReportPanel } from './reportpanel.ts'
 import type { Settings, UiState } from './render.ts'
 import { mountRowClicks } from './rowclick.ts'
-import { readToken } from './runapi.ts'
+import { getJson, readToken } from './runapi.ts'
 import { findClosedRow, findOpenRow, openRows } from './state.ts'
 import { lastUpdateOf, readLastUpdate, writeLastUpdate } from './schedule.ts'
 import type { ScheduleStorage } from './schedule.ts'
@@ -215,6 +217,13 @@ const page = createPage({
     }
   },
   refetch: () => void loadView(),
+  // the Closed section's own dates; status 0 is no answer at all
+  fetchClosed: async (dates) => {
+    const answer = await getJson<ClosedAnswer>(`/api/closed?from=${encodeURIComponent(dates.from)}&to=${encodeURIComponent(dates.to)}`)
+    return answer.ok ? { ok: true, answer: answer.value } : { ok: false, error: answer.error ?? (answer.status === 0 ? 'Pit View did not answer' : `HTTP ${answer.status}`) }
+  },
+  // Get new on the Mine and Others' headings, paused, idle, or not; the new rows arrive as a patch on the stream
+  fetchNew: requestNew,
 })
 const draw = page.draw
 const actions = page.actions
@@ -364,7 +373,7 @@ const drawer = createDrawer({
   token: readToken(document),
   nowMs,
   rowOf: (number) => feed.view === null ? undefined : findOpenRow(feed.view, number),
-  closedOf: (number) => feed.view === null ? undefined : findClosedRow(feed.view, number),
+  closedOf: (number) => feed.view === null ? undefined : findClosedRow(feed.view, number, page.custom()),
   repo: () => feed.view?.repo ?? '',
   viewer: () => feed.view?.viewer.login ?? '',
   say,
@@ -436,7 +445,7 @@ const notices = createNotices({
   nowMs,
   phone: () => getComputedStyle(byId('notifications-panel')).getPropertyValue('--phone-width').trim() === '1',
   windowWidth: () => document.documentElement.clientWidth,
-  holds: (number) => feed.view !== null && (findOpenRow(feed.view, number) !== undefined || findClosedRow(feed.view, number) !== undefined),
+  holds: (number) => feed.view !== null && (findOpenRow(feed.view, number) !== undefined || findClosedRow(feed.view, number, page.custom()) !== undefined),
   open: openNotice({ drawer, sweepDrawer, logPanel, seedRuns }),
   storage: () => window.localStorage,
   timers: { set: (run, ms) => setTimeout(run, ms), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },

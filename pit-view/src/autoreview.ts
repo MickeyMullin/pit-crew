@@ -7,7 +7,7 @@ import { logDaysOf, sessionEntry, tickEntry } from './autoreviewlog.ts'
 import type { AutoReviewLog, NewLogEntry } from './autoreviewlog.ts'
 import { attentionOrder, isBotLogin, isMine, isViewersTurn, selfReviewOf, viewerRequestedAt } from './derive.ts'
 import type { OpenRow, OtherRow } from './derive.ts'
-import { fetchViewerLogin } from './github.ts'
+import { fetchViewerLogin, GhError } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
 import { defaultRun, gitConfigEnv, isDependabot, LaunchError, mayPost, parseResult, remoteNamesRepo, reviewInstructions, stepsOf, takesExtraInstructions, withExtraInstructions } from './launcher.ts'
 import type { Launcher, LauncherFs, StartRequest } from './launcher.ts'
@@ -172,7 +172,7 @@ export type QueueItem =
   | { kind: 'dependabot', reason: 'dependabot', prs: number[], number?: never, retry?: never, headSha?: never }
 
 export type QueueInput = {
-  // the open rows the tick derived from the cache it just brought up to date, which qualify others' and own PRs; a PR missing here may still be open, since others' drafts are hidden
+  // the open rows the tick derived from the cache it just brought up to date, which qualify others' and own PRs (an Others' draft is a row in Drafts and never qualifies)
   rows: readonly OpenRow[]
   // every open PR in that cache, whatever the rows hide or however they group it; the sweep reads this
   openPrs: readonly RawOpenPr[]
@@ -300,8 +300,8 @@ export const sweepHoldOf = (sweeps: readonly AutoSweep[]): 'needsInput' | 'faile
   return sweepFailures(sweeps) >= 2 ? 'failedTwice' : null
 }
 
-// the check before a queued run starts: a PR that left the open list closed and is dropped, and one still there, a draft included, runs and records the head it is at now, which may have moved. It moves that one run to the new head and asks for no other, so it never gives a PR a second live run. A queued self-review whose PR has since been marked ready no longer qualifies and is dropped as ready, and a queued review of a human's PR in Others that is no longer the viewer's turn by request and review (isViewersTurn: not requested of the viewer's login, and never reviewed by them or reviewed at its head) is dropped as notRequested, as when the request it was queued on is removed before it starts; neither is a start tried. A Re-review, commits since the viewer's latest review, still starts whatever was requested, and nothing else in its group is read again here: a PR that took conflicts or a change request while it waited starts as before. A bot's PR, Dependabot's included, and the viewer's own are not read by that rule, as otherGroup does not read it for them. A run already started is not recalled
-export type Recheck = { action: 'start', headSha: string | null } | { action: 'drop', note: 'closed' | 'ready' | 'notRequested' }
+// the check before a queued run starts: a PR that left the open list closed and is dropped, and one still there, an own draft included, runs and records the head it is at now, which may have moved. It moves that one run to the new head and asks for no other, so it never gives a PR a second live run. A queued self-review whose PR has since been marked ready no longer qualifies and is dropped as ready, a queued review of a human's PR in Others that has since been converted to a draft is dropped as draft, since Others' Drafts never qualify, and a queued review of a human's PR in Others that is no longer the viewer's turn by request and review (isViewersTurn: not requested of the viewer's login, and never reviewed by them or reviewed at its head) is dropped as notRequested, as when the request it was queued on is removed before it starts; neither is a start tried. A Re-review, commits since the viewer's latest review, still starts whatever was requested, and nothing else in its group is read again here: a PR that took conflicts or a change request while it waited starts as before. A bot's PR, Dependabot's included, and the viewer's own are not read by that rule, as otherGroup does not read it for them. A run already started is not recalled
+export type Recheck = { action: 'start', headSha: string | null } | { action: 'drop', note: 'closed' | 'ready' | 'draft' | 'notRequested' }
 
 export const recheckQueued = (item: QueueItem, openPrs: readonly RawOpenPr[], config: Config): Recheck => {
   if (item.kind === 'dependabot') return { action: 'start', headSha: null }
@@ -309,6 +309,7 @@ export const recheckQueued = (item: QueueItem, openPrs: readonly RawOpenPr[], co
   if (pr === undefined) return { action: 'drop', note: 'closed' }
   if (item.kind === 'own' && !pr.isDraft) return { action: 'drop', note: 'ready' }
   const human = !isMine(pr, config) && !isBotLogin(pr.author?.login, config) && !isDependabot(pr)
+  if (item.kind === 'others' && human && pr.isDraft) return { action: 'drop', note: 'draft' }
   if (item.kind === 'others' && human && !isViewersTurn(pr, config.viewer)) return { action: 'drop', note: 'notRequested' }
   return { action: 'start', headSha: pr.headRefOid }
 }
@@ -494,7 +495,10 @@ type StartOutcome = 'running' | 'queued' | 'failed' | 'dropped'
 // a start step that sees this many starts fail ends: a fetch or a clone that failed for one is likely to fail for the next, and it is the next trigger that tries again
 const failedStartsPerPass = 2
 
-const blockedBy: readonly (TickSkip | null)[] = ['identityMismatch', 'noClone', 'dailyLimit']
+const blockedBy: readonly (TickSkip | null)[] = ['identityMismatch', 'githubUnreachable', 'noClone', 'dailyLimit']
+
+// the skips that leave the login or the clone unvouched for, so nothing starts until a later tick vouches for them
+const unvouched: readonly (TickSkip | null)[] = ['identityMismatch', 'githubUnreachable', 'noClone']
 
 const isLive = (session: { status: RunStatus }): boolean => session.status === 'queued' || session.status === 'running'
 
@@ -856,11 +860,11 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
   const optedIn = (reason: QueueReason | null, auto: AutoReviewSettings): boolean =>
     reason === 'dependabot' ? auto.dependabot : reason === 'selfReview' ? auto.own : auto.others
 
-  // whether the last tick's record forbids starting: it skipped as identityMismatch or noClone, so nothing since has vouched for the login or the clone. A tick in flight has no skip recorded yet, so its own start step passes. A record that cannot be read does not block, as it does not keep the clock from going
+  // whether the last tick's record forbids starting: it skipped as identityMismatch, githubUnreachable, or noClone, so nothing since has vouched for the login or the clone. A tick in flight has no skip recorded yet, so its own start step passes. A record that cannot be read does not block, as it does not keep the clock from going
   const blockedByLastTick = (repo: string): boolean => {
     try {
       const reason = cache.latestTick(repo)?.skipReason
-      return reason === 'identityMismatch' || reason === 'noClone'
+      return reason !== undefined && unvouched.includes(reason)
     } catch (error) {
       log(`auto-review: cannot read the last tick: ${messageOf(error)}`)
       return false
@@ -901,7 +905,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
         else if (!startReached) kickWaiting = true
         break
       }
-      // the one place the last tick's finding is checked, before every start whatever started the pass: while the last tick skipped as identityMismatch or noClone, the login and the clone are unvouched for and nothing starts, and only the next tick clears the skip. A tick's own pass is not held by it, since the tick's own record has no skip until the tick ends
+      // the one place the last tick's finding is checked, before every start whatever started the pass: while the last tick skipped as identityMismatch, githubUnreachable, or noClone, the login and the clone are unvouched for and nothing starts, and only the next tick clears the skip. A tick's own pass is not held by it, since the tick's own record has no skip until the tick ends
       if (blockedByLastTick(repo)) break
       // a pass that began while a tick is in flight but before its start step has not yet seen the login, the clone, or the board checked, and ends the same way
       if (ticking !== null && !startReached) {
@@ -1017,7 +1021,8 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
       login = await fetchViewerLogin(gh)
     } catch (error) {
       log(`auto-review: cannot confirm which account gh uses: ${messageOf(error)}`)
-      return skip('identityMismatch')
+      // a lookup that could not reach GitHub says nothing about the login, so it is told apart from a mismatch; any other failure (gh missing, signed out, or answering oddly) leaves the login unconfirmed and skips as a mismatch, as before. Both block starts alike
+      return skip(error instanceof GhError && (error.kind === 'network' || error.kind === 'timeout') ? 'githubUnreachable' : 'identityMismatch')
     }
     if (stopped) return
     if (login.toLowerCase() !== first.viewer.toLowerCase()) return skip('identityMismatch')

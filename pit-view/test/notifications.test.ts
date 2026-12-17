@@ -70,7 +70,53 @@ test('opening the store and storing a notification both prune, and a pruned id i
   assert.equal(again.lastId(), 3)
 })
 
-test('a version 22 cache gains the notifications table in place: its PRs and runs stay, and what is stored survives a restart and a rebuild', async () => {
+test('with timers, a notification leaves the table the moment its days end, with nothing else happening, and close stops the timer', () => {
+  const time = fakeTime()
+  const cache = openCache({ path: ':memory:', clock: time.clock })
+  const notifications = openNotifications({ db: cache.db, clock: time.clock, timers: time.timers })
+  const count = (): number => Number(cache.db.prepare('SELECT count(*) AS n FROM notifications').get()?.n)
+  // an empty table plans nothing
+  assert.equal(time.pending(), 0)
+  notifications.record(event())
+  assert.equal(time.pending(), 1)
+  time.advance(day)
+  notifications.record(event({ number: 113 }))
+  assert.equal(time.pending(), 1, 'one timer, for the oldest')
+  time.advance(13 * day)
+  assert.equal(count(), 2, 'the first is kept through exactly 14 days')
+  time.advance(1)
+  assert.equal(count(), 1, 'and goes a millisecond after, with no record, read, or restart')
+  assert.equal(time.pending(), 1, 'the next oldest is planned')
+  time.advance(day)
+  assert.equal(count(), 0)
+  assert.equal(time.pending(), 0, 'an empty table plans nothing')
+  notifications.record(event())
+  assert.equal(time.pending(), 1)
+  notifications.close()
+  assert.equal(time.pending(), 0)
+  notifications.prune()
+  assert.equal(time.pending(), 0, 'a closed store plans no timer')
+})
+
+test('a store opened over old rows plans its timer from the oldest left', () => {
+  const time = fakeTime()
+  const cache = openCache({ path: ':memory:', clock: time.clock })
+  const first = openNotifications({ db: cache.db, clock: time.clock })
+  first.record(event())
+  time.advance(10 * day)
+  first.record(event({ number: 113 }))
+  time.advance(10 * day)
+  const notifications = openNotifications({ db: cache.db, clock: time.clock, timers: time.timers })
+  assert.deepEqual(notifications.list(repo).map((found) => found.number), [113])
+  assert.equal(time.pending(), 1)
+  time.advance(4 * day)
+  assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM notifications').get()?.n), 1)
+  time.advance(1)
+  assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM notifications').get()?.n), 0)
+  notifications.close()
+})
+
+test('a version 22 cache gains the notifications table, its PRs refetched since version 27 changed what a row holds, and what is stored survives a restart and a rebuild', async () => {
   const { dir, cleanup } = await tempDir()
   try {
     const path = join(dir, 'cache.sqlite')
@@ -83,9 +129,10 @@ test('a version 22 cache gains the notifications table in place: its PRs and run
     old.close()
     // version 23 added the table; any later version keeps it
     assert.ok(schemaVersion >= 23)
-    assert.equal(githubTablesVersion, 21)
+    assert.equal(githubTablesVersion, 27)
     const cache = openCache({ path, clock: time.clock })
-    assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM prs').get()?.n), 1)
+    // version 27 changed what the GitHub tables hold, so a cache from version 22 refetches its PRs; the notifications table is not one of them
+    assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM prs').get()?.n), 0)
     assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, String(schemaVersion))
     openNotifications({ db: cache.db, clock: time.clock }).record(event())
     // an older cache still has its GitHub tables rebuilt, and the notifications are not one of them

@@ -84,9 +84,9 @@ const count = (cache: Cache): number => Number(cache.db.prepare('SELECT count(*)
 
 // the cache
 
-test('the reports tables are as versions 24 and 25 made them: version 24 added the reports and report_sweeps tables, version 25 the repository of each sweep, and neither changed a GitHub table, nor did version 26 after them', () => {
-  assert.equal(schemaVersion, 26)
-  assert.equal(githubTablesVersion, 21)
+test('the reports tables are as versions 24 and 25 made them: version 24 added the reports and report_sweeps tables, version 25 the repository of each sweep, and neither changed a GitHub table, nor did version 26 after them, while version 27 did', () => {
+  assert.equal(schemaVersion, 27)
+  assert.equal(githubTablesVersion, 27)
   const cache = openCache({ path: ':memory:', clock: fakeTime().clock })
   const columns = cache.db.prepare('PRAGMA table_info(reports)').all().map((column) => String(column.name))
   assert.deepEqual(columns, [
@@ -162,7 +162,7 @@ test('a version 24 cache with the single-column reports_by_closed an earlier bui
   }
 })
 
-test('a version 23 cache gains the reports tables in place, keeping its PRs, runs, sweeps, and ticks, and a stored report survives a restart and a rebuild', async () => {
+test('a version 23 cache gains the reports tables in place, keeping its runs, sweeps, and ticks while version 27 refetches its PRs, and a stored report survives a restart and a rebuild', async () => {
   const { dir, cleanup } = await tempDir()
   try {
     const path = join(dir, 'cache.sqlite')
@@ -178,7 +178,8 @@ test('a version 23 cache gains the reports tables in place, keeping its PRs, run
     old.exec('UPDATE meta SET value = \'23\' WHERE key = \'schemaVersion\'')
     old.close()
     const cache = openCache({ path, clock: time.clock })
-    assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM prs').get()?.n), 1)
+    // version 27 changed what the GitHub tables hold, so the cached PR is refetched; nothing else is
+    assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM prs').get()?.n), 0)
     assert.deepEqual(cache.db.prepare('SELECT number, command, status FROM runs').all().map((row) => ({ ...row })), [{ number: 106, command: 'review-pr', status: 'done' }])
     assert.deepEqual(cache.db.prepare('SELECT command, status FROM sweeps').all().map((row) => ({ ...row })), [{ command: 'review-dependabot-sweep', status: 'done' }])
     assert.deepEqual(cache.db.prepare('SELECT repo, state FROM ticks').all().map((row) => ({ ...row })), [{ repo: 'octo-example/orbit', state: 'done' }])

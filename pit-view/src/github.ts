@@ -1,5 +1,6 @@
 // src/github.ts
 import { spawn } from 'node:child_process'
+import type { PostForm } from './launcher.ts'
 
 // raw GraphQL shapes, exactly as gh prints them; derive.ts and cache.ts read these
 
@@ -103,6 +104,10 @@ export type RawTimelineReview = {
 }
 // databaseId is the number in the comment's #issuecomment- anchor; absent from a row cached before it was fetched
 export type RawTimelineComment = { __typename: 'IssueComment', databaseId?: number | null, author: RawLogin | null, createdAt: string }
+// a plain comment on the PR as GitHub sends it, its body whole; the body is read for its Reviewed commit line and dropped before the PR goes anywhere (readComments)
+export type RawSentComment = { databaseId: number | null, author: RawLogin | null, createdAt: string, url: string, body: string }
+// a plain comment as it is kept: the body is gone, and reviewedCommit is the SHA its first Reviewed commit line carries, null when it has none
+export type RawComment = Omit<RawSentComment, 'body'> & { reviewedCommit: string | null }
 export type RawTimelineReviewRequested = {
   __typename: 'ReviewRequestedEvent'
   actor: RawLogin | null
@@ -172,33 +177,54 @@ export type RawOpenPr = {
   recentCommits: { totalCount: number, nodes: RawRecentCommit[] }
   closingIssuesReferences: { nodes: RawIssueRef[] }
   timelineItems: { nodes: RawTimelineItem[] }
+  // the newest reviewsPageSize submitted reviews, oldest first, by anyone, kept whatever came after them: a re-request drops a reviewer from latestReviews and a newer review replaces an older one there, while this keeps both; totalCount is how many submitted reviews the PR has. A row cached before version 27 lacks the field, and that reads as having none
+  submittedReviews?: { totalCount: number, nodes: RawReview[] }
+  // the newest commentsPageSize plain comments, oldest first, by anyone, each without its body; totalCount is how many the PR has. A row cached before version 27 lacks the field, and that reads as having none
+  comments?: { totalCount: number, nodes: RawComment[] }
 }
+
+// an open row as GitHub sends it, its comments still carrying their bodies
+export type SentOpenPr = Omit<RawOpenPr, 'comments'> & { comments?: { totalCount: number, nodes: RawSentComment[] } }
 
 export type RawRateLimit = { cost: number, remaining: number, resetAt: string }
 
-export type RawOpenResponse = {
+// P is the PR's shape: SentOpenPr as gh prints it, RawOpenPr once its comments are read
+export type OpenResponseOf<P> = {
   data: {
     rateLimit: RawRateLimit
     // null when the repository does not exist or is not visible to the token
     repository: {
       defaultBranchRef: { name: string } | null
-      pullRequests: { totalCount: number, pageInfo: RawPageInfo, nodes: RawOpenPr[] }
+      pullRequests: { totalCount: number, pageInfo: RawPageInfo, nodes: P[] }
     } | null
   }
 }
+export type RawOpenResponse = OpenResponseOf<RawOpenPr>
+
+export type NewResponseOf<P> = {
+  data: {
+    rateLimit: RawRateLimit
+    repository: {
+      defaultBranchRef: { name: string } | null
+      pullRequests: { pageInfo: RawPageInfo, nodes: P[] }
+    } | null
+  }
+}
+export type RawNewResponse = NewResponseOf<RawOpenPr>
 
 export type RawPrState = 'OPEN' | 'CLOSED' | 'MERGED'
 
-export type RawSingleResponse = {
+export type SingleResponseOf<P> = {
   data: {
     rateLimit: RawRateLimit
     repository: {
       defaultBranchRef: { name: string } | null
       // null when no PR has that number
-      pullRequest: (RawOpenPr & { state: RawPrState }) | null
+      pullRequest: (P & { state: RawPrState }) | null
     } | null
   }
 }
+export type RawSingleResponse = SingleResponseOf<RawOpenPr>
 
 export type RawClosedPr = {
   number: number
@@ -249,8 +275,9 @@ export type ClosedResult = {
   query: string
   from: string
   to: string
+  // only the PRs that closed within from..to
   prs: RawClosedPr[]
-  // one parsed gh output per search page, for the snapshots table
+  // one parsed gh output per search page, for the snapshots table; it also holds the PRs the search found that closed before from
   raw: RawClosedResponse[]
 }
 
@@ -340,6 +367,12 @@ const reviewerFields = '__typename ... on User { login } ... on Bot { login } ..
 const actorFields = '__typename login avatarUrl'
 const issueRefFields = 'closingIssuesReferences(first: 10) { nodes { number title url } }'
 
+// how many of a PR's submitted reviews the open-PR query reads: the newest 50. An older one is not seen unless latestReviews or latestOpinionatedReviews still hold it; viewerPosts says when that may have happened
+export const reviewsPageSize = 50
+
+// how many of a PR's plain comments the open-PR query reads: the newest 50. A comment older than those is not seen, so a post of the viewer's that 50 newer comments have pushed past reads as absent; viewerPosts says when that may have happened
+export const commentsPageSize = 50
+
 // every field an open row is derived from, shared by the open list and the one-PR refresh
 const openPrFields = `number title url isDraft
 author { ${actorFields} }
@@ -352,6 +385,7 @@ userContentEdits(first: 1) { nodes { createdAt editor { login } } }
 reviewRequests(first: 50) { nodes { requestedReviewer { ${reviewerFields} } } }
 latestReviews(first: 50) { nodes { databaseId author { login } state submittedAt commit { oid } } }
 latestOpinionatedReviews(first: 50) { nodes { databaseId author { login } state submittedAt commit { oid } } }
+submittedReviews: reviews(last: ${reviewsPageSize}, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) { totalCount nodes { databaseId author { login } state submittedAt commit { oid } } }
 headCommit: commits(last: 1) {
   nodes {
     commit {
@@ -371,6 +405,7 @@ headCommit: commits(last: 1) {
 }
 recentCommits: commits(last: 30) { totalCount nodes { commit { oid committedDate } } }
 ${issueRefFields}
+comments(last: ${commentsPageSize}) { totalCount nodes { databaseId author { login } createdAt url body } }
 timelineItems(last: 5, itemTypes: [PULL_REQUEST_COMMIT, PULL_REQUEST_REVIEW, ISSUE_COMMENT, REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, RENAMED_TITLE_EVENT, HEAD_REF_FORCE_PUSHED_EVENT]) {
   nodes {
     __typename
@@ -407,6 +442,20 @@ export const singlePrQuery = `query SinglePullRequest($owner: String!, $name: St
     pullRequest(number: $number) {
       state
       ${openPrFields}
+    }
+  }
+}`
+
+// open PRs newest created first, one small page at a time, for Get new: exactly the open query's PR fields, so a PR found here makes a whole row
+export const newPrsQuery = `query NewPullRequests($owner: String!, $name: String!, $first: Int!, $after: String) {
+  rateLimit { cost remaining resetAt }
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    pullRequests(states: OPEN, orderBy: { field: CREATED_AT, direction: DESC }, first: $first, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        ${openPrFields}
+      }
     }
   }
 }`
@@ -609,6 +658,136 @@ export const createGh = (runner: Runner): Gh => {
 export const fetchViewerLogin = async (gh: Gh): Promise<string> =>
   (await gh.run(['api', 'user', '--jq', '.login'])).trim()
 
+// how many lines at the top of a comment's body are read for its Reviewed commit line; a report puts it on its first line, and the files in reportsDir are read as far
+export const commentHeadLines = 20
+
+const reviewedLine = /^\s*(?:[*_#-]+\s*)?Reviewed commit:/
+// the SHA a Reviewed commit line names: only the code span right after @, as the review prompts write it (`<branch>` @ `<short-sha>`). Unlike a report file's reading, no other code span stands in for it, since a branch name can look like a SHA
+const reviewedSha = /@\s*`([0-9a-f]{4,40})`/i
+// a code fence as Markdown reads one: three or more backticks or tildes, indented at most three spaces, and the rest of the line
+const fenceLine = /^ {0,3}(`{3,}|~{3,})(.*)$/
+// a quote marker, or several nested, and the text after them
+const quoteMarkers = /^(?: {0,3}> ?)+/
+// a line that starts a block of its own, so it ends a quoted paragraph rather than continuing it: a heading, a list item, a thematic break, or a fence
+const interruptLine = /^ {0,3}(?:#{1,6}(?:\s|$)|[-*+]\s|1[.)]\s|(?:[-*_][ \t]*){3,}$|```|~~~)/
+
+// the SHA on the first Reviewed commit line in a comment's first commentHeadLines lines, null when there is none or that line names no SHA; quoted and fenced text is never the comment's own (section 10 of DESIGN.md, The viewer's posts on GitHub)
+export const commentReviewedCommit = (body: string): string | null => {
+  let fence: string | null = null
+  // a quoted paragraph is open, so an unmarked line that starts no block of its own continues it
+  let quotedParagraph = false
+  let start = 0
+  for (let read = 0; read < commentHeadLines && start <= body.length; read += 1) {
+    const end = body.indexOf('\n', start)
+    const line = body.slice(start, end === -1 ? body.length : end).replace(/\r$/, '')
+    start = end === -1 ? body.length + 1 : end + 1
+    const marker = fenceLine.exec(line)
+    if (fence !== null) {
+      if (marker?.[1] !== undefined && marker[1][0] === fence[0] && marker[1].length >= fence.length && (marker[2] ?? '').trim() === '') fence = null
+      continue
+    }
+    const quote = quoteMarkers.exec(line)
+    if (quote !== null) {
+      quotedParagraph = line.slice(quote[0].length).trim() !== ''
+      continue
+    }
+    if (line.trim() === '') {
+      quotedParagraph = false
+      continue
+    }
+    if (quotedParagraph && !interruptLine.test(line)) continue
+    quotedParagraph = false
+    // a backtick fence's info string holds no backtick, so a line like that is inline code, not a fence
+    if (marker?.[1] !== undefined && !(marker[1][0] === '`' && (marker[2] ?? '').includes('`'))) {
+      fence = marker[1]
+      continue
+    }
+    if (reviewedLine.test(line)) {
+      const rest = line.slice(line.indexOf('Reviewed commit:') + 'Reviewed commit:'.length)
+      return reviewedSha.exec(rest)?.[1]?.toLowerCase() ?? null
+    }
+  }
+  return null
+}
+
+// a PR as GitHub sent it, with each comment's body read for its commit and then dropped, so no comment body reaches the cache, its snapshots, or anything else; a PR without the field, as a fixture or an older answer has it, is left without it
+export const readComments = (pr: SentOpenPr): RawOpenPr => {
+  const { comments, ...rest } = pr
+  if (comments === undefined) return rest
+  return {
+    ...rest,
+    comments: {
+      totalCount: comments.totalCount,
+      nodes: comments.nodes.map(({ body, ...comment }) => ({ ...comment, reviewedCommit: commentReviewedCommit(body) })),
+    },
+  }
+}
+
+// a page with every PR's comments read, so the snapshot it becomes holds no comment body either
+const readOpenPage = (raw: OpenResponseOf<SentOpenPr>): RawOpenResponse => {
+  const { repository } = raw.data
+  if (repository === null) return { data: { ...raw.data, repository } }
+  return { data: { ...raw.data, repository: { ...repository, pullRequests: { ...repository.pullRequests, nodes: repository.pullRequests.nodes.map(readComments) } } } }
+}
+
+const readNewPage = (raw: NewResponseOf<SentOpenPr>): RawNewResponse => {
+  const { repository } = raw.data
+  if (repository === null) return { data: { ...raw.data, repository } }
+  return { data: { ...raw.data, repository: { ...repository, pullRequests: { ...repository.pullRequests, nodes: repository.pullRequests.nodes.map(readComments) } } } }
+}
+
+// one post of the viewer's on a PR: a review (form approve, requestChanges, or comment, or dismissed for an approval or change request someone dismissed, whose form GitHub no longer says) or a plain comment (form comment). commit is the commit it is at: a review's full commit SHA, or the SHA a comment's first Reviewed commit line carries as written (usually short), null when the comment has no such line, which means a post at an unknown commit and never one at the head. url is null for a review read before its id was fetched
+export type ViewerPost = {
+  kind: 'review' | 'comment'
+  form: PostForm | 'dismissed'
+  commit: string | null
+  at: string
+  url: string | null
+}
+
+// the viewer's posts on one PR, oldest first. reviewsComplete and commentsComplete are false when the PR has more submitted reviews (reviewsPageSize) or plain comments (commentsPageSize) than were read, so an older post of the viewer's may be missing; a row cached without either field reads as having none of it, complete
+export type ViewerPosts = { posts: ViewerPost[], reviewsComplete: boolean, commentsComplete: boolean }
+
+const reviewForms: Record<RawReviewState, ViewerPost['form'] | null> = {
+  APPROVED: 'approve',
+  CHANGES_REQUESTED: 'requestChanges',
+  COMMENTED: 'comment',
+  DISMISSED: 'dismissed',
+  // not submitted, so not a post
+  PENDING: null,
+}
+
+const sameLogin = (author: RawLogin | null, viewer: string): boolean =>
+  author !== null && viewer !== '' && author.login.toLowerCase() === viewer.toLowerCase()
+
+// pure: reads the cached rows, never GitHub. Reviews come from the newest reviewsPageSize submitted reviews, which keep a review a re-request or a newer review dropped from latestReviews, and from latestReviews and latestOpinionatedReviews, which add the viewer's newest review and decision when they are older than those; a review in more than one counts once. Comments come from the newest commentsPageSize; a review or a comment by anyone else is never the viewer's post. Nothing here is stored
+export const viewerPosts = (pr: Pick<RawOpenPr, 'url' | 'latestReviews' | 'latestOpinionatedReviews' | 'submittedReviews' | 'comments'>, viewer: string): ViewerPosts => {
+  const posts: ViewerPost[] = []
+  const seen = new Set<string>()
+  const submitted = pr.submittedReviews ?? { totalCount: 0, nodes: [] }
+  for (const review of [...submitted.nodes, ...pr.latestReviews.nodes, ...pr.latestOpinionatedReviews.nodes]) {
+    const form = reviewForms[review.state]
+    if (form === null || review.submittedAt === null || !sameLogin(review.author, viewer)) continue
+    const key = review.databaseId == null ? `${review.state}:${review.submittedAt}:${review.commit?.oid ?? ''}` : String(review.databaseId)
+    if (seen.has(key)) continue
+    seen.add(key)
+    posts.push({
+      kind: 'review',
+      form,
+      commit: review.commit?.oid.toLowerCase() ?? null,
+      at: review.submittedAt,
+      url: review.databaseId == null ? null : `${pr.url}#pullrequestreview-${review.databaseId}`,
+    })
+  }
+  const comments = pr.comments ?? { totalCount: 0, nodes: [] }
+  for (const comment of comments.nodes) {
+    if (!sameLogin(comment.author, viewer)) continue
+    posts.push({ kind: 'comment', form: 'comment', commit: comment.reviewedCommit, at: comment.createdAt, url: comment.url })
+  }
+  posts.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+  return { posts, reviewsComplete: submitted.totalCount <= submitted.nodes.length, commentsComplete: comments.totalCount <= comments.nodes.length }
+}
+
 const splitRepo = (repo: string): { owner: string, name: string } => {
   const [owner, name, ...rest] = repo.split('/')
   if (!owner || !name || rest.length > 0) throw new GhError('command', `repo must look like owner/name, got ${repo}`)
@@ -630,7 +809,7 @@ export const fetchOpenPrs = async (
   let page = 0
   let totalCount = 0
   for (;;) {
-    const raw: RawOpenResponse = await gh.graphql<RawOpenResponse>(openPrsQuery, { owner, name, first: pageSize, after })
+    const raw: RawOpenResponse = readOpenPage(await gh.graphql<OpenResponseOf<SentOpenPr>>(openPrsQuery, { owner, name, first: pageSize, after }))
     const repository = raw.data.repository
     if (repository === null) throw new GhError('graphql', `repository ${repo} not found`)
     const { pullRequests } = repository
@@ -657,32 +836,67 @@ export const fetchOpenPrs = async (
 // one PR by number, in the same shape as an open-list node; its state is kept apart
 export const fetchPr = async (gh: Gh, repo: string, number: number): Promise<SinglePr> => {
   const { owner, name } = splitRepo(repo)
-  const raw = await gh.graphql<RawSingleResponse>(singlePrQuery, { owner, name, number })
+  const raw = await gh.graphql<SingleResponseOf<SentOpenPr>>(singlePrQuery, { owner, name, number })
   const repository = raw.data.repository
   if (repository === null) throw new GhError('graphql', `repository ${repo} not found`)
   if (repository.pullRequest === null) throw new GhError('graphql', `PR #${number} not found in ${repo}`)
-  const { state, ...pr } = repository.pullRequest
-  return { state, pr, defaultBranch: repository.defaultBranchRef?.name ?? null, rateLimit: raw.data.rateLimit }
+  const { state, ...sent } = repository.pullRequest
+  return { state, pr: readComments(sent), defaultBranch: repository.defaultBranchRef?.name ?? null, rateLimit: raw.data.rateLimit }
+}
+
+// how many open PRs each of Get new's pages asks for: ten keep a page at one point of the rate limit
+export const newPrsPageSize = 10
+
+// what fetchNewPrs resolves with: the open PRs created after the newest one known, newest created first, in the open-row shape, and how many pages it read
+export type NewPrs = {
+  prs: RawOpenPr[]
+  pages: number
+  defaultBranch: string | null
+}
+
+// the open PRs newest created first, page by page, up to the first one known says it already holds, or the end of the list; creation times never change, so a PR on a later page was created before every PR on an earlier one. Nothing is handed over until every page has answered, so a failure on any page throws and returns none
+export const fetchNewPrs = async (gh: Gh, repo: string, known: (number: number) => boolean, first: number = newPrsPageSize): Promise<NewPrs> => {
+  const { owner, name } = splitRepo(repo)
+  const found = new Map<number, RawOpenPr>()
+  let after: string | null = null
+  let pages = 0
+  let defaultBranch: string | null = null
+  for (;;) {
+    const raw: RawNewResponse = readNewPage(await gh.graphql<NewResponseOf<SentOpenPr>>(newPrsQuery, { owner, name, first, after }))
+    const repository = raw.data.repository
+    if (repository === null) throw new GhError('graphql', `repository ${repo} not found`)
+    pages += 1
+    defaultBranch = repository.defaultBranchRef?.name ?? defaultBranch
+    const { pullRequests } = repository
+    for (const pr of pullRequests.nodes) {
+      if (known(pr.number)) return { prs: [...found.values()], pages, defaultBranch }
+      // a PR opened while the pages are read moves the rest down by one, so a page can repeat the last PR of the one before
+      if (!found.has(pr.number)) found.set(pr.number, pr)
+    }
+    if (!pullRequests.pageInfo.hasNextPage) return { prs: [...found.values()], pages, defaultBranch }
+    if (pullRequests.pageInfo.endCursor === null || pullRequests.pageInfo.endCursor === after) {
+      throw new GhError('parse', 'new PR pagination did not advance')
+    }
+    after = pullRequests.pageInfo.endCursor
+  }
 }
 
 // GitHub search takes second precision with an explicit offset
 export const searchTime = (iso: string): string =>
   new Date(iso).toISOString().replace(/\.\d{3}Z$/, '+00:00')
 
-export const closedSearchQuery = (repo: string, from: string, to: string): string =>
-  `repo:${repo} is:pr is:closed closed:${searchTime(from)}..${searchTime(to)}`
+// the cycle's closed search: GitHub's index can hold a closed PR that closed: never matches while updated: does, and closing a PR updates it, so every PR closed since from was updated since from. No upper bound, so a PR updated again after to still matches; fetchClosedPrs drops the rows that closed outside from..to
+export const closedSearchQuery = (repo: string, from: string): string =>
+  `repo:${repo} is:pr is:closed updated:>=${searchTime(from)}`
 
-// one search covering both Closed ranges; from is the start of Yesterday (Monday rule
-// included) and to is now; resolves once every search page has arrived
-export const fetchClosedPrs = async (
-  gh: Gh,
-  repo: string,
-  from: string,
-  to: string,
-  { pageSize = 100 }: FetchOptions = {},
-): Promise<ClosedResult> => {
-  splitRepo(repo)
-  const query = closedSearchQuery(repo, from, to)
+// the Closed section's own dates: from may be empty for no lower bound, and to is the range's exclusive end. The search's bounds are inclusive and in whole seconds, so it ends at the second holding the last millisecond before to: a second before a midnight, and the current second when to is now, part of which is in the range (the server keeps only rows closed before to). GitHub returns at most 1000 results for a search and has no sort by closing time, so the most recently updated come first, which for closed PRs is close to the most recently closed
+export const closedRangeSearchQuery = (repo: string, from: string, to: string): string => {
+  const last = searchTime(new Date(Date.parse(to) - 1).toISOString())
+  return `repo:${repo} is:pr is:closed closed:${from === '' ? '<=' : `${searchTime(from)}..`}${last} sort:updated-desc`
+}
+
+// every page of one closed search, in order
+const searchClosed = async (gh: Gh, query: string, pageSize: number): Promise<RawClosedResponse[]> => {
   const raw: RawClosedResponse[] = []
   let after: string | null = null
   for (;;) {
@@ -695,7 +909,50 @@ export const fetchClosedPrs = async (
     }
     after = pageInfo.endCursor
   }
-  // search nodes for non-PR results come back empty; keep only PRs
-  const prs = raw.flatMap((response) => response.data.search.nodes).filter((node) => typeof node.number === 'number')
-  return { query, from, to, prs, raw }
+  return raw
+}
+
+// search nodes for non-PR results come back empty; keep only PRs
+const closedNodes = (raw: readonly RawClosedResponse[]): RawClosedPr[] =>
+  raw.flatMap((response) => response.data.search.nodes).filter((node) => typeof node.number === 'number')
+
+// the PRs whose own closing time is within from..to, both ends included, as the closed: qualifier's range is; GitHub gives closedAt in whole seconds, so one closed in the second holding to is kept, as that qualifier keeps it
+export const closedWithin = (prs: readonly RawClosedPr[], from: string, to: string): RawClosedPr[] => {
+  const start = Date.parse(from)
+  const end = Date.parse(to)
+  return prs.filter((pr) => {
+    const at = Date.parse(pr.closedAt)
+    return at >= start && at <= end
+  })
+}
+
+// true when GitHub counted more results than a search returned: its search stops at 1000, so a closed search that reached that cap left some PRs out and cannot say which
+export const closedSearchLimited = (result: Pick<ClosedResult, 'raw'>): boolean =>
+  (result.raw[0]?.data.search.issueCount ?? 0) > result.raw.reduce((count, response) => count + response.data.search.nodes.length, 0)
+
+// one search covering both Closed ranges; from is the start of Yesterday (Monday rule included) and to is now; resolves once every search page has arrived. prs holds only the PRs that closed within from..to, so nothing that reads the result sees a PR the search found only because it was updated since from; raw keeps every page as GitHub sent it
+export const fetchClosedPrs = async (
+  gh: Gh,
+  repo: string,
+  from: string,
+  to: string,
+  { pageSize = 100 }: FetchOptions = {},
+): Promise<ClosedResult> => {
+  splitRepo(repo)
+  const query = closedSearchQuery(repo, from)
+  const raw = await searchClosed(gh, query, pageSize)
+  return { query, from, to, prs: closedWithin(closedNodes(raw), from, to), raw }
+}
+
+// the PRs closed in the Closed section's own dates, read on request and stored nowhere; total is how many GitHub counted, which is more than prs holds once it passes GitHub's 1000-result limit
+export const fetchClosedRange = async (
+  gh: Gh,
+  repo: string,
+  from: string,
+  to: string,
+  { pageSize = 100 }: FetchOptions = {},
+): Promise<{ prs: RawClosedPr[], total: number }> => {
+  splitRepo(repo)
+  const raw = await searchClosed(gh, closedRangeSearchQuery(repo, from, to), pageSize)
+  return { prs: closedNodes(raw), total: raw[0]?.data.search.issueCount ?? 0 }
 }

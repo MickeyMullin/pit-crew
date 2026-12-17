@@ -101,3 +101,22 @@ test('the stylesheet gives the group disclosure the section control, at the grou
   assert.match(css, /\.disclosure\[aria-expanded='false'\] svg \{\s*transform: rotate\(-90deg\)/)
   assert.match(css, /\.group-bar \.disclosure \{[^}]*font-size: 14px/)
 })
+
+test('Others\' Drafts leads with the same disclosure, in gray, with its count and subtitle, and no sweep controls', () => {
+  const toggled: string[] = []
+  const others = { table: 'others', columns: [{}, {}, {}], onToggleGroup: (key: string) => { toggled.push(key) }, sweep: null } as unknown as TableModel<unknown>
+  const root = groupHead(others, group({ key: 'drafts', label: 'Drafts', sub: 'not ready for review', rows: [{}, {}] }), 'others-group-drafts').build() as unknown as Fake
+  const [toggle, ...rest] = buttons(root)
+  assert.deepEqual(rest, [])
+  assert.ok(cls(toggle!).includes('disclosure'))
+  assert.equal(toggle!.attrs.get('aria-expanded'), 'false')
+  assert.equal(toggle!.attrs.get('aria-controls'), 'others-group-drafts')
+  assert.equal(toggle!.attrs.get('data-focus-key'), 'group:others:drafts')
+  const label = walk(toggle!).find((node) => cls(node).includes('group-label'))!
+  assert.equal(text(label), 'Drafts')
+  assert.ok(cls(label).includes('tone-text-gray'))
+  assert.equal(text(walk(root).find((node) => cls(node).includes('group-count'))!), '2')
+  assert.equal(text(walk(root).find((node) => cls(node).includes('group-sub'))!), 'not ready for review')
+  toggle!.listeners.get('click')!()
+  assert.deepEqual(toggled, ['drafts'])
+})

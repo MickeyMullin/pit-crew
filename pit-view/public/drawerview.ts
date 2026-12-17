@@ -209,6 +209,8 @@ export type StartConfirmModel = {
   jump: { button: string, text: string } | null
   // a start on a PR whose auto-review run is only queued says the start replaces that run; null otherwise
   replaces: string | null
+  // why Start is off for the runner chosen: Claude's command for this start is not installed (src/commands.ts); null otherwise, and whenever another runner is chosen
+  refusal: string | null
 }
 
 // null when the PR no longer offers that start. A Fix session pushes commits, so its confirmation
@@ -298,6 +300,7 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
     busy: push ? 'Starting fix session…' : 'Starting…',
     jump: option.jump ?? null,
     replaces: option.replaces ?? null,
+    refusal: chosen === 'claude' && option.commandMissing !== undefined ? sentence(option.commandMissing) : null,
   }
 }
 

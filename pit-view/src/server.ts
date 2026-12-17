@@ -1,5 +1,6 @@
 // src/server.ts
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { statSync } from 'node:fs'
 import type { Stats } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -19,11 +20,15 @@ import { openCache } from './cache.ts'
 import type { Cache } from './cache.ts'
 import { createClients, keepsSchedule } from './clients.ts'
 import type { ClientState, Clients } from './clients.ts'
+import { readMissingCommands } from './commands.ts'
+import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
-import { commandRunner, createGh, fetchViewerLogin } from './github.ts'
-import type { Runner, WriteLimits } from './github.ts'
-import { deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
+import { closedSearchLimited, commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError } from './github.ts'
+import type { RawClosedPr, Runner, WriteLimits } from './github.ts'
+import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
+import type { ClosedAnswer } from './derive.ts'
+import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
 import { chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
 import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, Spawn, StartChoice, StartKind } from './launcher.ts'
 import { modelsSaveProblem, modelsView } from './models.ts'
@@ -65,9 +70,20 @@ export type LaunchDeps = {
   // the environment the child's few variables are picked from
   env: Readonly<Record<string, string | undefined>>
   newSessionId: () => string
+  // the Claude commands not installed now (src/commands.ts), read at every call; none missing when left out. The real read checks ~/.claude/commands
+  missingCommands?: () => MissingCommands
   pollMs?: number
   watchedPollMs?: number
   stopGraceMs?: number
+}
+
+// whether a regular file is at the path, following a link as Claude does; false for anything that cannot be read
+export const isRegularFile = (path: string): boolean => {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isFile() === true
+  } catch {
+    return false
+  }
 }
 
 // the optional login agent's plist (section 3, Hosting); scripts/service.ts builds the same path, which a test keeps in step
@@ -290,6 +306,7 @@ const launchStatus: Readonly<Record<LaunchErrorCode, number>> = {
   rereadRefused: 422,
   tandemPair: 422,
   notJumpable: 422,
+  commandMissing: 422,
 }
 
 // why a direct action was refused, as an HTTP status
@@ -423,7 +440,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // the log of what the scheduler decided, a table of its own in the cache file
   const autoLog = options.autoReviewLog === false ? null : openAutoReviewLog({ db: cache.db, clock })
   // what reached the notifier, a table of its own in the cache file too
-  const notifications = openNotifications({ db: cache.db, clock })
+  const notifications = openNotifications({ db: cache.db, clock, timers, log })
   // the stored reports, and their weekly sweep (section 10 of DESIGN.md, Report storage)
   const reports = openReportStore({ db: cache.db, clock, home, log })
   const reportSweeper = createReportSweeper({ cache, clock, timeZone: options.timeZone, log })
@@ -499,6 +516,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     autoReview: () => schedulerRef?.view() ?? null,
     queueing: () => queueing?.() ?? { review: false, selfReview: false },
     hermes: () => hermesNow,
+    ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     notify: notifier.send,
     gh,
     clock,
@@ -547,6 +565,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     stateDir: options.stateDir,
     env: options.launch.env,
     openRouterKeyFile,
+    ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     newSessionId: options.launch.newSessionId,
     onWatch: (run) => {
       poller.runWatched(run)
@@ -593,6 +612,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     stateDir: options.stateDir,
     env: options.launch.env,
     openRouterKeyFile,
+    ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     newSessionId: options.launch.newSessionId,
     onWatch: (sweep) => sweeps.set(sweep),
     onChange: (sweep) => {
@@ -732,6 +752,17 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (!/^[1-9]\d{0,8}$/.test(raw)) throw new HttpError(400, 'the PR number must be a positive integer')
     await noBody(req)
     json(res, 200, await poller.refreshPr(Number(raw)))
+  }
+
+  // Get new: open PRs the cache has never held, added in place; a deliberate one-shot like Refresh, so paused and idle pages may ask, and it reads GitHub only
+  const fetchNew = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    // no body, or an empty JSON object: it takes nothing, so anything more is a mistake
+    const length = Number(req.headers['content-length'] ?? 0)
+    if (length > 0 || req.headers['transfer-encoding'] !== undefined) {
+      const body = await readJson(req)
+      if (body === null || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length > 0) throw new HttpError(400, 'Get new takes no body; send none or {}')
+    }
+    json(res, 200, await poller.fetchNew())
   }
 
   // run writes need the token from a page this start served, besides the Host and Origin checks
@@ -938,6 +969,47 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const config = effective()
     const held = cache.readPr(config.repo, prNumber(raw))
     json(res, 200, { last: held === null ? null : deriveLastReadings(held.pr, held.lastSeenAt, config, cache.readView(config.repo).defaultBranch) })
+  }
+
+  // the Closed section's own dates (section 3 of DESIGN.md, HTTP API): from and to are YYYY-MM-DD, either empty for no bound. A range the cached closed search covers is answered from it, asking GitHub nothing; any other is one search, stored nowhere
+  const serveClosed = async (res: ServerResponse, url: URL): Promise<void> => {
+    const config = effective()
+    const fromDay = url.searchParams.get('from') ?? ''
+    const toDay = url.searchParams.get('to') ?? ''
+    for (const day of [fromDay, toDay]) {
+      if (day !== '' && parseDayKey(day) === null) throw new HttpError(400, 'from and to are dates written YYYY-MM-DD, or empty for no bound')
+    }
+    if (fromDay !== '' && toDay !== '' && fromDay > toDay) throw new HttpError(400, 'from is after to')
+    const days = { todayStartsAt: config.todayStartsAt, timeZone: options.timeZone }
+    const range = dayRange(fromDay, toDay, clock, days)
+    const start = range.from === '' ? null : Date.parse(range.from)
+    const end = Date.parse(range.to)
+    const inRange = (closedAt: string): boolean => (start === null || Date.parse(closedAt) >= start) && Date.parse(closedAt) < end
+    const answer = (prs: readonly RawClosedPr[], total: number, source: ClosedAnswer['source'], fetchedAt: string): void => {
+      const rows = prs.filter((pr) => inRange(pr.closedAt)).map((pr) => deriveClosedRow(pr, config)).sort((a, b) => Date.parse(b.closedAt) - Date.parse(a.closedAt))
+      json(res, 200, { repo: config.repo, range: { ...range, rows }, total: Math.max(total, rows.length), limited: total > prs.length, source, fetchedAt } satisfies ClosedAnswer)
+    }
+    // the cached search answers a range it covers whole, or one that begins inside it while it is the current day's search, which the view's Today shows as it is too; an older search knows nothing of what closed after it, so it answers only what ended before it was made
+    const cached = cache.readView(config.repo).closed
+    const current = cached !== null && Date.parse(cached.result.from) >= Date.parse(closedSearchWindow(clock, days).from)
+    // a search GitHub cut short at its 1000-result limit cannot say what it left out, so it answers nothing
+    const whole = cached !== null && !closedSearchLimited(cached.result)
+    if (cached !== null && whole && start !== null && start >= Date.parse(cached.result.from) && (current || end <= Date.parse(cached.result.to))) {
+      const prs = cached.result.prs.filter((pr) => inRange(pr.closedAt))
+      answer(prs, prs.length, 'cache', cached.fetchedAt)
+      return
+    }
+    if (start !== null && start >= end) {
+      answer([], 0, 'none', iso(clock.now()))
+      return
+    }
+    try {
+      const found = await fetchClosedRange(gh, config.repo, range.from, range.to, { pageSize: options.pageSize })
+      answer(found.prs, found.total, 'github', iso(clock.now()))
+    } catch (error) {
+      if (error instanceof GhError) throw new HttpError(502, `GitHub's search failed: ${error.message}`)
+      throw error
+    }
   }
 
   // one report as rendered HTML and as raw Markdown; never anything outside reportsDir
@@ -1238,12 +1310,14 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     { method: 'GET', pattern: /^\/api\/events$/, handle: (req, res, url, _match, signedIn) => events(req, res, url, signedIn) },
     { method: 'POST', pattern: /^\/api\/clients\/([^/]+)$/, handle: (req, res, _url, match) => updateClient(req, res, match[1] ?? '') },
     { method: 'POST', pattern: /^\/api\/refresh$/, handle: (_req, res) => json(res, 200, poller.refresh('manual')) },
+    { method: 'POST', pattern: /^\/api\/prs\/new$/, handle: (req, res) => fetchNew(req, res) },
     { method: 'POST', pattern: /^\/api\/prs\/([^/]+)\/refresh$/, handle: (req, res, _url, match) => refreshPr(req, res, match[1] ?? '') },
     { method: 'POST', pattern: /^\/api\/prs\/([^/]+)\/actions$/, handle: (req, res, _url, match) => prAction(req, res, match[1] ?? '') },
     { method: 'POST', pattern: /^\/api\/prs\/([^/]+)\/runs$/, handle: (req, res, _url, match) => startRun(req, res, match[1] ?? '') },
     { method: 'GET', pattern: /^\/api\/prs\/([^/]+)\/runs$/, handle: (_req, res, _url, match) => json(res, 200, cache.runsFor(effective().repo, prNumber(match[1] ?? '')).map(runView)) },
     { method: 'GET', pattern: /^\/api\/prs\/([^/]+)\/reports$/, handle: (_req, res, _url, match) => listReportsFor(res, match[1] ?? '') },
     { method: 'GET', pattern: /^\/api\/prs\/([^/]+)\/last$/, handle: (_req, res, _url, match) => serveLast(res, match[1] ?? '') },
+    { method: 'GET', pattern: /^\/api\/closed$/, handle: (_req, res, url) => serveClosed(res, url) },
     { method: 'GET', pattern: /^\/api\/reports\/([^/]+)$/, handle: (_req, res, _url, match) => serveReport(res, match[1] ?? '') },
     { method: 'POST', pattern: /^\/api\/runs\/([^/]+)\/stop$/, handle: (req, res, _url, match) => stopRun(req, res, match[1] ?? '') },
     { method: 'POST', pattern: /^\/api\/runs\/([^/]+)\/reread$/, handle: (req, res, _url, match) => rereadRun(req, res, match[1] ?? '') },
@@ -1400,6 +1474,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       server.closeAllConnections()
     })
     await engines
+    notifications.close()
     cache.close()
   }
 
@@ -1454,6 +1529,7 @@ export const main = async (): Promise<void> => {
         // under the launch agent, PATH is the one captured at install
         env: process.env,
         newSessionId: randomUUID,
+        missingCommands: () => readMissingCommands(home, isRegularFile),
       },
       deliver: systemDeliver(process.platform, systemExec),
       log,

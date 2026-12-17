@@ -275,6 +275,8 @@ export const createNotices = ({ root, button, badge, panel, toastBox, nowMs, pho
     if (answer.ok) {
       const { value } = answer
       const late = during.filter((item) => item.repo === value.repo)
+      // the repository in effect changed (or this is the first answer): the marks held are another repository's
+      const switched = value.repo !== repo
       repo = value.repo
       days = value.days
       items = mergeNotices(value.entries, late)
@@ -283,7 +285,12 @@ export const createNotices = ({ root, button, badge, panel, toastBox, nowMs, pho
       state = settleRead(kept, lastId)
       // dropped marks go from storage as well, or they would cover the new ids once those reach them
       if (state !== kept) keep(state)
-      opening = isShown ? settleRead(opening, lastId) : state
+      // an open panel goes on with the marks it opened with, unless they are another repository's: then it starts over from this one's own, as if it had just opened on it
+      opening = isShown && !switched ? settleRead(opening, lastId) : state
+      if (isShown && switched) {
+        arrivals.clear()
+        drawn = ''
+      }
       if (isShown) keep(markAllRead(state, items))
     }
     paint()

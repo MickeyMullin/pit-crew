@@ -42,6 +42,8 @@ test('outside active hours the indicator names the next opening, with the weekda
 test('a tick that skipped says why, in amber, whether the reason persists or not', () => {
   const skipped = (skipReason: NonNullable<AutoReviewView['lastTick']>['skipReason']): AutoReviewView['lastTick'] => ({ at: '2026-10-30T14:30:00Z', state: 'skipped', skipReason, queued: null })
   assert.deepEqual(indicator(view({ state: 'blocked', lastTick: skipped('identityMismatch') }), reading), { text: 'Auto-review · skipped: gh login differs from viewer', tone: 'warn' })
+  // a lookup of gh's account that could not reach GitHub says so, and names no login
+  assert.deepEqual(indicator(view({ state: 'blocked', lastTick: skipped('githubUnreachable') }), reading), { text: 'Auto-review · skipped: GitHub could not be reached', tone: 'warn' })
   assert.deepEqual(indicator(view({ state: 'blocked', lastTick: skipped('noClone') }), reading), { text: 'Auto-review · skipped: no usable clone folder', tone: 'warn' })
   assert.deepEqual(indicator(view({ state: 'blocked', lastTick: skipped('dailyLimit') }), reading), { text: 'Auto-review · skipped: daily limit reached', tone: 'warn' })
   // a reason that does not persist leaves the state idle, and still shows until the next tick runs
@@ -51,7 +53,7 @@ test('a tick that skipped says why, in amber, whether the reason persists or not
   assert.equal(indicator(view({ lastTick: { at: '2026-10-30T14:30:00Z', state: 'ran', skipReason: null, queued: 2 } }), reading)?.tone, 'normal')
   // off and outside hours say so whatever the last tick was
   assert.equal(indicator(view({ enabled: false, state: 'off', lastTick: skipped('identityMismatch') }), reading)?.text, 'Auto-review · off')
-  assert.deepEqual(Object.keys(skipWords).sort(), ['dailyLimit', 'fetchFailed', 'identityMismatch', 'interrupted', 'noClone'])
+  assert.deepEqual(Object.keys(skipWords).sort(), ['dailyLimit', 'fetchFailed', 'githubUnreachable', 'identityMismatch', 'interrupted', 'noClone'])
 })
 
 const tick = (patch: Partial<Tick> = {}): Tick => ({

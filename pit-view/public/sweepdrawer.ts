@@ -187,7 +187,9 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
       errorLine(),
       h('h4', { id: 'sweep-confirm-heading', class: 'confirm-heading' }, model.heading),
       list,
-      model.modelNotice === null ? null : h('p', { class: 'confirm-sources warn-text', 'data-confirm': 'model-notice' }, model.modelNotice))
+      model.modelNotice === null ? null : h('p', { class: 'confirm-sources warn-text', 'data-confirm': 'model-notice' }, model.modelNotice),
+      model.refusal === null ? null : h('p', { id: 'sweep-refusal', class: 'confirm-sources warn-text', 'data-confirm': 'refusal' }, model.refusal))
+    if (model.refusal !== null) actions.querySelector(focusKeySelector('confirm-go'))?.setAttribute('aria-describedby', 'sweep-error sweep-refusal')
     // the pinned row's height is the scroll margin of everything under it, so a control that takes focus is never scrolled in behind the row
     trackBarHeight(actions, block, '--confirm-actions-height')
     // and a control that takes focus under the row while the row covers it is scrolled out from under it
@@ -236,7 +238,8 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     const go = byKey('confirm-go') as HTMLButtonElement | null
     if (cancel !== null) cancel.disabled = busy
     if (go !== null) {
-      go.disabled = busy
+      // a sweep on Claude whose command is not installed cannot start, and its confirmation says why
+      go.disabled = busy || (shownStart?.refusal ?? null) !== null
       const stop = confirm?.type === 'stop'
       const asked = confirm
       const removing = asked?.type === 'stop' && sweeps()?.items.find((sweep) => sweep.id === asked.id)?.status === 'queued'
@@ -331,6 +334,8 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     if (confirmedRepo === null || confirmedViewer === null || view === null) return
     // a pick the sweep's start no longer offers is dropped here as the confirmation drops it, so what is sent is what was shown
     const sent = settledSweepStart(view.start, asked.runner, asked.model)
+    // a sweep on Claude whose command is not installed is never sent, whatever reached Start
+    if (sent.runner === 'claude' && view.start.commandMissing !== undefined) return
     busy = true
     error = ''
     paintConfirm()

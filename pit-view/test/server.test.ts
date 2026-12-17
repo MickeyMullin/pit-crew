@@ -11,7 +11,8 @@ import type { Config } from '../src/config.ts'
 import type { Notice } from '../src/notify.ts'
 import type { Patch, View } from '../src/poller.ts'
 import { keyPrefix } from '../src/openrouter.ts'
-import { hostAllowed, originAllowed, PortInUseError, resolveRuntime, startServer } from '../src/server.ts'
+import { readMissingCommands } from '../src/commands.ts'
+import { hostAllowed, isRegularFile, originAllowed, PortInUseError, resolveRuntime, startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
 import { iso } from '../src/time.ts'
 import { cellModel, showsMerge, showsReReview } from '../public/agent.ts'
@@ -19,7 +20,7 @@ import { scenario } from './fixtures/scenario.ts'
 import { ciStateOf } from '../src/derive.ts'
 import type { LastReadings, MineRow, OpenRow } from '../src/derive.ts'
 import type { RawOpenPr, RunResult } from '../src/github.ts'
-import { emptySweepResult, failed, fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, gate, gatedRunner, githubCalls, ok, openPage1, openPage2, reviewResult, singlePr, sweepResult, tempDir, waitFor } from './helpers.ts'
+import { closedSearch, emptySweepResult, failed, fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, gate, gatedRunner, githubCalls, ok, openPage1, openPage2, reviewResult, singlePr, sweepResult, tempDir, waitFor } from './helpers.ts'
 import type { FakeLaunch, FakeRunner, FakeTime, Gate } from './helpers.ts'
 
 type Harness = { server: PitServer, time: FakeTime, runner: FakeRunner, launch: FakeLaunch, home: string, configPath: string, base: string, cleanup: () => Promise<void> }
@@ -369,7 +370,7 @@ test('with GitHub unreachable the view still answers from the cache with the fai
     assert.equal(end.sync?.cycle?.state, 'failed')
     assert.match(end.sync?.cycle?.error ?? '', /error connecting/)
     // the end patch re-sends every row the cycle never reached, now stale
-    assert.equal(end.rows.length, before.counts.mine.open + before.counts.others.open)
+    assert.equal(end.rows.length, before.counts.mine.open + before.counts.others.open + before.counts.others.drafts)
     assert.ok(end.rows.every((row) => row.freshness.state === 'stale'))
 
     const { status, body: down } = await getJson<View>(`${h.base}/api/view`)
@@ -1218,12 +1219,12 @@ test('a one-PR refresh takes the stack from GitHub\'s marker: a layer GitHub no 
     await filled(h)
     const { body: before } = await getJson<View>(`${h.base}/api/view`)
     assert.deepEqual([110, 111, 112].map((number) => rowIn(before, number)?.stack), [{ position: 1, size: 3 }, { position: 2, size: 3 }, { position: 3, size: 3 }])
-    assert.deepEqual([110, 111, 112].map((number) => rowIn(before, number)?.basedOn), [null, null, null])
+    assert.deepEqual([110, 111, 112].map((number) => rowIn(before, number)?.basedOn), [null, { number: 110, position: 2, size: 3 }, { number: 111, position: 3, size: 3 }])
     const stream = await openStream(h.base, 'client=tab-1&visible=false&paused=false')
     await send(`${h.base}/api/prs/111/refresh`, 'POST')
     await stream.patch()
     const done = await stream.patch()
-    // #111 is no longer marked: it is based on #110 now, and the layers GitHub still marks keep their numbers
+    // #111 is no longer marked: it is still based on #110, now with its chain's numbers, and the layers GitHub still marks keep theirs
     assert.deepEqual(done.rows.map((row) => [row.number, row.stack, row.basedOn]), [[111, null, { number: 110, position: 2, size: 3 }]])
     stream.close()
 
@@ -1481,6 +1482,140 @@ for (const [name, reviewed, button] of [['stale', '0123abc', 'Re-review'], ['cur
     }
   })
 }
+
+// the Closed section's own dates (section 3, HTTP API, GET /api/closed)
+const closedSearches = (fake: FakeRunner): string[] =>
+  githubCalls(fake).filter((call) => (field(call.args, 'query') ?? '').includes('query ClosedPullRequests')).map((call) => field(call.args, 'q') ?? '')
+
+type ClosedAnswerBody = { repo: string, range: { from: string, to: string, fromDay: string, toDay: string, rows: { number: number, closedAt: string }[] }, total: number, limited: boolean, source: string, fetchedAt: string }
+
+test('GET /api/closed answers dates inside the cached closed search from it, asking GitHub nothing', async () => {
+  const runner = fixtureRunner()
+  const h = await setup({ runner })
+  try {
+    await filled(h)
+    const searches = closedSearches(runner).length
+    // Saturday and Sunday in New York: 02:30 Saturday through 22:30 Sunday local
+    const weekend = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-24&to=2026-10-25`)
+    assert.equal(weekend.status, 200)
+    assert.deepEqual([weekend.body.source, weekend.body.repo, weekend.body.limited], ['cache', scenario.repo, false])
+    assert.deepEqual([weekend.body.range.from, weekend.body.range.to, weekend.body.range.fromDay, weekend.body.range.toDay], ['2026-10-24T04:00:00Z', '2026-10-26T04:00:00Z', '2026-10-24', '2026-10-25'])
+    assert.deepEqual(weekend.body.range.rows.map((row) => row.closedAt), ['2026-10-26T02:30:00Z', '2026-10-25T21:53:00Z', '2026-10-24T06:30:00Z'])
+    // since Friday, with no end, runs to now and holds every cached row, newest first
+    const since = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-23&to=`)
+    assert.deepEqual([since.body.source, since.body.range.to, since.body.range.toDay, since.body.range.rows.length], ['cache', scenario.now, '', 8])
+    // a range that starts after today is empty, and still asks nothing
+    const ahead = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-11-02&to=2026-11-03`)
+    assert.deepEqual([ahead.body.range.rows.length, ahead.body.total], [0, 0])
+    assert.equal(closedSearches(runner).length, searches)
+    // two days on with no cycle since, the cached search still answers what ended before it was made, but not days after it, which it knows nothing of
+    h.time.advance(2 * 24 * 60 * 60_000)
+    assert.equal((await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-24&to=2026-10-25`)).body.source, 'cache')
+    assert.equal(closedSearches(runner).length, searches)
+    const after = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-24&to=2026-10-28`)
+    assert.equal(after.body.source, 'github')
+    assert.equal(closedSearches(runner).length, searches + 1)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('GET /api/closed searches GitHub for dates the cached search does not cover, keeps only PRs closed inside them, and stores nothing', async () => {
+  const runner = fixtureRunner()
+  const h = await setup({ runner })
+  try {
+    await filled(h)
+    const searches = closedSearches(runner).length
+    const before = (await getJson<View>(`${h.base}/api/view`)).body.closed
+    const earlier = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-01&to=2026-10-23`)
+    assert.equal(earlier.status, 200)
+    assert.deepEqual(closedSearches(runner).slice(searches), [`repo:${scenario.repo} is:pr is:closed closed:2026-10-01T04:00:00+00:00..2026-10-24T03:59:59+00:00 sort:updated-desc`])
+    assert.equal(earlier.body.source, 'github')
+    // the fixture answers every search with the same eight PRs; only Friday's three fall inside these dates
+    assert.deepEqual(earlier.body.range.rows.map((row) => row.closedAt), ['2026-10-23T19:40:00Z', '2026-10-23T15:12:00Z', '2026-10-23T09:00:00Z'])
+    assert.equal(earlier.body.limited, false)
+    // no lower bound searches up to the end of the last day
+    const through = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?to=2026-10-20`)
+    assert.deepEqual([through.body.range.from, through.body.range.fromDay, through.body.range.rows.length], ['', '', 0])
+    assert.equal(closedSearches(runner).at(-1), `repo:${scenario.repo} is:pr is:closed closed:<=2026-10-21T03:59:59+00:00 sort:updated-desc`)
+    // and neither changed the view's Today and Yesterday
+    assert.deepEqual((await getJson<View>(`${h.base}/api/view`)).body.closed, before)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('GET /api/closed does not answer from a cached closed search GitHub cut short at its limit', async () => {
+  const base = fixtureRunner()
+  // the cycle's search counts more PRs than it returns
+  const runner = fakeRunner(async (args) => {
+    if (!(field(args, 'query') ?? '').includes('query ClosedPullRequests')) return base.runner(args)
+    const answer = await closedSearch()
+    return ok(JSON.stringify({ ...answer, data: { ...answer.data, search: { ...answer.data.search, issueCount: 1200 } } }))
+  })
+  const h = await setup({ runner })
+  try {
+    await filled(h)
+    const searches = closedSearches(runner).length
+    const weekend = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-24&to=2026-10-25`)
+    assert.equal(weekend.body.source, 'github')
+    assert.equal(closedSearches(runner).length, searches + 1)
+    assert.deepEqual([weekend.body.total, weekend.body.limited], [1200, true])
+    // and the view's Today and Yesterday say the same search was cut short
+    assert.equal((await getJson<View>(`${h.base}/api/view`)).body.closed.limited, true)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a PR the cycle\'s closed search finds only because it was updated in the range reaches neither the view nor GET /api/closed, which still answers from the cache', async () => {
+  const base = fixtureRunner()
+  // GitHub's answer to the updated: search adds a PR that closed the Thursday before Yesterday* began
+  const runner = fakeRunner(async (args) => {
+    if (!(field(args, 'query') ?? '').includes('query ClosedPullRequests')) return base.runner(args)
+    const answer = await closedSearch()
+    const [first] = answer.data.search.nodes
+    assert.ok(first)
+    const nodes = [...answer.data.search.nodes, { ...first, number: 90, closedAt: '2026-10-22T18:00:00Z' }]
+    return ok(JSON.stringify({ ...answer, data: { ...answer.data, search: { ...answer.data.search, issueCount: nodes.length, nodes } } }))
+  })
+  const h = await setup({ runner })
+  try {
+    await filled(h)
+    const view = (await getJson<View>(`${h.base}/api/view`)).body
+    const numbers = [...view.closed.today.rows, ...view.closed.yesterday.rows].map((row) => row.number)
+    assert.deepEqual(numbers.toSorted((a, b) => a - b), [93, 94, 95, 96, 97, 98, 99, 100])
+    assert.equal(view.closed.limited, false)
+    assert.equal(view.tiles.closedPrevious.count, 6)
+    const searches = closedSearches(runner).length
+    const since = await getJson<ClosedAnswerBody>(`${h.base}/api/closed?from=2026-10-23&to=`)
+    assert.deepEqual([since.body.source, since.body.range.rows.length, since.body.total, since.body.limited], ['cache', 8, 8, false])
+    assert.equal(closedSearches(runner).length, searches)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('GET /api/closed refuses dates it cannot read, and says so when GitHub\'s search fails', async () => {
+  let failing = false
+  const base = fixtureRunner()
+  const runner = fakeRunner(async (args) => failing && (field(args, 'query') ?? '').includes('query ClosedPullRequests') ? failed('HTTP 502: Bad Gateway') : base.runner(args))
+  const h = await setup({ runner })
+  try {
+    await filled(h)
+    for (const query of ['from=2026-02-30', 'to=26-10-01', 'from=1969-12-31', 'from=2026-10-25&to=2026-10-24']) {
+      const refused = await getJson<{ error: string }>(`${h.base}/api/closed?${query}`)
+      assert.equal(refused.status, 400, query)
+      assert.match(refused.body.error, /YYYY-MM-DD|after/, query)
+    }
+    failing = true
+    const down = await getJson<{ error: string }>(`${h.base}/api/closed?from=2026-09-01&to=2026-09-30`)
+    assert.equal(down.status, 502)
+    assert.match(down.body.error, /^GitHub's search failed: /)
+  } finally {
+    await h.cleanup()
+  }
+})
 
 // the read-only drawer on a Closed row (section 8, Drawer, Closed PRs): what the server still says of a PR that closed, and that it still refuses every action on it
 
@@ -2159,6 +2294,63 @@ test('a fix start is offered and runs as fix-pr with no --source on a PR with on
     assert.deepEqual([started.body.command, started.body.args], ['fix-pr', ['104']])
     assert.match(lastWrite(h), /"\/fix-pr 104 --emit-json=[^"]+"/)
     assert.ok(!lastWrite(h).includes('--source'))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a start whose Claude command file is missing is offered disabled with the reason and refused before anything runs, and the same start runs once the file is installed, with no restart', async () => {
+  // the real read, of command files under the test's own home, which is known only once the harness has made it
+  const where = { home: '' }
+  const launch = fakeLaunch()
+  launch.deps.missingCommands = () => readMissingCommands(where.home, isRegularFile)
+  const h = await setup({ config: { cloneDir: '~/dev/orbit' }, launch })
+  try {
+    where.home = h.home
+    const folder = join(h.home, '.claude', 'commands')
+    await mkdir(folder, { recursive: true })
+    // installed except review-pr, update-pr, and the sweep
+    for (const command of ['review-stack', 'review-dependabot', 'relevancy-pr', 'fix-pr']) await writeFile(join(folder, `${command}.md`), '')
+    await filled(h)
+    const view = async (): Promise<View> => (await getJson<View>(`${h.base}/api/view`)).body
+    const reason = (command: string): string => `the Claude command /${command} is not installed: ~/.claude/commands/${command}.md is missing. Install it with scripts/deploy-reviews.sh --install in pit-crew`
+    const before = await view()
+    const starts = rowIn(before, 106)?.agent?.starts ?? []
+    assert.deepEqual(starts.map((start) => [start.kind, start.unavailable, start.commandMissing ?? null]), [['tandem', reason('review-pr'), reason('review-pr')], ['default', null, reason('review-pr')]])
+    assert.equal(rowIn(before, 101)?.agent?.updateRefusal, reason('update-pr'))
+    assert.equal(before.sweeps.start.commandMissing, reason('review-dependabot-sweep'))
+    // the server refuses every start on Claude, and a Codex start of the same command is not refused
+    for (const body of [{ repo: scenario.repo }, { repo: scenario.repo, kind: 'tandem' }, { repo: scenario.repo, kind: 'default', runner: 'claude' }]) {
+      const refused = await send(`${h.base}/api/prs/106/runs`, 'POST', body, token(h))
+      assert.equal(refused.status, 422, JSON.stringify(body))
+      assert.equal(refused.body.error, reason('review-pr'))
+    }
+    const sha = h.server.cache.readView(scenario.repo).open.find((entry) => entry.number === 101)!.pr.headRefOid
+    const update = { action: 'update', repo: scenario.repo, viewer: scenario.viewer, headSha: sha, base: 'main' }
+    const updateRefused = await send(`${h.base}/api/prs/101/actions`, 'POST', update, { ...token(h), Origin: h.base })
+    assert.equal(updateRefused.status, 422)
+    assert.equal(updateRefused.body.error, reason('update-pr'))
+    const sweepRefused = await send(`${h.base}/api/sweeps`, 'POST', { repo: scenario.repo, viewer: scenario.viewer, runner: 'claude' }, token(h))
+    assert.equal(sweepRefused.status, 422)
+    assert.equal(sweepRefused.body.error, reason('review-dependabot-sweep'))
+    assert.equal(h.launch.children.length, 0)
+    const codex = await send(`${h.base}/api/prs/113/runs`, 'POST', { repo: scenario.repo, kind: 'default', runner: 'codex' }, token(h))
+    assert.equal(codex.status, 200)
+    assert.equal(h.launch.children.length, 1)
+
+    // installed while the server runs: the next view offers the starts, and they run
+    for (const command of ['review-pr', 'update-pr', 'review-dependabot-sweep']) await writeFile(join(folder, `${command}.md`), '')
+    const after = await view()
+    assert.deepEqual((rowIn(after, 106)?.agent?.starts ?? []).map((start) => [start.kind, start.unavailable, start.commandMissing ?? null]), [['tandem', null, null], ['default', null, null]])
+    assert.equal(rowIn(after, 101)?.agent?.updateRefusal, undefined)
+    assert.equal(after.sweeps.start.commandMissing, undefined)
+    const started = await send(`${h.base}/api/prs/106/runs`, 'POST', { repo: scenario.repo }, token(h))
+    assert.equal(started.status, 200)
+    assert.deepEqual([started.body.command, started.body.runner], ['review-pr', 'claude'])
+    assert.match(lastWrite(h), /"\/review-pr 106 --tandem --emit-json=/)
+    const updated = await send(`${h.base}/api/prs/101/actions`, 'POST', update, { ...token(h), Origin: h.base })
+    assert.equal(updated.status, 200, JSON.stringify(updated.body))
+    assert.match(lastWrite(h), /"\/update-pr 101 --head=/)
   } finally {
     await h.cleanup()
   }

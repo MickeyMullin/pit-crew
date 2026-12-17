@@ -320,7 +320,15 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       ask.prompt === null ? null : h('pre', { class: 'drawer-prompt mono', 'data-confirm': 'prompt' }, ask.prompt),
       caution ? h('p', { id: 'drawer-confirm-caution', class: 'confirm-caution-line' }, ask.caution) : null,
       ask.replaces === null ? null : h('p', { class: 'confirm-sources', 'data-confirm': 'replaces' }, ask.replaces),
-      ask.jump === null ? null : h('p', { id: 'drawer-confirm-jump', class: 'confirm-sources', 'data-confirm': 'jump' }, ask.jump.text))
+      ask.jump === null ? null : h('p', { id: 'drawer-confirm-jump', class: 'confirm-sources', 'data-confirm': 'jump' }, ask.jump.text),
+      ask.refusal === null ? null : h('p', { id: 'drawer-confirm-refusal', class: 'confirm-sources warn-text', 'data-confirm': 'refusal' }, ask.refusal))
+    // a start whose Claude command is not installed says why Start is off; the refusal is in the part's signature, so choosing another runner draws the confirmation again without it
+    if (ask.refusal !== null) {
+      for (const key of ['confirm-go', 'confirm-jump']) {
+        const button = actions.querySelector(focusKeySelector(key))
+        button?.setAttribute('aria-describedby', `${button.getAttribute('aria-describedby') ?? ''} drawer-confirm-refusal`.trim())
+      }
+    }
     // the pinned row's height, which wraps at narrow widths, is the scroll margin of everything under it, so a control that takes focus is never scrolled in behind the row
     trackBarHeight(actions, block, '--confirm-actions-height')
     // and a control that takes focus under the row while the row covers it is scrolled out from under it
@@ -463,9 +471,11 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const fresh = byKey('confirm-fresh') as HTMLButtonElement | null
     if (fresh !== null) fresh.disabled = busy || model?.storedAsk?.fresh?.disabled !== false
     const jump = byKey('confirm-jump') as HTMLButtonElement | null
-    if (jump !== null) jump.disabled = busy
+    // a start on Claude whose command is not installed cannot start, by either button
+    const refused = confirm?.type === 'start' && (model?.confirm?.refusal ?? null) !== null
+    if (jump !== null) jump.disabled = busy || refused
     if (go !== null) {
-      go.disabled = busy || (confirm?.type === 'action' && model?.actionAsk?.canConfirm === false)
+      go.disabled = busy || refused || (confirm?.type === 'action' && model?.actionAsk?.canConfirm === false)
       const idleText = confirm?.type === 'stop' ? (model?.stop?.confirm ?? 'Stop run')
         : confirm?.type === 'action' ? (model?.actionAsk?.confirm ?? 'Confirm')
           : confirm?.type === 'reread' ? (model?.rereadAsk?.confirm ?? 'Re-read result')
@@ -626,11 +636,13 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const cell = latest()
     const option = cell === null ? undefined : optionOf(cell, asked.kind)
     if (cell === null || option === undefined) return
+    // a pick the options no longer offer is dropped here as the confirmation drops it, so what is sent is what was shown
+    const sent = settledStart(option, cell.action.runner, asked.runner, asked.model)
+    // a start on Claude whose command is not installed is never sent, whatever reached Start
+    if (sent.runner === 'claude' && option.commandMissing !== undefined) return
     busy = true
     error = ''
     paintConfirm()
-    // a pick the options no longer offer is dropped here as the confirmation drops it, so what is sent is what was shown
-    const sent = settledStart(option, cell.action.runner, asked.runner, asked.model)
     const answer = await sendRun(startRequest(n, asked.kind, sent.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt, sent.model, standingInstructionsSent(asked, option)))
     busy = false
     if (n !== number) return
@@ -824,9 +836,11 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         if (model.actionAsk !== null) return section('actions', 'Actions', actionConfirmBlock(model.actionAsk))
         return section('actions', 'Actions',
           h('div', { class: 'drawer-starts' }, model.actions.map((offer) => {
-            const button = h('button', { type: 'button', class: 'button', 'data-focus-key': `action:${offer.action}` }, offer.text)
+            // an action that cannot be taken now is shown disabled, with its reason under it, as a start that cannot run is
+            const reasonId = `drawer-action-reason-${offer.action}`
+            const button = h('button', { type: 'button', class: 'button', disabled: offer.reason !== undefined, 'aria-describedby': offer.reason === undefined ? null : reasonId, 'data-focus-key': `action:${offer.action}` }, offer.text)
             button.addEventListener('click', () => void askAction(offer.action))
-            return h('div', { class: 'drawer-start' }, button)
+            return h('div', { class: 'drawer-start' }, button, offer.reason === undefined ? null : h('p', { id: reasonId, class: 'drawer-reason' }, offer.reason))
           })),
           h('p', { class: 'drawer-reason' }, 'Each one asks for your confirmation first and acts on GitHub under your account.'),
           actionNote === '' ? null : h('p', { class: 'drawer-reason', role: 'status' }, actionNote),

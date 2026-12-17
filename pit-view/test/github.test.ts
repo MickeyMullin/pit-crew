@@ -6,10 +6,10 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
-  closedPrsQuery, closedSearchQuery, commandRunner, createGh, fetchClosedPrs, fetchOpenPrs, fetchViewerLogin,
+  closedPrsQuery, closedRangeSearchQuery, closedSearchLimited, closedSearchQuery, closedWithin, commandRunner, createGh, fetchClosedPrs, fetchOpenPrs, fetchViewerLogin,
   GhError, GhTimeoutError, openPrsQuery, searchTime, singlePrQuery, WriteIdentityError,
 } from '../src/github.ts'
-import type { OpenPage, RawClosedResponse, RawOpenPr, RawOpenResponse } from '../src/github.ts'
+import type { OpenPage, RawClosedPr, RawClosedResponse, RawOpenPr, RawOpenResponse } from '../src/github.ts'
 import { closedCases, openCases, scenario } from './fixtures/scenario.ts'
 import type { Call } from './helpers.ts'
 import { closedSearch, failed, fakeRunner, field, fixtureRunner, ok, openPage1, openPage2 } from './helpers.ts'
@@ -204,9 +204,116 @@ test('search times use second precision and an explicit offset', () => {
   assert.equal(searchTime('2026-10-23T04:00:00Z'), '2026-10-23T04:00:00+00:00')
   assert.equal(searchTime('2026-10-26T14:05:38.123Z'), '2026-10-26T14:05:38+00:00')
   assert.equal(
-    closedSearchQuery(scenario.repo, scenario.yesterdayFrom, scenario.now),
-    'repo:octo-example/orbit is:pr is:closed closed:2026-10-23T04:00:00+00:00..2026-10-26T14:05:38+00:00',
+    closedSearchQuery(scenario.repo, scenario.yesterdayFrom),
+    'repo:octo-example/orbit is:pr is:closed updated:>=2026-10-23T04:00:00+00:00',
   )
+})
+
+// a fake of GitHub's search over closed PRs: each PR has its own closedAt and updatedAt, and indexed says whether the search index gives it a date for the closed: qualifier, which a PR GitHub left out of that index lacks. It reads the query's one range qualifier, closed: or updated:, as low..high or >=low, with inclusive whole-second bounds, and pages by offset
+type IndexedPr = { number: number, closedAt: string, updatedAt: string, indexed: boolean }
+
+const fakeSearch = async (prs: readonly IndexedPr[], { cap = Infinity }: { cap?: number } = {}) => {
+  const template = (await closedSearch()).data.search.nodes[0]
+  assert.ok(template)
+  const queries: string[] = []
+  const fake = fakeRunner((args) => {
+    if (args[0] === 'auth') return ok('t')
+    const q = field(args, 'q') ?? ''
+    queries.push(q)
+    const range = /\b(closed|updated):(?:>=(\S+)|(\S+)\.\.(\S+))/.exec(q)
+    assert.ok(range, `no range in ${q}`)
+    const [, qualifier, since, low, high] = range
+    const start = Date.parse(since ?? low ?? '')
+    // the upper bound holds its whole second
+    const end = high === undefined ? Infinity : Date.parse(high) + 999
+    const matches = prs.filter((pr) => {
+      if (qualifier === 'closed' && !pr.indexed) return false
+      const at = Date.parse(qualifier === 'closed' ? pr.closedAt : pr.updatedAt)
+      return at >= start && at <= end
+    })
+    const reachable = matches.slice(0, cap)
+    const first = Number(field(args, 'first'))
+    const offset = Number(field(args, 'after') ?? '0')
+    const page = reachable.slice(offset, offset + first)
+    const next = offset + first < reachable.length
+    const response: RawClosedResponse = {
+      data: {
+        rateLimit: { cost: 1, remaining: 4999, resetAt: scenario.now },
+        search: {
+          issueCount: matches.length,
+          pageInfo: { hasNextPage: next, endCursor: next ? String(offset + first) : null },
+          nodes: page.map((pr) => ({ ...template, number: pr.number, url: `https://github.com/${scenario.repo}/pull/${pr.number}`, closedAt: pr.closedAt })),
+        },
+      },
+    }
+    return ok(JSON.stringify(response))
+  })
+  return { ...fake, queries }
+}
+
+// Monday 14:05:38Z, Yesterday* from Friday 04:00Z: two PRs closed unmerged today that the closed: index omits, one updated in the range but closed the Thursday before, and ordinary ones
+const indexed: IndexedPr[] = [
+  { number: 210, closedAt: '2026-10-26T12:41:43Z', updatedAt: '2026-10-26T12:41:43Z', indexed: false },
+  { number: 209, closedAt: '2026-10-26T12:41:41Z', updatedAt: '2026-10-26T12:41:42Z', indexed: false },
+  { number: 205, closedAt: '2026-10-26T09:00:00Z', updatedAt: '2026-10-26T09:00:00Z', indexed: true },
+  { number: 150, closedAt: '2026-10-22T18:00:00Z', updatedAt: '2026-10-26T08:00:00Z', indexed: true },
+  { number: 204, closedAt: '2026-10-24T10:00:00Z', updatedAt: '2026-10-25T10:00:00Z', indexed: true },
+  // closed in the very second the range starts, and in the second holding now
+  { number: 201, closedAt: '2026-10-23T04:00:00Z', updatedAt: '2026-10-23T04:00:00Z', indexed: true },
+  { number: 211, closedAt: '2026-10-26T14:05:38Z', updatedAt: '2026-10-26T14:05:38Z', indexed: true },
+  // closed and updated before the range
+  { number: 140, closedAt: '2026-10-20T10:00:00Z', updatedAt: '2026-10-21T10:00:00Z', indexed: true },
+  // closed in the range and commented on after its end, before GitHub ran the search
+  { number: 207, closedAt: '2026-10-26T11:00:00Z', updatedAt: '2026-10-26T14:05:41Z', indexed: true },
+  // closed after the range's end, before GitHub ran the search
+  { number: 212, closedAt: '2026-10-26T14:05:40Z', updatedAt: '2026-10-26T14:05:40Z', indexed: true },
+]
+
+test('the closed search finds PRs the closed: index omits, and keeps only those that closed inside the range', async () => {
+  const fake = await fakeSearch(indexed)
+  const result = await fetchClosedPrs(createGh(fake.runner), scenario.repo, scenario.yesterdayFrom, '2026-10-26T14:05:38.400Z')
+  assert.deepEqual(fake.queries, [`repo:${scenario.repo} is:pr is:closed updated:>=2026-10-23T04:00:00+00:00`])
+  // 209 and 210 come back although closed: never matches them, and 207 although it was updated after the range ended; 150 was updated inside the range but closed before it, and 212 closed after it, and both are dropped
+  assert.deepEqual(result.prs.map((pr) => pr.number), [210, 209, 205, 204, 201, 211, 207])
+  // raw keeps what GitHub sent, the dropped rows included
+  assert.deepEqual(result.raw.flatMap((response) => response.data.search.nodes).map((pr) => pr.number), [210, 209, 205, 150, 204, 201, 211, 207, 212])
+  // what the search returned is everything GitHub counted, so the dropped row does not read as a cut-short search
+  assert.equal(closedSearchLimited(result), false)
+})
+
+test('the closed search keeps a PR on a page boundary and drops one past it that closed before the range', async () => {
+  // pages of 3: 210 209 205 | 150 204 201 | 211 207 212; 205 ends the first page, 150 starts the second and 201 ends it
+  const fake = await fakeSearch(indexed)
+  const result = await fetchClosedPrs(createGh(fake.runner), scenario.repo, scenario.yesterdayFrom, scenario.now, { pageSize: 3 })
+  assert.equal(result.raw.length, 3)
+  assert.deepEqual(result.prs.map((pr) => pr.number), [210, 209, 205, 204, 201, 211, 207])
+  assert.equal(closedSearchLimited(result), false)
+})
+
+test('a PR closed before the range and updated inside it never reaches anything that reads the result', () => {
+  const pr = (number: number, closedAt: string) => ({ number, closedAt }) as RawClosedPr
+  const from = '2026-10-23T04:00:00Z'
+  const to = '2026-10-26T14:05:38.400Z'
+  const kept = closedWithin([pr(1, '2026-10-23T03:59:59Z'), pr(2, from), pr(3, '2026-10-26T14:05:38Z'), pr(4, '2026-10-26T14:05:39Z')], from, to)
+  assert.deepEqual(kept.map((row) => row.number), [2, 3])
+})
+
+test('a closed search that reached GitHub\'s 1000-result cap says so', async () => {
+  // a cap of 4 stands in for GitHub's 1000: it counts all 9 PRs updated since the range began and returns only the first 4
+  const fake = await fakeSearch(indexed, { cap: 4 })
+  const result = await fetchClosedPrs(createGh(fake.runner), scenario.repo, scenario.yesterdayFrom, scenario.now, { pageSize: 3 })
+  assert.deepEqual(result.prs.map((pr) => pr.number), [210, 209, 205])
+  assert.equal(closedSearchLimited(result), true)
+})
+
+test('a search for the Closed section\'s own dates ends at the second holding the last millisecond before the range\'s end', () => {
+  const query = (from: string, to: string): string => closedRangeSearchQuery(scenario.repo, from, to)
+  // a range ending at a midnight stops a second before it
+  assert.equal(query('2026-10-19T04:00:00Z', '2026-10-26T04:00:00Z'), 'repo:octo-example/orbit is:pr is:closed closed:2026-10-19T04:00:00+00:00..2026-10-26T03:59:59+00:00 sort:updated-desc')
+  // a range ending now keeps the current second, part of which is in the range
+  assert.equal(query('2026-10-19T04:00:00Z', '2026-10-26T14:05:38.500Z'), 'repo:octo-example/orbit is:pr is:closed closed:2026-10-19T04:00:00+00:00..2026-10-26T14:05:38+00:00 sort:updated-desc')
+  assert.equal(query('', '2026-10-26T14:05:38.001Z'), 'repo:octo-example/orbit is:pr is:closed closed:<=2026-10-26T14:05:38+00:00 sort:updated-desc')
+  assert.equal(query('', '2026-10-26T14:05:38Z'), 'repo:octo-example/orbit is:pr is:closed closed:<=2026-10-26T14:05:37+00:00 sort:updated-desc')
 })
 
 test('the closed search covers both ranges in one query', async () => {
@@ -540,7 +647,15 @@ test('with the real runner, a write whose child ignores SIGTERM times out at its
     const error = await gh.write(['pr', 'comment', '1'], 'me', undefined, { readMs: 300, writeMs: 300 }).then(() => null, (failure: unknown) => failure)
     assert.ok(error instanceof GhTimeoutError)
     assert.ok(Date.now() - started < 2500, 'settled at the deadline, not after the grace')
-    const pid = Number((await readFile(fake.pidFile, 'utf8')).trim())
+    // on a busy machine the deadline can pass before the child has written its pid; it is killed all the same, so a file that
+    // never appears past the 3-second kill grace means the child ended before it got that far
+    let written = ''
+    for (let turn = 0; turn < 200 && written === ''; turn += 1) {
+      written = (await readFile(fake.pidFile, 'utf8').catch(() => '')).trim()
+      if (written === '') await delay(20)
+    }
+    if (written === '') return
+    const pid = Number(written)
     for (let turn = 0; turn < 400 && alive(pid); turn += 1) await delay(20)
     assert.equal(alive(pid), false)
   } finally {

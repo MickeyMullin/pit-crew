@@ -568,5 +568,5 @@ test('findClosedRow reads both ranges, whichever the table shows', async () => {
 test('only Closed rows take keyboard focus themselves, with a visible ring, and the page hands the drawer its Closed rows', async () => {
   const read = (name: string): Promise<string> => readFile(join(import.meta.dirname, '..', 'public', name), 'utf8')
   assert.match(await read('styles.css'), /\.prs tr\[data-table="closed"\]:focus-visible \{\n\s+outline: 2px solid var\(--focus\);\n\s+outline-offset: -2px;\n\}/)
-  assert.match(await read('app.ts'), /closedOf: \(number\) => feed\.view === null \? undefined : findClosedRow\(feed\.view, number\)/)
+  assert.match(await read('app.ts'), /closedOf: \(number\) => feed\.view === null \? undefined : findClosedRow\(feed\.view, number, page\.custom\(\)\)/)
 })

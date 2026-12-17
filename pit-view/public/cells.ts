@@ -12,10 +12,10 @@ export type Tone = 'blue' | 'red' | 'amber' | 'green' | 'purple' | 'gray' | 'non
 export const chip = (label: string, tone: Tone, attrs: Record<string, string> = {}): HTMLSpanElement =>
   h('span', { ...attrs, class: `chip tone-${tone}` }, label)
 
-// "based on #N (n/m)": the PR this one is based on, for a PR GitHub does not mark as a stack. It never says stack, and it links to the named PR in a new tab only when that PR's URL can be built safely, otherwise it is plain text
-export const basedOnChip = (basedOn: BasedOn, repo: string | undefined): HTMLElement => {
-  const label = `based on #${basedOn.number} (${basedOn.position}/${basedOn.size})`
-  const title = `Based on the branch of #${basedOn.number}; GitHub does not mark these PRs as a stack`
+// the PR this one is based on: "based on #N (n/m)" for a PR GitHub does not mark as a stack, and "based on #N" for one it marks, whose stack chip beside it already gives the position and size. It never says stack, and it links to the named PR in a new tab only when that PR's URL can be built safely, otherwise it is plain text
+export const basedOnChip = (basedOn: BasedOn, repo: string | undefined, stacked = false): HTMLElement => {
+  const label = stacked ? `based on #${basedOn.number}` : `based on #${basedOn.number} (${basedOn.position}/${basedOn.size})`
+  const title = stacked ? `Based on the branch of #${basedOn.number}` : `Based on the branch of #${basedOn.number}; GitHub does not mark these PRs as a stack`
   const href = safeHref(pullHref(repo, basedOn.number))
   return href === null
     ? h('span', { class: 'chip chip-small tone-gray', title }, label)
