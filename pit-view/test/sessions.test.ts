@@ -1,0 +1,412 @@
+// test/sessions.test.ts
+// the session scanners (section 14 of DESIGN.md, The session scanners): invented Claude, Codex, and Hermes session files in a throwaway home, the rows and PR links they produce, the bytes each scan reads, the sessions of other repositories left out, and GET /api/sessions on a started server
+import assert from 'node:assert/strict'
+import { appendFile, mkdir, stat, utimes, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { test } from 'node:test'
+import { startServer } from '../src/server.ts'
+import { claudeProjectName } from '../src/sessionfiles.ts'
+import { createSessionScanner, linkPrs, systemScanIo, worktreesOf } from '../src/sessions.ts'
+import type { PrRefs, RunRef, ScanIo, SessionRecord } from '../src/sessions.ts'
+import { openWorkStore } from '../src/workstore.ts'
+import { ask } from './api-world.ts'
+import { scenario } from './fixtures/scenario.ts'
+import { fakeLaunch, fakeTime, fixtureRunner, tempDir } from './helpers.ts'
+
+const repo = 'octo-example/orbit'
+const fileTime = new Date('2026-11-02T10:00:00.000Z')
+const clock = { now: () => Date.parse('2026-11-02T12:00:00.000Z') }
+
+// invented ids, one per session
+const id = {
+  named: 'c0000000-0000-4000-8000-000000000001',
+  onBranch: 'c0000000-0000-4000-8000-000000000002',
+  inWorktree: 'c0000000-0000-4000-8000-000000000003',
+  sibling: 'c0000000-0000-4000-8000-000000000004',
+  elsewhere: 'c0000000-0000-4000-8000-000000000005',
+  pitview: 'c0000000-0000-4000-8000-000000000006',
+  pending: 'c0000000-0000-4000-8000-000000000007',
+  codexClone: '0190a000-0000-7000-8000-00000000000a',
+  codexUrl: '0190a000-0000-7000-8000-00000000000b',
+  codexOther: '0190a000-0000-7000-8000-00000000000c',
+}
+
+const refs: PrRefs = { defaultBranch: 'main', prs: [{ number: 7, headRef: 'feature/seven' }, { number: 8, headRef: 'feature/alpha' }, { number: 9, headRef: 'feature/nine' }] }
+
+const runs: RunRef[] = [
+  { id: 31, repo, runner: 'claude', sessionId: id.pitview, number: 9 },
+  { id: 32, repo, runner: 'hermes', sessionId: 'hermes_run_1', number: 9 },
+  // another repository's run makes no session of this one
+  { id: 33, repo: 'octo-example/other', runner: 'claude', sessionId: id.sibling, number: 1 },
+]
+
+const jsonl = (...records: unknown[]): string => records.map((record) => `${JSON.stringify(record)}\n`).join('')
+
+type World = {
+  home: string
+  clone: string
+  worktree: string
+  paths: { named: string, elsewhere: string, codexClone: string, hermes: string, pending: string }
+  sizes: Record<string, number>
+}
+
+// a throwaway home holding a clone of the invented repository with one linked worktree, written as git writes its own files, and session files of every provider, some in the repository and some not
+const buildWorld = async (home: string): Promise<World> => {
+  const clone = join(home, 'dev', 'orbit')
+  const worktree = join(home, 'worktrees', 'alpha')
+  const sibling = join(home, 'dev', 'orbit-tools')
+  const elsewhere = join(home, 'dev', 'elsewhere')
+  await mkdir(join(clone, '.git', 'worktrees', 'alpha'), { recursive: true })
+  await mkdir(worktree, { recursive: true })
+  await writeFile(join(clone, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+  await writeFile(join(clone, '.git', 'worktrees', 'alpha', 'gitdir'), `${join(worktree, '.git')}\n`)
+  await writeFile(join(clone, '.git', 'worktrees', 'alpha', 'HEAD'), 'ref: refs/heads/feature/alpha\n')
+  await writeFile(join(worktree, '.git'), `gitdir: ${join(clone, '.git', 'worktrees', 'alpha')}\n`)
+
+  const sizes: Record<string, number> = {}
+  const put = async (path: string, content: string): Promise<string> => {
+    await mkdir(join(path, '..'), { recursive: true })
+    await writeFile(path, content)
+    await utimes(path, fileTime, fileTime)
+    sizes[path] = Buffer.byteLength(content)
+    return path
+  }
+  const claude = (cwd: string, session: string): string => join(home, '.claude', 'projects', claudeProjectName(cwd), `${session}.jsonl`)
+
+  const named = await put(claude(clone, id.named), jsonl(
+    { type: 'session-owner', sessionId: id.named },
+    { type: 'user', cwd: clone, gitBranch: 'feature/seven', entrypoint: 'claude-desktop', sessionId: id.named, timestamp: '2026-11-02T09:00:00.000Z', message: { role: 'user', content: 'Invented request' } },
+    { type: 'ai-title', aiTitle: 'Invented first title', sessionId: id.named },
+    { type: 'pr-link', sessionId: id.named, prNumber: 7, prUrl: 'https://github.com/octo-example/orbit/pull/7', prRepository: 'octo-example/orbit', timestamp: '2026-11-02T09:05:00.000Z' },
+    { type: 'pr-link', sessionId: id.named, prNumber: 99, prUrl: 'https://github.com/octo-example/other/pull/99', prRepository: 'octo-example/other', timestamp: '2026-11-02T09:06:00.000Z' },
+    { type: 'custom-title', customTitle: 'Invented named session', sessionId: id.named },
+    { type: 'ai-title', aiTitle: 'Invented later title', sessionId: id.named },
+    { type: 'assistant', cwd: join(clone, 'src'), gitBranch: 'feature/seven-b', sessionId: id.named, timestamp: '2026-11-02T09:30:00.000Z' },
+  ))
+  await put(claude(worktree, id.onBranch), jsonl(
+    { type: 'user', cwd: worktree, gitBranch: 'feature/alpha', entrypoint: 'cli', sessionId: id.onBranch, timestamp: '2026-11-01T08:00:00.000Z' },
+  ))
+  await put(claude(join(worktree, 'sub'), id.inWorktree), jsonl(
+    { type: 'user', cwd: join(worktree, 'sub'), entrypoint: 'sdk-cli', sessionId: id.inWorktree, timestamp: '2026-11-01T07:00:00.000Z' },
+  ))
+  // a sibling folder whose name starts like the clone's: read far enough to see it is not the repository's
+  await put(claude(sibling, id.sibling), jsonl(
+    { type: 'user', cwd: sibling, gitBranch: 'feature/alpha', sessionId: id.sibling, timestamp: '2026-11-01T06:00:00.000Z' },
+    { type: 'pr-link', sessionId: id.sibling, prNumber: 7, prRepository: 'octo-example/orbit-tools' },
+  ))
+  // a folder of no place of the repository: never opened
+  const elsewhereFile = await put(claude(elsewhere, id.elsewhere), jsonl(
+    { type: 'user', cwd: elsewhere, gitBranch: 'feature/alpha', sessionId: id.elsewhere, timestamp: '2026-11-01T05:00:00.000Z', message: { content: 'x'.repeat(5000) } },
+  ))
+  // Pit View's own run, wherever it ran
+  await put(claude(elsewhere, id.pitview), jsonl(
+    { type: 'user', cwd: elsewhere, entrypoint: 'sdk-cli', sessionId: id.pitview, timestamp: '2026-11-01T04:00:00.000Z' },
+  ))
+  // no working directory yet
+  const pending = await put(claude(clone, id.pending), jsonl({ type: 'session-owner', sessionId: id.pending }))
+
+  const rollout = (session: string): string => join(home, '.codex', 'sessions', '2026', '11', '02', `rollout-2026-11-02T09-00-00-${session}.jsonl`)
+  const meta = (session: string, cwd: string, git: Record<string, string>): unknown => ({ timestamp: '2026-11-02T09:00:00.000Z', type: 'session_meta', payload: { id: session, timestamp: '2026-11-02T08:59:00.000Z', cwd, originator: 'codex_exec', source: 'exec', git } })
+  const codexClone = await put(rollout(id.codexClone), jsonl(meta(id.codexClone, clone, { branch: 'feature/alpha', repository_url: 'git@github.com:octo-example/orbit.git' }), { type: 'event_msg', payload: { type: 'task_started' } }))
+  await put(rollout(id.codexUrl), jsonl(meta(id.codexUrl, elsewhere, { branch: 'feature/nine', repository_url: 'https://github.com/octo-example/orbit' })))
+  await put(rollout(id.codexOther), jsonl(meta(id.codexOther, elsewhere, { branch: 'feature/alpha', repository_url: 'https://github.com/octo-example/orbit-tools.git' })))
+  await put(join(home, '.codex', 'session_index.jsonl'), jsonl(
+    { id: id.codexClone, thread_name: 'Invented codex thread', updated_at: '2026-11-02T09:01:00.000Z' },
+    { id: id.codexOther, thread_name: 'Invented other thread', updated_at: '2026-11-02T09:01:00.000Z' },
+  ))
+
+  const hermes = async (path: string, rows: unknown[][]): Promise<void> => {
+    await mkdir(join(path, '..'), { recursive: true })
+    const db = new DatabaseSync(path)
+    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, cwd TEXT, git_branch TEXT, git_repo_root TEXT, title TEXT, started_at REAL NOT NULL, last_activity_at REAL, parent_session_id TEXT)')
+    const insert = db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    for (const row of rows) insert.run(...(row as (string | number | null)[]))
+    db.close()
+    await utimes(path, fileTime, fileTime)
+  }
+  const hermesDb = join(home, '.hermes', 'state.db')
+  await hermes(hermesDb, [
+    ['h_alpha', 'cli', worktree, null, null, 'Invented hermes session', 1793610000, 1793611000.5, null],
+    ['h_elsewhere', 'cron', elsewhere, null, null, 'Invented cron', 1793610000, null, null],
+    ['h_child', 'gui', clone, null, null, null, 1793612000, null, 'h_alpha'],
+  ])
+  await hermes(join(home, '.hermes', 'profiles', 'pitview', 'state.db'), [
+    ['hermes_run_1', 'oneshot', null, null, null, 'Invented run', 1793613000, 1793613100, null],
+  ])
+  return { home, clone, worktree, paths: { named, elsewhere: elsewhereFile, codexClone, hermes: hermesDb, pending }, sizes }
+}
+
+// the real file system, with every byte of a session file read through it counted, by file
+const counting = (): { io: ScanIo, reads: Map<string, number>, hermesReads: () => number, reset: () => void } => {
+  const reads = new Map<string, number>()
+  let hermesCount = 0
+  return {
+    io: {
+      ...systemScanIo,
+      read: async (path, position, length) => {
+        const bytes = await systemScanIo.read(path, position, length)
+        reads.set(path, (reads.get(path) ?? 0) + bytes.length)
+        return bytes
+      },
+      hermes: (path) => {
+        hermesCount++
+        return systemScanIo.hermes(path)
+      },
+    },
+    reads,
+    hermesReads: () => hermesCount,
+    reset: () => {
+      reads.clear()
+      hermesCount = 0
+    },
+  }
+}
+
+const withWorld = async (run: (world: World, stateDir: string) => Promise<void>): Promise<void> => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    await run(await buildWorld(dir), join(dir, '.local', 'state', 'pit-view'))
+  } finally {
+    await cleanup()
+  }
+}
+
+const scannerFor = (world: World, db: DatabaseSync, io: ScanIo) => createSessionScanner({ db, home: world.home, config: () => ({ repo, cloneDir: world.clone }), runs: () => runs, prs: () => refs, clock, log: () => {}, io })
+
+const iso = (date: Date): string => date.toISOString()
+const none: Omit<SessionRecord, 'key' | 'provider' | 'sessionId'> = { origin: 'discovered', entrypoint: null, cwd: null, repo, branch: null, title: null, titleSource: null, prNumbers: [], prVia: null, prLinks: [], parentKey: null, runId: null, firstAt: null, lastAt: null, filePath: null, fileSize: null, fileMtime: null, scanOffset: null }
+
+test('fixture session files of each provider produce the expected rows and PR links, and nothing of another repository', () => withWorld(async (world, stateDir) => {
+  const store = openWorkStore({ stateDir })
+  try {
+    const { io } = counting()
+    const stats = await scannerFor(world, store.db, io).scan()
+    const claudePath = (cwd: string, session: string): string => join(world.home, '.claude', 'projects', claudeProjectName(cwd), `${session}.jsonl`)
+    const claudeFile = (cwd: string, session: string) => {
+      const path = claudePath(cwd, session)
+      return { filePath: path, fileSize: world.sizes[path]!, fileMtime: iso(fileTime), scanOffset: world.sizes[path]! }
+    }
+    const codexPath = (session: string): string => join(world.home, '.codex', 'sessions', '2026', '11', '02', `rollout-2026-11-02T09-00-00-${session}.jsonl`)
+    const codexFirstLine = (session: string): number => Buffer.byteLength(`${JSON.stringify({ timestamp: '2026-11-02T09:00:00.000Z', type: 'session_meta', payload: { id: session } })}`)
+    const hermesSize = (await stat(world.paths.hermes)).size
+    const profileDb = join(world.home, '.hermes', 'profiles', 'pitview', 'state.db')
+    const expected: SessionRecord[] = [
+      { ...none, key: `claude:${id.named}`, provider: 'claude', sessionId: id.named, entrypoint: 'claude-desktop', cwd: world.clone, branch: 'feature/seven-b', title: 'Invented named session', titleSource: 'custom', prNumbers: [7], prVia: 'prLink', prLinks: [7], firstAt: '2026-11-02T09:00:00.000Z', lastAt: iso(fileTime), ...claudeFile(world.clone, id.named) },
+      { ...none, key: `claude:${id.onBranch}`, provider: 'claude', sessionId: id.onBranch, entrypoint: 'cli', cwd: world.worktree, branch: 'feature/alpha', prNumbers: [8], prVia: 'branch', firstAt: '2026-11-01T08:00:00.000Z', lastAt: iso(fileTime), ...claudeFile(world.worktree, id.onBranch) },
+      { ...none, key: `claude:${id.inWorktree}`, provider: 'claude', sessionId: id.inWorktree, entrypoint: 'sdk-cli', cwd: join(world.worktree, 'sub'), prNumbers: [8], prVia: 'worktree', firstAt: '2026-11-01T07:00:00.000Z', lastAt: iso(fileTime), ...claudeFile(join(world.worktree, 'sub'), id.inWorktree) },
+      { ...none, key: `claude:${id.pitview}`, provider: 'claude', sessionId: id.pitview, origin: 'pitview', runId: 31, entrypoint: 'sdk-cli', cwd: join(world.home, 'dev', 'elsewhere'), prNumbers: [9], prVia: 'run', firstAt: '2026-11-01T04:00:00.000Z', lastAt: iso(fileTime), ...claudeFile(join(world.home, 'dev', 'elsewhere'), id.pitview) },
+      { ...none, key: `codex:${id.codexClone}`, provider: 'codex', sessionId: id.codexClone, entrypoint: 'codex_exec', cwd: world.clone, branch: 'feature/alpha', title: 'Invented codex thread', titleSource: 'codex', prNumbers: [8], prVia: 'branch', firstAt: '2026-11-02T08:59:00.000Z', lastAt: iso(fileTime), filePath: codexPath(id.codexClone), fileSize: world.sizes[codexPath(id.codexClone)]!, fileMtime: iso(fileTime), scanOffset: 0 },
+      { ...none, key: `codex:${id.codexUrl}`, provider: 'codex', sessionId: id.codexUrl, entrypoint: 'codex_exec', cwd: join(world.home, 'dev', 'elsewhere'), branch: 'feature/nine', prNumbers: [9], prVia: 'branch', firstAt: '2026-11-02T08:59:00.000Z', lastAt: iso(fileTime), filePath: codexPath(id.codexUrl), fileSize: world.sizes[codexPath(id.codexUrl)]!, fileMtime: iso(fileTime), scanOffset: 0 },
+      { ...none, key: 'hermes:h_alpha', provider: 'hermes', sessionId: 'h_alpha', entrypoint: 'cli', cwd: world.worktree, title: 'Invented hermes session', titleSource: 'hermes', prNumbers: [8], prVia: 'worktree', firstAt: new Date(1793610000 * 1000).toISOString(), lastAt: new Date(1793611000.5 * 1000).toISOString(), filePath: world.paths.hermes, fileSize: hermesSize, fileMtime: iso(fileTime) },
+      { ...none, key: 'hermes:h_child', provider: 'hermes', sessionId: 'h_child', entrypoint: 'gui', cwd: world.clone, parentKey: 'hermes:h_alpha', firstAt: new Date(1793612000 * 1000).toISOString(), lastAt: new Date(1793612000 * 1000).toISOString(), filePath: world.paths.hermes, fileSize: hermesSize, fileMtime: iso(fileTime) },
+      { ...none, key: 'hermes:hermes_run_1', provider: 'hermes', sessionId: 'hermes_run_1', origin: 'pitview', runId: 32, entrypoint: 'oneshot', title: 'Invented run', titleSource: 'hermes', prNumbers: [9], prVia: 'run', firstAt: new Date(1793613000 * 1000).toISOString(), lastAt: new Date(1793613100 * 1000).toISOString(), filePath: profileDb, fileSize: (await stat(profileDb)).size, fileMtime: iso(fileTime) },
+    ]
+    const rows = scannerFor(world, store.db, io).list(repo)
+    // a Codex row's offset is its first line's end; checked apart from the rest, since the line's length depends on the invented path
+    for (const row of rows.filter((record) => record.provider === 'codex')) {
+      assert.ok(row.scanOffset !== null && row.scanOffset > codexFirstLine(row.sessionId), row.key)
+      row.scanOffset = 0
+    }
+    const byKey = (a: SessionRecord, b: SessionRecord): number => a.key.localeCompare(b.key)
+    assert.deepEqual([...rows].sort(byKey), [...expected].sort(byKey))
+    // most recently active first
+    assert.deepEqual(rows.map((row) => row.lastAt), [...rows.map((row) => row.lastAt)].sort().reverse())
+    // nothing of another repository: no row, and no other repository's PR among the links
+    const stored = store.db.prepare('SELECT key, cwd, pr_numbers FROM sessions').all()
+    assert.equal(stored.length, expected.length)
+    for (const leftOut of [id.sibling, id.elsewhere, id.pending, id.codexOther, 'h_elsewhere']) assert.ok(!stored.some((row) => String(row.key).endsWith(`:${leftOut}`)), leftOut)
+    assert.ok(!stored.some((row) => String(row.pr_numbers).includes('99')))
+    assert.deepEqual({ kept: stats.kept, other: stats.other }, { kept: 9, other: 2 })
+  } finally {
+    store.close()
+  }
+}))
+
+test('a session from another repository is not stored, and a file in a folder of no place of the repository is never opened', () => withWorld(async (world, stateDir) => {
+  const store = openWorkStore({ stateDir })
+  try {
+    const { io, reads } = counting()
+    await scannerFor(world, store.db, io).scan()
+    assert.equal(reads.has(world.paths.elsewhere), false, 'the unrelated folder is never read')
+    const keys = store.db.prepare('SELECT key FROM sessions').all().map((row) => String(row.key))
+    assert.ok(!keys.includes(`claude:${id.sibling}`), 'a sibling folder whose session started outside the repository')
+    assert.ok(!keys.includes(`claude:${id.elsewhere}`))
+    assert.ok(!keys.includes(`codex:${id.codexOther}`), 'a Codex session of another repository')
+    assert.ok(!keys.includes('hermes:h_elsewhere'), 'a Hermes session outside the repository')
+    // the same files seen from that other repository's side give it its own two sessions and nothing of this one
+    const other = createSessionScanner({ db: store.db, home: world.home, config: () => ({ repo: 'octo-example/orbit-tools', cloneDir: join(world.home, 'dev', 'orbit-tools') }), runs: () => [], prs: () => ({ defaultBranch: 'main', prs: [] }), clock, log: () => {}, io })
+    await other.scan()
+    assert.deepEqual(other.list('octo-example/orbit-tools').map((row) => row.key).sort(), [`claude:${id.sibling}`, `codex:${id.codexOther}`])
+    // with no clone configured, only what names the repository itself is kept: a Codex remote and Pit View's runs
+    const { dir: bare, cleanup } = await tempDir()
+    try {
+      const noClone = openWorkStore({ stateDir: bare })
+      const scanner = createSessionScanner({ db: noClone.db, home: world.home, config: () => ({ repo }), runs: () => runs, prs: () => refs, clock, log: () => {}, io })
+      await scanner.scan()
+      assert.deepEqual(scanner.list(repo).map((row) => row.key).sort(), [`claude:${id.pitview}`, `codex:${id.codexClone}`, `codex:${id.codexUrl}`, 'hermes:hermes_run_1'])
+      noClone.close()
+    } finally {
+      await cleanup()
+    }
+  } finally {
+    store.close()
+  }
+}))
+
+test('a second scan of unchanged files reads zero bytes, after a restart too, and a grown file is read only from where the last scan stopped', () => withWorld(async (world, stateDir) => {
+  const { io, reads, hermesReads, reset } = counting()
+  let store = openWorkStore({ stateDir })
+  try {
+    const first = await scannerFor(world, store.db, io).scan()
+    assert.ok(first.bytesRead > 0)
+    assert.ok(hermesReads() > 0)
+    reset()
+    const scanner = scannerFor(world, store.db, io)
+    const second = await scanner.scan()
+    assert.equal(second.bytesRead, 0)
+    assert.deepEqual([...reads], [], 'no session file is read')
+    assert.equal(hermesReads(), 0, 'no Hermes database is queried')
+    store.close()
+    // a new process on the same work store
+    store = openWorkStore({ stateDir })
+    reset()
+    const restarted = await scannerFor(world, store.db, io).scan()
+    assert.equal(restarted.bytesRead, 0)
+    assert.deepEqual([...reads], [])
+    assert.equal(hermesReads(), 0)
+
+    // the named session gains a line: only that line is read, and its new PR joins the links
+    const added = jsonl({ type: 'pr-link', sessionId: id.named, prNumber: 8, prRepository: 'octo-example/orbit', timestamp: '2026-11-02T11:00:00.000Z' })
+    await appendFile(world.paths.named, added)
+    // a Codex rollout grows: nothing past its first line is read
+    await appendFile(world.paths.codexClone, jsonl({ type: 'event_msg', payload: { type: 'task_complete' } }))
+    const later = new Date('2026-11-02T11:30:00.000Z')
+    await utimes(world.paths.named, later, later)
+    await utimes(world.paths.codexClone, later, later)
+    reset()
+    const third = await scannerFor(world, store.db, io).scan()
+    assert.deepEqual([...reads], [[world.paths.named, Buffer.byteLength(added)]])
+    assert.equal(third.bytesRead, Buffer.byteLength(added))
+    const scannerNow = scannerFor(world, store.db, io)
+    const named = scannerNow.get(repo, `claude:${id.named}`)
+    assert.deepEqual(named?.prNumbers, [7, 8])
+    assert.equal(named?.lastAt, later.toISOString())
+    assert.equal(named?.scanOffset, world.sizes[world.paths.named]! + Buffer.byteLength(added))
+    assert.equal(scannerNow.get(repo, `codex:${id.codexClone}`)?.lastAt, later.toISOString())
+  } finally {
+    store.close()
+  }
+}))
+
+test('a line still being written is read again whole once it ends, and a session that names its directory late is kept', () => withWorld(async (world, stateDir) => {
+  const store = openWorkStore({ stateDir })
+  try {
+    const { io, reads, reset } = counting()
+    const first = jsonl({ type: 'user', cwd: world.clone, sessionId: id.pending, timestamp: '2026-11-02T09:00:00.000Z' })
+    const partial = '{"type":"custom-title","customTitle":"Invented'
+    await appendFile(world.paths.pending, first + partial)
+    await scannerFor(world, store.db, io).scan()
+    const before = scannerFor(world, store.db, io).get(repo, `claude:${id.pending}`)
+    assert.equal(before?.cwd, world.clone)
+    assert.equal(before?.title, null)
+    const offset = before?.scanOffset ?? 0
+    assert.equal(offset, world.sizes[world.paths.pending]! + Buffer.byteLength(first))
+    const rest = ' late title","sessionId":"x"}\n'
+    await appendFile(world.paths.pending, rest)
+    reset()
+    await scannerFor(world, store.db, io).scan()
+    assert.equal(reads.get(world.paths.pending), Buffer.byteLength(partial + rest))
+    assert.equal(scannerFor(world, store.db, io).get(repo, `claude:${id.pending}`)?.title, 'Invented late title')
+  } finally {
+    store.close()
+  }
+}))
+
+test('the clone and its worktrees are read from git\'s own files', () => withWorld(async (world) => {
+  assert.deepEqual(await worktreesOf(systemScanIo, world.clone), [{ path: world.clone, branch: 'main' }, { path: world.worktree, branch: 'feature/alpha' }])
+  assert.deepEqual(await worktreesOf(systemScanIo, join(world.home, 'missing')), [{ path: join(world.home, 'missing'), branch: null }])
+}))
+
+test('PR links take the strongest rank that finds any, keep what a weaker rank cannot see, and never link the primary branch', () => {
+  const blank = { prLinks: [], branch: null, cwd: null, prNumbers: [], prVia: null }
+  const alpha = { path: '/invented/alpha', branch: 'feature/alpha' }
+  assert.deepEqual(linkPrs({ ...blank, prLinks: [9], branch: 'feature/alpha' }, [7], refs, alpha), { prNumbers: [9], prVia: 'prLink' })
+  assert.deepEqual(linkPrs({ ...blank, branch: 'feature/alpha' }, [7], refs, alpha), { prNumbers: [7], prVia: 'run' })
+  assert.deepEqual(linkPrs({ ...blank, branch: 'feature/nine' }, [], refs, alpha), { prNumbers: [9], prVia: 'branch' })
+  assert.deepEqual(linkPrs({ ...blank, branch: 'main' }, [], refs, alpha), { prNumbers: [8], prVia: 'worktree' })
+  assert.deepEqual(linkPrs({ ...blank, branch: 'main' }, [], { ...refs, prs: [...refs.prs, { number: 5, headRef: 'main' }] }, null), { prNumbers: [], prVia: null })
+  // a PR gone from the cache keeps its link; the same rank adds; a stronger one replaces
+  assert.deepEqual(linkPrs({ ...blank, branch: 'feature/nine', prNumbers: [9], prVia: 'branch' }, [], { defaultBranch: 'main', prs: [] }, null), { prNumbers: [9], prVia: 'branch' })
+  assert.deepEqual(linkPrs({ ...blank, branch: 'feature/nine', prNumbers: [4], prVia: 'branch' }, [], refs, null), { prNumbers: [4, 9], prVia: 'branch' })
+  assert.deepEqual(linkPrs({ ...blank, prLinks: [3], prNumbers: [4], prVia: 'branch' }, [], refs, null), { prNumbers: [3], prVia: 'prLink' })
+  assert.deepEqual(linkPrs({ ...blank, branch: 'feature/nine', prNumbers: [3], prVia: 'prLink' }, [], refs, null), { prNumbers: [3], prVia: 'prLink' })
+})
+
+test('GET /api/sessions answers the repository\'s sessions with paths written with ~, and GET /api/sessions/{key} one of them', () => withWorld(async (world) => {
+  const configDir = join(world.home, '.config', 'pit-view')
+  const configPath = join(configDir, 'config.json')
+  await mkdir(configDir, { recursive: true })
+  await writeFile(configPath, JSON.stringify({ repo, viewer: scenario.viewer, cloneDir: world.clone }))
+  await mkdir(join(world.home, 'public'), { recursive: true })
+  await writeFile(join(world.home, 'public', 'index.html'), '<!doctype html>\n<html><head><title>fixture</title></head><body></body></html>\n')
+  const time = fakeTime()
+  const server = await startServer({
+    home: world.home,
+    port: 0,
+    runner: fixtureRunner().runner,
+    clock: time.clock,
+    timers: time.timers,
+    timeZone: scenario.timeZone,
+    configPath,
+    cachePath: join(world.home, '.local', 'state', 'pit-view', 'cache.sqlite'),
+    stateDir: join(world.home, '.local', 'state', 'pit-view'),
+    publicDir: join(world.home, 'public'),
+    launch: fakeLaunch().deps,
+    log: () => {},
+    pageSize: scenario.pageSize,
+  })
+  try {
+    const answer = await ask(server.port, 'GET', '/api/sessions')
+    assert.equal(answer.status, 200)
+    const body = JSON.parse(answer.body) as { repo: string, scannedAt: string | null, sessions: { key: string, cwd: string | null, file: { path: string } | null, prNumbers: number[], prVia: string | null }[] }
+    assert.equal(body.repo, repo)
+    assert.equal(typeof body.scannedAt, 'string')
+    // the cache holds no runs and no PRs of these branches here: what is kept is what lies in the clone and its worktree, and what names the repository
+    assert.deepEqual(body.sessions.map((session) => session.key).sort(), [`claude:${id.inWorktree}`, `claude:${id.named}`, `claude:${id.onBranch}`, `codex:${id.codexClone}`, `codex:${id.codexUrl}`, 'hermes:h_alpha', 'hermes:h_child'].sort())
+    const named = body.sessions.find((session) => session.key === `claude:${id.named}`)
+    assert.equal(named?.cwd, '~/dev/orbit')
+    assert.equal(named?.file?.path, `~/.claude/projects/${claudeProjectName(world.clone)}/${id.named}.jsonl`)
+    assert.deepEqual([named?.prNumbers, named?.prVia], [[7], 'prLink'])
+    assert.ok(!answer.body.includes(world.home), 'no path is answered whole')
+    const one = await ask(server.port, 'GET', `/api/sessions/${encodeURIComponent(`claude:${id.named}`)}`)
+    assert.equal(one.status, 200)
+    assert.deepEqual(JSON.parse(one.body), named)
+    assert.equal((await ask(server.port, 'GET', `/api/sessions/claude:${id.named}`)).status, 200)
+    assert.equal((await ask(server.port, 'GET', `/api/sessions/claude:${id.sibling}`)).status, 404)
+    assert.equal((await ask(server.port, 'GET', '/api/sessions/%E0%A4%A')).status, 404)
+  } finally {
+    await server.close()
+  }
+}))
+
+test('a work store that cannot be opened leaves Pit View running and the sessions routes answering why', () => withWorld(async (world) => {
+  const stateDir = join(world.home, '.local', 'state', 'pit-view')
+  await mkdir(stateDir, { recursive: true })
+  await writeFile(join(stateDir, 'work.sqlite'), 'invented text, not a database\n'.repeat(10))
+  const configPath = join(world.home, '.config', 'pit-view', 'config.json')
+  await mkdir(join(configPath, '..'), { recursive: true })
+  await writeFile(configPath, JSON.stringify({ repo, viewer: scenario.viewer }))
+  const time = fakeTime()
+  const logs: string[] = []
+  const server = await startServer({ home: world.home, port: 0, runner: fixtureRunner().runner, clock: time.clock, timers: time.timers, timeZone: scenario.timeZone, configPath, cachePath: join(stateDir, 'cache.sqlite'), stateDir, publicDir: join(world.home, 'public'), launch: fakeLaunch().deps, log: (line) => logs.push(line), pageSize: scenario.pageSize })
+  try {
+    const answer = await ask(server.port, 'GET', '/api/sessions')
+    assert.equal(answer.status, 503)
+    assert.match(JSON.parse(answer.body).error, /work store cannot be opened/)
+    assert.equal((await ask(server.port, 'GET', '/api/view')).status, 200)
+    assert.ok(logs.some((line) => line.startsWith('sessions: the work store cannot be opened')))
+  } finally {
+    await server.close()
+  }
+}))

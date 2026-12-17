@@ -18,7 +18,19 @@ export type WorkStoreOptions = {
 export class WorkStoreError extends Error {}
 
 // add one entry per version, in order; never edit or remove one that has shipped
-const migrationList: readonly Migration[] = []
+export const migrationList: readonly Migration[] = [
+  // 1 to 2, the session scanners (section 14 of DESIGN.md, The session scanners): the PR numbers a session's own records name and how its PRs were linked, where its title came from, and how far each session file has been read, for every file looked at, kept or not
+  {
+    from: 1,
+    to: 2,
+    sql: [
+      'ALTER TABLE sessions ADD COLUMN pr_links TEXT',
+      'ALTER TABLE sessions ADD COLUMN pr_via TEXT',
+      'ALTER TABLE sessions ADD COLUMN title_source TEXT',
+      'CREATE TABLE session_files (repo TEXT NOT NULL, path TEXT NOT NULL, provider TEXT, state TEXT, session_key TEXT, size INTEGER, mtime TEXT, scan_offset INTEGER, scanned_at TEXT, PRIMARY KEY (repo, path))',
+    ].join('; '),
+  },
+]
 
 export const schemaVersion = 1 + migrationList.length
 

@@ -75,6 +75,8 @@ export const routeTable = [
   { id: 'autoReviewLog', method: 'GET', path: '/api/auto-review/log', match: 'exact', description: 'The auto-review log, newest first.', ...read },
   { id: 'notifications', method: 'GET', path: '/api/notifications', match: 'exact', description: 'The stored notifications, newest first.', ...read },
   { id: 'runNow', method: 'POST', path: '/api/auto-review/run', match: 'exact', description: "Run now: one auto-review tick at once, whose runs post when auto-review's posting is on.", ...githubWrite, page: 'token+origin' },
+  { id: 'sessions', method: 'GET', path: '/api/sessions', match: 'exact', description: "The agent sessions of the repository in effect, Pit View's own and those found in Claude's, Codex's, and Hermes's files, with their PRs, most recently active first; it scans first when the last scan is more than 15 seconds old.", ...read },
+  { id: 'session', method: 'GET', path: '/api/sessions/{key}', match: 'parameters', description: 'One session by its key, such as claude:<id>.', ...read },
   { id: 'models', method: 'GET', path: '/api/models', match: 'exact', description: 'The model registry and slots in effect, and what each start would run on.', ...read },
   { id: 'instance', method: 'GET', path: '/api/instance', match: 'exact', description: "The instance's name, config path, process id, and login agent.", ...read },
   { id: 'openRouterKey', method: 'GET', path: '/api/openrouter-key', match: 'exact', description: "Whether Pit View's OpenRouter key and the Hermes profile's are set and agree; never a key.", ...read },

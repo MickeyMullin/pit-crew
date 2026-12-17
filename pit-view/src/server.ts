@@ -24,6 +24,7 @@ import { createClients, keepsSchedule } from './clients.ts'
 import type { ClientState, Clients } from './clients.ts'
 import { readMissingCommands } from './commands.ts'
 import { sessionFiles } from './sessionfiles.ts'
+import { startSessions } from './sessions.ts'
 import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
@@ -53,6 +54,7 @@ import type { OAuthEndpoints } from './signin.ts'
 import { createSweepMemory, sweepRequest, sweepView } from './sweeps.ts'
 import type { SweepMemory } from './sweeps.ts'
 import { createTokenStore, tokensFileName } from './tokens.ts'
+import { openWorkStore } from './workstore.ts'
 import type { Run, Session, Sweep } from './cache.ts'
 
 export const defaultPort = 4791
@@ -456,6 +458,22 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     server.close()
     throw error
   }
+  // the session scanners (section 14 of DESIGN.md), on the work store beside the cache: a scan now and before a sessions read when the last is stale, local only, no GitHub call
+  const sessions = startSessions({
+    open: () => openWorkStore({ stateDir: options.stateDir }),
+    home,
+    clock,
+    log,
+    config: () => {
+      const { repo, cloneDir } = effective()
+      return { repo, cloneDir }
+    },
+    runs: () => cache.allRuns(),
+    prs: () => {
+      const view = cache.readView(effective().repo)
+      return { defaultBranch: view.defaultBranch, prs: [...view.open.map((row) => ({ number: row.number, headRef: row.pr.headRefName })), ...(view.closed?.result.prs ?? []).map((pr) => ({ number: pr.number, headRef: pr.headRefName }))] }
+    },
+  })
   // the log of what the scheduler decided, a table of its own in the cache file
   const autoLog = options.autoReviewLog === false ? null : openAutoReviewLog({ db: cache.db, clock })
   // what reached the notifier, a table of its own in the cache file too
@@ -1316,6 +1334,20 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     res.end(body)
   }
 
+  // a session key as the path carries it, which may escape its colon; a malformed escape names no session
+  const decodedKey = (raw: string): string => {
+    try {
+      return decodeURIComponent(raw)
+    } catch {
+      return ''
+    }
+  }
+  // a sessions read, or 503 naming why the work store cannot answer
+  const sessionsAnswer = async <T>(read: () => Promise<T>): Promise<T> => {
+    if (sessions.problem !== null) throw new HttpError(503, sessions.problem)
+    return read()
+  }
+
   // every route's handler, registered by the id of its entry in the table (src/api.ts); the types make an entry without a handler, or a handler without an entry, an error
   const handlers: Record<RouteId, Handler> = {
     frontDoor: (_req, res) => json(res, 200, frontDoor(version)),
@@ -1350,6 +1382,12 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     notifications: (_req, res) => json(res, 200, { repo: effective().repo, days: notificationDays, lastId: notifications.lastId(), entries: notifications.list(effective().repo) }),
     runNow: (req, res) => runNow(req, res),
     // the effective model registry and slots, read-only, for the Settings page (section 1 of DESIGN.md, Configuration)
+    sessions: async (_req, res) => json(res, 200, await sessionsAnswer(() => sessions.list(effective().repo))),
+    session: async (_req, res, _url, match) => {
+      const found = await sessionsAnswer(() => sessions.get(effective().repo, decodedKey(match[1] ?? '')))
+      if (found === null) throw new HttpError(404, 'no such session')
+      json(res, 200, found)
+    },
     models: async (_req, res) => {
       const hermes = await readHermes()
       json(res, 200, { ...modelsView(effective().models), hermes, starts: slotStartsView(effective(), hermes) })
@@ -1506,6 +1544,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       server.closeAllConnections()
     })
     await engines
+    await sessions.close()
     notifications.close()
     cache.close()
   }
