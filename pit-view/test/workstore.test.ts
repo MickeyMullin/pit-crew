@@ -26,6 +26,11 @@ const tableColumns: Record<string, string[]> = {
   tickets: ['key', 'summary', 'status', 'status_category', 'assignee', 'parent_key', 'url', 'updated', 'fetched_at', 'source'],
 }
 
+// the tables later versions add, with the version that adds each
+const laterColumns: Record<string, string[]> = {
+  usage_readings: ['id', 'provider', 'window', 'used_pct', 'resets_at', 'read_at', 'seen_at', 'source', 'used_usd', 'limit_usd'],
+}
+
 // invented rows, two per table
 const invented = [
   `INSERT INTO work_items VALUES (11, 'octo-example/orbit', 'Invented item one', 'ABC-1', 'open', 'task', NULL, 1, '[]', '${at}', '${at}'), (12, 'octo-example/orbit', 'Invented item two', NULL, 'open', 'task', 11, 0, '[11]', '${at}', '${at}')`,
@@ -48,8 +53,9 @@ const withDir = async (run: (dir: string) => void | Promise<void>): Promise<void
   }
 }
 
-const seed = (dir: string): void => {
-  const store = openWorkStore({ stateDir: dir })
+// version 1's tables, which every migration test starts from; current gives the store at the code's own version instead
+const seed = (dir: string, current = false): void => {
+  const store = openWorkStore({ stateDir: dir, ...(current ? {} : { migrations: [] }) })
   for (const statement of invented) store.db.exec(statement)
   store.close()
 }
@@ -74,14 +80,15 @@ const workFiles = (dir: string): string[] => readdirSync(dir).filter((name) => n
 
 const addColumn: Migration = { from: 1, to: 2, sql: 'ALTER TABLE register ADD COLUMN invented_extra TEXT; CREATE TABLE invented_new (id INTEGER PRIMARY KEY); CREATE INDEX invented_index ON register (status)' }
 
-test('a new store is version 1 with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
+test('a new store is at the current version with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
   const store = openWorkStore({ stateDir: dir })
-  assert.equal(schemaVersion, 1)
+  assert.equal(schemaVersion, 2)
   assert.equal(store.path, join(dir, 'work.sqlite'))
-  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 1)
+  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 2)
   const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
-  assert.deepEqual(names, Object.keys(tableColumns).sort())
-  for (const [table, columns] of Object.entries(tableColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
+  const planned = { ...tableColumns, ...laterColumns }
+  assert.deepEqual(names, Object.keys(planned).sort())
+  for (const [table, columns] of Object.entries(planned)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
   store.close()
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
 }))
@@ -140,7 +147,7 @@ test('the store uses WAL with full sync, and close leaves no data in the WAL eve
 }))
 
 test('opening and closing a current store does not change its bytes', () => withDir((dir) => {
-  seed(dir)
+  seed(dir, true)
   const before = hash(workStoreFile(dir))
   for (let index = 0; index < 2; index++) {
     openWorkStore({ stateDir: dir }).close()
@@ -313,7 +320,7 @@ test('a store from a later version is refused, naming both versions, and left as
   const path = workStoreFile(dir)
   raw(path, (db) => db.exec('PRAGMA user_version = 9'))
   const before = workFiles(dir)
-  assert.throws(() => openWorkStore({ stateDir: dir }), (error: Error) => error instanceof WorkStoreError && /version 9\b/.test(error.message) && /version 1\b/.test(error.message))
+  assert.throws(() => openWorkStore({ stateDir: dir }), (error: Error) => error instanceof WorkStoreError && /version 9\b/.test(error.message) && new RegExp(`version ${schemaVersion}\\b`).test(error.message))
   assert.deepEqual(workFiles(dir), before)
 }))
 
@@ -333,4 +340,15 @@ test('another database with tables and no version, such as a cache, is refused a
   const before = workFiles(dir)
   assert.throws(() => openWorkStore({ stateDir: dir }), WorkStoreError)
   assert.deepEqual(workFiles(dir), before)
+}))
+
+test('the real version 2 migration adds usage_readings to a version 1 store, keeping every row, after a backup', () => withDir((dir) => {
+  seed(dir)
+  const path = workStoreFile(dir)
+  const before = dump(path)
+  openWorkStore({ stateDir: dir }).close()
+  assert.equal(userVersion(path), 2)
+  assert.deepEqual(dump(path), before)
+  assert.equal(userVersion(`${path}.pre-v1.bak`), 1)
+  assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(usage_readings)').all().map((column) => String(column.name))), laterColumns.usage_readings)
 }))

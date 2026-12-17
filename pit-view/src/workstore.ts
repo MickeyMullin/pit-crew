@@ -18,7 +18,10 @@ export type WorkStoreOptions = {
 export class WorkStoreError extends Error {}
 
 // add one entry per version, in order; never edit or remove one that has shipped
-const migrationList: readonly Migration[] = []
+const migrationList: readonly Migration[] = [
+  // version 2: the usage meters' readings (section 18 of DESIGN.md), one row per change of a window's value
+  { from: 1, to: 2, sql: 'CREATE TABLE usage_readings (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, window TEXT NOT NULL, used_pct REAL NOT NULL, resets_at TEXT, read_at TEXT NOT NULL, seen_at TEXT NOT NULL, source TEXT, used_usd REAL, limit_usd REAL); CREATE INDEX usage_readings_window ON usage_readings (provider, window, id); CREATE INDEX usage_readings_seen ON usage_readings (seen_at)' },
+]
 
 export const schemaVersion = 1 + migrationList.length
 

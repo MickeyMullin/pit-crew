@@ -53,6 +53,10 @@ import type { OAuthEndpoints } from './signin.ts'
 import { createSweepMemory, sweepRequest, sweepView } from './sweeps.ts'
 import type { SweepMemory } from './sweeps.ts'
 import { createTokenStore, tokensFileName } from './tokens.ts'
+import { createUsageMonitor, createUsageStore, systemUsageReaders, unavailableUsageView } from './usage.ts'
+import type { Provider, Reader, UsageMonitor } from './usage.ts'
+import { openWorkStore } from './workstore.ts'
+import type { WorkStore } from './workstore.ts'
 import type { Run, Session, Sweep } from './cache.ts'
 
 export const defaultPort = 4791
@@ -132,6 +136,8 @@ export type ServerOptions = {
   version?: string
   // routes a test adds after the real table, with their handlers, to show the bearer rules on a route no real entry has yet; never set outside tests
   extraRoutes?: readonly ExtraRoute[]
+  // the usage meters' readers (section 18 of DESIGN.md); main sets the real four, and a server given none reads nothing, so no test runs agy or calls OpenRouter
+  usageReaders?: Partial<Record<Provider, Reader>>
 }
 
 export type PitServer = {
@@ -154,6 +160,8 @@ export type PitServer = {
   reports: ReportStore
   // the token this start injected into its pages
   token: string
+  // the usage meters (section 18 of DESIGN.md); null when the work store could not be opened
+  usage: UsageMonitor | null
   // closes the streams, fails a running cycle, stops watching runs (which keep going), stops
   // listening and closes the cache
   close: () => Promise<void>
@@ -460,6 +468,17 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const autoLog = options.autoReviewLog === false ? null : openAutoReviewLog({ db: cache.db, clock })
   // what reached the notifier, a table of its own in the cache file too
   const notifications = openNotifications({ db: cache.db, clock, timers, log })
+  // the work store (section 13 of DESIGN.md), and the usage meters it keeps (section 18). One that cannot be opened turns the meters off with its reason, and nothing else
+  let work: WorkStore | null = null
+  let usage: UsageMonitor | null = null
+  let usageOff = ''
+  try {
+    work = openWorkStore({ stateDir: options.stateDir })
+    usage = createUsageMonitor({ store: createUsageStore(work.db), readers: options.usageReaders ?? {}, clock, timers, log })
+  } catch (error) {
+    usageOff = `the work store cannot be opened: ${messageOf(error)}`
+    log(`usage: ${usageOff}`)
+  }
   // the stored reports, and their weekly sweep (section 10 of DESIGN.md, Report storage)
   const reports = openReportStore({ db: cache.db, clock, home, log })
   const reportSweeper = createReportSweeper({ cache, clock, timeZone: options.timeZone, log })
@@ -1359,6 +1378,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       await readHermes()
       json(res, 200, await keyView())
     },
+    usage: (_req, res) => json(res, 200, usage?.view() ?? unavailableUsageView(usageOff, clock.now())),
     configRead: (_req, res) => json(res, 200, stored),
     configSave: (req, res) => putConfig(req, res),
     people: (_req, res) => json(res, 200, suggestions()),
@@ -1506,11 +1526,13 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       server.closeAllConnections()
     })
     await engines
+    usage?.stop()
+    work?.close()
     notifications.close()
     cache.close()
   }
 
-  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, token, close }
+  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, token, usage, close }
 }
 
 export type Runtime = { instance: string, port: number, configPath: string, cachePath: string, stateDir: string }
@@ -1565,6 +1587,15 @@ export const main = async (): Promise<void> => {
         sessionFiles: (hermesProfile) => sessionFiles(home, hermesProfile),
       },
       deliver: systemDeliver(process.platform, systemExec),
+      usageReaders: systemUsageReaders({
+        home,
+        stateDir: runtime.stateDir,
+        openRouterKeyFile: join(dirname(runtime.configPath), openRouterFileName),
+        shownKeyFile: tildePath(join(dirname(runtime.configPath), openRouterFileName), home),
+        agy: commandRunner('agy'),
+        fetch: (url, init) => fetch(url, init),
+        clock: { now: () => Date.now() },
+      }),
       log,
     })
   } catch (error) {
