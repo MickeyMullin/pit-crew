@@ -469,6 +469,11 @@ test('the version label is smaller than the repository name and in the secondary
   // the group holds them 8px apart at every width and never lets the label wrap away from the name
   assert.match(rule('.repo-group'), /display: flex;\s*align-items: center;\s*gap: 8px;/)
   assert.doesNotMatch(css, /\.repo-group \{[^}]*flex-wrap: wrap/)
+  // never wider than the header: the group and the link may shrink, the name ends in an ellipsis, and the label never shrinks
+  assert.match(rule('.repo-group'), /min-width: 0;\s*max-width: 100%;/)
+  assert.match(rule('.repo-group .repo'), /min-width: 0;/)
+  assert.match(rule('#repo-name'), /min-width: 0;\s*overflow: hidden;\s*text-overflow: ellipsis;\s*white-space: nowrap;/)
+  assert.match(label, /flex: none;/)
   assert.doesNotMatch(label, /margin/)
 })
 

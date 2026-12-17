@@ -222,17 +222,32 @@ button {
 }
 
 /* the repository's link and the version label just right of it, one unit that wraps together and
-   follows the name's length */
+   follows the name's length. It is never wider than the header: a long name shrinks and ends in an
+   ellipsis, while the label keeps its full width beside it */
 .repo-group {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.repo-group .repo {
+  min-width: 0;
+}
+
+#repo-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* the release this server is running, from the top entry of the release log: just right of the
    repository's name (after the title and instance badge on Settings), a size under it and in the
    secondary text color, so it reads as a note on the name rather than a control */
 .version-label {
+  flex: none;
   color: var(--muted);
   font-size: 12px;
   white-space: nowrap;
