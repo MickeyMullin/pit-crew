@@ -240,7 +240,7 @@ export const defaultResumeLimitMb = 6
 // Keys and status' read-only line for resumeSessionLimitMb, as saved: the megabytes, and whether they are the default
 export const resumeLimitText = (mb: number | undefined): string => mb === undefined ? `${defaultResumeLimitMb} MB (the default)` : `${mb} MB`
 
-// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, autoReviewLogDays, and resumeSessionLimitMb) are carried over from the config it loaded
+// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, autoReviewLogDays, resumeSessionLimitMb, and dispatchUrl) are carried over from the config it loaded
 export const toConfig = (form: Form, base: Config): Config => {
   const config: Config = {
     repo: form.repo.trim(),
@@ -292,6 +292,7 @@ export const toConfig = (form: Form, base: Config): Config => {
   // the log's days are not on the page; a value in the file is carried over, and an absent one stays absent
   if (base.autoReviewLogDays !== undefined) config.autoReviewLogDays = base.autoReviewLogDays
   if (base.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = base.resumeSessionLimitMb
+  if (base.dispatchUrl !== undefined) config.dispatchUrl = base.dispatchUrl
   return config
 }
 

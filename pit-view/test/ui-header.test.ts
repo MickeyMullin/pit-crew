@@ -433,15 +433,18 @@ test('the stylesheet plays the animation only while working and never under redu
   assert.doesNotMatch(css, /\.viewing-as|\.viewer-login|\.auto-review-button\[data-tone/)
 })
 
-test('the version label sits just right of the repository link, outside it, and on Settings after the title and instance badge, hidden until the page reads a version', async () => {
+test('the version label sits just right of the repository link, outside it, and on Settings and the release notes after the title and instance badge, a link to the release notes hidden until the page reads a version', async () => {
   const html = await read('index.html')
-  // the link and the label are one group, so they wrap together; the label is not part of the link
-  assert.match(html, /<div class="repo-group">\n\s*<a class="control repo" href="\/settings\.html#general\/f-repo" title="Change the repository in Settings">\n\s*<span id="repo-name">…<\/span>\n\s*<\/a>\n\s*<span id="version" class="version-label" hidden><\/span>\n\s*<\/div>\n\s*<div class="spacer"><\/div>/)
+  const label = '<a id="version" class="version-label" href="/release-notes.html" hidden></a>'
+  // the link and the label are one group, so they wrap together; the label is not part of the repository's link
+  assert.match(html, new RegExp(`<div class="repo-group">\\n\\s*<a class="control repo" href="/settings\\.html#general/f-repo" title="Change the repository in Settings">\\n\\s*<span id="repo-name">…</span>\\n\\s*</a>\\n\\s*${label}\\n\\s*</div>\\n\\s*<div class="spacer"></div>`))
   const settings = await read('settings.html')
-  assert.match(settings, /<h1 class="page-title">Settings<\/h1>\n\s*<span id="instance" class="instance-badge mono"[^>]*hidden><\/span>\n\s*<span id="version" class="version-label" hidden><\/span>\n\s*<div class="spacer"><\/div>/)
-  for (const [name, page] of [['index.html', html], ['settings.html', settings]] as const) assert.equal(page.split('id="version"').length, 2, name)
+  assert.match(settings, new RegExp(`<h1 class="page-title">Settings</h1>\\n\\s*<span id="instance" class="instance-badge mono"[^>]*hidden></span>\\n\\s*${label}\\n\\s*<div class="spacer"></div>`))
+  const notes = await read('release-notes.html')
+  assert.match(notes, new RegExp(`<h1 class="page-title">Release notes</h1>\\n\\s*<span id="instance" class="instance-badge mono"[^>]*hidden></span>\\n\\s*${label}\\n\\s*<div class="spacer"></div>`))
+  for (const [name, page] of [['index.html', html], ['settings.html', settings], ['release-notes.html', notes]] as const) assert.equal(page.split('id="version"').length, 2, name)
   // each page fills it at load
-  for (const name of ['app.ts', 'settings.ts']) {
+  for (const name of ['app.ts', 'settings.ts', 'releasenotes.ts']) {
     const source = await read(name)
     assert.match(source, /import \{[^}]*\bshowVersion\b[^}]*\} from '\.\/instance\.ts'/, name)
     assert.match(source, /^showVersion\(document\)$/m, name)
@@ -477,7 +480,7 @@ test('the version label is smaller than the repository name and in the secondary
   assert.doesNotMatch(label, /margin/)
 })
 
-test('the label shows the version the server wrote into the page, with a tooltip, and stays hidden without one', () => {
+test('the label shows the version the server wrote into the page, with a tooltip that says it opens the release notes, and stays hidden without one', () => {
   const label = { hidden: true, title: '', textContent: '' }
   const doc = (content: string | null) => ({
     querySelector: (selector: string) => selector === 'meta[name="pit-view-version"]' && content !== null ? { getAttribute: (name: string) => name === 'content' ? content : null } : null,
@@ -490,5 +493,5 @@ test('the label shows the version the server wrote into the page, with a tooltip
   assert.equal(label.hidden, true)
   assert.equal(runningVersion(doc('v 2026 Dec 15 (2)')), 'v 2026 Dec 15 (2)')
   showVersion(doc('v 2026 Dec 15 (2)'))
-  assert.deepEqual(label, { hidden: false, title: 'Pit View v 2026 Dec 15 (2), the release this server is running', textContent: 'v 2026 Dec 15 (2)' })
+  assert.deepEqual(label, { hidden: false, title: 'Pit View v 2026 Dec 15 (2), the release this server is running. Open the release notes', textContent: 'v 2026 Dec 15 (2)' })
 })

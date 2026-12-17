@@ -47,12 +47,12 @@ export const showSignOut = (doc: Document): void => {
 export const runningVersion = (doc: Document): string | null =>
   doc.querySelector('meta[name="pit-view-version"]')?.getAttribute('content') ?? null
 
-// the header's version label, beside the repository's name on the dashboard and the title on Settings; it stays hidden without a version
+// the header's version label, beside the repository's name on the dashboard and the title on Settings and the release notes page; a link to the release notes, it stays hidden without a version
 export const showVersion = (doc: Document): void => {
   const version = runningVersion(doc)
   const label = doc.getElementById('version')
   if (label === null || version === null || version === '') return
   label.textContent = version
-  label.title = `Pit View ${version}, the release this server is running`
+  label.title = `Pit View ${version}, the release this server is running. Open the release notes`
   label.hidden = false
 }

@@ -8,11 +8,15 @@ import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { currentVersion, easternDate, formatVersion, parseReleaseLog, readReleaseVersion, releaseLogHeader, ReleaseLogError, serializeReleaseLog, writeBranchEntry } from '../src/releaselog.ts'
-import type { ReleaseEntry, ReleaseLog } from '../src/releaselog.ts'
+import type { ReleaseEntry, ReleaseLog, ReleaseTask } from '../src/releaselog.ts'
+import type { Fetch } from '../src/releasetasks.ts'
 import { conflictSide, runReleaseEntry } from '../scripts/release-entry.ts'
 import { tempDir } from './helpers.ts'
 
-const entry = (key: number, date: string, number: number, branch: string, tasks: Record<string, unknown>[] = []): ReleaseEntry =>
+// an invented task as an entry lists it
+const t = (id: number, date = '2026-12-15', summary?: string): ReleaseTask => ({ id, title: `Invented task ${id}`, date, ...(summary === undefined ? {} : { summary }) })
+
+const entry = (key: number, date: string, number: number, branch: string, tasks: ReleaseTask[] = [t(key + 100, date)]): ReleaseEntry =>
   ({ key, version: formatVersion(date, number), date, branch, tasks })
 
 test('a version is the day in words, with the day number from the second entry of a day on', () => {
@@ -48,7 +52,14 @@ test('the log is checked whole, and a log that cannot be read leaves the label w
     [{ entries: [{ ...entry(1, '2026-12-15', 1, 'b'), version: 'v 2026 Dec 15 (1)' }] }, /does not match its date/],
     [{ entries: [{ ...entry(1, '2026-12-15', 1, 'b'), version: 'v 2026 Dec 15 extra' }] }, /does not match its date/],
     [{ entries: [{ ...entry(1, '2026-12-15', 1, 'b'), branch: ' ' }] }, /no branch/],
-    [{ entries: [{ ...entry(1, '2026-12-15', 1, 'b'), tasks: [1] }] }, /no task list/],
+    [{ entries: [{ ...entry(1, '2026-12-15', 1, 'b'), tasks: {} }] }, /no task list/],
+    [{ entries: [{ ...entry(1, '2026-12-15', 1, 'b'), tasks: [1] }] }, /entry 1, task 1 is not an object/],
+    [{ entries: [{ ...entry(1, '2026-12-15', 1, 'b'), tasks: [{ ...t(1), id: '1' }] }] }, /task 1 has no whole-number id/],
+    [{ entries: [{ ...entry(1, '2026-12-15', 1, 'b'), tasks: [{ ...t(1), title: ' ' }] }] }, /task 1 has no title/],
+    [{ entries: [{ ...entry(1, '2026-12-15', 1, 'b'), tasks: [{ ...t(1), date: '2026-02-30' }] }] }, /not a calendar date/],
+    [{ entries: [{ ...entry(1, '2026-12-15', 1, 'b'), tasks: [{ ...t(1), summary: '' }] }] }, /task 1 has an empty summary/],
+    [{ entries: [{ ...entry(1, '2026-12-15', 1, 'b'), tasks: [{ ...t(1), html: '<b>' }] }] }, /task 1 has an unknown field "html"/],
+    [{ entries: [{ ...entry(1, '2026-12-15', 1, 'b'), tasks: [t(1), t(1, '2026-12-14')] }] }, /lists task 1 twice/],
     [{ entries: [entry(1, '2026-12-15', 1, 'a'), entry(2, '2026-12-15', 2, 'b')] }, /keys must fall from the top down/],
     [{ entries: [entry(1, '2026-12-15', 2, 'a'), entry(1, '2026-12-15', 1, 'b')] }, /keys must fall from the top down/],
   ]
@@ -79,30 +90,45 @@ test('the file at a path gives the version, or none with the reason', async () =
 
 test('the writer puts one entry for the branch on top of master\'s, keyed one past master\'s largest key and numbered within its day', () => {
   const empty: ReleaseLog = { entries: [] }
-  const first = writeBranchEntry({ base: empty, current: null, date: '2026-12-15', branch: 'night-crew/a' })
-  assert.deepEqual(first.entry, { key: 1, version: 'v 2026 Dec 15', date: '2026-12-15', branch: 'night-crew/a', tasks: [] })
+  const first = writeBranchEntry({ base: empty, current: null, date: '2026-12-15', branch: 'night-crew/a', tasks: [t(1)] })
+  assert.deepEqual(first.entry, { key: 1, version: 'v 2026 Dec 15', date: '2026-12-15', branch: 'night-crew/a', tasks: [t(1)] })
   assert.equal(first.replaced, null)
   // a second the same day is (2); the next day starts over
-  const second = writeBranchEntry({ base: first.log, current: first.log, date: '2026-12-15', branch: 'night-crew/b' })
+  const second = writeBranchEntry({ base: first.log, current: first.log, date: '2026-12-15', branch: 'night-crew/b', tasks: [t(2)] })
   assert.deepEqual(second.log.entries.map((e) => [e.key, e.version]), [[2, 'v 2026 Dec 15 (2)'], [1, 'v 2026 Dec 15']])
-  const third = writeBranchEntry({ base: second.log, current: second.log, date: '2026-12-16', branch: 'night-crew/c' })
-  assert.deepEqual(third.entry, { key: 3, version: 'v 2026 Dec 16', date: '2026-12-16', branch: 'night-crew/c', tasks: [] })
-  // a re-run against the same master keeps the entry's key and carries its task list
-  const withTasks: ReleaseLog = { entries: [{ ...second.entry, tasks: [{ id: 7 }] }, ...first.log.entries] }
-  const again = writeBranchEntry({ base: first.log, current: withTasks, date: '2026-12-15', branch: 'night-crew/b' })
-  assert.deepEqual(again.entry, { ...second.entry, tasks: [{ id: 7 }] })
-  assert.deepEqual(again.replaced, withTasks.entries[0])
+  const third = writeBranchEntry({ base: second.log, current: second.log, date: '2026-12-16', branch: 'night-crew/c', tasks: [t(3, '2026-12-16')] })
+  assert.deepEqual(third.entry, { key: 3, version: 'v 2026 Dec 16', date: '2026-12-16', branch: 'night-crew/c', tasks: [t(3, '2026-12-16')] })
+  // a re-run against the same master keeps the entry's key and, given no list, carries its own
+  const again = writeBranchEntry({ base: first.log, current: second.log, date: '2026-12-15', branch: 'night-crew/b' })
+  assert.deepEqual(again.entry, second.entry)
+  assert.deepEqual(again.replaced, second.entry)
   // c left master at a's entry and wrote key 2 too; once b landed, c's entry is renumbered above b's, with its tasks
-  const cOwn: ReleaseLog = { entries: [{ ...entry(2, '2026-12-15', 2, 'night-crew/c'), tasks: [{ id: 9 }] }, ...first.log.entries] }
+  const cOwn: ReleaseLog = { entries: [entry(2, '2026-12-15', 2, 'night-crew/c', [t(9)]), ...first.log.entries] }
   const moved = writeBranchEntry({ base: second.log, current: cOwn, ancestor: first.log, date: '2026-12-15', branch: 'night-crew/c' })
   assert.deepEqual(moved.log.entries.map((e) => [e.key, e.version, e.branch]), [[3, 'v 2026 Dec 15 (3)', 'night-crew/c'], [2, 'v 2026 Dec 15 (2)', 'night-crew/b'], [1, 'v 2026 Dec 15', 'night-crew/a']])
-  assert.deepEqual(moved.entry.tasks, [{ id: 9 }])
+  assert.deepEqual(moved.entry?.tasks, [t(9)])
   assert.equal(moved.replaced?.key, 2)
+})
+
+test('a branch that brings no task adds no entry and takes no number, and a task master already lists is dropped', () => {
+  const master: ReleaseLog = { entries: [entry(1, '2026-12-15', 1, 'night-crew/a', [t(1)])] }
+  const none = writeBranchEntry({ base: master, current: master, date: '2026-12-15', branch: 'night-crew/b', tasks: [] })
+  assert.equal(none.entry, null)
+  assert.deepEqual(none.log, master)
+  // a task a landed branch listed is not listed twice; with nothing else, the entry goes
+  const ownOld: ReleaseLog = { entries: [entry(2, '2026-12-15', 2, 'night-crew/b', [t(1)]), ...master.entries] }
+  const dropped = writeBranchEntry({ base: master, current: ownOld, date: '2026-12-15', branch: 'night-crew/b' })
+  assert.equal(dropped.entry, null)
+  assert.equal(dropped.replaced?.key, 2)
+  assert.deepEqual(dropped.log, master)
+  // the rest stay, newest day first, then the higher id
+  const kept = writeBranchEntry({ base: master, current: master, date: '2026-12-16', branch: 'night-crew/b', tasks: [t(1), t(4, '2026-12-14'), t(5, '2026-12-16'), t(6, '2026-12-16')] })
+  assert.deepEqual(kept.entry?.tasks.map((task) => task.id), [6, 5, 4])
 })
 
 test('the writer refuses to rewrite a released entry, a second unlanded entry, or another branch\'s', () => {
   const master: ReleaseLog = { entries: [entry(2, '2026-12-15', 2, 'night-crew/b'), entry(1, '2026-12-15', 1, 'night-crew/a')] }
-  const edited: ReleaseLog = { entries: [{ ...master.entries[0]!, tasks: [{ id: 1 }] }, master.entries[1]!] }
+  const edited: ReleaseLog = { entries: [{ ...master.entries[0]!, tasks: [t(1)] }, master.entries[1]!] }
   assert.throws(() => writeBranchEntry({ base: master, current: edited, date: '2026-12-16', branch: 'night-crew/c' }), /changed or removed released entry \(key 2\)/)
   assert.throws(() => writeBranchEntry({ base: master, current: { entries: [master.entries[0]!] }, date: '2026-12-16', branch: 'night-crew/c' }), /changed or removed released entry \(key 1\)/)
   const two: ReleaseLog = { entries: [entry(4, '2026-12-16', 2, 'night-crew/c'), entry(3, '2026-12-16', 1, 'night-crew/c'), ...master.entries] }
@@ -124,7 +150,40 @@ test('the committed release log reads, says what its header says, and gives the 
   assert.equal(scripts['release:entry'], 'node scripts/release-entry.ts')
 })
 
-// a scratch repository with master, its own origin/master ref, and the release log's folder; nothing from the real repository is read
+// an invented Dispatch board: tasks 11 to 19 of the project, open until a test finishes one, and
+// down when a test says so. It answers the two reads the writer makes and nothing else
+type FakeTask = { id: number, title: string, kind: string, status: string, project: string, completedAt: string | null, events: Record<string, unknown>[] }
+const fakeBoard = () => {
+  const tasks = new Map<number, FakeTask>()
+  for (let id = 11; id <= 19; id++) tasks.set(id, { id, title: `Invented task ${id}`, kind: 'work', status: 'open', project: 'Pit View', completedAt: null, events: [] })
+  const state = { down: false, asked: [] as string[], headers: [] as Record<string, string>[] }
+  const answer = (status: number, body: unknown) => ({ ok: status === 200, status, json: async () => body })
+  const fetch: Fetch = async (url, init) => {
+    state.asked.push(url)
+    state.headers.push(init.headers)
+    if (state.down) throw new Error('connect ECONNREFUSED')
+    const { pathname, searchParams } = new URL(url)
+    if (pathname === '/api/tasks') return answer(200, [...tasks.values()].filter((task) => task.status === searchParams.get('status') && task.project === searchParams.get('project')))
+    const task = tasks.get(Number(/^\/api\/tasks\/(\d+)$/.exec(pathname)?.[1]))
+    return task === undefined ? answer(404, { error: 'Not found' }) : answer(200, task)
+  }
+  // finishes a task at an instant, with notes written before it and Night Crew's report last if asked
+  const finish = (id: number, at: string, notes: { actor: string, text: string, at: string }[] = []): void => {
+    const task = tasks.get(id)!
+    task.status = 'done'
+    task.completedAt = at
+    task.events = [
+      ...notes.map((note) => ({ kind: 'note', createdAt: note.at, detail: { text: note.text, actor: note.actor } })),
+      { kind: 'status', createdAt: at, detail: { from: 'open', to: 'done', actor: 'night-crew' } },
+    ]
+  }
+  return { tasks, state, fetch, finish }
+}
+
+const boardAddress = 'https://board.example.test'
+
+// a scratch repository with master, its own origin/master ref, the release log's folder, and an
+// invented board at DISPATCH_URL; nothing from the real repository or the real board is read
 const scratch = async () => {
   const temp = await tempDir()
   const dir = await realpath(temp.dir)
@@ -140,37 +199,180 @@ const scratch = async () => {
   git('update-ref', 'refs/remotes/origin/master', 'master')
   const lines: string[] = []
   const io = { out: (line: string) => lines.push(line), err: (line: string) => lines.push(`ERR ${line}`) }
+  const board = fakeBoard()
+  const runEnv: Record<string, string | undefined> = { ...env, DISPATCH_URL: boardAddress }
   // the CLI's own environment strips GIT_ variables, which is why GIT_CONFIG_NOSYSTEM is the only one here
-  const run = (argv: string[], nowMs = Date.parse('2026-12-15T15:00:00Z')): number => runReleaseEntry(argv, io, { cwd: join(repo, 'pit-view'), nowMs, env })
+  const run = (argv: string[], nowMs = Date.parse('2026-12-15T15:00:00Z')): Promise<number> => runReleaseEntry(argv, io, { cwd: join(repo, 'pit-view'), nowMs, env: runEnv, home: dir, fetch: board.fetch })
   const logFile = join(repo, 'pit-view', 'release-log.json')
   const read = async (): Promise<ReleaseLog> => parseReleaseLog(JSON.parse(await readFile(logFile, 'utf8')))
-  return { repo, git, run, lines, read, logFile, cleanup: temp.cleanup }
+  // a branch off master that writes its entry for one task and commits it
+  const branchWith = async (branch: string, task: number, from = 'master'): Promise<void> => {
+    git('switch', '--quiet', '-c', branch, from)
+    assert.equal(await run(['--task', String(task)]), 0, lines.join('\n'))
+    git('add', '.')
+    git('commit', '--quiet', '-m', `${branch} log`)
+  }
+  // a squash landing of a branch on master, which then becomes origin/master
+  const land = (branch: string): void => {
+    git('switch', '--quiet', 'master')
+    git('merge', '--quiet', '--squash', branch)
+    git('commit', '--quiet', '-m', `land ${branch}`)
+    git('update-ref', 'refs/remotes/origin/master', 'master')
+  }
+  return { dir, repo, git, run, lines, read, logFile, board, runEnv, branchWith, land, cleanup: temp.cleanup }
 }
 
-test('pnpm release:entry adds the branch\'s entry, keeps it on a re-run, and --check passes only on what it would write', async () => {
+test('pnpm release:entry adds the branch\'s entry for the tasks it lands, keeps it on a re-run, and --check passes only on what it would write', async () => {
   const s = await scratch()
   try {
     s.git('switch', '--quiet', '-c', 'night-crew/a')
-    assert.equal(s.run(['--check']), 1)
+    assert.equal(await s.run(['--check']), 1)
     assert.match(s.lines.at(-1)!, /^ERR pit-view\/release-log\.json is missing/)
-    assert.equal(s.run([]), 0)
-    assert.equal(s.lines.at(-1), 'added v 2026 Dec 15 (key 1)')
-    assert.deepEqual((await s.read()).entries, [{ key: 1, version: 'v 2026 Dec 15', date: '2026-12-15', branch: 'night-crew/a', tasks: [] }])
+    assert.equal(await s.run(['--task', '11']), 0)
+    assert.deepEqual(s.lines.slice(-2), ['added v 2026 Dec 15 (key 1)', '  #11 2026-12-15 Invented task 11'])
+    assert.deepEqual((await s.read()).entries, [{ key: 1, version: 'v 2026 Dec 15', date: '2026-12-15', branch: 'night-crew/a', tasks: [t(11)] }])
     // the next day, a re-run keeps the key but takes the new date; --check keeps the entry's own date
-    assert.equal(s.run(['--check'], Date.parse('2026-12-16T15:00:00Z')), 0)
-    assert.equal(s.run([]), 0)
-    assert.equal(s.lines.at(-1), 'kept this branch\'s entry v 2026 Dec 15 (key 1)')
+    assert.equal(await s.run(['--check'], Date.parse('2026-12-16T15:00:00Z')), 0)
+    assert.equal(s.lines.at(-1), 'pit-view/release-log.json is current: v 2026 Dec 15 (key 1) for night-crew/a')
+    // a re-run with no --task keeps the task it listed, and a summary given with --task is kept
+    assert.equal(await s.run([]), 0)
+    assert.deepEqual(s.lines.slice(-2), ['kept this branch\'s entry v 2026 Dec 15 (key 1)', '  #11 2026-12-15 Invented task 11'])
+    assert.equal(await s.run(['--task', '11=Adds the invented thing. Then more words.']), 0)
+    assert.deepEqual((await s.read()).entries[0]?.tasks, [t(11, '2026-12-15', 'Adds the invented thing.')])
+    assert.equal(await s.run([]), 0)
+    assert.deepEqual((await s.read()).entries[0]?.tasks, [t(11, '2026-12-15', 'Adds the invented thing.')])
     // a hand edit fails the check
     const text = await readFile(s.logFile, 'utf8')
     await writeFile(s.logFile, text.replace('"key": 1', '"key": 5'))
-    assert.equal(s.run(['--check']), 1)
+    assert.equal(await s.run(['--check']), 1)
     assert.match(s.lines.at(-1)!, /not what the writer would write/)
     await writeFile(s.logFile, text)
-    // usage, and an unknown argument
-    assert.equal(s.run(['--help']), 0)
-    assert.equal(s.run(['--bogus']), 2)
-    assert.equal(s.run(['--base', 'no-such-ref']), 1)
+    // usage, and an unknown or bad argument
+    assert.equal(await s.run(['--help']), 0)
+    assert.equal(await s.run(['--bogus']), 2)
+    assert.equal(await s.run(['--task', 'x']), 2)
+    assert.equal(await s.run(['--task', '0']), 2)
+    assert.equal(await s.run(['--check', '--task', '11']), 2)
+    assert.equal(await s.run(['--base', 'no-such-ref']), 1)
     assert.match(s.lines.at(-1)!, /no commit named no-such-ref/)
+    // only GETs went to the invented board, and no token was sent without one set
+    assert.ok(s.board.state.asked.every((url) => url.startsWith(`${boardAddress}/api/tasks`)))
+    assert.ok(s.board.state.headers.every((headers) => !('authorization' in headers)))
+  } finally {
+    await s.cleanup()
+  }
+})
+
+test('the writer lists the finished tasks no entry lists, with their own day and their closing note\'s first sentence, and none from before the log', async () => {
+  const s = await scratch()
+  try {
+    // 12 lands first on master, with the log's first entry, on Dec 15
+    await s.branchWith('night-crew/a', 12)
+    s.land('night-crew/a')
+    s.board.finish(12, '2026-12-15T16:00:00Z')
+    // finished since: 13 with a closing note, 14 with Night Crew's report last, 15 a milestone,
+    // 16 another project's, 17 before the log's first day, 18 with a note naming a home path
+    s.board.finish(13, '2026-12-16T02:30:00Z', [
+      { actor: 'luci', text: 'Filed from a session.', at: '2026-12-10T10:00:00Z' },
+      { actor: 'luci', text: '## Done\nThe invented panel now shows its count. It also scrolls.\n\nMore detail.', at: '2026-12-16T02:29:00Z' },
+    ])
+    s.board.finish(14, '2026-12-16T12:00:00Z', [
+      { actor: 'luci', text: 'An early note that is not the closing one.', at: '2026-12-14T10:00:00Z' },
+      { actor: 'night-crew', text: '[night-crew nc-14 shipped]\n\nShipped: checked.', at: '2026-12-16T11:59:59Z' },
+    ])
+    s.board.finish(15, '2026-12-16T12:00:00Z')
+    s.board.tasks.get(15)!.kind = 'milestone'
+    s.board.finish(16, '2026-12-16T12:00:00Z')
+    s.board.tasks.get(16)!.project = 'Elsewhere'
+    s.board.finish(17, '2026-12-14T12:00:00Z')
+    s.board.finish(18, '2026-12-16T13:00:00Z', [{ actor: 'luci', text: `Moved the file to ${s.dir}/notes/x.md for good.`, at: '2026-12-16T12:59:00Z' }])
+    s.git('switch', '--quiet', '-c', 'night-crew/b', 'master')
+    assert.equal(await s.run(['--task', '19'], Date.parse('2026-12-16T15:00:00Z')), 0, s.lines.join('\n'))
+    const top = (await s.read()).entries[0]!
+    assert.deepEqual([top.key, top.version, top.branch], [2, 'v 2026 Dec 16', 'night-crew/b'])
+    assert.deepEqual(top.tasks, [
+      t(19, '2026-12-16'),
+      t(18, '2026-12-16', 'Moved the file to ~/notes/x.md for good.'),
+      t(14, '2026-12-16'),
+      // finished at 02:30 UTC, which is still Dec 15 in Eastern time
+      t(13, '2026-12-15', 'The invented panel now shows its count.'),
+    ])
+    assert.ok(!(await readFile(s.logFile, 'utf8')).includes(s.dir), 'no home path reaches the log')
+    // naming a task already listed lists it once, and says so
+    assert.equal(await s.run(['--task', '12'], Date.parse('2026-12-16T15:00:00Z')), 0)
+    assert.ok(s.lines.includes('ERR task 12 is already listed in an earlier entry, so it is not listed again'))
+    // a named task the board lacks, or of another project, is refused and nothing is written
+    const before = await readFile(s.logFile, 'utf8')
+    assert.equal(await s.run(['--task', '99']), 1)
+    assert.match(s.lines.at(-1)!, /the board has no task 99/)
+    assert.equal(await s.run(['--task', '16']), 1)
+    assert.match(s.lines.at(-1)!, /task 16 belongs to the project Elsewhere, not Pit View/)
+    assert.equal(await readFile(s.logFile, 'utf8'), before)
+  } finally {
+    await s.cleanup()
+  }
+})
+
+test('a branch that brings no task writes no entry and passes the check, and one whose tasks master listed meanwhile loses its entry', async () => {
+  const s = await scratch()
+  try {
+    await s.branchWith('night-crew/a', 11)
+    s.land('night-crew/a')
+    s.board.finish(11, '2026-12-15T16:00:00Z')
+    s.git('switch', '--quiet', '-c', 'night-crew/b', 'master')
+    assert.equal(await s.run([]), 0)
+    assert.equal(s.lines.at(-1), 'no tasks to list, so no entry was added and no version number taken')
+    assert.equal(s.git('status', '--porcelain'), '')
+    assert.equal(await s.run(['--check']), 0)
+    assert.equal(s.lines.at(-1), 'pit-view/release-log.json is current: night-crew/b lists no tasks, so it has no entry')
+    // c lists 12 and so does d; d lands first, and c's re-run finds nothing left of its own
+    s.board.finish(12, '2026-12-15T17:00:00Z')
+    s.git('switch', '--quiet', '-c', 'night-crew/c', 'master')
+    assert.equal(await s.run([]), 0)
+    assert.deepEqual((await s.read()).entries[0]?.tasks.map((task) => task.id), [12])
+    s.git('commit', '--quiet', '-am', 'c log')
+    await s.branchWith('night-crew/d', 13, 'master')
+    assert.deepEqual((await s.read()).entries[0]?.tasks.map((task) => task.id), [13, 12])
+    s.land('night-crew/d')
+    s.git('switch', '--quiet', 'night-crew/c')
+    assert.equal(await s.run(['--check']), 1)
+    assert.throws(() => s.git('merge', '--quiet', 'master'))
+    assert.equal(await s.run([]), 0)
+    assert.equal(s.lines.at(-1), 'removed this branch\'s entry v 2026 Dec 15 (2) (key 2): it lists no tasks')
+    assert.deepEqual((await s.read()).entries.map((e) => e.branch), ['night-crew/d', 'night-crew/a'])
+  } finally {
+    await s.cleanup()
+  }
+})
+
+test('with the board down or unset the writer says so, keeps the tasks it already listed, and invents none', async () => {
+  const s = await scratch()
+  try {
+    s.git('switch', '--quiet', '-c', 'night-crew/a')
+    assert.equal(await s.run(['--task', '11=Adds the invented thing.']), 0)
+    s.board.state.down = true
+    assert.equal(await s.run(['--task', '12']), 0)
+    assert.ok(s.lines.some((line) => /^ERR could not list the board's finished tasks: .*did not answer: connect ECONNREFUSED/.test(line)), s.lines.join('\n'))
+    assert.ok(s.lines.includes('ERR task 12 could not be read, so it is not listed; run the writer again when the board answers'))
+    assert.equal(s.lines.at(-1), 'ERR the board was not read in full, so this entry may miss tasks; run pnpm release:entry again when it answers')
+    assert.deepEqual((await s.read()).entries[0]?.tasks, [t(11, '2026-12-15', 'Adds the invented thing.')])
+    // unset: no --board, no DISPATCH_URL, and no dispatchUrl in the instance's config
+    delete s.runEnv.DISPATCH_URL
+    assert.equal(await s.run([]), 0)
+    assert.ok(s.lines.some((line) => line.startsWith('ERR no board is set: pass --board, set DISPATCH_URL, or set dispatchUrl in ~/.config/pit-view/config.json')), s.lines.join('\n'))
+    assert.deepEqual((await s.read()).entries[0]?.tasks, [t(11, '2026-12-15', 'Adds the invented thing.')])
+    // the instance's config names it, and a token set in the environment goes in the header
+    s.board.state.down = false
+    await mkdir(join(s.dir, '.config', 'pit-view'), { recursive: true })
+    await writeFile(join(s.dir, '.config', 'pit-view', 'config.json'), JSON.stringify({ dispatchUrl: `${boardAddress}/` }))
+    s.runEnv.DISPATCH_TOKEN = 'invented-token'
+    assert.equal(await s.run(['--task', '12']), 0)
+    assert.deepEqual((await s.read()).entries[0]?.tasks.map((task) => task.id), [12, 11])
+    assert.equal(s.board.state.headers.at(-1)?.authorization, 'Bearer invented-token')
+    assert.ok(!s.lines.some((line) => line.includes('invented-token')))
+    // a board address that is not a plain web address is refused
+    assert.equal(await s.run(['--board', 'ftp://board.example.test']), 1)
+    assert.match(s.lines.at(-1)!, /must be a plain http or https URL/)
   } finally {
     await s.cleanup()
   }
@@ -179,36 +381,27 @@ test('pnpm release:entry adds the branch\'s entry, keeps it on a re-run, and --c
 test('two branches written the same day conflict at the top of the log, and a merge of master and a re-run renumbers the second', async () => {
   const s = await scratch()
   try {
-    s.git('switch', '--quiet', '-c', 'night-crew/a')
-    assert.equal(s.run([]), 0)
-    s.git('add', '.')
-    s.git('commit', '--quiet', '-m', 'a log')
+    await s.branchWith('night-crew/a', 11)
     s.git('switch', '--quiet', 'master')
-    s.git('switch', '--quiet', '-c', 'night-crew/b')
-    assert.equal(s.run([]), 0)
-    assert.equal(s.lines.at(-1), 'added v 2026 Dec 15 (key 1)')
-    s.git('add', '.')
-    s.git('commit', '--quiet', '-m', 'b log')
-    // a lands as a squash
-    s.git('switch', '--quiet', 'master')
-    s.git('merge', '--quiet', '--squash', 'night-crew/a')
-    s.git('commit', '--quiet', '-m', 'land a')
-    s.git('update-ref', 'refs/remotes/origin/master', 'master')
+    await s.branchWith('night-crew/b', 12)
+    assert.equal(s.lines.at(-2), 'added v 2026 Dec 15 (key 1)')
+    s.land('night-crew/a')
     // b merges master in and conflicts on the log
     s.git('switch', '--quiet', 'night-crew/b')
     assert.throws(() => s.git('merge', '--quiet', 'master'))
     assert.match(await readFile(s.logFile, 'utf8'), /^<{7} /m)
-    assert.equal(s.run(['--check']), 1)
+    assert.equal(await s.run(['--check']), 1)
     assert.match(s.lines.at(-1)!, /is conflicted/)
-    assert.equal(s.run([]), 0)
-    assert.deepEqual(s.lines.slice(-2), [
+    assert.equal(await s.run([]), 0)
+    assert.deepEqual(s.lines.slice(-3), [
       'pit-view/release-log.json holds merge conflict markers; rebuilding it from origin/master\'s copy with this branch\'s entry from HEAD',
       'renumbered this branch\'s entry from v 2026 Dec 15 (key 1) to v 2026 Dec 15 (2) (key 2)',
+      '  #12 2026-12-15 Invented task 12',
     ])
-    assert.deepEqual((await s.read()).entries.map((e) => [e.key, e.version, e.branch]), [[2, 'v 2026 Dec 15 (2)', 'night-crew/b'], [1, 'v 2026 Dec 15', 'night-crew/a']])
+    assert.deepEqual((await s.read()).entries.map((e) => [e.key, e.version, e.branch, e.tasks.map((task) => task.id)]), [[2, 'v 2026 Dec 15 (2)', 'night-crew/b', [12]], [1, 'v 2026 Dec 15', 'night-crew/a', [11]]])
     s.git('add', '.')
     s.git('commit', '--quiet', '--no-edit')
-    assert.equal(s.run(['--check']), 0)
+    assert.equal(await s.run(['--check']), 0)
     assert.equal(s.lines.at(-1), 'pit-view/release-log.json is current: v 2026 Dec 15 (2) (key 2) for night-crew/b')
   } finally {
     await s.cleanup()
@@ -230,19 +423,10 @@ test('a conflicted file reads as either side, in the merge and diff3 styles, and
 
 // a and b each write their entry from a master with no log, a lands, and b merges master in and conflicts
 const conflicted = async (s: Awaited<ReturnType<typeof scratch>>): Promise<void> => {
-  s.git('switch', '--quiet', '-c', 'night-crew/a')
-  assert.equal(s.run([]), 0)
-  s.git('add', '.')
-  s.git('commit', '--quiet', '-m', 'a log')
+  await s.branchWith('night-crew/a', 11)
   s.git('switch', '--quiet', 'master')
-  s.git('switch', '--quiet', '-c', 'night-crew/b')
-  assert.equal(s.run([]), 0)
-  s.git('add', '.')
-  s.git('commit', '--quiet', '-m', 'b log')
-  s.git('switch', '--quiet', 'master')
-  s.git('merge', '--quiet', '--squash', 'night-crew/a')
-  s.git('commit', '--quiet', '-m', 'land a')
-  s.git('update-ref', 'refs/remotes/origin/master', 'master')
+  await s.branchWith('night-crew/b', 12)
+  s.land('night-crew/a')
   s.git('switch', '--quiet', 'night-crew/b')
   assert.throws(() => s.git('merge', '--quiet', 'master'))
 }
@@ -252,11 +436,13 @@ test('a conflicted log holding an edit or a resolution in part is refused and le
   try {
     await conflicted(s)
     const pristine = await readFile(s.logFile, 'utf8')
-    // add/add: git merged every line but the branch's, so the conflict holds only that line
-    assert.match(pristine, /<{7} HEAD\n\s*"branch": "night-crew\/b",\n={7}\n\s*"branch": "night-crew\/a",\n>{7} master\n/)
+    // add/add: git merged every line the two entries share, so the conflict holds only where they differ
+    assert.match(conflictSide(pristine, 'ours') ?? '', /"branch": "night-crew\/b",/)
+    assert.match(conflictSide(pristine, 'theirs') ?? '', /"branch": "night-crew\/a",/)
+    assert.match(pristine, /<{7} HEAD\n\s*"branch": "night-crew\/b",\n/)
     const edits = [
-      // a task list filled in, outside the conflict
-      pristine.replace('"tasks": []', '"tasks": [{ "id": 7 }]'),
+      // the header changed, outside the conflict
+      pristine.replace('Do not edit it by hand', 'Edit it by hand'),
       // an edit on this branch's side of the conflict, and on master's
       pristine.replace('"branch": "night-crew/b"', '"branch": "night-crew/b2"'),
       pristine.replace('"branch": "night-crew/a"', '"branch": "night-crew/a2"'),
@@ -264,22 +450,23 @@ test('a conflicted log holding an edit or a resolution in part is refused and le
       pristine.replace(/(={7}\n\s*)"branch": "night-crew\/a",/, '$1"branch": "night-crew/b",'),
     ]
     for (const edited of edits) {
+      assert.notEqual(edited, pristine)
       await writeFile(s.logFile, edited)
-      assert.equal(s.run([]), 1, edited)
+      assert.equal(await s.run([]), 1, edited)
       assert.match(s.lines.at(-1)!, /^ERR pit-view\/release-log\.json is conflicted and also holds edits beyond the conflict git wrote/)
       assert.equal(await readFile(s.logFile, 'utf8'), edited, 'nothing was written')
     }
     // staged with its markers, the index no longer holds the conflict, so the file is not rebuilt either
     await writeFile(s.logFile, pristine)
     s.git('add', 'pit-view/release-log.json')
-    assert.equal(s.run([]), 1)
+    assert.equal(await s.run([]), 1)
     assert.equal(await readFile(s.logFile, 'utf8'), pristine)
     // the conflict as git wrote it, back in the index, is rebuilt
     s.git('checkout', '--merge', '--', 'pit-view/release-log.json')
     // with its own marker labels, which the comparison of each side ignores
     assert.match(await readFile(s.logFile, 'utf8'), /^<{7} ours$/m)
-    assert.equal(s.run([]), 0)
-    assert.equal(s.lines.at(-1), 'renumbered this branch\'s entry from v 2026 Dec 15 (key 1) to v 2026 Dec 15 (2) (key 2)')
+    assert.equal(await s.run([]), 0)
+    assert.equal(s.lines.at(-2), 'renumbered this branch\'s entry from v 2026 Dec 15 (key 1) to v 2026 Dec 15 (2) (key 2)')
   } finally {
     await s.cleanup()
   }
@@ -290,38 +477,25 @@ test('a conflict whose other lines git merged on its own is still rebuilt, in th
   try {
     s.git('config', 'merge.conflictStyle', 'diff3')
     // x's entry is released first, so the log is on master before a and b leave it
-    s.git('switch', '--quiet', '-c', 'night-crew/x')
-    assert.equal(s.run([]), 0)
-    s.git('add', '.')
-    s.git('commit', '--quiet', '-m', 'x log')
-    s.git('switch', '--quiet', 'master')
-    s.git('merge', '--quiet', '--squash', 'night-crew/x')
-    s.git('commit', '--quiet', '-m', 'land x')
-    s.git('update-ref', 'refs/remotes/origin/master', 'master')
-    for (const branch of ['night-crew/a', 'night-crew/b']) {
-      s.git('switch', '--quiet', '-c', branch, 'master')
-      assert.equal(s.run([]), 0)
-      s.git('add', '.')
-      s.git('commit', '--quiet', '-m', `${branch} log`)
-    }
-    // a lands, and master then fills in x's task list, far from the top
-    s.git('switch', '--quiet', 'master')
-    s.git('merge', '--quiet', '--squash', 'night-crew/a')
-    s.git('commit', '--quiet', '-m', 'land a')
+    await s.branchWith('night-crew/x', 13)
+    s.land('night-crew/x')
+    await s.branchWith('night-crew/a', 11)
+    await s.branchWith('night-crew/b', 12, 'master')
+    // a lands, and master then corrects x's task title, far from the top
+    s.land('night-crew/a')
     const landed = await readFile(s.logFile, 'utf8')
-    const at = landed.lastIndexOf('"tasks": []')
-    await writeFile(s.logFile, `${landed.slice(0, at)}"tasks": [\n        {\n          "id": 3\n        }\n      ]${landed.slice(at + '"tasks": []'.length)}`)
-    s.git('commit', '--quiet', '-am', 'x tasks')
+    await writeFile(s.logFile, landed.replace('"title": "Invented task 13"', '"title": "Invented task 13, renamed"'))
+    s.git('commit', '--quiet', '-am', 'x title')
     s.git('update-ref', 'refs/remotes/origin/master', 'master')
     s.git('switch', '--quiet', 'night-crew/b')
     assert.throws(() => s.git('merge', '--quiet', 'master'))
     const text = await readFile(s.logFile, 'utf8')
     assert.match(text, /^\|{7} /m)
-    // master's task list was merged outside the conflict, so this branch's side is not HEAD's copy
+    // master's title was merged outside the conflict, so this branch's side is not HEAD's copy
     assert.notEqual(conflictSide(text, 'ours'), s.git('show', 'HEAD:pit-view/release-log.json') + '\n')
-    assert.equal(s.run([]), 0)
-    assert.equal(s.lines.at(-1), 'renumbered this branch\'s entry from v 2026 Dec 15 (2) (key 2) to v 2026 Dec 15 (3) (key 3)')
-    assert.deepEqual((await s.read()).entries.map((e) => [e.key, e.branch, e.tasks]), [[3, 'night-crew/b', []], [2, 'night-crew/a', []], [1, 'night-crew/x', [{ id: 3 }]]])
+    assert.equal(await s.run([]), 0)
+    assert.equal(s.lines.at(-2), 'renumbered this branch\'s entry from v 2026 Dec 15 (2) (key 2) to v 2026 Dec 15 (3) (key 3)')
+    assert.deepEqual((await s.read()).entries.map((e) => [e.key, e.branch, e.tasks.map((task) => task.title)]), [[3, 'night-crew/b', ['Invented task 12']], [2, 'night-crew/a', ['Invented task 11']], [1, 'night-crew/x', ['Invented task 13, renamed']]])
   } finally {
     await s.cleanup()
   }

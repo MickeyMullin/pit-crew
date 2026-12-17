@@ -1327,6 +1327,43 @@ test('each served page carries the release log\'s top version in a meta tag, rea
   }
 })
 
+test('GET /api/release-notes answers the log as it is on disk, the release this start runs, and the board\'s address only when the config names one', async () => {
+  const task = { id: 7, title: 'Invented task 7', date: '2026-12-15', summary: 'Adds the invented thing.' }
+  const two = serializeReleaseLog({ entries: [
+    { key: 2, version: 'v 2026 Dec 15 (2)', date: '2026-12-15', branch: 'night-crew/b', tasks: [task] },
+    { key: 1, version: 'v 2026 Dec 15', date: '2026-12-15', branch: 'night-crew/a', tasks: [] },
+  ] })
+  const h = await setup({ files: { 'release-log.json': two }, releaseLog: 'release-log.json', config: { dispatchUrl: 'https://board.example.test' } })
+  try {
+    const notes = await (await fetch(`${h.base}/api/release-notes`)).json() as Record<string, unknown>
+    assert.deepEqual(notes, { running: { key: 2, version: 'v 2026 Dec 15 (2)' }, dispatchUrl: 'https://board.example.test', entries: JSON.parse(two).entries, problem: null })
+    // a newer entry written while it runs is listed, and the running release stays the one read at the start
+    const three = JSON.parse(two) as { entries: unknown[] }
+    await writeFile(join(h.home, 'release-log.json'), serializeReleaseLog({ entries: [{ key: 3, version: 'v 2026 Dec 16', date: '2026-12-16', branch: 'night-crew/c', tasks: [{ ...task, id: 8 }] }, ...three.entries] as never }))
+    const later = await (await fetch(`${h.base}/api/release-notes`)).json() as { running: unknown, entries: { key: number }[] }
+    assert.deepEqual(later.entries.map((e) => e.key), [3, 2, 1])
+    assert.deepEqual(later.running, { key: 2, version: 'v 2026 Dec 15 (2)' })
+    // a log broken on disk says why, with no entries
+    await writeFile(join(h.home, 'release-log.json'), '{ broken')
+    const broken = await (await fetch(`${h.base}/api/release-notes`)).json() as { entries: unknown[], problem: string }
+    assert.deepEqual(broken.entries, [])
+    assert.match(broken.problem, /JSON/)
+    // it is listed in the route catalog as a read
+    const routes = await (await fetch(`${h.base}/api/routes`)).json() as { routes?: { path: string, scope: string }[] } | { path: string, scope: string }[]
+    const list = Array.isArray(routes) ? routes : routes.routes ?? []
+    assert.equal(list.find((route) => route.path === '/api/release-notes')?.scope, 'read')
+  } finally {
+    await h.cleanup()
+  }
+  // no board in the config and no log: no address, no entries, and the reason
+  const bare = await setup()
+  try {
+    assert.deepEqual(await (await fetch(`${bare.base}/api/release-notes`)).json(), { running: null, dispatchUrl: null, entries: [], problem: 'this server was started without a release log' })
+  } finally {
+    await bare.cleanup()
+  }
+})
+
 test('every icon file is served by the static path with its type, byte for byte, and every page head links them', async () => {
   const publicDir = join(import.meta.dirname, '..', 'public')
   const types: [string, string][] = [

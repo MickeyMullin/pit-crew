@@ -78,6 +78,7 @@ export const routeTable = [
   { id: 'models', method: 'GET', path: '/api/models', match: 'exact', description: 'The model registry and slots in effect, and what each start would run on.', ...read },
   { id: 'instance', method: 'GET', path: '/api/instance', match: 'exact', description: "The instance's name, config path, process id, and login agent.", ...read },
   { id: 'openRouterKey', method: 'GET', path: '/api/openrouter-key', match: 'exact', description: "Whether Pit View's OpenRouter key and the Hermes profile's are set and agree; never a key.", ...read },
+  { id: 'releaseNotes', method: 'GET', path: '/api/release-notes', match: 'exact', description: "The release notes: the committed release log's entries, newest first, the release this start is running, and the Dispatch board's address the task links use.", ...read },
   { id: 'configRead', method: 'GET', path: '/api/config', match: 'exact', description: 'The config as stored.', ...read },
   { id: 'configSave', method: 'PUT', path: '/api/config', match: 'exact', description: 'Replace the config; a save can turn on auto-review and its posting, so it counts as a GitHub write.', ...githubWrite, page: 'token+origin' },
   { id: 'people', method: 'GET', path: '/api/people/suggestions', match: 'exact', description: 'Logins seen in cached PRs that the people list lacks.', ...read },

@@ -1,26 +1,67 @@
 // scripts/release-entry.ts
 // pnpm release:entry: writes this branch's entry at the top of the committed release log
-// (pit-view/release-log.json), against master's copy of it, before the branch's last commit. It
-// reads git and writes that one file, nothing else; a deploy never runs it. It returns an exit
-// code rather than calling process.exit, so the tests drive it directly
+// (pit-view/release-log.json), against master's copy of it, before the branch's last commit,
+// listing the tasks it brings as the Dispatch board gives them. It reads git and the board (GETs
+// only) and writes that one file, nothing else; a deploy never runs it. It returns an exit code
+// rather than calling process.exit, so the tests drive it directly
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { easternDate, parseReleaseLog, releaseLogPath, ReleaseLogError, serializeReleaseLog, writeBranchEntry } from '../src/releaselog.ts'
-import type { ReleaseLog } from '../src/releaselog.ts'
+import { configFile, readConfig, tildePath } from '../src/config.ts'
+import { easternDate, listedTaskIds, parseReleaseLog, releaseFloor, releaseLogPath, ReleaseLogError, serializeReleaseLog, writeBranchEntry } from '../src/releaselog.ts'
+import type { ReleaseEntry, ReleaseLog } from '../src/releaselog.ts'
+import { boardReader, boardUrl, BoardError, gatherTasks, releaseProject } from '../src/releasetasks.ts'
+import type { Fetch } from '../src/releasetasks.ts'
 
-export const usage = `usage: pnpm release:entry [--check] [--base <ref>] [--date <YYYY-MM-DD>] [--branch <name>]
+export const usage = `usage: pnpm release:entry [--task <id>[=<summary>]]... [--board <url>] [--check] [--base <ref>] [--date <YYYY-MM-DD>] [--branch <name>]
 
-  writes this branch's entry at the top of ${releaseLogPath}, or replaces it on a re-run
+  writes this branch's entry at the top of ${releaseLogPath}, or replaces it on a re-run, listing
+  the tasks the branch brings: those named with --task, and every finished work or bug task of the
+  Dispatch project ${releaseProject} that no entry lists yet. A branch that brings none adds no entry
 
-  --check          write nothing; fail unless the file is already what the writer would write
-                   (an entry for this branch, on top of the base's copy, keeping its own date)
+  --task <id>      a Dispatch task this branch lands, which is not done until after it lands; repeat
+                   for each. Add =<summary> to give the sentence the notes show for it
+  --board <url>    the Dispatch board to read (default $DISPATCH_URL, else dispatchUrl in the
+                   instance's config); $DISPATCH_TOKEN, when set, is sent as its bearer token
+  --check          write nothing and read no board; fail unless the file is already what the writer
+                   would write from the tasks it lists (on top of the base's copy, keeping the
+                   entry's own date)
   --base <ref>     master's copy to build on (default origin/master; fetch first)
   --date <day>     the entry's date (default today in Eastern time)
   --branch <name>  the branch the entry is for (default the checked-out branch)`
 
 export type Io = { out: (line: string) => void, err: (line: string) => void }
-export type ReleaseEntryDeps = { cwd: string, nowMs: number, env: Record<string, string | undefined> }
+// home is where the instance's config is found, and is written as ~ in anything read from the board;
+// fetch reaches the board, the global one unless a test passes its own
+export type ReleaseEntryDeps = { cwd: string, nowMs: number, env: Record<string, string | undefined>, home: string, fetch?: Fetch }
+
+// the board's address: --board, else DISPATCH_URL, else the instance's dispatchUrl setting; null
+// with the reason when none is set
+const findBoard = async (given: string | null, deps: ReleaseEntryDeps): Promise<{ url: string | null, reason: string }> => {
+  if (given !== null) return { url: boardUrl(given), reason: '' }
+  const fromEnv = deps.env.DISPATCH_URL ?? ''
+  if (fromEnv.trim() !== '') return { url: boardUrl(fromEnv), reason: '' }
+  const file = configFile(deps.home, deps.env.PIT_VIEW_INSTANCE ?? '')
+  try {
+    const config = await readConfig(file)
+    if (config.dispatchUrl !== undefined) return { url: boardUrl(config.dispatchUrl), reason: '' }
+    return { url: null, reason: `no board is set: pass --board, set DISPATCH_URL, or set dispatchUrl in ${tildePath(file, deps.home)}` }
+  } catch (error) {
+    return { url: null, reason: `no board is set, and ${tildePath(file, deps.home)} could not be read: ${error instanceof Error ? error.message : String(error)}` }
+  }
+}
+
+// --task's value: a task id, then optionally = and the summary to show for it
+const namedTask = (value: string): [number, string | undefined] | null => {
+  const match = /^(\d+)(?:=([\s\S]*))?$/.exec(value)
+  const id = Number(match?.[1])
+  if (match === null || !Number.isSafeInteger(id) || id < 1) return null
+  const summary = match[2]?.trim()
+  return [id, summary === undefined || summary === '' ? undefined : summary]
+}
+
+const taskLine = (task: ReleaseEntry['tasks'][number]): string => `  #${task.id} ${task.date} ${task.title}${task.summary === undefined ? '' : ` — ${task.summary}`}`
 
 // git variables a hook exports (GIT_DIR, GIT_INDEX_FILE) would point git at another repository
 const cleanEnv = (env: Record<string, string | undefined>): Record<string, string> =>
@@ -56,19 +97,30 @@ export const conflictSide = (text: string, side: 'ours' | 'theirs'): string | nu
   return state === 'outside' ? kept.join('\n') : null
 }
 
-export const runReleaseEntry = (argv: readonly string[], io: Io, deps: ReleaseEntryDeps): number => {
+export const runReleaseEntry = async (argv: readonly string[], io: Io, deps: ReleaseEntryDeps): Promise<number> => {
   let base = 'origin/master'
   let date: string | null = null
   let branch: string | null = null
+  let board: string | null = null
   let check = false
+  const named = new Map<number, string | undefined>()
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     const value = argv[i + 1]
     if (arg === '--check') {
       check = true
-    } else if ((arg === '--base' || arg === '--date' || arg === '--branch') && value !== undefined && value !== '' && !value.startsWith('--')) {
+    } else if (arg === '--task' && value !== undefined) {
+      const task = namedTask(value)
+      if (task === null) {
+        io.err(`--task takes a task id, then optionally =<summary>, got ${JSON.stringify(value)}\n\n${usage}`)
+        return 2
+      }
+      named.set(task[0], task[1] ?? named.get(task[0]))
+      i++
+    } else if ((arg === '--base' || arg === '--date' || arg === '--branch' || arg === '--board') && value !== undefined && value !== '' && !value.startsWith('--')) {
       if (arg === '--base') base = value
       else if (arg === '--date') date = value
+      else if (arg === '--board') board = value
       else branch = value
       i++
     } else if (arg === '--help' || arg === '-h') {
@@ -78,6 +130,10 @@ export const runReleaseEntry = (argv: readonly string[], io: Io, deps: ReleaseEn
       io.err(`unknown argument ${JSON.stringify(arg)}\n\n${usage}`)
       return 2
     }
+  }
+  if (check && (named.size > 0 || board !== null)) {
+    io.err(`--check reads no board, so it takes neither --task nor --board\n\n${usage}`)
+    return 2
   }
 
   const env = cleanEnv(deps.env)
@@ -157,11 +213,14 @@ export const runReleaseEntry = (argv: readonly string[], io: Io, deps: ReleaseEn
       const current = parseReleaseLog(JSON.parse(text))
       const ours = current.entries[0]
       const expected = writeBranchEntry({ base: baseLog, current, date: date ?? (ours?.branch === branch ? ours.date : easternDate(deps.nowMs)), branch, ancestor })
+      const what = expected.entry === null ? 'no entry for this branch' : `${expected.entry.version}, key ${expected.entry.key}`
       if (serializeReleaseLog(expected.log) !== text) {
-        io.err(`${releaseLogPath} is not what the writer would write for ${branch} on top of ${base}'s copy; run pnpm release:entry (expected ${expected.entry.version}, key ${expected.entry.key})`)
+        io.err(`${releaseLogPath} is not what the writer would write for ${branch} on top of ${base}'s copy; run pnpm release:entry (expected ${what})`)
         return 1
       }
-      io.out(`${releaseLogPath} is current: ${expected.entry.version} (key ${expected.entry.key}) for ${branch}`)
+      io.out(expected.entry === null
+        ? `${releaseLogPath} is current: ${branch} lists no tasks, so it has no entry`
+        : `${releaseLogPath} is current: ${expected.entry.version} (key ${expected.entry.key}) for ${branch}`)
       return 0
     }
 
@@ -197,20 +256,36 @@ export const runReleaseEntry = (argv: readonly string[], io: Io, deps: ReleaseEn
       }
     }
 
-    const { log, entry, replaced } = writeBranchEntry({ base: baseLog, current, date: date ?? easternDate(deps.nowMs), branch, ancestor })
+    const day = date ?? easternDate(deps.nowMs)
+    // a first pass checks the file and finds the branch's own entry, whose tasks are carried over
+    const { replaced } = writeBranchEntry({ base: baseLog, current, date: day, branch, ancestor })
+    const found = await findBoard(board, deps)
+    if (found.url === null) io.err(found.reason)
+    const reader = found.url === null ? null : boardReader({ fetch: deps.fetch ?? (globalThis.fetch as unknown as Fetch), url: found.url, ...(deps.env.DISPATCH_TOKEN === undefined ? {} : { token: deps.env.DISPATCH_TOKEN }) })
+    const gathered = await gatherTasks({ board: reader, named, held: replaced?.tasks ?? [], listed: listedTaskIds(baseLog), floor: releaseFloor(baseLog, day), date: day, home: deps.home })
+    for (const warning of gathered.warnings) io.err(warning)
+    const { log, entry } = writeBranchEntry({ base: baseLog, current, date: day, branch, ancestor, tasks: gathered.tasks })
     writeFileSync(file, serializeReleaseLog(log))
-    const what = `${entry.version} (key ${entry.key})`
-    if (replaced === null) io.out(`added ${what}`)
-    else if (replaced.key === entry.key && replaced.version === entry.version) io.out(`kept this branch's entry ${what}`)
-    else io.out(`renumbered this branch's entry from ${replaced.version} (key ${replaced.key}) to ${what}`)
+    if (entry === null) {
+      io.out(replaced === null
+        ? 'no tasks to list, so no entry was added and no version number taken'
+        : `removed this branch's entry ${replaced.version} (key ${replaced.key}): it lists no tasks`)
+    } else {
+      const what = `${entry.version} (key ${entry.key})`
+      if (replaced === null) io.out(`added ${what}`)
+      else if (replaced.key === entry.key && replaced.version === entry.version) io.out(`kept this branch's entry ${what}`)
+      else io.out(`renumbered this branch's entry from ${replaced.version} (key ${replaced.key}) to ${what}`)
+      for (const task of entry.tasks) io.out(taskLine(task))
+    }
+    if (!gathered.complete) io.err('the board was not read in full, so this entry may miss tasks; run pnpm release:entry again when it answers')
     return 0
   } catch (error) {
-    const message = error instanceof ReleaseLogError || error instanceof SyntaxError ? error.message : String(error)
+    const message = error instanceof ReleaseLogError || error instanceof SyntaxError || error instanceof BoardError ? error.message : String(error)
     io.err(`${check ? 'release log check failed' : 'release log not written'}: ${message}`)
     return 1
   }
 }
 
 if (import.meta.main) {
-  process.exitCode = runReleaseEntry(process.argv.slice(2), { out: (line) => console.log(line), err: (line) => console.error(line) }, { cwd: process.cwd(), nowMs: Date.now(), env: process.env })
+  process.exitCode = await runReleaseEntry(process.argv.slice(2), { out: (line) => console.log(line), err: (line) => console.error(line) }, { cwd: process.cwd(), nowMs: Date.now(), env: process.env, home: homedir() })
 }

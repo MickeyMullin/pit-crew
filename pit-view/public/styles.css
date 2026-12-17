@@ -3149,6 +3149,101 @@ button.agent:hover {
   }
 }
 
+/* release notes page: one card per release, newest first, the running one marked */
+
+.release-notes {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 24px 32px 48px;
+}
+
+.releases {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.releases[hidden] {
+  display: none;
+}
+
+.release-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  scroll-margin-top: calc(var(--header-height, 56px) + 16px);
+}
+
+.release-running {
+  border-color: var(--blue-fg);
+}
+
+.release-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.release-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.release-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--blue-bg);
+  color: var(--blue-fg);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.release-empty {
+  margin: 0;
+}
+
+.release-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.release-task-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.release-task-id {
+  flex: none;
+  font-size: 12px;
+}
+
+.release-task-title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.release-task-date {
+  flex: none;
+  white-space: nowrap;
+}
+
+.release-task-summary {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
 /* settings page */
 
 .back-link {

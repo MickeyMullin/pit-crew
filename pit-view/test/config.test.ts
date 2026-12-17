@@ -440,3 +440,19 @@ test('Concurrent auto-reviews may not exceed maxConcurrentReviews when a config 
     await cleanup()
   }
 })
+
+test('dispatchUrl, the board the release notes link to, is a plain web address kept without its trailing slash, absent when empty, and carried over by the Settings page', async () => {
+  const base = { ...defaultConfig(), viewer: 'tester' }
+  assert.equal(validateConfig(base).dispatchUrl, undefined)
+  assert.equal('dispatchUrl' in validateConfig({ ...base, dispatchUrl: '  ' }), false)
+  assert.equal(validateConfig({ ...base, dispatchUrl: ' https://board.example.test/ ' }).dispatchUrl, 'https://board.example.test')
+  assert.equal(validateConfig({ ...base, dispatchUrl: 'http://board.example.test:8080/dispatch' }).dispatchUrl, 'http://board.example.test:8080/dispatch')
+  for (const bad of [7, 'board.example.test', 'javascript:alert(1)', 'https://board.example.test/?q=1', 'https://board.example.test/#x', 'https://u:p@board.example.test']) {
+    assert.throws(() => validateConfig({ ...base, dispatchUrl: bad }), /config\.dispatchUrl must be an http or https address/, String(bad))
+  }
+  // the Settings page does not edit it, so a save carries over what the file holds
+  const { toConfig, toForm } = await import('../public/settings-form.ts')
+  const saved = validateConfig({ ...base, dispatchUrl: 'https://board.example.test' })
+  assert.equal(toConfig(toForm(saved, () => 'id'), saved).dispatchUrl, 'https://board.example.test')
+  assert.equal('dispatchUrl' in toConfig(toForm(base, () => 'id'), base), false)
+})

@@ -1,9 +1,9 @@
 // src/releaselog.ts
 // the one helper behind the committed release log (pit-view/release-log.json): the reader the
-// header's version label uses, and the writer `pnpm release:entry` uses to add or replace a
-// branch's entry before its last commit. Both live here so the label, the writer and the release
-// notes page agree on one shape. Pure apart from readReleaseVersion, which takes the file's path:
-// no git and no clock of its own, so the tests drive it with plain values
+// header's version label and the release notes page use, and the writer `pnpm release:entry` uses
+// to add or replace a branch's entry before its last commit. All live here so the label, the
+// writer and the page agree on one shape. Pure apart from the readers, which take the file's path:
+// no git, no network and no clock of its own, so the tests drive it with plain values
 import { readFile } from 'node:fs/promises'
 
 // where the log lives, relative to the repository root, and its name inside pit-view/
@@ -11,10 +11,17 @@ export const releaseLogName = 'release-log.json'
 export const releaseLogPath = `pit-view/${releaseLogName}`
 
 // the file's own header, rewritten on every write so it never drifts from what the writer does
-export const releaseLogHeader = "Pit View's release log, newest entry first; the header's version label reads the top entry. Do not edit it by hand: before a branch's last commit, run `pnpm release:entry` in pit-view/, which adds one entry for the branch at the top (or replaces the branch's entry on a re-run, keeping its key). An entry's key is an autonumber surrogate, one more than the largest key on master; its version is the date the entry was written, in Eastern time, with (2), (3) and so on for a second or later entry that day; its branch names the branch that wrote it, so no two branches ever write the same entry. Two branches in flight on the same day both take the same key and day number from master's copy, and since their branches differ, the second to merge conflicts at the top of this file: merge master into that branch and run `pnpm release:entry` again, which rebuilds the file from master's copy and renumbers the branch's entry above it, carrying its task list over from the branch's last commit. `pnpm release:entry --check` fails whenever this file is not what the writer would write, so a stale or missing entry is caught before landing."
+export const releaseLogHeader = "Pit View's release log, newest entry first; the header's version label reads the top entry, and the release notes page (/release-notes.html) shows every entry. Do not edit it by hand: before a branch's last commit, run `pnpm release:entry --task <id>` in pit-view/, naming each Dispatch task the branch lands, which adds one entry for the branch at the top (or replaces the branch's entry on a re-run, keeping its key). An entry lists the tasks it brings: those named with --task, and every finished work or bug task of the Dispatch project Pit View that no entry lists yet and that was finished on or after the oldest entry's day, each with its day and a one-sentence summary; a branch that brings none adds no entry and takes no version number. An entry's key is an autonumber surrogate, one more than the largest key on master; its version is the date the entry was written, in Eastern time, with (2), (3) and so on for a second or later entry that day; its branch names the branch that wrote it, so no two branches ever write the same entry. Two branches in flight on the same day both take the same key and day number from master's copy, and since their branches differ, the second to merge conflicts at the top of this file: merge master into that branch and run `pnpm release:entry` again, which rebuilds the file from master's copy and renumbers the branch's entry above it, carrying its task list over from the branch's last commit and dropping any task master now lists. `pnpm release:entry --check` fails whenever this file is not what the writer would write from the tasks it already lists, so a stale entry is caught before landing; it never reads the board, so it cannot tell that a task is missing."
 
-// what a release brings is filled in by the release-notes work; until then an entry's list is empty
-export type ReleaseTask = Record<string, unknown>
+// one task a release brings, as the release notes page shows it: the Dispatch task's id and title,
+// the Eastern day it was finished (or, for a task the branch lands, the day the entry was written),
+// and, when one could be read, a one-sentence summary of what changed
+export type ReleaseTask = {
+  id: number
+  title: string
+  date: string
+  summary?: string
+}
 
 export type ReleaseEntry = {
   // autonumber surrogate: never shown, never reused, one more than the largest key before it
@@ -68,6 +75,19 @@ export const easternDate = (nowMs: number): string => {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
+const parseTask = (value: unknown, where: string): ReleaseTask => {
+  if (!isRecord(value)) throw new ReleaseLogError(`${where} is not an object`)
+  const { id, title, date, summary } = value
+  const extra = Object.keys(value).find((key) => !['id', 'title', 'date', 'summary'].includes(key))
+  if (extra !== undefined) throw new ReleaseLogError(`${where} has an unknown field ${JSON.stringify(extra)}`)
+  if (typeof id !== 'number' || !Number.isInteger(id) || id < 1) throw new ReleaseLogError(`${where} has no whole-number id`)
+  if (typeof title !== 'string' || title.trim() === '') throw new ReleaseLogError(`${where} has no title`)
+  if (typeof date !== 'string') throw new ReleaseLogError(`${where} has no date`)
+  dateParts(date)
+  if (summary !== undefined && (typeof summary !== 'string' || summary.trim() === '')) throw new ReleaseLogError(`${where} has an empty summary`)
+  return { id, title, date, ...(summary === undefined ? {} : { summary }) }
+}
+
 // the whole file, checked: a malformed log is refused rather than half read, so the writer never
 // builds on a broken copy and a test catches a bad commit before it ships
 export const parseReleaseLog = (raw: unknown): ReleaseLog => {
@@ -86,8 +106,11 @@ export const parseReleaseLog = (raw: unknown): ReleaseLog => {
       throw new ReleaseLogError(`${where} has a version that does not match its date`)
     }
     if (typeof branch !== 'string' || branch.trim() === '') throw new ReleaseLogError(`${where} has no branch`)
-    if (!Array.isArray(tasks) || !tasks.every(isRecord)) throw new ReleaseLogError(`${where} has no task list`)
-    return { key, version, date, branch, tasks }
+    if (!Array.isArray(tasks)) throw new ReleaseLogError(`${where} has no task list`)
+    const parsed = tasks.map((task: unknown, at: number) => parseTask(task, `${where}, task ${at + 1}`))
+    const twice = parsed.find((task, at) => parsed.findIndex((other) => other.id === task.id) !== at)
+    if (twice !== undefined) throw new ReleaseLogError(`${where} lists task ${twice.id} twice`)
+    return { key, version, date, branch, tasks: parsed }
   })
   entries.forEach((entry, index) => {
     const below = entries[index + 1]
@@ -109,23 +132,37 @@ export const currentVersion = (raw: unknown): string | null => {
   }
 }
 
-// the file at a path, read for the label: the version, or null with the reason it could not be read
-export const readReleaseVersion = async (file: string): Promise<{ version: string | null, problem: string | null }> => {
-  let raw: unknown
+// the file at a path, whole: the log, or null with the reason it could not be read. The release
+// notes page reads it at each request, so it shows the file as it is now
+export const readReleaseLog = async (file: string): Promise<{ log: ReleaseLog | null, problem: string | null }> => {
   try {
-    raw = JSON.parse(await readFile(file, 'utf8'))
+    return { log: parseReleaseLog(JSON.parse(await readFile(file, 'utf8'))), problem: null }
   } catch (error) {
-    return { version: null, problem: error instanceof Error ? error.message : String(error) }
-  }
-  const version = currentVersion(raw)
-  if (version !== null) return { version, problem: null }
-  try {
-    parseReleaseLog(raw)
-    return { version: null, problem: 'the release log has no entries' }
-  } catch (error) {
-    return { version: null, problem: error instanceof Error ? error.message : String(error) }
+    return { log: null, problem: error instanceof Error ? error.message : String(error) }
   }
 }
+
+// the file at a path, read for the label once a start: the running release (its key and version),
+// or null with the reason it could not be read
+export const readRunningRelease = async (file: string): Promise<{ release: { key: number, version: string } | null, problem: string | null }> => {
+  const { log, problem } = await readReleaseLog(file)
+  if (log === null) return { release: null, problem }
+  const top = currentRelease(log)
+  return top === null ? { release: null, problem: 'the release log has no entries' } : { release: { key: top.key, version: top.version }, problem: null }
+}
+
+// the label's text alone, as readRunningRelease reads it
+export const readReleaseVersion = async (file: string): Promise<{ version: string | null, problem: string | null }> => {
+  const { release, problem } = await readRunningRelease(file)
+  return { version: release?.version ?? null, problem }
+}
+
+// every task id the log already lists, in any entry
+export const listedTaskIds = (log: ReleaseLog): Set<number> => new Set(log.entries.flatMap((entry) => entry.tasks.map((task) => task.id)))
+
+// the day before which a finished task predates the release log and is never listed: the oldest
+// entry's day, or, for a log with none yet, the day of the entry being written
+export const releaseFloor = (log: ReleaseLog, date: string): string => log.entries.at(-1)?.date ?? date
 
 export const serializeReleaseLog = (log: ReleaseLog): string => `${JSON.stringify({ '//': releaseLogHeader, entries: log.entries }, null, 2)}\n`
 
@@ -135,7 +172,12 @@ const same = (a: ReleaseEntry, b: ReleaseEntry): boolean => JSON.stringify(a) ==
 // master are two releases, and an entry whose task list changed is still the same release
 const sameRelease = (a: ReleaseEntry, b: ReleaseEntry): boolean => a.key === b.key && a.branch === b.branch
 
-export type BranchEntryResult = { log: ReleaseLog, entry: ReleaseEntry, replaced: ReleaseEntry | null }
+// entry is null when the branch brings no task, so it adds no entry and takes no version number
+export type BranchEntryResult = { log: ReleaseLog, entry: ReleaseEntry | null, replaced: ReleaseEntry | null }
+
+// newest day first, then the higher id, so the page lists an entry's tasks the way it lists entries
+export const sortTasks = (tasks: readonly ReleaseTask[]): ReleaseTask[] =>
+  [...tasks].sort((a, b) => a.date === b.date ? b.id - a.id : a.date < b.date ? 1 : -1)
 
 // the writer. `base` is master's copy of the log and `current` is the branch's copy (its last
 // commit's after a conflicted merge, null when there is none). An entry is matched to master's by
@@ -149,8 +191,10 @@ export type BranchEntryResult = { log: ReleaseLog, entry: ReleaseEntry, replaced
 // passes one. The result is always master's entries with one entry for `branch` on top, keyed one
 // above master's largest key and numbered one above master's count for `date`. A re-run against
 // the same master therefore keeps the entry's key, and a re-run after master moved renumbers it.
-// The entry's task list is carried over
-export const writeBranchEntry = ({ base, current, date, branch, ancestor = base }: { base: ReleaseLog, current: ReleaseLog | null, date: string, branch: string, ancestor?: ReleaseLog }): BranchEntryResult => {
+// `tasks` is the entry's task list as the command read it from the board; without one, the
+// branch's entry keeps its own. Either way a task master already lists is dropped, and a branch
+// left with no task gets no entry: the result is then master's entries alone
+export const writeBranchEntry = ({ base, current, date, branch, ancestor = base, tasks }: { base: ReleaseLog, current: ReleaseLog | null, date: string, branch: string, ancestor?: ReleaseLog, tasks?: readonly ReleaseTask[] }): BranchEntryResult => {
   if (branch.trim() === '') throw new ReleaseLogError('a release entry needs the name of the branch writing it')
   const entries = current?.entries ?? []
   // every entry the branch held at the merge base must still be there, as it was there or as master
@@ -185,6 +229,9 @@ export const writeBranchEntry = ({ base, current, date, branch, ancestor = base 
   }
   const key = Math.max(0, ...base.entries.map((e) => e.key)) + 1
   const number = base.entries.filter((e) => e.date === date).length + 1
-  const entry: ReleaseEntry = { key, version: formatVersion(date, number), date, branch, tasks: replaced?.tasks ?? [] }
+  const listed = listedTaskIds(base)
+  const own = sortTasks((tasks ?? replaced?.tasks ?? []).filter((task) => !listed.has(task.id)))
+  if (own.length === 0) return { log: { entries: [...base.entries] }, entry: null, replaced }
+  const entry: ReleaseEntry = { key, version: formatVersion(date, number), date, branch, tasks: own }
   return { log: { entries: [entry, ...base.entries] }, entry, replaced }
 }

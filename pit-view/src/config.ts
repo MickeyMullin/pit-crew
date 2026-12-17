@@ -147,6 +147,9 @@ export type Config = {
   autoReviewLogDays?: number
   // the largest session file, in megabytes, a re-review resumes; absent means defaultResumeSessionLimitMb
   resumeSessionLimitMb?: number
+  // the Dispatch board's address, with no trailing slash: the release notes page links each task
+  // to its page there, and pnpm release:entry reads the board from it. Absent means no links
+  dispatchUrl?: string
 }
 
 export class ConfigError extends Error {
@@ -300,7 +303,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'dispatchUrl',
 ] as const
 
 // the days the auto-review log may keep: at least one, and at most a year
@@ -407,6 +410,23 @@ const toCloneDir = (value: unknown): string | undefined => {
   if (path !== '~' && !path.startsWith('~/') && !path.startsWith('/')) fail('config.cloneDir must be an absolute path or a path under ~, such as ~/dev/orbit')
   if (path.includes('\0')) fail('config.cloneDir must not contain a NUL character')
   return path
+}
+
+// the board's address: an http or https URL with no query, fragment or credentials, kept without a
+// trailing slash; an empty value means unset
+const toDispatchUrl = (value: unknown): string | undefined => {
+  const problem = 'config.dispatchUrl must be an http or https address such as https://dispatch.example.test'
+  if (typeof value !== 'string') return fail(problem)
+  const text = value.trim()
+  if (text === '') return undefined
+  let url: URL
+  try {
+    url = new URL(text)
+  } catch {
+    return fail(problem)
+  }
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.search !== '' || url.hash !== '' || url.username !== '' || url.password !== '') fail(problem)
+  return url.href.replace(/\/+$/, '')
 }
 
 // a model name as Claude takes it after --model or Codex after -m; never a flag, never whitespace
@@ -530,6 +550,8 @@ export const validateConfig = (input: unknown): Config => {
   if (input.autoReview !== undefined) config.autoReview = toAutoReview(input.autoReview)
   if (input.autoReviewLogDays !== undefined) config.autoReviewLogDays = toLogDays(input.autoReviewLogDays)
   if (input.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = toResumeLimit(input.resumeSessionLimitMb)
+  const dispatchUrl = input.dispatchUrl === undefined ? undefined : toDispatchUrl(input.dispatchUrl)
+  if (dispatchUrl !== undefined) config.dispatchUrl = dispatchUrl
   return config
 }
 

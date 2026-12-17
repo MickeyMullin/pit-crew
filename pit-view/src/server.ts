@@ -46,7 +46,7 @@ import { createPoller, systemTimers } from './poller.ts'
 import type { Patch, Poller, Timers } from './poller.ts'
 import { listPrReports, readReport, ReportReadError } from './reports.ts'
 import { createReportSweeper, openReportStore } from './reportstore.ts'
-import { readReleaseVersion, releaseLogName } from './releaselog.ts'
+import { readReleaseLog, readRunningRelease, releaseLogName } from './releaselog.ts'
 import type { IngestContext, ReportStore } from './reportstore.ts'
 import type { ReportReadErrorCode } from './reports.ts'
 import { clearCookie, createSignIn, githubEndpoints, loopbackNames, openLoopback, sessionCookieName, stateCookieName } from './signin.ts'
@@ -429,8 +429,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const table: CompiledRoute[] = compileRoutes([...routeTable, ...(options.extraRoutes ?? []).map((route) => route.entry)])
   const version = options.version ?? await packageVersion()
   // read once a start: a deploy restarts the server, so a running server's release never changes; a log that cannot be read leaves the label off
-  const release = options.releaseLogPath === undefined ? { version: null, problem: null } : await readReleaseVersion(options.releaseLogPath)
-  if (release.problem !== null) log(`version label off: ${options.releaseLogPath}: ${release.problem}`)
+  const running = options.releaseLogPath === undefined ? { release: null, problem: null } : await readRunningRelease(options.releaseLogPath)
+  if (running.problem !== null) log(`version label off: ${options.releaseLogPath}: ${running.problem}`)
+  const release = { version: running.release?.version ?? null }
   const token = options.token ?? randomBytes(32).toString('base64url')
   const keepaliveMs = options.keepaliveMs ?? 30_000
   const publicDir = resolve(options.publicDir)
@@ -1399,6 +1400,15 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     openRouterKey: async (_req, res) => {
       await readHermes()
       json(res, 200, await keyView())
+    },
+    // the release notes page's data: the committed log as it is on disk now, the release this start
+    // is running (marked on the page), and the board's address for the task links when the config
+    // carries one; a read, no token
+    releaseNotes: async (_req, res) => {
+      const { log: notes, problem } = options.releaseLogPath === undefined
+        ? { log: null, problem: 'this server was started without a release log' }
+        : await readReleaseLog(options.releaseLogPath)
+      json(res, 200, { running: running.release, dispatchUrl: effective().dispatchUrl ?? null, entries: notes?.entries ?? [], problem })
     },
     configRead: (_req, res) => json(res, 200, stored),
     configSave: (req, res) => putConfig(req, res),
