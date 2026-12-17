@@ -3230,3 +3230,29 @@ test('a queued row held back by a post in flight starts when that post lets go, 
     await world.cleanup()
   }
 })
+
+// a review in tandem is one scheduled run of a human's PR (section 8 of DESIGN.md, Launching runs, Tandem; section 10, Scheduler): a Dependabot PR and the sweep never run in tandem, and each tandem counts once against the daily limit and holds one place under the concurrency
+test('a scheduled tick never starts the Dependabot sweep or a Dependabot review in tandem, and each scheduled tandem is one row, one process, and one count against the daily limit', async () => {
+  const world = await setup({ auto: { others: true, dependabot: true, concurrency: 2, dailyLimit: 2 }, config: { maxConcurrentReviews: 3 } })
+  try {
+    await tick(world)
+    const sweeps = world.server.cache.allSweeps()
+    assert.ok(sweeps.length >= 1)
+    for (const sweep of sweeps) assert.ok(!sweep.args.includes('--tandem'), sweep.args.join(' '))
+    const runs = autoRuns(world)
+    assert.ok(runs.length >= 2)
+    for (const run of runs) {
+      const tandems = run.args.filter((arg) => arg === '--tandem').length
+      assert.equal(tandems, run.command === 'review-pr' ? 1 : 0, `${run.command} ${run.args.join(' ')}`)
+      assert.notEqual(run.command, 'review-dependabot-sweep')
+    }
+    // the sweep and one tandem start under the limit of two: the count is two, one each, and the rest wait
+    const started = [...runs.filter((run) => run.status !== 'queued'), ...sweeps.filter((sweep) => sweep.status !== 'queued')]
+    assert.equal(world.server.scheduler.view()?.startedToday, started.length)
+    assert.equal(started.length, 2)
+    assert.equal(world.launch.children.length, 2)
+    assert.ok(runs.some((run) => run.status === 'queued'))
+  } finally {
+    await world.cleanup()
+  }
+})

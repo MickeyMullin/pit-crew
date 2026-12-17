@@ -6,7 +6,10 @@ import { defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import type { OpenRow } from '../src/derive.ts'
 import type { RawOpenPr } from '../src/github.ts'
-import { agentCell } from '../src/launcher.ts'
+import { agentCell, emptySteps, foldSteps, parseStepEvent } from '../src/launcher.ts'
+import type { StepEvent } from '../src/launcher.ts'
+import { openCache } from '../src/cache.ts'
+import type { Run } from '../src/cache.ts'
 import type { RunModels } from '../src/models.ts'
 import type { ConsolidationRecord } from '../src/tandem.ts'
 import type { AgentCell } from '../public/agent.ts'
@@ -14,7 +17,7 @@ import { createDrawer } from '../public/drawer.ts'
 import { installFakeBrowser, press } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { openPage1, openPage2 } from './helpers.ts'
+import { fakeTime, openPage1, openPage2 } from './helpers.ts'
 
 const head = '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7'
 const config: Config = { ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit', agent: { runner: 'claude', claudeModel: 'sonnet' } }
@@ -63,7 +66,7 @@ const runOf = (consolidation: ConsolidationRecord | undefined) => ({
 
 type Sent = { url: string, body: Record<string, unknown> | null }
 
-const withDrawer = async (consolidation: ConsolidationRecord | undefined, check: (root: FakeElement, sent: Sent[]) => Promise<void>): Promise<void> => {
+const withDrawer = async (consolidation: ConsolidationRecord | undefined, check: (root: FakeElement, sent: Sent[]) => Promise<void>, cellFor: () => Promise<AgentCell> = finishedCell): Promise<void> => {
   const sent: Sent[] = []
   const fake = installFakeBrowser((async (input: string, init?: RequestInit) => {
     if (init?.method === 'POST') {
@@ -73,7 +76,7 @@ const withDrawer = async (consolidation: ConsolidationRecord | undefined, check:
     return answer(200, String(input).endsWith('/api/prs/113/runs') ? [runOf(consolidation)] : [])
   }) as typeof fetch)
   try {
-    const cell = await finishedCell()
+    const cell = await cellFor()
     const root = fake.document.createElement('aside')
     fake.document.body.appendChild(root)
     const drawer = createDrawer({
@@ -124,4 +127,34 @@ test('Retry Reviewer 2 says what it does, and its click sends the PR\'s review i
     assert.ok(post, 'the retry was sent')
     assert.deepEqual(post.body, { kind: 'tandem', repo: scenario.repo, viewer: scenario.viewer, retryOf: 7 })
   })
+})
+
+// the status check's one line as the conductor writes it into the run's events.jsonl, read back by the launcher's own parser and fold, the cell built by the server's agentCell from a running review in tandem with those steps, and the Running card drawn by the real drawer
+test('a running review in tandem whose events carry a status check shows its one line on the drawer\'s run line', async () => {
+  const lines = [
+    { at: '2026-10-28T14:00:00Z', step: 'resolveBase', state: 'started', note: null },
+    { at: '2026-10-28T14:00:00Z', step: 'resolveBase', state: 'done', note: `pinned ${head.slice(0, 7)}` },
+    { at: '2026-10-28T14:00:01Z', step: 'review', state: 'started', note: '2 reviewers' },
+    { at: '2026-10-28T14:06:00Z', step: 'review', state: 'started', note: 'Reviewer 2 stalled; status check: working: reading the diff' },
+  ].map((line) => JSON.stringify(line))
+  const events = lines.map(parseStepEvent).filter((event): event is StepEvent => event !== null)
+  assert.equal(events.length, 4)
+  const cache = openCache({ path: ':memory:', clock: fakeTime('2026-10-28T14:00:00Z').clock })
+  let run: Run
+  try {
+    cache.createTick(scenario.repo)
+    run = cache.createRun({
+      repo: scenario.repo, number: 113, command: 'review-pr', args: ['113', '--tandem'], label: 'Tandem review', runner: 'claude', cwd: '~/dev/orbit',
+      sessionId: null, pid: 4321, pidStartedAt: null, startedAt: '2026-10-28T14:00:00Z', lastStepAt: '2026-10-28T14:06:00Z', step: 'review', stepState: 'started',
+      finishedAt: null, status: 'running', result: null, note: null, costUsd: null, resume: null, origin: 'manual', headOid: head,
+    }, (id) => `~/runs/${id}`)
+  } finally {
+    cache.close()
+  }
+  const running = { ...run, steps: foldSteps(emptySteps(), events) }
+  const cellFor = async (): Promise<AgentCell> => agentCell(await prOf(113), config, running, undefined) as unknown as AgentCell
+  await withDrawer(undefined, async (root) => {
+    const notes = root.querySelectorAll('.drawer-run-note').map((element) => element.textContent)
+    assert.deepEqual(notes, ['Review: Reviewer 2 stalled; status check: working: reading the diff'])
+  }, cellFor)
 })

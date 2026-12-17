@@ -33,7 +33,7 @@ export const conductorSettingsOf = (config: Pick<Config, 'reviewerTimeoutMinutes
 const priorities: readonly Priority[] = ['P0', 'P1', 'P2', 'P3']
 const rank = (priority: Priority): number => priorities.indexOf(priority)
 
-// the draft checks bin/tandem-secondary made, in TypeScript: a draft exists, its first non-blank line is its Reviewed commit: line, a hex token on that line and the pinned commit are one a prefix of the other, and it has a ## Summary section
+// Pit View's checks of a reviewer's draft: a draft exists, its first non-blank line is its Reviewed commit: line, a hex token on that line and the pinned commit are one a prefix of the other, and it has a ## Summary section
 export type DraftCheck = { ok: true } | { ok: false, reason: string }
 
 export const validateDraft = (text: string | null, commit: string): DraftCheck => {
@@ -567,7 +567,7 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
   }
   const running = plan.reviewers.filter((reviewer) => !reused.has(reviewer.slot))
 
-  // the reviewers: an attempt succeeds only with a clean exit (code 0, no signal) and a draft that exists and passes the checks bin/tandem-secondary made
+  // the reviewers: an attempt succeeds only with a clean exit (code 0, no signal) and a draft that exists and passes Pit View's draft checks (validateDraft)
   const ran = await runStep(running.map((reviewer): StepRun<ChildLaunch> => ({
     key: `reviewer-${reviewer.slot}`,
     role: 'reviewer',

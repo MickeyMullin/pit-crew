@@ -12,6 +12,8 @@ import type { View } from '../src/poller.ts'
 import { startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
 import { scenario } from './fixtures/scenario.ts'
+import { startConfirmModel } from '../public/drawerview.ts'
+import type { AgentCell } from '../public/agent.ts'
 import { conductorCall, fakeLaunch, fakeTime, fixtureRunner, tempDir } from './helpers.ts'
 import type { FakeChild, FakeLaunch } from './helpers.ts'
 
@@ -588,5 +590,47 @@ test('a Hermes slot start that waits in the review queue runs on the provider an
     } finally {
       await h.cleanup()
     }
+  }
+})
+
+// the Claude-only rule is lifted for the conductor of a review in tandem alone (section 8 of DESIGN.md, Launching runs, Tandem): a Codex or a Hermes first reviewer is accepted when Settings saves the pair, is what the tandem start's confirmation offers, and is what the conductor's plan launches, while a Fix session stays Claude only
+test('a Codex primary and a Hermes primary are each accepted for a review in tandem at the save, in the confirmation, and at the launch, and a Fix session is still Claude only', async () => {
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' } }, { hermesKey: true })
+  try {
+    for (const [primary, runner] of [['gpt-6.1-terra', 'codex'], ['kimi-code', 'hermes']] as const) {
+      // the save: both the manual review pair and the Human auto-review pair may lead with it
+      await saveConfig(h, (stored) => {
+        const models = (stored.models ?? {}) as { slots?: Record<string, unknown> }
+        return { ...stored, models: { ...models, slots: { ...models.slots, review: [primary, 'sonnet'], autoReviewHuman: [primary, 'sonnet'] } } } as Config
+      })
+      await h.server.poller.idle()
+      // the confirmation: the tandem start offers the primary's runner, with nothing disabled for it
+      const tandem = (await rowOf(h, 113))?.agent?.starts.find((option) => option.kind === 'tandem') as StartOption | undefined
+      assert.ok(tandem, runner)
+      assert.equal(tandem.unavailable, null, runner)
+      assert.equal(tandem.choice?.runner, runner, runner)
+      assert.ok(tandem.runners.includes(runner), `${runner}: ${tandem.runners.join(', ')}`)
+      assert.equal(tandem.choice?.picks.find((pick) => pick.id === primary)?.disabled, null, runner)
+      const row = await rowOf(h, 113)
+      const preview = startConfirmModel(row!, row!.agent as unknown as AgentCell, 'tandem', runner)
+      assert.equal(preview?.runner, runner, runner)
+      assert.ok(preview?.runners.some((offered) => offered.name === runner), runner)
+      // the launch: the run row is the consolidator's, and the conductor's first reviewer is on the primary's runner and model
+      const answer = await start(h, 113, { kind: 'tandem' })
+      assert.equal(answer.status, 200, String(answer.body.error))
+      const child = h.launch.children.at(-1) as FakeChild
+      const first = conductorCall(child.request)?.plan.reviewers[0]?.first
+      assert.deepEqual([first?.runner, first?.id, answer.body.runner], [runner, primary, 'claude'], runner)
+      child.exit(0)
+      await waitFor(() => h.server.cache.getRun(Number(answer.body.id))?.status !== 'running')
+    }
+    // a Fix session is not lifted: Codex and Hermes are refused for it
+    for (const runner of ['codex', 'hermes']) {
+      const fix = await start(h, 104, { kind: 'fix', runner })
+      assert.equal(fix.status, 400, runner)
+      assert.match(String(fix.body.error), /Fix session runs with Claude only/, runner)
+    }
+  } finally {
+    await h.cleanup()
   }
 })

@@ -6788,3 +6788,46 @@ test('a review in tandem\'s consolidation record, served with its run, shows in 
   const loading = drawerModel({ row, cell, runs: { state: 'loading' }, reports: { state: 'ready', items: [] }, open: true, confirm: null } as unknown as Parameters<typeof drawerModel>[0])
   assert.equal(loading.result?.record, null)
 })
+
+// a review in tandem is review-pr's alone (section 8 of DESIGN.md, Launching runs, Tandem): every other command the launcher starts is refused with --tandem, before anything is spawned, and a manual tandem takes one review slot however many parts its conductor runs
+test('--tandem is refused on a Dependabot review, a stack review, a Fix session, and an Update session, and nothing is spawned', async () => {
+  const h = await harness()
+  try {
+    const cases: [string, StartRequest][] = [
+      ['review-dependabot', request(114, { command: 'review-dependabot', args: ['114', '--tandem'], label: 'Review', runner: 'claude' })],
+      ['review-stack', request(111, { command: 'review-stack', args: ['111', '--tandem'], label: 'Review stack', runner: 'claude' })],
+      ['fix-pr', request(104, { command: 'fix-pr', args: ['104', '--tandem'], label: 'Fix session', runner: 'claude' })],
+      ['update-pr', request(104, { command: 'update-pr', args: ['104', '--tandem'], label: 'Update', runner: 'claude' })],
+    ]
+    for (const [command, asked] of cases) {
+      await assert.rejects(h.launcher.start(asked), (error: unknown) => error instanceof LaunchError && error.code === 'tandemRunner' && error.message.includes(command), command)
+    }
+    assert.equal(h.launch.children.length, 0)
+    assert.equal(h.cache.allRuns().length, 0)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a manual review in tandem takes exactly one review slot: at a cap of one the next review waits, and the slot opens when the conductor ends', async () => {
+  const h = await harness({ config: { maxConcurrentReviews: 1 } })
+  try {
+    const tandem = await h.launcher.start(request(106, { args: ['106', '--tandem'], label: 'Tandem re-review', runner: 'claude' }))
+    assert.equal(tandem.status, 'running')
+    assert.equal(h.launch.children.length, 1)
+    assert.ok(conductorCall(h.launch.children[0]!.request))
+    assert.equal(h.launcher.queueing().review, true)
+    const waiting = await h.launcher.start(request(113, { label: 'Review' }))
+    assert.equal(waiting.status, 'queued')
+    // one row and one process however many parts it runs; a run started by hand counts none against the daily limit
+    assert.deepEqual(h.cache.allRuns().filter((run) => run.args.includes('--tandem')).map((run) => [run.id, run.origin]), [[tandem.id, 'manual']])
+    h.launch.children[0]!.exit(0)
+    await h.launcher.settled(tandem.id)
+    await waitFor(() => h.launch.children.length === 2)
+    assert.equal(h.cache.getRun(waiting.id)?.status, 'running')
+    h.launch.children[1]!.exit(0)
+    await h.launcher.settled(waiting.id)
+  } finally {
+    await h.cleanup()
+  }
+})
