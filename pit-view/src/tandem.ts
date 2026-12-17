@@ -1,0 +1,515 @@
+// src/tandem.ts
+import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import type { Clock } from './config.ts'
+import { runStep } from './conductor.ts'
+import type { AttemptEnd, AttemptRecord, Child, ChildExit, ConductorDeps, ConductorEvent, ConductorSettings, Judged, RunOutcome, StepRun } from './conductor.ts'
+import type { ModelEntry, ModelRunner } from './models.ts'
+import { namesInText } from './models.ts'
+import { parseResult } from './launcher.ts'
+import type { Finding, NotPostedReason, Parsed, Posted, Priority, ReviewResult, StepName, StepState } from './launcher.ts'
+import type { Timers } from './poller.ts'
+import { reportHash } from './reports.ts'
+
+// a review in tandem run by Pit View's conductor (section 8 of DESIGN.md, Launching runs, Tandem): N reviewers write drafts, one consolidator merges them into the report and writes the consolidation record, and Pit View checks the record and scans the report before the consolidator may post. The parts here are the review-specific ones; the watching is src/conductor.ts
+
+// how long a reviewer may go with no output and no draft growth before it is stalled, and the model the status check runs on, both fixed by the owner
+export const stallMinutes = 5
+export const statusCheckModel = 'haiku'
+// the settings' defaults (section 1 of DESIGN.md, Configuration)
+export const defaultReviewerTimeoutMinutes = 30
+export const defaultConductorWakeSeconds = 30
+
+const priorities: readonly Priority[] = ['P0', 'P1', 'P2', 'P3']
+const rank = (priority: Priority): number => priorities.indexOf(priority)
+
+// the draft checks bin/tandem-secondary made, in TypeScript: a draft exists, its first non-blank line is its Reviewed commit: line, a hex token on that line and the pinned commit are one a prefix of the other, and it has a ## Summary section
+export type DraftCheck = { ok: true } | { ok: false, reason: string }
+
+export const validateDraft = (text: string | null, commit: string): DraftCheck => {
+  if (text === null || text.trim() === '') return { ok: false, reason: 'it wrote no draft' }
+  const first = text.split('\n').find((line) => line.trim() !== '') ?? ''
+  if (!first.startsWith('Reviewed commit:')) return { ok: false, reason: 'the draft does not start with its Reviewed commit: line' }
+  const pin = commit.toLowerCase()
+  const pinned = (first.match(/[0-9a-f]{7,40}/gi) ?? []).some((token) => {
+    const sha = token.toLowerCase()
+    return pin.startsWith(sha) || sha.startsWith(pin)
+  })
+  if (!pinned) return { ok: false, reason: 'the draft reviewed other code than the pinned commit' }
+  if (!/^## Summary/m.test(text)) return { ok: false, reason: 'the draft has no ## Summary section' }
+  return { ok: true }
+}
+
+export type DraftFinding = { priority: Priority, summary: string }
+
+// a draft's findings, from its Findings headings (**[P1] Title**) in order: what a reviewer raised when its own result.json does not say
+export const draftFindings = (text: string): DraftFinding[] => {
+  const start = text.search(/^## Findings/m)
+  if (start < 0) return []
+  return [...text.slice(start).matchAll(/^\*\*\[(P[0-3])\]\s+(.+?)\*\*\s*$/gm)].map((match) => ({ priority: match[1] as Priority, summary: match[2]!.trim() }))
+}
+
+// the consolidation record the consolidator writes into the run folder (consolidation.json): every finding any draft raised, with the reviewer slot that raised it, its original and final priority, what became of it, and for a finding dropped or lowered, the code that refutes it. Pit View checks it; it is never posted
+export type Disposition = 'kept' | 'merged' | 'dropped' | 'reranked'
+export const dispositions: readonly Disposition[] = ['kept', 'merged', 'dropped', 'reranked']
+export type Refutation = { file: string, line: number, reason: string }
+export type RecordFinding = {
+  slot: number
+  summary: string
+  original: Priority
+  // null for a dropped finding
+  final: Priority | null
+  disposition: Disposition
+  // the kept finding a merged one went into
+  mergedInto: string | null
+  refutation: Refutation | null
+  // set by Pit View on a priority it put back, since the consolidator lowered it with no refutation
+  restored?: true
+}
+export const recordSchema = 'pit-view/consolidation@1'
+export type ConsolidationRecord = { schema: typeof recordSchema, findings: RecordFinding[] }
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+const isPriority = (value: unknown): value is Priority => priorities.includes(value as Priority)
+
+const parseFinding = (value: unknown, index: number): RecordFinding => {
+  const where = `findings[${index}]`
+  if (!isObject(value)) throw new Error(`${where} must be an object`)
+  const { slot, summary, original, final, disposition, mergedInto, refutation } = value
+  if (!Number.isInteger(slot) || (slot as number) < 1) throw new Error(`${where}.slot must be a reviewer number from 1`)
+  if (typeof summary !== 'string' || summary.trim() === '') throw new Error(`${where}.summary must be text`)
+  if (!isPriority(original)) throw new Error(`${where}.original must be P0, P1, P2, or P3`)
+  if (final !== null && !isPriority(final)) throw new Error(`${where}.final must be P0, P1, P2, P3, or null`)
+  if (!dispositions.includes(disposition as Disposition)) throw new Error(`${where}.disposition must be kept, merged, dropped, or reranked`)
+  if (mergedInto !== undefined && mergedInto !== null && typeof mergedInto !== 'string') throw new Error(`${where}.mergedInto must be text or null`)
+  let parsed: Refutation | null = null
+  if (refutation !== undefined && refutation !== null) {
+    if (!isObject(refutation)) throw new Error(`${where}.refutation must be an object or null`)
+    const { file, line, reason } = refutation
+    if (typeof file !== 'string' || typeof reason !== 'string' || typeof line !== 'number') throw new Error(`${where}.refutation must hold file, line, and reason`)
+    parsed = { file, line, reason }
+  }
+  return { slot: slot as number, summary, original, final: final as Priority | null, disposition: disposition as Disposition, mergedInto: (mergedInto as string | null | undefined) ?? null, refutation: parsed }
+}
+
+export const parseRecord = (text: string): Parsed<ConsolidationRecord> => {
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    return { ok: false, error: 'consolidation.json is not valid JSON' }
+  }
+  try {
+    if (!isObject(value) || value.schema !== recordSchema) throw new Error(`the schema must be ${recordSchema}`)
+    if (!Array.isArray(value.findings)) throw new Error('findings must be a list')
+    return { ok: true, value: { schema: recordSchema, findings: value.findings.map(parseFinding) } }
+  } catch (error) {
+    return { ok: false, error: `consolidation.json: ${(error as Error).message}` }
+  }
+}
+
+export type Raised = { slot: number, findings: readonly DraftFinding[] }
+export type RecordCheck = { record: ConsolidationRecord, problems: string[] }
+
+// Pit View's check of the record, which the model cannot waive: every finding a draft raised is listed; a finding dropped, or lowered below its original priority, carries a refutation naming a file present at the pinned commit, a line, and a sentence, since with no file:line in the code there is no refutation, only a severity argument; and a lowered finding without one is put back to its original priority. Any problem stops the run for the owner
+export const checkRecord = async (record: ConsolidationRecord, raised: readonly Raised[], fileAt: (path: string) => Promise<boolean>): Promise<RecordCheck> => {
+  const problems: string[] = []
+  for (const reviewer of raised) {
+    const listed = record.findings.filter((entry) => entry.slot === reviewer.slot).length
+    if (listed < reviewer.findings.length) problems.push(`Reviewer ${reviewer.slot} raised ${reviewer.findings.length} finding${reviewer.findings.length === 1 ? '' : 's'} and the record lists ${listed}.`)
+  }
+  const findings: RecordFinding[] = []
+  for (const entry of record.findings) {
+    const dropped = entry.disposition === 'dropped'
+    const lowered = !dropped && entry.final !== null && rank(entry.final) > rank(entry.original)
+    if (!dropped && !lowered) {
+      findings.push(entry)
+      continue
+    }
+    const what = `Reviewer ${entry.slot}'s ${entry.original} "${entry.summary}" was ${dropped ? 'dropped' : `lowered to ${entry.final}`}`
+    const refutation = entry.refutation
+    let problem: string | null = null
+    if (refutation === null || refutation.file.trim() === '' || !Number.isInteger(refutation.line) || refutation.line < 1) {
+      problem = `${what} with no file:line in the code that refutes it`
+    } else if (!(await fileAt(refutation.file).catch(() => false))) {
+      problem = `${what} citing ${refutation.file}, which is not in the pinned commit`
+    } else if (refutation.reason.trim() === '') {
+      problem = `${what} with no sentence saying how ${refutation.file}:${refutation.line} refutes it`
+    }
+    if (problem === null) {
+      findings.push(entry)
+      continue
+    }
+    // on a priority disagreement the higher priority stands unless code refutes it
+    if (lowered) {
+      problems.push(`${problem}, so it stays ${entry.original}.`)
+      findings.push({ ...entry, final: entry.original, restored: true })
+    } else {
+      problems.push(`${problem}.`)
+      findings.push(entry)
+    }
+  }
+  return { record: { ...record, findings }, problems }
+}
+
+export type PostDecision = { post: true } | { post: false, reason: NotPostedReason, note: string }
+
+// the reviewers, by the number the record and the drafts use for them: never a name a posted report may carry
+const reviewerNumber = /\breviewer\s+\d+\b/i
+
+// whether the consolidated report may go to the consolidator's post phase, decided by Pit View before any post: a degraded review never posts, a run that may not post does not, and a report that names a model, a runner, a provider, a registry id or slug, a review-mode word, a reviewer by number, or a reason from the consolidation record is not posted, since the record never reaches GitHub
+export const prePostDecision = (input: { degraded: boolean, posting: boolean, report: string, names: readonly ModelEntry[], record: ConsolidationRecord | null }): PostDecision => {
+  if (input.degraded) return { post: false, reason: 'degraded', note: 'a reviewer is missing, so nothing is posted' }
+  if (!input.posting) return { post: false, reason: 'noPost', note: 'this run does not post: nothing is posted' }
+  const blocked: PostDecision = { post: false, reason: 'postBlocked', note: 'the report names a model, a runner, or a reviewer: nothing is posted' }
+  if (namesInText({ registry: [...input.names] }, input.report).length > 0) return blocked
+  if (reviewerNumber.test(input.report)) return blocked
+  const flat = input.report.replace(/\s+/g, ' ').toLowerCase()
+  const reasons = (input.record?.findings ?? []).flatMap((entry) => entry.refutation === null ? [] : [entry.refutation.reason.replace(/\s+/g, ' ').trim().toLowerCase()]).filter((reason) => reason.length >= 12)
+  if (reasons.some((reason) => flat.includes(reason))) return blocked
+  return { post: true }
+}
+
+// the job: what the conductor process runs from the plan the server wrote into the run folder
+
+// one child the job may spawn: who it is (its label, its role, and the model it records), where its files go, and its command line, built by the server from the launcher's own runner table
+export type ChildRole = 'reviewer' | 'consolidator' | 'poster' | 'statusCheck'
+export type ChildLaunch = {
+  // the words notes and drafts.json use for it: Reviewer 1, Consolidator; never a model or a runner
+  label: string
+  role: ChildRole
+  id: string | null
+  runner: ModelRunner
+  provider: string
+  model: string | null
+  // its own folder: its output, its events, its result, and for a reviewer its draft
+  dir: string
+  command: string
+  args: string[]
+  cwd: string
+  env: Record<string, string>
+  // what goes to its stdin, which stays open until its stream's result event on Claude; null for a child whose stdin is closed from the start
+  stdin: string | null
+  // files written before the spawn: a hermes prompt, the run's extra instructions
+  files: { path: string, text: string }[]
+}
+
+// one reviewer: its first launch and its one retry on the pinned fallback, each with why it cannot run now when it cannot
+export type ReviewerPlan = { slot: number, first: ChildLaunch, unavailable: string | null, fallback: ChildLaunch | null, fallbackUnavailable: string | null }
+
+export const planSchema = 'pit-view/tandem-plan@1'
+export type TandemPlan = {
+  schema: typeof planSchema
+  repo: string
+  number: number
+  // the pinned commit, a full SHA
+  commit: string
+  runDir: string
+  // the report the consolidator writes, as result.json names it (with ~), and the same file's absolute path
+  report: string
+  reportFile: string
+  // whether the run may post at all: false for a self-review and for a scheduled run whose posting switch is off
+  posting: boolean
+  reviewers: ReviewerPlan[]
+  consolidator: ChildLaunch
+  // the consolidator's post phase, started only once Pit View's checks pass
+  poster: ChildLaunch
+  // the status check's launch; each check gets its own folder and question
+  statusCheck: ChildLaunch
+  settings: ConductorSettings
+  // every name the pre-post scan looks for: the registry, the agent settings' models, and the run's own roles
+  names: ModelEntry[]
+}
+
+export type TandemFs = {
+  read: (path: string) => Promise<string | null>
+  write: (path: string, text: string) => Promise<void>
+  append: (path: string, text: string) => Promise<void>
+  mkdir: (path: string) => Promise<void>
+  size: (path: string) => Promise<number>
+}
+
+export const systemTandemFs: TandemFs = {
+  read: (path) => readFile(path, 'utf8').catch(() => null),
+  write: async (path, text) => {
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, text)
+  },
+  append: async (path, text) => {
+    await mkdir(dirname(path), { recursive: true })
+    await appendFile(path, text)
+  },
+  mkdir: async (path) => {
+    await mkdir(path, { recursive: true })
+  },
+  size: async (path) => (await stat(path).catch(() => null))?.size ?? 0,
+}
+
+export type TandemDeps = {
+  clock: Clock
+  timers: Timers
+  fs: TandemFs
+  spawn: (launch: ChildLaunch) => Child
+  // whether a path is present at the pinned commit
+  fileAt: (path: string) => Promise<boolean>
+  log: (line: string) => void
+}
+
+// how each role ended, as conductor.json, request.json, and the run row's models record it
+export type RoleOutcome = 'done' | 'failed' | 'timedOut' | 'stalled' | 'invalidDraft' | 'unavailable'
+export type ConductorRole = { role: 'reviewer' | 'consolidator', slot: number | null, attempt: number, id: string | null, runner: ModelRunner, provider: string, model: string | null, fallback: boolean, outcome: RoleOutcome, detail: string | null }
+export type StatusCheckLine = { slot: number | null, attempt: number, at: string, answer: string, line: string }
+export const conductorSchema = 'pit-view/conductor@1'
+export type ConductorRecord = {
+  schema: typeof conductorSchema
+  commit: string
+  degraded: boolean
+  roles: ConductorRole[]
+  statusChecks: StatusCheckLine[]
+  // the consolidation record's path, and Pit View's reading of it: the record with any lowered priority put back, and what it could not accept
+  record: string | null
+  checked: ConsolidationRecord | null
+  problems: string[]
+}
+
+export type TandemEnd = { status: 'done' | 'failed' | 'needsInput' }
+
+const outcomeOf: Readonly<Record<AttemptEnd, RoleOutcome>> = { succeeded: 'done', failed: 'failed', timedOut: 'timedOut', stalled: 'stalled', invalid: 'invalidDraft', unavailable: 'unavailable' }
+
+const draftOf = (launch: ChildLaunch): string => join(launch.dir, 'draft.md')
+
+// why an attempt did not succeed, in words that name no model or runner
+const attemptWords = (attempt: AttemptRecord): string => {
+  const detail = attempt.detail ?? 'no reason recorded'
+  if (attempt.end === 'invalid') return `its draft failed its checks (${detail})`
+  if (attempt.end === 'timedOut') return `it ${detail}`
+  if (attempt.end === 'stalled') return `it stalled (${detail})`
+  if (attempt.end === 'unavailable') return `its model could not run (${detail})`
+  return `it failed (${detail})`
+}
+
+const missingWhy = (attempts: readonly AttemptRecord[]): string => {
+  const [first, retry] = attempts
+  if (first === undefined) return 'it never ran'
+  if (retry === undefined) return attemptWords(first)
+  if (retry.end === first.end) return `${attemptWords(first)}, and so did the retry on the pinned fallback (${retry.detail ?? 'no reason recorded'})`
+  return `${attemptWords(first)}, and the retry on the pinned fallback: ${attemptWords(retry)}`
+}
+
+const listWords = (items: readonly string[]): string =>
+  items.length <= 1 ? items.join('') : items.length === 2 ? `${items[0]} and ${items[1]}` : `${items.slice(0, -1).join(', ')}, and ${items.at(-1)}`
+
+const clip = (text: string, length = 200): string => text.length > length ? `${text.slice(0, length)}…` : text
+
+// the result.json the run ends with, the review-result@1 every review writes, so the engine settles it as any review
+const finalResult = (plan: TandemPlan, patch: Partial<ReviewResult>): ReviewResult => ({
+  schema: 'pit-crew/review-result@1',
+  command: 'review-pr',
+  status: 'done',
+  target: { repo: plan.repo, pr: plan.number },
+  reviewed: { kind: 'commit', sha: plan.commit },
+  verdict: null,
+  recommendation: null,
+  findings: [],
+  ci: null,
+  fixAttempts: 0,
+  posted: null,
+  notPostedReason: null,
+  report: null,
+  question: null,
+  error: null,
+  ...patch,
+})
+
+const reviewResultIn = async (fs: TandemFs, dir: string): Promise<ReviewResult | null> => {
+  const text = await fs.read(join(dir, 'result.json'))
+  if (text === null) return null
+  const parsed = parseResult(text)
+  return parsed.ok && parsed.value.schema === 'pit-crew/review-result@1' ? parsed.value : null
+}
+
+export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<TandemEnd> => {
+  const { fs, clock } = deps
+  const now = (): string => new Date(clock.now()).toISOString()
+  let writes: Promise<void> = Promise.resolve()
+  // events.jsonl lines, one at a time and in order
+  const event = (step: StepName, state: StepState, note: string | null = null): Promise<void> => {
+    writes = writes.then(() => fs.append(join(plan.runDir, 'events.jsonl'), `${JSON.stringify({ at: now(), step, state, note })}\n`)).catch((error: unknown) => deps.log(`cannot write events.jsonl: ${(error as Error).message}`))
+    return writes
+  }
+  const roles: ConductorRole[] = []
+  const statusChecks: StatusCheckLine[] = []
+  const record: ConductorRecord = { schema: conductorSchema, commit: plan.commit, degraded: false, roles, statusChecks, record: null, checked: null, problems: [] }
+  const saveRecord = (): Promise<void> => fs.write(join(plan.runDir, 'conductor.json'), `${JSON.stringify(record, null, 2)}\n`)
+  const end = async (result: ReviewResult): Promise<TandemEnd> => {
+    await writes
+    await saveRecord()
+    await fs.write(join(plan.runDir, 'result.json'), `${JSON.stringify(result, null, 2)}\n`)
+    return { status: result.status }
+  }
+  // a line a status check wrote can name a model, so a line that does is cut to its answer
+  const scrubbed = (line: string): string => namesInText({ registry: plan.names }, line).length > 0 ? line.split(/[\s:,]/)[0] ?? 'unknown' : line
+
+  // every child's folder and its files, made before anything is spawned
+  const launches = [...plan.reviewers.flatMap((reviewer) => [reviewer.first, ...(reviewer.fallback === null ? [] : [reviewer.fallback])]), plan.consolidator, plan.poster]
+  for (const launch of launches) {
+    await fs.mkdir(launch.dir)
+    for (const file of launch.files) await fs.write(file.path, file.text)
+  }
+
+  const nameOf = (run: StepRun<ChildLaunch>): string => run.role === 'reviewer' ? `Reviewer ${run.slot}` : run.role === 'consolidator' ? 'The consolidator' : 'The post'
+  const checks = new Map<string, number>()
+  const conductorDeps = (step: StepName, judge: (launch: ChildLaunch, exit: ChildExit) => Promise<Judged>): ConductorDeps<ChildLaunch> => ({
+    clock: deps.clock,
+    timers: deps.timers,
+    spawn: deps.spawn,
+    activity: async (launch) => {
+      const sizes = await Promise.all(['stream.jsonl', 'stderr.log', 'events.jsonl', 'draft.md'].map((name) => fs.size(join(launch.dir, name))))
+      return sizes.reduce((sum, size) => sum + size, 0)
+    },
+    judge,
+    statusCheck: async (run, launch) => {
+      const key = `${run.slot}-${run.key.endsWith('fallback') ? 2 : 1}`
+      const count = (checks.get(key) ?? 0) + 1
+      checks.set(key, count)
+      const dir = join(plan.runDir, 'status', `${run.slot}-${launch === run.first.launch ? 1 : 2}-${count}`)
+      const tail = ((await fs.read(join(launch.dir, 'stream.jsonl'))) ?? '').slice(-3000) + ((await fs.read(join(launch.dir, 'stderr.log'))) ?? '').slice(-1000)
+      const question = [
+        'You are checking on another agent run that has written no output for several minutes. You only read; you change nothing, run nothing, and post nothing.',
+        'Below is the end of its output. Answer with exactly one line that starts with one word: working (it is still doing something that takes time), stuck (it has stopped making progress or is waiting on something that will not come), or asking (it is waiting for an answer from a person). After the word, a colon and a few words saying why.',
+        'Answer working, stuck, or asking, and nothing else.',
+        '',
+        tail === '' ? '(it has written no output at all)' : tail,
+      ].join('\n')
+      const child: ChildLaunch = { ...plan.statusCheck, label: `Status check of ${nameOf(run)}`, dir, stdin: question, files: [] }
+      await fs.mkdir(dir)
+      const spawned = deps.spawn(child)
+      // the check is short: one that has not answered in two minutes is ended and answers nothing
+      const bound = deps.timers.set(() => spawned.kill('SIGKILL'), 2 * 60_000)
+      await spawned.exited
+      deps.timers.clear(bound)
+      const answer = ((await fs.read(join(dir, 'stream.jsonl'))) ?? '').split('\n').map((line) => line.trim()).find((line) => line !== '') ?? 'unknown: the status check gave no answer'
+      return clip(scrubbed(answer))
+    },
+    onEvent: (seen: ConductorEvent) => {
+      const name = seen.key === 'consolidator' ? 'The consolidator' : seen.key === 'poster' ? 'The post' : `Reviewer ${seen.slot}`
+      if (seen.kind === 'statusChecked') {
+        statusChecks.push({ slot: seen.key.startsWith('reviewer') ? seen.slot : null, attempt: seen.attempt, at: now(), answer: seen.answer, line: seen.line })
+        const note = `${name} stalled; status check: ${seen.line}`
+        deps.log(note)
+        void event(step, 'started', note)
+      } else if (seen.kind === 'started' && seen.fallback) {
+        void event(step, 'started', `${name}: retrying on the pinned fallback`)
+      } else if (seen.kind === 'ended' && seen.end !== 'succeeded') {
+        void event(step, 'started', `${name}: ${seen.end === 'timedOut' ? 'timed out' : seen.end === 'invalid' ? 'its draft failed its checks' : seen.end}`)
+      }
+    },
+    settings: plan.settings,
+  })
+  const rolesOf = (outcome: RunOutcome<ChildLaunch>, launches: { first: ChildLaunch, fallback: ChildLaunch | null }, role: ConductorRole['role']): ConductorRole[] =>
+    outcome.attempts.map((attempt) => {
+      const launch = attempt.fallback ? launches.fallback ?? launches.first : launches.first
+      return { role, slot: role === 'reviewer' ? outcome.slot : null, attempt: attempt.attempt, id: launch.id, runner: launch.runner, provider: launch.provider, model: launch.model, fallback: attempt.fallback, outcome: outcomeOf[attempt.end], detail: attempt.detail === null ? null : clip(scrubbed(attempt.detail)) }
+    })
+
+  await event('resolveBase', 'started')
+  await event('resolveBase', 'done', `pinned ${plan.commit.slice(0, 7)}`)
+  await event('review', 'started', `${plan.reviewers.length} reviewers`)
+
+  // the reviewers: a draft that exists and passes the checks bin/tandem-secondary made is a success
+  const reviewed = await runStep(plan.reviewers.map((reviewer): StepRun<ChildLaunch> => ({
+    key: `reviewer-${reviewer.slot}`,
+    role: 'reviewer',
+    slot: reviewer.slot,
+    commit: plan.commit,
+    first: { launch: reviewer.unavailable === null ? reviewer.first : null, unavailable: reviewer.unavailable },
+    fallback: reviewer.fallback === null ? null : { launch: reviewer.fallbackUnavailable === null ? reviewer.fallback : null, unavailable: reviewer.fallbackUnavailable },
+  })), conductorDeps('review', async (launch, exit) => {
+    if (exit.error !== null) return { ok: false, end: 'failed', detail: `cannot start: ${exit.error}` }
+    const text = await fs.read(draftOf(launch))
+    if (text === null || text.trim() === '') return { ok: false, end: 'failed', detail: 'it wrote no draft' }
+    const checked = validateDraft(text, plan.commit)
+    return checked.ok ? { ok: true } : { ok: false, end: 'invalid', detail: checked.reason }
+  }))
+  for (const [index, outcome] of reviewed.entries()) roles.push(...rolesOf(outcome, plan.reviewers[index]!, 'reviewer'))
+  const surviving = reviewed.filter((outcome) => outcome.state === 'succeeded')
+  const missing = reviewed.filter((outcome) => outcome.state === 'missing')
+  record.degraded = missing.length > 0
+  await saveRecord()
+  const missingNote = missing.length === 0 ? '' : `: ${listWords(missing.map((outcome) => `Reviewer ${outcome.slot}`))} ${missing.length === 1 ? 'is' : 'are'} missing`
+  if (surviving.length === 0) {
+    await event('review', 'done', `0 of ${plan.reviewers.length} drafts`)
+    return end(finalResult(plan, { status: 'failed', reviewed: null, error: `noDraft: every reviewer failed: ${missing.map((outcome) => `Reviewer ${outcome.slot}: ${missingWhy(outcome.attempts)}`).join('; ')}` }))
+  }
+  await event('review', 'done', `${surviving.length} of ${plan.reviewers.length} drafts${missingNote}`)
+
+  // the consolidator reads what survived, and is told plainly which reviewer is missing and why
+  await fs.write(join(plan.runDir, 'drafts.json'), `${JSON.stringify({
+    schema: 'pit-view/drafts@1',
+    commit: plan.commit,
+    drafts: surviving.map((outcome) => ({ slot: outcome.slot, path: draftOf(outcome.launch!) })),
+    missing: missing.map((outcome) => ({ slot: outcome.slot, why: clip(scrubbed(missingWhy(outcome.attempts)), 600) })),
+  }, null, 2)}\n`)
+  await event('consolidate', 'started', surviving.length === 1 ? 'one draft' : `${surviving.length} drafts`)
+  const [consolidated] = await runStep([{ key: 'consolidator', role: 'consolidator', slot: 0, commit: plan.commit, first: { launch: plan.consolidator, unavailable: null }, fallback: null }], conductorDeps('consolidate', async (launch, exit) => {
+    if (exit.error !== null) return { ok: false, end: 'failed', detail: `cannot start: ${exit.error}` }
+    return (await reviewResultIn(fs, launch.dir)) === null ? { ok: false, end: 'failed', detail: 'it wrote no result' } : { ok: true }
+  }))
+  roles.push(...rolesOf(consolidated!, { first: plan.consolidator, fallback: null }, 'consolidator'))
+  await saveRecord()
+  const merged = consolidated!.state === 'succeeded' ? await reviewResultIn(fs, plan.consolidator.dir) : null
+  if (merged === null) return end(finalResult(plan, { status: 'failed', error: `consolidationFailed: ${missingWhy(consolidated!.attempts)}` }))
+  if (merged.status === 'failed') return end(finalResult(plan, { status: 'failed', error: merged.error }))
+  if (merged.status === 'needsInput') return end(finalResult(plan, { status: 'needsInput', question: merged.question, verdict: merged.verdict, findings: merged.findings, report: merged.report }))
+  await event('consolidate', 'done')
+
+  // Pit View's own check of the report and the record, before anything may post
+  await event('writeReport', 'started')
+  const report = await fs.read(plan.reportFile)
+  if (report === null) return end(finalResult(plan, { status: 'failed', error: `noReport: ${plan.report} does not exist` }))
+  const base = { verdict: merged.verdict, findings: merged.findings, fixAttempts: merged.fixAttempts, report: plan.report }
+  const recordPath = join(plan.runDir, 'consolidation.json')
+  const recordText = await fs.read(recordPath)
+  const parsedRecord = recordText === null ? null : parseRecord(recordText)
+  if (parsedRecord === null || !parsedRecord.ok) {
+    record.problems = [`The consolidation record ${parsedRecord === null ? 'is missing' : `cannot be read: ${parsedRecord.error}`}.`]
+  } else {
+    record.record = recordPath
+    const raised: Raised[] = []
+    for (const outcome of surviving) {
+      const own = await reviewResultIn(fs, outcome.launch!.dir)
+      const findings: readonly (Finding | DraftFinding)[] = own !== null ? own.findings : draftFindings((await fs.read(draftOf(outcome.launch!))) ?? '')
+      raised.push({ slot: outcome.slot, findings: findings.map((found) => ({ priority: found.priority, summary: found.summary })) })
+    }
+    const checked = await checkRecord(parsedRecord.value, raised, deps.fileAt)
+    record.checked = checked.record
+    record.problems = checked.problems
+  }
+  await saveRecord()
+  await event('writeReport', 'done')
+  if (record.problems.length > 0) {
+    await event('post', 'skipped', 'the consolidation record did not pass Pit View\'s check: nothing is posted')
+    return end(finalResult(plan, { ...base, status: 'needsInput', notPostedReason: null, question: `Pit View did not post this review: ${record.problems.join(' ')} The report and the consolidation record are stored; read them in the drawer, then post by hand or start a new review.` }))
+  }
+
+  const decision = prePostDecision({ degraded: record.degraded, posting: plan.posting, report, names: plan.names, record: record.checked })
+  if (!decision.post) {
+    await event('post', 'skipped', decision.note)
+    return end(finalResult(plan, { ...base, notPostedReason: decision.reason }))
+  }
+  await fs.write(join(plan.runDir, 'post-check.json'), `${JSON.stringify({ schema: 'pit-view/post-check@1', report: plan.report, sha256: reportHash(report), commit: plan.commit }, null, 2)}\n`)
+  await event('post', 'started')
+  const [posting] = await runStep([{ key: 'poster', role: 'poster', slot: 0, commit: plan.commit, first: { launch: plan.poster, unavailable: null }, fallback: null }], conductorDeps('post', async (launch, exit) => {
+    if (exit.error !== null) return { ok: false, end: 'failed', detail: `cannot start: ${exit.error}` }
+    return (await reviewResultIn(fs, launch.dir)) === null ? { ok: false, end: 'failed', detail: 'it wrote no result' } : { ok: true }
+  }))
+  const post = posting!.state === 'succeeded' ? await reviewResultIn(fs, plan.poster.dir) : null
+  // a post phase that left no result may or may not have posted, so it reads as a failed post, which offers nothing
+  if (post === null) {
+    await event('post', 'skipped', 'the post did not finish: it may or may not have landed')
+    return end(finalResult(plan, { ...base, notPostedReason: 'ghFailed', error: `the post did not finish: ${missingWhy(posting!.attempts)}` }))
+  }
+  const posted: Posted | null = post.posted
+  await event('post', posted === null ? 'skipped' : 'done', posted === null ? `not posted: ${post.notPostedReason ?? 'no reason given'}` : `posted as ${posted.form}`)
+  return end(finalResult(plan, { ...base, ci: post.ci, posted, notPostedReason: posted === null ? post.notPostedReason : null, error: post.error }))
+}
