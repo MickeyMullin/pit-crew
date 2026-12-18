@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import type { Cache, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, SessionStart, Sweep, SweepChanges, SweepRowReport } from './cache.ts'
 import { defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, registryRunners, resumeLimitBytes, tildePath } from './config.ts'
 import type { AgentSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
-import { structuredFindingsProblem, unlistedFindings, unlistedWords, withRenderedFindings } from './findings.ts'
+import { listVerdict, structuredFindingsProblem, unlistedFindings, unlistedWords, withRenderedFindings } from './findings.ts'
 import type { StructuredFinding } from './findings.ts'
 import { findingsCheckFile, findingsCheckSchema, findingsCheckScript, findingsCheckScriptText, sha256Of } from './findingscheck.ts'
 import type { FindingsCheckRecord } from './findingscheck.ts'
@@ -1532,6 +1532,21 @@ const failureTexts: Readonly<Record<FailureKind, string>> = {
 
 // a finished run's note for what the owner must see though it changes no outcome (section 8 of DESIGN.md, Structured findings): each finding set aside, and prose that appears to state a finding the list leaves out, after advisory:, which no failure note starts with; null when there is none
 export const advisoryPrefix = 'advisory: '
+// a run's note that also has an advisory: the judgment's own note, then this, then the advisory's lines, so a failure or a stop keeps its kind first and the owner still sees each finding set aside and each flag (section 8 of DESIGN.md, Structured findings)
+export const advisoryJoin = ' · advisory: '
+
+// the judgment's note and the advisory together, neither dropped for the other
+export const withAdvisory = (note: string | null, advisory: string | null): string | null =>
+  note === null ? advisory : advisory === null ? note : `${note}${advisoryJoin}${advisory.slice(advisoryPrefix.length)}`
+
+// a run's note taken apart again: the judgment's note and the advisory's lines, each null when absent
+export const splitAdvisory = (note: string | null): { note: string | null, advisory: string | null } => {
+  if (note === null) return { note: null, advisory: null }
+  if (note.startsWith(advisoryPrefix)) return { note: null, advisory: note.slice(advisoryPrefix.length) }
+  const at = note.indexOf(advisoryJoin)
+  return at < 0 ? { note, advisory: null } : { note: note.slice(0, at), advisory: note.slice(at + advisoryJoin.length) }
+}
+
 export const advisoryNote = (lines: readonly string[]): string | null => {
   if (lines.length === 0) return null
   const text = `${advisoryPrefix}${lines.join(' · ')}`
@@ -2196,10 +2211,17 @@ const blockedPost = (value: RunResultJson, reportExists: boolean | null): Review
 }
 
 // a review-pr run lists its findings as data (src/findings.ts), a single run and a review in tandem alike; one written as before is not read for its findings from the report's prose. Null when the list is data, and for every other result
+// The verdict and the form of a landed post follow from the list too: a verdict other than the list's, an approval with a P0, P1, or P2 listed, and a request for changes with none, are each a problem, so a run never keeps a clean verdict beside a listed P1
 const findingsListProblem = (value: RunResultJson): string | null => {
   if (value.schema !== 'pit-crew/review-result@1' || value.command !== 'review-pr') return null
   const problem = structuredFindingsProblem(value.findings)
-  return problem === null ? null : `its findings are not listed as data: ${problem}`
+  if (problem !== null) return `its findings are not listed as data: ${problem}`
+  const verdict = listVerdict(value.findings)
+  const counted = value.findings.length === 0 ? 'no findings' : value.findings.map((found) => found.priority).join(', ')
+  if (value.verdict !== null && value.verdict !== verdict) return `its verdict is ${value.verdict}, but its findings list (${counted}) gives ${verdict}`
+  if (value.posted?.form === 'approve' && verdict !== 'clean') return `it posted an approval, but its findings list (${counted}) requests changes`
+  if (value.posted?.form === 'requestChanges' && verdict !== 'changesRequested') return `it posted a request for changes, but its findings list (${counted}) has no P0, P1, or P2`
+  return null
 }
 
 // the consistency check of a result's own schema, or null for a schema that has none
@@ -3889,26 +3911,44 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
 
   // a single review's report with its ## Findings section rendered from the list its result.json holds (section 8 of DESIGN.md, Structured findings), written back in place only when it is a regular file inside the reports folder and the list is data; answers the flag for prose that appears to state a finding the list leaves out, which changes nothing else
-  const renderedReport = async (value: RunResultJson, id: number, named: string | null, secrets: readonly string[]): Promise<string[]> => {
-    if (value.schema !== 'pit-crew/review-result@1' || named === null || structuredFindingsProblem(value.findings) !== null) return []
+  const renderedReport = async (value: RunResultJson, id: number, named: string | null, secrets: readonly string[], checked: readonly string[]): Promise<string[]> => {
+    // the lines the findings check flagged before the run posted, from the report as the run wrote it, then any the report still holds: each once, in a single flag
+    const flag = (lines: readonly string[]): string[] => {
+      const unique = [...new Set(lines)]
+      if (unique.length === 0) return []
+      // the flag goes to the server's log at once, as a review in tandem's goes to its log, and to the run's note; a hermes child's text may hold a key
+      const words = keyless(unlistedWords('The report', unique), secrets)
+      log(`${noun} ${id}: ${words}`)
+      return [words]
+    }
+    if (value.schema !== 'pit-crew/review-result@1' || named === null || structuredFindingsProblem(value.findings) !== null) return flag(checked)
     const path = expandHome(named, home)
-    if (!await inReports(path)) return []
+    if (!await inReports(path)) return flag(checked)
     const findings = value.findings as StructuredFinding[]
     try {
       const text = await fs.readFile(path)
-      if (text === null) return []
+      if (text === null) return flag(checked)
       const rendered = withRenderedFindings(text, findings)
       if (rendered !== text) await fs.replaceFile(path, rendered)
-      const flagged = unlistedFindings(text, findings)
-      if (flagged.length === 0) return []
-      // the flag goes to the server's log at once, as a review in tandem's goes to its log, and to the run's note; a hermes child's text may hold a key
-      const words = keyless(unlistedWords('The report', flagged), secrets)
-      log(`${noun} ${id}: ${words}`)
-      return [words]
+      return flag([...checked, ...unlistedFindings(text, findings)])
     } catch (error) {
       // an error from the filesystem names the path, which a hermes child may have put a key in
       log(`${noun} ${id}: cannot render the report's findings from its list: ${keyless(messageOf(error), secrets)}`)
-      return ['the report\'s ## Findings section could not be rendered from its findings list, so the report is as the review wrote it']
+      return [...flag(checked), 'the report\'s ## Findings section could not be rendered from its findings list, so the report is as the review wrote it']
+    }
+  }
+
+  // the lines of prose a single review's findings check flagged, from its record, when the record is readable and is of the report the result names: the check scanned the report as the run wrote it, before rendering removed any finding stated only in the old ## Findings section, so these reach the run's note though the report no longer holds them
+  const checkedIgnored = async (entry: Live, named: string | null): Promise<string[]> => {
+    if (named === null) return []
+    const text = await ownText(join(entry.dir, findingsCheckFile))
+    if (text === null) return []
+    try {
+      const record = JSON.parse(text) as Partial<FindingsCheckRecord>
+      if (record.schema !== findingsCheckSchema || record.report !== resolve(expandHome(named, home)) || !Array.isArray(record.ignored)) return []
+      return record.ignored.filter((line): line is string => typeof line === 'string').map((line) => line.length > 121 ? `${line.slice(0, 120)}…` : line)
+    } catch {
+      return []
     }
   }
 
@@ -3996,7 +4036,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       // read before Pit View renders the report itself, so the report is judged as the run left it
       // a result that names no report that exists fails as noReport, which says more
       if (single && reportExists === true) uncheckedPost = await postCheckProblem(parsed.value, entry, named)
-      if (renderable && reportExists === true && single) advisories.push(...await renderedReport(parsed.value, entry.id, named, secrets))
+      if (renderable && reportExists === true && single) advisories.push(...await renderedReport(parsed.value, entry.id, named, secrets, await checkedIgnored(entry, named)))
       // a sweep this server did not watch from its launch to its end has no snapshot to go by; a result whose rows carry report digests needs none
       finished = await finishedReport(parsed.value, entry.id, secrets, hermes, named, started as Partial<Session> | null, restarted || entry.child === null ? null : entry.reviewed, entry.models)
     }
@@ -4033,7 +4073,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (entry.stdinOpen && entry.child?.stdin != null) entry.child.stdin.end()
     entry.stdinOpen = false
     // the process has ended, so the run ends here even when the database refuses the write: whoever awaits it is woken and its slot is freed
-    const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: judgement.note ?? advisoryNote(advisories) ?? warnings.get(entry.id) ?? null, ...finished, ...resume, ...(conducted === null ? {} : { models: conducted }), finishedAt: now() }, `settled as ${judgement.status}`)
+    const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: withAdvisory(judgement.note, advisoryNote(advisories)) ?? warnings.get(entry.id) ?? null, ...finished, ...resume, ...(conducted === null ? {} : { models: conducted }), finishedAt: now() }, `settled as ${judgement.status}`)
     warnings.delete(entry.id)
     heldKeys.delete(entry.id)
     log(`${noun} ${run.id} (${run.command} ${run.args.join(' ')}) ${run.status}${run.note === null ? '' : `: ${run.note}`}`)

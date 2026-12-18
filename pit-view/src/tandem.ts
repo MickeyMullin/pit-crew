@@ -6,7 +6,7 @@ import { endGroup, runStep } from './conductor.ts'
 import type { AttemptEnd, AttemptRecord, AttemptWatch, Child, ChildExit, ConductorDeps, ConductorEvent, ConductorSettings, Judged, RunOutcome, StepRun } from './conductor.ts'
 import type { ModelEntry, ModelRunner } from './models.ts'
 import { namesInText, normalizeForScan } from './models.ts'
-import { isStructured, legacyFindings, structuredFindingsProblem, unlistedFindings, unlistedWords, withRenderedFindings } from './findings.ts'
+import { isStructured, listVerdict, legacyFindings, structuredFindingsProblem, unlistedFindings, unlistedWords, withRenderedFindings } from './findings.ts'
 import type { HeadingFinding, StructuredFinding } from './findings.ts'
 import { parseResult } from './launcher.ts'
 import type { NotPostedReason, Parsed, Posted, Priority, ReviewResult, StepName, StepState } from './launcher.ts'
@@ -61,7 +61,7 @@ export const draftFindings = legacyFindings
 const findingWords = (findings: readonly DraftFinding[]): string => findings.length === 0 ? 'none' : listWords(findings.map((found) => `${found.priority} "${found.summary}"`))
 
 // the verdict a list of findings gives: changesRequested with any P0, P1, or P2, clean otherwise
-export const verdictOf = (findings: readonly Pick<DraftFinding, 'priority'>[]): 'changesRequested' | 'clean' => findings.some((found) => rank(found.priority) <= rank('P2')) ? 'changesRequested' : 'clean'
+export const verdictOf = listVerdict
 
 // the consolidation record the consolidator writes into its own folder (consolidator/consolidation.json, the one folder of the run's that a sandboxed runner may write besides the reports folder): every finding any draft raised, with the reviewer slot that raised it, its original and final priority, what became of it in the report, what became of its advice, and for a finding dropped or lowered on code, the code that refutes it. Pit View checks it; it is never posted
 export type Disposition = 'kept' | 'merged' | 'dropped' | 'reranked'

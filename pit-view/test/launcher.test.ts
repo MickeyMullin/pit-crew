@@ -18,7 +18,7 @@ import {
   agentCell, childEnv, currentOffers, claudeInvocation, codexInvocation, codexNote, createLauncher, createReviewLine, defaultRun, descendantGroups, doneText, emptyStream, gitConfigEnv,
   emptySteps, fixOfferOf, foldStream, foldSteps, isHttpUrl, isTandemRun, judge, LaunchError, notOffered, parsePs, parseResult, parseStepEvent, procsFrom, remoteNamesRepo,
   modelLabels, noteKind, requestText, reviewFits, runners, runView, shellPath, startOptions, stepsOf, systemFs, updateRequest,
-  codexSandboxArgs,
+  codexSandboxArgs, advisoryNote, splitAdvisory, withAdvisory,
 } from '../src/launcher.ts'
 import type { Launcher, LaunchSpec, ReviewResult, RunResultJson, StartRequest, StepEvent } from '../src/launcher.ts'
 import { createPoller } from '../src/poller.ts'
@@ -1069,7 +1069,7 @@ test('an Update session started through the launcher is never a tandem: no --tan
 test('a scheduled tandem whose reviewer stops to ask settles as failed with the question as its reason, and the same stop in a manual tandem stays a stop to ask', async () => {
   const h = await harness()
   try {
-    const stop = reviewResult({ status: 'needsInput', question: 'The secondary failed: consolidate without it?', reviewed: null, verdict: null, findings: [], report: null })
+    const stop = reviewResult({ status: 'needsInput', question: 'The secondary failed: consolidate without it?', reviewed: null, verdict: null, findings: [], posted: null, notPostedReason: 'awaitingAnswer', report: null })
     const scheduled = request(106, { args: ['106', '--tandem', '--no-post'] })
     const queued = h.launcher.queueScheduled(scheduled, join(h.home, 'dev', 'orbit'), { tick: h.cache.createTick(scenario.repo).id, reason: 'new', headOid: 'f00dfacecafebeefdeadbeef0123456789abcdef', posting: false })
     const started = await h.launcher.startScheduled(queued.id, scheduled, { args: scheduled.args, posting: false }, async () => join(h.home, 'agents', 'worktrees', `run-${queued.id}`))
@@ -6037,7 +6037,7 @@ test('any other denial still fails the run as permissionDenied: a guarantee abou
     ['a review that names no report', [deniedPost], askedAboutIt({ report: null }), {}, true],
     ['a report that is not on disk', [deniedPost], askedAboutIt(), {}, false],
     ['a result that says it would never post', [deniedPost], askedAboutIt({ notPostedReason: 'noPost' }), {}, true],
-    ['a result that says the post landed', [deniedPost], reviewResult({ verdict: 'clean', findings: [] }), {}, true],
+    ['a result that says the post landed', [deniedPost], reviewResult({ verdict: 'clean', findings: [], posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-1' } }), {}, true],
   ]
   for (const [name, denials, result, start, reported] of cases) {
     const h = await harness()
@@ -7005,8 +7005,9 @@ test('a single review gets the findings check script in its folder, and a post i
   const edited = await posted(async (_child, reportFile) => writeFile(reportFile, `${await readFile(reportFile, 'utf8')}\nAn edit after the check.\n`))
   assert.deepEqual([edited.status, edited.note], ['failed', why('the report changed after the check passed')])
   // a result that lists other findings than the check passed
-  const other = await posted(async (child) => writeFile(join(child.runDir, 'result.json'), JSON.stringify(reviewResult({ findings: [] , verdict: 'clean' }))))
-  assert.deepEqual([other.status, other.note], ['failed', why('the check passed other findings than its result.json lists')])
+  const other = await posted(async (child) => writeFile(join(child.runDir, 'result.json'), JSON.stringify(reviewResult({ findings: [{ ...(reviewResult().findings as object[])[0], priority: 'P2' }] }))))
+  assert.equal(other.status, 'failed')
+  assert.ok(other.note?.startsWith(why('the check passed other findings than its result.json lists')), other.note ?? '')
 })
 
 test('a review in tandem gets no findings check script, since its parts never post their own text', async () => {
@@ -7018,4 +7019,46 @@ test('a review in tandem gets no findings check script, since its parts never po
   } finally {
     await h.cleanup()
   }
+})
+
+test('a review-pr verdict and the form of its post follow from its findings list: a clean verdict beside a listed P1, an approval with a P1, and a request for changes with none each fail as badResult', () => {
+  const base = { stopped: false, restarted: false, exit: { code: 0, signal: null, error: null }, reportExists: true, denials: [], lastEvent: null }
+  const judged = (patch: Record<string, unknown>) => judge({ ...base, parsed: parseResult(JSON.stringify(reviewResult(patch))) })
+  const url = 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-1'
+  assert.deepEqual([judged({ verdict: 'clean', posted: null, notPostedReason: 'noPost' }).status, judged({ verdict: 'clean', posted: null, notPostedReason: 'noPost' }).note], ['failed', 'badResult: its verdict is clean, but its findings list (P1) gives changesRequested'])
+  assert.equal(judged({ verdict: 'changesRequested', posted: { form: 'approve', url } }).note, 'badResult: it posted an approval, but its findings list (P1) requests changes')
+  assert.equal(judged({ verdict: 'clean', findings: [], posted: { form: 'requestChanges', url } }).note, 'badResult: it posted a request for changes, but its findings list (no findings) has no P0, P1, or P2')
+  // a P3 alone is clean, and a comment is a form either verdict may take
+  const p3 = [{ ...(reviewResult().findings as object[])[0], priority: 'P3' }]
+  assert.equal(judged({ verdict: 'clean', findings: p3, posted: { form: 'approve', url } }).status, 'done')
+  assert.equal(judged({ verdict: 'changesRequested', posted: { form: 'comment', url } }).status, 'done')
+  // a run that wrote no report has no verdict to compare
+  assert.equal(judged({ status: 'failed', verdict: null, findings: [], posted: null, notPostedReason: null, report: null, error: 'no PR' }).note, 'no PR')
+})
+
+test('the prose a single review\'s findings check flagged before the post reaches the run\'s note, though rendering removed it from the report', async () => {
+  const h = await harness()
+  try {
+    await h.report(106)
+    const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
+    // a finding stated only in the ## Findings section the run wrote, which the check's rendering replaces
+    await writeFile(reportFile, 'Reviewed commit: `x` @ `f00dfac`\n\n## Summary\n\n- **P1**\n  - Retry loop never backs off (src/retry.ts)\n\n## Findings\n\n**[P1] Retry loop never backs off**\n\nAs first written.\n\n**[P2] Data loss on retry**\n\nStated only here.\n')
+    const run = await settledWith(h, [], reviewResult())
+    assert.ok(!(await readFile(reportFile, 'utf8')).includes('Data loss on retry'))
+    assert.equal(run.status, 'done')
+    assert.equal(run.note, 'advisory: The report\'s prose appears to state a finding its findings list does not hold, which Pit View ignored: "**[P2] Data loss on retry**"')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a judgment\'s own note and the advisory are kept together, and each reader takes them apart again', () => {
+  const advisory = advisoryNote(['Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten'])
+  const joined = withAdvisory('unattendedStop: The record check found a problem', advisory)
+  assert.equal(joined, 'unattendedStop: The record check found a problem · advisory: Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten')
+  assert.deepEqual(splitAdvisory(joined), { note: 'unattendedStop: The record check found a problem', advisory: 'Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten' })
+  assert.deepEqual(splitAdvisory(advisory), { note: null, advisory: 'Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten' })
+  assert.deepEqual(splitAdvisory('noResult: no result.json'), { note: 'noResult: no result.json', advisory: null })
+  assert.equal(withAdvisory(null, advisory), advisory)
+  assert.equal(withAdvisory('noResult: x', null), 'noResult: x')
 })

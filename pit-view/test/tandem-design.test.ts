@@ -39,6 +39,9 @@ test('the design states structured findings: the required list, rendering, the p
   assert.match(section, /The check before a single run posts\*\* \(`src\/findingscheck\.ts`\)\. A single review posts its own report from inside its process, so Pit View checks the list before that post rather than after it\./)
   assert.match(section, /otherwise the run fails as `badResult` \(`it posted a report its findings check did not cover: \.\.\.`\), though its post landed/)
   assert.match(section, /judged before anything else reads the result, so a run whose post a permission check refused/)
+  assert.match(section, /The verdict and the form of a post follow from the list too \(`listVerdict`/)
+  assert.match(section, /The launcher carries `ignored` to the run's advisory when the run settles/)
+  assert.match(section, /keeps both: the judgment's note first, so its kind still leads, then ` · advisory: `/)
 })
 
 test('the design states that findings are advice, the four grounds for setting one aside, and that each one set aside is shown to the owner', async () => {

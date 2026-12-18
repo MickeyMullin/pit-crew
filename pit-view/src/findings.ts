@@ -35,6 +35,9 @@ export const structuredFindingsProblem = (findings: unknown): string | null => {
   return null
 }
 
+// the verdict a findings list gives, whatever a result or a report says: changesRequested with any P0, P1, or P2, clean otherwise. A review-pr run's verdict and the form it posts in follow from it (section 8 of DESIGN.md, Structured findings)
+export const listVerdict = (findings: readonly Pick<Finding, 'priority'>[]): 'changesRequested' | 'clean' => findings.some((found) => found.priority !== 'P3') ? 'changesRequested' : 'clean'
+
 export const isStructured = (findings: unknown): findings is StructuredFinding[] => structuredFindingsProblem(findings) === null
 
 // rendering

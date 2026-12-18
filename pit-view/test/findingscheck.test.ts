@@ -49,7 +49,7 @@ test('a passing check renders the report\'s Findings section from the list in pl
     const rendered = await readFile(f.report, 'utf8')
     assert.ok(rendered.includes('## Findings\n\n**[P1] Retry loop never backs off**\n\nThe retry loop sleeps a fixed second, so a failing call is retried at full rate.\n\n## Notes'), rendered)
     assert.deepEqual(checked.flagged, ['**[P2] Data loss on retry**'])
-    assert.deepEqual(JSON.parse(await readFile(join(f.runDir, 'findings-check.json'), 'utf8')), { schema: 'pit-view/findings-check@1', report: f.report, sha256: sha256Of(rendered), findings })
+    assert.deepEqual(JSON.parse(await readFile(join(f.runDir, 'findings-check.json'), 'utf8')), { schema: 'pit-view/findings-check@1', report: f.report, sha256: sha256Of(rendered), findings, verdict: 'changesRequested', ignored: ['**[P2] Data loss on retry**'] })
     // checking again changes nothing
     assert.ok((await checkFindingsBeforePost(f.runDir, f.report, f.dir)).ok)
     assert.equal(await readFile(f.report, 'utf8'), rendered)
@@ -69,7 +69,7 @@ test('the script the launcher writes runs the check with the given Node, quoting
     await assert.rejects(run('sh', [join(odd, 'check-findings.sh'), f.report]), (error: { code: number, stderr: string }) => error.code === 1 && /^findings check failed, so post nothing: there is no findings\.json/.test(error.stderr))
     await writeFile(join(odd, 'findings.json'), JSON.stringify(findings))
     const passed = await run('sh', [join(odd, 'check-findings.sh'), f.report])
-    assert.match(passed.stdout, /^ignored: this line appears to state a finding the list does not hold, and is not one of the review's findings: \*\*\[P2\] Data loss on retry\*\*\nfindings check passed: one finding\. Post /)
+    assert.match(passed.stdout, /^ignored: this line appears to state a finding the list does not hold, and is not one of the review's findings: \*\*\[P2\] Data loss on retry\*\*\nfindings check passed: one finding, verdict changesRequested, so the form of any post is request changes \(or comment, where review-pr\.md says to\); never approve\. Post /)
   } finally {
     await f.cleanup()
   }

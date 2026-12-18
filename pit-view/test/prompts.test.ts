@@ -614,6 +614,8 @@ test('emit-json requires a findings list on every result, and a review-pr entry 
   assert.match(emit, /then run `sh <run-dir>\/check-findings\.sh <report path>`/)
   assert.match(emit, /Any other exit: post nothing; fix the list as its message says and run it again\./)
   assert.match(emit, /Pit View fails a run that posted anything but the report and the list a passing check recorded\./)
+  assert.match(emit, /The verdict and the form follow from the list\.\*\* For `review-pr`, `verdict` is the one the list gives/)
+  assert.match(emit, /Pit View fails a run whose verdict, or whose landed post's form, is not the one its list gives\./)
   assert.match(emit, /A `result\.json` with no `findings` key is not: Pit View treats it as a failed run and tells the owner\./)
   const pr = await read('prompts/review/review-pr.md')
   assert.match(pr, /With `--emit-json`, the findings are data first\.\*\*/)

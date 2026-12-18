@@ -385,3 +385,9 @@ test('a run whose note is an advisory fires its usual kind, and the detail carri
   assert.equal(asked?.detail, 'Review · Needs your answer: Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten in #12 · Which base?')
   assert.ok(!(eventOf({ status: 'failed', note: 'noResult: no result.json' })?.detail ?? '').includes('advisory'))
 })
+
+test('a failed or stopped-to-ask run whose note also carries an advisory keeps it in the detail, ahead of the failure\'s own words', () => {
+  const failed = eventOf({ status: 'failed', note: 'unattendedStop: The record has 1 problem · advisory: Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten' })
+  assert.equal(failed?.kind, 'runFinished')
+  assert.match(failed?.detail ?? '', /^Review · .+: Set aside: Reviewer 2's P1 "Data loss", dismissed as out of date: the sync was rewritten · unattendedStop: The record has 1 problem$/)
+})

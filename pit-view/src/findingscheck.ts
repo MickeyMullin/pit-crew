@@ -5,17 +5,17 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expandHome } from './config.ts'
-import { structuredFindingsProblem, unlistedFindings, withRenderedFindings } from './findings.ts'
+import { listVerdict, structuredFindingsProblem, unlistedFindings, withRenderedFindings } from './findings.ts'
 import type { StructuredFinding } from './findings.ts'
 
-// the check a single review-pr run makes of its findings before any post (section 8 of DESIGN.md, Machine-readable call and response, Structured findings, The check before a single run posts): sh <run-dir>/check-findings.sh <report>, a script the launcher writes into the run's folder, runs node src/findingscheck.ts <run-dir> <report>. It reads the list the run wrote to findings.json, refuses one that is not structured, renders the report's ## Findings section from it in place, and records what it checked in findings-check.json: the report's path, the SHA-256 of the report as rendered, and the list. The run posts the report only after it passes, and the launcher fails a run that posted anything but the report and the list a passing check recorded
+// the check a single review-pr run makes of its findings before any post (section 8 of DESIGN.md, Machine-readable call and response, Structured findings, The check before a single run posts): sh <run-dir>/check-findings.sh <report>, a script the launcher writes into the run's folder, runs node src/findingscheck.ts <run-dir> <report>. It reads the list the run wrote to findings.json, refuses one that is not structured, renders the report's ## Findings section from it in place, and records what it checked in findings-check.json: the report's path, the SHA-256 of the report as rendered, the list, the verdict the list gives, which selects the form of the post, and each line of the report's prose, as the run wrote it, that appears to state a finding the list does not hold, which the launcher carries to the run's note since the rendering may have removed it. The run posts the report only after it passes, and the launcher fails a run that posted anything but the report and the list a passing check recorded
 
 export const findingsListFile = 'findings.json'
 export const findingsCheckFile = 'findings-check.json'
 export const findingsCheckScript = 'check-findings.sh'
 export const findingsCheckSchema = 'pit-view/findings-check@1'
 
-export type FindingsCheckRecord = { schema: typeof findingsCheckSchema, report: string, sha256: string, findings: StructuredFinding[] }
+export type FindingsCheckRecord = { schema: typeof findingsCheckSchema, report: string, sha256: string, findings: StructuredFinding[], verdict: 'changesRequested' | 'clean', ignored: string[] }
 
 export type FindingsCheck = { ok: true, record: FindingsCheckRecord, flagged: string[] } | { ok: false, problem: string }
 
@@ -60,9 +60,10 @@ export const checkFindingsBeforePost = async (runDir: string, report: string, ho
   if (text === null) return { ok: false, problem: `there is no report at ${path}: write the report first` }
   const rendered = withRenderedFindings(text, findings)
   if (rendered !== text) await replaceText(path, rendered)
-  const record: FindingsCheckRecord = { schema: findingsCheckSchema, report: path, sha256: sha256Of(rendered), findings }
+  const ignored = unlistedFindings(text, findings)
+  const record: FindingsCheckRecord = { schema: findingsCheckSchema, report: path, sha256: sha256Of(rendered), findings, verdict: listVerdict(findings), ignored }
   await writeFile(join(runDir, findingsCheckFile), `${JSON.stringify(record, null, 2)}\n`)
-  return { ok: true, record, flagged: unlistedFindings(text, findings) }
+  return { ok: true, record, flagged: ignored }
 }
 
 const main = async (): Promise<number> => {
@@ -77,7 +78,8 @@ const main = async (): Promise<number> => {
     return 1
   }
   for (const line of checked.flagged) console.log(`ignored: this line appears to state a finding the list does not hold, and is not one of the review's findings: ${line}`)
-  console.log(`findings check passed: ${checked.record.findings.length === 1 ? 'one finding' : `${checked.record.findings.length} findings`}. Post ${checked.record.report} as it now stands, unedited; run the check again after any change to the report or the list`)
+  const form = checked.record.verdict === 'changesRequested' ? 'request changes (or comment, where review-pr.md says to); never approve' : 'approve (or comment, where review-pr.md says to); never request changes'
+  console.log(`findings check passed: ${checked.record.findings.length === 1 ? 'one finding' : `${checked.record.findings.length} findings`}, verdict ${checked.record.verdict}, so the form of any post is ${form}. Post ${checked.record.report} as it now stands, unedited; run the check again after any change to the report or the list`)
   return 0
 }
 

@@ -2718,7 +2718,7 @@ test('Comment posts through gh pr comment, and Request Changes posts for a repor
   }
   const changes = await blockedHarness()
   try {
-    const { id, sha } = await storedRun(changes, { result: { verdict: 'changesRequested' } })
+    const { id, sha } = await storedRun(changes, { result: { verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'], file: 'src/retry.ts', line: 12, body: 'The retry loop sleeps a fixed second.' }] } })
     assert.deepEqual((await rowOf(changes, 106))?.agent?.storedOffer?.forms, ['requestChanges', 'comment'])
     assert.equal((await postIt(changes, id, storedBody(106, sha, sha, 'requestChanges'))).status, 200)
     assert.deepEqual(postsOf(changes.runner)[0]?.args.slice(0, -1), ['pr', 'review', '106', '--repo', scenario.repo, '--request-changes', '--body-file'])
@@ -2730,7 +2730,7 @@ test('Comment posts through gh pr comment, and Request Changes posts for a repor
 test('a form the stored report does not offer posts nothing: Approve for a change request, and anything but Comment for a Dependabot hold', async () => {
   const h = await blockedHarness()
   try {
-    const { id, sha } = await storedRun(h, { result: { verdict: 'changesRequested' } })
+    const { id, sha } = await storedRun(h, { result: { verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'], file: 'src/retry.ts', line: 12, body: 'The retry loop sleeps a fixed second.' }] } })
     const refused = await postIt(h, id, storedBody(106, sha, sha, 'approve'))
     assert.equal(refused.status, 409)
     assert.deepEqual(postsOf(h.runner), [])
@@ -3916,5 +3916,18 @@ test('a review in tandem whose conductor set findings aside or flagged prose set
     assert.equal(quiet.server.cache.getRun(id)?.note ?? null, null)
   } finally {
     await quiet.cleanup()
+  }
+})
+
+test('a scheduled review in tandem that sets findings aside and then stops for the owner fails with the stop and every finding set aside on its note', async () => {
+  const h = await blockedHarness({ bodies: [] })
+  try {
+    const sha = (await listed(106)).sha
+    const advisories = ['Set aside: Reviewer 2\'s P1 "Retry loop never backs off", dismissed as out of date: the loop was replaced in the commit after the review']
+    const { id } = await tandemRun(h, { scheduled: true, conductor: tandemConductor(sha, { advisories }), result: { status: 'needsInput', question: 'The consolidation record has 1 problem.', notPostedReason: null } })
+    assert.equal(h.server.cache.getRun(id)?.status, 'failed')
+    assert.equal(h.server.cache.getRun(id)?.note, `unattendedStop: The consolidation record has 1 problem. · advisory: ${advisories[0]}`)
+  } finally {
+    await h.cleanup()
   }
 })

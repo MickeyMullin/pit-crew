@@ -3,7 +3,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { QueueReason, Session, Tick, TickSkip, TickState } from './cache.ts'
 import type { Clock, Config } from './config.ts'
-import { advisoryPrefix, doneText } from './launcher.ts'
+import { doneText, splitAdvisory } from './launcher.ts'
 import type { RunModels } from './models.ts'
 import { iso } from './time.ts'
 
@@ -102,7 +102,10 @@ export const tickEntry = (tick: Pick<Tick, 'id' | 'repo' | 'startedAt'>, outcome
 }
 
 // a finished line's note: the Agent cell's words, and after them what the run's advisory note says, each finding the review set aside and prose that appears to state one its list leaves out, so the log shows it too (section 8 of DESIGN.md, Structured findings)
-const withAdvisory = (words: string, note: string | null): string => note?.startsWith(advisoryPrefix) === true ? `${words} · ${note.slice(advisoryPrefix.length)}` : words
+const withAdvisory = (words: string, note: string | null): string => {
+  const { advisory } = splitAdvisory(note)
+  return advisory === null ? words : `${words} · ${advisory}`
+}
 
 // what a scheduled run's or sweep's status says it did, or null for a queued row (the tick writes its queued line) and for anything the owner started
 export const sessionEntry = (kind: 'run' | 'sweep', session: Session & { number?: number, headOid?: string | null, models?: RunModels | null }): NewLogEntry | null => {

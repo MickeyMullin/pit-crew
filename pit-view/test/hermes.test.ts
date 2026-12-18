@@ -278,7 +278,7 @@ if (mode.startsWith('result')) {
   }
   const variant = mode.split(' ')[1]
   if (variant === 'error') Object.assign(base, { status: 'failed', report: null, error: 'the provider said: bad key ' + fakeKey + ' and ' + other })
-  if (variant === 'summary') base.findings = [{ priority: 'P2', summary: 'a finding that quotes ' + fakeKey + ' and ' + other, files: [], file: null, line: null, body: 'It quotes ' + fakeKey + ' in its body too.' }]
+  if (variant === 'summary') base.findings = [{ priority: 'P3', summary: 'a finding that quotes ' + fakeKey + ' and ' + other, files: [], file: null, line: null, body: 'It quotes ' + fakeKey + ' in its body too.' }]
   if (variant === 'nested') base.findings = [{ priority: 'P3', summary: 'plain', files: ['a.ts'], file: 'a.ts', line: 1, body: 'plain', evidence: { lines: [['x', fakeKey]], [other]: other }, [fakeKey]: 1 }]
   fs.writeFileSync(path.join(process.env.HOME, 'agents', 'output', 'PR-' + number + '.md'), 'Reviewed commit: feat/x @ f00dfac\\n')
   fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(base))
