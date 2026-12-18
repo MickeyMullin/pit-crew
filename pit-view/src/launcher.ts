@@ -11,7 +11,7 @@ import type { AgentSettings, Clock, Config, ExtraInstructions, RunnerName, RunRu
 import { ciStateOf, failingChecksOf, hasStandingChangeRequest, isBotLogin, isMine, markedStack, markedStackMembers, viewerReview } from './derive.ts'
 import type { CiReading } from './derive.ts'
 import type { Stack } from './derive.ts'
-import { fetchViewerLogin } from './github.ts'
+import { fetchViewerLogin, refusedByGitHubWords } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
 import { builtInRegistry, modelRunners, projectModels, resolveModels, roleFor, scanRegistry, slotShapeProblem, tandemPairProblem } from './models.ts'
 import type { ModelEntry, ModelRole, ModelSource, RecordedRole, RequestModels, RunModels } from './models.ts'
@@ -1549,6 +1549,8 @@ export type ReviewSummary = {
   posted: Posted | null
   notPostedReason: NotPostedReason | null
   report: string | null
+  // present on an auto-review whose own post GitHub refused (postRefused), so the drawer says the report was not posted rather than that the post may have landed
+  postRefused?: true
 }
 
 // the cell's summary of a fix's result.json: what the drawer shows without reading the file
@@ -1745,6 +1747,14 @@ const postNotes: Partial<Readonly<Record<NotPostedReason, string>>> = { ghFailed
 // a review that posted nothing because CI had not finished or the head moved, which leaves its report for the owner to post (section 10 of DESIGN.md, Posting, Which buttons show)
 export const notPostedForCiOrHead = (reason: NotPostedReason | null): boolean => reason === 'ciPending' || reason === 'headMoved'
 
+// whether a review result's ghFailed error shows GitHub answered and refused (an authentication or rate-limit failure, an HTTP 4xx, or a GraphQL error, never a network failure), read by the same rule the post guard takes its mark off by (refusedByGitHubWords). A timeout, a lost connection, a 5xx, unrecognized words, or no error leave the worker post's outcome unknown, since the worker's own post never carries Pit View's post mark
+const refusedGhFailed = (result: ReviewResult): boolean =>
+  result.notPostedReason === 'ghFailed' && result.posted === null && result.error !== null && refusedByGitHubWords(result.error)
+
+// an auto-review whose own post GitHub refused: it finished with a review that reads ghFailed, posted nothing, recorded an error that shows GitHub refused it, and has its post mark off, so no post from Pit View has begun on it (section 10 of DESIGN.md, Posting, A post GitHub refused). A run whose mark is on, or whose worker error does not show a refusal, has an unknown post fate and is not this
+export const postRefused = (run: Pick<Run, 'status' | 'origin' | 'result' | 'postAttemptedAt'>): boolean =>
+  run.status === 'done' && run.origin === 'auto' && run.postAttemptedAt === null && run.result?.schema === 'pit-crew/review-result@1' && refusedGhFailed(run.result)
+
 // the cell's text for a finished run, from section 8's mappings: a review's verdict and posted, a fix's push, an update's method
 export const doneText = (run: Pick<Run, 'status' | 'result' | 'note'> & { resolvedByHand?: boolean, origin?: Origin }, ownDraft: boolean): string => {
   if (run.status === 'stopped') return 'Stopped'
@@ -1840,7 +1850,7 @@ const relevancySummary = (result: RelevancyResult): RelevancySummary => ({
   upstream: result.upstream === null ? null : result.upstream.sha.slice(0, 7),
 })
 
-const agentResult = (result: RunResultJson | null): AgentResult | null => {
+const agentResult = (result: RunResultJson | null, refused = false): AgentResult | null => {
   if (result?.schema === 'pit-crew/fix-result@1') return fixSummary(result)
   if (result?.schema === 'pit-crew/fix-ci-result@1') return fixCiSummary(result)
   if (result?.schema === 'pit-crew/relevancy-result@1') return relevancySummary(result)
@@ -1855,6 +1865,7 @@ const agentResult = (result: RunResultJson | null): AgentResult | null => {
     posted: result.posted,
     notPostedReason: result.notPostedReason,
     report: result.report,
+    ...(refused ? { postRefused: true } : {}),
   }
 }
 
@@ -1938,7 +1949,7 @@ export const awaitsCheckedPost = (run: Run): boolean => {
   return post?.state === 'started' && post.note === handedNote
 }
 
-// what the post button would do for the stored report of an auto-review run that ran with --no-post, or that posted nothing because CI had not finished or the head moved (section 10, Posting); the server judges every click by this same function, against the cache as it is then
+// what the post button would do for the stored report of an auto-review run that ran with --no-post, that posted nothing because CI had not finished, the head moved, or the pre-post check refused the report, or whose own post GitHub refused (section 10, Posting); the server judges every click by this same function, against the cache as it is then
 export type StoredOffer = {
   runId: number
   // the report's recommendation first, then Comment; Comment alone when the recommendation is a comment
@@ -1985,7 +1996,7 @@ export const recommendedFormOf = (result: Pick<ReviewResult, 'verdict' | 'comman
   return result.recommendation !== null && result.recommendation !== 'approve' && viewerReview(pr, config)?.state === 'APPROVED' ? 'requestChanges' : 'comment'
 }
 
-// a stored report is offered only for an auto-review run of this PR that ran with --no-post, or that posted nothing because CI had not finished, the head moved, or the pre-post check refused the report, and finished with its report on record, on someone else's open PR, with no post begun and no decided review of the head by the viewer. Unlike a blocked post it is offered after the head has moved: the confirmation says so, and the post goes on the PR's head as it is. The run's own origin and flags decide whether it was one; its result only names what there is to post, and each thing it names is checked against the run and the config
+// a stored report is offered only for an auto-review run of this PR that ran with --no-post, that posted nothing because CI had not finished, the head moved, or the pre-post check refused the report, or whose own post GitHub refused (ghFailed with an error that shows the refusal, by the post guard's own rule, and no post from Pit View begun on it), and finished with its report on record, on someone else's open PR, with no post begun and no decided review of the head by the viewer. Unlike a blocked post it is offered after the head has moved: the confirmation says so, and the post goes on the PR's head as it is. The run's own origin and flags decide whether it was one; its result only names what there is to post, and each thing it names is checked against the run and the config
 export const storedOffer = (pr: RawOpenPr, config: Config, run: Run | undefined): StoredOffer | null => {
   if (run === undefined || run.status !== 'done' || run.origin !== 'auto' || !['review-pr', 'review-dependabot'].includes(run.command) || isMine(pr, config)) return null
   if (run.reportHash === null || run.postAttemptedAt !== null) return null
@@ -1993,7 +2004,8 @@ export const storedOffer = (pr: RawOpenPr, config: Config, run: Run | undefined)
   if (result?.schema !== 'pit-crew/review-result@1' || result.posted !== null || result.verdict === null) return null
   // noPost counts only on a run whose own flags carried --no-post; the reason alone never makes a report postable. reportRefused is offered so the owner can inspect the hit and post on a second click
   const told = result.notPostedReason === 'noPost' && run.args.includes('--no-post')
-  if (!told && !notPostedForCiOrHead(result.notPostedReason) && result.notPostedReason !== 'reportRefused') return null
+  // ghFailed counts only when its recorded error shows GitHub refused the post, and with the mark off, checked above: a post that timed out, lost its connection, met a 5xx, or recorded no error may have landed, and so may a post begun from Pit View that is not on record
+  if (!told && !notPostedForCiOrHead(result.notPostedReason) && result.notPostedReason !== 'reportRefused' && !refusedGhFailed(result)) return null
   const target = result.target
   if (run.repo !== config.repo || run.number !== pr.number || target === null || !('pr' in target) || target.pr !== run.number || target.repo.toLowerCase() !== config.repo.toLowerCase()) return null
   const report = prReportName(run.number)
@@ -2138,7 +2150,7 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
     commit: recordedCommit(run),
     finishedAt: run.finishedAt,
     text: covered && ended !== null ? `${from} · ${ended}` : ended,
-    result: agentResult(withPostFate(run).result),
+    result: agentResult(withPostFate(run).result, postRefused(run)),
     question: run.status === 'needsInput' ? run.result?.question ?? null : null,
     note: run.note,
     jumped: run.jumped,
@@ -2165,9 +2177,10 @@ const updateRefusalOf = (missing: MissingCommands): Pick<AgentCell, 'updateRefus
 
 // a run as the API serves it: the row, with its five step slots always present and whether it was a tandem review
 // a review in tandem's run in the drawer's list also carries its consolidation record, which the server reads from the report store; no other view of a run does
-export type RunView = Omit<Run, 'steps'> & { steps: StepSlot[], tandem: boolean, consolidation?: ConsolidationRecord | null }
+// postRefused is present on an auto-review whose own post GitHub refused (postRefused), decided here so the page never reads the error itself
+export type RunView = Omit<Run, 'steps'> & { steps: StepSlot[], tandem: boolean, consolidation?: ConsolidationRecord | null, postRefused?: true }
 
-export const runView = (run: Run): RunView => ({ ...withPostFate(run), steps: stepsOf(run), tandem: isTandemRun(run.args) })
+export const runView = (run: Run): RunView => ({ ...withPostFate(run), steps: stepsOf(run), tandem: isTandemRun(run.args), ...(postRefused(run) ? { postRefused: true } : {}) })
 
 // the runner's stream: read by event type, never by position, and never for progress or results
 
