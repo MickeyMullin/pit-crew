@@ -139,7 +139,8 @@ pit-view/
     intake.ts            intake and the register (section 16): the pit-view/intake@1 check, the numbering, the ranking and the ticket snapshot, and the reads
     intakeroutes.ts      the intake's routes, registered in server.ts by their table ids (section 16, Routes)
     decisions.ts         the decision model (section 18): the Decisions API client, each decision point's typed question, and the gate every decision point goes through
-    decisionlog.ts       the decision model's settings in effect, the plan a run carries, its log in the work store, and GET /api/decisions (section 18)
+    decisionlog.ts       the decision model's settings in effect, the plan a run carries, its log in the work store, the server's gate, and GET and POST /api/decisions (section 18)
+    endofrun.ts          the end-of-run decision point around the launcher's judge (section 18)
     inbox.ts             the inbox folder: one pass that claims each batch file into processing/, imports it, and moves it to done/ or failed/ (section 16, The inbox folder)
     derive.ts            every rule in section 5, pure functions
     workflows.ts         the Actions section's GitHub side: the read-only REST calls for the configured workflows' runs, the cached snapshot's shape and format version, and the check a cached snapshot passes before it is read
@@ -2060,7 +2061,7 @@ Every request gets the `Host` check and, through the proxy, the viewer's session
 - A bearer token never stands in for the viewer's session through the proxy: a proxied request needs the session whether or not it carries one. Nor does a session stand in for a token: a proxied request with a valid session and a bearer token is judged by the token as on loopback, so a known read token reads, an unknown one is 401, and a route that takes no token refuses it with 403, though the session alone would have passed.
 - A page in another site cannot use a token it does not hold, and one that holds a token still cannot send it from a browser: `Authorization` makes the request need a CORS preflight, and the server answers no `OPTIONS`.
 
-In this build the entries with `bearer: 'read'` are the reads under `/api/` (the event stream included) and the two routes below. The only writes with `bearer: 'write'` are the intake's two, `POST /api/intake/batches` and `PATCH /api/register/{number}` (section 16), which write to the work store alone; every other write is `bearer: 'none'` and stays the page's. The static fallback is `bearer: 'none'` too, though it is a read: every page carries this start's page token, so a page served to a bearer token would hand it every page-only write, merges included. A later task opens a route to write tokens by setting its `bearer` to `write` in the table, which the table's rules refuse on any route with `writesGithub`; the mechanism is tested on a route the test server alone adds (`extraRoutes` in `ServerOptions`, which nothing but a test sets).
+In this build the entries with `bearer: 'read'` are the reads under `/api/` (the event stream included) and the two routes below. The only writes with `bearer: 'write'` are the intake's two, `POST /api/intake/batches` and `PATCH /api/register/{number}` (section 16), and the decision model's `POST /api/decisions/{point}` (section 18), which write to the work store alone; every other write is `bearer: 'none'` and stays the page's. The static fallback is `bearer: 'none'` too, though it is a read: every page carries this start's page token, so a page served to a bearer token would hand it every page-only write, merges included. A later task opens a route to write tokens by setting its `bearer` to `write` in the table, which the table's rules refuse on any route with `writesGithub`; the mechanism is tested on a route the test server alone adds (`extraRoutes` in `ServerOptions`, which nothing but a test sets).
 
 ### The audit
 
@@ -2085,6 +2086,7 @@ A route writes to GitHub when it, or anything it starts, can write there: a merg
 | `POST /auth/sign-out` | No | Ends the sessions; asks GitHub nothing. |
 | `POST /api/intake/batches` | No | Writes intake batches, register lines, and tickets to the work store. |
 | `PATCH /api/register/{number}` | No | Writes one register line's dismissal or status to the work store. |
+| `POST /api/decisions/{point}` | No | Asks the decision model (OpenRouter) one build sizing or PR link question and records it in the work store (section 18). |
 
 `GET /auth/callback` is a `GET` that is a write (it makes a session) and asks GitHub for a token and a login, writing nothing there.
 
@@ -2117,12 +2119,20 @@ The conductor has a few places where it must classify something no rule can read
 
 | Point | Question | Type | Existing check | In this build |
 | --- | --- | --- | --- | --- |
-| `stallCheck` | Is this stalled run working, stuck, or asking for something? | choice: `working`, `stuck`, `asking` | The Haiku status check (section 8, Launching runs, Tandem) | Wired: a review in tandem's stall check goes through the gate. |
-| `endOfRun` | Did the session finish, or is its last message a question for the owner? | noul, read as `asking` or `finished` | None yet | The question is defined (`endOfRunQuestion`); the fix and build jobs that end sessions with a last message to classify call the gate when they are built. |
-| `buildSize` | With no `suggestedModel` on the task, is this small, medium, or large? | choice: `small`, `medium`, `large` | None yet | The question is defined (`buildSizeQuestion`); the Build job calls the gate when it is built. |
-| `prLink` | Which of these work items does this PR belong to, or neither? | choice: one key per candidate (`item<id>`), and `neither` | None yet | The question is defined (`prLinkQuestion`); auto-linking calls the gate when it is built. |
+| `stallCheck` | Is this stalled run working, stuck, or asking for something? | choice: `working`, `stuck`, `asking` | The Haiku status check (section 8, Launching runs, Tandem) | A review in tandem's stall check, in the conductor process. |
+| `endOfRun` | Did the session finish, or is its last message a question for the owner? | noul, read as `asking` (true) or `finished` (false) | The launcher's judge, from `result.json`'s own status: `needsInput` is asking, `done` is finished | Every run and sweep that settles judged `done` or `needsInput` from a result, in the server (`src/endofrun.ts`). |
+| `buildSize` | With no `suggestedModel` on the task, is this small, medium, or large? | choice: `small`, `medium`, `large` | The caller's own sizing, or none | `POST /api/decisions/{point}` with `buildSize`, for whoever sizes a build: today a caller outside Pit View, and the Build job when it is built. |
+| `prLink` | Which of these work items does this PR belong to, or neither? | choice: one key per candidate (`item<id>`), and `neither`; answered as the id or `neither` | The caller's own match, or none | `POST /api/decisions/{point}` with `prLink`, for whoever links a PR: today a caller outside Pit View, and auto-linking when it is built. |
 
-`src/decisions.ts` holds each question. A later decision point passes its question, its state, its existing check, and two small functions (how to read the existing check's answer as one of the question's labels, and how to make its own answer from the model's) to the one gate, `makeDecider`, and gets the same behavior as the stall check.
+`src/decisions.ts` holds each question. Every point goes through the one gate, `makeDecider`, handing it its question, its state, its existing check, and two small functions: how to read the existing check's answer as one of the question's labels, and how to make its own answer from the model's. The conductor builds its gate from the run's plan (below); the server builds one (`storeDecider` in `src/decisionlog.ts`) from the settings as they stand at each call, which both launchers and the route ask through, and which is no gate at all while no model is set.
+
+### The end of a run
+
+When a run or a sweep settles, and the judge (section 8, Launching runs) reads its `result.json` as `done` or `needsInput`, the end-of-run point asks the gate. Its state is the end of the run's output, read after the logs are cleared of every key: the last 3,000 characters of `stream.jsonl` and the last 1,000 of `stderr.log`. In shadow the run settles exactly as judged, and the model's reading is recorded beside it. With shadow off, a confident reading that agrees changes nothing; a confident reading that differs sets the result's status to the model's reading and judges it again, so every other rule of the judge still applies: a review read as finished must still have its report, and a scheduled tandem read as asking still fails as an unattended stop. A run read as asking gets the question `The decision model read the end of this session as a question for you (confidence 0.95); its last output is in the run's log.` A run that failed, was stopped, or left no result is never asked about. A gate that fails leaves the judgement as it was, with a line in the server log. In shadow the settle waits for the model's answer, which is bounded by the client's 20-second timeout.
+
+### Build sizing and an ambiguous PR link
+
+Nothing inside Pit View sizes a build or links a PR to a work item yet; the orchestrator does today, and the Build job and auto-linking will. So these two points are asked through `POST /api/decisions/{point}`, `point` being `buildSize` or `prLink` (any other is 404). The caller's own answer stands in for the existing check. The body is `{ "subject", "state", "existing" }`, and for `prLink` also `"candidates": [ { "id", "title" } ]`, 1 to 20 work items with distinct positive ids. `subject` is one line of at most 200 characters, `state` is the text the model reads (at most 100,000 characters), and `existing` is the caller's answer (`small`, `medium`, or `large`; a candidate's id or `neither`) or `null` for none. The answer is `{ "point", "answer", "used": "model" | "existing", "confidence" }`: with no model set it is the caller's own answer, with nothing asked or recorded; in shadow it is the caller's answer, with the model's recorded beside it; with shadow off it is the model's at or above the confidence, and the caller's otherwise, which may be `null`. A bad body is 400, naming the field and never its value. The route is a local write (it records into the work store and sends the state to OpenRouter) that never writes to GitHub, so a write token may call it, and the page with its token and Origin (section 17).
 
 ### Settings
 
@@ -2148,12 +2158,12 @@ The conductor runs in a process of its own, so a review in tandem's `plan.json` 
 
 ### The log
 
-Every question asked is a row of `decisions` in `work.sqlite` (section 13, Storage; version 3): when, which point, the subject (the PR and the part, such as `<repo>#101 Reviewer 2`, never output a run wrote), the model, the mode, the model's answer, confidence, or error, the existing check's answer, which was used, the answer used, and whether the two agreed (null when only one answered). The conductor process writes it through a connection of its own, opened for each record and closed after.
+Every question asked, at any point, is a row of `decisions` in `work.sqlite` (section 13, Storage; version 3): when, which point, the subject (the PR and the part, such as `<repo>#101 Reviewer 2`, never output a run wrote), the model, the mode, the model's answer, confidence, or error, the existing check's answer, which was used, the answer used, and whether the two agreed (null when only one answered). The server writes the end-of-run and route records through its open store; the conductor process writes a stall check's through a connection of its own, opened for each record and closed after.
 
-`GET /api/decisions` (a read; any bearer token, or the page) answers `{ "settings": { "model", "confidence", "shadow" }, "decisions": [...] }`, newest first. The query takes `limit` (1 to 500, default 100), `point` (one of the four), and `disagreed=true` for the disagreements alone. It answers 400 for a bad query and 503 when the work store is not open. Each disagreement is also a `conductor: decision: ...` line in the run folder's `stream.jsonl`.
+`GET /api/decisions` (a read; any bearer token, or the page) answers `{ "settings": { "model", "confidence", "shadow" }, "decisions": [...] }`, newest first. The query takes `limit` (1 to 500, default 100), `point` (one of the four), and `disagreed=true` for the disagreements alone. It answers 400 for a bad query and 503 when the work store is not open. Each disagreement is also a log line: `conductor: decision: ...` in the run folder's `stream.jsonl` for a stall check, and `decision: ...` in the server log for the other points.
 
 ### Not in this build
 
 - A Settings control for the decision model and its two settings, and a page that shows the log. The setting is edited in `config.json` and the log is read through `GET /api/decisions`.
-- The end-of-run, build sizing, and PR link points have their questions but no caller, since the jobs that would ask them do not exist yet.
-- Pruning the log. A row is a few hundred bytes, and one is written only when a stall check runs.
+- Pit View's own Build job and auto-linking, which do not exist yet; until they do, build sizing and PR links are asked through the route by whoever makes those decisions.
+- Pruning the log. A row is a few hundred bytes, written only while a decision model is set: one per stall check, per run that ends with a result, and per question asked through the route.

@@ -10,6 +10,8 @@ import type { Config } from '../src/config.ts'
 import { decisionHandlers, decisionPlanOf, decisionSettingsOf, listDecisions, recordDecision, recordInStore } from '../src/decisionlog.ts'
 import { buildSizeQuestion, decisionClient, decisionsEndpoint, endOfRunQuestion, makeDecider, prLinkQuestion, readAnswer, stallQuestion } from '../src/decisions.ts'
 import type { Ask, AskResult, DecideInput, DecisionRecord, DecisionSettings } from '../src/decisions.ts'
+import { asksEndOfRun, decideEndOfRun } from '../src/endofrun.ts'
+import type { Judgement, RunResultJson } from '../src/launcher.ts'
 import { modelsSaveProblem, projectModels } from '../src/models.ts'
 import { openWorkStore } from '../src/workstore.ts'
 import { toModelsForm } from '../public/models-form.ts'
@@ -265,14 +267,14 @@ test('GET /api/decisions answers the settings and the log, refuses a bad query, 
     const call = (handlers: ReturnType<typeof decisionHandlers>, query: string): void => {
       void handlers.decisions({} as never, {} as never, new URL(`http://localhost/api/decisions${query}`), [] as unknown as RegExpExecArray, { signedIn: null, actor: { kind: 'page' } })
     }
-    const open = decisionHandlers({ db: () => store.db, settings, json })
+    const open = decisionHandlers({ db: () => store.db, settings, decider: () => undefined, readJson: async () => ({}), json })
     call(open, '?disagreed=true')
     assert.deepEqual(answers.pop(), { status: 200, body: { settings: settings(), decisions: [entry({})] } })
     for (const [query, error] of [['?limit=0', 'limit must be a whole number from 1 to 500'], ['?point=elsewhere', 'point must be one of stallCheck, endOfRun, buildSize, prLink'], ['?disagreed=maybe', 'disagreed must be true or false']]) {
       call(open, query!)
       assert.deepEqual(answers.pop(), { status: 400, body: { error } })
     }
-    call(decisionHandlers({ db: () => null, settings, json }), '')
+    call(decisionHandlers({ db: () => null, settings, decider: () => undefined, readJson: async () => ({}), json }), '')
     assert.deepEqual(answers.pop(), { status: 503, body: { error: "the work store is not open; the server's log says why" } })
   } finally {
     store.close()
@@ -307,4 +309,28 @@ test('the conductor builds no gate for a plan without a decision model, and one 
   } finally {
     await cleanup()
   }
+})
+
+// the end-of-run point's wrapper around the judge
+
+test('the end-of-run point asks only about a run judged done or needsInput from a result, and a used answer that differs judges the result again on the model\'s reading', async () => {
+  const result = { schema: 'pit-crew/review-result@1', command: 'review-pr', status: 'needsInput', question: 'Which base should this go to?' } as unknown as RunResultJson
+  const waiting: Judgement = { status: 'needsInput', note: null, result }
+  assert.equal(asksEndOfRun(waiting), true)
+  assert.equal(asksEndOfRun({ status: 'failed', note: 'noResult', result: null }), false)
+  assert.equal(asksEndOfRun({ status: 'failed', note: 'boom', result }), false)
+  assert.equal(asksEndOfRun({ status: 'done', note: null, result: null }), false)
+  const live = (answer: AskResult) => makeDecider({ settings: { model: 'invented/decider', confidence: 0.85, shadow: false }, ask: async () => answer, record: () => {}, clock })
+  const rejudged: RunResultJson[] = []
+  const rejudge = (value: RunResultJson): Judgement => {
+    rejudged.push(value)
+    return { status: value.status === 'done' ? 'done' : 'needsInput', note: null, result: value }
+  }
+  const finished = await decideEndOfRun({ decide: live({ ok: true, answer: 'finished', confidence: 0.9 }), subject: 'octo-example/orbit#7 review-pr run 3', tail: '', judgement: waiting, rejudge })
+  assert.equal(finished.status, 'done')
+  assert.deepEqual([rejudged[0]?.status, rejudged[0]?.question], ['done', null])
+  // an answer that agrees with the judge leaves the judgement as it was, unjudged again
+  const same = await decideEndOfRun({ decide: live({ ok: true, answer: 'asking', confidence: 0.9 }), subject: 'x', tail: 'tail', judgement: waiting, rejudge })
+  assert.equal(same, waiting)
+  assert.equal(rejudged.length, 1)
 })

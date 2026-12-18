@@ -25,6 +25,8 @@ import type { ReportInfo } from './reports.ts'
 import { conductorSettingsOf } from './tandem.ts'
 import type { ConductorRecord, ConsolidationRecord, Reuse, TandemPlan } from './tandem.ts'
 import { decisionPlanOf } from './decisionlog.ts'
+import type { Decider } from './decisions.ts'
+import { asksEndOfRun, decideEndOfRun } from './endofrun.ts'
 import { tandemPlan } from './tandemplan.ts'
 import type { PlanEntry } from './tandemplan.ts'
 import { iso } from './time.ts'
@@ -3160,6 +3162,8 @@ export type LauncherOptions<T extends Session = Run> = {
   log?: (line: string) => void
   // the file Pit View's OpenRouter key is in (section 8 of DESIGN.md, The OpenRouter key); only read, to warn when it differs from the profile's copy and to take the key out of a stderr tail
   openRouterKeyFile?: string
+  // the decision model's gate as the settings stand now (section 18 of DESIGN.md), asked at the end of every run that ended with a result; undefined, or left out, while no decision model is set, and the run is judged exactly as before
+  decide?: () => Decider | undefined
   // the Claude commands not installed now, read again at every call (src/commands.ts); none when left out
   missingCommands?: () => MissingCommands
   // an earlier run's session file, where it is and how many bytes it holds, or null when it cannot be found (src/sessionfiles.ts). None is ever found when left out, so a launcher a test makes never reads a real session
@@ -3805,7 +3809,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
     const lastEvent = await hermesTail(entry, parsed, secrets)
     await clearLogs(entry, secrets)
-    const judgement = judge({
+    const judgeInput: JudgeInput = {
       stopped: entry.stopping,
       restarted,
       exit,
@@ -3816,7 +3820,19 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       mayPost: started?.command !== undefined && started.args !== undefined && mayPost(started.command, started.args),
       unattended: started?.origin === 'auto' && started.args !== undefined && isTandemRun(started.args),
       lastEvent,
-    })
+    }
+    let judgement = judge(judgeInput)
+    // the end-of-run decision point (section 18 of DESIGN.md): with a decision model set, a run judged done or needsInput from its result is also read by the model, from the end of its output, after its logs are cleared of every key. In shadow its answer is only recorded; otherwise a confident answer that differs judges the run again on the model's reading. A gate that fails leaves the judgement as it was
+    const decide = asksEndOfRun(judgement) ? options.decide?.() : undefined
+    if (decide !== undefined) {
+      const tail = ((await ownText(join(entry.dir, 'stream.jsonl'))) ?? '').slice(-3000) + ((await ownText(join(entry.dir, 'stderr.log'))) ?? '').slice(-1000)
+      const subject = `${started?.repo ?? entry.row.repo}${started?.number === undefined ? '' : `#${started.number}`} ${started?.command ?? entry.row.command} ${noun} ${entry.id}`
+      const judged = judgement
+      judgement = await decideEndOfRun({ decide, subject, tail, judgement: judged, rejudge: (value) => judge({ ...judgeInput, parsed: { ok: true, value } }) }).catch((error: unknown) => {
+        log(`${noun} ${entry.id}: the decision model's end-of-run check failed, so its judgement stands: ${messageOf(error)}`)
+        return judged
+      })
+    }
     // a review in tandem records each role as it ended, on its row and in request.json
     const conducted = store.schema === null && store.recordsModels && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args) ? await conductedModels(entry) : null
     if (conducted !== null) {
