@@ -26,6 +26,11 @@ const tableColumns: Record<string, string[]> = {
   tickets: ['key', 'summary', 'status', 'status_category', 'assignee', 'parent_key', 'url', 'updated', 'fetched_at', 'source'],
 }
 
+// the tables later versions add, with the version that adds each
+const laterColumns: Record<string, string[]> = {
+  usage_readings: ['id', 'provider', 'window', 'used_pct', 'resets_at', 'read_at', 'seen_at', 'source', 'used_usd', 'limit_usd'],
+}
+
 // invented rows, two per table
 const invented = [
   `INSERT INTO work_items VALUES (11, 'octo-example/orbit', 'Invented item one', 'ABC-1', 'open', 'task', NULL, 1, '[]', '${at}', '${at}'), (12, 'octo-example/orbit', 'Invented item two', NULL, 'open', 'task', 11, 0, '[11]', '${at}', '${at}')`,
@@ -53,7 +58,12 @@ const addedColumns: Record<string, string[]> = {
   register: ['group_name', 'detail', 'weeks', 'tickets', 'prs', 'dismissed_why', 'dismissed_by'],
   intake_batches: ['result'],
 }
-const currentColumns: Record<string, string[]> = Object.fromEntries(Object.entries(tableColumns).map(([table, columns]) => [table, [...columns, ...addedColumns[table] ?? []]]))
+// the tables a later version's migration added: version 3's decision log and version 4's usage readings
+const addedTables: Record<string, string[]> = {
+  decisions: ['id', 'at', 'point', 'subject', 'model', 'mode', 'model_answer', 'model_confidence', 'model_error', 'existing_answer', 'used', 'answer', 'agreed'],
+  ...laterColumns,
+}
+const currentColumns: Record<string, string[]> = { ...Object.fromEntries(Object.entries(tableColumns).map(([table, columns]) => [table, [...columns, ...addedColumns[table] ?? []]])), ...addedTables }
 
 // a version 1 store holding the invented rows, so the migration mechanism is shown from version 1 whatever the code's version
 const seed = (dir: string): void => {
@@ -89,30 +99,35 @@ const workFiles = (dir: string): string[] => readdirSync(dir).filter((name) => n
 
 const addColumn: Migration = { from: 1, to: 2, sql: 'ALTER TABLE register ADD COLUMN invented_extra TEXT; CREATE TABLE invented_new (id INTEGER PRIMARY KEY); CREATE INDEX invented_index ON register (status)' }
 
-test('a new store is version 2 with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
+test('a new store is at the current version with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
   const store = openWorkStore({ stateDir: dir })
-  assert.equal(schemaVersion, 2)
+  assert.equal(schemaVersion, 4)
   assert.equal(store.path, join(dir, 'work.sqlite'))
-  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 2)
+  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 4)
   const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
-  assert.deepEqual(names, Object.keys(tableColumns).sort())
+  assert.deepEqual(names, Object.keys(currentColumns).sort())
   for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
   assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'today_batch\'').get() !== undefined)
+  assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'decisions_point\'').get() !== undefined)
   store.close()
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
 }))
 
-test('the intake migration takes a version 1 store to version 2: every row kept, the new columns empty, and a version 1 backup first', () => withDir((dir) => {
+test('the intake, decision log, and usage migrations take a version 1 store to version 4: every row kept, the new columns empty, and a backup before each step', () => withDir((dir) => {
   seed(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 2)
+  assert.equal(userVersion(path), 4)
   assert.deepEqual(dump(path), before)
   assert.equal(userVersion(`${path}.pre-v1.bak`), 1)
+  assert.equal(userVersion(`${path}.pre-v2.bak`), 2)
+  assert.equal(userVersion(`${path}.pre-v3.bak`), 3)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM decisions').get()?.n)), 0)
   for (const [table, columns] of Object.entries(addedColumns)) {
     for (const row of raw(path, (db) => db.prepare(`SELECT ${columns.join(', ')} FROM ${table}`).all())) assert.ok(Object.values(row).every((value) => value === null), table)
   }
+  assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(usage_readings)').all().map((column) => String(column.name))), laterColumns.usage_readings)
 }))
 
 test('the planned unique constraints refuse a second row', () => withDir((dir) => {

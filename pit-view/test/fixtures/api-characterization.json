@@ -207,12 +207,11 @@
                 "args": [
                   "octo-example/orbit",
                   "--parallel",
-                  "1",
-                  "--no-post"
+                  "1"
                 ],
                 "posts": {
-                  "kind": "nothing",
-                  "text": "Posts nothing; writes the report only, since an agy run is review only."
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
                 }
               }
             },
@@ -1286,12 +1285,11 @@
                 "args": [
                   "octo-example/orbit",
                   "--parallel",
-                  "1",
-                  "--no-post"
+                  "1"
                 ],
                 "posts": {
-                  "kind": "nothing",
-                  "text": "Posts nothing; writes the report only, since an agy run is review only."
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
                 }
               }
             },
@@ -1512,7 +1510,7 @@
       "content-type": "application/json; charset=utf-8"
     },
     "body": {
-      "error": "repo is required and must be a string; send { \"kind\": \"default\" | \"tandem\" | \"stack\" | \"relevancy\" | \"fix\", \"runner\": \"claude\" | \"codex\" | \"hermes\" | \"agy\", \"model\": \"a registry id of that runner\", \"repo\": \"owner/name\", \"viewer\": \"login\", \"checkComments\": true | false, \"standingInstructions\": \"the standing instructions the confirmation showed\", \"extraInstructions\": \"special instructions\", \"jump\": true | false, \"freshSession\": true | false, \"fixPrompt\": { \"runId\": 12, \"text\": \"the relevancy check's prompt\" }, \"retryOf\": 12, \"secondary\": { \"runner\": \"claude\" | \"codex\" | \"hermes\" | \"agy\", \"model\": \"a registry id of that runner\" } }"
+      "error": "repo is required and must be a string; send { \"kind\": \"default\" | \"tandem\" | \"stack\" | \"relevancy\" | \"fix\" | \"fixCi\", \"runner\": \"claude\" | \"codex\" | \"hermes\" | \"agy\", \"model\": \"a registry id of that runner\", \"repo\": \"owner/name\", \"viewer\": \"login\", \"checkComments\": true | false, \"standingInstructions\": \"the standing instructions the confirmation showed\", \"extraInstructions\": \"special instructions\", \"jump\": true | false, \"freshSession\": true | false, \"fixPrompt\": { \"runId\": 12, \"text\": \"the relevancy check's prompt\" }, \"retryOf\": 12, \"secondary\": { \"runner\": \"claude\" | \"codex\" | \"hermes\" | \"agy\", \"model\": \"a registry id of that runner\" } }"
     }
   },
   "page GET /api/prs/101/runs": {
@@ -2365,12 +2363,11 @@
                 "args": [
                   "octo-example/orbit",
                   "--parallel",
-                  "1",
-                  "--no-post"
+                  "1"
                 ],
                 "posts": {
-                  "kind": "nothing",
-                  "text": "Posts nothing; writes the report only, since an agy run is review only."
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
                 }
               }
             },

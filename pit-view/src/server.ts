@@ -34,7 +34,7 @@ import type { RawClosedPr, Runner, WriteLimits } from './github.ts'
 import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
 import type { ClosedAnswer } from './derive.ts'
 import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
-import { childEnv, chooseStartModel, chooseTandemSecondary, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
+import { awaitsCheckedPost, childEnv, chooseStartModel, chooseTandemSecondary, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, resolveP3Request, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
 import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, SessionFile, Spawn, SecondaryChoice, StartChoice, StartKind } from './launcher.ts'
 import { modelsSaveProblem, modelsView, resolveModels } from './models.ts'
 import { hermesUnread, keyStatus, openRouterFileName, profileEnvPath, readHermesState, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
@@ -55,11 +55,16 @@ import { clearCookie, createSignIn, githubEndpoints, loopbackNames, openLoopback
 import type { OAuthEndpoints } from './signin.ts'
 import { createSweepMemory, sweepRequest, sweepView } from './sweeps.ts'
 import type { SweepMemory } from './sweeps.ts'
+import { readCheckedCopy, systemTandemFs } from './tandem.ts'
 import { createTokenStore, tokensFileName } from './tokens.ts'
+import { createUsageMonitor, createUsageStore, systemUsageReaders, unavailableUsageView } from './usage.ts'
+import type { Provider, Reader, UsageMonitor } from './usage.ts'
 import { importInbox, inboxDir } from './inbox.ts'
 import { openIntake } from './intake.ts'
 import type { Intake } from './intake.ts'
 import { intakeHandlers } from './intakeroutes.ts'
+import { decisionHandlers, decisionSettingsOf, openRouterKeyReader, storeDecider } from './decisionlog.ts'
+import { haikuCheck } from './decisioncheck.ts'
 import { openWorkStore } from './workstore.ts'
 import type { WorkStore } from './workstore.ts'
 import type { Run, Session, Sweep } from './cache.ts'
@@ -145,6 +150,12 @@ export type ServerOptions = {
   releaseLogPath?: string
   // routes a test adds after the real table, with their handlers, to show the bearer rules on a route no real entry has yet; never set outside tests
   extraRoutes?: readonly ExtraRoute[]
+  // the usage meters' readers (section 19 of DESIGN.md); main sets the real four, and a server given none reads nothing, so no test runs agy or calls OpenRouter
+  usageReaders?: Partial<Record<Provider, Reader>>
+  // what the decision model's requests go through (section 18 of DESIGN.md); the global fetch when left out, which only a test replaces
+  decisionFetch?: typeof fetch
+  // the claude command the existing Haiku check of end-of-run, build sizing, and PR link decisions runs through (src/decisioncheck.ts); the real claude when left out, which only a test replaces
+  checkRunner?: Runner
 }
 
 export type PitServer = {
@@ -169,6 +180,8 @@ export type PitServer = {
   intake: Intake | null
   // the token this start injected into its pages
   token: string
+  // the usage meters (section 18 of DESIGN.md); null when the work store could not be opened
+  usage: UsageMonitor | null
   // closes the streams, fails a running cycle, stops watching runs (which keep going), stops
   // listening and closes the cache
   close: () => Promise<void>
@@ -507,14 +520,18 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     server.close()
     throw error
   }
-  // the durable work store beside the cache (section 13 of DESIGN.md). A store that cannot be opened (a later version, or not a work store) is logged and left as it is; the PR page works without it, and the intake's routes say it is not open
+  // the durable work store beside the cache (section 13 of DESIGN.md). A store that cannot be opened (a later version, or not a work store) is logged and left as it is; the PR page works without it, the intake's routes say it is not open, and the usage meters are off with that reason
   let workStore: WorkStore | null = null
   let intake: Intake | null = null
+  let usage: UsageMonitor | null = null
+  let usageOff = ''
   try {
     workStore = openWorkStore({ stateDir: options.stateDir })
     intake = openIntake({ db: workStore.db, clock })
   } catch (error) {
-    log(`work store: cannot open it: ${messageOf(error)}`)
+    const reason = messageOf(error)
+    usageOff = `the work store cannot be opened: ${reason}`
+    log(`work store: cannot open it: ${reason}`)
   }
   // the inbox folder, imported at server start and at the start of every refresh cycle; one pass at a time, and a failure is logged and stops nothing
   let inboxPass: Promise<void> | null = null
@@ -532,6 +549,15 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const autoLog = options.autoReviewLog === false ? null : openAutoReviewLog({ db: cache.db, clock })
   // what reached the notifier, a table of its own in the cache file too
   const notifications = openNotifications({ db: cache.db, clock, timers, log })
+  // the usage meters (section 18 of DESIGN.md), sharing the work store
+  if (workStore !== null) {
+    try {
+      usage = createUsageMonitor({ store: createUsageStore(workStore.db), readers: options.usageReaders ?? {}, clock, timers, log })
+    } catch (error) {
+      usageOff = `the work store cannot be opened: ${messageOf(error)}`
+      log(`usage: ${usageOff}`)
+    }
+  }
   // the stored reports, and their weekly sweep (section 10 of DESIGN.md, Report storage)
   const reports = openReportStore({ db: cache.db, clock, home, currentRun: cache.getRun, log })
   const reportSweeper = createReportSweeper({ cache, clock, timeZone: options.timeZone, log })
@@ -599,6 +625,20 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let queueing: (() => Queueing) | null = null
   // made below from the launchers; a run recovered before then is seen by its first sweep
   let schedulerRef: Scheduler | null = null
+  // Pit View's own post of a review in tandem's checked report (postChecked in src/actions.ts), set once the actions exist: a run that settles before then, in recovery, is posted from the first refresh after them
+  let postChecked: ((id: number) => Promise<unknown>) | null = null
+  // the runs whose settle is storing their report and then posting it: the cycle's retry leaves them to it, so their stored report exists before any post is recorded on it
+  const settling = new Set<number>()
+  // every run of the repository whose checked report still waits for that post, posted now, unawaited: the runs recovery settled, and any whose post never started because the server stopped first. Older runs are tried too, so one a newer run has superseded meanwhile is recorded as not posted rather than left waiting
+  const postWaitingChecked = (repo: string): void => {
+    const posting = postChecked
+    if (posting === null || effective().viewer === '') return
+    for (const runs of cache.runsByPr(repo).values()) {
+      for (const run of runs) {
+        if (!settling.has(run.id) && awaitsCheckedPost(run)) void posting(run.id).catch((error: unknown) => log(`PR #${run.number}: run ${run.id}'s checked report could not be posted: ${messageOf(error)}`))
+      }
+    }
+  }
   // what recovery changed before the scheduler existed, each run and sweep by its newest state: the scheduler logs their outcomes once it does, and does nothing else with them
   const recovered = new Map<string, { kind: 'run' | 'sweep', session: Session }>()
   const poller = createPoller({
@@ -630,6 +670,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // a finished cycle has read which PRs are open and which closed, so the stored reports' closing times follow it; only then does a weekly sweep that is due run, and only on the repository the cycle refreshed, so a PR that reopened is never swept on a stale closing time. This is the one place the sweep runs
     afterCycle: (finished, removed) => {
       syncReportStates(finished.repo, removed)
+      postWaitingChecked(finished.repo)
       reportSweeper.check(finished.repo)
     },
   })
@@ -642,6 +683,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const posts = createPostGuard(() => schedulerRef?.released())
   // Pit View's OpenRouter key: a file of its own beside config.json, never read into the config (section 8 of DESIGN.md, The OpenRouter key)
   const openRouterKeyFile = join(dirname(options.configPath), openRouterFileName)
+  // the decision model's gate (section 18 of DESIGN.md), as the settings stand at each call: the launchers ask it at a run's end, and POST /api/decisions/{point} asks it for a caller
+  const readKey = openRouterKeyReader(openRouterKeyFile)
+  const decider = storeDecider({ settings: () => decisionSettingsOf(effective()), keyFile: openRouterKeyFile, db: () => workStore?.db ?? null, fetch: options.decisionFetch ?? fetch, clock, log })
+  const decisionCheck = haikuCheck(options.checkRunner ?? commandRunner('claude'), readKey)
   const launcher = createLauncher({
     cache,
     posts,
@@ -658,6 +703,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     stateDir: options.stateDir,
     env: options.launch.env,
     openRouterKeyFile,
+    decide: decider,
+    decisionCheck,
     ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     ...(options.launch.sessionFiles === undefined ? {} : { sessionFile: options.launch.sessionFiles(() => effective().agent.hermesProfile ?? defaultHermesProfile) }),
     hermes: readHermes,
@@ -674,7 +721,14 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     },
     // a run's end, recovery's included: its result.json and the report it names become stored reports
     onSettled: async (run) => {
-      await reports.ingestRun(run, reportContext(run.repo))
+      settling.add(run.id)
+      try {
+        await reports.ingestRun(run, reportContext(run.repo))
+        // a review in tandem whose conductor handed its checked report on is posted by Pit View itself, now that its report is stored
+        if (postChecked !== null && effective().viewer !== '' && awaitsCheckedPost(run)) await postChecked(run.id)
+      } finally {
+        settling.delete(run.id)
+      }
     },
     line,
     log,
@@ -707,6 +761,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     stateDir: options.stateDir,
     env: options.launch.env,
     openRouterKeyFile,
+    decide: decider,
+    decisionCheck,
     ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     newSessionId: options.launch.newSessionId,
     onWatch: (sweep) => sweeps.set(sweep),
@@ -909,7 +965,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // a start from the drawer (section 8 of DESIGN.md): the row's default run, the same review in tandem, a review of its stack, or a relevancy check or a fix session on the viewer's own PR, with the configured runner or the one asked for
   const startRun = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
     const number = prNumber(raw)
-    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "standingInstructions": "the standing instructions the confirmation showed", "extraInstructions": "special instructions", "jump": true | false, "freshSession": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" }, "retryOf": 12, "secondary": { "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner" } }'
+    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix" | "fixCi", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "standingInstructions": "the standing instructions the confirmation showed", "extraInstructions": "special instructions", "jump": true | false, "freshSession": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" }, "retryOf": 12, "secondary": { "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner" } }'
     const length = Number(req.headers['content-length'] ?? 0)
     const body = length > 0 || req.headers['transfer-encoding'] !== undefined ? await readJson(req) : {}
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, usage)
@@ -920,7 +976,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (confirmed !== undefined && typeof confirmed !== 'string') throw new HttpError(400, 'viewer must be a string')
     if (asked !== undefined && !askableRunners.includes(asked as RunRunner)) throw new HttpError(400, 'runner must be claude, codex, hermes, or agy')
     if (askedModel !== undefined && typeof askedModel !== 'string') throw new HttpError(400, 'model must be a registry id, a string')
-    if (askedKind !== undefined && !startKinds.includes(askedKind as StartKind)) throw new HttpError(400, 'kind must be default, tandem, stack, relevancy, or fix')
+    if (askedKind !== undefined && !startKinds.includes(askedKind as StartKind)) throw new HttpError(400, 'kind must be default, tandem, stack, relevancy, fix, or fixCi')
     if (checkComments !== undefined && typeof checkComments !== 'boolean') throw new HttpError(400, 'checkComments must be true or false')
     if (jump !== undefined && typeof jump !== 'boolean') throw new HttpError(400, 'jump must be true or false')
     // Retry on a degraded review in tandem's failed reviewer names the run it retries, and is a review in tandem
@@ -937,6 +993,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (boxProblem !== null) throw new HttpError(400, `extraInstructions ${boxProblem}`)
     const handed = fixPromptOf(fixPrompt)
     if (askedKind === 'fix' && (asked === 'codex' || isRegistryRunner(asked))) throw new HttpError(400, 'Fix session runs with Claude only; send runner claude or leave it out')
+    if (askedKind === 'fixCi' && (asked === 'codex' || isRegistryRunner(asked))) throw new HttpError(400, 'Fix CI runs with Claude only; send runner claude or leave it out')
     const config = effective()
     // the repository the viewer confirmed must still be the one in effect: a run posts or pushes on GitHub, and a PR number means another PR in another repository
     if (confirmedRepo !== config.repo) throw new HttpError(409, `the repository is now ${config.repo}, not ${confirmedRepo}; the confirmation was for ${confirmedRepo}, so nothing was started`)
@@ -996,9 +1053,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       }
     }
     if (secondaryAsked !== null && secondary === null) throw new HttpError(422, `A secondary reviewer is picked only on a review in tandem, and this start of #${number} is not one`)
-    // a fix start without a runner is Claude's, whatever the configured default is. A review in tandem's row runs on its consolidator's runner, so its resume command opens the consolidator's session, and its choice carries the first reviewer's runner
+    // a fix or CI fix start without a runner is Claude's, whatever the configured default is. A review in tandem's row runs on its consolidator's runner, so its resume command opens the consolidator's session, and its choice carries the first reviewer's runner
     const consolidator = tandem ? resolveModels(config.models).slots.consolidator : null
-    const runner = consolidator?.runner ?? choice?.runner ?? asked as RunRunner | undefined ?? (kind === 'fix' ? 'claude' : undefined)
+    const runner = consolidator?.runner ?? choice?.runner ?? asked as RunRunner | undefined ?? (kind === 'fix' || kind === 'fixCi' ? 'claude' : undefined)
     // a slot start names its hermes or agy model by registry id, as every hermes or agy start does, and passes a Claude or Codex model through its choice; a review in tandem names every model in its choice and its slots
     const model = tandem ? undefined : choice === null ? askedModel as string | undefined : isRegistryRunner(choice.runner) ? choice.id ?? undefined : undefined
     try {
@@ -1042,14 +1099,20 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     config: effective,
     refreshPr: (repo, number) => poller.refreshPrAfterWrite(repo, number),
     startUpdate: async (repo, number, headSha, action) => runView(await launcher.start(updateRequest(repo, number, headSha, action))),
+    startResolveP3: async (repo, number, headSha, base, branch, requests) => runView(await launcher.start(resolveP3Request(repo, number, headSha, base, branch, requests))),
     reportsFolder: () => expandHome(effective().reportsDir, home),
     tempFolder: tmpdir(),
     tandemFacts: (run) => reports.runGateFacts(run),
+    checkedCopy: (run) => readCheckedCopy(systemTandemFs, resolve(expandHome(run.dir, home))),
     markPost: (id, posting) => launcher.markPost(id, posting),
-    recordPost: (id, posted) => {
-      const run = launcher.recordPost(id, posted)
+    recordPost: (id, posted, ci) => {
+      const run = launcher.recordPost(id, posted, ci)
       recordStoredPost(() => reports.recordRunPost(id, posted))
       return runView(run)
+    },
+    recordNotPosted: (id, reason, note, ci) => {
+      launcher.recordNotPosted(id, reason, note, ci)
+      recordStoredPost(() => reports.recordRunNotPosted(id, reason))
     },
     // the mark goes into memory too, unannounced as a run's is, so the sweep's next view shows a post that may have landed
     markSweepPost: (id, number, posting) => {
@@ -1065,6 +1128,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     },
     log,
   })
+  postChecked = (id) => actions.postChecked(id)
 
   // a direct action on the viewer's own PR (section 9 of DESIGN.md); answers once gh has finished, while the PR's refresh runs on and its row arrives as a patch
   const prAction = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
@@ -1504,6 +1568,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       await readHermes()
       json(res, 200, await keyView())
     },
+    usage: (_req, res) => json(res, 200, usage?.view() ?? unavailableUsageView(usageOff, clock.now())),
     // the release notes page's data: the committed log as it is on disk now, the release this start
     // is running (marked on the page), and the board's address for the task links when the config
     // carries one; a read, no token
@@ -1522,6 +1587,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     signInCallback: (req, res, url) => finishSignIn(req, res, url),
     signOut: (req, res) => signOut(req, res),
     ...intakeHandlers({ intake: () => intake, readJson, json }),
+    ...decisionHandlers({ db: () => workStore?.db ?? null, settings: () => decisionSettingsOf(effective()), decider, check: decisionCheck, readKey, readJson, json }),
   }
   const extraHandlers = new Map((options.extraRoutes ?? []).map((route) => [route.entry.id, route.handle]))
   const handlerOf = (entry: RouteEntry): Handler => (handlers as Record<string, Handler>)[entry.id] ?? extraHandlers.get(entry.id) ?? (() => {
@@ -1661,6 +1727,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       server.closeAllConnections()
     })
     await engines
+    usage?.stop()
     notifications.close()
     cache.close()
     // an inbox pass a cycle began finishes its file before the store closes under it
@@ -1668,7 +1735,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     workStore?.close()
   }
 
-  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, intake, token, close }
+  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, intake, token, usage, close }
 }
 
 export type Runtime = { instance: string, port: number, configPath: string, cachePath: string, stateDir: string }
@@ -1726,6 +1793,15 @@ export const main = async (): Promise<void> => {
         sessionFiles: (hermesProfile) => sessionFiles(home, hermesProfile),
       },
       deliver: systemDeliver(process.platform, systemExec),
+      usageReaders: systemUsageReaders({
+        home,
+        stateDir: runtime.stateDir,
+        openRouterKeyFile: join(dirname(runtime.configPath), openRouterFileName),
+        shownKeyFile: tildePath(join(dirname(runtime.configPath), openRouterFileName), home),
+        agy: commandRunner('agy'),
+        fetch: (url, init) => fetch(url, init),
+        clock: { now: () => Date.now() },
+      }),
       log,
     })
   } catch (error) {

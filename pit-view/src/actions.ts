@@ -4,23 +4,25 @@ import { join } from 'node:path'
 import type { Cache, Run } from './cache.ts'
 import { isHeadNotOnRecord } from './cache.ts'
 import type { Config } from './config.ts'
-import { deriveIssues, deriveMerge, isBotLogin, isPrimaryBase, offersMerge } from './derive.ts'
+import { ciRunning, ciStateOf, deriveIssues, deriveMerge, isBotLogin, isMine, isPrimaryBase, offersMerge, p3OfferFor } from './derive.ts'
+import type { CiReading } from './derive.ts'
 import type { MergeAuthor } from '../public/mergeoffer.ts'
-import { GhError, GhTimeoutError, WriteIdentityError } from './github.ts'
+import { GhError, GhTimeoutError, refusedByGitHubText, WriteIdentityError } from './github.ts'
 import type { Gh, GhErrorKind, RawOpenPr, WriteLimits } from './github.ts'
-import { currentOffers, isHttpUrl, isTandemRun, offersFix, postArgs, relevancyCheckOf, stackRunCover } from './launcher.ts'
-import type { Posted, PostForm, PostGuard, RunView, SweepOffer, UpdateAction } from './launcher.ts'
+import { awaitsCheckedPost, currentOffers, isHttpUrl, isTandemRun, notPostedReasons, offersFix, postArgs, recommendedFormOf, relevancyCheckOf, stackRunCover } from './launcher.ts'
+import type { NotPostedReason, Posted, PostForm, PostGuard, ReviewResult, RunView, SweepOffer, UpdateAction } from './launcher.ts'
 import { namesInText, resolveModels, scanRegistry } from './models.ts'
 import type { ModelRole } from './models.ts'
 import type { PostedTextHit } from './models.ts'
-import { parseReviewedCommit, readReport, reportHash, ReportReadError } from './reports.ts'
+import { parseReviewedCommit, prReportName, readReport, reportHash, ReportReadError } from './reports.ts'
+import { p3Requests } from './p3.ts'
 import { sweepOfferOf } from './sweeps.ts'
-import { postGate } from './tandem.ts'
-import type { GateFacts } from './tandem.ts'
+import { postGate, recordHitsInText, tandemStateProblem } from './tandem.ts'
+import type { CheckedCopy, GateFacts } from './tandem.ts'
 import type { SweepView } from './sweeps.ts'
 
-// direct actions (section 9 of DESIGN.md): explicit GitHub writes on the viewer's own open PRs, and Merge alone on a bot's open PR that reads Ready, each through gh with the viewer's own token. This module decides whether an action is allowed and what gh is asked; it never trusts the page, so every rule is checked here again. merge is always a squash into the repository's primary branch; the method is fixed, not a setting, and a PR whose base is anything else (a stacked PR's parent, a release branch) is refused. update writes nothing itself: it starts an agent session through the launcher, which brings the PR's branch up to date with the primary branch and pushes it. resolveConflicts is that same session, asked for on a PR the cache holds as conflicting. close closes the PR without merging it, offered only once the latest relevancy check of its current head found it irrelevant, and takes the one comment Pit View ever posts besides a review report: the closing comment the viewer confirmed, which may be empty. No action approves, and no other action comments
-export const actionNames = ['merge', 'markReady', 'convertToDraft', 'requestReview', 'update', 'resolveConflicts', 'close'] as const
+// direct actions (section 9 of DESIGN.md): explicit GitHub writes on the viewer's own open PRs, and Merge alone on a bot's open PR that reads Ready, each through gh with the viewer's own token. This module decides whether an action is allowed and what gh is asked; it never trusts the page, so every rule is checked here again. merge is always a squash into the repository's primary branch; the method is fixed, not a setting, and a PR whose base is anything else (a stacked PR's parent, a release branch) is refused. update writes nothing itself: it starts an agent session through the launcher, which brings the PR's branch up to date with the primary branch and pushes it. resolveConflicts is that same session, asked for on a PR the cache holds as conflicting. close closes the PR without merging it, offered only once the latest relevancy check of its current head found it irrelevant, and takes the one comment Pit View ever posts besides a review report: the closing comment the viewer confirmed, which may be empty. No action approves, and no other action comments. resolveP3 writes nothing itself either: on an approved PR of the viewer's whose approver's latest post names P3 findings, it starts a Resolve P3s session through the launcher, which branches from the PR's head, pushes a new branch, and opens a PR from it to the primary branch (section 8 of DESIGN.md, Resolve P3s)
+export const actionNames = ['merge', 'markReady', 'convertToDraft', 'requestReview', 'update', 'resolveConflicts', 'close', 'resolveP3'] as const
 export type ActionName = typeof actionNames[number]
 
 // every request names the repository the confirmation displayed; a merge also names the full head SHA and the base branch it displayed, an update or a resolveConflicts all of those and the viewer, and a requestReview whether the PR it displayed was a draft, which decides whether it is marked ready first
@@ -34,11 +36,13 @@ export type ActionRequest =
   | { action: 'requestReview', repo: string, reviewer: string, draft: boolean }
   // the relevancy check the confirmation showed, by its run, and the closing comment cleaned, empty for none
   | { action: 'close', repo: string, viewer: string, headSha: string, runId: number, comment: string }
+  // the head, the primary branch, the new branch, and the findings the confirmation showed, every one of which must still be the offer's
+  | { action: 'resolveP3', repo: string, viewer: string, headSha: string, base: string, branch: string, findings: string[] }
 
 // an update or a resolveConflicts answers once its session has started, with the run. markedReady is set only on a requestReview that took a draft out of draft before requesting the review
 export type ActionResult =
-  | { number: number, action: Exclude<ActionName, UpdateAction>, done: true, reviewer?: string, markedReady?: true }
-  | { number: number, action: UpdateAction, started: true, run: RunView }
+  | { number: number, action: Exclude<ActionName, UpdateAction | 'resolveP3'>, done: true, reviewer?: string, markedReady?: true }
+  | { number: number, action: UpdateAction | 'resolveP3', started: true, run: RunView }
 
 // the actions that start the Update session rather than write through gh
 const updateActions: readonly string[] = ['update', 'resolveConflicts'] satisfies UpdateAction[]
@@ -89,7 +93,7 @@ const authorKind = (login: string, config: Config): MergeAuthor => {
   return isBotLogin(login, config) ? 'bot' : 'other'
 }
 
-const usage = 'send { "action": "merge", "repo": "<owner/name shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "update" | "resolveConflicts", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "markReady" | "convertToDraft", "repo": "<owner/name shown>" }, { "action": "requestReview", "repo": "<owner/name shown>", "reviewer": "<login from people>", "draft": <whether the PR shown was a draft> }, or { "action": "close", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "runId": <the relevancy check\'s run shown>, "comment": "<the closing comment, optional>" }'
+const usage = 'send { "action": "merge", "repo": "<owner/name shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "update" | "resolveConflicts", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "markReady" | "convertToDraft", "repo": "<owner/name shown>" }, { "action": "requestReview", "repo": "<owner/name shown>", "reviewer": "<login from people>", "draft": <whether the PR shown was a draft> }, { "action": "close", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "runId": <the relevancy check\'s run shown>, "comment": "<the closing comment, optional>" }, or { "action": "resolveP3", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "base": "<primary branch shown>", "branch": "<new branch shown>", "findings": ["<each P3 shown>"] }'
 
 // "a", "a or b", "a, b, or c": the words for a choice among the items
 export const orList = (items: readonly string[]): string =>
@@ -111,7 +115,7 @@ export const cleanComment = (text: string): string =>
 // the body, checked field by field: an unknown field is refused rather than ignored
 export const parseAction = (body: unknown): ActionRequest => {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new ActionError('badRequest', usage)
-  const { action, repo, reviewer, headSha, base, viewer, runId, comment, draft, ...rest } = body as Record<string, unknown>
+  const { action, repo, reviewer, headSha, base, viewer, runId, comment, draft, branch, findings, ...rest } = body as Record<string, unknown>
   if (typeof action !== 'string' || !actionNames.includes(action as ActionName)) {
     throw new ActionError('badRequest', `action must be one of ${orList(actionNames)}; ${usage}`)
   }
@@ -120,6 +124,9 @@ export const parseAction = (body: unknown): ActionRequest => {
   if (action !== 'close' && runId !== undefined) throw new ActionError('badRequest', `${action} takes no runId; ${usage}`)
   // the draft state the confirmation showed is a review request's alone
   if (action !== 'requestReview' && draft !== undefined) throw new ActionError('badRequest', `${action} takes no draft; ${usage}`)
+  // the new branch and the findings are a resolveP3's alone
+  if (action !== 'resolveP3' && branch !== undefined) throw new ActionError('badRequest', `${action} takes no branch; ${usage}`)
+  if (action !== 'resolveP3' && findings !== undefined) throw new ActionError('badRequest', `${action} takes no findings; ${usage}`)
   const extra = Object.keys(rest)[0]
   if (extra !== undefined) throw new ActionError('badRequest', `unknown field ${extra}; ${usage}`)
   if (typeof repo !== 'string' || repo === '') throw new ActionError('badRequest', `${action} needs repo, the repository the confirmation showed; ${usage}`)
@@ -134,6 +141,14 @@ export const parseAction = (body: unknown): ActionRequest => {
     const length = [...cleaned].length
     if (length > maxCloseComment) throw new ActionError('badRequest', `comment must be at most ${maxCloseComment.toLocaleString('en-US')} characters; it has ${length.toLocaleString('en-US')}`)
     return { action, repo, viewer, headSha: headSha.toLowerCase(), runId: runId as number, comment: cleaned }
+  }
+  if (action === 'resolveP3') {
+    if (reviewer !== undefined) throw new ActionError('badRequest', `resolveP3 takes no reviewer; ${usage}`)
+    if (typeof viewer !== 'string' || viewer === '') throw new ActionError('badRequest', `resolveP3 needs viewer, the login the confirmation showed; ${usage}`)
+    if (typeof headSha !== 'string' || !/^[0-9a-f]{40}$/i.test(headSha)) throw new ActionError('badRequest', `resolveP3 needs headSha, the full 40-character head SHA the confirmation showed; ${usage}`)
+    if (typeof base !== 'string' || base === '' || typeof branch !== 'string' || branch === '') throw new ActionError('badRequest', `resolveP3 needs base and branch, the primary branch and the new branch the confirmation showed; ${usage}`)
+    if (!Array.isArray(findings) || findings.length === 0 || !findings.every((finding) => typeof finding === 'string')) throw new ActionError('badRequest', `resolveP3 needs findings, the P3 findings the confirmation showed, as a list of strings; ${usage}`)
+    return { action, repo, viewer, headSha: headSha.toLowerCase(), base, branch, findings: findings as string[] }
   }
   if (!isUpdateAction(action) && viewer !== undefined) throw new ActionError('badRequest', `${action} takes no viewer; ${usage}`)
   if (isUpdateAction(action)) {
@@ -161,7 +176,7 @@ export const parseAction = (body: unknown): ActionRequest => {
 }
 
 // exactly what gh is asked for each action that writes through gh. Close is `gh pr close`, which never merges, with no --delete-branch, so the branch is kept and the PR can be reopened; its comment rides along only when the box held one. Merge uses GitHub's REST merge endpoint rather than `gh pr merge`: that endpoint refuses when branch rules require a queue, so one click cannot silently enable auto-merge or enqueue anything. The method is fixed to squash. The merge carries the head SHA the viewer's confirmation showed as GitHub's `sha` precondition, so a push after that is refused by GitHub (409) instead of merged.
-export const ghArgs = (repo: string, number: number, request: Exclude<ActionRequest, { action: UpdateAction }>, headSha = ''): string[] => {
+export const ghArgs = (repo: string, number: number, request: Exclude<ActionRequest, { action: UpdateAction | 'resolveP3' }>, headSha = ''): string[] => {
   switch (request.action) {
     case 'merge': return ['api', '--method', 'PUT', `repos/${repo}/pulls/${number}/merge`, '-f', 'merge_method=squash', '-f', `sha=${headSha}`]
     case 'markReady': return ['pr', 'ready', String(number), '--repo', repo]
@@ -263,6 +278,12 @@ const scanRefusal = (reportPath: string, hits: readonly PostedTextHit[], hash: s
 // the reviews on a PR, read live just before a post, one line each: login, commit, and state
 const reviewsArgs = (repo: string, number: number): string[] => ['api', '--paginate', `repos/${repo}/pulls/${number}/reviews`, '--jq', '.[] | [.user.login, .commit_id, .state] | @tsv']
 
+// the checks on one commit that are still running, read live just before Pit View's own post of a review in tandem's report, one name a line: GitHub's newest check run of each name that has not completed, and each commit status still pending. Empty when CI on the commit has finished, whatever it concluded, or has nothing to run
+const runningChecksArgs = (repo: string, sha: string): string[][] => [
+  ['api', '--paginate', `repos/${repo}/commits/${sha}/check-runs?per_page=100`, '--jq', '.check_runs[] | select(.status != "completed") | .name'],
+  ['api', '--paginate', `repos/${repo}/commits/${sha}/status?per_page=100`, '--jq', '.statuses[] | select(.state == "pending") | .context'],
+]
+
 // a decided review of this head by this login, so a post would be a second one
 export const reviewedHead = (lines: string, viewer: string, headSha: string): boolean =>
   lines.split('\n').some((line) => {
@@ -271,8 +292,7 @@ export const reviewedHead = (lines: string, viewer: string, headSha: string): bo
   })
 
 // GitHub answered and refused, so nothing landed; a lost connection, a 5xx, or anything else gh says leaves the post's fate unknown
-const refusedByGitHub = (error: unknown): boolean =>
-  error instanceof GhError && error.kind !== 'network' && (error.kind === 'auth' || error.kind === 'rateLimit' || /HTTP 4\d\d|GraphQL:/.test(error.stderr))
+const refusedByGitHub = (error: unknown): boolean => error instanceof GhError && refusedByGitHubText(error.kind, error.stderr)
 
 // how long the post path waits for gh: a read (the token, the account lookup, a read before the write) and the write itself. Applied to the post only; every other gh call keeps the runner's own behavior
 export const postReadDeadlineMs = 30_000
@@ -300,14 +320,16 @@ export type ActionsOptions = {
   refreshPr: (repo: string, number: number) => Promise<unknown>
   // starts the Update session through the launcher, labeled for the action that asked for it, which makes the identity, clone, and one-run-per-PR checks and throws LaunchError when one refuses
   startUpdate: (repo: string, number: number, headSha: string, action: UpdateAction) => Promise<RunView>
+  // starts a Resolve P3s session through the launcher (resolveP3Request), with the same checks, pinned to the head and the primary branch the confirmation displayed and handed the requests built from the offer
+  startResolveP3: (repo: string, number: number, headSha: string, base: string, branch: string, requests: string) => Promise<RunView>
   // the folder reportsDir resolves to, read afresh at every post
   reportsFolder: () => string
   // where a post's private copy of its report goes
   tempFolder: string
   // puts a run's mark on the record just before gh writes and takes it off when GitHub refused; a failure to put it there stops the post
   markPost: (id: number, posting: boolean) => void
-  // records a post on its run; a failure here is logged, since the post has landed by then, and the mark keeps it from being made twice
-  recordPost: (id: number, posted: Posted) => RunView
+  // records a post on its run, with the PR's CI as Pit View's own post read it; a failure here is logged, since the post has landed by then, and the mark keeps it from being made twice
+  recordPost: (id: number, posted: Posted, ci?: CiReading) => RunView
   // the same two for a row of a sweep, by the sweep's id and the row's PR
   markSweepPost: (id: number, number: number, posting: boolean) => void
   recordSweepPost: (id: number, number: number, posted: Posted) => SweepView
@@ -315,6 +337,10 @@ export type ActionsOptions = {
   posts: PostGuard
   // what the conductor left of a review in tandem, for the check before any post: whether it ended degraded, its consolidation record as checked, and what the check could not accept; null when it left nothing readable, which refuses the post
   tandemFacts: (run: Run) => Promise<GateFacts | null>
+  // the checked copy a review in tandem's conductor handed to Pit View's own post (readCheckedCopy in src/tandem.ts), null when it is missing or is not the text the check passed
+  checkedCopy: (run: Run) => Promise<CheckedCopy | null>
+  // records on a run why Pit View's own post of its checked report posted nothing, with the note its post step shows
+  recordNotPosted: (id: number, reason: NotPostedReason, note: string, ci?: CiReading) => void
   log: (line: string) => void
 }
 
@@ -325,7 +351,12 @@ export type Actions = {
   post: (id: number, body: unknown) => Promise<PostResult>
   // the post button on a sweep row: validates and posts the stored report a scheduled --no-post sweep wrote for one PR, by the same checks; throws ActionError on a refusal and answers once gh has finished
   postSweep: (id: number, body: unknown) => Promise<SweepPostResult>
+  // Pit View's own post of a review in tandem's checked report, which no click starts: the conductor handed it on (awaitsCheckedPost), and this posts it through the same path, after the check before any post, once CI on the commit reviewed has finished and the head has not moved, and records how it went on the run. Never throws; null when the run has nothing waiting for this post, its post is already under way, or a failure outside the post left it for the next refresh to try again
+  postChecked: (id: number) => Promise<CheckedPostOutcome | null>
 }
+
+// what Pit View's own post of a review in tandem's checked report came to: posted, or not posted with an existing reason and the words its post step shows
+export type CheckedPostOutcome = { posted: Posted, reason: null, note: string } | { posted: null, reason: NotPostedReason, note: string }
 
 // a report's text in a new folder only this user can read, for gh to open
 const privateCopy = async (tempFolder: string, text: string): Promise<{ folder: string, path: string }> => {
@@ -379,6 +410,35 @@ export const createActions = (options: ActionsOptions): Actions => {
     }
   }
 
+  // Resolve P3s: offered on the viewer's own approved PRs whose latest review or comment names P3 findings, bound to the head, the primary branch, the new branch, and the findings the confirmation displayed, and started through the launcher, never twice at once. The offer is derived again from the cached PR, never taken from the page
+  const resolveP3 = async (number: number, request: Extract<ActionRequest, { action: 'resolveP3' }>, pr: RawOpenPr, defaultBranch: string | null, config: Config): Promise<ActionResult> => {
+    const { repo } = config
+    if (!offersFix(pr, config)) throw new ActionError('notYours', `#${number} is not your PR; Resolve P3s applies to your own PRs only`)
+    const offer = p3OfferFor(pr, config, defaultBranch)
+    if (offer === null) throw new ActionError('notAllowed', `#${number} offers no P3s to resolve: it must be approved on GitHub, and its latest review or comment by a reviewer must name at least one P3`)
+    const changed = request.headSha !== pr.headRefOid.toLowerCase()
+      ? 'it has new commits'
+      : request.base !== offer.base
+        ? `the primary branch is now ${offer.base}, not ${request.base}`
+        : request.branch !== offer.branch
+          ? `its new branch would now be ${offer.branch}, not ${request.branch}`
+          : JSON.stringify(request.findings) !== JSON.stringify(offer.findings) ? 'the P3 findings its latest review or comment names have changed' : null
+    if (changed !== null) {
+      refresh(repo, number)
+      throw new ActionError('stale', `#${number} changed since you saw it (${changed}); nothing was started. Reload its confirmation to see the current state`)
+    }
+    const key = `${repo}#${number}`
+    if (inFlight.has(key)) throw new ActionError('busy', `an action on #${number} is already in progress`)
+    inFlight.add(key)
+    try {
+      const run = await options.startResolveP3(repo, number, request.headSha, request.base, offer.branch, p3Requests(pr, offer))
+      log(`PR #${number}: Resolve P3s session ${run.id} started on ${offer.branch}`)
+      return { number, action: 'resolveP3', started: true, run }
+    } finally {
+      inFlight.delete(key)
+    }
+  }
+
   const run = async (number: number, body: unknown): Promise<ActionResult> => {
     const request = parseAction(body)
     const config = options.config()
@@ -386,7 +446,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     // the repository the confirmation displayed must still be the one in effect: the page learns of a change in Settings only when its feed patch arrives, and #<n> in another repository is another PR. Nothing is read, written, or held in flight
     if (request.repo !== repo) throw new ActionError('stale', `the repository is now ${repo}, not ${request.repo}; the confirmation was for ${request.repo}, so nothing was done`)
     // an update's session pushes as the viewer, so the viewer the confirmation displayed must still be the one in effect too
-    if ((request.action === 'update' || request.action === 'resolveConflicts' || request.action === 'close') && !sameLogin(request.viewer, viewer)) {
+    if ((request.action === 'update' || request.action === 'resolveConflicts' || request.action === 'close' || request.action === 'resolveP3') && !sameLogin(request.viewer, viewer)) {
       throw new ActionError('stale', `the viewer is now ${viewer || 'nobody'}, not ${request.viewer}; the confirmation was for ${request.viewer}, so nothing was started`)
     }
     const cached = cache.readView(repo)
@@ -398,6 +458,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     if (kind === 'bot' && request.action !== 'merge') throw new ActionError('notYours', `#${number} is a bot's PR, not yours; of the direct actions only Merge applies to it`)
     if (kind === 'other') throw new ActionError('notYours', `#${number} is not your PR; direct actions apply to your own PRs only, and Merge to a bot's PR`)
     if (request.action === 'update' || request.action === 'resolveConflicts') return update(number, request, row.pr, cached.defaultBranch, config)
+    if (request.action === 'resolveP3') return resolveP3(number, request, row.pr, cached.defaultBranch, config)
     let reviewer: string | undefined
     let merging: { base: string, headSha: string } | undefined
     let closing: { base: string, headSha: string } | undefined
@@ -524,13 +585,17 @@ export const createActions = (options: ActionsOptions): Actions => {
     noun: 'run' | 'sweep'
     // the models the run recorded, or the sweep that ran the row's reviewer recorded with the row's report, which the scan reads besides the registry
     models: { roles: readonly ModelRole[] } | null
-    // a review in tandem's run, whose report passes the one check before any post (postGate) first, with no override; null for any other run and for a sweep's row
+    // a review in tandem's run, whose degraded state and consolidation record check (tandemStateProblem) cannot be overridden, while its text scan uses the same second-click override as every other post; null for any other run and for a sweep's row
     tandem: Run | null
     button: string
     offer: { report: string, reportPath: string }
     reviewedAt: string
-    // the hash recorded when the run or sweep finished
+    // the hash recorded when the run or sweep finished, or for Pit View's own post of a review in tandem's checked report the hash its conductor recorded when its check passed
     hash: string | null
+    // the text to post when it is not the saved report in the reports folder: for Pit View's own post of a review in tandem's checked report, the checked copy its conductor left, which is read once here as the report is
+    read?: () => Promise<string>
+    // a further live check of the PR, made with the same verified token after the head and reviews are read and before the mark: Pit View's own post of a review in tandem's report reads CI on the commit reviewed here
+    live?: (read: (args: string[]) => Promise<string>) => Promise<void>
     // the offer derived again from the cache and the settings as they are then, which throws when it is gone
     again: () => { offer: { report: string, reportPath: string }, reviewedAt: string }
     mark: (posting: boolean) => void
@@ -551,40 +616,66 @@ export const createActions = (options: ActionsOptions): Actions => {
       const folder = options.reportsFolder()
       let report: string
       try {
-        report = (await readReport(folder, offer.report)).raw
+        report = posting.read === undefined ? (await readReport(folder, offer.report)).raw : await posting.read()
       } catch (error) {
         if (error instanceof ReportReadError) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} cannot be posted (${error.message}); nothing was posted`)
+        if (posting.read !== undefined) throw new ActionError('notAllowed', `the checked copy of ${offer.reportPath} cannot be read (${messageOf(error)}); nothing was posted`, null, { notPosted: 'reportRefused' })
         throw error
       }
-      if (reportHash(report) !== posting.hash) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} has changed since ${source} finished, so it is no longer that ${posting.noun}'s review; nothing was posted. Start a new review to post the report as it is now`)
-      // a review in tandem's report goes through the same check its conductor ran before its own post, on the very text read here: a degraded review, a record that is missing or was not accepted, and a report that names a model, a runner, a review-mode word, or a reviewer, or that repeats the record, are refused, and no second click overrides it
+      if (reportHash(report) !== posting.hash) {
+        if (posting.read !== undefined) throw new ActionError('notAllowed', `the checked copy of ${offer.reportPath} is not the text the check before any post passed; nothing was posted`, null, { notPosted: 'reportRefused' })
+        throw new ActionError('notAllowed', `the saved report ${offer.reportPath} has changed since ${source} finished, so it is no longer that ${posting.noun}'s review; nothing was posted. Start a new review to post the report as it is now`)
+      }
+      // a review in tandem's state and consolidation record check is non-overridable on every path; Pit View's own automatic post (posting.read !== undefined) also runs the full postGate with no override, while manual posts let term and structural hits fall through to the overridable scan below
       if (posting.tandem !== null) {
         const facts = await options.tandemFacts(posting.tandem).catch(() => null)
+        const gate = facts === null
+          ? null
+          : posting.read !== undefined
+            ? postGate(report, scanRegistry(resolveModels(config.models), config.agent, posting.models), facts)
+            : tandemStateProblem(facts)
         const refused = facts === null
           ? 'Pit View cannot read what its conductor left'
-          : postGate(report, scanRegistry(resolveModels(config.models), config.agent, posting.models), facts)?.note.replace(/(?::|, so) nothing is posted$/, '') ?? null
-        if (refused !== null) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} is a review in tandem's, and the check before any post refuses it (${refused}); nothing was posted, and a second click does not post it. Start a new review`)
+          : gate?.note.replace(/(?::|, so) nothing is posted$/, '') ?? null
+        if (refused !== null) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} is a review in tandem's, and the check before any post refuses it (${refused}); nothing was posted, and a second click does not post it. Start a new review`, null, { notPosted: gate?.reason ?? 'reportRefused' })
       }
-      // a posted report does not mention AI involvement: every registry id and full slug, every vendor, runner, and provider name, every term for AI, every phrase that credits a tool, and the review-mode words (postedTextTerms) are looked for in the very text that gets posted, and any found refuses the post before gh is asked anything, with the whole hit set and the report's hash in the refusal. The owner's second click sends exactly that back, and the post goes on only while the scan still finds the same set in a report of the same hash. The Post it path and both post buttons come through here, and nothing that posts unattended sends an override
-      const hits = namesInText({ registry: scanRegistry(resolveModels(config.models), config.agent, posting.models) }, report)
+      // a posted report does not mention AI involvement: every registry id and full slug, every vendor, runner, and provider name, every term for AI, and every phrase that credits a tool (postedTextTerms), plus structural consolidation-record markers on a tandem report (recordHitsInText), are looked for in the very text that gets posted, and any found refuses the post before gh is asked anything, with the whole hit set and the report's hash in the refusal. The owner's second click sends exactly that back, and the post goes on only while the scan still finds the same set in a report of the same hash. The Post it path and both post buttons come through here, tandem included, and nothing that posts unattended sends an override
+      const termHits = namesInText({ registry: scanRegistry(resolveModels(config.models), config.agent, posting.models) }, report)
+      const recordHits = posting.tandem !== null ? recordHitsInText(report) : []
+      const hits = [...termHits, ...recordHits.filter((hit) => !termHits.some((existing) => existing.term === hit.term))]
       if (hits.length > 0 && !overrides(request.allow, hits.map((hit) => hit.term), reportHash(report))) throw scanRefusal(offer.reportPath, hits, reportHash(report))
       const named = parseReviewedCommit(report.split('\n').slice(0, 20))
       if (named === null) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} does not say which commit it reviewed; nothing was posted`)
       if (!reviewedAt.startsWith(named)) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} is about another commit (${named}); nothing was posted`)
       let marked = false
       const check = async (read: (args: string[]) => Promise<string>): Promise<void> => {
-        let live: LivePr
+        const readLive = async (): Promise<LivePr> => {
+          try {
+            return JSON.parse(await read(['api', `repos/${repo}/pulls/${number}`])) as LivePr
+          } catch (error) {
+            if (error instanceof GhError) throw error
+            throw new ActionError('ghFailed', `cannot read #${number} before posting: ${messageOf(error)}; nothing was posted`)
+          }
+        }
+        const checkLive = (live: LivePr): void => {
+          if (live.state !== 'open' || live.merged === true) throw new ActionError('notAllowed', `#${number} is no longer open; nothing was posted`)
+          if (live.head?.sha?.toLowerCase() !== headSha) throw new ActionError('notAllowed', `#${number} has new commits since you saw it; nothing was posted`, null, { notPosted: 'headMoved' })
+        }
+        const live = await readLive()
         let reviews: string
         try {
-          live = JSON.parse(await read(['api', `repos/${repo}/pulls/${number}`])) as LivePr
           reviews = await read(reviewsArgs(repo, number))
         } catch (error) {
           if (error instanceof GhError) throw error
           throw new ActionError('ghFailed', `cannot read #${number} before posting: ${messageOf(error)}; nothing was posted`)
         }
-        if (live.state !== 'open' || live.merged === true) throw new ActionError('notAllowed', `#${number} is no longer open; nothing was posted`)
-        if (live.head?.sha?.toLowerCase() !== headSha) throw new ActionError('notAllowed', `#${number} has new commits since you saw it; nothing was posted`)
+        checkLive(live)
         if (reviewedHead(reviews, viewer, headSha)) throw new ActionError('notAllowed', `you have already reviewed this commit of #${number}; nothing was posted`)
+        if (posting.live !== undefined) {
+          await posting.live(read)
+          // re-read the PR after the extra live check (CI on the commit reviewed), immediately before marking and posting, so a push or close that landed while those requests were in flight never takes a post for the old head
+          checkLive(await readLive())
+        }
         // the offer derived once more from the cache as it is now, with nothing awaited between this reading and the mark below: a run that got in by a path the hold does not cover is seen here, and the hold refuses every run after it
         const again = posting.again()
         if (again.offer.report !== offer.report || again.offer.reportPath !== offer.reportPath || again.reviewedAt !== reviewedAt) throw new ActionError('stale', 'This report is no longer the one offered for this PR; nothing was posted. Reload the PR to see its current state')
@@ -615,7 +706,7 @@ export const createActions = (options: ActionsOptions): Actions => {
           // a step before the write changed nothing and left no mark, so the report stays postable. The write is different: gh was told to stop, but a post that had already reached GitHub may land, and a stopped gh cannot say. The mark taken before the write stays, so the offer is withdrawn exactly as for any write whose outcome is unknown
           if (error.phase === 'write') {
             log(`PR #${number}: the post of ${source} timed out, and its outcome is unknown`)
-            throw new ActionError('ghFailed', writeTimedOutMessage, 'timeout')
+            throw new ActionError('ghFailed', writeTimedOutMessage, 'timeout', { notPosted: 'ghFailed' })
           }
           log(`PR #${number}: the post of ${source} was refused: ${error.message}`)
           throw new ActionError('ghFailed', readTimedOutMessage, 'timeout')
@@ -631,7 +722,7 @@ export const createActions = (options: ActionsOptions): Actions => {
         const kind = error instanceof GhError ? error.kind : null
         if (marked && !refusedByGitHub(error)) {
           refresh(repo, number)
-          throw new ActionError('ghFailed', `${messageOf(error)}; the post may have landed, so ${posting.button} will not be offered again. Check #${number} on GitHub`, kind)
+          throw new ActionError('ghFailed', `${messageOf(error)}; the post may have landed, so ${posting.button} will not be offered again. Check #${number} on GitHub`, kind, { notPosted: 'ghFailed' })
         }
         // only the mark this post began is taken off: a record that marked the PR while the post was in flight, such as a sweep that settled saying it posted at a head it could not establish, keeps the PR marked
         if (marked) {
@@ -789,7 +880,110 @@ export const createActions = (options: ActionsOptions): Actions => {
     }).then(({ posted, recorded }) => ({ number, sweepId: id, posted, sweep: recorded }))
   }
 
-  return { run, post, postSweep }
+  // Pit View's own post of a review in tandem's checked report (section 8 of DESIGN.md, Launching runs, Tandem, and section 1's posting rule), whatever runner the consolidator ran on: the conductor's check passed and it handed the report on, and this is the post that follows, with no click. It posts the checked copy and nothing else, through deliver, so the check before any post runs again on that very text, with no override, as do the scan, the commit the report names, the live read of the PR, the viewer's own reviews, the marks, and the identity check of the write. It posts only once CI on the commit reviewed has finished and the head has not moved: CI that is still running, as the cache shows it and as read live on that commit just before the write, posts nothing and reads ciPending, and a head that has moved off the commit reviewed, re-read from the cache and then live, posts nothing and reads headMoved. CI that finished is recorded as evidence whatever it concluded, and never waited for or choosing the form, which is the one the findings select. Every way it ends is recorded on the run as a post or as an existing reason, never left unsaid: degraded or reportRefused for the check and the copy, ciPending, headMoved, ghFailed for a write whose outcome is unknown, and postBlocked, which Post it may then offer under its own rules, for anything else that stopped it before GitHub took a post
+  const checking = new Set<number>()
+  const postChecked = async (id: number): Promise<CheckedPostOutcome | null> => {
+    const run = cache.getRun(id)
+    if (run === null || !awaitsCheckedPost(run) || checking.has(id)) return null
+    checking.add(id)
+    let ci: CiReading | undefined
+    const attempt = async (): Promise<CheckedPostOutcome> => {
+      const notPosted = (reason: NotPostedReason, note: string): CheckedPostOutcome => ({ posted: null, reason, note })
+      const config = options.config()
+      const { repo, viewer } = config
+      const { number } = run
+      const result = run.result as ReviewResult
+      const commit = (result.reviewed?.sha ?? '').toLowerCase()
+      if (run.repo !== repo) return notPosted('postBlocked', `the repository is now ${repo}, not ${run.repo}: nothing is posted`)
+      const copy = await options.checkedCopy(run).catch(() => null)
+      if (copy === null || copy.commit !== commit) return notPosted('reportRefused', 'the checked copy of the report is missing or is not the text the check passed: nothing is posted')
+      const row = cache.readView(repo).open.find((entry) => entry.number === number)
+      if (row === undefined) return notPosted('postBlocked', `#${number} is not an open PR in ${repo} that Pit View has fetched: nothing is posted`)
+      ci = ciStateOf(row.pr)
+      if (isMine(row.pr, config)) return notPosted('ownPr', 'the PR is yours: nothing is posted')
+      // the head re-read before any post, first from the cache and then live just before the write
+      if (row.pr.headRefOid.toLowerCase() !== commit) {
+        refresh(repo, number)
+        return notPosted('headMoved', `the head moved since the review (reviewed ${commit.slice(0, 7)}, now ${row.pr.headRefOid.slice(0, 7)}): nothing is posted`)
+      }
+      // CI on the commit reviewed must have finished, whatever it concluded: while any check is still running nothing is posted, and the run reads ciPending. The cache is read first, so nothing is asked of GitHub for CI it already shows running, and CI is read again live just before the write (live, below)
+      if (ciRunning(row.pr)) {
+        ci = 'pending'
+        return notPosted('ciPending', `CI on ${commit.slice(0, 7)} has not finished: nothing is posted`)
+      }
+      // the run must still be the PR's latest, with no stack review covering it that started after it, as Post it requires
+      const superseded = (): string | null => {
+        const latest = cache.latestRuns(repo)
+        if (latest.get(number)?.id !== id) return `a newer run of #${number} has superseded it`
+        const cover = stackRunCover(latest.values(), cache.readView(repo).open.map((entry) => entry.pr)).get(number)
+        return cover !== undefined && cover.id > id ? `a stack review covering #${number} has superseded it` : null
+      }
+      const before = superseded()
+      if (before !== null) return notPosted('postBlocked', `${before}: nothing is posted`)
+      const key = `${repo}#${number}`
+      if (inFlight.has(key)) return notPosted('postBlocked', `an action on #${number} is already in progress: nothing is posted`)
+      const marked = cache.unresolvedPostMark(repo, number)
+      if (marked !== null) return notPosted('postBlocked', markedText(number, marked).replace(/; nothing was posted/, ': nothing is posted'))
+      const onRecord = postedHead(repo, number, [commit])
+      if (onRecord !== null) return notPosted('postBlocked', `a post on #${number} at ${onRecord.slice(0, 7)} is already on record: nothing is posted`)
+      const form = recommendedFormOf(result, row.pr, config)
+      const report = prReportName(number)
+      const offer = { report, reportPath: `${config.reportsDir.replace(/\/$/, '')}/${report}` }
+      try {
+        const { posted } = await deliver({
+          config, request: { repo, viewer, number, headSha: commit, form }, source: `run ${id}`, noun: 'run', models: run.models, tandem: run, button: 'Post it', offer, reviewedAt: commit, hash: copy.sha256,
+          read: async () => copy.text,
+          // CI read live on the commit reviewed, just before the mark: a check that started or was rerun since the cache was refreshed holds the post as one the cache shows does
+          live: async (read) => {
+            let running: string[]
+            try {
+              running = (await Promise.all(runningChecksArgs(repo, commit).map((args) => read(args)))).flatMap((out) => out.split('\n').map((line) => line.trim()).filter((line) => line !== ''))
+            } catch (error) {
+              if (error instanceof GhError) throw error
+              throw new ActionError('ghFailed', `cannot read CI on ${commit.slice(0, 7)} before posting: ${messageOf(error)}; nothing was posted`)
+            }
+            if (running.length > 0) {
+              ci = 'pending'
+              throw new ActionError('notAllowed', `CI on ${commit.slice(0, 7)} has not finished; nothing was posted`, null, { notPosted: 'ciPending' })
+            }
+          },
+          again: () => {
+            settingsFor(repo, viewer)
+            const later = superseded()
+            if (later !== null) throw new ActionError('stale', `${later}; nothing was posted`)
+            return { offer, reviewedAt: commit }
+          },
+          mark: (posting) => options.markPost(id, posting),
+          record: (posted) => options.recordPost(id, posted, ci),
+        })
+        return { posted, reason: null, note: 'posted from Pit View' }
+      } catch (error) {
+        const said = messageOf(error).replace(/; nothing was posted.*$/s, '')
+        const reason = error instanceof ActionError && typeof error.detail?.notPosted === 'string' && notPostedReasons.includes(error.detail.notPosted as NotPostedReason) ? error.detail.notPosted as NotPostedReason : 'postBlocked'
+        return notPosted(reason, reason === 'ghFailed' ? `the post failed and may have landed: ${said}` : `${said}: nothing is posted`)
+      }
+    }
+    // a failure outside the post itself, such as a cache read, records nothing, so the run still waits and the next refresh tries it again; deliver's own failures are recorded above
+    let outcome: CheckedPostOutcome
+    try {
+      outcome = await attempt()
+    } catch (error) {
+      checking.delete(id)
+      log(`PR #${run.number}: run ${id}'s checked report could not be posted yet: ${messageOf(error)}`)
+      return null
+    }
+    try {
+      if (outcome.posted === null) options.recordNotPosted(id, outcome.reason, outcome.note, ci)
+      log(`PR #${run.number}: run ${id}'s checked report ${outcome.posted === null ? `was not posted (${outcome.reason}): ${outcome.note}` : `was posted (${outcome.posted.form})`}`)
+    } catch (error) {
+      log(`PR #${run.number}: how run ${id}'s checked report ended could not be recorded: ${messageOf(error)}`)
+    } finally {
+      checking.delete(id)
+    }
+    return outcome
+  }
+
+  return { run, post, postSweep, postChecked }
 }
 
 // the PR an Update session worked on is read again once the session has settled, however it ended, since it may have pushed; only a session this server watched, so a run that recovery settles at startup makes no GitHub call. Its updated row arrives as the refresh's patches

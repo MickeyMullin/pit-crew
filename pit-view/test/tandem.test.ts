@@ -1,7 +1,7 @@
 // test/tandem.test.ts
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { checkRecord, draftFindings, parseRecord, prePostDecision, validateDraft } from '../src/tandem.ts'
+import { checkRecord, draftFindings, parseRecord, prePostDecision, reportDisagreements, validateDraft } from '../src/tandem.ts'
 import * as tandem from '../src/tandem.ts'
 import type { ConsolidationRecord, RecordFinding } from '../src/tandem.ts'
 import { builtInRegistry } from '../src/models.ts'
@@ -468,25 +468,25 @@ const postGate: Gate = (tandem as { postGate?: Gate }).postGate ?? (() => assert
 const recordInText = (tandem as { recordInText?: (report: string, record: ConsolidationRecord | null) => string | null }).recordInText ?? (() => assert.fail('recordInText is not exported'))
 const refusedBy = (report: string, kept: ConsolidationRecord = accepted): string | null => prePostDecision({ degraded: false, posting: true, report, names: scanNames, record: kept }).post ? null : (prePostDecision({ degraded: false, posting: true, report, names: scanNames, record: kept }) as { reason: string }).reason
 
-test('the scan reads every registry slug and id before any post: a report naming one is refused, and ends reportRefused, which nothing offers to post', () => {
+test('the scan reads every registry slug and id before an automatic post, while ordinary review prose such as degraded, tandem, and consolidator passes', () => {
   const byId = `${plainReport}\nChecked against acme-coder as well.\n`
   const bySlug = `${plainReport}\nThe acme/coder-large draft agreed.\n`
   for (const report of [byId, bySlug]) assert.equal(refusedBy(report), 'reportRefused', report)
-  // a name only the built-in table holds is found too, and so is each review-mode word, degraded among them
+  // a name only the built-in table holds is found too
   assert.equal(refusedBy(`${plainReport}\nkimi-code says so.`), 'reportRefused')
-  assert.equal(refusedBy(`${plainReport}\nThe tandem agreed.`), 'reportRefused')
-  assert.equal(refusedBy(`${plainReport}\nThe consolidator merged two findings.`), 'reportRefused')
-  assert.equal(refusedBy(`${plainReport}\nThis review is degraded.`), 'reportRefused')
+  // ordinary review prose passes without tripping the gate
+  assert.equal(refusedBy(`${plainReport}\nSeveral degraded paths were traced to their readers.\n`), null)
+  assert.equal(refusedBy(`${plainReport}\nThe tandem queue and consolidator worker both ran cleanly.\n`), null)
 })
 
-test('the one check before any post refuses a degraded review, a missing record, and a record that did not pass, and says which', () => {
+test('the check before an automatic post refuses a degraded state, a missing record, a record with problems, and vendor names, while a --no-post run ends noPost', () => {
   assert.deepEqual(postGate(plainReport, scanNames, { degraded: false, record: accepted, problems: [] }), null)
   assert.equal(postGate(plainReport, scanNames, { degraded: true, record: accepted, problems: [] })?.reason, 'degraded')
   assert.deepEqual(postGate(plainReport, scanNames, { degraded: false, record: null, problems: [] }), { reason: 'reportRefused', note: 'there is no consolidation record Pit View accepted: nothing is posted' })
   assert.deepEqual(postGate(plainReport, scanNames, { degraded: false, record: accepted, problems: ['Reviewer 2\'s P1 "Retry loop never backs off" is not in the record.'] }), { reason: 'reportRefused', note: 'the consolidation record did not pass Pit View\'s check: nothing is posted' })
-  assert.deepEqual(postGate(`${plainReport}\nThe tandem agreed; this one is degraded.\n`, scanNames, { degraded: false, record: accepted, problems: [] }), { reason: 'reportRefused', note: 'the report names "tandem" and "degraded": nothing is posted' })
-  // a run told not to post is still checked first, so a report the check refuses is never offered for a post later
-  assert.equal(prePostDecision({ degraded: false, posting: false, report: `${plainReport}\nThe tandem agreed.\n`, names: scanNames, record: accepted }).post === false && (prePostDecision({ degraded: false, posting: false, report: `${plainReport}\nThe tandem agreed.\n`, names: scanNames, record: accepted }) as { reason: string }).reason, 'reportRefused')
+  assert.deepEqual(postGate(`${plainReport}\nChecked by Claude and kimi-code.\n`, scanNames, { degraded: false, record: accepted, problems: [] }), { reason: 'reportRefused', note: 'the report names "claude", "kimi-code", and "kimi": nothing is posted' })
+  // a run told not to post ends noPost unless it is degraded
+  assert.deepEqual(prePostDecision({ degraded: false, posting: false, report: `${plainReport}\nChecked by Claude.\n`, names: scanNames, record: accepted }), { post: false, reason: 'noPost', note: 'this run does not post: nothing is posted' })
   assert.equal((prePostDecision({ degraded: false, posting: true, report: plainReport, names: scanNames, record: accepted, problems: ['a problem'] }) as { reason?: string }).reason, 'reportRefused')
 })
 
@@ -497,31 +497,28 @@ const dropped = record([
   finding({ slot: 1, summary: 'Timeout is not configurable', original: 'P2', final: null, disposition: 'dropped', refutation: { file: 'src/config.ts', line: 3, quote: 'export const timeoutMs = read("timeoutMs")', reason: 'Always guarded by isReady().' } }),
 ])
 
-test('the consolidation record never reaches a posted body: its reasons are found whatever their punctuation or emphasis, at four words or more, however short', () => {
+test('recordInText checks only genuine structural leaks (the verbatim schema string and reviewer slot labels) and never blocks ordinary prose, reasons, headings, or tables', () => {
   assert.equal(recordInText(plainReport, dropped), null)
-  assert.equal(recordInText(`${plainReport}\nThe loop sleeps for backoff(attempt) before each retry.\n`, dropped), 'it repeats a reason from the consolidation record')
-  // a reason the body puts in code spans and emphasis, and one with other punctuation
-  assert.equal(recordInText(`${plainReport}\nThis is *always* guarded by \`isReady()\`, as noted.\n`, dropped), 'it repeats a reason from the consolidation record')
-  assert.equal(recordInText(`${plainReport}\nThe loop sleeps for \`backoff(attempt)\`, before each retry!\n`, dropped), 'it repeats a reason from the consolidation record')
-  // a reason of four words shorter than twelve characters is still looked for
-  assert.equal(recordInText(`${plainReport}\nThe change: it is a nop.\n`, dropped), 'it repeats a reason from the consolidation record')
-  for (const report of [`${plainReport}\nThe loop sleeps for backoff(attempt) before each retry.\n`, `${plainReport}\nThis is always guarded by \`isReady()\`.\n`, `${plainReport}\nIt is a nop.\n`]) assert.equal(refusedBy(report, dropped), 'reportRefused', report)
-})
-
-test('a paraphrase of a refutation is found by its file and line beside a disposition word, by a reviewer label, or by the record\'s heading or table', () => {
-  // the reason in other words, but the cited line and the word dropped in one paragraph
-  assert.equal(recordInText(`${plainReport}\nThe backoff at \`src/retry.ts:42\` waits first, so the retry finding was dropped.\n`, dropped), 'it cites src/retry.ts:42 beside a disposition from the consolidation record')
-  assert.equal(recordInText(`${plainReport}\nretry.ts line 42 waits; that finding was not kept.\n`, dropped), 'it cites src/retry.ts:42 beside a disposition from the consolidation record')
-  assert.equal(recordInText(`${plainReport}\nSee src/retry.ts#L42 for the wait. Merged into the summary.\n`, dropped), 'it cites src/retry.ts:42 beside a disposition from the consolidation record')
-  // the same line cited as evidence, with no disposition near it, is an ordinary citation; another line of the file is not the refutation's
-  assert.equal(recordInText(`${plainReport}\nThe wait is at src/retry.ts:42.\n\nThat finding was dropped.\n`, dropped), null)
-  assert.equal(recordInText(`${plainReport}\nsrc/retry.ts:420 was dropped.\n`, dropped), null)
-  for (const label of ['Reviewer 2 raised this.', 'reviewer #1 and the other agreed', 'As Reviewer two said']) assert.equal(recordInText(`${plainReport}\n${label}\n`, dropped), 'it names a reviewer by its label', label)
-  assert.equal(recordInText(`${plainReport}\n## Consolidation\n\nNothing dropped.\n`, accepted), 'it holds the consolidation record\'s heading')
-  assert.equal(recordInText(`${plainReport}\n| Finding | Original | Final |\n| --- | --- | --- |\n| Retry | P1 | - |\n`, accepted), 'it holds the consolidation record\'s table')
-  assert.equal(recordInText(`${plainReport}\n| Finding | Disposition |\n| --- | --- |\n`, accepted), 'it holds the consolidation record\'s table')
-  assert.equal(recordInText(`${plainReport}\n\`\`\`json\n{ "disposition": "dropped" }\n\`\`\`\n`, accepted), 'it holds the consolidation record')
-  for (const report of [`${plainReport}\nThe backoff at src/retry.ts:42 waits first, so it was dropped.\n`, `${plainReport}\n## Consolidation\n`]) assert.equal(refusedBy(report, dropped), 'reportRefused', report)
+  // ordinary prose, refutation reasons, file:line beside disposition words, and Markdown headings or tables are not blocked
+  for (const prose of [
+    `${plainReport}\nThe loop sleeps for backoff(attempt) before each retry.\n`,
+    `${plainReport}\nThis is *always* guarded by \`isReady()\`, as noted.\n`,
+    `${plainReport}\nThe backoff at \`src/retry.ts:42\` waits first, so the retry finding was dropped.\n`,
+    `${plainReport}\n## Consolidation\n\nNothing dropped.\n`,
+    `${plainReport}\n| Finding | Original | Final |\n| --- | --- | --- |\n| Retry | P1 | - |\n`,
+    `${plainReport}\n| Finding | Disposition |\n| --- | --- |\n`,
+    `${plainReport}\n\`\`\`json\n{ "disposition": "dropped" }\n\`\`\`\n`,
+  ]) {
+    assert.equal(recordInText(prose, dropped), null, prose)
+    assert.equal(refusedBy(prose, dropped), null, prose)
+  }
+  // genuine structural leaks are still caught by recordInText
+  for (const label of ['Reviewer 2 raised this.', 'reviewer #1 and the other agreed', 'As Reviewer two said']) {
+    assert.equal(recordInText(`${plainReport}\n${label}\n`, dropped), 'it names a reviewer by its label', label)
+    assert.equal(refusedBy(`${plainReport}\n${label}\n`, dropped), 'reportRefused', label)
+  }
+  assert.equal(recordInText(`${plainReport}\nSchema: pit-view/consolidation@1\n`, accepted), 'it holds the consolidation record')
+  assert.equal(refusedBy(`${plainReport}\nSchema: pit-view/consolidation@1\n`, accepted), 'reportRefused')
 })
 
 // a checkout at the pinned commit with these files and their text: src/retry.ts has 6 lines, the backoff on line 4
@@ -617,14 +614,13 @@ test('a refutation\'s quote is parsed with the rest of the record', () => {
 const findingsReport = (findings: string[]): string => ['Reviewed commit: `feature/retry` @ `abc1234`', '', '## Summary', '', '## Findings', '', ...findings.map((found) => `**[${found.slice(0, 2)}] ${found.slice(3)}**\n\nExplanation.\n`)].join('\n')
 const keptP1 = record([finding({ slot: 1, summary: 'Retry loop never backs off', original: 'P1', final: 'P1' })])
 
-test('the check before any post refuses a report that omits a finding the record keeps, or shows it at a lower priority, and passes one that agrees', () => {
+test('reportDisagreements detects omitted or lowered findings, while postGate does not refuse over it', () => {
   const facts = { degraded: false, record: keptP1, problems: [] }
-  assert.equal(postGate(findingsReport(['P1 Retry loop never backs off']), scanNames, facts), null)
+  assert.deepEqual(reportDisagreements(keptP1, findingsReport(['P1 Retry loop never backs off'])), [])
   // a finding the report holds that the record does not name, such as a point from the comments, is the report's own
-  assert.equal(postGate(findingsReport(['P1 Retry loop never backs off', 'P2 A comment not addressed']), scanNames, facts), null)
+  assert.deepEqual(reportDisagreements(keptP1, findingsReport(['P1 Retry loop never backs off', 'P2 A comment not addressed'])), [])
   for (const report of [findingsReport([]), findingsReport(['P3 Retry loop never backs off']), findingsReport(['P1 Retry loop never backs off', 'P3 Retry loop never backs off'])]) {
-    const refused = postGate(report, scanNames, facts)
-    assert.equal(refused?.reason, 'reportRefused', report)
-    assert.match(refused?.note ?? '', /^the report does not agree with the consolidation record: Reviewer 1's/, report)
+    assert.ok(reportDisagreements(keptP1, report).length > 0, report)
+    assert.equal(postGate(report, scanNames, facts), null, report)
   }
 })

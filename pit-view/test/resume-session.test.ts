@@ -222,10 +222,10 @@ test('a re-review whose earlier session ran on Codex resumes it with codex exec 
   }
 })
 
-test('a re-review whose earlier session ran on Hermes resumes it with hermes chat --resume on the earlier registry model, and stays review only', async () => {
+test('a re-review whose earlier session ran on Hermes resumes it with hermes chat --resume on the earlier registry model, and posts as its own flags say: a resume on Hermes gains no --no-post', async () => {
   const h = await harness({ files: new Map([['hermes-session-1', 3000]]) })
   try {
-    const earlier = seed(h, { runner: 'hermes', costUsd: null, args: ['106', '--no-post'], sessionId: 'hermes-session-1', resume: 'cd ~/dev/orbit && hermes -p pitview chat --resume hermes-session-1', models: { roles: [{ role: 'reviewer', id: 'kimi-code', runner: 'hermes', provider: 'openrouter', model: 'moonshotai/kimi-k2.7-code', fallback: false, outcome: null }], degraded: false } })
+    const earlier = seed(h, { runner: 'hermes', costUsd: null, args: ['106'], sessionId: 'hermes-session-1', resume: 'cd ~/dev/orbit && hermes -p pitview chat --resume hermes-session-1', models: { roles: [{ role: 'reviewer', id: 'kimi-code', runner: 'hermes', provider: 'openrouter', model: 'moonshotai/kimi-k2.7-code', fallback: false, outcome: null }], degraded: false } })
     const run = await h.runs.start(review(106, { args: ['106'], label: 'Re-review', runner: 'claude' }))
     const child = h.launch.children[0]!
     assert.equal(child.request.command, 'hermes')
@@ -234,11 +234,12 @@ test('a re-review whose earlier session ran on Hermes resumes it with hermes cha
     assert.ok(args.includes('--no-restore-cwd'))
     assert.deepEqual(args.slice(args.indexOf('--provider'), args.indexOf('--provider') + 4), ['--provider', 'openrouter', '--model', 'moonshotai/kimi-k2.7-code'])
     assert.equal(run.runner, 'hermes')
-    assert.deepEqual(run.args, ['106', '--no-post'])
+    assert.deepEqual(run.args, ['106'])
     assert.deepEqual(run.sessionStart, { mode: 'resumed', fromRun: earlier.id, fromSession: 'hermes-session-1', runner: 'hermes', model: 'moonshotai/kimi-k2.7-code', baseCostUsd: null })
     const prompt = await readFile(join(h.stateDir, 'runs', String(run.id), 'prompt.txt'), 'utf8')
     assert.match(prompt, /^This is a re-review of PR #106/)
-    assert.match(prompt, /\/review-pr 106 --no-post --emit-json=/)
+    assert.match(prompt, /\/review-pr 106 --emit-json=/)
+    assert.doesNotMatch(prompt, /--no-post/)
   } finally {
     await h.cleanup()
   }

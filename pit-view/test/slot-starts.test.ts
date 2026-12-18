@@ -206,17 +206,18 @@ test('a slot of the wrong shape in a hand-edited config falls back to the agent 
   }
 })
 
-test('a Hermes slot starts a review-only hermes run while the profile holds a key, and a start that still asks for hermes once the key is gone is refused rather than switched to another runner', async () => {
+test('a Hermes slot starts a hermes run with the start\'s own flags while the profile holds a key, and a start that still asks for hermes once the key is gone is refused rather than switched to another runner', async () => {
   const ready = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { stack: 'kimi-code' } } }, { hermesKey: true })
   try {
     const option = await optionOf(ready, 111, 'stack')
     assert.equal(option?.choice?.runner, 'hermes')
     assert.ok(option?.runners.includes('hermes'))
-    assert.equal(option?.choice?.byRunner.hermes?.posts.kind, 'nothing')
-    assert.deepEqual(option?.choice?.byRunner.hermes?.args, ['111', '--no-post'])
+    // a stack review on Hermes stops to offer its post as one on any runner does, and takes no --no-post
+    assert.equal(option?.choice?.byRunner.hermes?.posts.kind, 'offer')
+    assert.deepEqual(option?.choice?.byRunner.hermes?.args, ['111'])
     const run = await started(ready, await start(ready, 111, { kind: 'stack', runner: 'hermes' }))
     assert.deepEqual([run.runner, run.command, run.model, run.role.id, run.role.choice], ['hermes', 'hermes', 'moonshotai/kimi-k2.7-code', 'kimi-code', 'slot'])
-    assert.ok(run.args.includes('--no-post'))
+    assert.equal(run.args.includes('--no-post'), false)
   } finally {
     await ready.cleanup()
   }
@@ -439,7 +440,7 @@ test('the start route refuses a secondary reviewer that is not a registry entry 
   }
 })
 
-test('a single-runner start offers every registry model as a per-run override, disables a Hermes model while Hermes is unavailable, and refuses one sent anyway; with Hermes available a picked Hermes model starts a review-only hermes run', async () => {
+test('a single-runner start offers every registry model as a per-run override, disables a Hermes model while Hermes is unavailable, and refuses one sent anyway; with Hermes available a picked Hermes model starts a hermes run that posts as its flags say', async () => {
   const gone = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-terra'] } } })
   try {
     const picks = (await optionOf(gone, 113, 'default'))?.choice?.picks ?? []
@@ -456,13 +457,13 @@ test('a single-runner start offers every registry model as a per-run override, d
     assert.equal(refused.status, 400)
     assert.match(String(refused.body.error), /^Hermes is unavailable: the Hermes profile's \.env/)
     assert.equal(gone.launch.children.length, 1)
-    // an agy model needs no key, so it starts whether or not Hermes can: a review-only agy run on the entry's model, recorded with the entry's id and provider
+    // an agy model needs no key, so it starts whether or not Hermes can: an agy run on the entry's model, with the start's own flags, recorded with the entry's id and provider
     const agy = await started(gone, await start(gone, 106, { kind: 'default', runner: 'agy', model: 'gemini-4-hydrogen-medium' }))
     assert.deepEqual([agy.runner, agy.command, agy.model, agy.role.id, agy.role.runner, agy.role.provider, agy.role.choice], ['agy', 'agy', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-medium', 'agy', 'google', 'override'])
     assert.deepEqual([agy.file.id, agy.file.runner, agy.file.provider, agy.file.model], ['gemini-4-hydrogen-medium', 'agy', 'google', 'gemini-4-hydrogen-medium'])
-    assert.ok(agy.args.includes('--no-post'))
+    assert.equal(agy.args.includes('--no-post'), false)
     const child = gone.launch.children.at(-1) as FakeChild
-    assert.match(child.request.args[1] ?? '', /^\/review-pr 106 --no-post --emit-json=\//)
+    assert.match(child.request.args[1] ?? '', /^\/review-pr 106 --emit-json=\//)
     // an agy model named on another runner's start, and an agy start naming another runner's model, are refused before any run exists
     for (const body of [{ runner: 'codex', model: 'gemini-4-neon-medium' }, { runner: 'agy', model: 'opus' }, { runner: 'agy' }]) {
       const wrong = await start(gone, 116, { kind: 'default', ...body })
@@ -478,10 +479,10 @@ test('a single-runner start offers every registry model as a per-run override, d
     assert.ok(option?.choice?.picks.every((pick) => pick.disabled === null))
     // the slot is Claude's, so Hermes is no runner of its own here, but its command and post line are there for a picked Hermes model
     assert.deepEqual(option?.runners, ['claude', 'codex'])
-    assert.deepEqual([option?.choice?.byRunner.hermes?.text, option?.choice?.byRunner.hermes?.args, option?.choice?.byRunner.hermes?.posts.kind], [null, ['113', '--no-post'], 'nothing'])
+    assert.deepEqual([option?.choice?.byRunner.hermes?.text, option?.choice?.byRunner.hermes?.args, option?.choice?.byRunner.hermes?.posts.kind], [null, ['113'], 'review'])
     const run = await started(ready, await start(ready, 113, { kind: 'default', runner: 'hermes', model: 'deepseek-flash' }))
     assert.deepEqual([run.runner, run.command, run.model, run.role.id, run.role.choice], ['hermes', 'hermes', '~deepseek/deepseek-flash-latest', 'deepseek-flash', 'override'])
-    assert.ok(run.args.includes('--no-post'))
+    assert.equal(run.args.includes('--no-post'), false)
   } finally {
     await ready.cleanup()
   }
@@ -535,16 +536,16 @@ test('a sweep the owner starts reads the sweep slot, with a per-run override and
   } finally {
     await h.cleanup()
   }
-  // a sweep slot that names an agy model starts a review-only agy sweep on it, recorded as from the slot
+  // a sweep slot that names an agy model starts an agy sweep on it with the sweep's own flags, so its reviewers post, recorded as from the slot
   const gemini = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { sweep: 'gemini-4-carbon-medium' } } })
   try {
     const start = (await (await fetch(`${gemini.base}/api/view`)).json() as View).sweeps.start
     assert.equal(start.choice?.runner, 'agy')
     assert.equal(start.choice?.byRunner.agy?.text, 'gemini-4-carbon-medium (Antigravity), from the Dependabot sweep slot')
-    assert.equal(start.choice?.byRunner.agy?.posts.kind, 'nothing')
+    assert.equal(start.choice?.byRunner.agy?.posts.kind, 'review')
     const slot = await sweepRole(gemini, await startSweep(gemini, {}))
     assert.deepEqual([slot.command, slot.model, slot.role.id, slot.role.provider, slot.role.choice], ['agy', 'gemini-4-carbon-medium', 'gemini-4-carbon-medium', 'google', 'slot'])
-    assert.ok((gemini.launch.children.at(-1) as FakeChild).request.args[1]?.includes('--no-post'))
+    assert.equal((gemini.launch.children.at(-1) as FakeChild).request.args[1]?.includes('--no-post'), false)
   } finally {
     await gemini.cleanup()
   }
@@ -563,7 +564,9 @@ test('the sweep drawer\'s start offers a Hermes model while Hermes can run, as t
     await fetch(`${h.base}/api/models`)
     const start = (await (await fetch(`${h.base}/api/view`)).json() as View).sweeps.start
     assert.deepEqual(start.choice?.picks.filter((pick) => pick.runner === 'hermes').map((pick) => [pick.id, pick.disabled]), [['deepseek-flash', null], ['kimi-code', null], ['qwen-coder-flash', null]])
-    assert.equal(start.choice?.byRunner.hermes?.posts.kind, 'nothing')
+    // a Hermes sweep posts as any sweep does: its command takes no --no-post
+    assert.equal(start.choice?.byRunner.hermes?.posts.kind, 'review')
+    assert.equal(start.choice?.byRunner.hermes?.args.includes('--no-post'), false)
   } finally {
     await h.cleanup()
   }

@@ -7,8 +7,8 @@ import type { RecordedRole, RunModels } from '../src/models.ts'
 import type { ConsolidationRecord, Disposition, RecordFinding } from '../src/tandem.ts'
 import type { SessionStart } from '../src/cache.ts'
 import type { ReportListing } from '../src/reports.ts'
-import { actionConfirmModel, actionOffers } from './actionsview.ts'
-import type { ActionConfirm, ActionConfirmModel, ActionOffer, PersonChoice } from './actionsview.ts'
+import { actionConfirmModel, actionOffers, p3Model } from './actionsview.ts'
+import type { ActionConfirm, ActionConfirmModel, ActionOffer, P3Model, PersonChoice } from './actionsview.ts'
 import { commandLine, doneTone, runnerLabels, sentence, stepTitle } from './agent.ts'
 import type { AgentCell, AgentResult, DoneTone, FixPromptAsk, PostForm, SecondaryAsk, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
@@ -328,6 +328,13 @@ export const fixSourcesLine = (fix: StartOption['fix']): string | null => {
   return fix.remote ? `${named}.` : `${named}; GitHub shows no request, so it addresses that report.`
 }
 
+// what a Fix CI start says it reads and does: the checks failing on the head its confirmation names, required or not, and what it leaves alone
+export const fixCiSourcesLine = (offer: StartOption['fixCi']): string | null => {
+  if (offer === undefined) return null
+  const read = offer.failing === 1 ? 'the 1 check failing on head ' + offer.head + ' and the log of its failed run' : `the ${offer.failing} checks failing on head ${offer.head} and the logs of their failed runs`
+  return `It reads ${read}, fixes only the failures this PR clearly causes, and reports flaky or infrastructure failures and tooling fixes without making them. It re-runs no check.`
+}
+
 export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headRef'>, cell: AgentCell, kind: StartKind, runner: RunRunner, checkComments = false, extraText?: string, extraOn = false, fixPrompt?: FixPromptAsk, model?: string, omitStanding = false, freshSession = false, secondaryAsked?: SecondaryAsk): StartConfirmModel | null => {
   const option = optionOf(cell, kind)
   if (option === undefined) return null
@@ -338,7 +345,7 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
   const pick = settled.model === undefined ? undefined : option.choice?.picks.find((candidate) => candidate.id === settled.model)
   const chosen = settled.runner
   const runners = option.runners.includes(chosen) ? option.runners : [...option.runners, chosen]
-  // what the chosen runner starts with, from the server's choice for a start that reads a slot: the model and its source, and for Hermes the review-only command and post line
+  // what the chosen runner starts with, from the server's choice for a start that reads a slot: the model and its source, and for Hermes its own command and post line
   const picked = option.choice?.byRunner[chosen]
   const secondary = option.choice?.secondary
   // a review in tandem's second reviewer as picked for this run, settled as Start settles it, and the entry it names
@@ -350,7 +357,7 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
   const posts = picked?.posts ?? option.posts
   const push = posts.kind === 'push'
   const checked = commentsCheckOn({ checkComments }, option)
-  // a start that resumes runs on the earlier session's runner and model, so its arguments are the start's own, never a fresh pick's (a Hermes or agy pick's --no-post); the runner and model chosen here are what it starts with only if it starts fresh
+  // a start that resumes runs on the earlier session's runner and model, so its arguments are the start's own, never a fresh pick's; the runner and model chosen here are what it starts with only if it starts fresh
   const resumable = option.resumable
   const resuming = resumable !== undefined && !freshSession
   const args = checked ? option.checkCommentsArgs ?? option.args : resuming ? option.args : picked?.args ?? option.args
@@ -360,12 +367,12 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
   const flagged = handed !== null
     ? [...args, '--extra-instructions']
     : option.extraInstructions !== undefined && (sent !== undefined || kept !== undefined) ? [...args, option.extraInstructions.flag] : args
-  // what the resumed run starts with, built as the server builds it: the flags of the earlier run it carries, and review only on Hermes or agy
+  // what the resumed run starts with, built as the server builds it: the flags of the earlier run it carries, on any runner
   const shown = resuming ? resumedArgsShown(flagged, resumable.carried, resumable.runner) : flagged
   const effects = resuming ? resumable.posts : posts
   return {
     kind,
-    heading: push ? `Push fixes to ${row.headRef}?` : `${option.label} #${row.number}?`,
+    heading: kind === 'fixCi' ? `Push CI fixes to ${row.headRef}?` : push ? `Push fixes to ${row.headRef}?` : `${option.label} #${row.number}?`,
     title: row.title,
     command: commandLine({ command: option.command, args: shown }, resuming ? resumable.runner : chosen),
     runners: runners.map((name) => ({ name, label: runnerLabels[name] })),
@@ -416,24 +423,20 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
       : `Starts in a fresh session; the session of run ${resumable.runId} is not resumed.`,
     effect: effects.text,
     effectKind: effects.kind,
-    sources: option.kind !== 'fix' ? null : handed === null ? fixSourcesLine(option.fix) : fixPromptSourcesLine(option.fix),
+    sources: option.kind === 'fixCi' ? fixCiSourcesLine(option.fixCi) : option.kind !== 'fix' ? null : handed === null ? fixSourcesLine(option.fix) : fixPromptSourcesLine(option.fix),
     prompt: handed?.text ?? null,
     caution: push ? `It pushes new commits to ${row.headRef} on GitHub under your account, and never force-pushes.` : null,
-    confirm: push ? 'Start fix session' : 'Start',
-    busy: push ? 'Starting fix session…' : 'Starting…',
+    confirm: kind === 'fixCi' ? 'Start Fix CI' : push ? 'Start fix session' : 'Start',
+    busy: kind === 'fixCi' ? 'Starting Fix CI…' : push ? 'Starting fix session…' : 'Starting…',
     jump: option.jump ?? null,
     replaces: option.replaces ?? null,
     refusal: chosen === 'claude' && option.commandMissing !== undefined ? sentence(option.commandMissing) : runnerBlocked(option, chosen, resuming) ?? secondaryBlocked(option, secondaryAsked),
   }
 }
 
-// the page's copy of resumedArgs in src/launcher.ts, which a test keeps in step with it: a resumed run's arguments are the start's own with the earlier run's carried flags after the PR number, and a resume on Hermes or agy is review only, its --no-post going before the extra-instructions flag, which stays last
-export const resumedArgsShown = (args: readonly string[], carried: readonly string[], runner: RunRunner): string[] => {
-  const kept = carried.length === 0 ? [...args] : [args[0] ?? '', ...carried, ...args.slice(1)]
-  if ((runner !== 'hermes' && runner !== 'agy') || kept.includes('--no-post')) return kept
-  const flag = '--extra-instructions'
-  return [...kept.filter((arg) => arg !== flag), '--no-post', ...(kept.includes(flag) ? [flag] : [])]
-}
+// the page's copy of resumedArgs in src/launcher.ts, which a test keeps in step with it: a resumed run's arguments are the start's own with the earlier run's carried flags after the PR number, whatever runner it resumes on, so a resume on Hermes or agy posts as one on Claude would
+export const resumedArgsShown = (args: readonly string[], carried: readonly string[], _runner: RunRunner): string[] =>
+  carried.length === 0 ? [...args] : [args[0] ?? '', ...carried, ...args.slice(1)]
 
 // how a run's session started, for its card and its line in the previous runs (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session); null for every command but review-pr, and for a run from before it was recorded
 export const sessionLine = (start: SessionStart | null | undefined): string | null => {
@@ -445,12 +448,13 @@ export const sessionLine = (start: SessionStart | null | undefined): string | nu
 export const jumpedLine = (jumped: boolean | undefined): string | null => jumped === true ? 'Started ahead of the queue with Start immediately (jump queue).' : null
 
 // the instructions a run used, for its card and its line in the previous runs: one line each for its standing and its special instructions, in the order its file has them, and nothing for a run without any
-export type ExtraLine = { kind: 'standing' | 'special' | 'relevancy', term: string, text: string }
+export type ExtraLine = { kind: 'standing' | 'special' | 'relevancy' | 'p3', term: string, text: string }
 
-// a Fix session started from the relevancy check's prompt ran under that prompt, which its line names
+// a Fix session started from the relevancy check's prompt ran under that prompt, and a Resolve P3s session under the P3 findings it was handed, which its line names
 export const extraLines = (extra: AgentCell['extraInstructions']): ExtraLine[] => {
   if (extra === null) return []
   if (extra.source === 'relevancy') return [{ kind: 'relevancy', term: 'Fix prompt, from the relevancy check', text: extra.text }]
+  if (extra.source === 'p3') return [{ kind: 'p3', term: 'P3 findings, from the approval', text: extra.text }]
   return [
     ...(extra.standing === null ? [] : [{ kind: 'standing' as const, term: 'Standing instructions', text: extra.standing }]),
     ...(extra.special === null ? [] : [{ kind: 'special' as const, term: 'Special instructions', text: extra.special }]),
@@ -839,6 +843,12 @@ const notPostedWords: Readonly<Record<string, string>> = {
   reportRefused: 'nothing: Pit View\'s check before any post refused the report',
 }
 
+// an auto-review whose own post GitHub refused (postRefused): the post failed and nothing reached GitHub
+const refusedWords = { fact: 'nothing: the post failed and the report was not posted', column: 'Post failed: the report was not posted' } as const
+
+// whether an auto-review's own post was refused by GitHub, as the server decided it: the page never reads the error itself
+const postRefused = (run: Pick<RunView, 'postRefused'>): boolean => run.postRefused === true
+
 export const notPostedText = (reason: string): string => notPostedWords[reason] ?? 'nothing'
 
 export type Fact = { label: string, value: string, href: string | null }
@@ -879,6 +889,8 @@ const resultFacts = (cell: AgentCell): Fact[] => {
   if (result.verdict !== null) facts.push({ label: 'Findings', value: `${result.findings} ${result.findings === 1 ? 'finding' : 'findings'}`, href: null })
   if (result.ci !== null) facts.push({ label: 'CI', value: result.ci, href: null })
   if (result.posted !== null) facts.push({ label: 'Posted', value: postedWords[result.posted.form] ?? result.posted.form, href: safeHref(result.posted.url) })
+  // an auto-review whose own post GitHub refused posted nothing, and its report waits on the post button; any other ghFailed post may have landed
+  else if (result.postRefused === true) facts.push({ label: 'Posted', value: refusedWords.fact, href: null })
   else if (result.notPostedReason !== null) facts.push({ label: 'Posted', value: notPostedWords[result.notPostedReason] ?? 'nothing', href: null })
   if (result.report !== null) facts.push({ label: 'Report', value: result.report, href: null })
   return facts
@@ -894,6 +906,8 @@ export type FixCheckModel = { name: string, text: string, tone: Tone }
 
 export type FixModel = {
   pushed: { branch: string, commits: { sha: string, subject: string }[] } | null
+  // only a Resolve P3s session's fix has this: its new PR in words (Opened, the PR's number, the new branch, and the base) with the PR's address, or, before it opened one, the branch and base it was for and no address
+  newPr?: { text: string, url: string | null }
   // "3 requests: 2 clear, 1 out of scope"
   requests: string
   // "2 fixed, 1 not fixed"; null when there were no requests
@@ -938,8 +952,14 @@ export const reportName = (path: string | null): string | null => {
 export const fixModel = (result: FixSummary): FixModel => {
   const kinds = counted(result.triage, triageWords)
   const name = reportName(result.report)
+  const newPr = result.newPr ?? null
   return {
     pushed: result.pushed === null ? null : { branch: result.pushed.branch, commits: result.pushed.commits.map((commit) => ({ ...commit })) },
+    ...newPr === null ? {} : {
+      newPr: newPr.opened === null
+        ? { text: `No PR opened from ${newPr.branch} into ${newPr.base}`, url: null }
+        : { text: `Opened #${newPr.opened.number} from ${newPr.branch} into ${newPr.base}`, url: newPr.opened.url },
+    },
     requests: result.requests === 0 ? 'No requests to act on' : `${result.requests} ${result.requests === 1 ? 'request' : 'requests'}${kinds === '' ? '' : `: ${kinds}`}`,
     outcomes: result.requests === 0 ? null : counted(result.outcomes, outcomeWords) || null,
     checks: result.checks.map((check) => ({ name: check.name, ...(checkWords[check.result] ?? { text: check.result, tone: 'gray' }) })),
@@ -947,6 +967,47 @@ export const fixModel = (result: FixSummary): FixModel => {
       ? `Commits not pushed are in ${result.worktree}`
       : `Its worktree was left behind in ${result.worktree}`,
     report: name === null ? null : { name, openName: `Open report ${name}` },
+  }
+}
+
+// a finished Fix CI run: a Fix session's block, with the failing checks in place of the requests, and the lines only a CI fix has: the checks it fixed, the flaky or infrastructure failures and the tooling fixes it reported without making, and the stale checks it did not address
+type FixCiSummary = Extract<AgentResult, { kind: 'fixCi' }>
+
+export type FixCiModel = FixModel & {
+  // "Fixed: unit tests, lint"; null when it fixed none
+  addressed: string | null
+  // one line per flaky or infrastructure failure: "e2e: the runner lost its connection mid-job"
+  flaky: string[]
+  // one line per tooling fix that would be needed: "build: .github/workflows/ci.yml, the Node version in the workflow is older than the engines field"
+  tooling: string[]
+  // how many failing checks belonged to an older commit, in words; null for none
+  stale: string | null
+}
+
+const ciTriageWords: readonly [keyof FixCiSummary['triage'], string][] = [
+  ['clear', 'clear'],
+  ['flaky', 'flaky or infrastructure'],
+  ['needsJudgment', 'needing judgment'],
+  ['noChange', 'needing no change'],
+]
+
+export const fixCiModel = (result: FixCiSummary): FixCiModel => {
+  const kinds = counted(result.triage, ciTriageWords)
+  const name = reportName(result.report)
+  const required = result.required === 0 ? '' : ` (${result.required} required)`
+  return {
+    pushed: result.pushed === null ? null : { branch: result.pushed.branch, commits: result.pushed.commits.map((commit) => ({ ...commit })) },
+    requests: result.failures === 0 ? 'No check failing on the head' : `${result.failures} failing ${result.failures === 1 ? 'check' : 'checks'}${required}${kinds === '' ? '' : `: ${kinds}`}`,
+    outcomes: result.failures === 0 ? null : counted(result.outcomes, outcomeWords) || null,
+    checks: result.checks.map((check) => ({ name: check.name, ...(checkWords[check.result] ?? { text: check.result, tone: 'gray' }) })),
+    worktree: result.worktree === null ? null : result.pushed === null
+      ? `Commits not pushed are in ${result.worktree}`
+      : `Its worktree was left behind in ${result.worktree}`,
+    report: name === null ? null : { name, openName: `Open report ${name}` },
+    addressed: result.addressed.length === 0 ? null : result.addressed.join(', '),
+    flaky: result.flaky.map((entry) => `${entry.name}: ${entry.summary}`),
+    tooling: result.tooling.map((entry) => `${entry.name}: ${entry.path}, ${entry.why}`),
+    stale: result.stale === 0 ? null : `${result.stale} failing ${result.stale === 1 ? 'check belongs' : 'checks belong'} to an older commit than the head, so the run did not address ${result.stale === 1 ? 'it' : 'them'}.`,
   }
 }
 
@@ -988,6 +1049,8 @@ export type ResultModel = {
   facts: Fact[]
   // a Fix session's own block; null for a review
   fix: FixModel | null
+  // a Fix CI run's own block; null for every other run
+  fixCi: FixCiModel | null
   // a relevancy check's own block; null for every other run
   relevancy: RelevancyModel | null
   // set when the PR's head moved past the commit this run reviewed
@@ -1073,7 +1136,7 @@ const staleText = (cell: AgentCell, baseRef: string): string | null => {
   const judged = judgedBaseIfRetargeted(cell, baseRef)
   if (cell.command === 'relevancy-pr' && judged !== null) return `The PR now targets ${baseRef}, not ${judged}, the base this check judged. Check relevancy again for the current one.`
   if (cell.command === 'relevancy-pr') return 'The head has moved since this check, so it covers an earlier commit. Check relevancy again for the current one.'
-  if (cell.command === 'fix-pr' || cell.command === 'update-pr') return 'The head has moved since this run, so it covers an earlier commit.'
+  if (cell.command === 'fix-pr' || cell.command === 'fix-ci' || cell.command === 'update-pr') return 'The head has moved since this run, so it covers an earlier commit.'
   return 'The head has moved since this run, so it covers an earlier commit. Start a new review for the current one.'
 }
 
@@ -1090,6 +1153,7 @@ export const resultModel = (cell: AgentCell, number: number, headOid: string, of
   copyName: `Copy resume command for #${number}`,
   facts: resultFacts(cell),
   fix: cell.result?.kind === 'fix' ? fixModel(cell.result) : null,
+  fixCi: cell.result?.kind === 'fixCi' ? fixCiModel(cell.result) : null,
   relevancy: relevancyModel(cell, number, offers, baseRef),
   stale: staleText(cell, baseRef),
   byHand: cell.resolvedByHand && cell.status === 'done' ? byHandText(cell.firstNote ?? cell.note) : null,
@@ -1157,7 +1221,7 @@ const notPushedTexts: Readonly<Record<string, string>> = {
   pushFailed: 'Not pushed · push refused',
 }
 
-type FixResultJson = Extract<NonNullable<RunView['result']>, { schema: 'pit-crew/fix-result@1' }>
+type FixResultJson = Extract<NonNullable<RunView['result']>, { schema: 'pit-crew/fix-result@1' | 'pit-crew/fix-ci-result@1' }>
 type UpdateResultJson = Extract<NonNullable<RunView['result']>, { schema: 'pit-crew/update-result@1' }>
 
 // a finished update's text, a client copy of the server's (section 8, the update-result@1 reading)
@@ -1168,7 +1232,9 @@ const updateDoneText = (result: Pick<UpdateResultJson, 'pushed' | 'notPushedReas
   return result.notPushedReason === null ? 'Done' : notPushedTexts[result.notPushedReason] ?? 'Not pushed'
 }
 
-const fixDoneText = (result: Pick<FixResultJson, 'pushed' | 'notPushedReason'>): string => {
+const fixDoneText = (result: Pick<FixResultJson, 'pushed' | 'notPushedReason'> & { newPr?: Extract<FixResultJson, { schema: 'pit-crew/fix-result@1' }>['newPr'] }): string => {
+  const opened = result.newPr?.opened ?? null
+  if (result.pushed !== null && opened !== null) return `Fixed · opened #${opened.number}`
   if (result.pushed !== null) {
     const count = result.pushed.commits.length
     return `Fixed · pushed ${count} ${count === 1 ? 'commit' : 'commits'}`
@@ -1190,12 +1256,12 @@ const outcomeText = (run: Pick<RunView, 'status' | 'result' | 'note'>): { text: 
   if (run.status === 'failed') {
     const short = failureShort[(run.note ?? '').split(':')[0] ?? '']
     if (short !== undefined) return { text: `Failed · ${short}`, tone: 'red' }
-    const pushRefused = (run.result?.schema === 'pit-crew/fix-result@1' || run.result?.schema === 'pit-crew/update-result@1') && run.result.notPushedReason === 'pushFailed'
+    const pushRefused = (run.result?.schema === 'pit-crew/fix-result@1' || run.result?.schema === 'pit-crew/fix-ci-result@1' || run.result?.schema === 'pit-crew/update-result@1') && run.result.notPushedReason === 'pushFailed'
     return { text: pushRefused ? 'Failed · push refused' : 'Failed', tone: 'red' }
   }
   const result = run.result
-  if (result?.schema === 'pit-crew/fix-result@1' || result?.schema === 'pit-crew/update-result@1') {
-    const text = result.schema === 'pit-crew/fix-result@1' ? fixDoneText(result) : updateDoneText(result)
+  if (result?.schema === 'pit-crew/fix-result@1' || result?.schema === 'pit-crew/fix-ci-result@1' || result?.schema === 'pit-crew/update-result@1') {
+    const text = result.schema === 'pit-crew/update-result@1' ? updateDoneText(result) : fixDoneText(result)
     return { text, tone: doneTone({ status: 'done', text }) }
   }
   // a relevancy check reads as its verdict, a client copy of the server's
@@ -1287,6 +1353,7 @@ const autoPostedWords = (run: RunView): string => {
   const result = run.result
   if (result?.schema !== 'pit-crew/review-result@1') return 'No'
   if (result.posted !== null) return postedForms[result.posted.form]
+  if (postRefused(run)) return refusedWords.column
   return result.notPostedReason === null ? 'No' : unpostedWords[result.notPostedReason] ?? 'No'
 }
 
@@ -1414,6 +1481,8 @@ export type DrawerModel = {
   // direct actions: what the row offers (Squash and merge alone on a bot's PR that reads Ready, none for other Others' rows and PRs that left the open tables), and the confirmation being asked
   actions: ActionOffer[]
   actionAsk: ActionConfirmModel | null
+  // the P3 findings section of an approved PR of the viewer's whose latest review or comment names P3s, with its prompt and Resolve P3s; null otherwise (section 8 of DESIGN.md, Resolve P3s)
+  p3: P3Model | null
   card: CardKind
   queued: QueuedModel | null
   running: RunningModel | null
@@ -1460,6 +1529,7 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
     confirm: startAsk,
     actions: actionOffers(row, input.open),
     actionAsk: confirm?.type === 'action' ? actionConfirmModel(row, confirm, input.people ?? []) : null,
+    p3: act ? p3Model(row, input.open) : null,
     card,
     queued: cell !== null && card === 'queued' ? queuedModel(cell) : null,
     running: cell !== null && card === 'running' ? runningModel(row, cell) : null,
@@ -1494,13 +1564,37 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
 const countBy = <K extends string>(keys: readonly K[], values: readonly K[]): Record<K, number> =>
   Object.fromEntries(keys.map((key) => [key, values.filter((value) => value === key).length])) as Record<K, number>
 
-export const summaryOf = (result: RunView['result']): AgentResult | null => {
+export const summaryOf = (result: RunView['result'], refused = false): AgentResult | null => {
   if (result?.schema === 'pit-crew/fix-result@1') {
     return {
       kind: 'fix',
       requests: result.requests.length,
       triage: countBy(['needsJudgment', 'noChange', 'disagree', 'outOfScope', 'clear'], result.requests.map((request) => request.triage)),
       outcomes: countBy(['fixed', 'notFixed', 'awaitingAnswer'], result.requests.map((request) => request.outcome)),
+      pushed: result.pushed === null ? null : {
+        branch: result.pushed.branch,
+        head: result.pushed.head,
+        count: result.pushed.commits.length,
+        commits: result.pushed.commits.map((commit) => ({ sha: commit.sha.slice(0, 7), subject: commit.subject })),
+      },
+      notPushedReason: result.notPushedReason,
+      ...result.newPr == null ? {} : { newPr: result.newPr },
+      checks: result.checks,
+      worktree: result.worktree,
+      report: result.report,
+    }
+  }
+  if (result?.schema === 'pit-crew/fix-ci-result@1') {
+    return {
+      kind: 'fixCi',
+      failures: result.failures.length,
+      required: result.failures.filter((failure) => failure.required).length,
+      triage: countBy(['clear', 'flaky', 'needsJudgment', 'noChange'], result.failures.map((failure) => failure.triage)),
+      outcomes: countBy(['fixed', 'notFixed', 'awaitingAnswer'], result.failures.map((failure) => failure.outcome)),
+      addressed: result.failures.filter((failure) => failure.outcome === 'fixed').map((failure) => failure.name),
+      flaky: result.failures.filter((failure) => failure.triage === 'flaky').map((failure) => ({ name: failure.name, summary: failure.summary })),
+      tooling: result.failures.flatMap((failure) => failure.tooling === null ? [] : [{ name: failure.name, path: failure.tooling.path, why: failure.tooling.why }]),
+      stale: result.stale.length,
       pushed: result.pushed === null ? null : {
         branch: result.pushed.branch,
         head: result.pushed.head,
@@ -1542,6 +1636,7 @@ export const summaryOf = (result: RunView['result']): AgentResult | null => {
   return {
     kind: 'review', verdict: result.verdict, recommendation: result.recommendation, findings: result.findings.length, ci: result.ci,
     posted: result.posted, notPostedReason: result.notPostedReason, report: result.report,
+    ...(refused ? { postRefused: true } : {}),
   }
 }
 
@@ -1570,7 +1665,7 @@ export const cellFromRun = (cell: AgentCell, run: RunView): AgentCell => {
     commit: recordedCommit(run.result),
     finishedAt: run.finishedAt,
     text: run.status === 'running' || run.status === 'queued' ? null : runText(run).text,
-    result: summaryOf(run.result),
+    result: summaryOf(run.result, postRefused(run)),
     question: run.status === 'needsInput' ? run.result?.question ?? null : null,
     note: run.note,
     resolvedByHand: run.resolvedByHand,
