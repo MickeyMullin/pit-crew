@@ -1045,8 +1045,16 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (slot !== null) {
       const hermes = await readHermes()
       const available = await readRunners().catch(() => runnersNow)
+      // a non-tandem review-pr start without freshSession resumes its earlier session on that session's runner, so check that runner's availability rather than the confirmation's non-resumed runner
+      const resumed = !tandem && freshSession !== true
+        ? startOptions(row.pr, config, stack, false, null, runs, false, hermes).find((candidate) => candidate.kind === kind)?.resumable
+        : undefined
       try {
-        choice = chooseStartModel(config, slot, { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, hermes, available)
+        if (resumed !== undefined) {
+          const blocked = available[resumed.runner]
+          if (blocked !== undefined) throw new LaunchError('runnerUnavailable', `${blocked}. Nothing was started`)
+        }
+        choice = chooseStartModel(config, slot, { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, hermes, resumed !== undefined ? undefined : available)
         secondary = tandem ? secondaryAsked === null ? tandemSecondaryOf(config) : chooseTandemSecondary(config, secondaryAsked, hermes, available) : null
       } catch (error) {
         launchFailure(error)

@@ -168,22 +168,25 @@ const reviewerRunners = (picks: readonly ModelPick[], own: readonly RunRunner[],
 
 const modelChoice = (pick: ModelPick): PickChoice => ({ value: pick.id, label: pick.disabled === null ? pick.label : `${pick.label}: ${pick.disabled}`, disabled: pick.disabled !== null })
 
-// the first reviewer's picker: its runner, and that runner's own model first (the slot's, or the agent settings' for Claude and Codex) when it has one, then each registry model of that runner
-export const primaryPicker = (choice: StartChoices, runners: readonly RunRunner[], runner: RunRunner, model: string | undefined): ReviewerPicker => {
-  const own = choice.byRunner[runner]?.text
+// the first reviewer's picker: its runner, and each registry model of that runner, opened on the review pair's primary while nothing else is picked
+export const primaryPicker = (choice: StartChoices, _runners: readonly RunRunner[], runner: RunRunner, model: string | undefined): ReviewerPicker => {
+  const models = choice.picks.filter((pick) => pick.runner === runner).map(modelChoice)
+  const slotPick = choice.picks.find((pick) => pick.source === 'slot')
+  const ownSlot = choice.byRunner[runner]?.source === 'slot' ? choice.byRunner[runner]!.text : null
+  const slotMissing = model === undefined && ownSlot != null && !models.some((entry) => entry.value === slotPick?.id)
   return {
-    runners: reviewerRunners(choice.picks, runners.filter((name) => choice.byRunner[name]?.text != null), choice.unavailable),
+    runners: reviewerRunners(choice.picks, [], choice.unavailable),
     runner,
-    models: [...own == null ? [] : [{ value: '', label: own, disabled: false }], ...choice.picks.filter((pick) => pick.runner === runner).map(modelChoice)],
-    pick: model ?? '',
+    models: slotMissing ? [{ value: '', label: ownSlot, disabled: false }, ...models] : models,
+    pick: model ?? (slotPick?.runner === runner && models.some((entry) => entry.value === slotPick.id) ? slotPick.id : slotMissing ? '' : models[0]?.value ?? ''),
   }
 }
 
-// what choosing a runner in the first reviewer's picker asks for: that runner with its own model when it has one, otherwise its first model this start can run; a runner with neither changes nothing
+// what choosing a runner in the first reviewer's picker asks for: the review pair's primary when that runner holds it, otherwise its first registry model this start can run; a runner with none changes nothing
 export const primaryRunnerPick = (option: Pick<StartOption, 'choice'>, current: { runner: RunRunner, model?: string }, runner: RunRunner): { runner: RunRunner, model?: string } => {
   const choice = option.choice
   if (choice === undefined) return current
-  if (choice.byRunner[runner]?.text != null) return { runner }
+  if (choice.byRunner[runner]?.source === 'slot' && choice.unavailable?.[runner] === undefined) return { runner }
   const first = choice.picks.find((pick) => pick.runner === runner && pick.disabled === null)
   return first === undefined ? current : { runner, model: first.id }
 }

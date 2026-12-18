@@ -51,11 +51,10 @@ test('the tandem confirmation offers a Primary and a Secondary reviewer picker, 
   // Hermes is offered and disabled with the reason while it cannot run; agy is offered though nothing names it
   assert.deepEqual(primary?.runners.map((runner) => [runner.name, runner.disabled]), [['claude', null], ['codex', null], ['hermes', 'Hermes is unavailable'], ['agy', null]])
   assert.deepEqual(secondary?.runners.map((runner) => [runner.name, runner.disabled]), [['claude', null], ['codex', null], ['hermes', 'Hermes is unavailable'], ['agy', null]])
-  // the primary opens on the slot's runner and its own model, then lists that runner's registry models
+  // the primary opens on the review pair's primary, among its runner's registry models
   assert.equal(primary?.runner, 'claude')
-  assert.equal(primary?.pick, '')
-  assert.deepEqual(primary?.models.map((model) => model.value), ['', 'sonnet', 'opus'])
-  assert.equal(primary?.models[0]?.label, 'Opus (Claude Code), from the review slot')
+  assert.equal(primary?.pick, 'opus')
+  assert.deepEqual(primary?.models.map((model) => model.value), ['sonnet', 'opus'])
   // the secondary opens on the slot's secondary, among its runner's registry models
   assert.equal(secondary?.runner, 'codex')
   assert.equal(secondary?.pick, 'gpt-6.1-sol')
@@ -72,8 +71,9 @@ test('the tandem confirmation offers a Primary and a Secondary reviewer picker, 
 test('choosing a reviewer\'s runner takes its own model, or its first registry model; a secondary pick is a per-run override named on the confirmation, and the slot\'s own secondary is no pick', async () => {
   const cell = await cellOf(pair('opus', 'gpt-6.1-sol'))
   const option = tandemOf(cell)
-  // the primary: Codex has a model of its own (the agent settings'), agy takes its first registry model, and a runner whose every model is disabled changes nothing
-  assert.deepEqual(primaryRunnerPick(option, { runner: 'claude' }, 'codex'), { runner: 'codex' })
+  // the primary: switching to another runner picks its first enabled registry model (never a non-registry agent-settings model), returning to the slot's runner drops the override, and a runner whose every model is disabled changes nothing
+  assert.deepEqual(primaryRunnerPick(option, { runner: 'claude' }, 'codex'), { runner: 'codex', model: 'gpt-6.1-terra' })
+  assert.deepEqual(primaryRunnerPick(option, { runner: 'codex', model: 'gpt-6.1-terra' }, 'claude'), { runner: 'claude' })
   assert.deepEqual(primaryRunnerPick(option, { runner: 'claude' }, 'agy'), { runner: 'agy', model: 'gemini-4-neon-medium' })
   assert.deepEqual(primaryRunnerPick(option, { runner: 'claude' }, 'hermes'), { runner: 'claude' })
   const agy = confirmOf(cell, { runner: 'agy', model: 'gemini-4-carbon-medium' })

@@ -759,3 +759,43 @@ test('a Codex primary and a Hermes primary are each accepted for a review in tan
     await h.cleanup()
   }
 })
+
+test('a non-tandem re-review that resumes an earlier session checks the resumed session\'s runner availability rather than the confirmation\'s selected runner', async () => {
+  const codexOut = 'Codex is not signed in: codex login status says "Not logged in"'
+  const claudeOut = 'Claude Code is not signed in: claude auth status reports no login'
+  // earlier Claude review session exists on #113; Codex is unavailable, Claude is available
+  const h = await setup({ agent: { runner: 'codex', claudeModel: 'haiku' }, models: { slots: { review: ['gpt-6.1-terra', 'opus'] } } }, { runners: { codex: codexOut } })
+  try {
+    h.server.cache.createRun({
+      repo: scenario.repo, number: 113, command: 'review-pr', args: ['113'], runner: 'claude', label: 'Review', cwd: '~/agents/worktrees/run-1',
+      status: 'done', origin: 'manual', pid: null, pidStartedAt: null, startedAt: '2026-10-26T10:00:00Z', lastStepAt: null, step: null, stepState: null,
+      finishedAt: '2026-10-26T10:01:00Z', sessionId: 'sess-resume-1', result: { schema: 'pit-crew/review-result@1', verdict: 'clean', reviewed: { kind: 'commit', sha: 'a'.repeat(40) }, report: '~/agents/output/PR-113.md', posted: null, notPostedReason: null } as unknown as Run['result'], note: null, costUsd: null, resume: 'cd ~/agents/worktrees/run-1 && claude --resume sess-resume-1', posting: false,
+    }, (id) => `~/runs/${id}`)
+    // freshSession: true would start fresh on Codex, so Codex being unavailable refuses it
+    const fresh = await start(h, 113, { kind: 'default', runner: 'codex', freshSession: true })
+    assert.equal(fresh.status, 409)
+    assert.match(String(fresh.body.error), /Codex is not signed in/)
+    // without freshSession, the start resumes the earlier Claude session, so Codex being unavailable does not block it
+    const resumed = await start(h, 113, { kind: 'default', runner: 'codex' })
+    assert.equal(resumed.status, 200, String(resumed.body.error))
+    const child = h.launch.children.at(-1) as FakeChild
+    child.exit(0)
+    await waitFor(() => h.server.cache.getRun(Number(resumed.body.id))?.status !== 'running')
+  } finally {
+    await h.cleanup()
+  }
+  // when the earlier session's own runner (Claude) is unavailable, resuming is refused with 409
+  const h2 = await setup({ agent: { runner: 'codex', claudeModel: 'haiku' }, models: { slots: { review: ['gpt-6.1-terra', 'opus'] } } }, { runners: { claude: claudeOut } })
+  try {
+    h2.server.cache.createRun({
+      repo: scenario.repo, number: 113, command: 'review-pr', args: ['113'], runner: 'claude', label: 'Review', cwd: '~/agents/worktrees/run-2',
+      status: 'done', origin: 'manual', pid: null, pidStartedAt: null, startedAt: '2026-10-26T10:00:00Z', lastStepAt: null, step: null, stepState: null,
+      finishedAt: '2026-10-26T10:01:00Z', sessionId: 'sess-resume-2', result: { schema: 'pit-crew/review-result@1', verdict: 'clean', reviewed: { kind: 'commit', sha: 'a'.repeat(40) }, report: '~/agents/output/PR-113.md', posted: null, notPostedReason: null } as unknown as Run['result'], note: null, costUsd: null, resume: 'cd ~/agents/worktrees/run-2 && claude --resume sess-resume-2', posting: false,
+    }, (id) => `~/runs/${id}`)
+    const blocked = await start(h2, 113, { kind: 'default', runner: 'codex' })
+    assert.equal(blocked.status, 409)
+    assert.match(String(blocked.body.error), /Claude Code is not signed in/)
+  } finally {
+    await h2.cleanup()
+  }
+})
