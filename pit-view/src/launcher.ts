@@ -2312,7 +2312,7 @@ export type SpawnPrimitives = {
   killGroup: (pid: number, signal: NodeJS.Signals) => void
 }
 
-// detached in its own process group, its output in files: restarting the server does not end it. Once the process has started, nothing here throws, so it is always handed back to be watched: a descriptor that refuses to close is only a leaked descriptor, a refused unref only keeps the server's loop waiting on the child, and a process whose exit cannot be listened for, or whose stdin cannot be kept from crashing the server, is killed, its run failing with the reason, and one whose kill is refused is handed back still watched
+// detached in its own process group, its output in files: restarting the server does not end it. Once the process has started, nothing here throws, so it is always handed back to be watched: a descriptor that refuses to close is only leaked, a refused unref is ignored, and a process whose exit cannot be heard, or whose stdin cannot be guarded, is killed, its run failing with the reason, or, when the kill is refused, handed back still counted
 export const spawnWith = (primitives: SpawnPrimitives): Spawn => (request) => {
   const closeAll = (fds: number[]): void => {
     for (const fd of fds) {
@@ -2372,9 +2372,11 @@ export const spawnWith = (primitives: SpawnPrimitives): Spawn => (request) => {
   } catch (error) {
     if (pid === null) resolveExit({ code: null, signal: null, error: `cannot watch its spawn: ${messageOf(error)}` })
   }
+  let exitHeard = true
   try {
     child.once('exit', (code, signal) => resolveExit({ code, signal, error: killedFor }))
   } catch (error) {
+    exitHeard = false
     // an exit nothing would report leaves no way to watch the process, so it is killed. SIGKILL cannot be caught, so a kill sent, or a group already gone, ends it here; a refused kill leaves it pending, counted and within Stop's reach, whose own signals check the process is the run's and settle it once its pid is gone, as a restart does after it
     const reason = `cannot watch its exit: ${messageOf(error)}`
     const outcome = pid === null ? null : killGroup()
@@ -2393,9 +2395,9 @@ export const spawnWith = (primitives: SpawnPrimitives): Spawn => (request) => {
       // the runner may exit before its stdin closes
       stdin.on('error', () => {})
     } catch (error) {
-      // an error on an unguarded stdin would crash the server, so the request is never written and the process is killed, its exit still watched
+      // an error on an unguarded stdin would crash the server, so the request is never written. The process is killed only while its exit is heard: one whose exit is not has had its one kill above, and no second is sent blind
       stdin = null
-      kill(`cannot guard its stdin: ${messageOf(error)}`)
+      if (exitHeard) kill(`cannot guard its stdin: ${messageOf(error)}`)
     }
   }
   const guarded = stdin

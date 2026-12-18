@@ -96,7 +96,7 @@ const recorded = (child: ChildHandle, refusals: Error[] = []) => {
 }
 
 // a fake child whose listeners for the named event cannot be added
-const deafTo = (event: string, child = fakeChild()) => {
+const deafTo = <C extends EventEmitter>(event: string, child: C) => {
   const once = child.once.bind(child)
   return Object.assign(child, {
     once: (name: string, listener: (...args: unknown[]) => void) => {
@@ -123,7 +123,7 @@ test('an unref that throws leaves the process handed back and watched, and nothi
 })
 
 test('an exit that cannot be listened for kills the process group and ends the process', async () => {
-  const { spawn, kills } = recorded(deafTo('exit'))
+  const { spawn, kills } = recorded(deafTo('exit', fakeChild()))
   const spawned = spawn(spawnRequest)
   assert.equal(spawned.pid, 4242)
   assert.deepEqual(kills, [[4242, 'SIGKILL']])
@@ -131,7 +131,7 @@ test('an exit that cannot be listened for kills the process group and ends the p
 })
 
 test('a refused kill of a process whose exit cannot be listened for leaves it running and not ended, so it stays counted and within Stop\'s reach, with no second blind kill', async () => {
-  const { spawn, kills } = recorded(deafTo('exit'), [Object.assign(new Error('kill EPERM'), { code: 'EPERM' })])
+  const { spawn, kills } = recorded(deafTo('exit', fakeChild()), [Object.assign(new Error('kill EPERM'), { code: 'EPERM' })])
   const spawned = spawn(spawnRequest)
   assert.equal(spawned.pid, 4242)
   let ended = false
@@ -144,14 +144,14 @@ test('a refused kill of a process whose exit cannot be listened for leaves it ru
 })
 
 test('a process group already gone when its exit cannot be listened for ends the process at once', async () => {
-  const { spawn, kills } = recorded(deafTo('exit'), [Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })])
+  const { spawn, kills } = recorded(deafTo('exit', fakeChild()), [Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })])
   const spawned = spawn(spawnRequest)
   assert.deepEqual(await spawned.exited, { code: null, signal: null, error: 'cannot watch its exit: cannot listen for exit; already gone' })
   assert.deepEqual(kills, [[4242, 'SIGKILL']])
 })
 
 test('an error that cannot be listened for leaves a started process running and watched by its exit, and ends one that never started', async () => {
-  const started = deafTo('error')
+  const started = deafTo('error', fakeChild())
   const { spawn, kills } = recorded(started)
   const spawned = spawn(spawnRequest)
   assert.deepEqual(kills, [])
@@ -200,4 +200,21 @@ test('a refused kill of a process whose stdin cannot be guarded leaves it watche
   assert.deepEqual(kills, [[4242, 'SIGKILL']])
   child.emit('exit', 0, null)
   assert.deepEqual(await spawned.exited, { code: 0, signal: null, error: 'cannot guard its stdin: stdin refused a listener; cannot kill it: kill EPERM' })
+})
+
+test('a stdin that cannot be guarded on a process whose exit cannot be heard sends no second kill', async () => {
+  const { child } = pipedChild()
+  Object.assign(child.stdin, { on: () => { throw new Error('stdin refused a listener') } })
+  const deaf = deafTo('exit', child)
+  const { spawn, kills } = recorded(deaf, [Object.assign(new Error('kill EPERM'), { code: 'EPERM' })])
+  const spawned = spawn({ ...spawnRequest, stdin: 'pipe' })
+  assert.equal(spawned.stdin, null)
+  // the one kill, refused, and nothing after it: the run stays pending for Stop
+  assert.deepEqual(kills, [[4242, 'SIGKILL']])
+  let ended = false
+  void spawned.exited.then(() => {
+    ended = true
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(ended, false)
 })
