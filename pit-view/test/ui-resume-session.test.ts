@@ -57,14 +57,18 @@ test('a review-pr start of a PR with an earlier review session says it would res
   // the carried --no-post is what the start runs with, so its post line is the one of a run that posts nothing
   assert.equal(posts?.kind, 'nothing')
   assert.equal(byKind.get('default')?.posts.kind, 'review')
-  assert.deepEqual(byKind.get('tandem')?.resumable?.carried, ['--no-post'])
+  // a review in tandem never resumes a session, on any runner (Launching runs, Resuming a re-review's session, A review in tandem)
+  assert.equal(byKind.get('tandem')?.resumable, undefined)
   assert.equal(byKind.get('stack')?.resumable, undefined)
   assert.equal(startOptions(prOf(113), config, null, false).every((option) => option.resumable === undefined), true)
-  // a tandem start never resumes a session that ran on Codex, though the plain start does
+  // the plain start resumes a session that ran on Codex, and the tandem start does not
   const codex = earlierRun({ runner: 'codex', sessionId: 'codex-thread-1', models: null })
   const codexStarts = new Map(startOptions(prOf(106), config, null, false, null, [codex]).map((option) => [option.kind, option]))
   assert.equal(codexStarts.get('tandem')?.resumable, undefined)
   assert.equal(codexStarts.get('default')?.resumable?.runner, 'codex')
+  // and when the PR's latest review session is a review in tandem's, no start offers to resume it
+  const tandem = earlierRun({ args: ['106', '--tandem'], label: 'Tandem re-review' })
+  assert.equal(startOptions(prOf(106), config, null, false, null, [tandem]).every((option) => option.resumable === undefined), true)
   // agy has no headless resume form, so nothing offers to resume its session
   const agy = earlierRun({ runner: 'agy', sessionId: 'agy-conv', models: { roles: [{ role: 'reviewer', id: 'gemini-4-neon-medium', runner: 'agy', provider: 'google', model: 'gemini-4-neon-medium', fallback: false, outcome: null }], degraded: false } })
   assert.equal(startOptions(prOf(106), config, null, false, null, [agy]).every((option) => option.resumable === undefined), true)

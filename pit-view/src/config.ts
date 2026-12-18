@@ -146,6 +146,9 @@ export type Config = {
   autoReview?: AutoReviewSettings
   // how many days the auto-review log keeps; absent means autoReviewLogDays in src/autoreviewlog.ts
   autoReviewLogDays?: number
+  // a review in tandem's reviewer timeout and how often its conductor wakes (section 8 of DESIGN.md, Launching runs, Tandem); absent means the defaults in src/tandem.ts
+  reviewerTimeoutMinutes?: number
+  conductorWakeSeconds?: number
   // the largest session file, in megabytes, a re-review resumes; absent means defaultResumeSessionLimitMb
   resumeSessionLimitMb?: number
   // the Dispatch board's address, with no trailing slash: the release notes page links each task
@@ -304,7 +307,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'dispatchUrl',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl',
 ] as const
 
 // the days the auto-review log may keep: at least one, and at most a year
@@ -327,6 +330,13 @@ const toResumeLimit = (value: unknown): number =>
 // the limit in bytes, where a megabyte is 1024 × 1024 bytes: a session file of exactly this size still resumes
 export const resumeLimitBytes = (config: Pick<Config, 'resumeSessionLimitMb'>): number =>
   (config.resumeSessionLimitMb ?? defaultResumeSessionLimitMb) * 1024 * 1024
+
+// a reviewer may run from a minute to four hours, and the conductor wakes every 5 seconds to every 10 minutes
+export const reviewerTimeoutRange = { min: 1, max: 240 } as const
+export const conductorWakeRange = { min: 5, max: 600 } as const
+
+const wholeIn = (value: unknown, range: { min: number, max: number }, why: string): number =>
+  Number.isInteger(value) && (value as number) >= range.min && (value as number) <= range.max ? value as number : fail(why)
 
 // a bare DNS name: dot-separated labels of letters, digits and inner hyphens, with no scheme,
 // port, path or wildcard
@@ -551,6 +561,8 @@ export const validateConfig = (input: unknown): Config => {
   if (input.autoReview !== undefined) config.autoReview = toAutoReview(input.autoReview)
   if (input.autoReviewLogDays !== undefined) config.autoReviewLogDays = toLogDays(input.autoReviewLogDays)
   if (input.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = toResumeLimit(input.resumeSessionLimitMb)
+  if (input.reviewerTimeoutMinutes !== undefined) config.reviewerTimeoutMinutes = wholeIn(input.reviewerTimeoutMinutes, reviewerTimeoutRange, `config.reviewerTimeoutMinutes must be a whole number of minutes from ${reviewerTimeoutRange.min} to ${reviewerTimeoutRange.max}`)
+  if (input.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = wholeIn(input.conductorWakeSeconds, conductorWakeRange, `config.conductorWakeSeconds must be a whole number of seconds from ${conductorWakeRange.min} to ${conductorWakeRange.max}`)
   const dispatchUrl = input.dispatchUrl === undefined ? undefined : toDispatchUrl(input.dispatchUrl)
   if (dispatchUrl !== undefined) config.dispatchUrl = dispatchUrl
   return config

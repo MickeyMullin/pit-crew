@@ -129,7 +129,7 @@ test('a version 22 cache gains the notifications table, its PRs refetched since 
     old.close()
     // version 23 added the table; any later version keeps it
     assert.ok(schemaVersion >= 23)
-    assert.equal(githubTablesVersion, 29)
+    assert.equal(githubTablesVersion, 30)
     const cache = openCache({ path, clock: time.clock })
     // version 27 changed what the GitHub tables hold, so a cache from version 22 refetches its PRs; the notifications table is not one of them
     assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM prs').get()?.n), 0)

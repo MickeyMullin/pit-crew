@@ -5,7 +5,8 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
-import { toForm } from '../public/settings-form.ts'
+import { fieldId, toForm } from '../public/settings-form.ts'
+import { slotControls } from '../public/models-form.ts'
 import { defaultPane, dirtyPanes, errorCounts, findSettings, legacyAnchors, opensFind, paneOfField, panes, parseRoute, routeHash, settingEntries } from '../public/settings-nav.ts'
 import { installFakeBrowser, press, tick, typeInto } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
@@ -488,4 +489,53 @@ test('the page\'s copy of the default resume size limit is the server\'s', async
   const { defaultResumeSessionLimitMb } = await import('../src/config.ts')
   const { defaultResumeLimitMb } = await import('../public/settings-form.ts')
   assert.equal(defaultResumeLimitMb, defaultResumeSessionLimitMb)
+})
+
+// the review in tandem's settings (section 8 of DESIGN.md, Launching runs, Tandem): its consolidator is a slot in the Models pane, and its reviewer timeout and conductor wake, which have no field, are read-only lines in Keys and status
+
+test('the Slots table has a row for every slot the Models pane edits, the tandem consolidator after the review pair, each with its control, and the auto-review of people row asks only for two different models', async () => {
+  await withPage(stored(), async (page) => {
+    const rows = page.by('models-slots').children
+    assert.deepEqual(rows.map((row) => row.getAttribute('data-slot')), ['review', 'consolidator', 'stack', 'sweep', 'autoReviewHuman', 'autoReviewBot'])
+    for (const control of slotControls) assert.ok(page.by(fieldId(control.field)) !== null, control.label)
+    const consolidator = rows[1]!
+    assert.match(consolidator.textContent, /^Tandem consolidator/)
+    assert.match(consolidator.textContent, /Merges a review in tandem's drafts into the one report it posts\./)
+    const people = rows.find((row) => row.getAttribute('data-slot') === 'autoReviewHuman')!
+    assert.match(people.textContent, /Needs two different models, or the run is refused\./)
+    assert.doesNotMatch(people.textContent, /primary on Claude/)
+  })
+})
+
+test('the reviewer timeout and the conductor wake, which have no field, are shown read-only in Keys and status under This instance, are found by Find a setting, mark no pane, and a save from any pane carries them over unchanged', async () => {
+  assert.deepEqual(settingEntries.find((entry) => entry.label === 'Reviewer timeout'), { pane: 'status', label: 'Reviewer timeout', target: 'status-reviewer-timeout' })
+  assert.deepEqual(settingEntries.find((entry) => entry.label === 'Conductor wake'), { pane: 'status', label: 'Conductor wake', target: 'status-conductor-wake' })
+  assert.deepEqual(findSettings(settingEntries, 'conductor', noHints).map((entry) => entry.label), ['Conductor wake'])
+  await withPage({ ...stored(), reviewerTimeoutMinutes: 45, conductorWakeSeconds: 10 }, async (page) => {
+    assert.equal(page.by('status-reviewer-timeout').textContent, '45 minutes')
+    assert.equal(page.by('status-conductor-wake').textContent, '10 seconds')
+    assert.match(page.by('status-reviewer-timeout-hint').textContent, /^How long each part of a review in tandem may run before its conductor ends it\. Set in the config file\.$/)
+    assert.match(page.by('status-conductor-wake-hint').textContent, /^How often a review in tandem's conductor looks at each part it runs\. Set in the config file\.$/)
+    typeInto(page.by('f-repo'), 'octo-example/other')
+    await page.save()
+    assert.equal(page.puts[0]?.reviewerTimeoutMinutes, 45)
+    assert.equal(page.puts[0]?.conductorWakeSeconds, 10)
+  })
+  await withPage(stored(), async (page) => {
+    assert.equal(page.by('status-reviewer-timeout').textContent, '30 minutes (the default)')
+    assert.equal(page.by('status-conductor-wake').textContent, '30 seconds (the default)')
+    typeInto(page.by('f-repo'), 'octo-example/other')
+    await page.save()
+    assert.equal('reviewerTimeoutMinutes' in (page.puts[0] ?? {}), false)
+    assert.equal('conductorWakeSeconds' in (page.puts[0] ?? {}), false)
+  })
+  const saved = { ...baseConfig(), reviewerTimeoutMinutes: 45, conductorWakeSeconds: 10 }
+  assert.deepEqual(dirtyPanes(toForm(saved, () => ''), saved), [])
+})
+
+test('the page\'s copies of the default reviewer timeout and conductor wake are the server\'s', async () => {
+  const { defaultConductorWakeSeconds, defaultReviewerTimeoutMinutes } = await import('../src/tandem.ts')
+  const { defaultTimeoutMinutes, defaultWakeSeconds } = await import('../public/settings-form.ts')
+  assert.equal(defaultTimeoutMinutes, defaultReviewerTimeoutMinutes)
+  assert.equal(defaultWakeSeconds, defaultConductorWakeSeconds)
 })

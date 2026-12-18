@@ -9,8 +9,9 @@ import { attentionOrder, isBotLogin, isMine, isViewersTurn, selfReviewOf, viewer
 import type { OpenRow, OtherRow } from './derive.ts'
 import { fetchViewerLogin, GhError } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
-import { defaultRun, gitConfigEnv, isDependabot, LaunchError, mayPost, parseResult, remoteNamesRepo, reviewInstructions, stepsOf, takesExtraInstructions, withExtraInstructions } from './launcher.ts'
+import { defaultRun, gitConfigEnv, isDependabot, isTandemRun, LaunchError, mayPost, parseResult, remoteNamesRepo, reviewInstructions, stepsOf, takesExtraInstructions, withExtraInstructions } from './launcher.ts'
 import type { Launcher, LauncherFs, StartRequest } from './launcher.ts'
+import { resolveModels } from './models.ts'
 import type { Poller, Timers } from './poller.ts'
 import { scanReports } from './reports.ts'
 import type { ReportInfo } from './reports.ts'
@@ -210,8 +211,8 @@ const isOthersCandidate = (row: OpenRow): row is OtherRow => row.section === 'ot
 const isOwnCandidate = (row: OpenRow): boolean =>
   row.section === 'mine' && row.stage === 'draft' && (row.selfReview.state === 'none' || row.selfReview.state === 'stale')
 
-// others' PRs are queued flags first and then most recent activity, which is section 5's rule for every group but Your move; the group is overridden so the shared comparator applies it
-const queueOrder = (a: OtherRow, b: OtherRow): number => attentionOrder({ ...a, group: 'bots' }, { ...b, group: 'bots' })
+// others' PRs queue in the order the Others table shows Your move (section 5): Re-review first, then the rest, each oldest last activity first. Only ties differ: they go to the lower number, the PR opened first, where the table puts the higher number first
+const queueOrder = (a: OtherRow, b: OtherRow): number => attentionOrder({ ...a, number: 0 }, { ...b, number: 0 }) || a.number - b.number
 
 // a Your move row is requested of the viewer or has commits since the viewer's latest review, which is what the Re-review flag reads, so the reason is one of the two; `new` is never given now that an unrequested PR the viewer never reviewed waits on its author
 const othersReason = (row: OtherRow): 'requested' | 'pushed' =>
@@ -276,6 +277,7 @@ export const buildQueue = ({ rows, openPrs, settings, reports, runs, sweeps, las
     for (const row of reviewable.filter(isOthersCandidate).sort(queueOrder)) consider(row, 'others', othersReason(row))
   }
   if (settings.own) {
+    // own drafts keep Mine's order: flags first, then most recent activity first
     for (const row of reviewable.filter(isOwnCandidate).sort(attentionOrder)) consider(row, 'own', 'selfReview')
   }
   // a sweep reviews the whole set, one attempt and one retry
@@ -795,8 +797,9 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
       const pr = open.find((candidate) => candidate.number === item.number)
       if (pr === undefined) continue
       const args = runArgs(pr, item.number, item.reason, settings)
-      // a tandem primary runs on Claude only, whatever runner is configured
-      const request = underStandingText({ repo: settings.repo, number: item.number, command: 'review-pr', args, label: defaultRun(pr, settings).label, runner: 'claude' }, settings)
+      // a review in tandem's row runs on its consolidator's runner, and its reviewers on the Human auto-review pair; a Dependabot review runs on Claude, whatever runner is configured
+      const runner = isTandemRun(args) ? resolveModels(settings.models).slots.consolidator.runner : 'claude'
+      const request = underStandingText({ repo: settings.repo, number: item.number, command: 'review-pr', args, label: defaultRun(pr, settings).label, runner }, settings)
       // a post in flight for the PR refuses the row; nothing is lost, since the next tick derives what to queue from the board again and finds the PR as it then stands
       try {
         const run = launcher.queueScheduled(request, clone, { tick, reason: item.reason, headOid: item.headSha, posting: mayPost('review-pr', args) })

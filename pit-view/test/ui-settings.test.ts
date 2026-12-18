@@ -1209,3 +1209,13 @@ test('the stylesheet styles the panes, their groups and rows, the sidebar\'s mar
   }
 
 })
+
+test('a save carries over the reviewer timeout and the conductor wake, which the page does not edit', () => {
+  const saved: Config = { ...sample(), reviewerTimeoutMinutes: 45, conductorWakeSeconds: 10 }
+  const back = toConfig(formOf(saved), saved)
+  assert.equal(back.reviewerTimeoutMinutes, 45)
+  assert.equal(back.conductorWakeSeconds, 10)
+  const plain = toConfig(formOf(sample()), sample())
+  assert.equal('reviewerTimeoutMinutes' in plain, false)
+  assert.equal('conductorWakeSeconds' in plain, false)
+})

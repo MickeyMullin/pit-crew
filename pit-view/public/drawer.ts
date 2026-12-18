@@ -9,7 +9,7 @@ import type { ClosedRow, LastReadings, OpenRow } from '../src/derive.ts'
 import type { ReportListing } from '../src/reports.ts'
 import { actionBound, actionDoneText, actionOffers, actionRefusalText, actionRequest, closeAsk, p3Ask } from './actionsview.ts'
 import type { ActionConfirmModel, ActionKind, P3Model, PersonChoice } from './actionsview.ts'
-import { postAllowOf, postRequest, refusalText, rereadRequest, startRequest, stopRequest } from './agent.ts'
+import { postAllowOf, postRequest, refusalText, rereadRequest, retryRequest, startRequest, stopRequest } from './agent.ts'
 import type { AgentCell, FixPromptAsk, PostForm, RunView, StartKind } from './agent.ts'
 import { copyText, tickTimers, timerLine } from './agentcell.ts'
 import { copyPromptButton } from './copyreport.ts'
@@ -20,7 +20,7 @@ import {
   rereadBound, resumeReadyText, returnSelector,
 } from './drawerview.ts'
 import type { PostAllow } from './agent.ts'
-import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, LastState, Loadable, ModelsLine, Opener, RelevancyModel, StartConfirmModel, StopModel, StoredAskModel, StoredButtonsModel } from './drawerview.ts'
+import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, LastState, Loadable, ModelsLine, Opener, RecordView, RelevancyModel, RetryOffer, StartConfirmModel, StopModel, StoredAskModel, StoredButtonsModel } from './drawerview.ts'
 import { formatSince } from './format.ts'
 import type { ReportPanel } from './reportpanel.ts'
 import { createP3Dialog } from './promptdialog.ts'
@@ -283,6 +283,12 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   const jumpedParts = (line: string | null): Part[] =>
     line === null ? [] : [{ key: 'jumped', sig: line, build: () => jumpedDetail(line) as HTMLElement }]
+
+  // a review in tandem's consolidation record: a line per reviewer, then each dropped or lowered finding with its reason; nothing for a run without one
+  const recordDetail = (view: RecordView | null): HTMLElement | null =>
+    view === null ? null : h('div', { class: 'drawer-extra', 'data-record': '' },
+      h('p', {}, h('span', { class: 'drawer-label' }, 'Consolidation: '), view.summary.join(' · ')),
+      view.details.length === 0 ? null : h('ul', { class: 'drawer-record-details' }, view.details.map((line) => h('li', {}, line))))
 
   const modelsParts = (line: ModelsLine): Part[] =>
     [{ key: 'models', sig: JSON.stringify(line), build: () => modelsDetail(line) }]
@@ -703,6 +709,29 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     byKey('confirm-go')?.focus({ preventScroll: true })
   }
 
+  // Retry on a degraded review in tandem's failed reviewer: one click starts it, as the button's line says what it does
+  let retryError = ''
+  const doRetry = async (runId: number): Promise<void> => {
+    if (busy || number === null) return
+    const n = number
+    const option = latest()?.starts.find((start) => start.kind === 'tandem')
+    if (option === undefined) return
+    busy = true
+    retryError = ''
+    const answer = await sendRun(retryRequest(n, runId, option.repo, option.viewer, options.token))
+    busy = false
+    if (n !== number) return
+    retryError = answer.ok ? '' : refusalText('start', answer.status, answer.error)
+    render()
+    if (answer.ok) void loadRuns()
+  }
+
+  const retryBlock = (offer: RetryOffer): HTMLElement => {
+    const button = h('button', { type: 'button', class: 'button', 'data-focus-key': 'retry-reviewer', disabled: offer.disabled !== null }, offer.text)
+    button.addEventListener('click', () => void doRetry(offer.runId))
+    return h('div', { class: 'drawer-extra', 'data-retry': '' }, button, h('p', { class: 'muted' }, offer.disabled ?? offer.effect), retryError === '' ? null : h('p', { class: 'warn-text', role: 'alert' }, retryError))
+  }
+
   const doReread = async (): Promise<void> => {
     if (busy || confirm?.type !== 'reread' || number === null) return
     const asked = confirm
@@ -1110,6 +1139,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         waiting === null ? null : jumpedDetail(waiting.jumped),
         waiting === null ? null : extraDetail(waiting.extra),
         waiting === null ? null : modelsDetail(waiting.models),
+        waiting === null ? null : recordDetail(waiting.record),
         waiting === null ? null : sessionDetail(waiting.session),
         waiting === null ? null : resumeBlock(waiting.resume, waiting.copyName, n),
         rereadBlock(model))
@@ -1147,10 +1177,21 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       const parts = result.facts.map((fact) => h('div', { class: 'drawer-fact' },
         h('dt', {}, fact.label),
         h('dd', {}, fact.href === null ? fact.value : h('a', { ...newTab, href: fact.href }, fact.value))))
-      const fix = result.fix
+      // a Fix CI run's block is a Fix session's, with its failing checks in place of the requests and the lines only it has
+      const ci = result.fixCi
+      const fix = result.fix ?? ci
       if (fix !== null) {
-        parts.push(h('div', { class: 'drawer-fact' }, h('dt', {}, 'Requests'), h('dd', {}, fix.requests)))
+        parts.push(h('div', { class: 'drawer-fact' }, h('dt', {}, ci === null ? 'Requests' : 'Failing checks'), h('dd', {}, fix.requests)))
         if (fix.outcomes !== null) parts.push(h('div', { class: 'drawer-fact' }, h('dt', {}, 'Outcome'), h('dd', {}, fix.outcomes)))
+        if (ci?.addressed != null) parts.push(h('div', { class: 'drawer-fact' }, h('dt', {}, 'Fixed'), h('dd', {}, ci.addressed)))
+        if (ci != null && ci.flaky.length > 0) {
+          parts.push(h('div', { class: 'drawer-fact', 'data-fix-ci': 'flaky' }, h('dt', {}, 'Flaky or infrastructure, not re-run'), h('dd', {},
+            h('ul', { class: 'drawer-checks' }, ci.flaky.map((line) => h('li', {}, line))))))
+        }
+        if (ci != null && ci.tooling.length > 0) {
+          parts.push(h('div', { class: 'drawer-fact', 'data-fix-ci': 'tooling' }, h('dt', {}, 'Tooling fixes needed'), h('dd', {},
+            h('ul', { class: 'drawer-checks' }, ci.tooling.map((line) => h('li', {}, line))))))
+        }
         if (fix.checks.length > 0) {
           parts.push(h('div', { class: 'drawer-fact' }, h('dt', {}, 'Checks'), h('dd', {},
             h('ul', { class: 'drawer-checks' }, fix.checks.map((check) => h('li', {},
@@ -1172,7 +1213,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         jumpedDetail(result.jumped),
         extraDetail(result.extra),
         modelsDetail(result.models),
+        recordDetail(result.record),
         sessionDetail(result.session),
+        result.retry === null ? null : retryBlock(result.retry),
         result.notPosted === null ? null : h('p', { class: 'drawer-notice', 'data-post-not-made': '' }, result.notPosted),
         result.byHand === null ? null : h('p', { class: 'drawer-note', 'data-by-hand': '' }, result.byHand),
         result.stale === null ? null : h('p', { class: 'drawer-note' }, result.stale),
@@ -1186,6 +1229,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           ? fix.newPr.text
           : h('a', { ...newTab, href: safeHref(fix.newPr.url) }, fix.newPr.text)),
         parts.length === 0 ? null : h('dl', { class: 'drawer-facts' }, parts),
+        ci?.stale == null ? null : h('p', { class: 'drawer-note', 'data-fix-ci': 'stale' }, ci.stale),
         fix?.worktree == null ? null : h('p', { class: 'drawer-notice' }, fix.worktree),
         fix?.report == null ? null : reportButton(fix.report.name, fix.report.openName, 'Open report'),
         result.report === null ? null : reportButton(result.report.name, result.report.openName, 'Open report'),
@@ -1221,7 +1265,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         ' Open the sweep')
       open.addEventListener('click', () => options.openSweep(link))
       return section('sweep', 'Dependabot sweep',
-        h('p', {}, `#${link.number} was reviewed in the ${link.tip.charAt(0).toLowerCase()}${link.tip.slice(1)}, which has its own report beside this one.`),
+        h('p', {}, link.text),
         open)
     },
   })
@@ -1242,6 +1286,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           jumpedDetail(row.jumped),
           extraDetail(row.extra),
           modelsDetail(row.models),
+          recordDetail(row.record),
           sessionDetail(row.session))))),
   })
 

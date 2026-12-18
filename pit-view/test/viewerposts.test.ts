@@ -277,8 +277,8 @@ test('every read of the open-PR query drops each comment\'s body and keeps the c
 // the cache schema
 
 test('version 27 added the submitted reviews and the comments to the open-PR query, so a cache from version 26 has its cached PRs refetched and keeps its runs', async () => {
-  assert.equal(schemaVersion, 29)
-  assert.equal(githubTablesVersion, 29)
+  assert.equal(schemaVersion, 30)
+  assert.equal(githubTablesVersion, 30)
   const { dir, cleanup } = await tempDir()
   try {
     const path = join(dir, 'cache.sqlite')

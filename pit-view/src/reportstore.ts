@@ -11,6 +11,8 @@ import type { Clock } from './config.ts'
 import { isTandemRun } from './launcher.ts'
 import type { FixResult, Posted, ReviewResult } from './launcher.ts'
 import type { RecordedRole, RunModels } from './models.ts'
+import { conductorSchema } from './tandem.ts'
+import type { ConductorRecord, ConsolidationRecord, GateFacts } from './tandem.ts'
 import { isReportName, parseFixHead, parseReviewedCommit, parseVerdict, reportHash } from './reports.ts'
 import { addDays, day, instantAt, localDateOf, weekdayOf } from './time.ts'
 
@@ -28,8 +30,8 @@ const headLines = 20
 
 export type ReportKind = 'review' | 'self' | 'fix'
 export type ReportRole = 'consolidator' | 'reviewer'
-export type ReportOutcome = 'done' | 'failed' | 'timedOut' | 'invalidDraft'
-const reviewerOutcomes: readonly string[] = ['done', 'failed', 'timedOut', 'invalidDraft']
+export type ReportOutcome = 'done' | 'failed' | 'timedOut' | 'stalled' | 'invalidDraft'
+const reviewerOutcomes: readonly string[] = ['done', 'failed', 'timedOut', 'stalled', 'invalidDraft']
 export type ModelAccess = 'claudeSubscription' | 'codexSubscription' | 'googleSubscription' | 'openrouter' | 'api'
 
 // the commands whose reports are stored; an update and a relevancy check write none, and a sweep's summary is not a report
@@ -92,6 +94,8 @@ export type ReportStore = {
   ingestRun: (run: Run, context: IngestContext) => Promise<StoredReport[]>
   // the files in the reports folder newer than what is stored for their PR and commit, for an open PR or one inside its window; answers the rows stored
   importFiles: (context: IngestContext) => Promise<StoredReport[]>
+  // importFiles for one PR's files alone, which also answers what kept the import from being whole: a folder that exists but cannot be listed, and a file of the PR that cannot be read or is over the limit; a missing folder and a symbolic link are no problem, as the import skips them anyway
+  importPr: (context: IngestContext, number: number) => Promise<{ stored: StoredReport[], problems: string[] }>
   // a cycle's view of the PRs: a closing time set on the reports of a PR seen closed, and cleared on one seen open again
   syncPrStates: (repo: string, seen: SeenPrs) => void
   // a post Post it or the post button made later: on a run's final report, or on the stored report with a sweep row's hash
@@ -99,6 +103,14 @@ export type ReportStore = {
   recordRowPost: (repo: string, number: number, hash: string, posted: Posted) => void
   // a repository's reports, or one PR's, oldest first
   list: (repo: string, number?: number) => StoredReport[]
+  // a PR's newest final report of one of the kinds that no newer one superseded, by its own time and then its id; null when it has none
+  latest: (repo: string, number: number, kinds: readonly ReportKind[]) => StoredReport | null
+  // the consolidation record of a review in tandem the conductor ran, by its reports' group; null when none is stored
+  consolidation: (repo: string, groupId: string) => ConsolidationRecord | null
+  // a run's consolidation record: the stored one, or for a run whose reports are not stored (one that stopped to ask, say) the one its conductor.json holds; null for any other run
+  runConsolidation: (run: Run) => Promise<ConsolidationRecord | null>
+  // what a review in tandem's conductor left for the check before any post (postGate in src/tandem.ts): whether it ended degraded, the record as checked, and the record's problems, from its conductor.json; null for a run that left none it can read, a tandem from before the conductor included
+  runGateFacts: (run: Run) => Promise<GateFacts | null>
 }
 
 // how the model is paid for, derived and never observed: a pure function, so a registry setting can replace it later
@@ -203,6 +215,7 @@ const sameCommit = (a: string | null, b: string | null): boolean => {
 }
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
+const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | null)?.code
 
 // currentRun reads a run as the runs table holds it now, so a run's ingest stores a post that Post it or the post button recorded on the run after it settled; left out, the run as handed to ingest is all there is
 export type ReportStoreOptions = { db: DatabaseSync, clock: Clock, home: string, currentRun?: (id: number) => Run | null, log?: (line: string) => void }
@@ -231,12 +244,14 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
   // a file too large is said once per file and time, not at every cycle
   const toldTooLarge = new Set<string>()
 
-  // one report file read whole, only when it is a regular file directly in the folder: a symbolic link is never followed, and a file over the limit is not read
-  const readFile = async (dir: string, name: string): Promise<ReportFileRead | null> => {
+  // one report file read whole, only when it is a regular file directly in the folder: a symbolic link is never followed, and a file over the limit is not read. When problems is given, a file that could not be read for any reason but its absence or being a link, and one over the limit, is said there
+  const readFile = async (dir: string, name: string, problems?: string[]): Promise<ReportFileRead | null> => {
     let handle: Awaited<ReturnType<typeof open>>
     try {
       handle = await open(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW)
-    } catch {
+    } catch (error) {
+      const code = codeOf(error)
+      if (code !== 'ENOENT' && code !== 'ELOOP' && code !== 'EMLINK') problems?.push(`cannot read ${name}: ${messageOf(error)}`)
       return null
     }
     try {
@@ -244,6 +259,7 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
       if (!info.isFile()) return null
       const mtime = stamp(info.mtimeMs)
       if (info.size > maxStoredReportBytes) {
+        problems?.push(`${name} is not stored: it is ${info.size} bytes, over the 2 MiB a stored report may be`)
         const key = `${dir}/${name}@${mtime}`
         if (!toldTooLarge.has(key)) {
           toldTooLarge.add(key)
@@ -254,19 +270,44 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
       const buffer = Buffer.alloc(info.size)
       const { bytesRead } = await handle.read(buffer, 0, info.size, 0)
       return { name, mtime, text: buffer.subarray(0, bytesRead).toString('utf8') }
-    } catch {
+    } catch (error) {
+      problems?.push(`cannot read ${name}: ${messageOf(error)}`)
       return null
     } finally {
       await handle.close()
     }
   }
 
-  // the regular files directly in the folder; a missing folder has none, and a symbolic link is not a file here
-  const listFiles = async (dir: string): Promise<string[]> => {
+  // the regular files directly in the folder; a missing folder has none, and a symbolic link is not a file here. When problems is given, a folder that exists but cannot be listed is said there
+  const listFiles = async (dir: string, problems?: string[]): Promise<string[]> => {
     try {
       return (await readdir(dir, { withFileTypes: true })).filter((entry) => entry.isFile()).map((entry) => entry.name).sort()
-    } catch {
+    } catch (error) {
+      if (codeOf(error) !== 'ENOENT') problems?.push(`cannot list the reports folder: ${messageOf(error)}`)
       return []
+    }
+  }
+
+  // a conductor run's conductor.json, read from its run folder without following a link, or null when the run has none or it is not one
+  const readConductor = async (run: Run): Promise<{ dir: string, record: ConductorRecord } | null> => {
+    const dir = resolve(expandHome(run.dir, home))
+    const read = await readFile(dir, 'conductor.json')
+    if (read === null) return null
+    try {
+      const record = JSON.parse(read.text) as ConductorRecord
+      return record.schema === conductorSchema && Array.isArray(record.roles) ? { dir, record } : null
+    } catch {
+      return null
+    }
+  }
+
+  const consolidation = (repo: string, groupId: string): ConsolidationRecord | null => {
+    const row = get('SELECT record FROM consolidations WHERE repo = $repo AND group_id = $group ORDER BY id DESC LIMIT 1', { repo, group: groupId })
+    if (row === undefined) return null
+    try {
+      return JSON.parse(String(row.record)) as ConsolidationRecord
+    } catch {
+      return null
     }
   }
 
@@ -330,10 +371,16 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     const finalName = basename(path)
     const final = await readFile(dir, finalName)
     if (final === null) return []
-    // a tandem's drafts are the files named after its report with a reviewer's id before .md, written since the run started
+    // a review in tandem the conductor ran left conductor.json in its run folder: each reviewer attempt's draft is in that attempt's own folder, and the consolidation record is in conductor.json as Pit View read it
+    const conductor = isTandemRun(run.args) ? await readConductor(run) : null
+    const conductorDrafts = conductor === null ? [] : (await Promise.all(conductor.record.roles.filter((role) => role.role === 'reviewer' && role.slot !== null).map(async (role) => {
+      const read = await readFile(join(conductor.dir, 'reviewers', `${role.slot}-${role.attempt}`), 'draft.md')
+      return read === null ? null : { read, role }
+    }))).filter((draft) => draft !== null)
+    // an older tandem's drafts are the files named after its report with a reviewer's id before .md, written since the run started
     const base = finalName.replace(/\.md$/, '')
     const startedAt = Date.parse(run.startedAt)
-    const draftNames = isTandemRun(run.args) ? (await listFiles(dir)).filter((name) => name.startsWith(`${base}-`) && name.endsWith('.md') && name.length > base.length + 4 && isReportName(name)) : []
+    const draftNames = isTandemRun(run.args) && conductor === null ? (await listFiles(dir)).filter((name) => name.startsWith(`${base}-`) && name.endsWith('.md') && name.length > base.length + 4 && isReportName(name)) : []
     const draftReads = (await Promise.all(draftNames.map((name) => readFile(dir, name)))).filter((read): read is ReportFileRead => read !== null && !(Date.parse(read.mtime) < startedAt))
 
     return atomically(() => {
@@ -379,6 +426,17 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
         takeOver(twin, finalReport)
         ids.push(twin)
       }
+      // a conductor's draft is stored under the run folder's own name for it, with the slot, attempt, fallback, outcome, and model conductor.json gives its attempt
+      for (const { read, role } of conductorDrafts) {
+        const draftHead = read.text.split('\n').slice(0, headLines)
+        const draft: NewReport = {
+          ...shared, ...modelOf({ ...role, choice: undefined, notice: undefined, outcome: role.outcome }), role: 'reviewer', slot: role.slot, attempt: role.attempt, outcome: reviewerOutcomes.includes(role.outcome) ? role.outcome as ReportOutcome : 'failed',
+          reviewedOid: parseReviewedCommit(draftHead) ?? reviewed, verdict: parseVerdict(read.text.slice(0, verdictBytes)), findings: null, fixAttempts: null, ci: null,
+          postedForm: null, postedUrl: null, postedAt: null, notPostedReason: null, fileName: `reviewers/${role.slot}-${role.attempt}/draft.md`, fileMtime: read.mtime, bodyHash: reportHash(read.text), body: read.text, createdAt: read.mtime,
+        }
+        ids.push(insert(draft))
+      }
+      if (conductor?.record.checked != null) exec('INSERT INTO consolidations (repo, run_id, group_id, record, created_at) VALUES ($repo, $runId, $group, $record, $at)', { repo, runId: run.id, group: shared.groupId, record: JSON.stringify(conductor.record.checked), at: ingestedAt })
       draftReads.forEach((read, index) => {
         const suffix = read.name.slice(base.length + 1, -3)
         const role = reviewerRoles.find((candidate) => candidate.id === suffix) ?? null
@@ -408,13 +466,13 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     return Date.parse(facts.closedAt) > clock.now() - reportRetentionDays * day
   }
 
-  const importFiles = async (context: IngestContext): Promise<StoredReport[]> => {
+  const importFiles = async (context: IngestContext, only?: number, problems?: string[]): Promise<StoredReport[]> => {
     const dir = resolve(context.reportsDir)
-    const names = await listFiles(dir)
+    const names = await listFiles(dir, problems)
     const byPr = new Map<number, { name: string, named: Named }[]>()
     for (const name of names) {
       const named = nameOf(name)
-      if (named === null) continue
+      if (named === null || (only !== undefined && named.number !== only)) continue
       byPr.set(named.number, [...byPr.get(named.number) ?? [], { name, named }])
     }
     const stored: StoredReport[] = []
@@ -425,7 +483,7 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
       // finals first, then the drafts by name, then the fix report
       const order = (entry: { named: Named }): number => entry.named.kind === 'fix' ? 2 : entry.named.role === 'consolidator' ? 0 : 1
       entries.sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name))
-      const reads = await Promise.all(entries.map(async (entry) => ({ ...entry, read: await readFile(dir, entry.name) })))
+      const reads = await Promise.all(entries.map(async (entry) => ({ ...entry, read: await readFile(dir, entry.name, problems) })))
       const draftNames = entries.filter((entry) => entry.named.role === 'reviewer').map((entry) => entry.name)
       stored.push(...atomically(() => {
         const { repo } = context
@@ -486,6 +544,13 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     ? all('SELECT * FROM reports WHERE repo = $repo ORDER BY id', { repo })
     : all('SELECT * FROM reports WHERE repo = $repo AND pr_number = $number ORDER BY id', { repo, number })).map(toReport)
 
+  const latest = (repo: string, number: number, kinds: readonly ReportKind[]): StoredReport | null => {
+    if (kinds.length === 0) return null
+    const params: Record<string, SQLInputValue> = { repo, number, ...Object.fromEntries(kinds.map((kind, index) => [`kind${index}`, kind])) }
+    const row = get(`SELECT * FROM reports WHERE repo = $repo AND pr_number = $number AND role = 'consolidator' AND superseded_at IS NULL AND kind IN (${kinds.map((_kind, index) => `$kind${index}`).join(', ')}) ORDER BY created_at DESC, id DESC LIMIT 1`, params)
+    return row === undefined ? null : toReport(row)
+  }
+
   return {
     ingestRun: async (run, context) => {
       try {
@@ -495,11 +560,31 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
         return []
       }
     },
-    importFiles,
+    importFiles: (context) => importFiles(context),
+    importPr: async (context, number) => {
+      const problems: string[] = []
+      const stored = await importFiles(context, number, problems)
+      return { stored, problems }
+    },
     syncPrStates,
     recordRunPost,
     recordRowPost,
     list,
+    latest,
+    consolidation,
+    runGateFacts: async (run) => {
+      if (!isTandemRun(run.args)) return null
+      const conductor = await readConductor(run)
+      if (conductor === null) return null
+      const { degraded, checked, problems } = conductor.record
+      return { degraded: degraded === true, record: checked ?? null, problems: Array.isArray(problems) ? problems.map(String) : ['the conductor recorded no list of the record\'s problems'] }
+    },
+    runConsolidation: async (run) => {
+      if (!isTandemRun(run.args)) return null
+      const stored = consolidation(run.repo, `run-${run.id}`)
+      if (stored !== null) return stored
+      return (await readConductor(run))?.record.checked ?? null
+    },
   }
 }
 

@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { indicatorWords } from '../public/autoreviewbar.ts'
 import { nowLine } from '../public/settings-form.ts'
 import { defaultAutoReview, toAutoRun, toAutoSweep } from '../src/autoreview.ts'
+import { groupRows } from '../src/derive.ts'
 import type { AutoReviewSettings } from '../src/autoreview.ts'
 import type { Run, Sweep } from '../src/cache.ts'
 import type { Config } from '../src/config.ts'
@@ -17,8 +18,8 @@ import { startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
 import { sweepRequest } from '../src/sweeps.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { failed, fakeLaunch, fakeRemotes, fakeTime, fixtureRunner, ok, quiet, reviewResult, sweepResult, sweepRow, tempDir, waitFor } from './helpers.ts'
-import type { FakeChild, FakeLaunch, FakeTime } from './helpers.ts'
+import { conductorCall, failed, fakeLaunch, fakeRemotes, fakeTime, fixtureRunner, ok, quiet, reviewResult, sweepResult, sweepRow, tempDir, waitFor } from './helpers.ts'
+import type { ConductorCall, FakeChild, FakeLaunch, FakeTime } from './helpers.ts'
 
 const minute = 60_000
 // a Monday at 10:05 in the machine's zone, inside the default active hours
@@ -212,6 +213,13 @@ const ticks = (world: World) => world.server.cache.ticksFor(scenario.repo)
 const graphqlCalls = (world: World): number => world.gh.calls.filter((args) => args[0] === 'api' && args[1] === 'graphql').length
 
 const stdinOf = (child: FakeChild): string => child.writes.join('')
+
+// a review in tandem's process is the conductor; what it was told is on its command line and in its plan
+const tandemOf = (child: FakeChild): ConductorCall => {
+  const call = conductorCall(child.request)
+  assert.ok(call, 'the run\'s process is the conductor')
+  return call
+}
 
 // the run's process ends with a finished review of its PR, its report on disk
 const finish = async (world: World, run: Run, patch: Record<string, unknown> = {}): Promise<Run> => {
@@ -504,7 +512,10 @@ test('with post.others off no run starts without --no-post, and the command line
     await tick(world)
     assert.equal(world.launch.children.length, 2)
     for (const child of world.launch.children) {
-      assert.match(stdinOf(child), /\/review-pr \d+ --tandem --no-post --emit-json=/)
+      const call = tandemOf(child)
+      assert.equal(call.noPost, true)
+      for (const reviewer of call.reviewers) assert.match(reviewer, /[/$]review-pr \d+ --reviewer=\S+@[0-9a-f]{40} --no-post --emit-json=/)
+      assert.match(call.consolidator, /\/review-pr \d+ --consolidate=\S+ --no-post --emit-json=/)
     }
     for (const run of running(world)) {
       assert.ok(run.args.includes('--no-post'))
@@ -523,7 +534,7 @@ test('with post.others on an others run omits --no-post, and a run queued before
     assert.ok(started)
     assert.deepEqual(started.args, [String(started.number), '--tandem'])
     assert.equal(started.posting, true)
-    assert.doesNotMatch(stdinOf(world.launch.children[0]!), /--no-post/)
+    assert.equal(tandemOf(world.launch.children[0]!).noPost, false)
     const waiting = autoRuns(world).filter((run) => run.status === 'queued')
     assert.ok(waiting.length >= 2)
     for (const run of waiting) assert.equal(run.posting, true)
@@ -541,7 +552,7 @@ test('with post.others on an others run omits --no-post, and a run queued before
     assert.ok(second)
     assert.ok(second.args.includes('--no-post'))
     assert.equal(second.posting, false)
-    assert.match(stdinOf(world.launch.children[1]!), /--no-post --emit-json=/)
+    assert.equal(tandemOf(world.launch.children[1]!).noPost, true)
     // turned on again, the same goes the other way
     await save(true)
     await finish(world, second)
@@ -565,7 +576,7 @@ test('an own PR run always carries --no-post, whatever post.others says', async 
     assert.equal(started.label, 'Tandem self-review')
     assert.ok(started.args.includes('--no-post'))
     assert.equal(started.posting, false)
-    assert.match(stdinOf(world.launch.children[0]!), /--no-post --emit-json=/)
+    assert.equal(tandemOf(world.launch.children[0]!).noPost, true)
   } finally {
     await world.cleanup()
   }
@@ -580,7 +591,7 @@ const recorder = (): { notices: Notice[], deliver: Deliver } => {
   return { notices, deliver: async (notice) => void notices.push(notice) }
 }
 
-test('an auto-started review of a human PR is a tandem on Claude whatever runner is configured, with --no-post and never --check-comments', async () => {
+test('an auto-started review of a human PR is a tandem whose row runs on the consolidator\'s runner whatever runner is configured, with --no-post and never --check-comments', async () => {
   const world = await setup({ config: { agent: { runner: 'codex', claudeModel: 'sonnet' } } })
   try {
     await tick(world)
@@ -588,9 +599,24 @@ test('an auto-started review of a human PR is a tandem on Claude whatever runner
     assert.ok(started)
     assert.deepEqual([started.command, started.runner, started.label], ['review-pr', 'claude', 'Tandem re-review'])
     assert.deepEqual(started.args, [String(started.number), '--tandem', '--no-post'])
-    assert.equal(world.launch.children[0]?.request.command, 'claude')
-    assert.match(stdinOf(world.launch.children[0]!), new RegExp(`/review-pr ${started.number} --tandem --no-post --emit-json=`))
+    const call = tandemOf(world.launch.children[0]!)
+    assert.equal(call.noPost, true)
+    assert.match(call.consolidator, new RegExp(`/review-pr ${started.number} --consolidate=\\S+ --no-post --emit-json=`))
+    for (const text of [...call.reviewers, call.consolidator]) assert.doesNotMatch(text, /--check-comments/)
     for (const run of autoRuns(world)) assert.equal(run.args.includes('--check-comments'), false)
+  } finally {
+    await world.cleanup()
+  }
+})
+
+test('an auto-started tandem\'s row runs on Codex when the consolidator slot names a Codex model, with Claude configured as the runner', async () => {
+  const world = await setup({ config: { agent: { runner: 'claude', claudeModel: 'sonnet' }, models: { slots: { consolidator: 'gpt-6.1-terra' } } } })
+  try {
+    await tick(world)
+    const started = running(world)[0]
+    assert.ok(started, 'the tandem started')
+    assert.deepEqual([started.command, started.runner], ['review-pr', 'codex'])
+    assert.equal(tandemOf(world.launch.children[0]!).plan.consolidator.id, 'gpt-6.1-terra')
   } finally {
     await world.cleanup()
   }
@@ -631,10 +657,23 @@ test('a scheduled Dependabot sweep is never a tandem: no --tandem in its row arg
 })
 
 const refusedPairs: [string, string[]][] = [
-  ['a primary that is not on Claude', ['gpt-6.1-terra', 'sonnet']],
-  ['a primary on Hermes', ['kimi-code', 'sonnet']],
   ['one model named twice', ['sonnet', 'sonnet']],
 ]
+
+// either reviewer may be on any runner: a pair whose primary is on Codex or on Hermes starts its tandem
+for (const [name, pair] of [['on Codex', ['gpt-6.1-terra', 'sonnet']], ['on Hermes', ['kimi-code', 'sonnet']]] as const) {
+  test(`a Human auto-review pair with a primary ${name} starts the tandem, its first reviewer on that model`, async () => {
+    const world = await setup({ config: { models: { slots: { autoReviewHuman: [...pair] } } } })
+    try {
+      await tick(world)
+      assert.equal(world.launch.children.length, 1)
+      const call = tandemOf(world.launch.children[0]!)
+      assert.deepEqual(call.plan.reviewers.map((reviewer) => reviewer.first.id), [...pair])
+    } finally {
+      await world.cleanup()
+    }
+  })
+}
 
 for (const [name, pair] of refusedPairs) {
   test(`a Human auto-review pair with ${name} is refused at start with a visible notification, and no single review is started in its place`, async () => {
@@ -670,7 +709,6 @@ const savePair = async (world: World, ids: string[]): Promise<void> => {
 }
 
 const lateRefusals: [string, string[]][] = [
-  ['a primary that is not on Claude', ['gpt-6.1-terra', 'sonnet']],
   ['the same model twice', ['sonnet', 'sonnet']],
 ]
 
@@ -721,7 +759,7 @@ test('a Human auto-review pair that stays valid while the worktree is made still
 })
 
 test('a refused tandem pair is retried once like any failed run, and its second failure is recorded as failedTwice', async () => {
-  const world = await setup({ auto: { dailyLimit: 100 }, config: { models: { slots: { autoReviewHuman: ['gpt-6.1-terra', 'sonnet'] } } } })
+  const world = await setup({ auto: { dailyLimit: 100 }, config: { models: { slots: { autoReviewHuman: ['sonnet', 'sonnet'] } } } })
   try {
     await tick(world)
     const first = autoRuns(world).find((run) => run.status === 'failed')
@@ -836,7 +874,7 @@ test('post.others turned off while the fetch is held: the others run spawns with
     assert.ok(started)
     assert.equal(world.launch.children.length, 1)
     const child = world.launch.children[0]!
-    assert.match(stdinOf(child), /--no-post --emit-json=/)
+    assert.equal(tandemOf(child).noPost, true)
     assert.deepEqual(started.args, [String(started.number), '--tandem', '--no-post'])
     assert.equal(started.posting, false)
     const file = await requestFileOf(child)
@@ -869,7 +907,7 @@ test('post.others turned off while the worktree is added: a row queued by an ear
     assert.ok(second)
     assert.ok(waiting.some((run) => run.id === second.id))
     assert.equal(world.launch.children.length, 2)
-    assert.match(stdinOf(world.launch.children[1]!), /--no-post --emit-json=/)
+    assert.equal(tandemOf(world.launch.children[1]!).noPost, true)
     assert.deepEqual(second.args, [String(second.number), '--tandem', '--no-post'])
     assert.equal(second.posting, false)
   } finally {
@@ -877,7 +915,7 @@ test('post.others turned off while the worktree is added: a row queued by an ear
   }
 })
 
-test('post.others turned off while the fetch is held: a tandem still runs on Claude with a Codex runner configured, and carries --no-post, in its argv and in request.json', async () => {
+test('post.others turned off while the fetch is held: a tandem\'s row still runs on its consolidator\'s runner with a Codex runner configured, and its conductor carries --no-post, in its argv and in request.json', async () => {
   const world = await setup({ auto: { post: { others: true, dependabot: true } }, config: { agent: { runner: 'codex', claudeModel: 'sonnet' } } })
   try {
     await saveWhileHeld(world, 'holdFetch', { others: false, dependabot: true })
@@ -885,8 +923,8 @@ test('post.others turned off while the fetch is held: a tandem still runs on Cla
     assert.ok(started)
     const child = world.launch.children[0]!
     assert.equal(started.runner, 'claude')
-    assert.equal(child.request.command, 'claude')
-    assert.match(stdinOf(child), /--tandem --no-post --emit-json=/)
+    assert.equal(child.request.command, process.execPath)
+    assert.equal(tandemOf(child).noPost, true)
     assert.deepEqual(started.args, [String(started.number), '--tandem', '--no-post'])
     assert.equal(started.posting, false)
     const file = await requestFileOf(child)
@@ -974,7 +1012,7 @@ test('a switch turned on while a run built with --no-post is held changes nothin
     assert.ok(started)
     assert.deepEqual(started.args, [String(started.number), '--tandem', '--no-post'])
     assert.equal(started.posting, false)
-    assert.match(stdinOf(others.launch.children[0]!), /--no-post --emit-json=/)
+    assert.equal(tandemOf(others.launch.children[0]!).noPost, true)
   } finally {
     await others.cleanup()
   }
@@ -996,7 +1034,7 @@ test('a switch turned on while a run built with --no-post is held changes nothin
     assert.equal(started.reason, 'selfReview')
     assert.deepEqual(started.args, [String(started.number), '--tandem', '--no-post'])
     assert.equal(started.posting, false)
-    assert.match(stdinOf(own.launch.children[0]!), /--no-post --emit-json=/)
+    assert.equal(tandemOf(own.launch.children[0]!).noPost, true)
   } finally {
     await own.cleanup()
   }
@@ -1019,7 +1057,7 @@ test('an own PR run keeps --no-post once when the switch is turned off, and anot
     assert.ok(started)
     assert.deepEqual(started.args, [String(started.number), '--tandem'])
     assert.equal(started.posting, true)
-    assert.doesNotMatch(stdinOf(others.launch.children[0]!), /--no-post/)
+    assert.equal(tandemOf(others.launch.children[0]!).noPost, false)
   } finally {
     await others.cleanup()
   }
@@ -1192,7 +1230,7 @@ test('a run that ends done has its worktree removed without --force, its row cle
     assert.ok(started)
     assert.match(started.resume ?? '', /worktrees\/run-/)
     const done = await finish(world, started, { reviewed: { kind: 'commit', sha: started.headOid } })
-    assert.equal(done.status, 'done')
+    assert.equal(done.status, 'done', done.note ?? '')
     assert.equal(done.worktree, null)
     assert.match(done.resume ?? '', /^cd ~\/dev\/orbit && claude --resume /)
     const removal = world.git.verbs('worktree', 'remove')
@@ -1612,6 +1650,29 @@ test('the daily limit stops new starts, leaves what waits queued, skips ticks as
     await world.server.scheduler.idle()
     assert.equal(ticks(world)[0]?.state, 'ran')
     assert.equal(world.launch.children.length, 2)
+  } finally {
+    await world.cleanup()
+  }
+})
+
+test('a review in tandem counts as one auto-review started today and one running now, for the daily limit and the popover alike, however many reviewers its conductor runs', async () => {
+  const world = await setup({ auto: { dailyLimit: 1, concurrency: 1 } })
+  try {
+    await tick(world)
+    const started = running(world)[0]
+    assert.ok(started)
+    assert.ok(started.args.includes('--tandem'))
+    // one process, the conductor, which runs both reviewers and the consolidator itself: none of them is a run of its own
+    assert.equal(world.launch.children.length, 1)
+    assert.equal(tandemOf(world.launch.children[0]!).reviewers.length, 2)
+    assert.equal(autoRuns(world).filter((run) => run.status !== 'queued').length, 1)
+    const during = world.server.scheduler.view()
+    assert.deepEqual([during?.startedToday, during?.running], [1, 1])
+    // a limit of 1 is used up by the one tandem, so what waits stays queued
+    await finish(world, started)
+    const after = world.server.scheduler.view()
+    assert.deepEqual([after?.startedToday, after?.running], [1, 0])
+    assert.ok(autoRuns(world).some((run) => run.status === 'queued'))
   } finally {
     await world.cleanup()
   }
@@ -2522,6 +2583,25 @@ test('a scheduled run that ends starts the next queued one at once, in queue ord
   }
 })
 
+test('a tick queues others\' PRs in the order the Others table shows Your move, and they start in that order', async () => {
+  const world = await setup({ auto: { concurrency: 1 }, config: { maxConcurrentReviews: 3 }, asked: [113] })
+  try {
+    await tick(world)
+    const table = groupRows(world.server.poller.openRows()).others.groups.find((group) => group.key === 'yourMove')!.rows.map((row) => row.number)
+    // Re-review first, oldest last activity first (107, then 106), then the rest, oldest first (113, then 109)
+    assert.deepEqual(table, [107, 106, 113, 109])
+    assert.deepEqual(autoRuns(world).sort((a, b) => a.id - b.id).map((run) => run.number), table)
+    const started: number[] = []
+    for (let next = running(world)[0]; next !== undefined; next = running(world)[0]) {
+      started.push(next.number)
+      await finish(world, next)
+    }
+    assert.deepEqual(started, table)
+  } finally {
+    await world.cleanup()
+  }
+})
+
 test('a queue longer than the review cap drains as the owner\'s review and the scheduled runs end, each start taking the cap\'s room as it opens', async () => {
   const world = await setup({ asked: unaskedOthers, auto: { concurrency: 5 }, config: { maxConcurrentReviews: 2 } })
   try {
@@ -3236,6 +3316,32 @@ test('a queued row held back by a post in flight starts when that post lets go, 
     await world.server.scheduler.idle()
     assert.equal(world.launch.children.length, children + 1, 'the row started once, with no tick')
     assert.equal(ticks(world).length, 1)
+  } finally {
+    await world.cleanup()
+  }
+})
+
+// a review in tandem is one scheduled run of a human's PR (section 8 of DESIGN.md, Launching runs, Tandem; section 10, Scheduler): a Dependabot PR and the sweep never run in tandem, and each tandem counts once against the daily limit and holds one place under the concurrency
+test('a scheduled tick never starts the Dependabot sweep or a Dependabot review in tandem, and each scheduled tandem is one row, one process, and one count against the daily limit', async () => {
+  const world = await setup({ auto: { others: true, dependabot: true, concurrency: 2, dailyLimit: 2 }, config: { maxConcurrentReviews: 3 } })
+  try {
+    await tick(world)
+    const sweeps = world.server.cache.allSweeps()
+    assert.ok(sweeps.length >= 1)
+    for (const sweep of sweeps) assert.ok(!sweep.args.includes('--tandem'), sweep.args.join(' '))
+    const runs = autoRuns(world)
+    assert.ok(runs.length >= 2)
+    for (const run of runs) {
+      const tandems = run.args.filter((arg) => arg === '--tandem').length
+      assert.equal(tandems, run.command === 'review-pr' ? 1 : 0, `${run.command} ${run.args.join(' ')}`)
+      assert.notEqual(run.command, 'review-dependabot-sweep')
+    }
+    // the sweep and one tandem start under the limit of two: the count is two, one each, and the rest wait
+    const started = [...runs.filter((run) => run.status !== 'queued'), ...sweeps.filter((sweep) => sweep.status !== 'queued')]
+    assert.equal(world.server.scheduler.view()?.startedToday, started.length)
+    assert.equal(started.length, 2)
+    assert.equal(world.launch.children.length, 2)
+    assert.ok(runs.some((run) => run.status === 'queued'))
   } finally {
     await world.cleanup()
   }

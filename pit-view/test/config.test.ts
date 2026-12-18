@@ -441,6 +441,19 @@ test('Concurrent auto-reviews may not exceed maxConcurrentReviews when a config 
   }
 })
 
+test('a review in tandem\'s reviewer timeout and conductor wake are whole numbers in range, absent meaning 30 minutes and 30 seconds', async () => {
+  const { conductorSettingsOf } = await import('../src/tandem.ts')
+  const base = defaultConfig()
+  assert.equal('reviewerTimeoutMinutes' in validateConfig(base), false)
+  assert.equal(validateConfig({ ...base, reviewerTimeoutMinutes: 45 }).reviewerTimeoutMinutes, 45)
+  assert.equal(validateConfig({ ...base, conductorWakeSeconds: 10 }).conductorWakeSeconds, 10)
+  for (const bad of [0, 241, 1.5, '30']) assert.throws(() => validateConfig({ ...base, reviewerTimeoutMinutes: bad }), /config\.reviewerTimeoutMinutes must be a whole number of minutes from 1 to 240/)
+  for (const bad of [4, 601, 2.5, null]) assert.throws(() => validateConfig({ ...base, conductorWakeSeconds: bad }), /config\.conductorWakeSeconds must be a whole number of seconds from 5 to 600/)
+  // the stall window and the kill grace are fixed; only the timeout and the wake come from the config
+  assert.deepEqual(conductorSettingsOf(base), { wakeMs: 30_000, timeoutMs: 30 * 60_000, stallMs: 5 * 60_000, killGraceMs: 10_000 })
+  assert.deepEqual(conductorSettingsOf({ ...base, reviewerTimeoutMinutes: 45, conductorWakeSeconds: 10 }), { wakeMs: 10_000, timeoutMs: 45 * 60_000, stallMs: 5 * 60_000, killGraceMs: 10_000 })
+})
+
 test('dispatchUrl, the board the release notes link to, is a plain web address kept without its trailing slash, absent when empty, and carried over by the Settings page', async () => {
   const base = { ...defaultConfig(), viewer: 'tester' }
   assert.equal(validateConfig(base).dispatchUrl, undefined)

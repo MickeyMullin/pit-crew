@@ -231,6 +231,34 @@ test('a write token is refused on every route that writes to GitHub, with the pa
   }
 })
 
+test("a review in tandem's start and its Retry are the run start's entry, and its post the run post's: a GitHub write each, refused to a bearer token and to a request without the page's token, with nothing started", async () => {
+  const { server, runner, cleanup } = await startPlain({ files: { 'tokens.json': tokensFile } })
+  try {
+    const entryOf = (id: string): RouteEntry => routeTable.find((entry) => entry.id === id) as RouteEntry
+    assert.deepEqual([entryOf('runStart'), entryOf('runPost')].map(({ writesGithub, bearer, page }) => ({ writesGithub, bearer, page })), [{ writesGithub: true, bearer: 'none', page: 'token' }, { writesGithub: true, bearer: 'none', page: 'token+origin' }])
+    assert.match(entryOf('runStart').description, /Retry/)
+    assert.match(entryOf('runList').description, /consolidation record/)
+    assert.match(entryOf('runPost').description, /check before any post/)
+    const before = runner.calls.length
+    const retry = JSON.stringify({ kind: 'tandem', repo: scenario.repo, viewer: scenario.viewer, retryOf: 1 })
+    const start = await ask(server.port, 'POST', '/api/prs/101/runs', { Origin: server.url }, retry)
+    assert.equal(start.status, 403)
+    assert.deepEqual(JSON.parse(start.body), { error: 'missing or wrong Pit View token; reload the page' })
+    for (const token of [readToken, writeToken]) {
+      const asBearer = await ask(server.port, 'POST', '/api/prs/101/runs', { ...bearer(token), 'X-Pit-View-Token': server.token, Origin: server.url }, retry)
+      assert.equal(asBearer.status, 403)
+      assert.deepEqual(JSON.parse(asBearer.body), { error: "POST /api/prs/{number}/runs writes to GitHub, and no bearer token is accepted there; it is the Pit View page's confirmed click" })
+    }
+    const post = await ask(server.port, 'POST', '/api/runs/1/post', { 'X-Pit-View-Token': server.token }, '{}')
+    assert.equal(post.status, 403)
+    assert.deepEqual(JSON.parse(post.body), { error: 'missing Origin header; use the Pit View page' })
+    assert.equal(runner.calls.length, before, 'no gh call was made')
+    assert.deepEqual(server.cache.runsFor(scenario.repo, 101), [], 'no run was started')
+  } finally {
+    await cleanup()
+  }
+})
+
 test('every route that takes no bearer token refuses one, even beside the page token; the pages are among them, since each carries the page token', async () => {
   const { server, cleanup } = await startPlain({ allowedHosts: [], files: { 'tokens.json': tokensFile } })
   try {

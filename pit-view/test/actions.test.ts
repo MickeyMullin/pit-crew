@@ -9,6 +9,9 @@ import { reportHash } from '../src/reports.ts'
 import { ghArgs, orList, parseAction, postReadDeadlineMs, postWriteDeadlineMs } from '../src/actions.ts'
 import { isPrimaryBase } from '../src/derive.ts'
 import { LaunchError } from '../src/launcher.ts'
+import { builtInRegistry, namesInText } from '../src/models.ts'
+import * as tandem from '../src/tandem.ts'
+import type { ConsolidationRecord } from '../src/tandem.ts'
 import { doneTone } from '../public/agent.ts'
 import type { RunView } from '../public/agent.ts'
 import { autoRunRows, drawerModel } from '../public/drawerview.ts'
@@ -1738,6 +1741,53 @@ const blockedRun = async (h: Harness, result: Record<string, unknown> = {}, repo
   return { id, sha }
 }
 
+// a review in tandem of #106 that its conductor ran and ended done: the conductor.json it left (clean and accepted unless patched, or none at all), its result, and its report. A start by hand, or a scheduled one that ran with --no-post
+const tandemConductor = (sha: string, patch: Record<string, unknown> = {}): Record<string, unknown> => ({
+  schema: 'pit-view/conductor@1', commit: sha, degraded: false, roles: [], statusChecks: [], record: null,
+  checked: { schema: 'pit-view/consolidation@1', findings: [{ slot: 2, summary: 'Retry loop never backs off', original: 'P1', final: null, disposition: 'dropped', mergedInto: null, refutation: { file: 'src/retry.ts', line: 42, quote: 'await sleep(backoff(attempt))', reason: 'The loop sleeps for backoff(attempt) before each retry.' } }] },
+  problems: [], ...patch,
+})
+
+const tandemRun = async (h: Harness, { result = {}, report, conductor, scheduled = false }: { result?: Record<string, unknown>, report?: string, conductor?: Record<string, unknown> | null, scheduled?: boolean } = {}): Promise<{ id: number, sha: string }> => {
+  const number = 106
+  await filled(h)
+  const { sha } = await listed(number)
+  const reports = join(h.home, 'agents', 'output')
+  await mkdir(reports, { recursive: true })
+  await writeFile(join(reports, `PR-${number}.md`), report ?? reportAt(sha, 'No actionable findings.'))
+  let id: number
+  let settled: () => Promise<unknown>
+  if (scheduled) {
+    const tick = h.server.cache.createTick(scenario.repo)
+    const cwd = join(h.home, 'dev', 'orbit')
+    const request = { repo: scenario.repo, number, command: 'review-pr', args: [String(number), '--tandem', '--no-post'], label: 'Tandem review' }
+    const queued = h.server.launcher.queueScheduled(request, cwd, { tick: tick.id, reason: 'requested', headOid: sha, posting: false })
+    await h.server.launcher.startScheduled(queued.id, request, { args: request.args, posting: false }, async () => cwd)
+    id = queued.id
+    settled = () => h.server.launcher.settled(queued.id)
+  } else {
+    const start = await fetch(`${h.base}/api/prs/${number}/runs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: h.base, 'X-Pit-View-Token': h.server.token },
+      body: JSON.stringify({ kind: 'tandem', runner: 'claude', repo: scenario.repo, viewer: scenario.viewer }),
+    })
+    assert.equal(start.status, 200)
+    id = (await start.json() as { id: number }).id
+    settled = () => untilAsync(async () => (await rowOf(h, number))?.agent?.status !== 'running')
+  }
+  const child = h.launch.children.at(-1)!
+  assert.ok(child.request.args[0]?.endsWith('conductmain.ts'))
+  if (conductor !== null) await writeFile(join(child.runDir, 'conductor.json'), JSON.stringify(conductor ?? tandemConductor(sha)))
+  await child.result({
+    schema: 'pit-crew/review-result@1', command: 'review-pr', status: 'done', target: { repo: scenario.repo, pr: number }, reviewed: { kind: 'commit', sha },
+    verdict: 'clean', recommendation: null, findings: [], ci: 'green', fixAttempts: 0, posted: null, notPostedReason: scheduled ? 'noPost' : 'postBlocked', report: `~/agents/output/PR-${number}.md`,
+    question: null, error: null, ...result,
+  })
+  child.exit(0)
+  await settled()
+  return { id, sha }
+}
+
 const untilAsync = async (check: () => Promise<boolean>): Promise<void> => {
   for (let tries = 0; tries < 400; tries += 1) {
     if (await check()) return
@@ -1888,15 +1938,22 @@ test('a report that uses the terms for AI is refused', async () => {
 
 test('a report with a phrase that credits a tool or model is refused', async () => {
   await refusedPost('No actionable findings. This text was AI-generated.', 'ai-generated')
-  await refusedPost('No actionable findings. Written by a script.', 'written by')
-  await refusedPost('No actionable findings. An autonomous pass.', 'autonomous')
-  await refusedPost('No actionable findings. The assistant agreed.', 'assistant')
+  await refusedPost('No actionable findings. Bot-written notes.', 'bot-written')
+  await refusedPost('No actionable findings. Co-authored by a model.', 'co-authored')
+  await refusedPost('No actionable findings. Authored by an automated pass.', 'authored by an')
 })
 
-test('a report with a review-mode word is refused', async () => {
-  await refusedPost('No actionable findings. Tandem review agreed.', 'tandem')
-  await refusedPost('No actionable findings. A tandem pass agreed.', 'tandem')
-  await refusedPost('No actionable findings. The consolidator merged it.', 'consolidator')
+test('ordinary review prose including degraded, tandem, consolidator, assistant, autonomous, written by, and generated by posts cleanly', async () => {
+  const h = await blockedHarness()
+  try {
+    const { sha } = await listed(106)
+    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. Several degraded paths were traced to their readers. The tandem queue and consolidator worker were generated by the migration script, written by hand for the autonomous assistant.'))
+    const answer = await postIt(h, id, postBody(sha))
+    assert.equal(answer.status, 200)
+    assert.equal(postsOf(h.runner).length, 1)
+  } finally {
+    await h.cleanup()
+  }
 })
 
 test('a report that hides a name in an entity, a Markdown marker, an invisible character, a link, or a width form is refused, and posts nothing', async () => {
@@ -1921,18 +1978,6 @@ test('a clean report and a report with only near misses posts, and so does a bar
   }
 })
 
-test('degraded is ordinary prose: a report that uses the word posts with one Post click', async () => {
-  const h = await blockedHarness()
-  try {
-    const { sha } = await listed(106)
-    const { id } = await blockedRun(h, {}, reportAt(sha, 'Several degraded paths were traced to their readers; none is a defect.'))
-    const answer = await postIt(h, id, postBody(sha))
-    assert.equal(answer.status, 200)
-    assert.equal(postsOf(h.runner).length, 1)
-  } finally {
-    await h.cleanup()
-  }
-})
 
 // the override: the refusal names every hit with the report's hash, and a second request that carries exactly those back posts. The page is told what to send; a report or a hit set that differs is refused again
 const overrideOf = (refusal: Record<string, unknown>): { terms: string[], reportHash: string } => ({
@@ -1944,14 +1989,14 @@ test('the refusal reads as American English: terms past the third are joined wit
   const h = await blockedHarness()
   try {
     const { sha } = await listed(106)
-    const six = 'No actionable findings. The assistant agreed, an autonomous pass ran, an LLM helped, it was generated by a script and written by a person, and an AI looked.'
+    const six = 'No actionable findings. Claude agreed, Codex ran, an LLM helped, ChatGPT checked, Gemini reviewed, and OpenAI verified.'
     const { id } = await blockedRun(h, {}, reportAt(sha, six))
     const first = await postIt(h, id, postBody(sha))
     assert.equal(first.status, 422)
     assert.equal((first.body.hits as unknown[]).length, 6)
     assert.match(String(first.body.error), / and also "[^"]+", "[^"]+", and "[^"]+", and a posted report/)
     assert.doesNotMatch(String(first.body.error), /"[^"]+", "[^"]+", "[^"]+", and a posted report/)
-    const five = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. The assistant agreed, an autonomous pass ran, an LLM helped, it was generated by a script and written by a person.'))
+    const five = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. Claude agreed, Codex ran, an LLM helped, ChatGPT checked, and Gemini reviewed.'))
     const second = await postIt(h, five.id, postBody(sha))
     assert.equal((second.body.hits as unknown[]).length, 5)
     assert.match(String(second.body.error), / and also "[^"]+" and "[^"]+", and a posted report/)
@@ -1964,10 +2009,10 @@ test('a refused post carries the hit set and the report hash, and a second reque
   const h = await blockedHarness()
   try {
     const { sha } = await listed(106)
-    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. An autonomous pass, and the assistant agreed; an LLM too.'))
+    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. Claude checked, Codex agreed, and an LLM too.'))
     const first = await postIt(h, id, postBody(sha))
     assert.equal(first.status, 422)
-    assert.deepEqual((first.body.hits as { term: string }[]).map((hit) => hit.term), ['autonomous', 'assistant', 'llm'])
+    assert.deepEqual((first.body.hits as { term: string }[]).map((hit) => hit.term), ['claude', 'codex', 'llm'])
     for (const hit of first.body.hits as { term: string, context: string }[]) assert.ok(hit.context.length <= 62 && hit.context.toLowerCase().includes(hit.term.toLowerCase()), hit.term)
     assert.equal(first.body.reportHash, h.server.cache.getRun(id)?.reportHash)
     assert.match(String(first.body.error), /Post again/)
@@ -2002,9 +2047,9 @@ test('an override is refused unless it names exactly the hit set the scan finds 
   const h = await blockedHarness()
   try {
     const { sha } = await listed(106)
-    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. The assistant agreed, and an LLM too.'))
+    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. Codex agreed, and an LLM too.'))
     const shown = overrideOf((await postIt(h, id, postBody(sha))).body)
-    assert.deepEqual(shown.terms, ['assistant', 'llm'])
+    assert.deepEqual(shown.terms, ['codex', 'llm'])
     const refused = async (allow: unknown, label: string): Promise<void> => {
       const answer = await postIt(h, id, { ...postBody(sha), allow })
       assert.equal(answer.status, 422, label)
@@ -2012,13 +2057,13 @@ test('an override is refused unless it names exactly the hit set the scan finds 
       assert.deepEqual(postsOf(h.runner), [], label)
       assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null, label)
     }
-    await refused({ ...shown, terms: ['assistant'] }, 'a subset of the hits')
-    await refused({ ...shown, terms: ['assistant', 'llm', 'claude'] }, 'a superset of the hits')
+    await refused({ ...shown, terms: ['codex'] }, 'a subset of the hits')
+    await refused({ ...shown, terms: ['codex', 'llm', 'claude'] }, 'a superset of the hits')
     await refused({ ...shown, terms: ['claude'] }, 'another term')
     await refused({ ...shown, terms: [] }, 'no terms')
     await refused({ ...shown, reportHash: 'f'.repeat(64) }, 'another report hash')
     // the order does not matter, and a repeated term is the same hit set
-    assert.equal((await postIt(h, id, { ...postBody(sha), allow: { ...shown, terms: ['llm', 'assistant', 'llm'] } })).status, 200)
+    assert.equal((await postIt(h, id, { ...postBody(sha), allow: { ...shown, terms: ['llm', 'codex', 'llm'] } })).status, 200)
   } finally {
     await h.cleanup()
   }
@@ -2028,15 +2073,15 @@ test('a report edited after the refusal is refused again, whatever the override 
   const h = await blockedHarness()
   try {
     const { sha } = await listed(106)
-    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. The assistant agreed.'))
+    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. Codex agreed.'))
     const shown = overrideOf((await postIt(h, id, postBody(sha))).body)
-    const edited = reportAt(sha, 'No actionable findings. The assistant agreed, twice.')
+    const edited = reportAt(sha, 'No actionable findings. Codex agreed, twice.')
     await writeFile(join(h.home, 'agents', 'output', 'PR-106.md'), edited)
     // the run's own hash check already refuses an edited file, so this test first lets that check pass (the run is made to own the edited text) to prove the override's own hash comparison refuses a stale hash when the hit set has not changed
     h.server.cache.updateRun(id, { reportHash: reportHash(edited) })
     const answer = await postIt(h, id, { ...postBody(sha), allow: shown })
     assert.equal(answer.status, 422)
-    assert.deepEqual((answer.body.hits as { term: string }[]).map((hit) => hit.term).sort(), ['assistant'])
+    assert.deepEqual((answer.body.hits as { term: string }[]).map((hit) => hit.term).sort(), ['codex'])
     assert.equal(answer.body.reportHash, reportHash(edited))
     assert.deepEqual(postsOf(h.runner), [])
     assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null)
@@ -2049,7 +2094,7 @@ test('an override gets a report no further than the scan: the reviewed-commit ch
   const h = await blockedHarness()
   try {
     const { sha } = await listed(106)
-    const { id } = await blockedRun(h, {}, `# Review\n\nReviewed commit: \`fix/x\` @ \`${otherSha.slice(0, 7)}\`\n\nThe assistant agreed.\n`)
+    const { id } = await blockedRun(h, {}, `# Review\n\nReviewed commit: \`fix/x\` @ \`${otherSha.slice(0, 7)}\`\n\nCodex agreed.\n`)
     const shown = overrideOf((await postIt(h, id, postBody(sha))).body)
     const answer = await postIt(h, id, { ...postBody(sha), allow: shown })
     assert.equal(answer.status, 422)
@@ -2061,7 +2106,7 @@ test('an override gets a report no further than the scan: the reviewed-commit ch
   const reviewed = await blockedHarness({ reviews: `${scenario.viewer}\t${(await listed(106)).sha}\tAPPROVED` })
   try {
     const { sha } = await listed(106)
-    const { id } = await blockedRun(reviewed, {}, reportAt(sha, 'The assistant agreed.'))
+    const { id } = await blockedRun(reviewed, {}, reportAt(sha, 'Codex agreed.'))
     const shown = overrideOf((await postIt(reviewed, id, postBody(sha))).body)
     const answer = await postIt(reviewed, id, { ...postBody(sha), allow: shown })
     assert.equal(answer.status, 422)
@@ -2075,7 +2120,7 @@ test('the refusal names every term the override covers, with context for the fir
   const h = await blockedHarness()
   try {
     const { sha } = await listed(106)
-    const body = 'No actionable findings. An autonomous pass, and the assistant agreed; an LLM too, with Claude, a tandem pass, the consolidator, text written by hand, and AI generated notes.'
+    const body = 'No actionable findings. Claude agreed, Codex ran, an LLM helped, ChatGPT checked, Gemini reviewed, OpenAI verified, Anthropic logged, and AI generated notes.'
     const { id } = await blockedRun(h, {}, reportAt(sha, body))
     const first = await postIt(h, id, postBody(sha))
     assert.equal(first.status, 422)
@@ -2119,12 +2164,12 @@ test('an unattended post is not overridden: a request without an override refuse
   const h = await blockedHarness()
   try {
     const { sha } = await listed(106)
-    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. An autonomous pass.'))
+    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. Checked by Claude.'))
     assert.equal((await postIt(h, id, postBody(sha))).status, 422)
     assert.equal((await postIt(h, id, { ...postBody(sha), allow: null })).status, 400)
     assert.deepEqual(postsOf(h.runner), [])
     // a malformed override is a bad request and posts nothing
-    for (const allow of ['x', { terms: 'autonomous', reportHash: 'a'.repeat(64) }, { terms: ['autonomous'] }, { terms: ['autonomous'], reportHash: 'nope' }, { terms: [1], reportHash: 'a'.repeat(64) }, { terms: ['autonomous'], reportHash: 'a'.repeat(64), extra: 1 }]) {
+    for (const allow of ['x', { terms: 'claude', reportHash: 'a'.repeat(64) }, { terms: ['claude'] }, { terms: ['claude'], reportHash: 'nope' }, { terms: [1], reportHash: 'a'.repeat(64) }, { terms: ['claude'], reportHash: 'a'.repeat(64), extra: 1 }]) {
       assert.equal((await postIt(h, id, { ...postBody(sha), allow })).status, 400, JSON.stringify(allow))
     }
     assert.deepEqual(postsOf(h.runner), [])
@@ -3760,6 +3805,144 @@ test('the report fallen back to is refused when its file changed since the run, 
     assert.deepEqual(postsOf(reviewed.runner), [])
   } finally {
     await reviewed.cleanup()
+  }
+})
+
+// the check before any post of a review in tandem (section 8 of DESIGN.md, Launching runs, Tandem): degraded state and unaccepted records stay non-overridable, while reportRefused is offered by Post it and the post button, and term or structural hits use the second-click override
+const recordInText = (tandem as { recordInText?: (report: string, record?: ConsolidationRecord | null) => string | null }).recordInText ?? (() => assert.fail('recordInText is not exported'))
+test('a review in tandem whose automatic post ended reportRefused is offered Post it (and storedOffer when scheduled), and a second click overrides a vendor hit and posts', async () => {
+  const h = await blockedHarness()
+  try {
+    const sha = (await listed(106)).sha
+    const report = reportAt(sha, 'No actionable findings. Compared against Claude docs.')
+    const { id } = await tandemRun(h, { result: { notPostedReason: 'reportRefused' }, report })
+    const agent = (await rowOf(h, 106))?.agent
+    assert.equal(agent?.status, 'done')
+    assert.equal(agent?.postOffer?.runId, id)
+    // first click shows the hit and its context
+    const first = await postIt(h, id, postBody(sha))
+    assert.equal(first.status, 422)
+    assert.deepEqual((first.body.hits as { term: string }[]).map((hit) => hit.term), ['claude'])
+    assert.equal(first.body.reportHash, reportHash(report))
+    assert.deepEqual(postsOf(h.runner), [])
+    // second click on the same hit set and hash posts
+    const second = await postIt(h, id, { ...postBody(sha), allow: overrideOf(first.body) })
+    assert.equal(second.status, 200, JSON.stringify(second.body))
+    assert.equal(postsOf(h.runner).length, 1)
+  } finally {
+    await h.cleanup()
+  }
+  const scheduled = await blockedHarness()
+  try {
+    const sha = (await listed(106)).sha
+    const report = reportAt(sha, 'No actionable findings. Several degraded paths were traced to their readers.')
+    const { id } = await tandemRun(scheduled, { scheduled: true, result: { notPostedReason: 'reportRefused' }, report })
+    const offer = (await rowOf(scheduled, 106))?.agent?.storedOffer
+    assert.equal(offer?.runId, id)
+    const answer = await postIt(scheduled, id, storedBody(106, sha, sha, 'approve'))
+    assert.equal(answer.status, 200, JSON.stringify(answer.body))
+    assert.equal(postsOf(scheduled.runner).length, 1)
+  } finally {
+    await scheduled.cleanup()
+  }
+})
+
+test('a review in tandem whose checked post a permission check refused gets Post it, and the click posts ordinary degraded-path prose cleanly', async () => {
+  const bodies: { path: string, text: string, mode: number }[] = []
+  const h = await blockedHarness({ bodies })
+  try {
+    const sha = (await listed(106)).sha
+    const report = reportAt(sha, 'No actionable findings. Several degraded paths were traced to their readers.')
+    const { id } = await tandemRun(h, { report })
+    assert.equal((await rowOf(h, 106))?.agent?.postOffer?.runId, id)
+    const answer = await postIt(h, id, postBody(sha))
+    assert.equal(answer.status, 200, JSON.stringify(answer.body))
+    assert.equal(postsOf(h.runner).length, 1)
+    assert.deepEqual(bodies.map((body) => body.text), [report])
+    const posted = bodies[0]!.text
+    assert.deepEqual(namesInText({ registry: [...builtInRegistry] }, posted), [])
+    assert.equal(recordInText(posted, tandemConductor(sha).checked as ConsolidationRecord), null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('Post it on a review in tandem keeps degraded state and unaccepted records non-overridable, while term and structural hits are overridable on the second click', async () => {
+  const hardCases: { name: string, conductor: (sha: string) => Record<string, unknown> | null, why: RegExp }[] = [
+    { name: 'degraded', conductor: (sha) => tandemConductor(sha, { degraded: true }), why: /a reviewer is missing/ },
+    { name: 'a record with a problem', conductor: (sha) => tandemConductor(sha, { problems: ['Reviewer 2\'s P1 "Retry loop never backs off" is not in the record.'] }), why: /did not pass Pit View's check/ },
+    { name: 'no record', conductor: (sha) => tandemConductor(sha, { checked: null }), why: /no consolidation record Pit View accepted/ },
+    { name: 'no conductor.json', conductor: () => null, why: /cannot read what its conductor left/ },
+  ]
+  for (const each of hardCases) {
+    const h = await blockedHarness()
+    try {
+      const sha = (await listed(106)).sha
+      const report = reportAt(sha, 'No actionable findings.')
+      const { id } = await tandemRun(h, { report, conductor: each.conductor(sha) })
+      const answer = await postIt(h, id, postBody(sha))
+      assert.equal(answer.status, 422, each.name)
+      assert.match(String(answer.body.error), /is a review in tandem's, and the check before any post refuses it/, each.name)
+      assert.match(String(answer.body.error), each.why, each.name)
+      assert.match(String(answer.body.error), /a second click does not post it/, each.name)
+      const again = await postIt(h, id, { ...postBody(sha), allow: { terms: ['claude'], reportHash: reportHash(report) } })
+      assert.equal(again.status, 422, each.name)
+      assert.deepEqual(postsOf(h.runner), [], each.name)
+      assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null, each.name)
+    } finally {
+      await h.cleanup()
+    }
+  }
+  // structural record leaks (reviewer label or verbatim schema) trigger the overridable confirmation on tandem Post it
+  for (const [label, body, expectedTerm] of [
+    ['a reviewer label', 'No actionable findings. Reviewer 2 raised a point that does not hold.', 'reviewer 2'],
+    ['the record schema', 'No actionable findings. Schema pit-view/consolidation@1 leaked.', 'pit-view/consolidation@1'],
+  ] as const) {
+    const h = await blockedHarness()
+    try {
+      const sha = (await listed(106)).sha
+      const report = reportAt(sha, body)
+      const { id } = await tandemRun(h, { report })
+      const first = await postIt(h, id, postBody(sha))
+      assert.equal(first.status, 422, label)
+      assert.deepEqual((first.body.hits as { term: string }[]).map((hit) => hit.term), [expectedTerm], label)
+      assert.deepEqual(postsOf(h.runner), [], label)
+      const second = await postIt(h, id, { ...postBody(sha), allow: overrideOf(first.body) })
+      assert.equal(second.status, 200, label)
+      assert.equal(postsOf(h.runner).length, 1, label)
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
+test('the post button on a scheduled review in tandem\'s stored report runs the same check: a clean one posts exactly the checked report, and one whose record did not pass is refused', async () => {
+  const bodies: { path: string, text: string, mode: number }[] = []
+  const h = await blockedHarness({ bodies })
+  try {
+    const sha = (await listed(106)).sha
+    const report = reportAt(sha, 'No actionable findings. The retry loop waits before each attempt.')
+    const { id } = await tandemRun(h, { report, scheduled: true })
+    const offer = (await rowOf(h, 106))?.agent?.storedOffer
+    assert.equal(offer?.runId, id)
+    const answer = await postIt(h, id, storedBody(106, sha, sha, 'approve'))
+    assert.equal(answer.status, 200, JSON.stringify(answer.body))
+    assert.deepEqual(bodies.map((body) => body.text), [report])
+    assert.deepEqual(namesInText({ registry: [...builtInRegistry] }, bodies[0]!.text), [])
+    assert.equal(recordInText(bodies[0]!.text, tandemConductor(sha).checked as ConsolidationRecord), null)
+  } finally {
+    await h.cleanup()
+  }
+  const refused = await blockedHarness()
+  try {
+    const sha = (await listed(106)).sha
+    const { id } = await tandemRun(refused, { scheduled: true, conductor: tandemConductor(sha, { problems: ['Reviewer 2\'s P1 "Retry loop never backs off" is not in the record.'] }) })
+    const answer = await postIt(refused, id, storedBody(106, sha, sha, 'approve'))
+    assert.equal(answer.status, 422)
+    assert.match(String(answer.body.error), /the check before any post refuses it \(the consolidation record did not pass Pit View's check\)/)
+    assert.deepEqual(postsOf(refused.runner), [])
+  } finally {
+    await refused.cleanup()
   }
 })
 

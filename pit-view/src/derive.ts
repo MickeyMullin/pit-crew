@@ -448,6 +448,9 @@ const blockedByStatus = (status: string): Issue => {
   return { kind: 'blockedByGithub', label: 'Blocked by GitHub', tip: `GitHub reports the merge status ${status}, which blocks the merge` }
 }
 
+// how many current checks are failing on the PR's head: the count its CI failing chip shows, and what Fix CI is offered on (section 8 of DESIGN.md, Fix CI). The rollup is the head commit's own, so a failure on an older commit never counts
+export const failingChecksOf = (pr: RawOpenPr): number => contextsOf(pr).filter(isFailing).length
+
 export const deriveIssues = (pr: RawOpenPr): Issue[] => {
   const issues: Issue[] = []
   const statusChips = readsStatusChips(pr)

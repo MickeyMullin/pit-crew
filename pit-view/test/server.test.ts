@@ -21,7 +21,7 @@ import { scenario } from './fixtures/scenario.ts'
 import { ciStateOf } from '../src/derive.ts'
 import type { LastReadings, MineRow, OpenRow } from '../src/derive.ts'
 import type { RawOpenPr, RunResult } from '../src/github.ts'
-import { closedSearch, emptySweepResult, failed, fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, gate, gatedRunner, githubCalls, ok, openPage1, openPage2, reviewResult, singlePr, sweepResult, tempDir, waitFor } from './helpers.ts'
+import { closedSearch, conductorCall, emptySweepResult, failed, fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, gate, gatedRunner, githubCalls, ok, openPage1, openPage2, reviewResult, singlePr, sweepResult, tempDir, waitFor } from './helpers.ts'
 import type { FakeLaunch, FakeRunner, FakeTime, Gate } from './helpers.ts'
 
 type Harness = { server: PitServer, time: FakeTime, runner: FakeRunner, launch: FakeLaunch, home: string, configPath: string, base: string, cleanup: () => Promise<void> }
@@ -552,7 +552,7 @@ test('GET /api/models serves the effective registry, the pinned fallback, each s
     assert.equal(first.status, 200)
     assert.deepEqual(first.body.registry.map((entry) => entry.id), ['sonnet', 'opus', 'gpt-6.1-terra', 'gpt-6.1-sol', 'deepseek-flash', 'kimi-code', 'qwen-coder-flash', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium'])
     assert.equal(first.body.fallback.id, 'kimi-code')
-    assert.deepEqual(first.body.slots, { review: ['sonnet', 'gpt-6.1-terra'], stack: 'sonnet', sweep: 'sonnet', autoReviewHuman: ['sonnet', 'gpt-6.1-terra'], autoReviewBot: 'sonnet' })
+    assert.deepEqual(first.body.slots, { review: ['sonnet', 'gpt-6.1-terra'], stack: 'sonnet', sweep: 'sonnet', autoReviewHuman: ['sonnet', 'gpt-6.1-terra'], autoReviewBot: 'sonnet', consolidator: 'sonnet' })
     assert.deepEqual(first.body.warnings, [])
     const { body: stored } = await getJson<Config>(`${h.base}/api/config`)
     assert.equal((await saveConfigAs(h.server, { ...stored, models: { slots: { stack: 'ghost', review: ['opus', 'gpt-6.1-sol'] } } })).status, 200)
@@ -1454,7 +1454,7 @@ test('starting and stopping a run need the token as well as the Host and Origin 
     assert.equal((await getJson<Record<string, unknown>[]>(url)).body[0]?.status, 'stopped')
 
     // stopped, the PR may start again, with the other runner for this one run
-    const codex = await send(url, 'POST', { repo: scenario.repo, runner: 'codex' }, token(h))
+    const codex = await send(url, 'POST', { repo: scenario.repo, kind: 'default', runner: 'codex' }, token(h))
     assert.equal(codex.status, 200)
     assert.equal(codex.body.runner, 'codex')
     assert.deepEqual((await getJson<Record<string, unknown>[]>(url)).body.map((run) => run.id), [Number(codex.body.id), id])
@@ -1514,7 +1514,9 @@ test('the view carries each row\'s Agent cell, and a start on the viewer\'s own 
     assert.equal(own.status, 200)
     assert.deepEqual(own.body.args, ['101', '--tandem', '--no-post'])
     assert.equal(own.body.label, 'Tandem self-review')
-    assert.match(h.launch.children[0]!.writes[0] ?? '', /\/review-pr 101 --tandem --no-post --emit-json=/)
+    const own101 = tandemTexts(h, 0)
+    assert.equal(own101.noPost, true)
+    assert.match(own101.consolidator, /^\/review-pr 101 --consolidate=\S+ --no-post --emit-json=/)
     const after = rowIn((await getJson<View>(`${h.base}/api/view`)).body, 101)
     assert.deepEqual([after?.agent?.state, after?.agent?.runId, after?.agent?.label], ['running', Number(own.body.id), 'Tandem self-review'])
   } finally {
@@ -1556,7 +1558,9 @@ for (const [name, reviewed, button] of [['stale', '0123abc', 'Re-review'], ['cur
       assert.deepEqual([first?.kind, first?.args], ['tandem', ['101', '--tandem', '--no-post']])
       const started = await send(`${h.base}/api/prs/101/runs`, 'POST', { repo: scenario.repo, viewer: scenario.viewer, kind: first?.kind, runner: 'claude' }, token(h))
       assert.deepEqual([started.status, started.body.args, started.body.label], [200, ['101', '--tandem', '--no-post'], 'Tandem self-review'])
-      assert.match(h.launch.children[0]!.writes[0] ?? '', /\/review-pr 101 --tandem --no-post --emit-json=/)
+      const texts = tandemTexts(h, 0)
+      assert.equal(texts.noPost, true)
+      for (const text of texts.reviewers) assert.match(text, /^[/$]review-pr 101 --reviewer=\S+@[0-9a-f]{40} --no-post --emit-json=/)
     } finally {
       await h.cleanup()
     }
@@ -1946,7 +1950,14 @@ test('a PR based on another PR\'s branch that GitHub does not mark has no stack,
 
 const lastWrite = (h: Harness): string => h.launch.children.at(-1)?.writes[0] ?? ''
 
-test('a start takes a kind beside the runner: default, tandem (Claude only) or stack, each with its own command line and label', async () => {
+// a review in tandem's process is the conductor; what its reviewers and its consolidator are told is in its plan
+const tandemTexts = (h: Harness, index = -1): { noPost: boolean, reviewers: string[], consolidator: string } => {
+  const call = conductorCall(h.launch.children.at(index)!.request)
+  assert.ok(call !== null, 'the run is a conductor')
+  return { noPost: call.noPost, reviewers: call.reviewers, consolidator: call.consolidator }
+}
+
+test('a start takes a kind beside the runner: default, tandem, or stack, each with its own command line and label', async () => {
   const h = await setup({ config: { cloneDir: '~/dev/orbit', agent: { runner: 'codex', claudeModel: 'sonnet' } } })
   try {
     await filled(h)
@@ -1965,18 +1976,22 @@ test('a start takes a kind beside the runner: default, tandem (Claude only) or s
     assert.equal(lastWrite(h), '')
     await stop(plain.body)
 
-    // tandem with no runner is Claude's, whatever the configured default is
+    // a tandem's run is its consolidator's, on Claude by the consolidator slot's default, whatever the configured runner is; its reviewers never post, and its consolidator writes the report for the conductor to post
     const tandem = await send(url(113), 'POST', { repo: scenario.repo, kind: 'tandem' }, token(h))
     assert.equal(tandem.status, 200)
     assert.deepEqual([tandem.body.runner, tandem.body.command, tandem.body.args, tandem.body.label, tandem.body.tandem], ['claude', 'review-pr', ['113', '--tandem'], 'Tandem review', true])
-    assert.match(lastWrite(h), /\/review-pr 113 --tandem --emit-json=/)
+    const texts = tandemTexts(h)
+    assert.equal(texts.noPost, false)
+    assert.equal(texts.reviewers.length, 2)
+    for (const text of texts.reviewers) assert.match(text, /^[/$]review-pr 113 --reviewer=\S+@[0-9a-f]{40} --no-post --emit-json=/)
+    assert.match(texts.consolidator, /^\/review-pr 113 --consolidate=\S+ --no-post --emit-json=/)
     assert.equal(tandem.body.steps instanceof Array && tandem.body.steps.length, 5)
     await stop(tandem.body)
 
     // on the viewer's own PR a tandem review still passes --no-post
     const own = await send(url(104), 'POST', { repo: scenario.repo, kind: 'tandem', runner: 'claude' }, token(h))
     assert.deepEqual([own.status, own.body.args, own.body.label], [200, ['104', '--tandem', '--no-post'], 'Tandem self-review'])
-    assert.match(lastWrite(h), /\/review-pr 104 --tandem --no-post --emit-json=/)
+    assert.equal(tandemTexts(h).noPost, true)
     await stop(own.body)
 
     // a stack review starts from any layer, with either runner
@@ -1991,7 +2006,7 @@ test('a start takes a kind beside the runner: default, tandem (Claude only) or s
   }
 })
 
-test('a kind that cannot start is refused before anything runs: bad kind 400, tandem with Codex 400, not offered 422, and the usual checks still apply', async () => {
+test('a kind that cannot start is refused before anything runs: bad kind 400, not offered 422, and the usual checks still apply', async () => {
   const h = await setup({ config: { cloneDir: '~/dev/orbit' } })
   try {
     await filled(h)
@@ -2013,9 +2028,6 @@ test('a kind that cannot start is refused before anything runs: bad kind 400, ta
     })
     assert.equal(proto.status, 400)
     assert.equal((await send(url(113), 'POST', { repo: scenario.repo, kind: 'tandem', fix: true }, token(h))).status, 400)
-    const codex = await send(url(113), 'POST', { repo: scenario.repo, kind: 'tandem', runner: 'codex' }, token(h))
-    assert.equal(codex.status, 400)
-    assert.match(String(codex.body.error), /tandem runs with Claude only/)
     const dependabot = await send(url(114), 'POST', { repo: scenario.repo, kind: 'tandem' }, token(h))
     assert.equal(dependabot.status, 422)
     assert.match(String(dependabot.body.error), /#114.*no tandem mode/)
@@ -2158,19 +2170,19 @@ test('a fix session starts only on the viewer\'s own PR: fix-pr with Claude, nev
   }
 })
 
-test('a start that names no kind is the tandem review on Claude, the plain review when the runner asked for cannot run a tandem, and the single review of a Dependabot PR', async () => {
+test('a start that names no kind is the tandem review, with its first reviewer on whatever runner it asks for, and the single review of a Dependabot PR', async () => {
   const h = await setup({ config: { cloneDir: '~/dev/orbit', maxConcurrentReviews: 5 } })
   try {
     await filled(h)
     const url = (number: number): string => `${h.base}/api/prs/${number}/runs`
     const tandem = await send(url(106), 'POST', { repo: scenario.repo }, token(h))
     assert.deepEqual([tandem.status, tandem.body.args, tandem.body.runner, tandem.body.tandem], [200, ['106', '--tandem'], 'claude', true])
+    // the run's runner is its consolidator's; the runner asked for is its first reviewer's
     const codex = await send(url(113), 'POST', { repo: scenario.repo, runner: 'codex' }, token(h))
-    assert.deepEqual([codex.status, codex.body.args, codex.body.runner, codex.body.tandem], [200, ['113'], 'codex', false])
+    assert.deepEqual([codex.status, codex.body.args, codex.body.runner, codex.body.tandem], [200, ['113', '--tandem'], 'claude', true])
+    assert.equal(conductorCall(h.launch.children.at(-1)!.request)?.plan.reviewers[0]?.first.runner, 'codex')
     const dependabot = await send(url(114), 'POST', { repo: scenario.repo }, token(h))
     assert.deepEqual([dependabot.status, dependabot.body.command, dependabot.body.args, dependabot.body.tandem], [200, 'review-dependabot', ['114'], false])
-    // asking for the tandem kind with Codex is still refused
-    assert.equal((await send(url(115), 'POST', { repo: scenario.repo, kind: 'tandem', runner: 'codex' }, token(h))).status, 400)
   } finally {
     await h.cleanup()
   }
@@ -2459,7 +2471,7 @@ test('a start whose Claude command file is missing is offered disabled with the 
     const started = await send(`${h.base}/api/prs/106/runs`, 'POST', { repo: scenario.repo }, token(h))
     assert.equal(started.status, 200)
     assert.deepEqual([started.body.command, started.body.runner], ['review-pr', 'claude'])
-    assert.match(lastWrite(h), /"\/review-pr 106 --tandem --emit-json=/)
+    assert.match(tandemTexts(h).consolidator, /^\/review-pr 106 --consolidate=\S+ --no-post --emit-json=/)
     const updated = await send(`${h.base}/api/prs/101/actions`, 'POST', update, { ...token(h), Origin: h.base })
     assert.equal(updated.status, 200, JSON.stringify(updated.body))
     assert.match(lastWrite(h), /"\/update-pr 101 --head=/)
@@ -3318,7 +3330,7 @@ test('neither GET /api/config, GET /api/models, GET /api/instance, the key route
   }
 })
 
-test('a start may name hermes with a registry id: the run is hermes, its child gets no key, and no answer or run view carries the key; no model, an unknown one, and a tandem or fix start are refused', async () => {
+test('a start may name hermes with a registry id: the run is hermes, its child gets no key, and no answer or run view carries the key; no model, an unknown one, and a fix start are refused', async () => {
   const h = await keyed(plantedKey, plantedKey, { cloneDir: '~/dev/orbit' })
   try {
     await filled(h)
@@ -3329,12 +3341,11 @@ test('a start may name hermes with a registry id: the run is hermes, its child g
       await send(url, 'POST', { repo: scenario.repo, runner: 'hermes', model: 'sonnet' }, token(h)),
       await send(url, 'POST', { repo: scenario.repo, runner: 'hermes', model: 7 }, token(h)),
       await send(url, 'POST', { repo: scenario.repo, runner: 'claude', model: 'kimi-code' }, token(h)),
-      await send(url, 'POST', { repo: scenario.repo, runner: 'hermes', model: 'kimi-code', kind: 'tandem' }, token(h)),
       await send(url, 'POST', { repo: scenario.repo, runner: 'hermes', model: 'kimi-code', kind: 'fix' }, token(h)),
     ]
-    assert.deepEqual(refused.map((answer) => answer.status), [400, 400, 400, 400, 400, 400, 400])
+    assert.deepEqual(refused.map((answer) => answer.status), [400, 400, 400, 400, 400, 400])
     assert.equal(h.launch.children.length, 0)
-    const started = await send(url, 'POST', { repo: scenario.repo, runner: 'hermes', model: 'kimi-code' }, token(h))
+    const started = await send(url, 'POST', { repo: scenario.repo, kind: 'default', runner: 'hermes', model: 'kimi-code' }, token(h))
     assert.equal(started.status, 200, JSON.stringify(started.body))
     assert.equal(started.body.runner, 'hermes')
     const child = h.launch.children[0]!
@@ -3407,6 +3418,36 @@ test('with the default of 300, the same reload ten minutes on does not keep the 
     assert.equal(patches.find((patch) => patch.sync?.cycle?.id === 2)?.sync?.cycle?.trigger, 'active')
     await h.server.poller.idle()
     reload.close()
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a start may name retryOf, the degraded review in tandem it retries: a value that is not a run id, or one on another kind, is 400, and a run that is not a degraded review of this PR is 409, before anything runs', async () => {
+  const h = await setup({ config: { cloneDir: '~/dev/orbit' } })
+  try {
+    await filled(h)
+    const url = `${h.base}/api/prs/113/runs`
+    for (const retryOf of ['1', 0, -2, 1.5, null]) assert.equal((await send(url, 'POST', { repo: scenario.repo, kind: 'tandem', retryOf }, token(h))).status, 400, JSON.stringify(retryOf))
+    assert.equal((await send(url, 'POST', { repo: scenario.repo, kind: 'default', retryOf: 1 }, token(h))).status, 400)
+    const missing = await send(url, 'POST', { repo: scenario.repo, kind: 'tandem', retryOf: 99 }, token(h))
+    assert.equal(missing.status, 409)
+    assert.match(String(missing.body.error), /run 99 is not a review in tandem of #113/)
+    assert.equal(h.launch.children.length, 0)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a sweep request that asks for a tandem, by any field, is refused at the server, and nothing is started', async () => {
+  const h = await setup({ config: { cloneDir: '~/dev/orbit' } })
+  try {
+    for (const body of [{ repo: scenario.repo, tandem: true }, { repo: scenario.repo, kind: 'tandem' }, { repo: scenario.repo, args: ['--tandem'] }, { repo: scenario.repo, tandem: 'codex' }]) {
+      const refused = await send(sweepsUrl(h), 'POST', body, { ...token(h), Origin: h.base })
+      assert.equal(refused.status, 400, JSON.stringify(body))
+      assert.match(String(refused.body.error), /^unknown field /, JSON.stringify(body))
+    }
+    assert.equal(h.launch.children.length, 0)
   } finally {
     await h.cleanup()
   }

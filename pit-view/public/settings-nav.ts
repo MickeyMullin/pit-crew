@@ -164,6 +164,8 @@ export const settingEntries: readonly SettingEntry[] = [
   { pane: 'status', label: 'Proxy hosts', target: 'status-hosts' },
   { pane: 'status', label: 'Auto-review log', target: 'log-ref' },
   { pane: 'status', label: 'Resume size limit', target: 'status-resume-limit' },
+  { pane: 'status', label: 'Reviewer timeout', target: 'status-reviewer-timeout' },
+  { pane: 'status', label: 'Conductor wake', target: 'status-conductor-wake' },
   { pane: 'maintenance', label: 'Maintenance', target: null },
 ]
 

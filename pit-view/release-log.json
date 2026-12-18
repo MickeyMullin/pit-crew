@@ -2,15 +2,73 @@
   "//": "Pit View's release log, newest entry first; the header's version label reads the top entry, and the release notes page (/release-notes.html) shows every entry. Do not edit it by hand: before a branch's last commit, run `pnpm release:entry --task <id>` in pit-view/, naming each Dispatch task the branch lands, which adds one entry for the branch at the top (or replaces the branch's entry on a re-run, keeping its key). An entry lists the tasks it brings: those named with --task, and every finished task of the Dispatch project Pit View, of any kind and whenever it was finished, that no entry lists yet, each with its day and a one-sentence summary; a branch that brings none adds no entry and takes no version number. An entry's key is an autonumber surrogate, one more than the largest key on master; its version is the date the entry was written, in Eastern time, with (2), (3) and so on for a second or later entry that day; its branch names the branch that wrote it, so no two branches ever write the same entry. Two branches in flight on the same day both take the same key and day number from master's copy, and since their branches differ, the second to merge conflicts at the top of this file: merge master into that branch and run `pnpm release:entry` again, which rebuilds the file from master's copy and renumbers the branch's entry above it, carrying its task list over from the branch's last commit and dropping any task master now lists. `pnpm release:entry --check` fails whenever this file is not what the writer would write from the tasks it already lists, so a stale entry is caught before landing; it never reads the board, so it cannot tell that a task is missing.",
   "entries": [
     {
-      "key": 5,
-      "version": "v 2026 Dec 17 (5)",
-      "date": "2026-12-17",
+      "key": 7,
+      "version": "v 2026 Dec 18 (2)",
+      "date": "2026-12-18",
       "branch": "night-crew/890-approved-prs-with-p3-findings-dialog-wit",
       "tasks": [
         {
           "id": 890,
           "title": "Approved PRs with P3 findings: dialog with prompt and button to launch a session that resolves them in a new PR",
-          "date": "2026-12-17"
+          "date": "2026-12-18"
+        }
+      ]
+    },
+    {
+      "key": 6,
+      "version": "v 2026 Dec 18",
+      "date": "2026-12-18",
+      "branch": "pit-view/1260-release-notes",
+      "tasks": [
+        {
+          "id": 1260,
+          "title": "Relax Pit View tandem post gate and restore second-click override",
+          "date": "2026-12-18"
+        },
+        {
+          "id": 1255,
+          "title": "Pit View: GET /api/prs/{number}/reports/latest returns a PR's latest stored review findings",
+          "date": "2026-12-18"
+        },
+        {
+          "id": 1117,
+          "title": "Fix CI: an agent session that fixes a PR's failing checks",
+          "date": "2026-12-18"
+        },
+        {
+          "id": 895,
+          "title": "systemSpawn still calls child.once, child.unref, and stdin.on after the OS spawn without a guard",
+          "date": "2026-12-18"
+        },
+        {
+          "id": 819,
+          "title": "Sweeps: should a PR link to a failed or waiting sweep that holds its row?",
+          "date": "2026-12-18"
+        },
+        {
+          "id": 818,
+          "title": "Cache: the cycle sequence map keeps one entry per cycle for the life of the server",
+          "date": "2026-12-18"
+        },
+        {
+          "id": 1109,
+          "title": "Tandem conductor: a Pit View watcher, independent reviewers, and a consolidator",
+          "date": "2026-12-17",
+          "summary": "Landed and deployed."
+        }
+      ]
+    },
+    {
+      "key": 5,
+      "version": "v 2026 Dec 17 (5)",
+      "date": "2026-12-17",
+      "branch": "night-crew/1113-bug-auto-reviews-should-queue-prs-in-the",
+      "tasks": [
+        {
+          "id": 1113,
+          "title": "Bug: auto-reviews should queue PRs in the Others' Your move order (re-reviews first, then new, oldest activity first)",
+          "date": "2026-12-17",
+          "summary": "Others' PRs now queue for auto-review in the Others' Your move order, re-reviews first and then the rest, each oldest last activity first, and start in that order."
         }
       ]
     },
