@@ -47,7 +47,7 @@ import type { Patch, Poller, Timers } from './poller.ts'
 import { listPrReports, readReport, ReportReadError } from './reports.ts'
 import { createReportSweeper, openReportStore } from './reportstore.ts'
 import { readReleaseLog, readRunningRelease, releaseLogName } from './releaselog.ts'
-import type { IngestContext, ReportStore } from './reportstore.ts'
+import type { IngestContext, ReportKind, ReportStore } from './reportstore.ts'
 import type { ReportReadErrorCode } from './reports.ts'
 import { clearCookie, createSignIn, githubEndpoints, loopbackNames, openLoopback, sessionCookieName, stateCookieName } from './signin.ts'
 import type { OAuthEndpoints } from './signin.ts'
@@ -358,6 +358,9 @@ const reportStatus: Readonly<Record<ReportReadErrorCode, number>> = {
   notFound: 404,
   tooLarge: 413,
 }
+
+// the kinds GET /api/prs/{number}/reports/latest may be asked for; without one it answers a review or a self-review, never a fix report
+const latestKinds: readonly ReportKind[] = ['review', 'self', 'fix']
 
 const flag = (value: string | null, fallback: boolean): boolean => {
   if (value === null) return fallback
@@ -1039,6 +1042,41 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     json(res, 200, await listPrReports(reportsFolder(), prNumber(raw)))
   }
 
+  // a PR's latest stored report, for an agent that fixes its findings (section 3 of DESIGN.md, HTTP API): the PR's files in the reports folder are imported first, the same import a refresh cycle makes, so a report written a moment ago is found; when that import fails the answer is the table's, and importProblem says why. Nothing else is written, and GitHub is never asked
+  const serveLatestReport = async (res: ServerResponse, url: URL, raw: string): Promise<void> => {
+    const number = prNumber(raw)
+    const asked = url.searchParams.getAll('kind')
+    if (asked.length > 1 || (asked.length === 1 && !latestKinds.includes(asked[0] as ReportKind))) throw new HttpError(400, 'kind must be review, self, or fix, given once')
+    const kinds: readonly ReportKind[] = asked.length === 1 ? [asked[0] as ReportKind] : ['review', 'self']
+    const { repo } = effective()
+    let importProblem: string | null = null
+    try {
+      await reports.importFiles(reportContext(repo), number)
+    } catch (error) {
+      importProblem = messageOf(error)
+      log(`reports: cannot import PR #${number}'s files from ${effective().reportsDir}: ${importProblem}`)
+    }
+    const report = reports.latest(repo, number, kinds)
+    if (report === null) throw new HttpError(404, `PR #${number} has no stored ${kinds.map((kind) => kind === 'self' ? 'self-review' : kind).join(' or ')} report${importProblem === null ? '' : `; the reports folder could not be imported first: ${importProblem}`}`)
+    const head = cache.readPr(repo, number)?.headOid ?? null
+    const reviewed = report.reviewedOid?.toLowerCase() ?? null
+    json(res, 200, {
+      id: report.id,
+      repo: report.repo,
+      prNumber: report.prNumber,
+      kind: report.kind,
+      verdict: report.verdict,
+      reviewedCommit: report.reviewedOid,
+      isCurrentHead: head === null || reviewed === null || reviewed === '' ? null : head.toLowerCase().startsWith(reviewed),
+      createdAt: report.createdAt,
+      posted: report.postedForm === null ? null : { form: report.postedForm, url: report.postedUrl, at: report.postedAt },
+      notPostedReason: report.notPostedReason,
+      findings: report.findings,
+      body: report.body,
+      importProblem,
+    })
+  }
+
   // what the cache last held of one PR, for the read-only drawer on a Closed row: a read of the cache alone, which asks GitHub nothing. null when the cache holds nothing of it. The cached default branch lets the merge state read the PR's base as its open row did
   const serveLast = (res: ServerResponse, raw: string): void => {
     const config = effective()
@@ -1387,6 +1425,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       return record === null ? runView(run) : { ...runView(run), consolidation: record }
     }))),
     reportList: (_req, res, _url, match) => listReportsFor(res, match[1] ?? ''),
+    reportLatest: (_req, res, url, match) => serveLatestReport(res, url, match[1] ?? ''),
+    // the short path a person can type, the same handler, so nothing can differ between the two
+    reportLatestAlias: (_req, res, url, match) => serveLatestReport(res, url, match[1] ?? ''),
     prLast: (_req, res, _url, match) => serveLast(res, match[1] ?? ''),
     closed: (_req, res, url) => serveClosed(res, url),
     report: (_req, res, _url, match) => serveReport(res, match[1] ?? ''),

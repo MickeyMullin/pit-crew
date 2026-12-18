@@ -92,8 +92,8 @@ export type SeenPrs = { open: readonly number[], closed: readonly { number: numb
 export type ReportStore = {
   // a run that ended: its final report, and a tandem's drafts present beside it, each a row; nothing for a run already stored or one whose command writes no report. Answers the rows stored or taken over from an earlier import of the same files
   ingestRun: (run: Run, context: IngestContext) => Promise<StoredReport[]>
-  // the files in the reports folder newer than what is stored for their PR and commit, for an open PR or one inside its window; answers the rows stored
-  importFiles: (context: IngestContext) => Promise<StoredReport[]>
+  // the files in the reports folder newer than what is stored for their PR and commit, for an open PR or one inside its window, or only one PR's files when number is given; answers the rows stored
+  importFiles: (context: IngestContext, number?: number) => Promise<StoredReport[]>
   // a cycle's view of the PRs: a closing time set on the reports of a PR seen closed, and cleared on one seen open again
   syncPrStates: (repo: string, seen: SeenPrs) => void
   // a post Post it or the post button made later: on a run's final report, or on the stored report with a sweep row's hash
@@ -101,6 +101,8 @@ export type ReportStore = {
   recordRowPost: (repo: string, number: number, hash: string, posted: Posted) => void
   // a repository's reports, or one PR's, oldest first
   list: (repo: string, number?: number) => StoredReport[]
+  // a PR's newest final report of one of the kinds that no newer one superseded, by its own time and then its id; null when it has none
+  latest: (repo: string, number: number, kinds: readonly ReportKind[]) => StoredReport | null
   // the consolidation record of a review in tandem the conductor ran, by its reports' group; null when none is stored
   consolidation: (repo: string, groupId: string) => ConsolidationRecord | null
   // a run's consolidation record: the stored one, or for a run whose reports are not stored (one that stopped to ask, say) the one its conductor.json holds; null for any other run
@@ -456,13 +458,13 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     return Date.parse(facts.closedAt) > clock.now() - reportRetentionDays * day
   }
 
-  const importFiles = async (context: IngestContext): Promise<StoredReport[]> => {
+  const importFiles = async (context: IngestContext, only?: number): Promise<StoredReport[]> => {
     const dir = resolve(context.reportsDir)
     const names = await listFiles(dir)
     const byPr = new Map<number, { name: string, named: Named }[]>()
     for (const name of names) {
       const named = nameOf(name)
-      if (named === null) continue
+      if (named === null || (only !== undefined && named.number !== only)) continue
       byPr.set(named.number, [...byPr.get(named.number) ?? [], { name, named }])
     }
     const stored: StoredReport[] = []
@@ -534,6 +536,13 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     ? all('SELECT * FROM reports WHERE repo = $repo ORDER BY id', { repo })
     : all('SELECT * FROM reports WHERE repo = $repo AND pr_number = $number ORDER BY id', { repo, number })).map(toReport)
 
+  const latest = (repo: string, number: number, kinds: readonly ReportKind[]): StoredReport | null => {
+    if (kinds.length === 0) return null
+    const params: Record<string, SQLInputValue> = { repo, number, ...Object.fromEntries(kinds.map((kind, index) => [`kind${index}`, kind])) }
+    const row = get(`SELECT * FROM reports WHERE repo = $repo AND pr_number = $number AND role = 'consolidator' AND superseded_at IS NULL AND kind IN (${kinds.map((_kind, index) => `$kind${index}`).join(', ')}) ORDER BY created_at DESC, id DESC LIMIT 1`, params)
+    return row === undefined ? null : toReport(row)
+  }
+
   return {
     ingestRun: async (run, context) => {
       try {
@@ -548,6 +557,7 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     recordRunPost,
     recordRowPost,
     list,
+    latest,
     consolidation,
     runGateFacts: async (run) => {
       if (!isTandemRun(run.args)) return null
