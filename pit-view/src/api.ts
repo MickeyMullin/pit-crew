@@ -9,7 +9,7 @@ export type RouteScope = 'read' | 'write'
 export type BearerRule = 'none' | 'read' | 'write'
 // what a request without a bearer token needs besides the Host check, the foreign-Origin refusal, and sign-in through the proxy: nothing more, an Origin header, the page's token, or both
 export type PageRule = 'none' | 'origin' | 'token' | 'token+origin'
-// how the path is matched: exactly, with parameters in braces, exactly but answered with a server-sent event stream, or as the static fallback for every path outside /api
+// how the path is matched: exactly, with parameters in braces, exactly but answered with a server-sent event stream, or as the static fallback for every path outside /api that no other entry matches
 export type RouteMatch = 'exact' | 'parameters' | 'stream' | 'fallback'
 
 export type RouteEntry = {
@@ -47,7 +47,7 @@ const read = { scope: 'read', writesGithub: false, bearer: 'read', page: 'none' 
 const localWrite = { scope: 'write', writesGithub: false, bearer: 'none' } as const
 const githubWrite = { scope: 'write', writesGithub: true, bearer: 'none' } as const
 
-// every route the server answers, in the order the server tries them: the order decides nothing but the methods a 405's Allow header lists, which follow it
+// every route the server answers, in the order the server tries them: the order decides nothing but the methods a 405's Allow header lists, which follow it; a route whose path the static fallback's pattern also matches is taken before the fallback wherever it stands
 export const routeTable = [
   { id: 'frontDoor', method: 'GET', path: '/api', match: 'exact', description: 'The front door: what Pit View is, where the route catalog is, how to authenticate, and the version.', ...read },
   { id: 'routes', method: 'GET', path: '/api/routes', match: 'exact', description: 'The route catalog: every route with its method, path, match, description, scope, whether it writes to GitHub, the bearer tokens it accepts, and what a page needs.', ...read },
@@ -63,6 +63,7 @@ export const routeTable = [
   { id: 'reportList', method: 'GET', path: '/api/prs/{number}/reports', match: 'parameters', description: "A PR's reports in the reports folder, newest first.", ...read },
   { id: 'reportLatest', method: 'GET', path: '/api/prs/{number}/reports/latest', match: 'parameters', description: "A PR's newest stored review or self-review report that nothing superseded, with its verdict, commit, post, findings, and Markdown (query kind: review, self, or fix); the reports folder is imported first, and nothing else is written.", ...read },
   { id: 'reportLatestAlias', method: 'GET', path: '/api/pr/{number}', match: 'parameters', description: 'Short for GET /api/prs/{number}/reports/latest, answered by the same handler with the same query, body, and 404.', ...read },
+  { id: 'reportLatestShort', method: 'GET', path: '/pr/{number}', match: 'parameters', description: 'Shortest for GET /api/prs/{number}/reports/latest, to type by hand: the same handler with the same query, body, and 404; taken before the static fallback, which no page is served from at this path.', ...read },
   { id: 'prLast', method: 'GET', path: '/api/prs/{number}/last', match: 'parameters', description: 'What the cache last held of a PR, for the read-only drawer of a closed PR.', ...read },
   { id: 'closed', method: 'GET', path: '/api/closed', match: 'exact', description: "The Closed section's own dates (query from and to); it may search GitHub, and stores nothing.", ...read },
   { id: 'report', method: 'GET', path: '/api/reports/{name}', match: 'parameters', description: 'One report, as rendered HTML and as Markdown.', ...read },

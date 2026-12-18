@@ -1042,7 +1042,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     json(res, 200, await listPrReports(reportsFolder(), prNumber(raw)))
   }
 
-  // a PR's latest stored report, for an agent that fixes its findings (section 3 of DESIGN.md, HTTP API): the PR's files in the reports folder are imported first, the same import a refresh cycle makes, so a report written a moment ago is found; when that import fails the answer is the table's, and importProblem says why. Nothing else is written, and GitHub is never asked
+  // a PR's latest stored report, for an agent that fixes its findings (section 3 of DESIGN.md, HTTP API): the PR's files in the reports folder are imported first, the same import a refresh cycle makes, so a report written a moment ago is found; when that import fails or is not whole (a folder that cannot be listed, a file of the PR that cannot be read or is too large), the answer is the table's, and importProblem says why. Nothing else is written, and GitHub is never asked
   const serveLatestReport = async (res: ServerResponse, url: URL, raw: string): Promise<void> => {
     const number = prNumber(raw)
     const asked = url.searchParams.getAll('kind')
@@ -1051,11 +1051,12 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const { repo } = effective()
     let importProblem: string | null = null
     try {
-      await reports.importFiles(reportContext(repo), number)
+      const { problems } = await reports.importPr(reportContext(repo), number)
+      if (problems.length > 0) importProblem = problems.join('; ')
     } catch (error) {
       importProblem = messageOf(error)
-      log(`reports: cannot import PR #${number}'s files from ${effective().reportsDir}: ${importProblem}`)
     }
+    if (importProblem !== null) log(`reports: the import of PR #${number}'s files from ${effective().reportsDir} was not whole: ${importProblem}`)
     const report = reports.latest(repo, number, kinds)
     if (report === null) throw new HttpError(404, `PR #${number} has no stored ${kinds.map((kind) => kind === 'self' ? 'self-review' : kind).join(' or ')} report${importProblem === null ? '' : `; the reports folder could not be imported first: ${importProblem}`}`)
     const head = cache.readPr(repo, number)?.headOid ?? null
@@ -1428,6 +1429,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     reportLatest: (_req, res, url, match) => serveLatestReport(res, url, match[1] ?? ''),
     // the short path a person can type, the same handler, so nothing can differ between the two
     reportLatestAlias: (_req, res, url, match) => serveLatestReport(res, url, match[1] ?? ''),
+    reportLatestShort: (_req, res, url, match) => serveLatestReport(res, url, match[1] ?? ''),
     prLast: (_req, res, _url, match) => serveLast(res, match[1] ?? ''),
     closed: (_req, res, url) => serveClosed(res, url),
     report: (_req, res, _url, match) => serveReport(res, match[1] ?? ''),
@@ -1577,11 +1579,11 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     await dispatchTo(req, res, url, matching, method, bearer, signedIn)
   }
 
-  // the entry of the request's method among those whose path matched, admitted and handled; 405 with the methods there are
+  // the entry of the request's method among those whose path matched, admitted and handled; 405 with the methods there are. A route of its own outside /api (GET /pr/{number}) is matched by the static fallback's pattern too, and is the one taken, whatever the table's order
   const dispatchTo = async (req: IncomingMessage, res: ServerResponse, url: URL, matching: readonly CompiledRoute[], method: string, bearer: string | null, signedIn: string | null): Promise<void> => {
-    const entry = matching.find((candidate) => candidate.method === method)
+    const entry = matching.find((candidate) => candidate.method === method && candidate.match !== 'fallback') ?? matching.find((candidate) => candidate.method === method)
     if (entry === undefined) {
-      res.setHeader('Allow', matching.map((candidate) => candidate.method).join(', '))
+      res.setHeader('Allow', [...new Set(matching.map((candidate) => candidate.method))].join(', '))
       throw new HttpError(405, 'method not allowed')
     }
     const actor = await admit(req, res, entry, bearer)

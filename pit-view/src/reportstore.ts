@@ -92,8 +92,10 @@ export type SeenPrs = { open: readonly number[], closed: readonly { number: numb
 export type ReportStore = {
   // a run that ended: its final report, and a tandem's drafts present beside it, each a row; nothing for a run already stored or one whose command writes no report. Answers the rows stored or taken over from an earlier import of the same files
   ingestRun: (run: Run, context: IngestContext) => Promise<StoredReport[]>
-  // the files in the reports folder newer than what is stored for their PR and commit, for an open PR or one inside its window, or only one PR's files when number is given; answers the rows stored
-  importFiles: (context: IngestContext, number?: number) => Promise<StoredReport[]>
+  // the files in the reports folder newer than what is stored for their PR and commit, for an open PR or one inside its window; answers the rows stored
+  importFiles: (context: IngestContext) => Promise<StoredReport[]>
+  // importFiles for one PR's files alone, which also answers what kept the import from being whole: a folder that exists but cannot be listed, and a file of the PR that cannot be read or is over the limit; a missing folder and a symbolic link are no problem, as the import skips them anyway
+  importPr: (context: IngestContext, number: number) => Promise<{ stored: StoredReport[], problems: string[] }>
   // a cycle's view of the PRs: a closing time set on the reports of a PR seen closed, and cleared on one seen open again
   syncPrStates: (repo: string, seen: SeenPrs) => void
   // a post Post it or the post button made later: on a run's final report, or on the stored report with a sweep row's hash
@@ -213,6 +215,7 @@ const sameCommit = (a: string | null, b: string | null): boolean => {
 }
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
+const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | null)?.code
 
 // currentRun reads a run as the runs table holds it now, so a run's ingest stores a post that Post it or the post button recorded on the run after it settled; left out, the run as handed to ingest is all there is
 export type ReportStoreOptions = { db: DatabaseSync, clock: Clock, home: string, currentRun?: (id: number) => Run | null, log?: (line: string) => void }
@@ -241,12 +244,14 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
   // a file too large is said once per file and time, not at every cycle
   const toldTooLarge = new Set<string>()
 
-  // one report file read whole, only when it is a regular file directly in the folder: a symbolic link is never followed, and a file over the limit is not read
-  const readFile = async (dir: string, name: string): Promise<ReportFileRead | null> => {
+  // one report file read whole, only when it is a regular file directly in the folder: a symbolic link is never followed, and a file over the limit is not read. When problems is given, a file that could not be read for any reason but its absence or being a link, and one over the limit, is said there
+  const readFile = async (dir: string, name: string, problems?: string[]): Promise<ReportFileRead | null> => {
     let handle: Awaited<ReturnType<typeof open>>
     try {
       handle = await open(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW)
-    } catch {
+    } catch (error) {
+      const code = codeOf(error)
+      if (code !== 'ENOENT' && code !== 'ELOOP' && code !== 'EMLINK') problems?.push(`cannot read ${name}: ${messageOf(error)}`)
       return null
     }
     try {
@@ -254,6 +259,7 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
       if (!info.isFile()) return null
       const mtime = stamp(info.mtimeMs)
       if (info.size > maxStoredReportBytes) {
+        problems?.push(`${name} is not stored: it is ${info.size} bytes, over the 2 MiB a stored report may be`)
         const key = `${dir}/${name}@${mtime}`
         if (!toldTooLarge.has(key)) {
           toldTooLarge.add(key)
@@ -264,18 +270,20 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
       const buffer = Buffer.alloc(info.size)
       const { bytesRead } = await handle.read(buffer, 0, info.size, 0)
       return { name, mtime, text: buffer.subarray(0, bytesRead).toString('utf8') }
-    } catch {
+    } catch (error) {
+      problems?.push(`cannot read ${name}: ${messageOf(error)}`)
       return null
     } finally {
       await handle.close()
     }
   }
 
-  // the regular files directly in the folder; a missing folder has none, and a symbolic link is not a file here
-  const listFiles = async (dir: string): Promise<string[]> => {
+  // the regular files directly in the folder; a missing folder has none, and a symbolic link is not a file here. When problems is given, a folder that exists but cannot be listed is said there
+  const listFiles = async (dir: string, problems?: string[]): Promise<string[]> => {
     try {
       return (await readdir(dir, { withFileTypes: true })).filter((entry) => entry.isFile()).map((entry) => entry.name).sort()
-    } catch {
+    } catch (error) {
+      if (codeOf(error) !== 'ENOENT') problems?.push(`cannot list the reports folder: ${messageOf(error)}`)
       return []
     }
   }
@@ -458,9 +466,9 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     return Date.parse(facts.closedAt) > clock.now() - reportRetentionDays * day
   }
 
-  const importFiles = async (context: IngestContext, only?: number): Promise<StoredReport[]> => {
+  const importFiles = async (context: IngestContext, only?: number, problems?: string[]): Promise<StoredReport[]> => {
     const dir = resolve(context.reportsDir)
-    const names = await listFiles(dir)
+    const names = await listFiles(dir, problems)
     const byPr = new Map<number, { name: string, named: Named }[]>()
     for (const name of names) {
       const named = nameOf(name)
@@ -475,7 +483,7 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
       // finals first, then the drafts by name, then the fix report
       const order = (entry: { named: Named }): number => entry.named.kind === 'fix' ? 2 : entry.named.role === 'consolidator' ? 0 : 1
       entries.sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name))
-      const reads = await Promise.all(entries.map(async (entry) => ({ ...entry, read: await readFile(dir, entry.name) })))
+      const reads = await Promise.all(entries.map(async (entry) => ({ ...entry, read: await readFile(dir, entry.name, problems) })))
       const draftNames = entries.filter((entry) => entry.named.role === 'reviewer').map((entry) => entry.name)
       stored.push(...atomically(() => {
         const { repo } = context
@@ -552,7 +560,12 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
         return []
       }
     },
-    importFiles,
+    importFiles: (context) => importFiles(context),
+    importPr: async (context, number) => {
+      const problems: string[] = []
+      const stored = await importFiles(context, number, problems)
+      return { stored, problems }
+    },
     syncPrStates,
     recordRunPost,
     recordRowPost,
