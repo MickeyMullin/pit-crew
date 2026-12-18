@@ -3790,6 +3790,8 @@ test('an auto-review whose own post failed with an unknown outcome (timeout, net
     'gh pr comment 106 failed: context deadline exceeded',
     'gh pr review 106 --request-changes failed: request timed out',
     'gh pr review failed: HTTP 502: Bad Gateway',
+    'gh pr review failed: GraphQL: HTTP 500: Internal Server Error',
+    'gh pr review failed: rate limit check failed: request timed out',
     'the post did not go through',
     null,
   ]) {
