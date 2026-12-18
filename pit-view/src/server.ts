@@ -32,8 +32,8 @@ import type { RawClosedPr, Runner, WriteLimits } from './github.ts'
 import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
 import type { ClosedAnswer } from './derive.ts'
 import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
-import { chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
-import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, SessionFile, Spawn, StartChoice, StartKind } from './launcher.ts'
+import { chooseStartModel, chooseTandemSecondary, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
+import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, SessionFile, Spawn, SecondaryChoice, StartChoice, StartKind } from './launcher.ts'
 import { modelsSaveProblem, modelsView, resolveModels } from './models.ts'
 import { hermesUnread, keyStatus, openRouterFileName, profileEnvPath, readHermesState, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
 import type { HermesState } from './openrouter.ts'
@@ -860,6 +860,16 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (confirmed !== undefined && confirmed.toLowerCase() !== viewer.toLowerCase()) throw new HttpError(409, `the viewer is now ${viewer}, not ${confirmed}; the confirmation was for ${confirmed}, so nothing was started`)
   }
 
+  // the second reviewer a review in tandem's start picked, as its confirmation showed it: a runner and a registry id, and nothing else; null when the start sends none, which keeps the review pair's secondary. Whether the id is a registry entry of that runner is the launcher's check (chooseTandemSecondary)
+  const secondaryOf = (value: unknown): { runner: RunRunner, model: string } | null => {
+    if (value === undefined) return null
+    const shape = 'secondary must be { "runner": "claude" | "codex" | "hermes" | "agy", "model": "<a registry id of that runner>" }'
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new HttpError(400, shape)
+    const { runner, model, ...rest } = value as Record<string, unknown>
+    if (Object.keys(rest).length > 0 || !askableRunners.includes(runner as RunRunner) || typeof model !== 'string' || model === '') throw new HttpError(400, shape)
+    return { runner: runner as RunRunner, model }
+  }
+
   // the relevancy check's prompt a Fix session start hands over, as the confirmation showed it: the check's run and the text, and nothing else; null when the start sends none
   const fixPromptOf = (value: unknown): { runId: number, text: string } | null => {
     if (value === undefined) return null
@@ -873,11 +883,11 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // a start from the drawer (section 8 of DESIGN.md): the row's default run, the same review in tandem, a review of its stack, or a relevancy check or a fix session on the viewer's own PR, with the configured runner or the one asked for
   const startRun = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
     const number = prNumber(raw)
-    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "standingInstructions": "the standing instructions the confirmation showed", "extraInstructions": "special instructions", "jump": true | false, "freshSession": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" }, "retryOf": 12 }'
+    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "standingInstructions": "the standing instructions the confirmation showed", "extraInstructions": "special instructions", "jump": true | false, "freshSession": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" }, "retryOf": 12, "secondary": { "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner" } }'
     const length = Number(req.headers['content-length'] ?? 0)
     const body = length > 0 || req.headers['transfer-encoding'] !== undefined ? await readJson(req) : {}
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, usage)
-    const { runner: asked, model: askedModel, kind: askedKind, repo: confirmedRepo, viewer: confirmed, checkComments, standingInstructions: standingSent, extraInstructions: box, jump, freshSession, fixPrompt, retryOf, ...rest } = body as Record<string, unknown>
+    const { runner: asked, model: askedModel, kind: askedKind, repo: confirmedRepo, viewer: confirmed, checkComments, standingInstructions: standingSent, extraInstructions: box, jump, freshSession, fixPrompt, retryOf, secondary: secondarySent, ...rest } = body as Record<string, unknown>
     if (Object.keys(rest).length > 0) throw new HttpError(400, `unknown field ${Object.keys(rest)[0]}; ${usage}`)
     // the page always names the repository its confirmation showed; a start that does not is from an older page and is refused rather than guessed at
     if (typeof confirmedRepo !== 'string') throw new HttpError(400, `repo is required and must be a string; ${usage}`)
@@ -891,6 +901,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (retryOf !== undefined && (!Number.isInteger(retryOf) || (retryOf as number) < 1)) throw new HttpError(400, 'retryOf must be the id of the degraded review in tandem to retry')
     if (retryOf !== undefined && askedKind !== undefined && askedKind !== 'tandem') throw new HttpError(400, 'retryOf is taken only by a review in tandem')
     if (freshSession !== undefined && typeof freshSession !== 'boolean') throw new HttpError(400, 'freshSession must be true or false')
+    // the second reviewer a review in tandem's confirmation picked for this run; a Retry keeps the reviewers of the run it retries, so it takes none
+    const secondaryAsked = secondaryOf(secondarySent)
+    if (secondaryAsked !== null && askedKind !== undefined && askedKind !== 'tandem') throw new HttpError(400, 'secondary is taken only by a review in tandem')
+    if (secondaryAsked !== null && retryOf !== undefined) throw new HttpError(400, 'secondary is not taken by a Retry, which runs the missing reviewer on the model it first ran on')
     if (standingSent !== undefined && typeof standingSent !== 'string') throw new HttpError(400, 'standingInstructions must be a string')
     if (box !== undefined && typeof box !== 'string') throw new HttpError(400, 'extraInstructions must be a string')
     const boxProblem = box === undefined ? null : extraInstructionsProblem(box as string)
@@ -940,18 +954,21 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const extra = current !== null
       ? { text: current.text, source: 'relevancy' as const }
       : option.extraInstructions === undefined ? null : reviewInstructions(standing, (box as string | undefined) ?? '')
-    // a start that reads a slot takes its model from a per-run override, the slot, or the fallback in the agent settings, decided now against the profile's .env as it is now; a review in tandem chooses its primary that way, on Claude, and records the secondary its primary will start. Every other start keeps the agent settings and names a model only for hermes, as before
+    // a start that reads a slot takes its model from a per-run override, the slot, or the fallback in the agent settings, decided now against the profile's .env as it is now; a review in tandem chooses its primary that way, on any runner, and its secondary from the pick its confirmation sent, or the review pair's secondary without one. Every other start keeps the agent settings and names a model only for hermes, as before
     const slot = slotOfStart(option.command)
     const tandem = isTandemRun(args)
     let choice: StartChoice | null = null
+    let secondary: SecondaryChoice | null = null
     if (slot !== null) {
       const hermes = await readHermes()
       try {
         choice = chooseStartModel(config, slot, { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, hermes)
+        secondary = tandem ? secondaryAsked === null ? tandemSecondaryOf(config) : chooseTandemSecondary(config, secondaryAsked, hermes) : null
       } catch (error) {
         launchFailure(error)
       }
     }
+    if (secondaryAsked !== null && secondary === null) throw new HttpError(422, `A secondary reviewer is picked only on a review in tandem, and this start of #${number} is not one`)
     // a fix start without a runner is Claude's, whatever the configured default is. A review in tandem's row runs on its consolidator's runner, so its resume command opens the consolidator's session, and its choice carries the first reviewer's runner
     const consolidator = tandem ? resolveModels(config.models).slots.consolidator : null
     const runner = consolidator?.runner ?? choice?.runner ?? asked as RunRunner | undefined ?? (kind === 'fix' ? 'claude' : undefined)
@@ -966,7 +983,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         label: option.label,
         ...(runner === undefined ? {} : { runner }),
         ...(model === undefined ? {} : { model }),
-        ...(choice === null ? {} : { choice: { source: choice.source, notice: choice.notice, id: choice.id, provider: choice.provider, model: choice.model, ...(tandem ? { secondary: tandemSecondaryOf(config), runner: choice.runner } : {}) } }),
+        ...(choice === null ? {} : { choice: { source: choice.source, notice: choice.notice, id: choice.id, provider: choice.provider, model: choice.model, ...(secondary === null ? {} : { secondary, runner: choice.runner }) } }),
         // the commit every reviewer of a review in tandem pins: the PR's head as Pit View last fetched it
         ...(tandem ? { head: row.pr.headRefOid } : {}),
         ...(tandem && retryOf !== undefined ? { retryOf: retryOf as number } : {}),

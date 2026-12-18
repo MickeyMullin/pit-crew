@@ -127,11 +127,11 @@ type Case = { name: string, number: number, kind: StartKind, stack?: Stack, go: 
 // the controls after Cancel and Start are listed in the order they had before the row moved
 const cases: Case[] = [
   { name: 'a review of someone else\'s PR', number: 113, kind: 'default', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
-  { name: 'a review in tandem', number: 113, kind: 'tandem', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
+  { name: 'a review in tandem', number: 113, kind: 'tandem', go: 'Start', after: ['confirm-primary-runner', 'confirm-primary-model', 'confirm-secondary-runner', 'confirm-secondary-model', 'confirm-extra-on'] },
   { name: 'a re-review', number: 106, kind: 'default', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
-  { name: 'a re-review in tandem', number: 106, kind: 'tandem', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
+  { name: 'a re-review in tandem', number: 106, kind: 'tandem', go: 'Start', after: ['confirm-primary-runner', 'confirm-primary-model', 'confirm-secondary-runner', 'confirm-secondary-model', 'confirm-extra-on'] },
   { name: 'a self-review', number: 104, kind: 'default', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-comments', 'confirm-extra-on'] },
-  { name: 'a self-review in tandem', number: 104, kind: 'tandem', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
+  { name: 'a self-review in tandem', number: 104, kind: 'tandem', go: 'Start', after: ['confirm-primary-runner', 'confirm-primary-model', 'confirm-secondary-runner', 'confirm-secondary-model', 'confirm-extra-on'] },
   { name: 'a stack review', number: 111, kind: 'stack', stack: { position: 2, size: 3 }, go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
   { name: 'a relevancy check', number: 104, kind: 'relevancy', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex'] },
   { name: 'a Fix session', number: 101, kind: 'fix', go: 'Start fix session', after: [] },

@@ -318,7 +318,12 @@ test('a review, re-review, and self-review in tandem start their first reviewer 
     // the confirmation said the same before the click
     const option = await optionOf(h, 116, 'tandem')
     assert.equal(option?.choice?.byRunner.claude?.text, 'Opus (Claude Code), from the review slot')
-    assert.deepEqual(option?.choice?.secondary, { text: 'gpt-6.1-sol (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot', notice: null })
+    const { picks: secondPicks, ...offer } = option?.choice?.secondary ?? { picks: [] }
+    assert.deepEqual(offer, { text: 'gpt-6.1-sol (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot', notice: null, id: 'gpt-6.1-sol', runner: 'codex', consolidator: 'Sonnet (Claude Code), from the consolidator slot' })
+    // the Secondary reviewer picker offers every registry model, the slot's own secondary as from the slot
+    assert.deepEqual(secondPicks.map((pick) => pick.id), option?.choice?.picks.map((pick) => pick.id))
+    assert.equal(secondPicks.find((pick) => pick.id === 'gpt-6.1-sol')?.text, 'gpt-6.1-sol (Codex), from the review slot')
+    assert.equal(secondPicks.find((pick) => pick.id === 'opus')?.text, 'Opus (Claude Code), a per-run override')
   } finally {
     await h.cleanup()
   }
@@ -367,6 +372,67 @@ test('a model picked on a tandem\'s confirmation is a per-run override of its fi
     assert.deepEqual(picks.filter((pick) => pick.disabled !== null).map((pick) => [pick.runner, pick.disabled]), [['hermes', 'Hermes is unavailable'], ['hermes', 'Hermes is unavailable'], ['hermes', 'Hermes is unavailable']])
     assert.equal(picks.find((pick) => pick.id === 'sonnet')?.text, 'Sonnet (Claude Code), a per-run override')
     assert.equal(picks.find((pick) => pick.id === 'opus')?.text, 'Opus (Claude Code), from the review slot')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a secondary reviewer picked on a tandem\'s confirmation runs the second reviewer on that registry entry, on any runner, and is recorded with where it came from; a start that picks none keeps the review pair\'s secondary and records no source for it', async () => {
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-sol'] } } })
+  try {
+    // an agy secondary, picked alongside a Codex primary
+    const answer = await start(h, 113, { kind: 'tandem', runner: 'codex', model: 'gpt-6.1-terra', secondary: { runner: 'agy', model: 'gemini-4-neon-medium' } })
+    const { row, file } = await rolesOf(h, answer)
+    for (const roles of [row.map(({ outcome: _, ...role }) => role), file]) {
+      assert.deepEqual(roles.slice(0, 2), [
+        { role: 'reviewer', id: 'gpt-6.1-terra', runner: 'codex', provider: 'openai', model: 'gpt-6.1-terra', fallback: false, slot: 1, attempt: 1, choice: 'override', notice: null },
+        { role: 'reviewer', id: 'gemini-4-neon-medium', runner: 'agy', provider: 'google', model: 'gemini-4-neon-medium', fallback: false, slot: 2, attempt: 1, choice: 'override', notice: null },
+      ])
+    }
+    const plan = conductorCall((h.launch.children.at(-1) as FakeChild).request)?.plan
+    assert.deepEqual(plan?.reviewers.map((reviewer) => [reviewer.first.runner, reviewer.first.id]), [['codex', 'gpt-6.1-terra'], ['agy', 'gemini-4-neon-medium']])
+    // a pick of the slot's own secondary is recorded as from the slot
+    const same = await rolesOf(h, await start(h, 106, { kind: 'tandem', secondary: { runner: 'codex', model: 'gpt-6.1-sol' } }))
+    assert.deepEqual(same.file[1], { ...secondReviewer, choice: 'slot', notice: null })
+    // no pick: the review pair's secondary, with no source recorded, exactly as before
+    const plain = await rolesOf(h, await start(h, 101, { kind: 'tandem' }))
+    assert.deepEqual(plain.file[1], secondReviewer)
+    // the same model for both reviewers is the owner's to pick on a start by hand, and starts
+    const twice = await rolesOf(h, await start(h, 116, { kind: 'tandem', secondary: { runner: 'claude', model: 'opus' } }))
+    assert.deepEqual(twice.file.slice(0, 2).map((role) => [role.slot, role.id]), [[1, 'opus'], [2, 'opus']])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('the start route refuses a secondary reviewer that is not a registry entry of the runner named with it, one of the wrong shape, one on a start that is not a review in tandem, and one sent with a Retry, and starts nothing', async () => {
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-sol'] } } })
+  try {
+    const before = h.launch.children.length
+    const cases: [Record<string, unknown>, number, RegExp][] = [
+      // not in the registry, another runner's entry, and a Hermes model while Hermes is unavailable
+      [{ kind: 'tandem', secondary: { runner: 'codex', model: 'ghost' } }, 400, /secondary reviewer must be a registry entry of the runner named with it; ghost is not in the model registry/],
+      [{ kind: 'tandem', secondary: { runner: 'claude', model: 'gpt-6.1-terra' } }, 400, /gpt-6\.1-terra runs on codex, not claude/],
+      [{ kind: 'tandem', secondary: { runner: 'hermes', model: 'kimi-code' } }, 400, /Hermes is unavailable/],
+      // the wrong shape
+      [{ kind: 'tandem', secondary: 'gpt-6.1-terra' }, 400, /^secondary must be/],
+      [{ kind: 'tandem', secondary: { runner: 'codex' } }, 400, /^secondary must be/],
+      [{ kind: 'tandem', secondary: { runner: 'gemini', model: 'gpt-6.1-terra' } }, 400, /^secondary must be/],
+      [{ kind: 'tandem', secondary: { runner: 'codex', model: 'gpt-6.1-terra', extra: true } }, 400, /^secondary must be/],
+      // on another kind of start, and with a Retry, which keeps the reviewers of the run it retries
+      [{ kind: 'default', secondary: { runner: 'codex', model: 'gpt-6.1-terra' } }, 400, /secondary is taken only by a review in tandem/],
+      [{ kind: 'tandem', retryOf: 1, secondary: { runner: 'codex', model: 'gpt-6.1-terra' } }, 400, /secondary is not taken by a Retry/],
+    ]
+    for (const [body, status, message] of cases) {
+      const refused = await start(h, 113, body)
+      assert.equal(refused.status, status, JSON.stringify(body))
+      assert.match(String(refused.body.error), message, JSON.stringify(body))
+    }
+    // a Dependabot PR's first start is its plain review, which takes no secondary either
+    const dependabot = await start(h, 114, { secondary: { runner: 'codex', model: 'gpt-6.1-terra' } })
+    assert.equal(dependabot.status, 422, String(dependabot.body.error))
+    assert.match(String(dependabot.body.error), /A secondary reviewer is picked only on a review in tandem/)
+    assert.equal(h.launch.children.length, before)
   } finally {
     await h.cleanup()
   }

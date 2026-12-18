@@ -10,9 +10,9 @@ import type { ReportListing } from '../src/reports.ts'
 import { actionConfirmModel, actionOffers } from './actionsview.ts'
 import type { ActionConfirm, ActionConfirmModel, ActionOffer, PersonChoice } from './actionsview.ts'
 import { commandLine, doneTone, runnerLabels, sentence, stepTitle } from './agent.ts'
-import type { AgentCell, AgentResult, DoneTone, FixPromptAsk, PostForm, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer } from './agent.ts'
+import type { AgentCell, AgentResult, DoneTone, FixPromptAsk, PostForm, SecondaryAsk, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
-import type { StartChoices } from '../src/launcher.ts'
+import type { ModelPick, StartChoices } from '../src/launcher.ts'
 import { formatCached, shortSha } from './format.ts'
 import { safeHref } from './safeurl.ts'
 
@@ -20,8 +20,8 @@ export type Loadable<T> = { state: 'loading' } | { state: 'error', message: stri
 
 // what the drawer is asking about: a start waiting for its Start, a stop waiting for its Stop, or a direct action on the PR waiting for its confirmation
 export type Confirm =
-  // model is the registry id the confirmation's model picker names for this run alone, undefined while none is picked. checkComments is the Self-review's box, omitStanding the checkbox that leaves the standing instructions out of this start (unchecked until clicked), extraOn the checkbox of a review's Special instructions box (unchecked until clicked), and extraText what was typed in that box, undefined until then; freshSession is the Start in a fresh session box of a start that would resume an earlier session (unchecked until clicked): all five live here, so they last as long as this confirmation and no longer, and none is ever stored. fixPrompt is set only on a Fix session asked for from the relevancy check's prompt, which it hands over
-  | { type: 'start', kind: StartKind, runner: RunRunner, model?: string, checkComments?: boolean, omitStanding?: boolean, extraOn?: boolean, extraText?: string, fixPrompt?: FixPromptAsk, freshSession?: boolean }
+  // model is the registry id the confirmation's model picker names for this run alone, undefined while none is picked. checkComments is the Self-review's box, omitStanding the checkbox that leaves the standing instructions out of this start (unchecked until clicked), extraOn the checkbox of a review's Special instructions box (unchecked until clicked), and extraText what was typed in that box, undefined until then; freshSession is the Start in a fresh session box of a start that would resume an earlier session (unchecked until clicked): all five live here, so they last as long as this confirmation and no longer, and none is ever stored. fixPrompt is set only on a Fix session asked for from the relevancy check's prompt, which it hands over. secondary is the runner and registry id a review in tandem's Secondary reviewer picker names for this run alone, undefined while it shows the review pair's own secondary
+  | { type: 'start', kind: StartKind, runner: RunRunner, model?: string, checkComments?: boolean, omitStanding?: boolean, extraOn?: boolean, extraText?: string, fixPrompt?: FixPromptAsk, freshSession?: boolean, secondary?: SecondaryAsk }
   | { type: 'stop', andOpen: boolean, runId: number }
   // a re-read of the latest run's result, with everything its confirmation showed
   | { type: 'reread', runId: number, repo: string, viewer: string, headSha: string, baseRef: string }
@@ -152,6 +152,78 @@ export const defaultRunner = (option: Pick<StartOption, 'kind' | 'runners' | 'ch
   return option.runners.includes(configured) ? configured : option.runners[0] ?? 'claude'
 }
 
+// a review in tandem's two reviewer pickers (section 8 of DESIGN.md, Drawer, Start): each a runner and a model, from every runner the registry has. A runner is offered when the registry lists a model of it, or, for the primary, when the start runs on it with a model of its own (Claude and Codex from the agent settings); one whose every model this start cannot run is disabled with that reason
+export type ReviewerRunner = { name: RunRunner, label: string, disabled: string | null }
+export type ReviewerPicker = { runners: ReviewerRunner[], runner: RunRunner, models: PickChoice[], pick: string }
+
+const runnerOrder: readonly RunRunner[] = ['claude', 'codex', 'hermes', 'agy']
+
+const reviewerRunners = (picks: readonly ModelPick[], own: readonly RunRunner[]): ReviewerRunner[] =>
+  runnerOrder.filter((name) => own.includes(name) || picks.some((pick) => pick.runner === name)).map((name): ReviewerRunner => {
+    const models = picks.filter((pick) => pick.runner === name)
+    const blocked = own.includes(name) || models.some((pick) => pick.disabled === null) ? null : models[0]?.disabled ?? null
+    return { name, label: runnerLabels[name], disabled: blocked }
+  })
+
+const modelChoice = (pick: ModelPick): PickChoice => ({ value: pick.id, label: pick.disabled === null ? pick.label : `${pick.label}: ${pick.disabled}`, disabled: pick.disabled !== null })
+
+// the first reviewer's picker: its runner, and that runner's own model first (the slot's, or the agent settings' for Claude and Codex) when it has one, then each registry model of that runner
+export const primaryPicker = (choice: StartChoices, runners: readonly RunRunner[], runner: RunRunner, model: string | undefined): ReviewerPicker => {
+  const own = choice.byRunner[runner]?.text
+  return {
+    runners: reviewerRunners(choice.picks, runners.filter((name) => choice.byRunner[name]?.text != null)),
+    runner,
+    models: [...own == null ? [] : [{ value: '', label: own, disabled: false }], ...choice.picks.filter((pick) => pick.runner === runner).map(modelChoice)],
+    pick: model ?? '',
+  }
+}
+
+// what choosing a runner in the first reviewer's picker asks for: that runner with its own model when it has one, otherwise its first model this start can run; a runner with neither changes nothing
+export const primaryRunnerPick = (option: Pick<StartOption, 'choice'>, current: { runner: RunRunner, model?: string }, runner: RunRunner): { runner: RunRunner, model?: string } => {
+  const choice = option.choice
+  if (choice === undefined) return current
+  if (choice.byRunner[runner]?.text != null) return { runner }
+  const first = choice.picks.find((pick) => pick.runner === runner && pick.disabled === null)
+  return first === undefined ? current : { runner, model: first.id }
+}
+
+// the second reviewer a start sends, settled against the start's options as they are now: a pick still offered and enabled, on the runner it names; anything else (no pick, or one the start stopped offering) is the review pair's own secondary, which sends nothing
+export const settledSecondary = (option: Pick<StartOption, 'choice'>, secondary: SecondaryAsk | undefined): SecondaryAsk | undefined => {
+  if (secondary === undefined) return undefined
+  const pick = option.choice?.secondary?.picks.find((candidate) => candidate.id === secondary.model && candidate.runner === secondary.runner && candidate.disabled === null)
+  return pick === undefined ? undefined : { runner: pick.runner, model: pick.id }
+}
+
+// the second reviewer's picker: its runner, and each registry model of that runner, the review pair's secondary selected while nothing else is picked
+export const secondaryPicker = (choice: StartChoices, secondary: SecondaryAsk | undefined): ReviewerPicker | null => {
+  const offer = choice.secondary
+  if (offer === undefined) return null
+  const runner = secondary?.runner ?? offer.runner
+  const models = offer.picks.filter((pick) => pick.runner === runner).map(modelChoice)
+  // the slot's secondary is always selectable as itself, even when the registry no longer lists it by that id
+  const slotMissing = secondary === undefined && !models.some((entry) => entry.value === offer.id)
+  return {
+    runners: reviewerRunners(offer.picks, [offer.runner]),
+    runner,
+    models: slotMissing ? [{ value: '', label: offer.text.split(' · Consolidator: ')[0] ?? offer.text, disabled: false }, ...models] : models,
+    pick: secondary?.model ?? (slotMissing ? '' : offer.id ?? ''),
+  }
+}
+
+// what a choice in the second reviewer's picker asks for: the review pair's own secondary sends nothing, so picking it (or its runner) drops the pick; another runner takes its first model this start can run; a model is that model on its runner
+export const secondaryPick = (option: Pick<StartOption, 'choice'>, current: SecondaryAsk | undefined, change: { runner: RunRunner } | { model: string }): SecondaryAsk | undefined => {
+  const offer = option.choice?.secondary
+  if (offer === undefined) return undefined
+  if ('runner' in change) {
+    if (change.runner === offer.runner) return undefined
+    const first = offer.picks.find((pick) => pick.runner === change.runner && pick.disabled === null)
+    return first === undefined ? current : { runner: first.runner, model: first.id }
+  }
+  if (change.model === '' || change.model === offer.id) return undefined
+  const pick = offer.picks.find((candidate) => candidate.id === change.model && candidate.disabled === null)
+  return pick === undefined ? current : { runner: pick.runner, model: pick.id }
+}
+
 // whether a start asks for the comments check: the box is checked and this start offers it
 export const commentsCheckOn = (asked: { checkComments?: boolean }, option: Pick<StartOption, 'checkCommentsArgs'>): boolean =>
   asked.checkComments === true && option.checkCommentsArgs !== undefined
@@ -190,6 +262,10 @@ export type StartConfirmModel = {
   // a review in tandem names its second reviewer and its consolidator, each from its slot, with a notice when one of them cannot run; both null for every other start
   secondary: string | null
   secondaryNotice: string | null
+  // a review in tandem's Primary reviewer and Secondary reviewer pickers, which take the place of the runner choice and the model picker; null for every other start
+  reviewers: { primary: ReviewerPicker, secondary: ReviewerPicker } | null
+  // a review in tandem whose two reviewers run the same model says the review is then less independent, and still starts; null otherwise
+  sameModel: string | null
   // the Self-review's box; null for a start that does not offer it
   commentsCheck: { label: string, detail: string, checked: boolean } | null
   // a review's standing instructions from Settings, shown whole with the checkbox that omits them from this start alone; null for a start that does not offer them and while none are set
@@ -235,7 +311,7 @@ export const fixSourcesLine = (fix: StartOption['fix']): string | null => {
   return fix.remote ? `${named}.` : `${named}; GitHub shows no request, so it addresses that report.`
 }
 
-export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headRef'>, cell: AgentCell, kind: StartKind, runner: RunRunner, checkComments = false, extraText?: string, extraOn = false, fixPrompt?: FixPromptAsk, model?: string, omitStanding = false, freshSession = false): StartConfirmModel | null => {
+export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headRef'>, cell: AgentCell, kind: StartKind, runner: RunRunner, checkComments = false, extraText?: string, extraOn = false, fixPrompt?: FixPromptAsk, model?: string, omitStanding = false, freshSession = false, secondaryAsked?: SecondaryAsk): StartConfirmModel | null => {
   const option = optionOf(cell, kind)
   if (option === undefined) return null
   // the prompt rides on a Fix session alone, as the file the flag names; the command shows the flag, never the text
@@ -248,6 +324,12 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
   // what the chosen runner starts with, from the server's choice for a start that reads a slot: the model and its source, and for Hermes the review-only command and post line
   const picked = option.choice?.byRunner[chosen]
   const secondary = option.choice?.secondary
+  // a review in tandem's second reviewer as picked for this run, settled as Start settles it, and the entry it names
+  const second = settledSecondary(option, secondaryAsked)
+  const secondPick = second === undefined ? undefined : secondary?.picks.find((candidate) => candidate.id === second.model)
+  // the model ids of the two reviewers, to say when they are the same: the first's pick, or the slot's own entry while its runner is the slot's; the second's pick, or the review pair's secondary
+  const firstId = pick?.id ?? (picked?.source === 'slot' ? option.choice?.picks.find((candidate) => candidate.source === 'slot')?.id : undefined)
+  const secondId = second?.model ?? secondary?.id ?? undefined
   const posts = picked?.posts ?? option.posts
   const push = posts.kind === 'push'
   const checked = commentsCheckOn({ checkComments }, option)
@@ -278,8 +360,13 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
     modelNotice: option.choice?.notice ?? null,
     picks: option.choice === undefined ? null : pickChoices(option.choice, chosen),
     pick: pick?.id ?? '',
-    secondary: secondary === undefined ? null : `Secondary: ${secondary.text}`,
+    secondary: secondary === undefined ? null : secondPick === undefined ? `Secondary: ${secondary.text}` : `Secondary: ${secondPick.text} · Consolidator: ${secondary.consolidator}`,
     secondaryNotice: secondary?.notice ?? null,
+    reviewers: option.choice === undefined || secondary === undefined ? null : {
+      primary: primaryPicker(option.choice, runners, chosen, pick?.id),
+      secondary: secondaryPicker(option.choice, second) as ReviewerPicker,
+    },
+    sameModel: secondary !== undefined && firstId !== undefined && firstId === secondId ? `Both reviewers run ${firstId}, so the two reviews are less independent than with two different models.` : null,
     commentsCheck: option.checkCommentsArgs === undefined ? null : {
       label: 'Also check the latest comments',
       detail: 'Reads the PR\'s latest comments from anyone and reports which points the branch has not addressed. It changes nothing.',
@@ -1342,7 +1429,7 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
   // the read-only form has no Stop, so a run still going there is a line of its history
   const card = closed !== null && (kind === 'queued' || kind === 'running') ? 'none' : kind
   const act = closed === null
-  const startAsk = confirm?.type === 'start' && cell !== null ? startConfirmModel(row, cell, confirm.kind, confirm.runner, confirm.checkComments, confirm.extraText, confirm.extraOn, confirm.fixPrompt, confirm.model, confirm.omitStanding, confirm.freshSession) : null
+  const startAsk = confirm?.type === 'start' && cell !== null ? startConfirmModel(row, cell, confirm.kind, confirm.runner, confirm.checkComments, confirm.extraText, confirm.extraOn, confirm.fixPrompt, confirm.model, confirm.omitStanding, confirm.freshSession, confirm.secondary) : null
   const runs = input.runs
   const reports = input.reports
   // the card's run's consolidation record, from the runs list once it has loaded

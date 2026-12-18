@@ -2175,6 +2175,13 @@ button.agent:hover {
   gap: 4px 16px;
 }
 
+/* a review in tandem's reviewer picker: its runner select and its model select side by side, wrapping at narrow widths */
+.confirm-reviewer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
 /* a checkbox or radio beside its label text, top-aligned so it sits beside the first line when the text wraps */
 .confirm-runner {
   display: inline-flex;

@@ -16,11 +16,12 @@ import { copyPromptButton } from './copyreport.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import {
-  askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, refetchKeys, settledStart,
+  askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, primaryRunnerPick, refetchKeys, secondaryPick, settledSecondary, settledStart,
   rereadBound, resumeReadyText, returnSelector,
 } from './drawerview.ts'
 import type { PostAllow } from './agent.ts'
-import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, LastState, Loadable, ModelsLine, Opener, RecordView, RelevancyModel, RetryOffer, StartConfirmModel, StopModel, StoredAskModel, StoredButtonsModel } from './drawerview.ts'
+import type { RunRunner } from '../src/config.ts'
+import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, LastState, Loadable, ModelsLine, Opener, RecordView, RelevancyModel, ReviewerPicker, RetryOffer, StartConfirmModel, StopModel, StoredAskModel, StoredButtonsModel } from './drawerview.ts'
 import { formatSince } from './format.ts'
 import type { ReportPanel } from './reportpanel.ts'
 import { getJson, sendRun } from './runapi.ts'
@@ -320,9 +321,37 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       confirm = { ...rest, ...pickModel(option, confirm.runner, picker.value) }
       render()
     })
+    // a review in tandem's Primary reviewer and Secondary reviewer pickers, each a runner select and a model select, in place of the runner choice and the model picker; a choice draws the confirmation again, and the select keeps its focus by its focus key
+    const reviewerPicker = (role: 'primary' | 'secondary', label: string, picker: ReviewerPicker): HTMLElement => {
+      const runnerSelect = h('select', { id: `drawer-${role}-runner`, class: 'confirm-select', 'data-focus-key': `confirm-${role}-runner`, 'aria-label': `${label} runner` },
+        picker.runners.map((choice) => h('option', { value: choice.name, disabled: choice.disabled !== null, selected: choice.name === picker.runner }, choice.disabled === null ? choice.label : `${choice.label}: ${choice.disabled}`)))
+      const modelSelect = h('select', { id: `drawer-${role}-model`, class: 'confirm-select', 'data-focus-key': `confirm-${role}-model`, 'aria-label': `${label} model` },
+        picker.models.map((choice) => h('option', { value: choice.value, disabled: choice.disabled, selected: choice.value === picker.pick }, choice.label)))
+      const change = (asked: { runner: RunRunner } | { model: string }): void => {
+        const cell = latest()
+        const option = cell === null || confirm?.type !== 'start' ? undefined : optionOf(cell, confirm.kind)
+        if (confirm?.type !== 'start' || option === undefined) return
+        if (role === 'primary') {
+          const { model: _, ...rest } = confirm
+          confirm = { ...rest, ...'runner' in asked ? primaryRunnerPick(option, confirm, asked.runner) : pickModel(option, confirm.runner, asked.model) }
+        } else {
+          const { secondary: _, ...rest } = confirm
+          const next = secondaryPick(option, confirm.secondary, asked)
+          confirm = { ...rest, ...next === undefined ? {} : { secondary: next } }
+        }
+        render()
+      }
+      runnerSelect.addEventListener('change', () => change({ runner: runnerSelect.value as RunRunner }))
+      modelSelect.addEventListener('change', () => change({ model: modelSelect.value }))
+      return h('span', { class: 'confirm-reviewer', 'data-confirm': `${role}-reviewer` }, runnerSelect, modelSelect)
+    }
+    const reviewerRows: [string, Node][] = ask.reviewers === null ? [] : [
+      ['Primary reviewer', reviewerPicker('primary', 'Primary reviewer', ask.reviewers.primary)],
+      ['Secondary reviewer', reviewerPicker('secondary', 'Secondary reviewer', ask.reviewers.secondary)],
+    ]
     const modelFact: Node = ask.secondary === null ? h('span', { 'data-confirm': 'model' }, ask.model) : h('span', {}, h('span', { 'data-confirm': 'model' }, ask.model), h('br'), h('span', { 'data-confirm': 'secondary' }, ask.secondary))
-    const list = facts([['Command', command], ['Runner', runner], ['Model', modelFact], ...(picker === null ? [] : [['Pick a model', picker] as [string, Node]]), ...(ask.freshBox === null || ask.session === null ? [] : [['Session', freshBlock(ask.session, ask.freshBox)] as [string, Node]]), ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.standing === null ? [] : [[ask.standing.label, standingBlock(ask.standing)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
-    list.querySelector('dt:nth-of-type(2)')?.setAttribute('id', 'drawer-runner-term')
+    const list = facts([['Command', command], ...(ask.reviewers === null ? [['Runner', runner] as [string, Node]] : []), ['Model', modelFact], ...(ask.reviewers !== null ? reviewerRows : picker === null ? [] : [['Pick a model', picker] as [string, Node]]), ...(ask.freshBox === null || ask.session === null ? [] : [['Session', freshBlock(ask.session, ask.freshBox)] as [string, Node]]), ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.standing === null ? [] : [[ask.standing.label, standingBlock(ask.standing)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
+    if (ask.reviewers === null) list.querySelector('dt:nth-of-type(2)')?.setAttribute('id', 'drawer-runner-term')
     // a start that pushes is told apart from a review's by its caution treatment, a plain line
     // about the push, and a Start that names the session
     const caution = ask.caution !== null
@@ -343,6 +372,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       list,
       ask.modelNotice === null ? null : h('p', { class: 'confirm-sources warn-text', 'data-confirm': 'model-notice' }, ask.modelNotice),
       ask.secondaryNotice === null ? null : h('p', { class: 'confirm-sources warn-text', 'data-confirm': 'secondary-notice' }, ask.secondaryNotice),
+      ask.sameModel === null ? null : h('p', { class: 'confirm-sources', 'data-confirm': 'same-model' }, ask.sameModel),
       ask.sources === null ? null : h('p', { class: 'confirm-sources' }, ask.sources),
       ask.prompt === null ? null : h('pre', { class: 'drawer-prompt mono', 'data-confirm': 'prompt' }, ask.prompt),
       caution ? h('p', { id: 'drawer-confirm-caution', class: 'confirm-caution-line' }, ask.caution) : null,
@@ -430,9 +460,10 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const option = cell === null ? undefined : optionOf(cell, confirm.kind)
     if (cell === null || option === undefined) return
     const settled = settledStart(option, cell.action.runner, confirm.runner, confirm.model)
-    if (settled.runner === confirm.runner && settled.model === confirm.model) return
-    const { model: _, ...rest } = confirm
-    confirm = { ...rest, ...settled }
+    const second = settledSecondary(option, confirm.secondary)
+    if (settled.runner === confirm.runner && settled.model === confirm.model && second?.runner === confirm.secondary?.runner && second?.model === confirm.secondary?.model) return
+    const { model: _, secondary: _second, ...rest } = confirm
+    confirm = { ...rest, ...settled, ...second === undefined ? {} : { secondary: second } }
   }
 
   // the parts of the confirmation that change without a rebuild: the command for the chosen
@@ -458,6 +489,16 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     }
     const modelPicker = root.querySelector<HTMLSelectElement>('#drawer-model')
     if (modelPicker !== null && model?.confirm != null && modelPicker.value !== model.confirm.pick) modelPicker.value = model.confirm.pick
+    const secondaryLine = root.querySelector<HTMLElement>('[data-confirm="secondary"]')
+    if (secondaryLine !== null && model?.confirm?.secondary != null) setText(secondaryLine, model.confirm.secondary)
+    const reviewers = model?.confirm?.reviewers
+    for (const role of ['primary', 'secondary'] as const) {
+      const picker = reviewers?.[role]
+      const runnerSelect = root.querySelector<HTMLSelectElement>(`#drawer-${role}-runner`)
+      if (runnerSelect !== null && picker != null && runnerSelect.value !== picker.runner) runnerSelect.value = picker.runner
+      const modelSelect = root.querySelector<HTMLSelectElement>(`#drawer-${role}-model`)
+      if (modelSelect !== null && picker != null && modelSelect.value !== picker.pick) modelSelect.value = picker.pick
+    }
     const session = root.querySelector<HTMLElement>('[data-confirm="session"]')
     if (session !== null && model?.confirm?.session != null) setText(session, model.confirm.session)
     const freshBox = root.querySelector<HTMLInputElement>('input[name="drawer-fresh-session"]')
@@ -673,12 +714,13 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (cell === null || option === undefined) return
     // a pick the options no longer offer is dropped here as the confirmation drops it, so what is sent is what was shown
     const sent = settledStart(option, cell.action.runner, asked.runner, asked.model)
+    const second = settledSecondary(option, asked.secondary)
     // a start on Claude whose command is not installed is never sent, whatever reached Start
     if (sent.runner === 'claude' && option.commandMissing !== undefined) return
     busy = true
     error = ''
     paintConfirm()
-    const answer = await sendRun(startRequest(n, asked.kind, sent.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt, sent.model, standingInstructionsSent(asked, option), asked.freshSession === true && option.resumable !== undefined))
+    const answer = await sendRun(startRequest(n, asked.kind, sent.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt, sent.model, standingInstructionsSent(asked, option), asked.freshSession === true && option.resumable !== undefined, second))
     busy = false
     if (n !== number) return
     if (answer.ok) {

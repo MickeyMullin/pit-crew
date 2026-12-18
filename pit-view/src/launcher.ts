@@ -639,23 +639,44 @@ export const chooseStartModel = (config: Pick<Config, 'models' | 'agent'>, slot:
   }
 }
 
-// a review in tandem's second reviewer and its consolidator, as a confirmation shows them and the start records them: the review pair's secondary and the consolidator slot, each on any runner (section 8 of DESIGN.md, Launching runs, Tandem)
-export type SecondaryChoice = { id: string | null, runner: RunRunner, provider: string, model: string, notice: string | null }
+// a review in tandem's second reviewer and its consolidator, as a confirmation shows them and the start records them: the review pair's secondary and the consolidator slot, each on any runner (section 8 of DESIGN.md, Launching runs, Tandem). source is present only on a secondary the confirmation picked for this run (chooseTandemSecondary): slot for a pick of the slot's own entry, override for any other; without it the secondary is the slot's, as every start that picks none has
+export type SecondaryChoice = { id: string | null, runner: RunRunner, provider: string, model: string, notice: string | null, source?: ModelSource }
 
 export const tandemSecondaryOf = (config: Pick<Config, 'models'>): SecondaryChoice => {
   const entry = resolveModels(config.models).slots.review[1]
   return { id: entry.id, runner: entry.runner, provider: entry.provider, model: entry.model, notice: null }
 }
 
-const secondaryText = (config: Pick<Config, 'models'>, secondary: SecondaryChoice): string => {
-  const consolidator = resolveModels(config.models).slots.consolidator
-  return `${modelText(secondary.runner, secondary.id, secondary.model)} (${runnerWords[secondary.runner]}), from the review slot · Consolidator: ${modelText(consolidator.runner, consolidator.id, consolidator.model)} (${runnerWords[consolidator.runner]}), from the consolidator slot`
+// the second reviewer a review in tandem's confirmation picked for this run alone: a registry entry of the runner the pick names, on any runner, refused as a picked first reviewer is when it is not one, or when it is a Hermes model while Hermes is unavailable. A pick of the slot's own entry is the slot
+export const chooseTandemSecondary = (config: Pick<Config, 'models'>, asked: { runner: RunRunner, model: string }, hermes: HermesState): SecondaryChoice => {
+  const picked = resolveModels(config.models).registry.find((candidate) => candidate.id === asked.model)
+  if (picked === undefined || picked.runner !== asked.runner) {
+    const why = picked === undefined ? `${clip(asked.model, 60)} is not in the model registry` : `${picked.id} runs on ${picked.runner}, not ${asked.runner}`
+    throw new LaunchError(registryModelError(picked?.runner, asked.runner), `The secondary reviewer must be a registry entry of the runner named with it; ${why}`)
+  }
+  if (picked.runner === 'hermes' && !hermes.available) throw new LaunchError('hermesModel', `Hermes is unavailable: ${hermes.reason ?? 'unknown'}. Nothing was started`)
+  const slot = tandemSecondaryOf(config)
+  return { id: picked.id, runner: picked.runner, provider: picked.provider, model: picked.model, notice: null, source: slot.id === picked.id ? 'slot' : 'override' }
 }
+
+// the second reviewer in words, with where it comes from, and the consolidator's
+const secondaryWords = (secondary: SecondaryChoice): string =>
+  `${modelText(secondary.runner, secondary.id, secondary.model)} (${runnerWords[secondary.runner]}), ${sourceText(secondary.source ?? 'slot', 'review')}`
+
+const consolidatorWords = (config: Pick<Config, 'models'>): string => {
+  const consolidator = resolveModels(config.models).slots.consolidator
+  return `${modelText(consolidator.runner, consolidator.id, consolidator.model)} (${runnerWords[consolidator.runner]}), from the consolidator slot`
+}
+
+const secondaryText = (config: Pick<Config, 'models'>, secondary: SecondaryChoice): string =>
+  `${secondaryWords(secondary)} · Consolidator: ${consolidatorWords(config)}`
 
 // what a slot start's confirmation offers: the runner it opens with; for each runner it offers, the model that runner would start with, where it comes from, and the command and post line it would run with, since a hermes run is review only (text is null for a runner offered only through a picked model, such as Hermes when the slot names none); every registry model as a per-run pick, each disabled with the reason when this start cannot run it; and, for a review in tandem, the secondary
 export type ChoiceByRunner = { text: string | null, source: ModelSource | null, args: string[], posts: StartPosts }
 export type ModelPick = { id: string, runner: RunRunner, label: string, text: string, source: ModelSource, disabled: string | null }
-export type StartChoices = { slot: StartSlot, runner: RunRunner, byRunner: Partial<Record<RunRunner, ChoiceByRunner>>, notice: string | null, picks: ModelPick[], secondary?: { text: string, notice: string | null } }
+// a review in tandem's secondary: text is the second reviewer and the consolidator as the slots give them; id and runner are the slot's second reviewer, which the confirmation's Secondary reviewer picker opens with; consolidator is the consolidator's words alone; and picks lists every registry model as a pick for the second reviewer, as picks does for the first, with its own words (from the review slot for the slot's second reviewer)
+export type SecondaryOffer = { text: string, notice: string | null, id: string | null, runner: RunRunner, consolidator: string, picks: ModelPick[] }
+export type StartChoices = { slot: StartSlot, runner: RunRunner, byRunner: Partial<Record<RunRunner, ChoiceByRunner>>, notice: string | null, picks: ModelPick[], secondary?: SecondaryOffer }
 
 const choiceText = (choice: StartChoice, slot: StartSlot): string => `${modelText(choice.runner, choice.id, choice.model)} (${runnerWords[choice.runner]}), ${sourceText(choice.source, slot)}`
 
@@ -1247,8 +1268,12 @@ export const startChoicesFor = (config: Config, command: string, args: readonly 
   if (supported.includes('agy') && byRunner.agy === undefined) byRunner.agy = { text: null, source: null, ...runs('agy') }
   const picks = picksFor(config, slot, supported, hermes, opening.source === 'slot' ? opening.id : null)
   const secondary = tandem ? tandemSecondaryOf(config) : null
+  const offer = (second: SecondaryChoice): SecondaryOffer => ({
+    text: secondaryText(config, second), notice: second.notice, id: second.id, runner: second.runner, consolidator: consolidatorWords(config),
+    picks: picksFor(config, slot, supported, hermes, second.id),
+  })
   return {
-    choice: { slot, runner: opening.runner, byRunner, notice: opening.notice, picks, ...(secondary === null ? {} : { secondary: { text: secondaryText(config, secondary), notice: secondary.notice } }) },
+    choice: { slot, runner: opening.runner, byRunner, notice: opening.notice, picks, ...(secondary === null ? {} : { secondary: offer(secondary) }) },
     runners: offered,
   }
 }
@@ -4259,7 +4284,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const picked: PlanEntry | null = chosen === undefined || run.origin === 'auto' || retry !== null
       ? null
       : resolved.registry.find((entry) => entry.id === chosen.id) ?? { id: chosen.id, runner: chosen.runner ?? request.runner ?? 'claude', provider: chosen.provider, model: chosen.model }
-    const confirmed = chosen?.secondary === undefined || run.origin === 'auto' ? undefined : resolved.registry.find((entry) => entry.id === chosen.secondary?.id)
+    // and its second on the review pair's secondary as it is at the launch, unless the confirmation picked one for this run, which it runs on as confirmed, as the first does, though the registry changed while it waited
+    const secondPick = chosen?.secondary?.source === undefined || run.origin === 'auto' || retry !== null ? null : chosen.secondary
+    const confirmed: PlanEntry | undefined = chosen?.secondary === undefined || run.origin === 'auto'
+      ? undefined
+      : resolved.registry.find((entry) => entry.id === chosen.secondary?.id) ?? (secondPick === null ? undefined : { id: secondPick.id, runner: secondPick.runner, provider: secondPick.provider, model: secondPick.model })
     const reviewers = retry?.reviewers ?? [picked ?? primary, confirmed ?? secondary]
     const known = [...resolved.registry, ...builtInRegistry]
     const number = request.number
@@ -4278,7 +4307,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       fallback: resolved.fallback,
       consolidator: resolved.slots.consolidator,
       consolidatorSession: resolved.slots.consolidator.runner === 'claude' ? run.sessionId : null,
-      unavailable: (entry) => entry === picked || known.some((candidate) => candidate.id === entry.id && candidate.runner === entry.runner && candidate.model === entry.model) ? null : `${entry.id} is not in the model registry`,
+      unavailable: (entry) => entry === picked || (secondPick !== null && entry === confirmed) || known.some((candidate) => candidate.id === entry.id && candidate.runner === entry.runner && candidate.model === entry.model) ? null : `${entry.id} is not in the model registry`,
       base: { cwd: spec.cwd, home, claudeModel: spec.claudeModel, reportsDir: spec.reportsDir, worktreesDir: spec.worktreesDir, ...(spec.gitRoots === undefined ? {} : { gitRoots: spec.gitRoots }), hermesProfile: config.agent.hermesProfile ?? defaultHermesProfile },
       env: childEnv(options.env, home, 'review-pr'),
       newSessionId: options.newSessionId,
@@ -4293,7 +4322,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       ...plan.reviewers.map((reviewer) => reviewer.reuse != null
         // a draft a retry reuses is recorded as the attempt that wrote it, on its model
         ? { role: 'reviewer' as const, id: reviewer.reuse.id, runner: reviewer.reuse.runner, provider: reviewer.reuse.provider, model: reviewer.reuse.model, fallback: reviewer.reuse.fallback, slot: reviewer.slot, attempt: reviewer.reuse.attempt }
-        : { ...roleOf(reviewer.first, 'reviewer', reviewer.slot), ...(reviewer.slot === 1 && picked !== null && chosen !== undefined ? { id: chosen.id, provider: chosen.provider, choice: chosen.source, notice: chosen.notice } : {}) }),
+        : { ...roleOf(reviewer.first, 'reviewer', reviewer.slot), ...(reviewer.slot === 1 && picked !== null && chosen !== undefined ? { id: chosen.id, provider: chosen.provider, choice: chosen.source, notice: chosen.notice } : {}),
+          // the second reviewer records where it came from only when the confirmation picked it for this run
+          ...(reviewer.slot === 2 && secondPick !== null && secondPick.source !== undefined ? { choice: secondPick.source, notice: null } : {}) }),
       roleOf(plan.consolidator, 'consolidator', null),
     ]
     // the pre-post scan looks for every registry name, the agent settings' models, and every model this run may start, the fallback included
