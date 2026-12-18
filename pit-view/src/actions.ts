@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Cache, Run } from './cache.ts'
 import { isHeadNotOnRecord } from './cache.ts'
 import type { Config } from './config.ts'
-import { ciStateOf, deriveIssues, deriveMerge, isBotLogin, isMine, isPrimaryBase, offersMerge } from './derive.ts'
+import { ciRunning, ciStateOf, deriveIssues, deriveMerge, isBotLogin, isMine, isPrimaryBase, offersMerge } from './derive.ts'
 import type { CiReading } from './derive.ts'
 import type { MergeAuthor } from '../public/mergeoffer.ts'
 import { GhError, GhTimeoutError, WriteIdentityError } from './github.ts'
@@ -330,7 +330,7 @@ export type Actions = {
   post: (id: number, body: unknown) => Promise<PostResult>
   // the post button on a sweep row: validates and posts the stored report a scheduled --no-post sweep wrote for one PR, by the same checks; throws ActionError on a refusal and answers once gh has finished
   postSweep: (id: number, body: unknown) => Promise<SweepPostResult>
-  // Pit View's own post of a review in tandem's checked report, which no click starts: the conductor handed it on (awaitsCheckedPost), and this posts it through the same path, after the check before any post and the head re-read, and records how it went on the run. Never throws; null when the run has nothing waiting for this post, its post is already under way, or a failure outside the post left it for the next refresh to try again
+  // Pit View's own post of a review in tandem's checked report, which no click starts: the conductor handed it on (awaitsCheckedPost), and this posts it through the same path, after the check before any post, once CI on the commit reviewed has finished and the head has not moved, and records how it went on the run. Never throws; null when the run has nothing waiting for this post, its post is already under way, or a failure outside the post left it for the next refresh to try again
   postChecked: (id: number) => Promise<CheckedPostOutcome | null>
 }
 
@@ -804,7 +804,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     }).then(({ posted, recorded }) => ({ number, sweepId: id, posted, sweep: recorded }))
   }
 
-  // Pit View's own post of a review in tandem's checked report (section 8 of DESIGN.md, Launching runs, Tandem, and section 1's posting rule), whatever runner the consolidator ran on: the conductor's check passed and it handed the report on, and this is the post that follows, with no click. It posts the checked copy and nothing else, through deliver, so the check before any post runs again on that very text, with no override, as do the scan, the commit the report names, the live read of the PR, the viewer's own reviews, the marks, and the identity check of the write. The CI check is review-pr.md's before any post: CI is read as evidence and recorded, never waited for and never choosing the form, and the head is re-read, so a head that has moved off the commit reviewed posts nothing and reads headMoved. The form is the one the findings select. Every way it ends is recorded on the run as a post or as an existing reason, never left unsaid: degraded or reportRefused for the check and the copy, headMoved, ghFailed for a write whose outcome is unknown, and postBlocked, which Post it may then offer under its own rules, for anything else that stopped it before GitHub took a post
+  // Pit View's own post of a review in tandem's checked report (section 8 of DESIGN.md, Launching runs, Tandem, and section 1's posting rule), whatever runner the consolidator ran on: the conductor's check passed and it handed the report on, and this is the post that follows, with no click. It posts the checked copy and nothing else, through deliver, so the check before any post runs again on that very text, with no override, as do the scan, the commit the report names, the live read of the PR, the viewer's own reviews, the marks, and the identity check of the write. It posts only once CI on the commit reviewed has finished and the head has not moved: CI that is still running posts nothing and reads ciPending, and a head that has moved off the commit reviewed, re-read from the cache and then live, posts nothing and reads headMoved. CI that finished is recorded as evidence whatever it concluded, and never waited for or choosing the form, which is the one the findings select. Every way it ends is recorded on the run as a post or as an existing reason, never left unsaid: degraded or reportRefused for the check and the copy, ciPending, headMoved, ghFailed for a write whose outcome is unknown, and postBlocked, which Post it may then offer under its own rules, for anything else that stopped it before GitHub took a post
   const checking = new Set<number>()
   const postChecked = async (id: number): Promise<CheckedPostOutcome | null> => {
     const run = cache.getRun(id)
@@ -829,6 +829,11 @@ export const createActions = (options: ActionsOptions): Actions => {
       if (row.pr.headRefOid.toLowerCase() !== commit) {
         refresh(repo, number)
         return notPosted('headMoved', `the head moved since the review (reviewed ${commit.slice(0, 7)}, now ${row.pr.headRefOid.slice(0, 7)}): nothing is posted`)
+      }
+      // CI on the commit reviewed must have finished, whatever it concluded: while any check is still running nothing is posted, and the run reads ciPending
+      if (ciRunning(row.pr)) {
+        ci = 'pending'
+        return notPosted('ciPending', `CI on ${commit.slice(0, 7)} has not finished: nothing is posted`)
       }
       // the run must still be the PR's latest, with no stack review covering it that started after it, as Post it requires
       const superseded = (): string | null => {

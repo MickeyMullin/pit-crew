@@ -58,6 +58,8 @@ type Behavior = {
   drafts?: readonly number[]
   // the listed PRs whose first check run failed
   failing?: readonly number[]
+  // the listed PRs whose second check is still running, whatever the first concluded
+  checking?: readonly number[]
   // called when a write has been accepted
   onWrite?: () => void
   // what the live read of one PR (just before a merge) says, over the fixture's own state
@@ -130,7 +132,7 @@ const ghWorld = (behavior: Behavior = {}): FakeRunner => {
       return ok(JSON.stringify(await behavior.single(Number(field(args, 'number')))))
     }
     const answer = await base.runner(args)
-    if ((behavior.bases !== undefined || behavior.mergeable !== undefined || behavior.mergeStates !== undefined || behavior.decisions !== undefined || behavior.drafts !== undefined || behavior.failing !== undefined) && args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes('query OpenPullRequests')) {
+    if ((behavior.bases !== undefined || behavior.mergeable !== undefined || behavior.mergeStates !== undefined || behavior.decisions !== undefined || behavior.drafts !== undefined || behavior.failing !== undefined || behavior.checking !== undefined) && args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes('query OpenPullRequests')) {
       const parsed = JSON.parse(answer.stdout) as RawOpenResponse
       for (const node of parsed.data.repository?.pullRequests.nodes ?? []) {
         node.baseRefName = behavior.bases?.[node.number] ?? node.baseRefName
@@ -140,6 +142,8 @@ const ghWorld = (behavior: Behavior = {}): FakeRunner => {
         if (behavior.drafts?.includes(node.number) === true) node.isDraft = true
         const first = node.headCommit.nodes[0]?.commit.statusCheckRollup?.contexts.nodes[0] as { conclusion?: string } | undefined
         if (behavior.failing?.includes(node.number) === true && first !== undefined) first.conclusion = 'FAILURE'
+        const contexts = node.headCommit.nodes[0]?.commit.statusCheckRollup?.contexts.nodes
+        if (behavior.checking?.includes(node.number) === true && contexts !== undefined) contexts.push({ __typename: 'CheckRun', name: 'slow-suite', status: 'IN_PROGRESS', conclusion: null } as unknown as (typeof contexts)[number])
       }
       return ok(JSON.stringify(parsed))
     }
@@ -3974,7 +3978,24 @@ test('a review in tandem whose consolidator ran on agy or Hermes, or on Claude, 
   }
 })
 
-test('Pit View\'s own post makes review-pr.md\'s CI check before it writes: CI never holds it back or changes its form, and a head that moved off the commit reviewed posts nothing and reads headMoved', async () => {
+test('Pit View\'s own post waits for nothing and posts only with CI finished and the head unmoved: CI still running posts nothing and reads ciPending, a finished failing CI changes neither the post nor its form, and a head that moved off the commit reviewed posts nothing and reads headMoved', async () => {
+  for (const [name, behavior] of [['running', { checking: [106] }], ['failed with a check still running', { checking: [106], failing: [106] }]] as const) {
+    const unfinished = await setup({ config: withClone, runner: ghWorld(behavior) })
+    try {
+      const { id, sha } = await handedRun(unfinished)
+      assert.deepEqual(postsOf(unfinished.runner), [], `${name}: nothing is posted while CI has not finished`)
+      const run = unfinished.server.cache.getRun(id)!
+      assert.equal((run.result as { notPostedReason: string | null }).notPostedReason, 'ciPending', name)
+      assert.equal((run.result as { ci: string | null }).ci, 'pending', `${name}: CI is recorded as not finished`)
+      assert.equal(postStepOf(unfinished, id)?.state, 'skipped')
+      assert.equal(postStepOf(unfinished, id)?.note, `CI on ${sha.slice(0, 7)} has not finished: nothing is posted`)
+      assert.equal(run.postAttemptedAt, null)
+      await filled(unfinished)
+      assert.deepEqual(postsOf(unfinished.runner), [], `${name}: a recorded ciPending is not posted by a later refresh`)
+    } finally {
+      await unfinished.cleanup()
+    }
+  }
   const red = await setup({ config: withClone, runner: ghWorld({ failing: [106] }) })
   try {
     const { id } = await handedRun(red)
