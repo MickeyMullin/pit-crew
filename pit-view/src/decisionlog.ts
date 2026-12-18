@@ -53,17 +53,20 @@ export type StoreDeciderDeps = {
   log: (line: string) => void
 }
 
+// reads Pit View's OpenRouter key afresh from keyFile, or null when absent or unreadable
+export const openRouterKeyReader = (keyFile: string | undefined) => async (): Promise<string | null> => {
+  if (keyFile === undefined) return null
+  const read = await readOpenRouterKey(keyFile)
+  return 'key' in read ? read.key : null
+}
+
 // the server's gate: undefined while no decision model is set, so a caller runs its existing check exactly as before, and otherwise a gate over the settings in effect now, which records into the open work store
 export const storeDecider = ({ settings, keyFile, db, fetch: fetchFn, clock, log }: StoreDeciderDeps) => (): Decider | undefined => {
   const now = settings()
   if (now.model === null) return undefined
   return makeDecider({
     settings: now,
-    ask: decisionClient({ fetch: fetchFn, readKey: async () => {
-      if (keyFile === undefined) return null
-      const read = await readOpenRouterKey(keyFile)
-      return 'key' in read ? read.key : null
-    } }),
+    ask: decisionClient({ fetch: fetchFn, readKey: openRouterKeyReader(keyFile) }),
     record: (entry) => {
       const open = db()
       if (open === null) throw new Error('the work store is not open')
@@ -129,6 +132,8 @@ export type DecisionRouteDeps = {
   decider: () => Decider | undefined
   // the existing check of build sizing and a PR link: the Haiku check (src/decisioncheck.ts), answering a label or null
   check: Check
+  // Pit View's OpenRouter key, read afresh so a request whose subject, state, or candidates holds it is refused before either check runs or anything is recorded
+  readKey?: () => Promise<string | null>
   readJson: (req: IncomingMessage) => Promise<unknown>
   json: (res: ServerResponse, status: number, body: unknown) => void
 }
@@ -191,7 +196,7 @@ export const askThroughGate = async (decide: Decider | undefined, point: Askable
 }
 
 // GET /api/decisions: the settings in effect and the log, newest first (query limit, point, and disagreed); POST /api/decisions/{point}: one build sizing or PR link question through the gate
-export const decisionHandlers = ({ db, settings, decider, check, readJson, json }: DecisionRouteDeps): { decisions: Handler, decisionAsk: Handler } => ({
+export const decisionHandlers = ({ db, settings, decider, check, readKey, readJson, json }: DecisionRouteDeps): { decisions: Handler, decisionAsk: Handler } => ({
   decisionAsk: async (req, res, _url, match) => {
     const point = decodeURIComponent(match[1] ?? '')
     if (!(askablePoints as readonly string[]).includes(point)) return json(res, 404, { error: `only ${askablePoints.join(' and ')} are asked through this route` })
@@ -201,6 +206,14 @@ export const decisionHandlers = ({ db, settings, decider, check, readJson, json 
     } catch (error) {
       if (!(error instanceof FilterError)) throw error
       return json(res, 400, { error: error.message })
+    }
+    if (readKey !== undefined) {
+      const key = await readKey().catch(() => null)
+      if (key !== null && key.trim() !== '') {
+        const trimmed = key.trim()
+        const holdsKey = (text: string): boolean => text.includes(key) || text.includes(trimmed)
+        if (holdsKey(ask.subject) || holdsKey(ask.state) || holdsKey(JSON.stringify(ask.asked))) return json(res, 400, { error: 'the request holds the OpenRouter key, so nothing was asked' })
+      }
     }
     json(res, 200, await askThroughGate(decider(), point as AskablePoint, ask, check))
   },

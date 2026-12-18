@@ -346,6 +346,9 @@ test('POST /api/decisions/{point} refuses a point it does not ask, a bad body, a
       ['prLink', sizing, 'candidates must be a list of 1 to 20 work items, each { "id", "title" }'],
       ['prLink', { ...sizing, candidates: [{ id: 0, title: 'x' }] }, 'each candidate must be { "id": a positive whole number, "title": text of at most 300 characters }'],
       ['prLink', { ...sizing, candidates: [{ id: 3, title: 'x' }, { id: 3, title: 'y' }] }, 'a candidate id appears twice'],
+      ['buildSize', { ...sizing, subject: `leaked ${key}` }, 'the request holds the OpenRouter key, so nothing was asked'],
+      ['buildSize', { ...sizing, state: `leaked ${key}` }, 'the request holds the OpenRouter key, so nothing was asked'],
+      ['prLink', { ...sizing, candidates: [{ id: 7, title: `leaked ${key}` }] }, 'the request holds the OpenRouter key, so nothing was asked'],
     ]
     for (const [point, body, error] of refusals) assert.deepEqual(await h.ask(point, body), { status: 400, body: { error } }, error)
     assert.equal((await h.ask('buildSize', sizing, { Origin: h.server.url })).status, 403)

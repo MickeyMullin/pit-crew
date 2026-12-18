@@ -58,7 +58,7 @@ import { importInbox, inboxDir } from './inbox.ts'
 import { openIntake } from './intake.ts'
 import type { Intake } from './intake.ts'
 import { intakeHandlers } from './intakeroutes.ts'
-import { decisionHandlers, decisionSettingsOf, storeDecider } from './decisionlog.ts'
+import { decisionHandlers, decisionSettingsOf, openRouterKeyReader, storeDecider } from './decisionlog.ts'
 import { haikuCheck } from './decisioncheck.ts'
 import { openWorkStore } from './workstore.ts'
 import type { WorkStore } from './workstore.ts'
@@ -623,8 +623,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // Pit View's OpenRouter key: a file of its own beside config.json, never read into the config (section 8 of DESIGN.md, The OpenRouter key)
   const openRouterKeyFile = join(dirname(options.configPath), openRouterFileName)
   // the decision model's gate (section 18 of DESIGN.md), as the settings stand at each call: the launchers ask it at a run's end, and POST /api/decisions/{point} asks it for a caller
+  const readKey = openRouterKeyReader(openRouterKeyFile)
   const decider = storeDecider({ settings: () => decisionSettingsOf(effective()), keyFile: openRouterKeyFile, db: () => workStore?.db ?? null, fetch: options.decisionFetch ?? fetch, clock, log })
-  const decisionCheck = haikuCheck(options.checkRunner ?? commandRunner('claude'))
+  const decisionCheck = haikuCheck(options.checkRunner ?? commandRunner('claude'), readKey)
   const launcher = createLauncher({
     cache,
     posts,
@@ -1491,7 +1492,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     signInCallback: (req, res, url) => finishSignIn(req, res, url),
     signOut: (req, res) => signOut(req, res),
     ...intakeHandlers({ intake: () => intake, readJson, json }),
-    ...decisionHandlers({ db: () => workStore?.db ?? null, settings: () => decisionSettingsOf(effective()), decider, check: decisionCheck, readJson, json }),
+    ...decisionHandlers({ db: () => workStore?.db ?? null, settings: () => decisionSettingsOf(effective()), decider, check: decisionCheck, readKey, readJson, json }),
   }
   const extraHandlers = new Map((options.extraRoutes ?? []).map((route) => [route.entry.id, route.handle]))
   const handlerOf = (entry: RouteEntry): Handler => (handlers as Record<string, Handler>)[entry.id] ?? extraHandlers.get(entry.id) ?? (() => {

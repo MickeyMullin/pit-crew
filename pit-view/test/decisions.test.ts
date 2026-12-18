@@ -10,7 +10,7 @@ import type { Config } from '../src/config.ts'
 import { decisionHandlers, decisionPlanOf, decisionSettingsOf, listDecisions, recordDecision, recordInStore } from '../src/decisionlog.ts'
 import { buildSizeQuestion, decisionClient, decisionsEndpoint, endOfRunQuestion, makeDecider, prLinkQuestion, readAnswer, stallQuestion } from '../src/decisions.ts'
 import type { Ask, AskResult, DecideInput, DecisionRecord, DecisionSettings } from '../src/decisions.ts'
-import { checkLabel, checkPrompt } from '../src/decisioncheck.ts'
+import { checkLabel, checkPrompt, haikuCheck } from '../src/decisioncheck.ts'
 import { asksEndOfRun, decideEndOfRun } from '../src/endofrun.ts'
 import type { Judgement, RunResultJson } from '../src/launcher.ts'
 import { modelsSaveProblem, projectModels } from '../src/models.ts'
@@ -380,4 +380,16 @@ test('the Haiku check is asked the point\'s own question and its choices, and it
   assert.equal(checkLabel(endOfRunQuestion, 'yes: it asks'), 'asking')
   assert.equal(checkLabel(endOfRunQuestion, 'No, it finished'), 'finished')
   assert.equal(checkLabel(stallQuestion, 'constructor: x'), null)
+})
+
+test('the Haiku check refuses to run when its prompt would hold the OpenRouter key', async () => {
+  let called = 0
+  const check = haikuCheck(async () => {
+    called += 1
+    return { code: 0, stdout: 'small: one file\n', stderr: '' }
+  }, async () => key)
+  assert.equal(await check(buildSizeQuestion, `leaked ${key}`), null)
+  assert.equal(called, 0)
+  assert.equal(await check(buildSizeQuestion, 'clean task text'), 'small')
+  assert.equal(called, 1)
 })

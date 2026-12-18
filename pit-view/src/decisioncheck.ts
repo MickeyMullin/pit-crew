@@ -32,10 +32,15 @@ export const checkLabel = (asked: PointQuestion, output: string): string | null 
   return raw === null || !Object.hasOwn(labels, raw) ? null : labels[raw] ?? null
 }
 
-// the check over a runner of the claude command: the question goes as the -p prompt (an argument, never through a shell, and it always starts with a fixed word, never a dash), and a run that fails, times out, or answers nothing usable answers null
-export const haikuCheck = (claude: Runner) => async (asked: PointQuestion, state: string): Promise<string | null> => {
+// the check over a runner of the claude command: the question goes as the -p prompt (an argument, never through a shell, and it always starts with a fixed word, never a dash), and a run that fails, times out, or answers nothing usable answers null. A prompt that holds the OpenRouter key is never run
+export const haikuCheck = (claude: Runner, readKey?: () => Promise<string | null>) => async (asked: PointQuestion, state: string): Promise<string | null> => {
+  const prompt = checkPrompt(asked, state)
+  if (readKey !== undefined) {
+    const key = await readKey().catch(() => null)
+    if (key !== null && key.trim() !== '' && (prompt.includes(key) || prompt.includes(key.trim()))) return null
+  }
   try {
-    const result = await claude(['-p', '--model', statusCheckModel, '--permission-mode', 'plan', '--output-format', 'text', checkPrompt(asked, state)], { signal: AbortSignal.timeout(checkTimeoutMs) })
+    const result = await claude(['-p', '--model', statusCheckModel, '--permission-mode', 'plan', '--output-format', 'text', prompt], { signal: AbortSignal.timeout(checkTimeoutMs) })
     return result.code === 0 ? checkLabel(asked, result.stdout) : null
   } catch {
     return null
