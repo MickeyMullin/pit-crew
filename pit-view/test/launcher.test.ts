@@ -1,8 +1,10 @@
 // test/launcher.test.ts
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { appendFile, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { profileEnvPath } from '../src/openrouter.ts'
 import { test } from 'node:test'
 import { confirmHolds, drawerModel, storedAskModel } from '../public/drawerview.ts'
 import type { Confirm } from '../public/drawerview.ts'
@@ -1464,6 +1466,51 @@ for (const failure of ['rejects', 'empty'] as const) {
       assert.ok(h.launch.alive.has(pid))
     } finally {
       launcher.close()
+      await h.cleanup()
+    }
+  })
+
+  test(`a hermes run whose restart lookup ${failureText(failure)} at every try leaves its files as written while its process may run, refuses Re-read result, and clears them of keys once the process is gone`, async () => {
+    const h = await harness()
+    const key = 'sk-or-v1-INVENTEDinventedinventedinvented0c4f1a'
+    try {
+      const run = await h.launcher.start(request())
+      const child = h.launch.children.at(-1)!
+      h.launcher.close()
+      h.cache.updateRun(run.id, { runner: 'hermes', resume: 'cd ~/dev/orbit && hermes -p pitview chat --resume local-0001' })
+      await mkdir(dirname(profileEnvPath(h.home, 'pitview')), { recursive: true })
+      await writeFile(profileEnvPath(h.home, 'pitview'), `OPENROUTER_API_KEY=${key}\n`, { mode: 0o600 })
+      const stderr = join(h.stateDir, 'runs', String(run.id), 'stderr.log')
+      await writeFile(stderr, `auth failed for ${key}\n`)
+      h.launch.startTimeFailure = failure
+      const launcher = h.make()
+      await launcher.recover()
+      try {
+        for (let poll = 1; poll < unprovedLookups - 1; poll++) {
+          h.time.advance(10 * second)
+          await quiet()
+        }
+        const settled = launcher.settled(run.id)
+        h.time.advance(10 * second)
+        assert.equal(noteKind((await within(settled)).note), 'serverRestarted')
+        await quiet()
+        // the process may still be writing, so nothing it wrote is rewritten, and what it appends stays in the same file
+        await appendFile(stderr, `retrying with ${key}\n`)
+        assert.equal(await readFile(stderr, 'utf8'), `auth failed for ${key}\nretrying with ${key}\n`)
+        await assert.rejects(launcher.reread(run.id), (error: unknown) => error instanceof LaunchError && error.code === 'busy')
+        h.time.advance(10 * second)
+        await quiet()
+        assert.match(await readFile(stderr, 'utf8'), new RegExp(key))
+        // its process goes, and the next check clears every key from its files
+        h.launch.alive.delete(child.pid)
+        h.time.advance(10 * second)
+        await waitFor(() => !readFileSync(stderr, 'utf8').includes(key))
+        assert.equal(await readFile(stderr, 'utf8'), 'auth failed for [key]\nretrying with [key]\n')
+        assert.deepEqual(h.launch.kills, [])
+      } finally {
+        launcher.close()
+      }
+    } finally {
       await h.cleanup()
     }
   })

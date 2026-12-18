@@ -3915,7 +3915,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       finished = await finishedReport(parsed.value, entry.id, secrets, hermes, named, started as Partial<Session> | null, restarted || entry.child === null ? null : entry.reviewed, entry.models)
     }
     const lastEvent = await hermesTail(entry, parsed, secrets)
-    await clearLogs(entry, secrets)
+    // a process that may still be running may still be writing its files, so a rewrite now could lose what it appends or leave it writing to a file no longer in the folder: a run let go unproved is cleared once its process is known to be gone
+    if (unproved === undefined) await clearLogs(entry, secrets)
     const judgement = judge({
       stopped: entry.stopping,
       restarted,
@@ -3952,6 +3953,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     log(`${noun} ${run.id} (${run.command} ${run.args.join(' ')}) ${run.status}${run.note === null ? '' : `: ${run.note}`}`)
     // a review or a sweep that ended, however it ended, frees its slot for the next in line
     if (entry.slot !== null) line.admit()
+    if (unproved !== undefined && entry.row.runner === 'hermes' && entry.pid !== null && entry.pidStartedAt !== null) clearWhenGone(entry.id, entry.dir, entry.pid, entry.pidStartedAt)
     if (options.onSettled !== undefined) await options.onSettled(run).catch((error: unknown) => log(`${noun} ${run.id}: cannot hand its ending on: ${messageOf(error)}`))
     return run
   }
@@ -4029,6 +4031,41 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   // a process that proved gone, with no exit seen, ends the run the way an observed exit does
   const settleGone = (entry: Live): void => {
     void settle(entry, null, false).catch((error: unknown) => log(`${noun} ${entry.id}: cannot settle: ${messageOf(error)}`))
+  }
+
+  // hermes runs let go unproved whose files are still to be cleared of keys, by id, each with the timer of its next check
+  const lingering = new Map<number, unknown>()
+
+  // a hermes run let go unproved has its folder and the report its result names cleared of every key only once its process is known to be gone: nothing holds the pid, or another start time does. Until then it is checked at the poll of a watched folder, and Re-read result is refused. A server that closes first clears nothing, and the files keep what the process wrote
+  const clearWhenGone = (id: number, dir: string, pid: number, startedAt: string): void => {
+    const check = async (): Promise<void> => {
+      if (closed) return
+      let gone = !alive(pid)
+      if (!gone) {
+        const current = await procs.startTime(pid).catch(() => null)
+        gone = current === null ? !alive(pid) : current !== startedAt
+      }
+      if (closed) return
+      if (!gone) {
+        lingering.set(id, timers.set(() => void tracked(check()), watchedPollMs))
+        return
+      }
+      try {
+        const secrets = await hermesSecrets(id)
+        const text = await ownText(join(dir, 'result.json'))
+        const written = text === null ? null : rawReportPath(text)
+        await clearLogs({ dir, id }, secrets)
+        const parsed = text === null ? null : clearedResult(parseResult(secrets.reduce((kept, secret) => kept.split(secret).join('[key]'), text)), secrets)
+        if (parsed?.ok === true) await clearReport(parsed.value, id, secrets, written ?? reportPath(parsed.value))
+        log(`${noun} ${id}: pid ${pid} has gone, so its files are cleared of keys`)
+      } catch (error) {
+        log(`${noun} ${id}: cannot clear its files of keys: ${messageOf(error)}`)
+      } finally {
+        lingering.delete(id)
+      }
+    }
+    log(`${noun} ${id}: its files are cleared of keys once pid ${pid} is known to be gone`)
+    lingering.set(id, timers.set(() => void tracked(check()), watchedPollMs))
   }
 
   // a recovered run whose live pid never answered a lookup is let go with nothing signaled: it fails as serverRestarted whatever its files say, since a result.json it wrote proves no exit, and a Stop asked meanwhile, which sent nothing, does not make it stopped. The owner can read its result again once it has ended
@@ -4939,6 +4976,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (run.status !== 'failed' && run.status !== 'needsInput') throw new LaunchError('notRereadable', `${noun} ${id} is ${run.status}; only a failed ${noun} or one waiting for an answer can be read again`)
     if (run.resume === null) throw new LaunchError('notRereadable', `${noun} ${id} has no session to resume, so nothing could have finished it by hand`)
     if (rereading.has(id) || live.has(id)) throw new LaunchError('busy', `${noun} ${id} is being read already`)
+    if (lingering.has(id)) throw new LaunchError('busy', `${noun} ${id} was let go without proof that its process had ended, so it cannot be read again until its process is known to be gone`)
     rereading.add(id)
     try {
       const refuse = (why: string): never => {
@@ -5059,6 +5097,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     closed = true
     line.leave(member)
     for (const entry of live.values()) clear(entry)
+    for (const [id, timer] of lingering) {
+      timers.clear(timer)
+      log(`${noun} ${id}: the server has closed before its process was known to be gone, so its files are not cleared of keys`)
+    }
+    lingering.clear()
     // a launch or a settle may begin another before it ends, as a settle's prune does, so the wait lasts until none is left
     while (inFlightWork.size > 0) await Promise.allSettled([...inFlightWork])
   }
