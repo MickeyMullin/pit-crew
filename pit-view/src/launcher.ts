@@ -2310,9 +2310,11 @@ export type SpawnPrimitives = {
   spawn: (command: string, args: string[], options: { cwd: string, env: Record<string, string>, detached: true, stdio: ['pipe' | 'ignore', number, number] }) => ChildHandle
   // a signal to the process group a detached child leads, whose id is the child's pid
   killGroup: (pid: number, signal: NodeJS.Signals) => void
+  // how often a process whose exit cannot be listened for is checked for being gone, and killed again
+  goneCheckMs: number
 }
 
-// detached in its own process group, its output in files: restarting the server does not end it. Once the process has started, nothing here throws, so it is always handed back to be watched: a descriptor that refuses to close is only a leaked descriptor, a refused unref only keeps the server's loop waiting on the child, and a process whose exit cannot be observed, or whose stdin cannot be kept from crashing the server, is killed and handed back already ended or ending, its run failing with the reason
+// detached in its own process group, its output in files: restarting the server does not end it. Once the process has started, nothing here throws, so it is always handed back to be watched: a descriptor that refuses to close is only a leaked descriptor, a refused unref only keeps the server's loop waiting on the child, and a process whose exit cannot be listened for, or whose stdin cannot be kept from crashing the server, is killed and handed back still watched, its run failing with the reason once it is gone
 export const spawnWith = (primitives: SpawnPrimitives): Spawn => (request) => {
   const closeAll = (fds: number[]): void => {
     for (const fd of fds) {
@@ -2343,32 +2345,52 @@ export const spawnWith = (primitives: SpawnPrimitives): Spawn => (request) => {
     closeAll([out, err])
   }
   const pid = child.pid ?? null
-  // why this process was killed here, which its exit reports in place of a plain signal
+  // why this process was killed here, which its ending reports in place of a plain exit; the first reason stands
   let killedFor: string | null = null
-  // SIGKILL to the whole group, which cannot be caught; a group already gone has nothing left to stop
-  const kill = (reason: string): string => {
-    let outcome = reason
-    if (pid !== null) {
-      try {
-        primitives.killGroup(pid, 'SIGKILL')
-        outcome = `${reason}; killed`
-      } catch (error) {
-        outcome = (error as NodeJS.ErrnoException).code === 'ESRCH' ? `${reason}; already gone` : `${reason}; cannot kill it: ${messageOf(error)}`
-      }
+  // SIGKILL to the whole group, which cannot be caught; a group with no process left answers ESRCH
+  const killGroup = (): 'killed' | 'already gone' | { refused: string } => {
+    try {
+      primitives.killGroup(pid as number, 'SIGKILL')
+      return 'killed'
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ESRCH' ? 'already gone' : { refused: messageOf(error) }
     }
-    killedFor = outcome
-    return outcome
+  }
+  const kill = (reason: string): void => {
+    if (pid === null) {
+      killedFor ??= reason
+      return
+    }
+    const outcome = killGroup()
+    killedFor ??= typeof outcome === 'string' ? `${reason}; ${outcome}` : `${reason}; cannot kill it: ${outcome.refused}`
   }
   let resolveExit: (exit: Exit) => void = () => {}
   const exited = new Promise<Exit>((resolve) => {
     resolveExit = resolve
   })
+  // a child with a pid emits error only when the child's own kill or send fails, which nothing here calls; without a pid nothing is running, and its spawn error ends it
   try {
     child.once('error', (error) => resolveExit({ code: null, signal: null, error: killedFor ?? error.message }))
+  } catch (error) {
+    if (pid === null) resolveExit({ code: null, signal: null, error: `cannot watch its spawn: ${messageOf(error)}` })
+  }
+  try {
     child.once('exit', (code, signal) => resolveExit({ code, signal, error: killedFor }))
   } catch (error) {
-    // an exit nothing would report leaves no way to watch the process, so it is killed and ends here
-    resolveExit({ code: null, signal: null, error: kill(`cannot watch its exit: ${messageOf(error)}`) })
+    // an exit nothing would report leaves no way to watch the process, so it is killed, and it ends only once its group is gone: until then it stays counted and within Stop's reach, and a refused kill is tried again at each check
+    const reason = `cannot watch its exit: ${messageOf(error)}`
+    killedFor ??= reason
+    let killed = false
+    const gone = (): void => {
+      const outcome = pid === null ? 'already gone' : killGroup()
+      if (outcome === 'already gone') {
+        resolveExit({ code: null, signal: null, error: pid === null ? reason : `${reason}; ${killed ? 'killed' : 'already gone'}` })
+        return
+      }
+      if (outcome === 'killed') killed = true
+      setTimeout(gone, primitives.goneCheckMs)
+    }
+    gone()
   }
   try {
     child.unref()
@@ -2399,6 +2421,7 @@ export const systemSpawn: Spawn = spawnWith({
   close: closeSync,
   spawn: (command, args, options) => spawnChild(command, args, options),
   killGroup: (pid, signal) => process.kill(-pid, signal),
+  goneCheckMs: 1000,
 })
 
 export type OwnRead = { kind: 'absent' } | { kind: 'unsafe' } | { kind: 'file', text: string }
