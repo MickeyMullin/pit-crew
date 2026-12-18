@@ -17,7 +17,10 @@ import type { View } from '../src/poller.ts'
 import { startRequest, stepTitle } from '../public/agent.ts'
 import type { AgentCell } from '../public/agent.ts'
 import { resultModel, runText, startConfirmModel, summaryOf } from '../public/drawerview.ts'
+import { createDrawer } from '../public/drawer.ts'
 import { scenario } from './fixtures/scenario.ts'
+import { installFakeBrowser } from './fake-dom.ts'
+import type { FakeElement } from './fake-dom.ts'
 import { fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, ok, openPage1, tempDir } from './helpers.ts'
 import type { FakeLaunch, FakeRunner } from './helpers.ts'
 
@@ -326,6 +329,9 @@ test('Fix CI is offered on the viewer\'s own PR that shows the CI failing chip, 
     assert.deepEqual([others.status, others.body.error], [422, 'Fix CI is offered only on your own PRs, and #109 is not yours'])
     const codex = await send(url(101), { repo: scenario.repo, kind: 'fixCi', runner: 'codex' }, token)
     assert.deepEqual([codex.status, codex.body.error], [400, 'Fix CI runs with Claude only; send runner claude or leave it out'])
+    // the runner is refused before the offer is read: Codex on a PR that is not offered Fix CI is still the runner's 400, not the offer's 422
+    const codexElsewhere = await send(url(104), { repo: scenario.repo, kind: 'fixCi', runner: 'codex' }, token)
+    assert.deepEqual([codexElsewhere.status, codexElsewhere.body.error], [400, 'Fix CI runs with Claude only; send runner claude or leave it out'])
     assert.equal((await send(url(101), { repo: scenario.repo, kind: 'fixCi' })).status, 403)
     assert.equal(h.launch.children.length, 0)
   } finally {
@@ -449,4 +455,61 @@ test('DESIGN.md specifies the Fix CI start, its confirmation, its result, and th
   // present tense, no ledger: no progress words in what this change added
   const added = design.slice(design.indexOf('- **The CI fix command**'), design.indexOf('- **The update command**'))
   assert.doesNotMatch(added, /\b(TODO|will be|was added|now (supports|has)|as of)\b/)
+})
+
+// the finished block, built by the real public/drawer.ts on the fake document
+
+test('the drawer\'s Fix CI finished block shows the failing checks, what was fixed, the flaky and tooling cases, the stale note, the commits pushed, and Open report', async () => {
+  const head = 'e37eacd2ed3b5053796e287306e816198192777d'
+  const cell = {
+    state: 'done', label: 'Fix CI', action: null, starts: [], models: { claude: 'Sonnet', codex: 'Codex default' }, lastReviewAt: null,
+    runId: 9, runner: 'claude', command: 'fix-ci', args: ['101'], status: 'done', startedAt: '2026-10-28T14:00:00Z', lastStepAt: null, step: null,
+    steps: [], tandem: false, commit: head, extraInstructions: null, origin: 'manual', queuedAt: null, posted: false,
+    finishedAt: '2026-10-28T14:05:00Z', text: 'Fixed · pushed 1 commit',
+    result: {
+      kind: 'fixCi', failures: 3, required: 1,
+      triage: { clear: 1, flaky: 1, needsJudgment: 1, noChange: 0 },
+      outcomes: { fixed: 1, notFixed: 2, awaitingAnswer: 0 },
+      addressed: ['Unit tests'],
+      flaky: [{ name: 'Integration', summary: 'the runner lost its connection while fetching packages' }],
+      tooling: [{ name: 'Lint', path: '.github/workflows/lint.yml', why: 'the job pins a Node version the PR no longer supports' }],
+      stale: 1,
+      pushed: { branch: 'fix/webhook-retry', head: '9f8e7d6c5b4a39281706f5e4d3c2b1a098765432', count: 1, commits: [{ sha: '9f8e7d6', subject: 'Guard the empty retry list' }] },
+      notPushedReason: null, checks: [{ name: 'pnpm test', result: 'passed' }], worktree: null, report: '~/agents/output/FIX-CI-101.md',
+    },
+    question: null, note: null, firstNote: null, resolvedByHand: false, resume: null, costUsd: null, postOffer: null, storedOffer: null, stackRun: null,
+  } as unknown as AgentCell
+  const row = {
+    number: 101, url: 'https://example.test/octo-example/orbit/pull/101', title: 'fix(webhook): retry on 502', author: { login: 'vera-quill', alias: 'Vera' },
+    headRef: 'fix/webhook-retry', baseRef: 'main', headOid: head, headSha: head, agent: cell,
+  } as unknown as OpenRow
+  const fake = installFakeBrowser((async () => new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })) as typeof fetch)
+  try {
+    const root = fake.document.createElement('aside')
+    fake.document.body.appendChild(root)
+    const drawer = createDrawer({
+      root: root as unknown as HTMLElement, token: 'token-1', nowMs: () => Date.parse('2026-10-28T15:00:00Z'),
+      rowOf: (number) => number === 101 ? row : undefined, repo: () => 'octo-example/orbit', viewer: () => 'vera-quill', say: () => undefined,
+      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
+    })
+    drawer.open(101, { key: 'agent:101', number: 101 }, 'default')
+    for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setImmediate(resolve))
+    const facts = Object.fromEntries(root.querySelectorAll('div').filter((div) => div.getAttribute('class') === 'drawer-fact')
+      .map((div) => [div.querySelectorAll('dt')[0]?.textContent, div.querySelectorAll('dd')[0]?.textContent]))
+    assert.equal(facts['Failing checks'], '3 failing checks (1 required): 1 clear, 1 flaky or infrastructure, 1 needing judgment')
+    assert.equal(facts.Outcome, '1 fixed, 2 not fixed')
+    assert.equal(facts.Fixed, 'Unit tests')
+    assert.equal(facts.Requests, undefined)
+    const marked = (value: string): FakeElement[] => root.querySelectorAll(`[data-fix-ci="${value}"]`)
+    assert.deepEqual(marked('flaky').flatMap((element) => element.querySelectorAll('li').map((item) => item.textContent)), ['Integration: the runner lost its connection while fetching packages'])
+    assert.equal(marked('flaky')[0]?.querySelectorAll('dt')[0]?.textContent, 'Flaky or infrastructure, not re-run')
+    assert.deepEqual(marked('tooling').flatMap((element) => element.querySelectorAll('li').map((item) => item.textContent)), ['Lint: .github/workflows/lint.yml, the job pins a Node version the PR no longer supports'])
+    assert.equal(marked('tooling')[0]?.querySelectorAll('dt')[0]?.textContent, 'Tooling fixes needed')
+    assert.deepEqual(marked('stale').map((element) => element.textContent), ['1 failing check belongs to an older commit than the head, so the run did not address it.'])
+    assert.ok(root.textContent.includes('Guard the empty retry list'))
+    assert.ok(root.textContent.includes('9f8e7d6'))
+    assert.equal(root.querySelectorAll('button').filter((button) => button.textContent === 'Open report').length, 1)
+  } finally {
+    fake.restore()
+  }
 })

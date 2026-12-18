@@ -4705,6 +4705,23 @@ test('a fix run settles from its result: done needs its report on disk, a stop b
   assert.deepEqual([refused.status, refused.note], ['failed', '! [rejected] HEAD -> fix/webhook-retry (non-fast-forward)'])
 })
 
+test('the launcher refuses fix-ci on any runner but Claude itself, whatever the server sent, before anything runs', async () => {
+  const h = await harness({ config: { agent: { runner: 'codex', claudeModel: 'sonnet' } } })
+  try {
+    const fixCi = request(101, { command: 'fix-ci', args: ['101'], label: 'Fix CI' })
+    const refused = (error: unknown): boolean => error instanceof LaunchError && error.code === 'fixRunner' && error.message === 'Fix CI runs with Claude only; send runner claude or leave it out'
+    await assert.rejects(h.launcher.start(fixCi), refused)
+    await assert.rejects(h.launcher.start({ ...fixCi, runner: 'codex' }), refused)
+    assert.equal(h.launch.children.length, 0)
+    const run = await h.launcher.start({ ...fixCi, runner: 'claude' })
+    assert.deepEqual(h.launch.children[0]!.writes.map((line) => JSON.parse(line).message.content), [`/fix-ci 101 --emit-json=${join(h.stateDir, 'runs', String(run.id))}`])
+    h.launch.children[0]!.exit(0)
+    await h.launcher.settled(run.id)
+  } finally {
+    await h.cleanup()
+  }
+})
+
 test('a fix run starts as fix-pr with Claude only, settles from FIX-<n>.md, and Codex is refused before anything runs', async () => {
   const h = await harness({ config: { agent: { runner: 'codex', claudeModel: 'sonnet' } } })
   try {
