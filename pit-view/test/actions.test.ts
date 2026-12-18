@@ -60,6 +60,8 @@ type Behavior = {
   failing?: readonly number[]
   // the listed PRs whose second check is still running, whatever the first concluded
   checking?: readonly number[]
+  // what the live read of a commit's running checks prints, one name a line, whatever the cache shows: none by default
+  liveRunning?: string
   // called when a write has been accepted
   onWrite?: () => void
   // what the live read of one PR (just before a merge) says, over the fixture's own state
@@ -85,6 +87,8 @@ const singleCallsOf = (runner: FakeRunner): Call[] =>
 
 const isLiveRead = (args: string[]): boolean => args[0] === 'api' && /^repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(args[1] ?? '') && !args.includes('--method')
 const liveReadsOf = (runner: FakeRunner): Call[] => runner.calls.filter((call) => isLiveRead(call.args))
+const isLiveCiRead = (args: string[]): boolean => args[0] === 'api' && args.some((arg) => /^repos\/[^/]+\/[^/]+\/commits\/[0-9a-f]{40}\/(check-runs|status)\?per_page=100$/.test(arg))
+const liveCiReadsOf = (runner: FakeRunner): Call[] => runner.calls.filter((call) => isLiveCiRead(call.args))
 const isReviewsRead = (args: string[]): boolean => args[0] === 'api' && args.some((arg) => /^repos\/[^/]+\/[^/]+\/pulls\/\d+\/reviews$/.test(arg))
 
 // the head SHA and base the fixture world gives each listed PR
@@ -111,6 +115,7 @@ const ghWorld = (behavior: Behavior = {}): FakeRunner => {
       const { sha, base: ref } = await listed(number)
       return ok(JSON.stringify({ state: 'open', draft: false, merged: false, mergeable: true, mergeable_state: 'clean', base: { ref }, head: { sha }, ...behavior.live?.(number) }))
     }
+    if (isLiveCiRead(args)) return ok(args.some((arg) => arg.includes('/check-runs?')) ? behavior.liveRunning ?? '' : '')
     if (isReviewsRead(args)) {
       await behavior.onReviews?.()
       return ok(behavior.reviews ?? '')
@@ -3995,6 +4000,22 @@ test('Pit View\'s own post waits for nothing and posts only with CI finished and
     } finally {
       await unfinished.cleanup()
     }
+  }
+  // CI that started or was rerun on the same head after the cache was refreshed: the cache shows it finished, the live read just before the write does not
+  const rerun = await setup({ config: withClone, runner: ghWorld({ liveRunning: 'slow-suite\n' }) })
+  try {
+    const { id, sha } = await handedRun(rerun)
+    assert.deepEqual(postsOf(rerun.runner), [], 'nothing is posted while the live read finds a check running')
+    assert.ok(liveCiReadsOf(rerun.runner).some((call) => call.args.some((arg) => arg.includes(`/commits/${sha}/check-runs?`))), 'the check runs of the commit reviewed are read live')
+    assert.ok(liveCiReadsOf(rerun.runner).some((call) => call.args.some((arg) => arg.includes(`/commits/${sha}/status?`))), 'and its commit statuses')
+    const run = rerun.server.cache.getRun(id)!
+    assert.equal((run.result as { notPostedReason: string | null }).notPostedReason, 'ciPending')
+    assert.equal((run.result as { ci: string | null }).ci, 'pending')
+    assert.equal(postStepOf(rerun, id)?.note, `CI on ${sha.slice(0, 7)} has not finished: nothing is posted`)
+    assert.equal(run.postAttemptedAt, null, 'the CI read comes before the mark, so nothing is marked')
+    assert.equal(rerun.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+  } finally {
+    await rerun.cleanup()
   }
   const red = await setup({ config: withClone, runner: ghWorld({ failing: [106] }) })
   try {

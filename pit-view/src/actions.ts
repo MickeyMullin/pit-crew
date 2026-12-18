@@ -264,6 +264,12 @@ const scanRefusal = (reportPath: string, hits: readonly PostedTextHit[], hash: s
 // the reviews on a PR, read live just before a post, one line each: login, commit, and state
 const reviewsArgs = (repo: string, number: number): string[] => ['api', '--paginate', `repos/${repo}/pulls/${number}/reviews`, '--jq', '.[] | [.user.login, .commit_id, .state] | @tsv']
 
+// the checks on one commit that are still running, read live just before Pit View's own post of a review in tandem's report, one name a line: GitHub's newest check run of each name that has not completed, and each commit status still pending. Empty when CI on the commit has finished, whatever it concluded, or has nothing to run
+const runningChecksArgs = (repo: string, sha: string): string[][] => [
+  ['api', '--paginate', `repos/${repo}/commits/${sha}/check-runs?per_page=100`, '--jq', '.check_runs[] | select(.status != "completed") | .name'],
+  ['api', '--paginate', `repos/${repo}/commits/${sha}/status?per_page=100`, '--jq', '.statuses[] | select(.state == "pending") | .context'],
+]
+
 // a decided review of this head by this login, so a post would be a second one
 export const reviewedHead = (lines: string, viewer: string, headSha: string): boolean =>
   lines.split('\n').some((line) => {
@@ -543,6 +549,8 @@ export const createActions = (options: ActionsOptions): Actions => {
     hash: string | null
     // the text to post when it is not the saved report in the reports folder: for Pit View's own post of a review in tandem's checked report, the checked copy its conductor left, which is read once here as the report is
     read?: () => Promise<string>
+    // a further live check of the PR, made with the same verified token after the head and reviews are read and before the mark: Pit View's own post of a review in tandem's report reads CI on the commit reviewed here
+    live?: (read: (args: string[]) => Promise<string>) => Promise<void>
     // the offer derived again from the cache and the settings as they are then, which throws when it is gone
     again: () => { offer: { report: string, reportPath: string }, reviewedAt: string }
     mark: (posting: boolean) => void
@@ -600,6 +608,7 @@ export const createActions = (options: ActionsOptions): Actions => {
         if (live.state !== 'open' || live.merged === true) throw new ActionError('notAllowed', `#${number} is no longer open; nothing was posted`)
         if (live.head?.sha?.toLowerCase() !== headSha) throw new ActionError('notAllowed', `#${number} has new commits since you saw it; nothing was posted`, null, { notPosted: 'headMoved' })
         if (reviewedHead(reviews, viewer, headSha)) throw new ActionError('notAllowed', `you have already reviewed this commit of #${number}; nothing was posted`)
+        if (posting.live !== undefined) await posting.live(read)
         // the offer derived once more from the cache as it is now, with nothing awaited between this reading and the mark below: a run that got in by a path the hold does not cover is seen here, and the hold refuses every run after it
         const again = posting.again()
         if (again.offer.report !== offer.report || again.offer.reportPath !== offer.reportPath || again.reviewedAt !== reviewedAt) throw new ActionError('stale', 'This report is no longer the one offered for this PR; nothing was posted. Reload the PR to see its current state')
@@ -804,7 +813,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     }).then(({ posted, recorded }) => ({ number, sweepId: id, posted, sweep: recorded }))
   }
 
-  // Pit View's own post of a review in tandem's checked report (section 8 of DESIGN.md, Launching runs, Tandem, and section 1's posting rule), whatever runner the consolidator ran on: the conductor's check passed and it handed the report on, and this is the post that follows, with no click. It posts the checked copy and nothing else, through deliver, so the check before any post runs again on that very text, with no override, as do the scan, the commit the report names, the live read of the PR, the viewer's own reviews, the marks, and the identity check of the write. It posts only once CI on the commit reviewed has finished and the head has not moved: CI that is still running posts nothing and reads ciPending, and a head that has moved off the commit reviewed, re-read from the cache and then live, posts nothing and reads headMoved. CI that finished is recorded as evidence whatever it concluded, and never waited for or choosing the form, which is the one the findings select. Every way it ends is recorded on the run as a post or as an existing reason, never left unsaid: degraded or reportRefused for the check and the copy, ciPending, headMoved, ghFailed for a write whose outcome is unknown, and postBlocked, which Post it may then offer under its own rules, for anything else that stopped it before GitHub took a post
+  // Pit View's own post of a review in tandem's checked report (section 8 of DESIGN.md, Launching runs, Tandem, and section 1's posting rule), whatever runner the consolidator ran on: the conductor's check passed and it handed the report on, and this is the post that follows, with no click. It posts the checked copy and nothing else, through deliver, so the check before any post runs again on that very text, with no override, as do the scan, the commit the report names, the live read of the PR, the viewer's own reviews, the marks, and the identity check of the write. It posts only once CI on the commit reviewed has finished and the head has not moved: CI that is still running, as the cache shows it and as read live on that commit just before the write, posts nothing and reads ciPending, and a head that has moved off the commit reviewed, re-read from the cache and then live, posts nothing and reads headMoved. CI that finished is recorded as evidence whatever it concluded, and never waited for or choosing the form, which is the one the findings select. Every way it ends is recorded on the run as a post or as an existing reason, never left unsaid: degraded or reportRefused for the check and the copy, ciPending, headMoved, ghFailed for a write whose outcome is unknown, and postBlocked, which Post it may then offer under its own rules, for anything else that stopped it before GitHub took a post
   const checking = new Set<number>()
   const postChecked = async (id: number): Promise<CheckedPostOutcome | null> => {
     const run = cache.getRun(id)
@@ -830,7 +839,7 @@ export const createActions = (options: ActionsOptions): Actions => {
         refresh(repo, number)
         return notPosted('headMoved', `the head moved since the review (reviewed ${commit.slice(0, 7)}, now ${row.pr.headRefOid.slice(0, 7)}): nothing is posted`)
       }
-      // CI on the commit reviewed must have finished, whatever it concluded: while any check is still running nothing is posted, and the run reads ciPending
+      // CI on the commit reviewed must have finished, whatever it concluded: while any check is still running nothing is posted, and the run reads ciPending. The cache is read first, so nothing is asked of GitHub for CI it already shows running, and CI is read again live just before the write (live, below)
       if (ciRunning(row.pr)) {
         ci = 'pending'
         return notPosted('ciPending', `CI on ${commit.slice(0, 7)} has not finished: nothing is posted`)
@@ -857,6 +866,20 @@ export const createActions = (options: ActionsOptions): Actions => {
         const { posted } = await deliver({
           config, request: { repo, viewer, number, headSha: commit, form }, source: `run ${id}`, noun: 'run', models: run.models, tandem: run, button: 'Post it', offer, reviewedAt: commit, hash: copy.sha256,
           read: async () => copy.text,
+          // CI read live on the commit reviewed, just before the mark: a check that started or was rerun since the cache was refreshed holds the post as one the cache shows does
+          live: async (read) => {
+            let running: string[]
+            try {
+              running = (await Promise.all(runningChecksArgs(repo, commit).map((args) => read(args)))).flatMap((out) => out.split('\n').map((line) => line.trim()).filter((line) => line !== ''))
+            } catch (error) {
+              if (error instanceof GhError) throw error
+              throw new ActionError('ghFailed', `cannot read CI on ${commit.slice(0, 7)} before posting: ${messageOf(error)}; nothing was posted`)
+            }
+            if (running.length > 0) {
+              ci = 'pending'
+              throw new ActionError('notAllowed', `CI on ${commit.slice(0, 7)} has not finished; nothing was posted`, null, { notPosted: 'ciPending' })
+            }
+          },
           again: () => {
             settingsFor(repo, viewer)
             const later = superseded()
