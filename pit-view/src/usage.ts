@@ -220,11 +220,10 @@ const subdirs = async (dir: string): Promise<string[]> => {
   return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name)
 }
 
-// how many of the newest files a reader always checks before stopping once a reading is found, and the cap when earlier ones carry none
+// how many of the newest files a reader always checks before stopping once a reading is found
 const filesPerRead = 12
-const maxFilesPerRead = 200
 
-// walks files newest-modified first: always checks the first filesPerRead, and if none holds a reading keeps walking older files (up to maxFilesPerRead) until one does, plus any file modified at or after that reading's time
+// walks files newest-modified first: always checks the first filesPerRead, and if none holds a reading keeps walking older files until one does, plus any file modified at or after that reading's time
 const newestReading = async (
   paths: readonly string[],
   extract: (text: string) => { readings: Reading[], at: string } | null,
@@ -232,7 +231,7 @@ const newestReading = async (
   let best: { readings: Reading[], at: string } | null = null
   let bestAt = Number.NEGATIVE_INFINITY
   const files = await newestFiles(paths)
-  for (let index = 0; index < files.length && index < maxFilesPerRead; index++) {
+  for (let index = 0; index < files.length; index++) {
     const file = files[index]!
     if (index >= filesPerRead && best !== null && file.mtimeMs < bestAt) break
     let text: string

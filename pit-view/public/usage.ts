@@ -1,5 +1,5 @@
 // public/usage.ts
-// the usage strip at the bottom of every page (section 18 of DESIGN.md): one block per provider, one bar per window the source reports, every bar filling as usage rises, and the weekly bar's pace tick. The server works out every number with meterOf; this file only lays them out
+// the usage strip at the bottom of every page (section 19 of DESIGN.md): one block per provider, one bar per window the source reports, every bar filling as usage rises, and the weekly bar's pace tick. The server works out every number with meterOf; this file only lays them out
 import type { Meter, ProviderView, UsageView, UsageWindow } from '../src/usage.ts'
 import { h } from './dom.ts'
 import { formatAge, formatClock } from './format.ts'
