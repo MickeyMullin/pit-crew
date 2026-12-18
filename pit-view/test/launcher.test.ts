@@ -6953,3 +6953,69 @@ test('a review-pr result with no findings key fails as noResult, and one whose f
     await again.cleanup()
   }
 })
+
+test('a denied post never lets a findings list that is not data settle as a finished review: the list is judged first', () => {
+  const base = { stopped: false, restarted: false, exit: { code: 0, signal: null, error: null }, reportExists: true, lastEvent: null, postDenied: true, mayPost: true, denials: ['Bash'] }
+  const legacy = [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'] }]
+  const blocked = (findings: unknown) => judge({ ...base, parsed: parseResult(JSON.stringify(reviewResult({ findings, posted: null, notPostedReason: null }))) })
+  const settled = blocked(legacy)
+  assert.equal(settled.status, 'failed')
+  assert.match(settled.note ?? '', /^badResult: its findings are not listed as data: findings\[0\]/)
+  // the same denied post with the list as data stands as a finished review whose post Post it may make
+  const standing = blocked(reviewResult().findings)
+  assert.equal(standing.status, 'done')
+  assert.equal((standing.result as ReviewResult).notPostedReason, 'postBlocked')
+  // and a worker that recorded the refusal itself and stopped to ask is judged the same way
+  const asked = judge({ ...base, denials: [], parsed: parseResult(JSON.stringify(reviewResult({ status: 'needsInput', question: 'Allow the post?', findings: legacy, posted: null, notPostedReason: 'postBlocked' }))) })
+  assert.match(asked.note ?? '', /^badResult: its findings are not listed as data/)
+})
+
+test('a single review gets the findings check script in its folder, and a post it made is judged against what the check passed', async () => {
+  const report = 'Reviewed commit: `x` @ `f00dfac`\n\n## Summary\n\n- **P1**\n  - Retry loop never backs off (src/retry.ts)\n\n## Findings\n\nAs first written.\n'
+  const posted = async (after: (child: ReturnType<typeof fakeLaunch>['children'][number], reportFile: string) => Promise<void>): Promise<Run> => {
+    const h = await harness()
+    try {
+      await h.report(106)
+      const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
+      await writeFile(reportFile, report)
+      const run = await h.launcher.start(request(106))
+      const child = h.launch.children.at(-1)!
+      const script = await readFile(join(child.runDir, 'check-findings.sh'), 'utf8')
+      assert.ok(script.startsWith('#!/bin/sh\n'), script)
+      assert.ok(script.includes('/src/findingscheck.ts\''), script)
+      assert.ok(script.includes(`'${child.runDir}' "$@"`), script)
+      await child.result(reviewResult())
+      await after(child, reportFile)
+      const settled = h.launcher.settled(run.id)
+      child.exit(0)
+      return await settled
+    } finally {
+      await h.cleanup()
+    }
+  }
+  // the check ran before the post, as the prompt has it, and covers the report and the list the run finished with
+  const checked = await posted(async () => {})
+  assert.equal(checked.status, 'done')
+  assert.equal(checked.note, null)
+  const why = (words: string): string => `badResult: it posted a report its findings check did not cover: ${words}, so what was posted may not be the checked findings`
+  // no check at all
+  const unchecked = await posted(async (child) => rm(join(child.runDir, 'findings-check.json')))
+  assert.deepEqual([unchecked.status, unchecked.note], ['failed', why('it ran no passing findings check')])
+  // the report edited after the check passed
+  const edited = await posted(async (_child, reportFile) => writeFile(reportFile, `${await readFile(reportFile, 'utf8')}\nAn edit after the check.\n`))
+  assert.deepEqual([edited.status, edited.note], ['failed', why('the report changed after the check passed')])
+  // a result that lists other findings than the check passed
+  const other = await posted(async (child) => writeFile(join(child.runDir, 'result.json'), JSON.stringify(reviewResult({ findings: [] , verdict: 'clean' }))))
+  assert.deepEqual([other.status, other.note], ['failed', why('the check passed other findings than its result.json lists')])
+})
+
+test('a review in tandem gets no findings check script, since its parts never post their own text', async () => {
+  const h = await harness()
+  try {
+    await h.launcher.start(request(106, { args: ['106', '--tandem'] }))
+    const child = h.launch.children.at(-1)!
+    await assert.rejects(readFile(join(child.runDir, 'check-findings.sh'), 'utf8'))
+  } finally {
+    await h.cleanup()
+  }
+})

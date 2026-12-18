@@ -1858,7 +1858,7 @@ test('Post it posts the saved report once with the worker\'s gh command, after t
 test('the form follows the findings and CI, and a comment keeps the URL gh printed', async () => {
   const requestChanges = await blockedHarness()
   try {
-    const { id, sha } = await blockedRun(requestChanges, { verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'] }] })
+    const { id, sha } = await blockedRun(requestChanges, { verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'], file: 'src/retry.ts', line: 12, body: 'The retry loop sleeps a fixed second.' }] })
     assert.equal((await rowOf(requestChanges, 106))?.agent?.text, 'Changes requested · post not made')
     const answer = await postIt(requestChanges, id, postBody(sha, 'requestChanges'))
     assert.equal(answer.status, 200)

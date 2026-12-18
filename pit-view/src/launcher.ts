@@ -10,6 +10,8 @@ import { defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryR
 import type { AgentSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
 import { structuredFindingsProblem, unlistedFindings, unlistedWords, withRenderedFindings } from './findings.ts'
 import type { StructuredFinding } from './findings.ts'
+import { findingsCheckFile, findingsCheckSchema, findingsCheckScript, findingsCheckScriptText, sha256Of } from './findingscheck.ts'
+import type { FindingsCheckRecord } from './findingscheck.ts'
 import { ciStateOf, hasStandingChangeRequest, isBotLogin, isMine, markedStack, markedStackMembers, viewerReview } from './derive.ts'
 import type { CiReading } from './derive.ts'
 import type { Stack } from './derive.ts'
@@ -2174,6 +2176,8 @@ export type JudgeInput = {
   mayPost?: boolean
   // an unattended tandem review (a scheduled run): nobody is there to answer a stop-and-ask point, so a stop is the run failing
   unattended?: boolean
+  // why a single review's post was not of the report and the list its findings check passed (src/findingscheck.ts); null or absent when it posted nothing or the check covers what it posted
+  uncheckedPost?: string | null
   lastEvent: string | null
 }
 
@@ -2191,13 +2195,17 @@ const blockedPost = (value: RunResultJson, reportExists: boolean | null): Review
   return { ...value, status: 'done', notPostedReason: 'postBlocked', question: null }
 }
 
+// a review-pr run lists its findings as data (src/findings.ts), a single run and a review in tandem alike; one written as before is not read for its findings from the report's prose. Null when the list is data, and for every other result
+const findingsListProblem = (value: RunResultJson): string | null => {
+  if (value.schema !== 'pit-crew/review-result@1' || value.command !== 'review-pr') return null
+  const problem = structuredFindingsProblem(value.findings)
+  return problem === null ? null : `its findings are not listed as data: ${problem}`
+}
+
 // the consistency check of a result's own schema, or null for a schema that has none
 const resultMismatch = (value: RunResultJson): string | null => {
-  // a review-pr run lists its findings as data (src/findings.ts), a single run and a review in tandem alike; one written as before is not read for its findings from the report's prose
-  if (value.schema === 'pit-crew/review-result@1' && value.command === 'review-pr') {
-    const problem = structuredFindingsProblem(value.findings)
-    if (problem !== null) return `its findings are not listed as data: ${problem}`
-  }
+  const unlisted = findingsListProblem(value)
+  if (unlisted !== null) return unlisted
   if (value.schema === 'pit-crew/fix-result@1') return fixMismatch(value)
   if (value.schema === 'pit-crew/update-result@1') return updateMismatch(value)
   if (value.schema === 'pit-crew/relevancy-result@1') return relevancyMismatch(value)
@@ -2208,6 +2216,11 @@ export const judge = (input: JudgeInput): Judgement => {
   const result = input.parsed?.ok === true ? input.parsed.value : null
   if (input.stopped) return { status: 'stopped', note: null, result }
   if (input.exit?.error != null) return { status: 'failed', note: `spawnFailed: ${input.exit.error}`, result }
+  // a findings list that is not data fails the run before anything else reads the result, a denied post's standing included, so a malformed list is never settled as a finished review
+  const unlisted = result === null ? null : findingsListProblem(result)
+  if (unlisted !== null) return { status: 'failed', note: `badResult: ${unlisted}`, result }
+  // a single review that posted anything but the report and the list its findings check passed fails, though the post landed, so the owner sees it
+  if (input.uncheckedPost != null) return { status: 'failed', note: `badResult: ${input.uncheckedPost}`, result }
   // a denied post leaves a finished review standing, but only on a run allowed to post, and only when the post is all that was denied
   if (input.denials.length > 0 && input.postDenied === true && input.mayPost === true && input.parsed?.ok === true) {
     const blocked = blockedPost(input.parsed.value, input.reportExists)
@@ -3899,6 +3912,27 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
   }
 
+  // why a single review's landed post was not of what its findings check passed, or null: the check's record must be there, list exactly the findings the result lists, and hold the hash of the report the result names as it stands now. A run started before the launcher wrote the check script, which no check could cover, is not judged by it
+  const postCheckProblem = async (value: RunResultJson, entry: Live, named: string | null): Promise<string | null> => {
+    if (value.schema !== 'pit-crew/review-result@1' || value.posted === null) return null
+    if (!await fs.exists(join(entry.dir, findingsCheckScript)).catch(() => false)) return null
+    const why = (words: string): string => `it posted a report its findings check did not cover: ${words}, so what was posted may not be the checked findings`
+    const text = await ownText(join(entry.dir, findingsCheckFile))
+    if (text === null) return why('it ran no passing findings check')
+    let record: Partial<FindingsCheckRecord>
+    try {
+      record = JSON.parse(text) as Partial<FindingsCheckRecord>
+    } catch {
+      return why(`${findingsCheckFile} cannot be read`)
+    }
+    if (record.schema !== findingsCheckSchema || typeof record.sha256 !== 'string' || typeof record.report !== 'string') return why(`${findingsCheckFile} is not a findings check's record`)
+    if (JSON.stringify(record.findings) !== JSON.stringify(value.findings)) return why('the check passed other findings than its result.json lists')
+    if (named === null || resolve(expandHome(named, home)) !== record.report) return why('the check passed another report than its result.json names')
+    const report = await fs.readFile(record.report).catch(() => null)
+    if (report === null || sha256Of(report) !== record.sha256) return why('the report changed after the check passed')
+    return null
+  }
+
   // what a review in tandem's conductor left for the owner to see: each finding set aside and each prose flag, from its conductor.json; none from one written before it kept them
   const conductedAdvisories = async (entry: Live): Promise<string[]> => {
     const text = await ownText(join(entry.dir, 'conductor.json'))
@@ -3945,6 +3979,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       if (wrong !== null) parsed = { ok: false, error: wrong }
     }
     let reportExists: boolean | null = null
+    let uncheckedPost: string | null = null
     let finished: SweepChanges = {}
     // what the owner must see though it changes no outcome: a finding set aside, or prose that appears to state a finding the list does not hold
     const advisories: string[] = []
@@ -3957,7 +3992,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       // a single review's report has its ## Findings section rendered from its findings list before it is hashed and stored, so the report is the list; a review in tandem's conductor rendered its own
       // a hermes child may have named a file whose name held a key, which is never opened here, as it is never hashed
       const renderable = !hermes || named === path
-      if (renderable && reportExists === true && store.schema === null && started?.command === 'review-pr' && started.args !== undefined && !isTandemRun(started.args)) advisories.push(...await renderedReport(parsed.value, entry.id, named, secrets))
+      const single = store.schema === null && started?.command === 'review-pr' && started.args !== undefined && !isTandemRun(started.args)
+      // read before Pit View renders the report itself, so the report is judged as the run left it
+      // a result that names no report that exists fails as noReport, which says more
+      if (single && reportExists === true) uncheckedPost = await postCheckProblem(parsed.value, entry, named)
+      if (renderable && reportExists === true && single) advisories.push(...await renderedReport(parsed.value, entry.id, named, secrets))
       // a sweep this server did not watch from its launch to its end has no snapshot to go by; a result whose rows carry report digests needs none
       finished = await finishedReport(parsed.value, entry.id, secrets, hermes, named, started as Partial<Session> | null, restarted || entry.child === null ? null : entry.reviewed, entry.models)
     }
@@ -3973,6 +4012,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       postDenied: entry.stream.deniedPosts?.every((pr) => pr === (started as Partial<Run> | undefined)?.number) ?? false,
       mayPost: started?.command !== undefined && started.args !== undefined && mayPost(started.command, started.args),
       unattended: started?.origin === 'auto' && started.args !== undefined && isTandemRun(started.args),
+      uncheckedPost,
       lastEvent,
     })
     // a review in tandem records each role as it ended, on its row and in request.json
@@ -4486,6 +4526,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         else if (scheduledText) await fs.rm(join(dir, extraInstructionsFile))
         if (invocation.promptFile !== undefined) await fs.writeFile(invocation.promptFile.path, `${invocation.promptFile.text}\n`)
         if (planned !== null) await fs.writeFile(join(dir, 'plan.json'), `${JSON.stringify(planned.plan, null, 2)}\n`)
+        // a single review checks its findings list with Pit View before any post, through this script (section 8 of DESIGN.md, Structured findings, The check before a single run posts); a review in tandem's parts never post their own text
+        if (planned === null && run.command === 'review-pr') await fs.writeFile(join(dir, findingsCheckScript), findingsCheckScriptText(process.execPath, dir))
         await fs.writeFile(join(dir, 'request.json'), `${JSON.stringify({ ...record, pid: null, pidStartedAt: null }, null, 2)}\n`)
       } while (fileTextOf(textNow()) !== fileTextOf(extra))
       // the spawn gate, with nothing awaited between this reading and the spawn: a server that closed during the awaits above gets no process, so nothing is watched, polled, or read for this run after the close

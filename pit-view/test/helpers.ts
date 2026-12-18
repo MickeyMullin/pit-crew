@@ -1,10 +1,11 @@
 // test/helpers.ts
 import { readFileSync } from 'node:fs'
-import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Clock } from '../src/config.ts'
 import type { RawClosedResponse, RawOpenPr, RawOpenResponse, RawPrState, RawSingleResponse, Runner, RunOptions, RunResult } from '../src/github.ts'
+import { checkFindingsBeforePost, findingsCheckScript, findingsListFile } from '../src/findingscheck.ts'
 import { systemFs } from '../src/launcher.ts'
 import type { Exit, LauncherFs, ProcessEntry, SpawnRequest } from '../src/launcher.ts'
 import type { Timers } from '../src/poller.ts'
@@ -255,6 +256,16 @@ export const fakeRemotes = (repo: string): string =>
 // the run folder a request names, from Claude's stdin line or Codex's prompt argument
 const runDirOf = (text: string): string => /--emit-json=(\S+?)(?:\\n|"|\s|$)/.exec(text)?.[1] ?? ''
 
+// what a single review that posted did before its post, as its prompt has it: wrote its findings list and passed Pit View's findings check, when the launcher gave it one. A list the check refuses leaves no record, as a run that ignored the check would
+const checkedLikeTheRun = async (runDir: string, value: unknown, home: string): Promise<void> => {
+  if (typeof value !== 'object' || value === null) return
+  const result = value as Record<string, unknown>
+  if (result.command !== 'review-pr' || result.posted == null || typeof result.report !== 'string') return
+  if (!await access(join(runDir, findingsCheckScript)).then(() => true, () => false)) return
+  await writeFile(join(runDir, findingsListFile), JSON.stringify(result.findings ?? null))
+  await checkFindingsBeforePost(runDir, result.report, home)
+}
+
 export const fakeLaunch = ({ remotes = fakeRemotes('octo-example/orbit'), fs = {} }: { remotes?: string | null, fs?: Partial<LauncherFs> } = {}): FakeLaunch => {
   let nextPid = 4000
   const fake: FakeLaunch = {
@@ -291,7 +302,10 @@ export const fakeLaunch = ({ remotes = fakeRemotes('octo-example/orbit'), fs = {
         runDir: (request.args[0] ?? '').endsWith('conductmain.ts') ? request.args[1] ?? '' : runDirOf(request.stdin === 'pipe' ? '' : request.args.at(-1) ?? ''),
         stream: (...events) => appendFile(request.stdoutPath, lines(events)),
         events: (...events) => appendFile(join(child.runDir, 'events.jsonl'), lines(events)),
-        result: (value) => writeFile(join(child.runDir, 'result.json'), typeof value === 'string' ? value : JSON.stringify(value)),
+        result: async (value) => {
+          await checkedLikeTheRun(child.runDir, value, request.env.HOME ?? '')
+          await writeFile(join(child.runDir, 'result.json'), typeof value === 'string' ? value : JSON.stringify(value))
+        },
         exit: (code = 0, signal = null) => {
           fake.alive.delete(pid)
           finish({ code, signal, error: null })
