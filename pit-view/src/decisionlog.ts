@@ -166,7 +166,7 @@ export const askBodyOf = (point: AskablePoint, body: unknown): AskBody => {
     if (!Array.isArray(candidates) || candidates.length === 0 || candidates.length > maxCandidates) throw new FilterError(`candidates must be a list of 1 to ${maxCandidates} work items, each { "id", "title" }`)
     const seen = new Set<number>()
     for (const candidate of candidates) {
-      if (!isObject(candidate) || !Number.isSafeInteger(candidate.id) || (candidate.id as number) < 1 || typeof candidate.title !== 'string' || candidate.title.length > 300) throw new FilterError('each candidate must be { "id": a positive whole number, "title": text of at most 300 characters }')
+      if (!isObject(candidate) || Object.keys(candidate).some((name) => name !== 'id' && name !== 'title') || !Number.isSafeInteger(candidate.id) || (candidate.id as number) < 1 || typeof candidate.title !== 'string' || candidate.title.length > 300) throw new FilterError('each candidate must be { "id": a positive whole number, "title": text of at most 300 characters }')
       if (seen.has(candidate.id as number)) throw new FilterError('a candidate id appears twice')
       seen.add(candidate.id as number)
     }

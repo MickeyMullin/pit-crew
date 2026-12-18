@@ -393,3 +393,13 @@ test('the Haiku check refuses to run when its prompt would hold the OpenRouter k
   assert.equal(await check(buildSizeQuestion, 'clean task text'), 'small')
   assert.equal(called, 1)
 })
+
+test('an unexpected answer type that echoes the OpenRouter key is scrubbed from the error', async () => {
+  const ask = decisionClient({ fetch: stubFetch(200, { answers: { q: { type: `bad ${key}` } } }), readKey: async () => key })
+  const res = await ask('invented/decider', 'clean state', buildSizeQuestion)
+  assert.equal(res.ok, false)
+  if (!res.ok) {
+    assert.equal(res.error.includes(key), false)
+    assert.match(res.error, /\[key\]/)
+  }
+})

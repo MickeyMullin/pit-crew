@@ -174,7 +174,8 @@ export const decisionClient = ({ fetch: fetchFn, readKey, endpoint = decisionsEn
     const message = isObject(parsed) && isObject(parsed.error) && typeof parsed.error.message === 'string' ? parsed.error.message : 'no message'
     return { ok: false, error: `the Decisions API answered ${response.status}: ${scrubbed(message, key)}` }
   }
-  return readAnswer(asked, isObject(parsed) && isObject(parsed.answers) ? parsed.answers.q : undefined)
+  const answer = readAnswer(asked, isObject(parsed) && isObject(parsed.answers) ? parsed.answers.q : undefined)
+  return answer.ok ? answer : { ok: false, error: scrubbed(answer.error, key) }
 }
 
 // what a decision point hands the gate: its question and state, the check that exists today, how to read that check's answer as a label (null when it said nothing that can be compared), and how to make its own answer from the model's
