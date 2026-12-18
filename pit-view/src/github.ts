@@ -1,6 +1,7 @@
 // src/github.ts
 import { spawn } from 'node:child_process'
 import type { PostForm } from './launcher.ts'
+import { p3Fields, p3Scan } from './p3.ts'
 
 // raw GraphQL shapes, exactly as gh prints them; derive.ts and cache.ts read these
 
@@ -11,7 +12,8 @@ export type RawActor = {
 }
 
 // a login is enough where only identity matters (reviews, events)
-export type RawLogin = { login: string }
+// __typename is asked only of a submitted review's and a plain comment's author, where a Bot's post must not count as a person's review (src/p3.ts)
+export type RawLogin = { login: string, __typename?: string }
 
 export type RawPageInfo = { hasNextPage: boolean, endCursor: string | null }
 
@@ -33,7 +35,13 @@ export type RawReview = {
   // null only for a review still pending
   submittedAt: string | null
   commit: { oid: string } | null
+  // only a review in submittedReviews has this: the P3 findings its body names (src/p3.ts), the body itself dropped as a comment's is (readComments), and null for a review whose body is empty. A review from latestReviews or latestOpinionatedReviews, and a row cached before version 29, lack it, which reads as unread
+  p3s?: string[] | null
+  // how many distinct P3 findings the body named, present only when that is more than the p3s kept (src/p3.ts, maxP3s)
+  p3Total?: number
 }
+// a submitted review as GitHub sends it, its body whole (a fixture may leave it out); the body is read for its P3 findings and dropped before the PR goes anywhere (readComments)
+export type RawSentReview = RawReview & { body?: string }
 
 export type RawCheckConclusion =
   | 'ACTION_REQUIRED' | 'CANCELLED' | 'FAILURE' | 'NEUTRAL' | 'SKIPPED'
@@ -106,8 +114,8 @@ export type RawTimelineReview = {
 export type RawTimelineComment = { __typename: 'IssueComment', databaseId?: number | null, author: RawLogin | null, createdAt: string }
 // a plain comment on the PR as GitHub sends it, its body whole; the body is read for its Reviewed commit line and dropped before the PR goes anywhere (readComments)
 export type RawSentComment = { databaseId: number | null, author: RawLogin | null, createdAt: string, url: string, body: string }
-// a plain comment as it is kept: the body is gone, and reviewedCommit is the SHA its first Reviewed commit line carries, null when it has none
-export type RawComment = Omit<RawSentComment, 'body'> & { reviewedCommit: string | null }
+// a plain comment as it is kept: the body is gone, reviewedCommit is the SHA its first Reviewed commit line carries, null when it has none, and p3s the P3 findings it names (src/p3.ts), absent when it names none
+export type RawComment = Omit<RawSentComment, 'body'> & { reviewedCommit: string | null, p3s?: string[], p3Total?: number }
 export type RawTimelineReviewRequested = {
   __typename: 'ReviewRequestedEvent'
   actor: RawLogin | null
@@ -183,8 +191,8 @@ export type RawOpenPr = {
   comments?: { totalCount: number, nodes: RawComment[] }
 }
 
-// an open row as GitHub sends it, its comments still carrying their bodies
-export type SentOpenPr = Omit<RawOpenPr, 'comments'> & { comments?: { totalCount: number, nodes: RawSentComment[] } }
+// an open row as GitHub sends it, its comments and submitted reviews still carrying their bodies
+export type SentOpenPr = Omit<RawOpenPr, 'comments' | 'submittedReviews'> & { comments?: { totalCount: number, nodes: RawSentComment[] }, submittedReviews?: { totalCount: number, nodes: RawSentReview[] } }
 
 export type RawRateLimit = { cost: number, remaining: number, resetAt: string }
 
@@ -385,7 +393,7 @@ userContentEdits(first: 1) { nodes { createdAt editor { login } } }
 reviewRequests(first: 50) { nodes { requestedReviewer { ${reviewerFields} } } }
 latestReviews(first: 50) { nodes { databaseId author { login } state submittedAt commit { oid } } }
 latestOpinionatedReviews(first: 50) { nodes { databaseId author { login } state submittedAt commit { oid } } }
-submittedReviews: reviews(last: ${reviewsPageSize}, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) { totalCount nodes { databaseId author { login } state submittedAt commit { oid } } }
+submittedReviews: reviews(last: ${reviewsPageSize}, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) { totalCount nodes { databaseId author { __typename login } state submittedAt commit { oid } body } }
 headCommit: commits(last: 1) {
   nodes {
     commit {
@@ -405,7 +413,7 @@ headCommit: commits(last: 1) {
 }
 recentCommits: commits(last: 30) { totalCount nodes { commit { oid committedDate } } }
 ${issueRefFields}
-comments(last: ${commentsPageSize}) { totalCount nodes { databaseId author { login } createdAt url body } }
+comments(last: ${commentsPageSize}) { totalCount nodes { databaseId author { __typename login } createdAt url body } }
 timelineItems(last: 5, itemTypes: [PULL_REQUEST_COMMIT, PULL_REQUEST_REVIEW, ISSUE_COMMENT, REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, RENAMED_TITLE_EVENT, HEAD_REF_FORCE_PUSHED_EVENT]) {
   nodes {
     __typename
@@ -717,16 +725,26 @@ export const commentReviewedCommit = (body: string): string | null => {
   return null
 }
 
-// a PR as GitHub sent it, with each comment's body read for its commit and then dropped, so no comment body reaches the cache, its snapshots, or anything else; a PR without the field, as a fixture or an older answer has it, is left without it
+// a PR as GitHub sent it, with each comment's body read for its commit and its P3 findings, and each submitted review's for its P3 findings, then dropped, so no comment or review body reaches the cache, its snapshots, or anything else; a PR without either field, as a fixture or an older answer has it, is left without it
 export const readComments = (pr: SentOpenPr): RawOpenPr => {
-  const { comments, ...rest } = pr
-  if (comments === undefined) return rest
+  const { comments, submittedReviews, ...rest } = pr
   return {
     ...rest,
-    comments: {
-      totalCount: comments.totalCount,
-      nodes: comments.nodes.map(({ body, ...comment }) => ({ ...comment, reviewedCommit: commentReviewedCommit(body) })),
-    },
+    ...(submittedReviews === undefined ? {} : {
+      submittedReviews: {
+        totalCount: submittedReviews.totalCount,
+        nodes: submittedReviews.nodes.map(({ body, ...review }) => body === undefined ? review : body.trim() === '' ? { ...review, p3s: null } : { ...review, ...p3Fields(p3Scan(body)) }),
+      },
+    }),
+    ...(comments === undefined ? {} : {
+      comments: {
+        totalCount: comments.totalCount,
+        nodes: comments.nodes.map(({ body, ...comment }) => {
+          const scan = p3Scan(body)
+          return { ...comment, reviewedCommit: commentReviewedCommit(body), ...(scan.total === 0 ? {} : p3Fields(scan)) }
+        }),
+      },
+    }),
   }
 }
 

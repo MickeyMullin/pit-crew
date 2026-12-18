@@ -31,6 +31,7 @@ import { asksEndOfRun, decideEndOfRun } from './endofrun.ts'
 import { tandemPlan } from './tandemplan.ts'
 import type { PlanEntry } from './tandemplan.ts'
 import { iso } from './time.ts'
+import { resolveP3Label } from './p3.ts'
 
 // starts, watches and stops review sessions (section 8 of DESIGN.md, Launching runs). It needs
 // no page: phase 4's scheduler calls start the same way the HTTP endpoint does
@@ -134,6 +135,8 @@ export type FixSkipped = { source: 'remote' | 'local', id: string, priority: Fix
 export type FixCheck = { name: string, result: CheckResult }
 export type FixCommit = { sha: string, subject: string }
 export type Pushed = { branch: string, head: string, commits: FixCommit[] }
+// a Resolve P3s session's new PR (section 8 of DESIGN.md, Resolve P3s): the branch it pushes, the primary branch the new PR targets, and that PR once it is open, null until then
+export type NewPr = { branch: string, base: string, opened: { number: number, url: string } | null }
 
 export type FixResult = {
   schema: 'pit-crew/fix-result@1'
@@ -150,6 +153,8 @@ export type FixResult = {
   checks: FixCheck[]
   pushed: Pushed | null
   notPushedReason: NotPushedReason | null
+  // set by a run with --new-pr alone, which pushes a new branch and opens a PR from it in place of pushing to the PR's own branch; a result that lacks it, or a run without the flag, has null
+  newPr?: NewPr | null
   worktree: string | null
   report: string | null
   question: string | null
@@ -385,6 +390,14 @@ const checkPushed = (pushed: unknown): void => {
   'pushed must be null or { branch, head, commits: [{ sha, subject }] } with full SHAs and at least one commit')
 }
 
+const checkNewPr = (newPr: unknown): void => {
+  if (newPr === null) return
+  const opened = isObject(newPr) ? newPr.opened : undefined
+  check(isObject(newPr) && typeof newPr.branch === 'string' && newPr.branch !== '' && typeof newPr.base === 'string' && newPr.base !== '' &&
+    (opened === null || (isObject(opened) && isPositiveInteger(opened.number) && isHttpUrl(opened.url))),
+  'newPr must be null or { branch, base, opened: null or { number, url } } with an absolute http or https url')
+}
+
 const checkFix = (value: Record<string, unknown>): void => {
   for (const field of fixFields) check(field in value, `${field} is missing`)
   check(value.command === 'fix-pr', 'command must be fix-pr')
@@ -404,6 +417,7 @@ const checkFix = (value: Record<string, unknown>): void => {
   check(Array.isArray(value.checks) && value.checks.every((entry) =>
     isObject(entry) && typeof entry.name === 'string' && ['passed', 'failed', 'notRun'].includes(entry.result as string)), 'checks must be a list of { name, result: passed, failed or notRun }')
   checkPushed(value.pushed)
+  if ('newPr' in value) checkNewPr(value.newPr)
   check(oneOfOrNull(value.notPushedReason, notPushedReasons), 'notPushedReason must be nothingToFix, awaitingAnswer, checksFailed, checksNotRun, pushFailed or null')
   check(value.pushed === null || value.notPushedReason === null, 'notPushedReason must be null when pushed')
   check(isStringOrNull(value.worktree), 'worktree must be a path or null')
@@ -552,7 +566,14 @@ export const fixMismatch = (result: FixResult): string | null => {
   if (result.report !== null && (file === null || baseName(result.report) !== file)) {
     return `report ${result.report} is not ${file ?? 'FIX-<n>.md'} for the run's target`
   }
-  if (result.pushed !== null && result.pushed.branch !== result.target?.branch) {
+  const newPr = result.newPr ?? null
+  // a Resolve P3s session pushes its new branch, never the PR's own, and opens its PR only after that push lands
+  if (newPr !== null) {
+    if (newPr.branch === result.target?.branch) return `newPr.branch ${newPr.branch} is the PR's own branch`
+    if (result.pushed !== null && result.pushed.branch !== newPr.branch) return `pushed.branch ${result.pushed.branch} is not the new branch ${newPr.branch}`
+    if (newPr.opened !== null && result.pushed === null) return 'newPr.opened is set but nothing was pushed'
+    if (result.status === 'done' && result.pushed !== null && newPr.opened === null) return 'a done new-PR fix pushed its branch but opened no PR'
+  } else if (result.pushed !== null && result.pushed.branch !== result.target?.branch) {
     return `pushed.branch ${result.pushed.branch} is not the target branch ${result.target?.branch ?? '(none)'}`
   }
   // a done fix says what it pushed or why it did not (its report is checked as every run's is)
@@ -1178,7 +1199,7 @@ export const specialHeading = 'Special instructions:'
 
 // what extra-instructions.txt holds, without its final line break: a review's labeled sections, or a Fix session's relevancy prompt as it is, which fix-pr reads as one prompt
 export const extraInstructionsText = (extra: ExtraInstructions): string => {
-  if (extra.source === 'relevancy') return extra.text
+  if (extra.source === 'relevancy' || extra.source === 'p3') return extra.text
   return [
     ...(extra.standing === null ? [] : [`${standingHeading}\n${extra.standing}`]),
     ...(extra.special === null ? [] : [`${specialHeading}\n${extra.special}`]),
@@ -1542,6 +1563,8 @@ export type FixSummary = {
   // the head as a full SHA; each commit's SHA short, as the report writes it
   pushed: { branch: string, head: string, count: number, commits: FixCommit[] } | null
   notPushedReason: NotPushedReason | null
+  // a Resolve P3s session's new branch, its base, and the PR it opened; null or absent for any other fix
+  newPr?: NewPr | null
   checks: FixCheck[]
   worktree: string | null
   report: string | null
@@ -1694,7 +1717,9 @@ const notPushedTexts: Readonly<Record<NotPushedReason, string>> = {
 }
 
 // a CI fix reads as a fix does: what it pushed, or why it pushed nothing
-const fixText = (result: Pick<FixResult, 'pushed' | 'notPushedReason'>): string => {
+const fixText = (result: Pick<FixResult, 'pushed' | 'notPushedReason'> & { newPr?: FixResult['newPr'] }): string => {
+  const opened = result.newPr?.opened ?? null
+  if (result.pushed !== null && opened !== null) return `Fixed · opened #${opened.number}`
   if (result.pushed !== null) return `Fixed · pushed ${plural(result.pushed.commits.length, 'commit')}`
   return result.notPushedReason === null ? 'Done' : notPushedTexts[result.notPushedReason]
 }
@@ -1772,6 +1797,7 @@ const fixSummary = (result: FixResult): FixSummary => ({
     commits: result.pushed.commits.map((commit) => ({ sha: commit.sha.slice(0, 7), subject: commit.subject })),
   },
   notPushedReason: result.notPushedReason,
+  ...result.newPr == null ? {} : { newPr: result.newPr },
   checks: result.checks,
   worktree: result.worktree,
   // only FIX-<n>.md, so the drawer never opens another report from a fix run
@@ -3322,6 +3348,22 @@ const updateLabels: Readonly<Record<UpdateAction, string>> = { update: 'Update b
 export const updateRequest = (repo: string, number: number, headSha: string, action: UpdateAction = 'update'): StartRequest => ({
   repo, number, command: 'update-pr', args: [String(number), `--head=${headSha}`], label: updateLabels[action], runner: 'claude',
 })
+
+// the flag that makes a Fix session a Resolve P3s session (section 8 of DESIGN.md, Resolve P3s): fix-pr pushes the named new branch and opens a PR from it to the primary branch, in place of pushing to the PR's own branch
+export const newPrFlag = '--new-pr'
+
+// the new branch a run's arguments name, or null for a run without the flag
+export const newPrBranchOf = (args: readonly string[]): string | null => {
+  const arg = args.find((value) => value.startsWith(`${newPrFlag}=`))
+  return arg === undefined ? null : arg.slice(newPrFlag.length + 1)
+}
+
+// the flag that pins the branch a Resolve P3s session's new PR targets to the primary branch the confirmation displayed
+export const newPrBaseFlag = '--new-pr-base'
+
+// a Resolve P3s session: fix-pr on Claude, pinned with --head to the full head SHA and with --new-pr-base to the primary branch the confirmation displayed, so it stops rather than act on a newer head or open its PR against another branch, on a new branch, with the P3 findings as the requests its extra-instructions.txt holds
+export const resolveP3Request = (repo: string, number: number, headSha: string, base: string, branch: string, requests: string): StartRequest =>
+  withExtraInstructions({ repo, number, command: 'fix-pr', args: [String(number), `--head=${headSha}`, `${newPrFlag}=${branch}`, `${newPrBaseFlag}=${base}`], label: resolveP3Label, runner: 'claude' }, { source: 'p3', text: requests })
 
 // a map of what holds a slot that tells whoever owns it each time an entry is taken or released, so no path can change the cap's accounting silently
 class Moving<V> extends Map<number, V> {

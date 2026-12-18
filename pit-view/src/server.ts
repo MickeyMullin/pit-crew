@@ -32,7 +32,7 @@ import type { RawClosedPr, Runner, WriteLimits } from './github.ts'
 import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
 import type { ClosedAnswer } from './derive.ts'
 import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
-import { awaitsCheckedPost, chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
+import { awaitsCheckedPost, chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, resolveP3Request, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
 import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, SessionFile, Spawn, StartChoice, StartKind } from './launcher.ts'
 import { modelsSaveProblem, modelsView, resolveModels } from './models.ts'
 import { hermesUnread, keyStatus, openRouterFileName, profileEnvPath, readHermesState, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
@@ -1036,6 +1036,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     config: effective,
     refreshPr: (repo, number) => poller.refreshPrAfterWrite(repo, number),
     startUpdate: async (repo, number, headSha, action) => runView(await launcher.start(updateRequest(repo, number, headSha, action))),
+    startResolveP3: async (repo, number, headSha, base, branch, requests) => runView(await launcher.start(resolveP3Request(repo, number, headSha, base, branch, requests))),
     reportsFolder: () => expandHome(effective().reportsDir, home),
     tempFolder: tmpdir(),
     tandemFacts: (run) => reports.runGateFacts(run),

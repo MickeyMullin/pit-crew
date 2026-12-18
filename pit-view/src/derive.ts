@@ -5,6 +5,8 @@ import type {
 } from './github.ts'
 import type { AgentCell } from './launcher.ts'
 import type { ReportInfo } from './reports.ts'
+import { p3OfferOf } from './p3.ts'
+import type { P3Offer } from './p3.ts'
 import { mergeOfferedTo, offerableMergeState } from '../public/mergeoffer.ts'
 import type { MergeAuthor } from '../public/mergeoffer.ts'
 import { closedRanges, iso } from './time.ts'
@@ -109,6 +111,8 @@ export type MineRow = PrBase & {
   stage: MineStage
   selfReview: SelfReview
   changesRequested: ChangesRequestedBy | null
+  // the P3 findings an approval of this PR named, which the drawer's prompt dialog and Resolve P3s act on (section 8 of DESIGN.md, Resolve P3s); null when it makes no such offer
+  p3: P3Offer | null
 }
 
 export type OpenRow = MineRow | OtherRow
@@ -221,6 +225,10 @@ export const isBotLogin = (login: string | null | undefined, config: Config): bo
   login != null && config.bots.some((bot) => bot !== '' && login.toLowerCase().includes(bot.toLowerCase()))
 
 export const isMine = (pr: { author: { login: string } | null }, config: Config): boolean => same(pr.author?.login, config.viewer)
+
+// the P3 offer of the viewer's own PR (section 8 of DESIGN.md, Resolve P3s): never on someone else's PR or a bot's, which the session would branch from and push for
+export const p3OfferFor = (pr: RawOpenPr, config: Config, defaultBranch: string | null): P3Offer | null =>
+  isMine(pr, config) && pr.author?.__typename !== 'Bot' && !isBotLogin(pr.author?.login, config) ? p3OfferOf(config.repo, pr, defaultBranch, (login) => isBotLogin(login, config)) : null
 
 // reviewer pips
 
@@ -855,6 +863,7 @@ export const deriveOpenRow = (pr: RawOpenPr, ctx: DeriveContext, stacks: Readonl
       ...mineGroupAndStage(pr, merge),
       selfReview: selfReviewOf(ctx.reports?.get(pr.number), pr.headRefOid),
       changesRequested: changesRequestedBy(pr, ctx.config),
+      p3: p3OfferFor(pr, ctx.config, defaultBranch),
     }
   }
   const group = otherGroup(pr, issues, merge, ctx.config)
