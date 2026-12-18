@@ -6874,3 +6874,22 @@ test('a child that ended with no listener to hear it is never signaled, its pid 
     await h.cleanup()
   }
 })
+
+test('a start time read while a child was reaped with nothing to hear it is discarded, since the pid may already be another\'s', async () => {
+  const launch = fakeLaunch()
+  const lookup = launch.deps.procs.startTime
+  // the child ends unheard while ps runs, and another process takes its pid and answers
+  launch.deps.procs.startTime = async (pid) => {
+    launch.children.at(-1)?.endUnheard(0)
+    return await lookup(pid)
+  }
+  const h = await harness({ launch })
+  try {
+    const run = await h.launcher.start(request(106))
+    assert.equal(h.cache.getRun(run.id)?.pidStartedAt, null)
+    const request_ = JSON.parse(await readFile(join(h.launch.children[0]!.runDir, 'request.json'), 'utf8')) as { pidStartedAt: unknown }
+    assert.equal(request_.pidStartedAt, null)
+  } finally {
+    await h.cleanup()
+  }
+})

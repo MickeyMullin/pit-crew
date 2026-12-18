@@ -489,3 +489,31 @@ test('the conductor process hands its status checks to its way out, and starts n
   assert.match(source, /halted: \(\) => stopping \|\| checks\.closed\(\)/)
   assert.match(source, /\}\), live, groupOps, groupsLeft, checks\)/)
 })
+
+test('a child whose exit no listener heard reads as gone once it is reaped, and its exit is answered', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    await mkdir(dir, { recursive: true })
+    let finish: (exit: Exit) => void = () => {}
+    let reaped = false
+    const spawn = () => ({
+      pid: 4242,
+      stdin: null,
+      exited: new Promise<Exit>((resolveExit) => { finish = resolveExit }),
+      // what spawnWith hands back: the end read from the child, handed to exited when no listener heard it
+      ended: () => {
+        if (reaped) finish({ code: 0, signal: null, error: null })
+        return reaped
+      },
+    })
+    const live = new Set<number>()
+    const child = childSpawner(spawn, systemTandemFs, () => {}, live, 5, () => false)(launchIn(dir, { stdin: null }))
+    assert.equal(child.alive?.(), true)
+    reaped = true
+    assert.equal(child.alive?.(), false)
+    assert.equal(live.has(4242), false)
+    assert.deepEqual(await child.exited, { code: 0, signal: null, error: null })
+  } finally {
+    await cleanup()
+  }
+})

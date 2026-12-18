@@ -4544,8 +4544,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (stopAsked) stopLive(entry)
     // the start time, which a restart and every later decision need to tell this process from one that reused its pid, comes after the watch, since reading it is awaited
     const lookedUp = pid === null ? null : await procs.startTime(pid).catch(() => null)
-    // the system keeps the pid until the child is reaped, and its exit is reported in that same step, so only an answer that arrives after the exit was observed can be another process's, and it is discarded
-    const pidStartedAt = entry.exited || entry.settling ? null : lookedUp
+    // the system keeps the pid until the child is reaped, and its exit is reported in that same step, so only an answer that arrives after the exit was observed, or after the child reads as reaped, can be another process's, and it is discarded
+    const pidStartedAt = entry.exited || entry.settling || entry.child?.ended?.() === true ? null : lookedUp
     entry.pidStartedAt = pidStartedAt
     try {
       // the second try at a pid and resume command the row refused at once after the spawn
