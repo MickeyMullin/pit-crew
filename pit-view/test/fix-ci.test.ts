@@ -89,6 +89,25 @@ test('fix-ci reports a flaky or infrastructure failure with its evidence, never 
   assert.equal(prompt.split('gh workflow run').length - 1, 1)
 })
 
+test('fix-ci pins a check GitHub Actions did not run to the head SHA by its own lookup, and one it cannot confirm there is never fixed', async () => {
+  const prompt = await read('prompts/fix/fix-ci.md')
+  assert.ok(prompt.includes('- **A check that GitHub Actions did not run is pinned to the head SHA too**, before it is triaged.'))
+  assert.ok(prompt.includes("`gh api --method GET repos/<owner>/<repo>/commits/<head-sha>/check-runs --paginate --jq '.check_runs[] | {name, head_sha, status, conclusion}'`"))
+  assert.ok(prompt.includes("`gh api --method GET repos/<owner>/<repo>/commits/<head-sha>/statuses --paginate --jq '.[] | {context, state, created_at}'`"))
+  assert.ok(prompt.includes("with a check run's `head_sha` equal to the head SHA"))
+  assert.ok(prompt.includes('**When that cannot be established** (the lookup fails, finds no check of that name, finds more than one that differ, or finds it passing or pending on the head), the check is never addressed and never fixed: triage it `needsJudgment`'))
+  assert.ok(prompt.includes('once it is pinned to the head as above, triage it from its name'))
+  assert.ok(prompt.includes('  - it is a check GitHub Actions did not run and could not be confirmed as failing on the head SHA'))
+})
+
+test('fix-ci triages a failure in code the PR does not touch as flaky when the log shows it is, so an unrelated intermittent test is reported and the clear fixes go on', async () => {
+  const prompt = await read('prompts/fix/fix-ci.md')
+  assert.ok(prompt.includes("  - it fails on the base branch too, or its cause is in code the PR does not touch, so the fix is not this PR's to make, **unless the log shows it to be flaky or infrastructure as `flaky` below defines it, with the evidence that class asks for**: such a failure is `flaky`, not `needsJudgment`, so it is reported and the run goes on with the clear fixes. Without that evidence, this criterion holds."))
+  // the flaky class still names that case, and still needs evidence
+  assert.ok(prompt.includes('a test unrelated to the PR\'s diff that fails intermittently'))
+  assert.ok(prompt.includes('A failure you only suspect is flaky, without evidence in the log, is `needsJudgment`.'))
+})
+
 test('fix-ci never edits a tooling file: such a cause needs judgment, is recorded as a tooling fix with the file, the check, and why, and stops before any worktree', async () => {
   const prompt = await read('prompts/fix/fix-ci.md')
   const triage = section(prompt, 'Triage:')
