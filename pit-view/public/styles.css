@@ -43,6 +43,8 @@
   --person-fallback: light-dark(#4A4E55, #5B5F66);
   --placeholder: light-dark(#ECECE8, #2B2D31);
   --shadow: light-dark(#17181A29, #00000099);
+  /* behind a modal dialog: the page dimmed */
+  --scrim: light-dark(#17181A59, #00000099);
 
   --font-ui: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -4827,7 +4829,7 @@ details.disclose > .plain-fieldset {
   }
 }
 
-/* the usage strip at the bottom of every page (section 18 of DESIGN.md) */
+/* the usage strip at the bottom of every page (section 19 of DESIGN.md) */
 .usage-strip {
   display: flex;
   flex-wrap: wrap;
@@ -4902,4 +4904,58 @@ details.disclose > .plain-fieldset {
 
 .usage-note {
   font-style: italic;
+}
+
+/* the drawer's P3 findings (section 8 of DESIGN.md, Resolve P3s): the numbered findings, and the prompt dialog over the page */
+.drawer-p3-findings {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}
+
+.drawer-p3-findings li + li {
+  margin-top: 2px;
+}
+
+.p3-dialog {
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 8px 24px var(--shadow);
+}
+
+.p3-dialog::backdrop {
+  background: var(--scrim);
+}
+
+.p3-dialog-title {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+
+.p3-prompt-text {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 8px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line-control);
+  border-radius: 6px;
+  background: var(--ground);
+  color: var(--ink);
+  font: 400 12px var(--font-mono);
+  resize: vertical;
+}
+
+.p3-prompt-text:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.p3-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

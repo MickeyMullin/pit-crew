@@ -64,6 +64,8 @@ type Behavior = {
   liveRunning?: string
   // called when a write has been accepted
   onWrite?: () => void
+  // changes each node of the open list as GitHub would send it, after the fields above
+  edit?: (node: Record<string, unknown> & { number: number }) => void
   // what the live read of one PR (just before a merge) says, over the fixture's own state
   live?: (number: number) => Record<string, unknown>
   // the lines the live read of a PR's reviews prints: login, commit, and state, tab separated
@@ -137,7 +139,14 @@ const ghWorld = (behavior: Behavior = {}): FakeRunner => {
       return ok(JSON.stringify(await behavior.single(Number(field(args, 'number')))))
     }
     const answer = await base.runner(args)
-    if ((behavior.bases !== undefined || behavior.mergeable !== undefined || behavior.mergeStates !== undefined || behavior.decisions !== undefined || behavior.drafts !== undefined || behavior.failing !== undefined || behavior.checking !== undefined) && args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes('query OpenPullRequests')) {
+    // the one-PR refresh a refusal starts reads the PR with the same changes, as GitHub would answer it
+    if (behavior.edit !== undefined && args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes('query SinglePullRequest')) {
+      const parsed = JSON.parse(answer.stdout) as { data: { repository: { pullRequest: (Record<string, unknown> & { number: number }) | null } | null } }
+      const node = parsed.data.repository?.pullRequest
+      if (node != null) behavior.edit(node)
+      return ok(JSON.stringify(parsed))
+    }
+    if ((behavior.bases !== undefined || behavior.mergeable !== undefined || behavior.mergeStates !== undefined || behavior.decisions !== undefined || behavior.drafts !== undefined || behavior.failing !== undefined || behavior.checking !== undefined || behavior.edit !== undefined) && args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes('query OpenPullRequests')) {
       const parsed = JSON.parse(answer.stdout) as RawOpenResponse
       for (const node of parsed.data.repository?.pullRequests.nodes ?? []) {
         node.baseRefName = behavior.bases?.[node.number] ?? node.baseRefName
@@ -147,6 +156,7 @@ const ghWorld = (behavior: Behavior = {}): FakeRunner => {
         if (behavior.drafts?.includes(node.number) === true) node.isDraft = true
         const first = node.headCommit.nodes[0]?.commit.statusCheckRollup?.contexts.nodes[0] as { conclusion?: string } | undefined
         if (behavior.failing?.includes(node.number) === true && first !== undefined) first.conclusion = 'FAILURE'
+        behavior.edit?.(node as unknown as Record<string, unknown> & { number: number })
         const contexts = node.headCommit.nodes[0]?.commit.statusCheckRollup?.contexts.nodes
         if (behavior.checking?.includes(node.number) === true && contexts !== undefined) contexts.push({ __typename: 'CheckRun', name: 'slow-suite', status: 'IN_PROGRESS', conclusion: null } as unknown as (typeof contexts)[number])
       }
@@ -1446,7 +1456,7 @@ test('orList joins one, two, and three or more items as plain English', () => {
 })
 
 test('an unknown action names the allowed actions with a final "or"', () => {
-  assert.throws(() => parseAction({ action: 'comment', repo: 'o/r' }), /action must be one of merge, markReady, convertToDraft, requestReview, update, resolveConflicts, or close;/)
+  assert.throws(() => parseAction({ action: 'comment', repo: 'o/r' }), /action must be one of merge, markReady, convertToDraft, requestReview, update, resolveConflicts, close, or resolveP3;/)
 })
 
 // Update (section 9 of DESIGN.md, Direct actions): an agent session through the launcher, never a gh write of its own. The runner is the fake launch, so no git command runs and no branch is rebased or pushed
@@ -3945,6 +3955,112 @@ test('the post button on a scheduled review in tandem\'s stored report runs the 
   }
 })
 
+// Resolve P3s (section 8 of DESIGN.md, Resolve P3s): an agent session through the launcher, never a gh write of its own. #102 is the viewer's and approved in the fixture; the reviews below, with their bodies, are invented
+
+const p3Head = '59182cb810178c584908c630852a3b9a4005f422'
+const p3Body = [
+  'Reviewed commit: `docs/local-setup` @ `59182cb`',
+  '',
+  '## Summary',
+  '',
+  '- **P3**',
+  '  - Setup guide names a flag twice (docs/setup.md)',
+  '',
+  '## Findings',
+  '',
+  '**[P3] The setup guide names the seed flag twice**',
+  '',
+  'An invented explanation.',
+  '',
+  '**[P3] The invented port check misses the empty case**',
+  '',
+  'Another invented explanation.',
+].join('\n')
+const p3Findings = ['The setup guide names the seed flag twice', 'The invented port check misses the empty case']
+const p3Review = (body: string, over: Record<string, unknown> = {}): Record<string, unknown> =>
+  ({ databaseId: 7102, author: { login: 'sam-tran' }, state: 'APPROVED', submittedAt: '2026-10-26T08:45:10Z', commit: { oid: p3Head }, body, ...over })
+const p3World = (reviews: Record<string, unknown>[], comments: Record<string, unknown>[] = [], extra: Behavior = {}): FakeRunner => ghWorld({
+  ...extra,
+  edit: (node) => {
+    if (node.number !== 102) return
+    node.submittedReviews = { totalCount: reviews.length, nodes: reviews }
+    node.comments = { totalCount: comments.length, nodes: comments }
+  },
+})
+const p3Request = (over: Record<string, unknown> = {}): Record<string, unknown> =>
+  ({ action: 'resolveP3', viewer: scenario.viewer, headSha: p3Head, base: 'main', branch: 'docs/local-setup-p3', findings: p3Findings, ...over })
+
+test('an approved PR of yours whose latest review names P3s offers them, and Resolve P3s starts fix-pr on a new branch with Claude, handing it the findings', async () => {
+  const h = await setup({ config: { ...withClone, agent: { runner: 'codex', claudeModel: 'sonnet' } }, runner: p3World([p3Review(p3Body)]) })
+  try {
+    await filled(h)
+    const row = await rowOf(h, 102) as OpenRow & { p3: { findings: string[], branch: string, base: string, reviewer: string, prompt: string } | null }
+    assert.deepEqual([row.p3?.findings, row.p3?.branch, row.p3?.base, row.p3?.reviewer], [p3Findings, 'docs/local-setup-p3', 'main', 'sam-tran'])
+    // no comment or review body reaches the view: only the findings read from it
+    assert.doesNotMatch(JSON.stringify(row), /An invented explanation/)
+    const started = await act(h, 102, p3Request())
+    assert.equal(started.status, 200, JSON.stringify(started.body))
+    const run = started.body.run as { command: string, args: string[], runner: string, label: string, status: string }
+    assert.deepEqual([started.body.number, started.body.action, started.body.started], [102, 'resolveP3', true])
+    assert.deepEqual([run.command, run.args, run.runner, run.label, run.status], ['fix-pr', ['102', `--head=${p3Head}`, '--new-pr=docs/local-setup-p3', '--new-pr-base=main', '--extra-instructions'], 'claude', 'Resolve P3s', 'running'])
+    const child = h.launch.children[0]!
+    assert.equal(child.request.command, 'claude')
+    assert.match(JSON.parse(child.writes[0]!).message.content as string, new RegExp(`^/fix-pr 102 --head=${p3Head} --new-pr=docs/local-setup-p3 --new-pr-base=main --extra-instructions --emit-json=\\S+$`))
+    const handed = await readFile(join(child.runDir, 'extra-instructions.txt'), 'utf8')
+    assert.match(handed, /^The P3 findings from sam-tran's approving review of #102, https:\/\/github\.com\/octo-example\/orbit\/pull\/102#pullrequestreview-7102:\n\n1\. The setup guide names the seed flag twice\n2\. The invented port check misses the empty case\n$/)
+    // Pit View itself writes nothing to GitHub, and a second start while the run is in flight starts nothing
+    assert.equal(writesOf(h.runner).length, 0)
+    assert.equal((await act(h, 102, p3Request())).status, 409)
+    assert.equal(h.launch.children.length, 1)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('Resolve P3s needs the same-origin Origin header and the token, and starts nothing without either', async () => {
+  const h = await setup({ config: withClone, runner: p3World([p3Review(p3Body)]) })
+  try {
+    await filled(h)
+    const noOrigin = await fetch(`${h.base}/api/prs/102/actions`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Pit-View-Token': h.server.token }, body: JSON.stringify(withRepo(p3Request())) })
+    assert.equal(noOrigin.status, 403)
+    assert.equal((await act(h, 102, p3Request(), { 'X-Pit-View-Token': 'wrong' })).status, 403)
+    assert.equal((await act(h, 102, p3Request(), { Origin: 'https://elsewhere.example' })).status, 403)
+    assert.equal(h.launch.children.length, 0)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('Resolve P3s is bound to the head, base, branch, and findings the confirmation showed, and is refused on a PR that makes no offer', async () => {
+  const h = await setup({ config: withClone, runner: p3World([p3Review(p3Body)]) })
+  try {
+    await filled(h)
+    for (const [over, words] of [
+      [{ findings: ['Something else'] }, /the P3 findings its latest review or comment names have changed/],
+      [{ headSha: 'b'.repeat(40) }, /it has new commits/],
+      [{ branch: 'docs/other-p3' }, /its new branch would now be docs\/local-setup-p3/],
+      [{ base: 'release' }, /the primary branch is now main, not release/],
+    ] as const) {
+      const refused = await act(h, 102, p3Request(over))
+      assert.equal(refused.status, 409, JSON.stringify(over))
+      assert.match(String(refused.body.error), words)
+    }
+    // the viewer's PR with changes requested, and someone else's PR, make no offer
+    assert.equal((await rowOf(h, 101) as OpenRow & { p3?: unknown }).p3, null)
+    const notApproved = await act(h, 101, p3Request())
+    assert.equal(notApproved.status, 422)
+    assert.match(String(notApproved.body.error), /offers no P3s to resolve/)
+    assert.equal((await rowOf(h, 106) as OpenRow & { p3?: unknown }).p3, undefined)
+    assert.equal((await act(h, 106, p3Request())).status, 422)
+    // the request must carry the whole binding
+    assert.equal((await act(h, 102, p3Request({ findings: [] }))).status, 400)
+    assert.equal((await act(h, 102, p3Request({ branch: undefined }))).status, 400)
+    assert.equal(h.launch.children.length, 0)
+  } finally {
+    await h.cleanup()
+  }
+})
+
 // Pit View's own post of a review in tandem's checked report (section 8 of DESIGN.md, Launching runs, Tandem, and section 1's posting rule): a conductor whose check passed on a run that may post hands the report on, as runTandem leaves it (conductor.json, the copy at post/body.md with post-check.json, the post step started with the conductor's note, and a result with no post and no reason), and Pit View posts it once the run settles, whatever runner the consolidator ran on
 const handedRun = async (h: Harness, { report, copy, conductor, result = {} }: { report?: string, copy?: string, conductor?: Record<string, unknown> | null, result?: Record<string, unknown> } = {}): Promise<{ id: number, sha: string, text: string, plan: { posting: boolean, consolidator: { runner: string } } }> => {
   const number = 106
@@ -4177,6 +4293,26 @@ test('a handed-on report whose post never started, as when the server stopped af
     assert.equal(postsOf(h.runner).length, before + 1, 'a recorded outcome is not posted again')
   } finally {
     await h.cleanup()
+  }
+})
+
+test('the PR\'s latest review or comment decides: a later comment with no P3 takes the offer away, and a bare approval leaves it with the comment that named them', async () => {
+  const comment = (body: string, createdAt: string): Record<string, unknown> =>
+    ({ databaseId: 9302, author: { login: 'sam-tran' }, createdAt, url: 'https://github.com/octo-example/orbit/pull/102#issuecomment-9302', body })
+  const later = await setup({ config: withClone, runner: p3World([p3Review(p3Body)], [comment('Thanks, looks good.', '2026-10-26T09:00:00Z')]) })
+  try {
+    await filled(later)
+    assert.equal((await rowOf(later, 102) as OpenRow & { p3?: unknown }).p3, null)
+  } finally {
+    await later.cleanup()
+  }
+  const bare = await setup({ config: withClone, runner: p3World([p3Review('')], [comment(p3Body, '2026-10-26T08:44:00Z')]) })
+  try {
+    await filled(bare)
+    const row = await rowOf(bare, 102) as OpenRow & { p3: { source: string, url: string, findings: string[] } | null }
+    assert.deepEqual([row.p3?.source, row.p3?.url, row.p3?.findings], ['comment', 'https://github.com/octo-example/orbit/pull/102#issuecomment-9302', p3Findings])
+  } finally {
+    await bare.cleanup()
   }
 })
 

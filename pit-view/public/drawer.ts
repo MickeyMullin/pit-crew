@@ -7,8 +7,8 @@
 // Opened from a line of the auto-review log it shows the run that line names, or a note in the card's place while that run is loading, could not be read, or is no longer listed, and a link back to the line (DESIGN.md section 8, Drawer; the sweep drawer's is the same link)
 import type { ClosedRow, LastReadings, OpenRow } from '../src/derive.ts'
 import type { ReportListing } from '../src/reports.ts'
-import { actionBound, actionDoneText, actionOffers, actionRefusalText, actionRequest, closeAsk } from './actionsview.ts'
-import type { ActionConfirmModel, ActionKind, PersonChoice } from './actionsview.ts'
+import { actionBound, actionDoneText, actionOffers, actionRefusalText, actionRequest, closeAsk, p3Ask } from './actionsview.ts'
+import type { ActionConfirmModel, ActionKind, P3Model, PersonChoice } from './actionsview.ts'
 import { postAllowOf, postRequest, refusalText, rereadRequest, retryRequest, startRequest, stopRequest } from './agent.ts'
 import type { AgentCell, FixPromptAsk, PostForm, RunView, StartKind } from './agent.ts'
 import { copyText, tickTimers, timerLine } from './agentcell.ts'
@@ -23,6 +23,7 @@ import type { PostAllow } from './agent.ts'
 import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, LastState, Loadable, ModelsLine, Opener, RecordView, RelevancyModel, RetryOffer, StartConfirmModel, StopModel, StoredAskModel, StoredButtonsModel } from './drawerview.ts'
 import { formatSince } from './format.ts'
 import type { ReportPanel } from './reportpanel.ts'
+import { createP3Dialog } from './promptdialog.ts'
 import { getJson, sendRun } from './runapi.ts'
 import { safeHref } from './safeurl.ts'
 import { keepFocusClear, trackBarHeight } from './sticky.ts'
@@ -95,6 +96,8 @@ const facts = (rows: [string, Node | string][]): HTMLDListElement =>
 
 export const createDrawer = (options: DrawerOptions): Drawer => {
   const { root } = options
+  // the P3 prompt dialog, inside the drawer's element so a press in it is the drawer's own
+  const p3Dialog = createP3Dialog(root, options.say)
 
   let number: number | null = null
   let last: OpenRow | null = null
@@ -400,6 +403,11 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const list = facts([
       ...(picker === null ? [] : [['Reviewer', picker] as [string, Node]]),
       ...(ask.comment === null ? [] : [[ask.comment.label, closeCommentBox(ask.comment)] as [string, Node]]),
+      ...(ask.p3 === null ? [] : [
+        ['New branch', h('code', { class: 'mono' }, ask.p3.branch)] as [string, Node],
+        ['New PR targets', h('code', { class: 'mono' }, ask.p3.base)] as [string, Node],
+        ['P3 findings', h('ol', { class: 'drawer-p3-findings' }, ask.p3.findings.map((finding) => h('li', {}, finding)))] as [string, Node],
+      ]),
       ...(ask.session === null ? [] : [['Runner', ask.session.runner] as [string, string], ['Model', ask.session.model] as [string, string]]),
       ['On GitHub', h('span', { 'data-confirm': 'effect' }, ask.effect)],
     ])
@@ -563,6 +571,10 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (row === undefined) return
     if (action === 'close') {
       const ask = closeAsk(row, options.repo(), options.viewer())
+      if (ask === null) return
+      confirm = ask
+    } else if (action === 'resolveP3') {
+      const ask = p3Ask(row, options.repo(), options.viewer())
       if (ask === null) return
       confirm = ask
     } else confirm = { type: 'action', action, repo: options.repo(), viewer: options.viewer(), reviewer: '', headSha: row.headSha, baseRef: row.baseRef, ...(action === 'requestReview' ? { draft: row.merge.state === 'draft' } : {}) }
@@ -885,15 +897,21 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     },
   })
 
+  // Resolve P3s is offered and confirmed in the P3 findings section, beside the prompt it acts on, so the Actions section leaves it out, and its note after it started shows there too
+  const p3Asked = (model: DrawerModel): boolean => model.actionAsk?.action === 'resolveP3'
+  const p3Note = (): boolean => actionNote.includes(': Resolve P3s session started')
+
   const actionsPart = (model: DrawerModel): Part | null => {
-    if (model.actions.length === 0) return null
+    const offers = model.actions.filter((offer) => offer.action !== 'resolveP3')
+    if (offers.length === 0) return null
+    const ask = p3Asked(model) ? null : model.actionAsk
     return {
       key: 'actions',
-      sig: JSON.stringify([model.actions, model.actionAsk === null ? null : { ...model.actionAsk, reviewer: '', effect: '', comment: model.actionAsk.comment === null ? null : '' }, actionNote, actionFail]),
+      sig: JSON.stringify([offers, ask === null ? null : { ...ask, reviewer: '', effect: '', comment: ask.comment === null ? null : '' }, p3Note() ? '' : actionNote, actionFail]),
       build: () => {
-        if (model.actionAsk !== null) return section('actions', 'Actions', actionConfirmBlock(model.actionAsk))
+        if (ask !== null) return section('actions', 'Actions', actionConfirmBlock(ask))
         return section('actions', 'Actions',
-          h('div', { class: 'drawer-starts' }, model.actions.map((offer) => {
+          h('div', { class: 'drawer-starts' }, offers.map((offer) => {
             // an action that cannot be taken now is shown disabled, with its reason under it, as a start that cannot run is
             const reasonId = `drawer-action-reason-${offer.action}`
             const button = h('button', { type: 'button', class: 'button', disabled: offer.reason !== undefined, 'aria-describedby': offer.reason === undefined ? null : reasonId, 'data-focus-key': `action:${offer.action}` }, offer.text)
@@ -901,8 +919,39 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
             return h('div', { class: 'drawer-start' }, button, offer.reason === undefined ? null : h('p', { id: reasonId, class: 'drawer-reason' }, offer.reason))
           })),
           h('p', { class: 'drawer-reason' }, 'Each one asks for your confirmation first and acts on GitHub under your account.'),
-          actionNote === '' ? null : h('p', { class: 'drawer-reason', role: 'status' }, actionNote),
+          actionNote === '' || p3Note() ? null : h('p', { class: 'drawer-reason', role: 'status' }, actionNote),
           actionFail === '' ? null : h('p', { class: 'confirm-error', role: 'alert' }, actionFail))
+      },
+    }
+  }
+
+  // the P3 findings of an approved PR of the viewer's (section 8 of DESIGN.md, Resolve P3s): whose post names them, the findings, and the two buttons, Show P3 prompt, which opens the dialog and starts nothing, and Resolve P3s in a new PR, whose confirmation shows here
+  const p3Part = (model: DrawerModel, p3: P3Model): Part => {
+    const ask = p3Asked(model) ? model.actionAsk : null
+    return {
+      key: 'p3',
+      sig: JSON.stringify([p3, ask === null ? null : { ...ask, effect: '' }, p3Note() ? actionNote : '']),
+      build: () => {
+        if (ask !== null) return section('p3', 'P3 findings', actionConfirmBlock(ask))
+        const href = safeHref(p3.postUrl)
+        const show = h('button', { type: 'button', class: 'button', 'data-focus-key': 'p3-prompt', 'aria-haspopup': 'dialog' }, 'Show P3 prompt')
+        show.addEventListener('click', () => {
+          if (number !== null) p3Dialog.open(number, p3.prompt)
+        })
+        const resolve = p3.resolve
+        const reasonId = 'drawer-action-reason-resolveP3'
+        const start = resolve === null ? null : h('button', { type: 'button', class: 'button', disabled: resolve.reason !== undefined, 'aria-describedby': resolve.reason === undefined ? null : reasonId, 'data-focus-key': 'action:resolveP3' }, resolve.text)
+        start?.addEventListener('click', () => void askAction('resolveP3'))
+        return section('p3', 'P3 findings',
+          h('p', { class: 'drawer-label' }, p3.line),
+          h('ol', { class: 'drawer-p3-findings' }, p3.findings.map((finding) => h('li', {}, finding))),
+          p3.omitted === null ? null : h('p', { class: 'drawer-reason', 'data-p3-omitted': '' }, p3.omitted),
+          href === null ? null : h('p', { class: 'drawer-reason' }, h('a', { ...newTab, href }, p3.linkText)),
+          h('div', { class: 'drawer-starts' },
+            h('div', { class: 'drawer-start' }, show),
+            start === null ? null : h('div', { class: 'drawer-start' }, start, resolve?.reason === undefined ? null : h('p', { id: reasonId, class: 'drawer-reason' }, resolve.reason))),
+          h('p', { class: 'drawer-reason' }, 'Show P3 prompt only shows a prompt to copy. Resolve P3s in a new PR asks for your confirmation first, then pushes a new branch and opens a PR under your account.'),
+          p3Note() ? h('p', { class: 'drawer-reason', role: 'status' }, actionNote) : null)
       },
     }
   }
@@ -1176,6 +1225,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           h('p', { class: 'drawer-label' }, 'Pushed to ', h('code', { class: 'mono' }, fix.pushed.branch)),
           h('ul', { class: 'drawer-commits' }, fix.pushed.commits.map((commit) => h('li', {},
             h('code', { class: 'mono drawer-commit-sha' }, commit.sha), ' ', h('span', {}, commit.subject))))),
+        fix?.newPr == null ? null : h('p', { class: 'drawer-label', 'data-new-pr': '' }, safeHref(fix.newPr.url) === null
+          ? fix.newPr.text
+          : h('a', { ...newTab, href: safeHref(fix.newPr.url) }, fix.newPr.text)),
         parts.length === 0 ? null : h('dl', { class: 'drawer-facts' }, parts),
         ci?.stale == null ? null : h('p', { class: 'drawer-note', 'data-fix-ci': 'stale' }, ci.stale),
         fix?.worktree == null ? null : h('p', { class: 'drawer-notice' }, fix.worktree),
@@ -1361,6 +1413,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     else items.push(closedPart(model.closed))
     const actions = actionsPart(model)
     if (actions !== null) items.push(actions)
+    if (model.p3 !== null) items.push(p3Part(model, model.p3))
+    else p3Dialog.close()
     if (model.asked !== null) items.push(askedNote(model.asked))
     if (model.card === 'queued') items.push(queuedCard(model, row))
     else if (model.card === 'running') items.push(runningCard(model, row))
@@ -1539,6 +1593,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const named = show === undefined ? undefined : goneRow(n, show.title, `https://github.com/${options.repo()}/pull/${n}`)
     const row = live ?? (shut === undefined ? named : closedDrawerRow(shut, null))
     if (row === undefined) return
+    p3Dialog.close()
     opener = from
     shown = show?.runId ?? null
     back = show?.back ?? null
@@ -1585,6 +1640,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const close = (): void => {
     const n = number
     if (n === null) return
+    p3Dialog.close()
     number = null
     last = null
     closed = null
@@ -1619,6 +1675,11 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     number: () => number,
     form: () => number === null ? null : closed !== null ? 'closed' : options.rowOf(number) === undefined ? 'gone' : 'open',
     escape: () => {
+      // the prompt dialog is topmost while it is open
+      if (p3Dialog.isOpen()) {
+        p3Dialog.close()
+        return true
+      }
       const target = escapeTarget({ report: options.reports.isOpen(), confirm: confirm !== null, busy, drawer: number !== null })
       if (target === 'report') options.reports.close()
       else if (target === 'confirm') cancelConfirm()

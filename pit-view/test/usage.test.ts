@@ -1,5 +1,5 @@
 // test/usage.test.ts
-// the usage meters (section 18 of DESIGN.md): meterOf's percent, pace, projection, and tone; each source's reader against a fixture of its real shape, with invented numbers; the store's one row per change; a source that is missing; and GET /api/usage on a started server
+// the usage meters (section 19 of DESIGN.md): meterOf's percent, pace, projection, and tone; each source's reader against a fixture of its real shape, with invented numbers; the store's one row per change; a source that is missing; and GET /api/usage on a started server
 import assert from 'node:assert/strict'
 import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'

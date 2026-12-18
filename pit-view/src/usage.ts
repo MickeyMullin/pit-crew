@@ -1,5 +1,5 @@
 // src/usage.ts
-// the usage meters (section 18 of DESIGN.md): how much of each AI subscription's windows is used, read from where each provider already reports it, kept in the work store one row per change, and turned into meters by one pure function, meterOf, which the page's strip and (later) the work queue's usage guard both use
+// the usage meters (section 19 of DESIGN.md): how much of each AI subscription's windows is used, read from where each provider already reports it, kept in the work store one row per change, and turned into meters by one pure function, meterOf, which the page's strip and (later) the work queue's usage guard both use
 import type { Dirent } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'

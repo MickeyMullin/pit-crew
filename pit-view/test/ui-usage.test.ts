@@ -1,5 +1,5 @@
 // test/ui-usage.test.ts
-// the usage strip (public/usage.ts, section 18 of DESIGN.md): the words beside each bar, the pace tick on the weekly bar alone, a bar that never empties or overflows, a provider that is unavailable, and the strip on both pages
+// the usage strip (public/usage.ts, section 19 of DESIGN.md): the words beside each bar, the pace tick on the weekly bar alone, a bar that never empties or overflows, a provider that is unavailable, and the strip on every page
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'

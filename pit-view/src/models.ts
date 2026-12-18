@@ -62,7 +62,7 @@ const labelPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
 // the fields an entry and the models setting hold; anything else is dropped on a read and on a save
 const entryFields = ['id', 'runner', 'provider', 'model'] as const
-const modelsKeys = ['registry', 'fallback', 'slots'] as const
+const modelsKeys = ['registry', 'fallback', 'slots', 'decision'] as const
 
 // a key that looks like a credential: matched after lowercasing it and removing every character that is not a letter or a digit, so apiKey, api_key, API-KEY, x-api-key, client_secret, accessToken, and pass_word are all caught. A save that carries one anywhere in the models value is refused by path and key, so the owner learns why, and it is never stored
 const credentialName = /key|secret|token|password|passwd|authorization|bearer|credential|cookie|session/
@@ -140,6 +140,9 @@ export const projectModels = (raw: unknown): Record<string, unknown> => {
   }
   const fallback = own(raw, 'fallback')
   if (isText(fallback)) projected.fallback = fallback
+  // the decision model (section 18 of DESIGN.md): an OpenRouter Decisions API slug, not a registry id, since it runs under no runner; absent or empty means none
+  const decision = own(raw, 'decision')
+  if (isText(decision)) projected.decision = decision
   const slots = own(raw, 'slots')
   if (isObject(slots)) {
     const kept: Record<string, unknown> = {}
@@ -176,6 +179,11 @@ const credentialProblem = (raw: unknown): string | null => {
 // the first value of the wrong shape in a known part of the setting, as its path, or null: fallback must be a string, slots an object, each slot a string id (or a pair of two string ids for review and autoReviewHuman), each of at most 200 characters. An unknown key is dropped by projectModels without a refusal
 const shapeProblem = (raw: Record<string, unknown>): string | null => {
   if (raw.fallback !== undefined && !isText(raw.fallback)) return 'models.fallback must be a model id, a string of at most 200 characters'
+  if (raw.decision !== undefined) {
+    if (typeof raw.decision !== 'string') return 'models.decision must be an OpenRouter Decisions model slug such as vendor/model-name, or empty for none'
+    const slug = raw.decision === '' ? null : slugProblem(raw.decision)
+    if (slug !== null) return `models.decision: ${slug}`
+  }
   if (raw.slots === undefined) return null
   if (!isObject(raw.slots)) return 'models.slots must be an object with the slot names review, stack, sweep, autoReviewHuman, autoReviewBot, and consolidator'
   for (const slot of slotNames) {

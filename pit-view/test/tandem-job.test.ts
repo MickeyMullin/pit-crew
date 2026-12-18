@@ -9,6 +9,8 @@ import { handedNote, readCheckedCopy, runTandem, systemTandemFs } from '../src/t
 import * as tandemModule from '../src/tandem.ts'
 import type { ChildLaunch, TandemFs, TandemPlan } from '../src/tandem.ts'
 import type { Child, ChildExit } from '../src/conductor.ts'
+import { makeDecider, stallQuestion } from '../src/decisions.ts'
+import type { AskResult, DecisionRecord, DecisionSettings } from '../src/decisions.ts'
 import { fakeTime, tempDir } from './helpers.ts'
 
 const minute = 60_000
@@ -1056,4 +1058,100 @@ test('a Stop that arrives while a status check is still making its folder spawns
   } finally {
     await w.cleanup()
   }
+})
+
+// the decision model at the stall check (section 18 of DESIGN.md): a gate whose model answers what it is told, recording every question and every line it logs
+const deciding = (settings: Partial<DecisionSettings>, answer: AskResult) => {
+  const asked: { model: string, state: string, question: unknown }[] = []
+  const records: DecisionRecord[] = []
+  const lines: string[] = []
+  const decide = makeDecider({
+    settings: { model: 'invented/decider', confidence: 0.85, shadow: true, ...settings },
+    ask: async (model, state, question) => {
+      asked.push({ model, state, question })
+      return answer
+    },
+    record: (entry) => {
+      records.push(entry)
+    },
+    clock: { now: () => Date.parse('2026-12-01T10:00:00Z') },
+    log: (line) => lines.push(line),
+  })
+  return { decide, asked, records, lines }
+}
+const quietReviewer: Behavior = { exitAfterMs: 9 * minute, grows: false, files: { 'draft.md': draftText([]) } }
+
+test('in shadow mode the stall check still runs, its answer alone is acted on, and the decision model\'s disagreeing answer is recorded and logged', async () => {
+  const d = deciding({ shadow: true }, { ok: true, answer: 'stuck', confidence: 0.99 })
+  const w = await world(healthy({ 'Reviewer 2': quietReviewer }))
+  try {
+    const end = await w.settle(runTandem(w.plan, { ...w.deps, decide: d.decide }))
+    assert.equal(end.status, 'done')
+    // the status check said working, so Reviewer 2 was left to finish and never retried, whatever the decision model said
+    assert.equal(w.spawned.filter((child) => child.role === 'statusCheck').length, 1)
+    assert.deepEqual(w.spawned.map((child) => child.label).filter((label) => label.startsWith('Reviewer')), ['Reviewer 1', 'Reviewer 2'])
+    const notes = (await w.events()).filter((event) => event.step === 'review').map((event) => event.note)
+    assert.ok(notes.includes('Reviewer 2 stalled; status check: working: reading the diff'), notes.join(' | '))
+    assert.equal(d.asked.length, 1)
+    assert.equal(d.asked[0]?.model, 'invented/decider')
+    assert.deepEqual(d.asked[0]?.question, stallQuestion)
+    assert.equal(d.records.length, 1)
+    assert.deepEqual({ ...d.records[0], at: undefined }, { at: undefined, point: 'stallCheck', subject: 'octo-example/orbit#101 Reviewer 2', model: 'invented/decider', mode: 'shadow', modelAnswer: 'stuck', modelConfidence: 0.99, modelError: null, existingAnswer: 'working', used: 'existing', answer: 'working', agreed: false })
+    assert.equal(d.lines.length, 1)
+    assert.match(d.lines[0] ?? '', /stall check of octo-example\/orbit#101 Reviewer 2: the decision model said stuck \(0\.99\), the existing check said working; the existing answer stands/)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('with shadow off, a confident decision model answers the stall check and no status check is spawned', async () => {
+  const d = deciding({ shadow: false }, { ok: true, answer: 'stuck', confidence: 0.92 })
+  const w = await world(healthy({ 'Reviewer 2': quietReviewer }))
+  try {
+    await w.settle(runTandem(w.plan, { ...w.deps, decide: d.decide }))
+    assert.equal(w.spawned.filter((child) => child.role === 'statusCheck').length, 0)
+    const notes = (await w.events()).filter((event) => event.step === 'review').map((event) => event.note)
+    assert.ok(notes.includes('Reviewer 2 stalled; status check: stuck: the decision model\'s answer, at confidence 0.92'), notes.join(' | '))
+    // stuck ends the attempt as stalled, so the reviewer is retried on the pinned fallback
+    assert.ok(w.spawned.some((child) => child.label === 'Reviewer 2 fallback'))
+    assert.equal(d.records[0]?.used, 'model')
+    assert.equal(d.records[0]?.existingAnswer, null)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('with shadow off, an unconfident decision model answer falls through to the status check, whose answer is used', async () => {
+  const d = deciding({ shadow: false, confidence: 0.85 }, { ok: true, answer: 'stuck', confidence: 0.84 })
+  const w = await world(healthy({ 'Reviewer 2': quietReviewer }))
+  try {
+    await w.settle(runTandem(w.plan, { ...w.deps, decide: d.decide }))
+    assert.equal(w.spawned.filter((child) => child.role === 'statusCheck').length, 1)
+    const notes = (await w.events()).filter((event) => event.step === 'review').map((event) => event.note)
+    assert.ok(notes.includes('Reviewer 2 stalled; status check: working: reading the diff'), notes.join(' | '))
+    assert.equal(w.spawned.some((child) => child.label === 'Reviewer 2 fallback'), false)
+    assert.equal(d.records[0]?.used, 'existing')
+    assert.equal(d.records[0]?.agreed, false)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('with no decision model set, the gate leaves the stall check exactly as it was: the same children, notes, and log, and nothing asked or recorded', async () => {
+  const outcome = async (decide: boolean) => {
+    const d = deciding({ model: null }, { ok: true, answer: 'stuck', confidence: 1 })
+    const w = await world(healthy({ 'Reviewer 2': quietReviewer }))
+    try {
+      const end = await w.settle(runTandem(w.plan, decide ? { ...w.deps, decide: d.decide } : w.deps))
+      return { end, children: w.spawned.map((child) => [child.label, child.dir, child.stdin]), notes: (await w.events()).map((event) => [event.step, event.state, event.note]), logged: w.logged, asked: d.asked.length, records: d.records.length, lines: d.lines.length }
+    } finally {
+      await w.cleanup()
+    }
+  }
+  const before = await outcome(false)
+  const gated = await outcome(true)
+  const strip = (value: unknown): string => JSON.stringify(value).replace(/\/[^"]*?\/runs\/42/g, '<run>')
+  assert.equal(strip(gated), strip(before))
+  assert.equal(gated.asked, 0)
+  assert.equal(gated.records, 0)
 })

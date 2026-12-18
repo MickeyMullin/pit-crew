@@ -24,9 +24,14 @@ import { parseVerdict, prReportName, reportHash } from './reports.ts'
 import type { ReportInfo } from './reports.ts'
 import { conductorSettingsOf, handedNote } from './tandem.ts'
 import type { ConductorRecord, ConsolidationRecord, Reuse, TandemPlan } from './tandem.ts'
+import { decisionPlanOf } from './decisionlog.ts'
+import type { Check } from './decisionlog.ts'
+import type { Decider } from './decisions.ts'
+import { asksEndOfRun, decideEndOfRun } from './endofrun.ts'
 import { tandemPlan } from './tandemplan.ts'
 import type { PlanEntry } from './tandemplan.ts'
 import { iso } from './time.ts'
+import { resolveP3Label } from './p3.ts'
 
 // starts, watches and stops review sessions (section 8 of DESIGN.md, Launching runs). It needs
 // no page: phase 4's scheduler calls start the same way the HTTP endpoint does
@@ -130,6 +135,8 @@ export type FixSkipped = { source: 'remote' | 'local', id: string, priority: Fix
 export type FixCheck = { name: string, result: CheckResult }
 export type FixCommit = { sha: string, subject: string }
 export type Pushed = { branch: string, head: string, commits: FixCommit[] }
+// a Resolve P3s session's new PR (section 8 of DESIGN.md, Resolve P3s): the branch it pushes, the primary branch the new PR targets, and that PR once it is open, null until then
+export type NewPr = { branch: string, base: string, opened: { number: number, url: string } | null }
 
 export type FixResult = {
   schema: 'pit-crew/fix-result@1'
@@ -146,6 +153,8 @@ export type FixResult = {
   checks: FixCheck[]
   pushed: Pushed | null
   notPushedReason: NotPushedReason | null
+  // set by a run with --new-pr alone, which pushes a new branch and opens a PR from it in place of pushing to the PR's own branch; a result that lacks it, or a run without the flag, has null
+  newPr?: NewPr | null
   worktree: string | null
   report: string | null
   question: string | null
@@ -381,6 +390,14 @@ const checkPushed = (pushed: unknown): void => {
   'pushed must be null or { branch, head, commits: [{ sha, subject }] } with full SHAs and at least one commit')
 }
 
+const checkNewPr = (newPr: unknown): void => {
+  if (newPr === null) return
+  const opened = isObject(newPr) ? newPr.opened : undefined
+  check(isObject(newPr) && typeof newPr.branch === 'string' && newPr.branch !== '' && typeof newPr.base === 'string' && newPr.base !== '' &&
+    (opened === null || (isObject(opened) && isPositiveInteger(opened.number) && isHttpUrl(opened.url))),
+  'newPr must be null or { branch, base, opened: null or { number, url } } with an absolute http or https url')
+}
+
 const checkFix = (value: Record<string, unknown>): void => {
   for (const field of fixFields) check(field in value, `${field} is missing`)
   check(value.command === 'fix-pr', 'command must be fix-pr')
@@ -400,6 +417,7 @@ const checkFix = (value: Record<string, unknown>): void => {
   check(Array.isArray(value.checks) && value.checks.every((entry) =>
     isObject(entry) && typeof entry.name === 'string' && ['passed', 'failed', 'notRun'].includes(entry.result as string)), 'checks must be a list of { name, result: passed, failed or notRun }')
   checkPushed(value.pushed)
+  if ('newPr' in value) checkNewPr(value.newPr)
   check(oneOfOrNull(value.notPushedReason, notPushedReasons), 'notPushedReason must be nothingToFix, awaitingAnswer, checksFailed, checksNotRun, pushFailed or null')
   check(value.pushed === null || value.notPushedReason === null, 'notPushedReason must be null when pushed')
   check(isStringOrNull(value.worktree), 'worktree must be a path or null')
@@ -548,7 +566,14 @@ export const fixMismatch = (result: FixResult): string | null => {
   if (result.report !== null && (file === null || baseName(result.report) !== file)) {
     return `report ${result.report} is not ${file ?? 'FIX-<n>.md'} for the run's target`
   }
-  if (result.pushed !== null && result.pushed.branch !== result.target?.branch) {
+  const newPr = result.newPr ?? null
+  // a Resolve P3s session pushes its new branch, never the PR's own, and opens its PR only after that push lands
+  if (newPr !== null) {
+    if (newPr.branch === result.target?.branch) return `newPr.branch ${newPr.branch} is the PR's own branch`
+    if (result.pushed !== null && result.pushed.branch !== newPr.branch) return `pushed.branch ${result.pushed.branch} is not the new branch ${newPr.branch}`
+    if (newPr.opened !== null && result.pushed === null) return 'newPr.opened is set but nothing was pushed'
+    if (result.status === 'done' && result.pushed !== null && newPr.opened === null) return 'a done new-PR fix pushed its branch but opened no PR'
+  } else if (result.pushed !== null && result.pushed.branch !== result.target?.branch) {
     return `pushed.branch ${result.pushed.branch} is not the target branch ${result.target?.branch ?? '(none)'}`
   }
   // a done fix says what it pushed or why it did not (its report is checked as every run's is)
@@ -1174,7 +1199,7 @@ export const specialHeading = 'Special instructions:'
 
 // what extra-instructions.txt holds, without its final line break: a review's labeled sections, or a Fix session's relevancy prompt as it is, which fix-pr reads as one prompt
 export const extraInstructionsText = (extra: ExtraInstructions): string => {
-  if (extra.source === 'relevancy') return extra.text
+  if (extra.source === 'relevancy' || extra.source === 'p3') return extra.text
   return [
     ...(extra.standing === null ? [] : [`${standingHeading}\n${extra.standing}`]),
     ...(extra.special === null ? [] : [`${specialHeading}\n${extra.special}`]),
@@ -1536,6 +1561,8 @@ export type FixSummary = {
   // the head as a full SHA; each commit's SHA short, as the report writes it
   pushed: { branch: string, head: string, count: number, commits: FixCommit[] } | null
   notPushedReason: NotPushedReason | null
+  // a Resolve P3s session's new branch, its base, and the PR it opened; null or absent for any other fix
+  newPr?: NewPr | null
   checks: FixCheck[]
   worktree: string | null
   report: string | null
@@ -1688,7 +1715,9 @@ const notPushedTexts: Readonly<Record<NotPushedReason, string>> = {
 }
 
 // a CI fix reads as a fix does: what it pushed, or why it pushed nothing
-const fixText = (result: Pick<FixResult, 'pushed' | 'notPushedReason'>): string => {
+const fixText = (result: Pick<FixResult, 'pushed' | 'notPushedReason'> & { newPr?: FixResult['newPr'] }): string => {
+  const opened = result.newPr?.opened ?? null
+  if (result.pushed !== null && opened !== null) return `Fixed · opened #${opened.number}`
   if (result.pushed !== null) return `Fixed · pushed ${plural(result.pushed.commits.length, 'commit')}`
   return result.notPushedReason === null ? 'Done' : notPushedTexts[result.notPushedReason]
 }
@@ -1758,6 +1787,7 @@ const fixSummary = (result: FixResult): FixSummary => ({
     commits: result.pushed.commits.map((commit) => ({ sha: commit.sha.slice(0, 7), subject: commit.subject })),
   },
   notPushedReason: result.notPushedReason,
+  ...result.newPr == null ? {} : { newPr: result.newPr },
   checks: result.checks,
   worktree: result.worktree,
   // only FIX-<n>.md, so the drawer never opens another report from a fix run
@@ -3306,6 +3336,22 @@ export const updateRequest = (repo: string, number: number, headSha: string, act
   repo, number, command: 'update-pr', args: [String(number), `--head=${headSha}`], label: updateLabels[action], runner: 'claude',
 })
 
+// the flag that makes a Fix session a Resolve P3s session (section 8 of DESIGN.md, Resolve P3s): fix-pr pushes the named new branch and opens a PR from it to the primary branch, in place of pushing to the PR's own branch
+export const newPrFlag = '--new-pr'
+
+// the new branch a run's arguments name, or null for a run without the flag
+export const newPrBranchOf = (args: readonly string[]): string | null => {
+  const arg = args.find((value) => value.startsWith(`${newPrFlag}=`))
+  return arg === undefined ? null : arg.slice(newPrFlag.length + 1)
+}
+
+// the flag that pins the branch a Resolve P3s session's new PR targets to the primary branch the confirmation displayed
+export const newPrBaseFlag = '--new-pr-base'
+
+// a Resolve P3s session: fix-pr on Claude, pinned with --head to the full head SHA and with --new-pr-base to the primary branch the confirmation displayed, so it stops rather than act on a newer head or open its PR against another branch, on a new branch, with the P3 findings as the requests its extra-instructions.txt holds
+export const resolveP3Request = (repo: string, number: number, headSha: string, base: string, branch: string, requests: string): StartRequest =>
+  withExtraInstructions({ repo, number, command: 'fix-pr', args: [String(number), `--head=${headSha}`, `${newPrFlag}=${branch}`, `${newPrBaseFlag}=${base}`], label: resolveP3Label, runner: 'claude' }, { source: 'p3', text: requests })
+
 // a map of what holds a slot that tells whoever owns it each time an entry is taken or released, so no path can change the cap's accounting silently
 class Moving<V> extends Map<number, V> {
   readonly #moved: () => void
@@ -3441,6 +3487,10 @@ export type LauncherOptions<T extends Session = Run> = {
   log?: (line: string) => void
   // the file Pit View's OpenRouter key is in (section 8 of DESIGN.md, The OpenRouter key); only read, to warn when it differs from the profile's copy and to take the key out of a stderr tail
   openRouterKeyFile?: string
+  // the decision model's gate as the settings stand now (section 18 of DESIGN.md), asked at the end of every run that ended with a result; undefined, or left out, while no decision model is set, and the run is judged exactly as before
+  decide?: () => Decider | undefined
+  // the Haiku check for the end-of-run decision point (src/decisioncheck.ts); answers nothing when left out
+  decisionCheck?: Check
   // the Claude commands not installed now, read again at every call (src/commands.ts); none when left out
   missingCommands?: () => MissingCommands
   // an earlier run's session file, where it is and how many bytes it holds, or null when it cannot be found (src/sessionfiles.ts). None is ever found when left out, so a launcher a test makes never reads a real session
@@ -4087,7 +4137,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
     const lastEvent = await hermesTail(entry, parsed, secrets)
     await clearLogs(entry, secrets)
-    const judgement = judge({
+    const judgeInput: JudgeInput = {
       stopped: entry.stopping,
       restarted,
       exit,
@@ -4098,7 +4148,20 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       mayPost: started?.command !== undefined && started.args !== undefined && mayPost(started.command, started.args),
       unattended: started?.origin === 'auto' && started.args !== undefined && isTandemRun(started.args),
       lastEvent,
-    })
+    }
+    let judgement = judge(judgeInput)
+    // the end-of-run decision point (section 18 of DESIGN.md): with a decision model set, a run judged done or needsInput from its result goes through the gate on the end of its output, after its logs are cleared of every key. In shadow both the decision model and the Haiku check answer and Haiku's answer is used; with shadow off a confident model answer is used and an unconfident or failed one falls through to the Haiku check. A gate that fails leaves the judgement as it was
+    const decide = asksEndOfRun(judgement) ? options.decide?.() : undefined
+    if (decide !== undefined) {
+      const tail = ((await ownText(join(entry.dir, 'stream.jsonl'))) ?? '').slice(-3000) + ((await ownText(join(entry.dir, 'stderr.log'))) ?? '').slice(-1000)
+      const subject = `${started?.repo ?? entry.row.repo}${started?.number === undefined ? '' : `#${started.number}`} ${started?.command ?? entry.row.command} ${noun} ${entry.id}`
+      const judged = judgement
+      const check: Check = options.decisionCheck ?? (async () => null)
+      judgement = await decideEndOfRun({ decide, check, subject, tail, judgement: judged, rejudge: (value) => judge({ ...judgeInput, parsed: { ok: true, value } }) }).catch((error: unknown) => {
+        log(`${noun} ${entry.id}: the decision model's end-of-run check failed, so its judgement stands: ${messageOf(error)}`)
+        return judged
+      })
+    }
     // a review in tandem records each role as it ended, on its row and in request.json
     const conducted = store.schema === null && store.recordsModels && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args) ? await conductedModels(entry) : null
     if (conducted !== null) {
@@ -4482,7 +4545,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     ]
     // the pre-post scan looks for every registry name, the agent settings' models, and every model this run may start, the fallback included
     const names = scanRegistry(resolved, config.agent, { roles: [...roles, ...plan.reviewers.flatMap((reviewer) => reviewer.fallback === null ? [] : [roleOf(reviewer.fallback, 'reviewer', reviewer.slot)])] })
-    return { plan: { ...plan, names }, models: { roles, degraded: false } }
+    // the decision model the stall check asks first (section 18 of DESIGN.md): in the plan only when one is set, as the paths to the key and the work store and never the key itself
+    const decision = decisionPlanOf(config, options.openRouterKeyFile, options.stateDir)
+    return { plan: { ...plan, names, ...(decision === null ? {} : { decision }) }, models: { roles, degraded: false } }
   }
 
   // a review in tandem's models as it ended, from the conductor's record: each role's every attempt with its outcome, and whether the review ended degraded; null when the conductor left no record it can read. A Hermes child's files are cleared of every key first, as a single Hermes run's are
