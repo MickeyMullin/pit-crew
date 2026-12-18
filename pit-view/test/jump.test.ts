@@ -13,7 +13,7 @@ import { agentCell, createLauncher, createReviewLine, createSweepLauncher, Launc
 import type { StartRequest } from '../src/launcher.ts'
 import { createSweepMemory, sweepRequest, sweepsView } from '../src/sweeps.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { fakeLaunch, fixtureRunner, fakeTime, openPage1, openPage2, quiet, tempDir, waitFor } from './helpers.ts'
+import { conductorCall, fakeLaunch, fixtureRunner, fakeTime, openPage1, openPage2, quiet, tempDir, waitFor } from './helpers.ts'
 
 // Start immediately (jump queue): section 8 of DESIGN.md, Launching runs, Review cap, Start immediately, and section 10, Scheduler, Past the cap
 
@@ -72,11 +72,15 @@ const harness = async (config: Partial<Config> = {}) => {
 
 type Harness = Awaited<ReturnType<typeof harness>>
 
+// a review in tandem pins the PR's head, which the server's start passes as head
 const review = (number: number, patch: Partial<StartRequest> = {}): StartRequest =>
-  ({ repo: scenario.repo, number, command: 'review-pr', args: [String(number)], label: 'Review', ...patch })
+  ({ repo: scenario.repo, number, command: 'review-pr', args: [String(number)], label: 'Review', ...(patch.args?.includes('--tandem') === true ? { head: 'f00dfacecafebeefdeadbeef0123456789abcdef' } : {}), ...patch })
 
 // what the runner was asked, in the order the processes started: a review's PR number, or sweep
 const startOrder = (h: Harness): (number | 'sweep')[] => h.launch.children.map((child) => {
+  // a review in tandem's process is the conductor, and its plan names the PR
+  const tandem = conductorCall(child.request)
+  if (tandem !== null) return tandem.plan.number
   const text = child.writes[0] ?? ''
   if (text.includes('/review-dependabot-sweep ')) return 'sweep'
   return Number(/\/review-(?:pr|stack) (\d+) /.exec(text)?.[1])

@@ -3,7 +3,7 @@
 import { join } from 'node:path'
 
 // the commands a Claude run of Pit View's is told with a leading slash; nothing else is checked, so a command nobody listed is never refused here
-export const claudeCommands: readonly string[] = ['review-pr', 'review-stack', 'review-dependabot', 'review-dependabot-sweep', 'relevancy-pr', 'fix-pr', 'update-pr']
+export const claudeCommands: readonly string[] = ['review-pr', 'review-stack', 'review-dependabot', 'review-dependabot-sweep', 'relevancy-pr', 'fix-pr', 'fix-ci', 'update-pr']
 
 // the file Claude reads a command from; the child's HOME is the owner's, and no CLAUDE_CONFIG_DIR reaches it, so this is the only place it looks
 export const claudeCommandFile = (home: string, command: string): string => join(home, '.claude', 'commands', `${command}.md`)

@@ -381,8 +381,9 @@ test('DESIGN.md, the README, and the Settings line name the default days the ser
   assert.ok(design.includes('Opened from a sweep line in the auto-review log (section 8, Drawer, Opened from the auto-review log), it shows first in its body, before the Start section, a link'))
   assert.ok(!design.includes('Only the Agent drawer has the link'))
   assert.ok(readme.includes('An Agent drawer or a sweep drawer opened from the log has a "Back to the auto-review log" link'))
-  assert.ok(design.includes('names the pair only when the record holds both roles'))
-  assert.ok(design.includes('the test of the pair sets its record up by hand'))
+  // a review in tandem's record holds every part, so its log line names each
+  assert.ok(design.includes('A review in tandem\'s record holds every part (section 8, Recording the models), so its line names each by its part'))
+  assert.ok(!design.includes('The scheduler starts no tandem run today'))
   assert.ok(readme.includes(`keeps ${autoReviewLogDays} days by default`))
   assert.ok(readme.includes('`autoReviewLogDays` (a whole number from 1 to 365)'))
   const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8')

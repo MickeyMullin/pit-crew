@@ -81,6 +81,8 @@ export const runLinkKey = (run: { number: number }): string => `auto-pr:${run.nu
 export type PopoverModel = {
   // the indicator's words, which the robot button shows only as its name and tooltip
   now: { text: string, tone: 'normal' | 'warn' }
+  // how many auto-reviews have started today, and how many run now
+  today: string
   ticks: TickLine[]
   runs: RunLink[]
   sweeps: string[]
@@ -97,6 +99,12 @@ const holdWords: Readonly<Record<NonNullable<AutoReviewView['sweepHold']>, strin
   failedTwice: 'Scheduled sweeps are paused: two failed in a row.',
 }
 
+// the popover's count line: the auto-reviews (runs and scheduled sweeps) started on today's local day, the ones still running included, then those running now. The two counts are stated apart, since a run started before midnight runs now without having started today
+export const todayLine = (auto: Pick<AutoReviewView, 'startedToday' | 'running'>): string => {
+  const started = auto.startedToday === 0 ? 'No auto-reviews started today' : `${auto.startedToday} ${auto.startedToday === 1 ? 'auto-review' : 'auto-reviews'} started today`
+  return auto.running > 0 ? `${started} · ${auto.running} running now` : started
+}
+
 // ticks arrive newest first; the popover shows ten
 export const popoverModel = (auto: AutoReviewView, ticks: readonly Tick[], rows: readonly RowLike[], sweeps: readonly SweepLike[], reading: Reading): PopoverModel => {
   const live = (state: 'running' | 'queued'): RunLink[] => rows
@@ -107,6 +115,7 @@ export const popoverModel = (auto: AutoReviewView, ticks: readonly Tick[], rows:
   const words = indicatorWords(auto, reading)
   return {
     now: words === null ? { text: '', tone: 'normal' } : { text: words.body, tone: words.tone },
+    today: todayLine(auto),
     ticks: ticks.slice(0, 10).map((tick) => tickLine(tick, reading)),
     runs: [...live('running'), ...live('queued')],
     sweeps: [...sweepLine('running'), ...sweepLine('queued')],

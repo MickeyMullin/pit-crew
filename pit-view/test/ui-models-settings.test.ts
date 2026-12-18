@@ -32,6 +32,7 @@ test('the page keeps a copy of the built-in table and the defaults, and a test k
   assert.equal(builtInSlotDefaults.stack, resolved.slots.stack.id)
   assert.equal(builtInSlotDefaults.sweep, resolved.slots.sweep.id)
   assert.equal(builtInSlotDefaults.autoReviewBot, resolved.slots.autoReviewBot.id)
+  assert.equal(builtInSlotDefaults.consolidator, resolved.slots.consolidator.id)
 })
 
 test('the empty setting shows the built-in models: every built-in row read-only, nothing set, and nothing to save', () => {
@@ -42,7 +43,7 @@ test('the empty setting shows the built-in models: every built-in row read-only,
   assert.deepEqual(slotControls.map((one) => [one.field, one.defaultId]), [
     ['models.slots.review.0', 'sonnet'], ['models.slots.review.1', 'gpt-6.1-terra'],
     ['models.slots.autoReviewHuman.0', 'sonnet'], ['models.slots.autoReviewHuman.1', 'gpt-6.1-terra'],
-    ['models.slots.stack', 'sonnet'], ['models.slots.sweep', 'sonnet'], ['models.slots.autoReviewBot', 'sonnet'],
+    ['models.slots.stack', 'sonnet'], ['models.slots.sweep', 'sonnet'], ['models.slots.autoReviewBot', 'sonnet'], ['models.slots.consolidator', 'sonnet'],
   ])
   assert.equal(modelsSetting(form), undefined)
   const saved = defaultConfig()
@@ -266,14 +267,17 @@ test('warnings go beside the control they describe, and the rest stay at the top
 
 test('the card has labeled controls for the pinned fallback and every slot, in the words the page already uses', () => {
   assert.deepEqual(slotControls.map((one) => one.label), [
-    'Review, primary', 'Review, secondary', 'Auto-review of people, primary', 'Auto-review of people, secondary', 'Stack review', 'Dependabot sweep', 'Auto-review of bots',
+    'Review, primary', 'Review, secondary', 'Auto-review of people, primary', 'Auto-review of people, secondary', 'Stack review', 'Dependabot sweep', 'Auto-review of bots', 'Tandem consolidator',
   ])
 })
 
-test('the page has the Models card with a registry table, a fallback choice, and slot controls, and no JSON text area or editor', async () => {
+// the Models pane's markup, from its opening tag to the next pane
+const modelsPane = (html: string): string => html.slice(html.indexOf('<section id="pane-models"'), html.indexOf('<section id="pane-auto-review"'))
+
+test('the page has the Models pane with a registry table, a fallback choice, and slot controls, and no JSON text area or editor', async () => {
   const html = await publicFile('settings.html')
-  const card = html.slice(html.indexOf('<section id="models"'), html.indexOf('</section>', html.indexOf('<section id="models"')))
-  assert.match(card, /<section id="models" class="card settings-card" aria-labelledby="models-heading">/)
+  const card = modelsPane(html)
+  assert.match(card, /<section id="pane-models" class="pane" data-pane="models" aria-labelledby="pane-models-heading">/)
   assert.match(card, /id="models-registry"/)
   assert.match(card, /id="add-model"/)
   assert.match(card, /id="f-models-registry-error" class="field-error" hidden/)
@@ -288,19 +292,27 @@ test('the page has the Models card with a registry table, a fallback choice, and
   assert.doesNotMatch(source, /fieldId\('models'\)|parseModels|JSON\.parse/)
 })
 
-test('the hint says which starts read a slot and which read none yet, the auto-review pair check, and the posted-text name check, briefly', async () => {
+// a paragraph's words by its id, tags dropped
+const paragraph = (html: string, id: string): string => html.slice(html.indexOf(`id="${id}"`), html.indexOf('</p>', html.indexOf(`id="${id}"`))).replace(/<[^>]+>/g, '')
+
+test('the hint says which starts read a slot and which read none yet, and the auto-review pair check; the posted-text name check has a line of its own, under How a model is chosen', async () => {
   const html = await publicFile('settings.html')
-  const hint = html.slice(html.indexOf('id="models-hint"'), html.indexOf('</p>', html.indexOf('id="models-hint"'))).replace(/<[^>]+>/g, '')
+  const hint = paragraph(html, 'models-hint')
   assert.doesNotMatch(hint, /no start passes these models yet/i)
   assert.match(hint, /every other start takes no model from a slot\./)
   assert.doesNotMatch(hint, /read no slot yet/)
-  assert.match(hint, /names any model here, in the built-in table, or in the fallbacks/)
-  assert.match(hint, /auto-review of people pair, which must have a primary on Claude and two different models/)
-  assert.match(hint, /the Post it offer and the post of a stored report/)
-  assert.match(hint, /governed by the review prompt/)
-  assert.match(hint, /stops the first Post click/)
-  assert.match(hint, /a second click on that same refusal posts it/)
-  assert.doesNotMatch(hint, /is refused when it names/)
+  assert.match(hint, /auto-review of people pair, which must name two different models, or the run is refused/)
+  assert.doesNotMatch(hint, /primary on Claude/)
+  const check = paragraph(html, 'models-name-check')
+  assert.match(check, /names any model here, in the built-in table, or in the fallbacks/)
+  assert.match(check, /the Post it offer and the post of a stored report/)
+  assert.match(check, /governed by the review prompt/)
+  const chosen = html.slice(html.indexOf('id="models-chosen-group"'), html.indexOf('</details>', html.indexOf('id="models-chosen-group"')))
+  assert.ok(chosen.includes('id="models-name-check"'), 'the name check is in How a model is chosen')
+  assert.match(check, /stops the first Post click/)
+  assert.match(check, /a second click on that same refusal posts it/)
+  assert.doesNotMatch(check, /is refused when it names/)
+  assert.doesNotMatch(check, /four fields|JSON|restate/)
   assert.doesNotMatch(hint, /four fields|JSON|restate/)
   assert.ok(hint.length < 900, `the hint is ${hint.length} characters`)
 })

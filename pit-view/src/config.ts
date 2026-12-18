@@ -145,6 +145,14 @@ export type Config = {
   autoReview?: AutoReviewSettings
   // how many days the auto-review log keeps; absent means autoReviewLogDays in src/autoreviewlog.ts
   autoReviewLogDays?: number
+  // a review in tandem's reviewer timeout and how often its conductor wakes (section 8 of DESIGN.md, Launching runs, Tandem); absent means the defaults in src/tandem.ts
+  reviewerTimeoutMinutes?: number
+  conductorWakeSeconds?: number
+  // the largest session file, in megabytes, a re-review resumes; absent means defaultResumeSessionLimitMb
+  resumeSessionLimitMb?: number
+  // the Dispatch board's address, with no trailing slash: the release notes page links each task
+  // to its page there, and pnpm release:entry reads the board from it. Absent means no links
+  dispatchUrl?: string
 }
 
 export class ConfigError extends Error {
@@ -298,7 +306,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl',
 ] as const
 
 // the days the auto-review log may keep: at least one, and at most a year
@@ -308,6 +316,26 @@ const toLogDays = (value: unknown): number =>
   Number.isInteger(value) && (value as number) >= logDaysRange.min && (value as number) <= logDaysRange.max
     ? value as number
     : fail(`config.autoReviewLogDays must be a whole number of days from ${logDaysRange.min} to ${logDaysRange.max}`)
+
+// the largest session file a re-review resumes, in megabytes (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): a whole number from 1 to 1024, and 6 when the key is absent
+export const defaultResumeSessionLimitMb = 6
+export const resumeLimitRange = { min: 1, max: 1024 } as const
+
+const toResumeLimit = (value: unknown): number =>
+  Number.isInteger(value) && (value as number) >= resumeLimitRange.min && (value as number) <= resumeLimitRange.max
+    ? value as number
+    : fail(`config.resumeSessionLimitMb must be a whole number of megabytes from ${resumeLimitRange.min} to ${resumeLimitRange.max}`)
+
+// the limit in bytes, where a megabyte is 1024 × 1024 bytes: a session file of exactly this size still resumes
+export const resumeLimitBytes = (config: Pick<Config, 'resumeSessionLimitMb'>): number =>
+  (config.resumeSessionLimitMb ?? defaultResumeSessionLimitMb) * 1024 * 1024
+
+// a reviewer may run from a minute to four hours, and the conductor wakes every 5 seconds to every 10 minutes
+export const reviewerTimeoutRange = { min: 1, max: 240 } as const
+export const conductorWakeRange = { min: 5, max: 600 } as const
+
+const wholeIn = (value: unknown, range: { min: number, max: number }, why: string): number =>
+  Number.isInteger(value) && (value as number) >= range.min && (value as number) <= range.max ? value as number : fail(why)
 
 // a bare DNS name: dot-separated labels of letters, digits and inner hyphens, with no scheme,
 // port, path or wildcard
@@ -392,6 +420,23 @@ const toCloneDir = (value: unknown): string | undefined => {
   if (path !== '~' && !path.startsWith('~/') && !path.startsWith('/')) fail('config.cloneDir must be an absolute path or a path under ~, such as ~/dev/orbit')
   if (path.includes('\0')) fail('config.cloneDir must not contain a NUL character')
   return path
+}
+
+// the board's address: an http or https URL with no query, fragment or credentials, kept without a
+// trailing slash; an empty value means unset
+const toDispatchUrl = (value: unknown): string | undefined => {
+  const problem = 'config.dispatchUrl must be an http or https address such as https://dispatch.example.test'
+  if (typeof value !== 'string') return fail(problem)
+  const text = value.trim()
+  if (text === '') return undefined
+  let url: URL
+  try {
+    url = new URL(text)
+  } catch {
+    return fail(problem)
+  }
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.search !== '' || url.hash !== '' || url.username !== '' || url.password !== '') fail(problem)
+  return url.href.replace(/\/+$/, '')
 }
 
 // a model name as Claude takes it after --model or Codex after -m; never a flag, never whitespace
@@ -514,6 +559,11 @@ export const validateConfig = (input: unknown): Config => {
   if (input.notifications !== undefined) config.notifications = toNotifications(input.notifications)
   if (input.autoReview !== undefined) config.autoReview = toAutoReview(input.autoReview)
   if (input.autoReviewLogDays !== undefined) config.autoReviewLogDays = toLogDays(input.autoReviewLogDays)
+  if (input.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = toResumeLimit(input.resumeSessionLimitMb)
+  if (input.reviewerTimeoutMinutes !== undefined) config.reviewerTimeoutMinutes = wholeIn(input.reviewerTimeoutMinutes, reviewerTimeoutRange, `config.reviewerTimeoutMinutes must be a whole number of minutes from ${reviewerTimeoutRange.min} to ${reviewerTimeoutRange.max}`)
+  if (input.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = wholeIn(input.conductorWakeSeconds, conductorWakeRange, `config.conductorWakeSeconds must be a whole number of seconds from ${conductorWakeRange.min} to ${conductorWakeRange.max}`)
+  const dispatchUrl = input.dispatchUrl === undefined ? undefined : toDispatchUrl(input.dispatchUrl)
+  if (dispatchUrl !== undefined) config.dispatchUrl = dispatchUrl
   return config
 }
 

@@ -40,6 +40,7 @@
   </a>
   <h1 class="page-title">Settings</h1>
   <span id="instance" class="instance-badge mono" title="A separate instance, with its own port, config and cache" hidden></span>
+  <a id="version" class="version-label" href="/release-notes.html" hidden></a>
   <div class="spacer"></div>
   <span id="config-path" class="config-path mono" title="The settings file this page reads and writes"></span>
   <button id="theme" type="button" class="icon-button theme-toggle" aria-label="Theme: System. Switch to light" title="Theme: System. Switch to light">
@@ -57,385 +58,543 @@
 <main id="main" class="settings">
   <p id="load-state" class="load-state" role="status">Loading the settings…</p>
 
-  <form id="settings-form" class="settings-form" novalidate hidden>
-    <div id="form-errors" class="form-errors" tabindex="-1" hidden></div>
-
-    <section id="repository" class="card settings-card" aria-labelledby="repository-heading">
-      <h2 id="repository-heading" class="card-title">Repository and viewer</h2>
-      <div class="field-grid">
-        <div class="field">
-          <label for="f-repo">Repository</label>
-          <input id="f-repo" class="input mono" type="text" autocomplete="off" spellcheck="false" aria-describedby="f-repo-hint">
-          <p id="f-repo-hint" class="hint">The one GitHub repository tracked, as owner/name.</p>
-          <p id="f-repo-error" class="field-error" hidden></p>
-        </div>
-        <div class="field">
-          <label for="f-viewer">Viewing as</label>
-          <input id="f-viewer" class="input mono" type="text" autocomplete="off" spellcheck="false" placeholder="the account gh is signed in as" aria-describedby="f-viewer-hint">
-          <p id="f-viewer-hint" class="hint">Leave it empty to use the account gh is signed in as. Uses gh's own token; nothing else to sign in to.</p>
-          <p id="f-viewer-error" class="field-error" hidden></p>
-        </div>
+  <form id="settings-form" class="settings-form settings-shell" novalidate hidden>
+    <nav id="settings-nav" class="settings-nav" aria-label="Settings sections">
+      <div class="settings-find">
+        <label class="sr-only" for="settings-find">Find a setting</label>
+        <input id="settings-find" class="input" type="search" placeholder="Find a setting" autocomplete="off" spellcheck="false" aria-describedby="settings-find-key" aria-controls="settings-find-results">
+        <kbd id="settings-find-key" class="find-key" title="Press / to find a setting"><span class="sr-only">Press </span>/</kbd>
       </div>
-    </section>
+      <ul id="settings-find-results" class="find-results" aria-label="Settings found" hidden></ul>
+      <p id="settings-find-none" class="hint find-none" role="status" hidden>No setting matches.</p>
+      <ul id="settings-nav-list" class="nav-list"></ul>
+    </nav>
 
-    <section id="people" class="card settings-card" aria-labelledby="people-heading">
-      <div class="card-head">
-        <h2 id="people-heading" class="card-title">People</h2>
-        <span class="card-sub">alias and avatar shown in place of the GitHub login</span>
-      </div>
-      <div class="col-heads person-grid" aria-hidden="true">
-        <span>GitHub login</span><span>Alias</span><span>Initials</span><span>Avatar</span><span>Color</span><span>Preview</span><span></span>
-      </div>
-      <div id="people-list" class="rows"></div>
-      <p id="people-empty" class="hint" hidden>Nobody listed yet.</p>
-      <div class="row-actions">
-        <button id="add-person" type="button" class="button button-add">+ Add person</button>
-      </div>
-      <div id="suggestions" class="suggestions" hidden>
-        <h3 id="suggestions-heading" class="suggestions-title">Seen in PRs, not listed yet</h3>
-        <ul id="suggestions-list" class="suggestions-list" aria-labelledby="suggestions-heading"></ul>
-      </div>
-      <p class="hint">Anyone not listed gets their GitHub avatar and login. New authors and reviewers are suggested here the first time they appear in a PR. You always show as You.</p>
-    </section>
+    <div class="settings-pick">
+      <label class="sr-only" for="settings-pane-select">Section</label>
+      <select id="settings-pane-select" class="input"></select>
+    </div>
 
-    <section id="tickets" class="card settings-card" aria-labelledby="tickets-heading">
-      <div class="card-head">
-        <h2 id="tickets-heading" class="card-title">Tickets</h2>
-        <span class="card-sub">optional; a PR can carry tickets from several systems at once</span>
-      </div>
-      <div id="tickets-list" class="rows"></div>
-      <p id="tickets-empty" class="hint" hidden>No ticket systems: tickets are hidden everywhere.</p>
-      <div class="row-actions">
-        <button id="add-ticket" type="button" class="button button-add">+ Add ticket system</button>
-      </div>
-      <p class="hint">Systems are tried in this order. Patterns look in the title, then the branch, ignoring case; never the description, except for the "no-ticket" marker. {key} and {n} fill in from the ticket, {repo} from the repository and {baseUrl} from the base URL; leave the base URL empty to show keys without links.</p>
-    </section>
+    <div id="settings-panes" class="settings-panes">
+      <div id="form-errors" class="form-errors" tabindex="-1" hidden></div>
 
-    <section id="behavior" class="card settings-card" aria-labelledby="behavior-heading">
-      <h2 id="behavior-heading" class="card-title">Behavior</h2>
-      <div class="field-grid">
-        <div class="field">
-          <label for="f-refreshSeconds">Refresh every</label>
-          <select id="f-refreshSeconds" class="input" aria-describedby="f-refreshSeconds-hint"></select>
-          <p id="f-refreshSeconds-hint" class="hint">Only while a Pit View page is open, visible, not paused and not idle.</p>
-          <p id="f-refreshSeconds-error" class="field-error" hidden></p>
+      <section id="pane-general" class="pane" data-pane="general" aria-labelledby="pane-general-heading">
+        <div class="pane-head">
+          <h2 id="pane-general-heading" class="pane-title" tabindex="-1">General</h2>
+          <button id="reset-general" type="button" class="link-button pane-reset" aria-label="Reset General to defaults">Reset to defaults</button>
         </div>
-        <div class="field">
-          <label for="f-idleMinutes">Stop when idle after</label>
-          <input id="f-idleMinutes" class="input mono" type="number" inputmode="numeric" min="0" max="1440" step="1" autocomplete="off" aria-describedby="f-idleMinutes-hint">
-          <p id="f-idleMinutes-hint" class="hint">Minutes with no mouse, keyboard or touch before a visible page stops updating; any activity resumes it. 0 means never.</p>
-          <p id="f-idleMinutes-error" class="field-error" hidden></p>
-        </div>
-        <div class="field">
-          <label for="f-todayStartsAt">"Today" starts at</label>
-          <select id="f-todayStartsAt" class="input" aria-describedby="f-todayStartsAt-hint"></select>
-          <p id="f-todayStartsAt-hint" class="hint">Where the Closed section's days begin: Today, Yesterday, and its From and To dates.</p>
-          <p id="f-todayStartsAt-error" class="field-error" hidden></p>
-        </div>
-        <div class="field">
-          <label for="f-bots">Bots</label>
-          <input id="f-bots" class="input mono" type="text" autocomplete="off" spellcheck="false" aria-describedby="f-bots-hint">
-          <p id="f-bots-hint" class="hint">Parts of a login, separated by commas. PRs by these collapse into a bot group.</p>
-          <p id="f-bots-error" class="field-error" hidden></p>
-        </div>
-        <div class="field">
-          <label for="f-reportsDir">Self-review reports</label>
-          <input id="f-reportsDir" class="input mono" type="text" autocomplete="off" spellcheck="false" aria-describedby="f-reportsDir-hint">
-          <p id="f-reportsDir-hint" class="hint">The folder review reports are read from, never written to.</p>
-          <p id="f-reportsDir-error" class="field-error" hidden></p>
-        </div>
-        <div class="field">
-          <label for="f-density">Row density</label>
-          <select id="f-density" class="input" aria-describedby="f-density-hint"></select>
-          <p id="f-density-hint" class="hint">Compact rows fit more PRs on screen.</p>
-          <p id="f-density-error" class="field-error" hidden></p>
-        </div>
-        <div class="field">
-          <label for="f-timeFormat">Time format</label>
-          <select id="f-timeFormat" class="input" aria-describedby="f-timeFormat-hint"></select>
-          <p id="f-timeFormat-hint" class="hint">How every clock time reads, such as 2:45 PM or 14:45.</p>
-          <p id="f-timeFormat-error" class="field-error" hidden></p>
-        </div>
-      </div>
-    </section>
-
-    <section id="actions" class="card settings-card" aria-labelledby="actions-heading">
-      <div class="card-head">
-        <h2 id="actions-heading" class="card-title">Actions</h2>
-        <span class="card-sub">the GitHub Actions workflows the dashboard shows below the PR tables</span>
-      </div>
-      <div class="field-grid">
-        <div class="field">
-          <label for="f-actionsWorkflows">Workflows</label>
-          <textarea id="f-actionsWorkflows" class="input mono" rows="5" spellcheck="false" autocomplete="off" aria-describedby="f-actionsWorkflows-hint"></textarea>
-          <p id="f-actionsWorkflows-hint" class="hint">One workflow name per line, as GitHub shows it in the repository's Actions tab, in the order the dashboard lists them; matched in any case. Each shows its latest run, and its latest successful run too while the latest failed, was canceled, or timed out. Pit View only reads them. At most 12, each at most 100 characters.</p>
-          <p id="f-actionsWorkflows-error" class="field-error" hidden></p>
-        </div>
-      </div>
-    </section>
-
-    <section id="agent" class="card settings-card" aria-labelledby="agent-heading">
-      <h2 id="agent-heading" class="card-title">Agent</h2>
-      <div class="field-grid">
-        <div class="field">
-          <span class="field-label">Agent column</span>
-          <label class="check">
-            <input id="f-showAgentColumn" type="checkbox" aria-describedby="f-showAgentColumn-hint">
-            Show the Agent column
-          </label>
-          <p id="f-showAgentColumn-hint" class="hint">Starts, follows, and stops a review session for each open PR. A start asks first, and runs in the Clone folder below.</p>
-          <p id="f-showAgentColumn-error" class="field-error" hidden></p>
-        </div>
-        <div class="field">
-          <label for="f-maxConcurrentReviews">Concurrent reviews</label>
-          <input id="f-maxConcurrentReviews" class="input mono" type="number" inputmode="numeric" min="1" step="1" autocomplete="off" aria-describedby="f-maxConcurrentReviews-hint">
-          <p id="f-maxConcurrentReviews-hint" class="hint">Review sessions that run at the same time; a tandem review counts as one, and so does a Dependabot sweep you start. More wait in a queue and start, in order, as earlier ones end. Fix and update sessions are not counted.</p>
-          <p id="f-maxConcurrentReviews-error" class="field-error" hidden></p>
-        </div>
-        <div class="field">
-          <label for="f-cloneDir">Clone folder</label>
-          <input id="f-cloneDir" class="input mono" type="text" autocomplete="off" spellcheck="false" aria-describedby="f-cloneDir-hint">
-          <p id="f-cloneDir-hint" class="hint">Your local clone of the repository, as an absolute path or one under <code>~</code>. Reviews you start and Dependabot sweeps run in it; auto-review runs each use their own worktree of it, never the checkout itself. Empty means no run can start.</p>
-          <p id="f-cloneDir-error" class="field-error" hidden></p>
-        </div>
-        <div class="field">
-          <span class="field-label">Self-review over limit</span>
-          <label class="check">
-            <input id="f-selfReviewOverCap" type="checkbox" aria-describedby="f-selfReviewOverCap-hint">
-            Let one self-review run over the limit
-          </label>
-          <p id="f-selfReviewOverCap-hint" class="hint">A review of your own PR may start while the limit is reached, once every review queued before it has started or left the queue. Never more than one at a time.</p>
-          <p id="f-selfReviewOverCap-error" class="field-error" hidden></p>
-        </div>
-        <div class="field">
-          <label for="f-extraReviewInstructions">Standing instructions</label>
-          <textarea id="f-extraReviewInstructions" class="input" rows="4" spellcheck="false" autocomplete="off" aria-describedby="f-extraReviewInstructions-hint"></textarea>
-          <p id="f-extraReviewInstructions-hint" class="hint">These apply to every review Pit View starts for a human-authored PR: a review, re-review, self-review, tandem review, or stack review, started by hand or unattended. They are separate from the <code>pit-crew</code> prompts, which apply as written. A start's confirmation shows them with a box that omits them from that review alone, and its Special instructions apply after them and win where the two disagree. Never a Dependabot review or sweep, a Fix session, or an Update session. They can narrow what the reviewer reads, add what to look for, and set emphasis; they never lift <code>--no-post</code>, add a GitHub write, change the report's format or the commit reviewed, or ask for a command to be run. The reviewer reads them from a file, and the report does not show them unless they ask for that. At most 2,000 characters.</p>
-          <p id="f-extraReviewInstructions-error" class="field-error" hidden></p>
-        </div>
-      </div>
-    </section>
-
-    <section id="openrouter" class="card settings-card" aria-labelledby="openrouter-heading">
-      <h2 id="openrouter-heading" class="card-title">OpenRouter key</h2>
-      <div class="field-grid">
-        <div class="field">
-          <p id="openrouter-keyFile" class="hint" aria-live="polite">Reading…</p>
-          <p id="openrouter-profileEnv" class="hint" aria-live="polite"></p>
-          <p id="openrouter-sync" class="hint" aria-live="polite"></p>
-          <p class="hint">Pit View only reads these two files and never writes either. To change the key, edit <code>~/.config/pit-view/openrouter.json</code> and the <code>OPENROUTER_API_KEY</code> line in the Hermes profile's <code>.env</code> by hand.</p>
-        </div>
-      </div>
-    </section>
-
-    <section id="models" class="card settings-card" aria-labelledby="models-heading">
-      <h2 id="models-heading" class="card-title">Models</h2>
-      <p id="models-hint" class="hint">A review, re-review, or self-review, single-runner or in tandem, takes the review pair's primary; a stack review takes the stack slot, and a sweep you start the sweep slot. A pick on the confirmation overrides it for that run, and an unset or unusable slot leaves it on the fallbacks below; every other start takes no model from a slot. An auto-review start reads only the auto-review of people pair, which must have a primary on Claude and two different models, or the run is refused. The text the dashboard posts (the Post it offer and the post of a stored report) stops the first Post click when it names any model here, in the built-in table, or in the fallbacks, a vendor or runner, a term for AI, or a review mode, and a second click on that same refusal posts it; a review that posts for itself is governed by the review prompt, not by this check.</p>
-      <p id="models-hermes" class="hint warn-text" hidden></p>
-      <ul id="models-warnings" class="warn-list" aria-live="polite"></ul>
-
-      <fieldset id="f-models-registry" class="auto-group">
-        <legend class="group-title">Registry</legend>
-        <div class="group-body">
-          <p id="models-builtin-note" class="hint">Built-in: ships with Pit View and cannot be edited or removed, because the pinned fallback and the slot defaults depend on it; a custom row may restate it exactly.</p>
-          <div class="col-heads models-grid" aria-hidden="true">
-            <span>Id</span><span>Runner</span><span>Provider</span><span>Model</span><span></span>
-          </div>
-          <div id="models-registry" class="rows"></div>
-          <p id="f-models-registry-error" class="field-error" hidden></p>
-          <ul id="models-registry-warnings" class="warn-list" aria-live="polite"></ul>
-          <div class="row-actions">
-            <button id="add-model" type="button" class="button button-add">+ Add model</button>
-          </div>
-        </div>
-      </fieldset>
-
-      <fieldset id="group-models-fallback" class="auto-group">
-        <legend class="group-title">Pinned fallback</legend>
-        <div class="group-body">
-          <div id="models-fallback" class="field-grid"></div>
-        </div>
-      </fieldset>
-
-      <fieldset id="group-models-slots" class="auto-group">
-        <legend class="group-title">Slots</legend>
-        <div class="group-body">
-          <div id="models-slots" class="field-grid"></div>
-        </div>
-      </fieldset>
-
-      <fieldset id="group-models-agent" class="auto-group">
-        <legend class="group-title">Fallbacks</legend>
-        <div class="group-body">
-          <p class="hint">What a start uses when it reads no slot, or its slot names nothing usable: the agent settings in the config file, shown here as they are saved.</p>
-          <ul id="models-agent-fallbacks" class="hint mono"></ul>
-        </div>
-      </fieldset>
-    </section>
-
-    <section id="auto-review" class="card settings-card" aria-labelledby="auto-review-heading">
-      <div class="card-head">
-        <h2 id="auto-review-heading" class="card-title">Auto-review</h2>
-        <span class="card-sub">reviews new and updated PRs on a schedule, whenever Pit View is running, with or without a page open</span>
-      </div>
-
-      <div id="auto-now" class="auto-now" data-tone="normal">
-        <span class="auto-now-label">Now</span>
-        <span id="auto-now-text" class="auto-now-text"></span>
-        <span id="auto-now-meta" class="auto-now-meta"></span>
-        <p id="auto-now-fix" class="hint" hidden></p>
-        <p id="auto-now-unsaved" class="hint" hidden></p>
-      </div>
-
-      <div class="auto-master">
-        <label class="check check-strong">
-          <input id="f-autoEnabled" type="checkbox" aria-describedby="f-autoEnabled-hint">
-          Review PRs automatically
-        </label>
-        <p id="f-autoEnabled-hint" class="hint">This setting only affects scheduler-driven auto-reviews. No effect on manually-launched reviews.</p>
-        <p id="f-autoEnabled-error" class="field-error" hidden></p>
-      </div>
-
-      <fieldset id="group-schedule" class="auto-group" aria-describedby="schedule-summary">
-        <legend class="group-title">Schedule</legend>
-        <button id="reset-schedule" type="button" class="button button-small reset-defaults" aria-label="Reset to Defaults: Schedule">Reset to Defaults</button>
-        <div class="group-body">
-          <div class="schedule-row">
-            <fieldset id="f-autoDays" class="subfield">
-              <legend>Days</legend>
-              <div id="auto-days" class="day-chips"></div>
-              <p id="f-autoDays-error" class="field-error" hidden></p>
-            </fieldset>
-            <div class="subfield">
-              <span class="field-label" id="window-label">Hours</span>
-              <div class="time-range" role="group" aria-labelledby="window-label">
-                <span aria-hidden="true">from</span>
-                <label class="sr-only" for="f-autoFrom">Hours, from</label>
-                <input id="f-autoFrom" class="input mono" type="time" autocomplete="off">
-                <span aria-hidden="true">to</span>
-                <label class="sr-only" for="f-autoTo">Hours, until</label>
-                <input id="f-autoTo" class="input mono" type="time" autocomplete="off">
+        <p class="pane-lede">What Pit View tracks, as whom, and how the pages look and refresh.</p>
+        <section id="repository-group" class="group" aria-labelledby="repository-group-heading">
+          <h3 id="repository-group-heading" class="group-heading">Repository</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <label for="f-repo">Repository</label>
+              <div class="setting-control">
+                <input id="f-repo" class="input mono" type="text" autocomplete="off" spellcheck="false" aria-describedby="f-repo-hint">
+                <p id="f-repo-hint" class="hint">The one GitHub repository tracked, as owner/name.</p>
+                <p id="f-repo-error" class="field-error" hidden></p>
               </div>
-              <p id="f-autoFrom-error" class="field-error" hidden></p>
-              <p id="f-autoTo-error" class="field-error" hidden></p>
             </div>
-            <div class="subfield">
-              <label class="field-label" for="f-autoInterval">Check every</label>
-              <select id="f-autoInterval" class="input"></select>
-              <p id="f-autoInterval-legacy" class="notice" data-tone="warn" hidden></p>
-              <p id="f-autoInterval-error" class="field-error" hidden></p>
-            </div>
-          </div>
-          <p id="schedule-summary" class="hint"></p>
-        </div>
-      </fieldset>
-
-      <fieldset id="group-what" class="auto-group">
-        <legend class="group-title">What to review</legend>
-        <button id="reset-what" type="button" class="button button-small reset-defaults" aria-label="Reset to Defaults: What to review">Reset to Defaults</button>
-        <div class="group-body">
-          <div class="options">
-            <div class="option">
-              <label class="check"><input id="f-autoOthers" type="checkbox" aria-describedby="f-autoOthers-hint"> Other people's PRs</label>
-              <p id="f-autoOthers-hint" class="hint">Ready (non-draft) that request your review, plus pushes since your last review (automatic or manual).</p>
-              <p id="f-autoOthers-error" class="field-error" hidden></p>
-            </div>
-            <div class="option">
-              <label class="check"><input id="f-autoOwn" type="checkbox" aria-describedby="f-autoOwn-hint"> My own PRs</label>
-              <p id="f-autoOwn-hint" class="hint">A self-review of your draft PRs when the head moves. Never posts and never fixes anything.</p>
-              <p id="f-autoOwn-error" class="field-error" hidden></p>
-            </div>
-            <div class="option">
-              <label class="check"><input id="f-autoDependabot" type="checkbox" aria-describedby="f-autoDependabot-hint"> Dependabot PRs</label>
-              <p id="f-autoDependabot-hint" class="hint">The Dependabot sweep over the open bot PRs, one reviewer at a time.</p>
-              <p id="f-autoDependabot-error" class="field-error" hidden></p>
+            <div class="field setting">
+              <label for="f-viewer">Viewing as</label>
+              <div class="setting-control">
+                <input id="f-viewer" class="input mono" type="text" autocomplete="off" spellcheck="false" placeholder="the account gh is signed in as" aria-describedby="f-viewer-hint">
+                <p id="f-viewer-hint" class="hint">Leave it empty to use the account gh is signed in as. Uses gh's own token; nothing else to sign in to.</p>
+                <p id="f-viewer-error" class="field-error" hidden></p>
+              </div>
             </div>
           </div>
-          <p id="instructions-ref" class="hint"></p>
-        </div>
-      </fieldset>
-
-      <fieldset id="group-post" class="auto-group">
-        <legend class="group-title">Post auto-reviews?</legend>
-        <button id="reset-post" type="button" class="button button-small reset-defaults" aria-label="Reset to Defaults: Post auto-reviews?">Reset to Defaults</button>
-        <div class="group-body">
-          <p id="posting-as" class="posting-as"></p>
-          <div class="options">
-            <div class="option">
-              <label class="check"><input id="f-autoPostOthers" type="checkbox" aria-describedby="f-autoPostOthers-hint"> Other people's PRs</label>
-              <p id="f-autoPostOthers-hint" class="hint"><span class="hint-lines">Off (default): Report in the PR's drawer to review and post.</span><span class="hint-lines">On: Posts to GitHub as approval, request for changes, or comment.</span></p>
-              <p id="f-autoPostOthers-error" class="field-error" hidden></p>
-              <p id="f-autoPostOthers-inert" class="notice" data-tone="warn" hidden></p>
-              <p id="f-autoPostOthers-notice" class="notice" role="status" hidden></p>
-              <div id="auto-post-ask-others" class="post-ask" role="group" hidden></div>
+        </section>
+        <section id="display-group" class="group" aria-labelledby="display-group-heading">
+          <h3 id="display-group-heading" class="group-heading">Display</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <label for="f-density">Row density</label>
+              <div class="setting-control">
+                <select id="f-density" class="input" aria-describedby="f-density-hint"></select>
+                <p id="f-density-hint" class="hint">Compact rows fit more PRs on screen.</p>
+                <p id="f-density-error" class="field-error" hidden></p>
+              </div>
             </div>
-            <div class="option">
-              <label class="check"><input id="f-autoPostDependabot" type="checkbox" aria-describedby="f-autoPostDependabot-hint"> Scheduled Dependabot sweeps</label>
-              <p id="f-autoPostDependabot-hint" class="hint">Manually launched sweeps always post and approve/request. (Default off.)</p>
-              <p id="f-autoPostDependabot-error" class="field-error" hidden></p>
-              <p id="f-autoPostDependabot-inert" class="notice" data-tone="warn" hidden></p>
-              <p id="f-autoPostDependabot-notice" class="notice" role="status" hidden></p>
-              <div id="auto-post-ask-dependabot" class="post-ask" role="group" hidden></div>
+            <div class="field setting">
+              <label for="f-timeFormat">Time format</label>
+              <div class="setting-control">
+                <select id="f-timeFormat" class="input" aria-describedby="f-timeFormat-hint"></select>
+                <p id="f-timeFormat-hint" class="hint">How every clock time reads, such as 2:45 PM or 14:45.</p>
+                <p id="f-timeFormat-error" class="field-error" hidden></p>
+              </div>
             </div>
           </div>
-          <p class="hint">Your own PRs never post, whatever these say.</p>
-        </div>
-      </fieldset>
-
-      <div id="group-limits" class="auto-group">
-        <div class="auto-group-head">
-          <button id="limits-toggle" type="button" class="auto-disclosure" aria-expanded="false" aria-controls="limits-body">
-            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6"></path></svg>
-            <span class="group-name">Limits</span>
-            <span id="limits-summary" class="group-summary"></span>
-          </button>
-          <button id="reset-limits" type="button" class="button button-small" aria-label="Reset to Defaults: Limits" hidden>Reset to Defaults</button>
-        </div>
-        <div id="limits-body" class="limits-grid" hidden>
-          <div class="field">
-            <label for="f-autoConcurrency">Concurrent auto-reviews</label>
-            <input id="f-autoConcurrency" class="input mono" type="number" inputmode="numeric" min="1" step="1" autocomplete="off" aria-describedby="f-autoConcurrency-hint">
-            <p id="f-autoConcurrency-hint" class="hint">Auto-reviews share the same concurrency pool as manually-launched agent reviews.</p>
-            <p id="f-autoConcurrency-error" class="field-error" hidden></p>
+        </section>
+        <section id="refresh-group" class="group" aria-labelledby="refresh-group-heading">
+          <h3 id="refresh-group-heading" class="group-heading">Refresh</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <label for="f-refreshSeconds">Refresh every</label>
+              <div class="setting-control">
+                <select id="f-refreshSeconds" class="input" aria-describedby="f-refreshSeconds-hint"></select>
+                <p id="f-refreshSeconds-hint" class="hint">Only while a Pit View page is open, visible, not paused and not idle.</p>
+                <p id="f-refreshSeconds-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-idleMinutes">Stop when idle after</label>
+              <div class="setting-control">
+                <div class="inline-unit"><input id="f-idleMinutes" class="input mono input-number" type="number" inputmode="numeric" min="0" max="1440" step="1" autocomplete="off" aria-describedby="f-idleMinutes-hint"><span class="unit" aria-hidden="true">minutes</span></div>
+                <p id="f-idleMinutes-hint" class="hint">0 means never; otherwise 5 to 1,440 minutes. <button id="f-idleMinutes-more-btn" type="button" class="more-btn" aria-expanded="false" aria-controls="f-idleMinutes-more">More</button><span id="f-idleMinutes-more" class="more-text" hidden>Minutes with no mouse, keyboard or touch before a visible page stops updating; any activity resumes it.</span></p>
+                <p id="f-idleMinutes-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-todayStartsAt">"Today" starts at</label>
+              <div class="setting-control">
+                <select id="f-todayStartsAt" class="input" aria-describedby="f-todayStartsAt-hint"></select>
+                <p id="f-todayStartsAt-hint" class="hint">Where the Closed section's days begin: Today, Yesterday, and its From and To dates.</p>
+                <p id="f-todayStartsAt-error" class="field-error" hidden></p>
+              </div>
+            </div>
           </div>
-          <div class="field">
-            <label for="f-autoDailyLimit">Daily limit</label>
-            <input id="f-autoDailyLimit" class="input mono" type="number" inputmode="numeric" min="0" step="1" autocomplete="off" aria-describedby="f-autoDailyLimit-hint">
-            <p id="f-autoDailyLimit-hint" class="hint">Auto-review runs per day, 10 by default. Manually-launched runs don't count. 0 means no limit.</p>
-            <p id="f-autoDailyLimit-error" class="field-error" hidden></p>
+        </section>
+      </section>
+      <section id="pane-people" class="pane" data-pane="people" aria-labelledby="pane-people-heading">
+        <div class="pane-head">
+          <h2 id="pane-people-heading" class="pane-title" tabindex="-1">People and tickets</h2>
+        </div>
+        <p class="pane-lede">How authors, reviewers, bots, and ticket keys show on the dashboard.</p>
+        <section id="people-group" class="group" aria-labelledby="people-group-heading">
+          <h3 id="people-group-heading" class="group-heading">People <span class="group-sub">alias and avatar shown in place of the GitHub login</span></h3>
+          <div class="group-body">
+            <div class="col-heads person-grid" aria-hidden="true">
+              <span>GitHub login</span><span>Alias</span><span>Initials</span><span>Avatar</span><span>Color</span><span>Preview</span><span></span>
+            </div>
+            <div id="people-list" class="rows"></div>
+            <p id="people-empty" class="hint" hidden>Nobody listed yet.</p>
+            <div class="row-actions">
+              <button id="add-person" type="button" class="button button-add">+ Add person</button>
+            </div>
+            <div id="suggestions" class="suggestions" hidden>
+              <h4 id="suggestions-heading" class="suggestions-title">Seen in PRs, not listed yet</h4>
+              <ul id="suggestions-list" class="suggestions-list" aria-labelledby="suggestions-heading"></ul>
+            </div>
+            <p class="hint">Anyone not listed gets their GitHub avatar and login. New authors and reviewers are suggested here the first time they appear in a PR. You always show as You.</p>
           </div>
+        </section>
+        <section id="bots-group" class="group" aria-labelledby="bots-group-heading">
+          <h3 id="bots-group-heading" class="group-heading">Bots</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <label for="f-bots">Bots</label>
+              <div class="setting-control">
+                <input id="f-bots" class="input mono" type="text" autocomplete="off" spellcheck="false" aria-describedby="f-bots-hint">
+                <p id="f-bots-hint" class="hint">Parts of a login, separated by commas. PRs by these collapse into a bot group.</p>
+                <p id="f-bots-error" class="field-error" hidden></p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="tickets-group" class="group" aria-labelledby="tickets-group-heading">
+          <h3 id="tickets-group-heading" class="group-heading">Ticket systems <span class="group-sub">optional; a PR can carry tickets from several systems at once</span></h3>
+          <div class="group-body">
+            <div id="tickets-list" class="rows"></div>
+            <p id="tickets-empty" class="hint" hidden>No ticket systems: tickets are hidden everywhere.</p>
+            <div class="row-actions">
+              <button id="add-ticket" type="button" class="button button-add">+ Add ticket system</button>
+            </div>
+            <p id="tickets-hint" class="hint">Systems are tried in this order. Patterns look in the title, then the branch, ignoring case. <button id="tickets-more-btn" type="button" class="more-btn" aria-expanded="false" aria-controls="tickets-more">More</button><span id="tickets-more" class="more-text" hidden>Never the description, except for the "no-ticket" marker. {key} and {n} fill in from the ticket, {repo} from the repository and {baseUrl} from the base URL; leave the base URL empty to show keys without links.</span></p>
+          </div>
+        </section>
+      </section>
+      <section id="pane-dashboard" class="pane" data-pane="dashboard" aria-labelledby="pane-dashboard-heading">
+        <div class="pane-head">
+          <h2 id="pane-dashboard-heading" class="pane-title" tabindex="-1">Dashboard</h2>
         </div>
-      </div>
-
-      <div class="auto-foot">
-        <p id="clone-ref" class="hint"></p>
-        <p id="log-ref" class="hint"></p>
-        <p class="hint">Start at login: <strong id="login-agent-status">Checking…</strong>. Optional: auto-review runs whenever Pit View is running, however it was started. <code>pnpm service:install</code> sets it up.</p>
-      </div>
-    </section>
-
-    <section id="notifications" class="card settings-card" aria-labelledby="notifications-heading">
-      <h2 id="notifications-heading" class="card-title">Notifications</h2>
-      <div class="field-grid">
-        <div class="field">
-          <span class="field-label">Desktop notifications</span>
-          <label class="check">
-            <input id="f-notifyEnabled" type="checkbox" aria-describedby="f-notifyEnabled-hint">
-            Show desktop banners
-          </label>
-          <p id="f-notifyEnabled-hint" class="hint">Off by default. Delivered on macOS through the built-in notification command; other systems show nothing yet. A banner names the PR but clicking it does not open Pit View or the PR. The bell in the header works without them.</p>
-          <p id="f-notifyEnabled-error" class="field-error" hidden></p>
+        <p class="pane-lede">What the dashboard shows besides the PR tables.</p>
+        <section id="actions-group" class="group" aria-labelledby="actions-group-heading">
+          <h3 id="actions-group-heading" class="group-heading">Actions workflows <span class="group-sub">shown below the PR tables</span></h3>
+          <div class="group-body">
+            <div class="field setting">
+              <label for="f-actionsWorkflows">Workflows</label>
+              <div class="setting-control">
+                <textarea id="f-actionsWorkflows" class="input mono" rows="5" spellcheck="false" autocomplete="off" aria-describedby="f-actionsWorkflows-hint"></textarea>
+                <p id="f-actionsWorkflows-hint" class="hint">One workflow name per line, as GitHub shows it in the repository's Actions tab, in the order the dashboard lists them. At most 12. <button id="f-actionsWorkflows-more-btn" type="button" class="more-btn" aria-expanded="false" aria-controls="f-actionsWorkflows-more">More</button><span id="f-actionsWorkflows-more" class="more-text" hidden>Matched in any case. Each shows its latest run, and its latest successful run too while the latest failed, was canceled, or timed out. Pit View only reads them. Each name is at most 100 characters.</span></p>
+                <p id="f-actionsWorkflows-error" class="field-error" hidden></p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+      <section id="pane-reviews" class="pane" data-pane="reviews" aria-labelledby="pane-reviews-heading">
+        <div class="pane-head">
+          <h2 id="pane-reviews-heading" class="pane-title" tabindex="-1">Reviews</h2>
+          <button id="reset-reviews" type="button" class="link-button pane-reset" aria-label="Reset Reviews to defaults">Reset to defaults</button>
         </div>
-        <fieldset id="f-notifyKinds" class="field kinds">
-          <legend class="field-label">Kinds</legend>
-          <p class="hint">The bell's panel lists every kind. Toast pops a short note in the page as well, and Desktop banner sends one to macOS while banners are on.</p>
-          <div id="notify-kinds" class="kinds-list"></div>
-        </fieldset>
-      </div>
-    </section>
+        <p class="pane-lede">Where review sessions run, how many run at once, and what they are always told.</p>
+        <section id="agent-group" class="group" aria-labelledby="agent-group-heading">
+          <h3 id="agent-group-heading" class="group-heading">Agent</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <span class="field-label">Agent column</span>
+              <div class="setting-control">
+                <label class="check">
+                  <input id="f-showAgentColumn" type="checkbox" aria-describedby="f-showAgentColumn-hint">
+                  Show the Agent column
+                </label>
+                <p id="f-showAgentColumn-hint" class="hint">Starts, follows, and stops a review session for each open PR. A start asks first. <button id="f-showAgentColumn-more-btn" type="button" class="more-btn" aria-expanded="false" aria-controls="f-showAgentColumn-more">More</button><span id="f-showAgentColumn-more" class="more-text" hidden>A session runs in the Clone folder below.</span></p>
+                <p id="f-showAgentColumn-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-cloneDir">Clone folder</label>
+              <div class="setting-control">
+                <input id="f-cloneDir" class="input mono" type="text" autocomplete="off" spellcheck="false" aria-describedby="f-cloneDir-hint">
+                <p id="f-cloneDir-hint" class="hint">Your local clone of the repository. Empty means no run can start. <button id="f-cloneDir-more-btn" type="button" class="more-btn" aria-expanded="false" aria-controls="f-cloneDir-more">More</button><span id="f-cloneDir-more" class="more-text" hidden>An absolute path or one under <code>~</code>. Reviews you start and Dependabot sweeps run in it; auto-review runs each use their own worktree of it, never the checkout itself.</span></p>
+                <p id="f-cloneDir-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-reportsDir">Self-review reports</label>
+              <div class="setting-control">
+                <input id="f-reportsDir" class="input mono" type="text" autocomplete="off" spellcheck="false" aria-describedby="f-reportsDir-hint">
+                <p id="f-reportsDir-hint" class="hint">The folder review reports are read from, never written to.</p>
+                <p id="f-reportsDir-error" class="field-error" hidden></p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="capacity-group" class="group" aria-labelledby="capacity-group-heading">
+          <h3 id="capacity-group-heading" class="group-heading">Capacity <span class="group-sub">one shared pool for every review</span></h3>
+          <div class="group-body">
+            <div class="field setting">
+              <label for="f-maxConcurrentReviews">Concurrent reviews</label>
+              <div class="setting-control">
+                <input id="f-maxConcurrentReviews" class="input mono input-number" type="number" inputmode="numeric" min="1" step="1" autocomplete="off" aria-describedby="f-maxConcurrentReviews-hint">
+                <p id="f-maxConcurrentReviews-hint" class="hint">Review sessions that run at the same time; more wait in a queue. <button id="f-maxConcurrentReviews-more-btn" type="button" class="more-btn" aria-expanded="false" aria-controls="f-maxConcurrentReviews-more">More</button><span id="f-maxConcurrentReviews-more" class="more-text" hidden>A tandem review counts as one, and so does a Dependabot sweep you start. Queued ones start, in order, as earlier ones end. Fix and update sessions are not counted.</span></p>
+                <p id="f-maxConcurrentReviews-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-autoConcurrency">Concurrent auto-reviews</label>
+              <div class="setting-control">
+                <input id="f-autoConcurrency" class="input mono input-number" type="number" inputmode="numeric" min="1" step="1" autocomplete="off" aria-describedby="f-autoConcurrency-hint">
+                <p id="f-autoConcurrency-hint" class="hint">Of those, how many may be auto-reviews; never more than Concurrent reviews. Auto-reviews share the same concurrency pool as manually-launched agent reviews.</p>
+                <p id="f-autoConcurrency-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <span class="field-label">Self-review over limit</span>
+              <div class="setting-control">
+                <label class="check">
+                  <input id="f-selfReviewOverCap" type="checkbox" aria-describedby="f-selfReviewOverCap-hint">
+                  Let one self-review run over the limit
+                </label>
+                <p id="f-selfReviewOverCap-hint" class="hint">A review of your own PR may start while the limit is reached. Never more than one at a time. <button id="f-selfReviewOverCap-more-btn" type="button" class="more-btn" aria-expanded="false" aria-controls="f-selfReviewOverCap-more">More</button><span id="f-selfReviewOverCap-more" class="more-text" hidden>It starts once every review queued before it has started or left the queue.</span></p>
+                <p id="f-selfReviewOverCap-error" class="field-error" hidden></p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="instructions-group" class="group" aria-labelledby="instructions-group-heading">
+          <h3 id="instructions-group-heading" class="group-heading">Standing instructions</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <label for="f-extraReviewInstructions">Standing instructions</label>
+              <div class="setting-control">
+                <textarea id="f-extraReviewInstructions" class="input" rows="4" spellcheck="false" autocomplete="off" aria-describedby="f-extraReviewInstructions-hint"></textarea>
+                <p id="f-extraReviewInstructions-hint" class="hint">These apply to every review Pit View starts for a human-authored PR, by hand or unattended. At most 2,000 characters. <button id="f-extraReviewInstructions-more-btn" type="button" class="more-btn" aria-expanded="false" aria-controls="f-extraReviewInstructions-more">More</button><span id="f-extraReviewInstructions-more" class="more-text" hidden>That is a review, re-review, self-review, tandem review, or stack review; never a Dependabot review or sweep, a Fix session, or an Update session. They are separate from the <code>pit-crew</code> prompts, which apply as written. A start's confirmation shows them with a box that omits them from that review alone, and its Special instructions apply after them and win where the two disagree. They can narrow what the reviewer reads, add what to look for, and set emphasis; they never lift <code>--no-post</code>, add a GitHub write, change the report's format or the commit reviewed, or ask for a command to be run. The reviewer reads them from a file, and the report does not show them unless they ask for that.</span></p>
+                <p id="f-extraReviewInstructions-error" class="field-error" hidden></p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+      <section id="pane-models" class="pane" data-pane="models" aria-labelledby="pane-models-heading">
+        <div class="pane-head">
+          <h2 id="pane-models-heading" class="pane-title" tabindex="-1">Models</h2>
+          <button id="reset-models" type="button" class="link-button pane-reset" aria-label="Reset Models to defaults">Reset to defaults</button>
+        </div>
+        <p class="pane-lede">Which model each kind of run uses. A pick on a start's confirmation overrides it for that run.</p>
+        <p id="models-hermes" class="hint warn-text" hidden></p>
+        <ul id="models-warnings" class="warn-list" aria-live="polite"></ul>
+        <section id="group-models-slots" class="group" aria-labelledby="group-models-slots-heading">
+          <h3 id="group-models-slots-heading" class="group-heading">Slots</h3>
+          <div class="group-body">
+            <div class="scroll-x">
+              <table class="slots-table">
+                <thead><tr><th scope="col">Slot</th><th scope="col">Primary</th><th scope="col">Secondary</th><th scope="col">Runs on</th></tr></thead>
+                <tbody id="models-slots"></tbody>
+              </table>
+            </div>
+            <p id="models-hint" class="hint">An unset or unusable slot leaves a start on the fallbacks, under How a model is chosen; every other start takes no model from a slot. <button id="models-more-btn" type="button" class="more-btn" aria-expanded="false" aria-controls="models-more">More</button><span id="models-more" class="more-text" hidden>A review, re-review, or self-review takes the review pair's primary, or in tandem both, with the consolidator slot merging; a stack review takes the stack slot, and a sweep you start the sweep slot. An auto-review start reads only the auto-review of people pair, which must name two different models, or the run is refused.</span></p>
+          </div>
+        </section>
+        <section class="group" aria-label="Registry and how a model is chosen">
+          <div class="group-body">
+            <details id="models-registry-group" class="disclose">
+              <summary>Registry <span id="models-registry-summary" class="disclose-sum"></span></summary>
+              <fieldset id="f-models-registry" class="plain-fieldset">
+                <legend class="sr-only">Registry</legend>
+                <p id="models-builtin-note" class="hint">Built-in: ships with Pit View and cannot be edited or removed, because the pinned fallback and the slot defaults depend on it; a custom row may restate it exactly.</p>
+                <div class="col-heads models-grid" aria-hidden="true">
+                  <span>Id</span><span>Runner</span><span>Provider</span><span>Model</span><span></span>
+                </div>
+                <div id="models-registry" class="rows"></div>
+                <p id="f-models-registry-error" class="field-error" hidden></p>
+                <ul id="models-registry-warnings" class="warn-list" aria-live="polite"></ul>
+                <div class="row-actions">
+                  <button id="add-model" type="button" class="button button-add">+ Add model</button>
+                </div>
+              </fieldset>
+            </details>
+            <details id="models-chosen-group" class="disclose">
+              <summary>How a model is chosen <span class="disclose-sum">pinned fallback, fallbacks, and the name check on posts</span></summary>
+              <div id="group-models-fallback" class="disclose-block">
+                <div id="models-fallback" class="fallback-field"></div>
+              </div>
+              <div id="group-models-agent" class="field setting">
+                <span class="field-label">Fallbacks <span class="readonly-tag">read-only</span></span>
+                <div class="setting-control">
+                  <ul id="models-agent-fallbacks" class="status-box mono"></ul>
+                  <p class="hint">What a start uses when it reads no slot, or its slot names nothing usable: the agent settings in the config file, shown here as they are saved.</p>
+                </div>
+              </div>
+              <div class="field setting">
+                <span class="field-label">Name check on posts</span>
+                <div class="setting-control">
+                  <p id="models-name-check" class="hint">The text the dashboard posts (the Post it offer and the post of a stored report) stops the first Post click when it names any model here, in the built-in table, or in the fallbacks, a vendor or runner, a term for AI, or a review mode, and a second click on that same refusal posts it; a review that posts for itself is governed by the review prompt, not by this check.</p>
+                </div>
+              </div>
+            </details>
+          </div>
+        </section>
+      </section>
+      <section id="pane-auto-review" class="pane" data-pane="auto-review" aria-labelledby="pane-auto-review-heading">
+        <div class="pane-head">
+          <h2 id="pane-auto-review-heading" class="pane-title" tabindex="-1">Auto-review</h2>
+          <button id="reset-auto-review" type="button" class="link-button pane-reset" aria-label="Reset Auto-review to defaults">Reset to defaults</button>
+        </div>
+        <p class="pane-lede">Reviews new and updated PRs on a schedule, whenever Pit View is running, with or without a page open.</p>
+        <div id="auto-now" class="auto-now" data-tone="normal">
+          <span class="auto-now-label">Now</span>
+          <span id="auto-now-text" class="auto-now-text"></span>
+          <span id="auto-now-meta" class="auto-now-meta"></span>
+          <p id="auto-now-fix" class="hint" hidden></p>
+          <p id="auto-now-unsaved" class="hint" hidden></p>
+        </div>
+        <section id="auto-master-group" class="group" aria-labelledby="auto-master-group-heading">
+          <h3 id="auto-master-group-heading" class="group-heading">Auto-review</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <span class="field-label">Scheduler</span>
+              <div class="setting-control">
+                <label class="check">
+                  <input id="f-autoEnabled" type="checkbox" aria-describedby="f-autoEnabled-hint">
+                  <strong>Review PRs automatically</strong>
+                </label>
+                <p id="f-autoEnabled-hint" class="hint">This setting only affects scheduler-driven auto-reviews. No effect on manually-launched reviews.</p>
+                <p id="f-autoEnabled-error" class="field-error" hidden></p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="group-schedule" class="group" aria-labelledby="group-schedule-heading" aria-describedby="schedule-summary">
+          <h3 id="group-schedule-heading" class="group-heading">Schedule</h3>
+          <div class="group-body">
+            <fieldset id="f-autoDays" class="field setting plain-fieldset">
+              <legend class="field-label">Days</legend>
+              <div class="setting-control">
+                <div id="auto-days" class="day-chips"></div>
+                <p id="f-autoDays-error" class="field-error" hidden></p>
+              </div>
+            </fieldset>
+            <div class="field setting">
+              <span class="field-label" id="window-label">Hours</span>
+              <div class="setting-control">
+                <div class="time-range" role="group" aria-labelledby="window-label">
+                  <span aria-hidden="true">from</span>
+                  <label class="sr-only" for="f-autoFrom">Hours, from</label>
+                  <input id="f-autoFrom" class="input mono" type="time" autocomplete="off">
+                  <span aria-hidden="true">to</span>
+                  <label class="sr-only" for="f-autoTo">Hours, until</label>
+                  <input id="f-autoTo" class="input mono" type="time" autocomplete="off">
+                </div>
+                <p id="f-autoFrom-error" class="field-error" hidden></p>
+                <p id="f-autoTo-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-autoInterval">Check every</label>
+              <div class="setting-control">
+                <select id="f-autoInterval" class="input"></select>
+                <p id="f-autoInterval-legacy" class="notice" data-tone="warn" hidden></p>
+                <p id="f-autoInterval-error" class="field-error" hidden></p>
+                <p id="schedule-summary" class="hint"></p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="group-review-post" class="group" aria-labelledby="group-review-post-heading">
+          <h3 id="group-review-post-heading" class="group-heading">What to review, and whether to post</h3>
+          <div class="group-body">
+            <p id="posting-as" class="posting-as"></p>
+            <div class="scroll-x">
+              <table class="review-post-table">
+                <thead><tr><th scope="col">PRs</th><th scope="col" class="cell-check">Review</th><th scope="col" class="cell-check">Post to GitHub</th><th scope="col">What happens</th></tr></thead>
+                <tbody>
+                  <tr id="auto-row-others">
+                    <th scope="row">Other people's</th>
+                    <td class="cell-check"><label class="sr-only" for="f-autoOthers">Review other people's PRs</label><input id="f-autoOthers" type="checkbox" aria-describedby="f-autoOthers-hint"></td>
+                    <td class="cell-check"><label class="sr-only" for="f-autoPostOthers">Post reviews of other people's PRs</label><input id="f-autoPostOthers" type="checkbox" aria-describedby="f-autoPostOthers-hint"></td>
+                    <td class="cell-what">
+                      <p id="f-autoOthers-hint" class="hint">Ready (non-draft) that request your review, plus pushes since your last review (automatic or manual).</p>
+                      <p id="f-autoPostOthers-hint" class="hint"><span class="hint-lines">Off (default): Report in the PR's drawer to review and post.</span><span class="hint-lines">On: Posts to GitHub as approval, request for changes, or comment.</span></p>
+                      <p id="f-autoOthers-error" class="field-error" hidden></p>
+                      <p id="f-autoPostOthers-error" class="field-error" hidden></p>
+                      <p id="f-autoPostOthers-inert" class="notice" data-tone="warn" hidden></p>
+                      <p id="f-autoPostOthers-notice" class="notice" role="status" hidden></p>
+                      <div id="auto-post-ask-others" class="post-ask" role="group" hidden></div>
+                    </td>
+                  </tr>
+                  <tr id="auto-row-own">
+                    <th scope="row">My own</th>
+                    <td class="cell-check"><label class="sr-only" for="f-autoOwn">Review my own PRs</label><input id="f-autoOwn" type="checkbox" aria-describedby="f-autoOwn-hint"></td>
+                    <td class="cell-check"><span class="pill pill-off" title="Your own PRs never post">never</span></td>
+                    <td class="cell-what">
+                      <p id="f-autoOwn-hint" class="hint">A self-review of your draft PRs when the head moves. Never posts and never fixes anything.</p>
+                      <p id="f-autoOwn-error" class="field-error" hidden></p>
+                    </td>
+                  </tr>
+                  <tr id="auto-row-dependabot">
+                    <th scope="row">Dependabot</th>
+                    <td class="cell-check"><label class="sr-only" for="f-autoDependabot">Review Dependabot PRs</label><input id="f-autoDependabot" type="checkbox" aria-describedby="f-autoDependabot-hint"></td>
+                    <td class="cell-check"><label class="sr-only" for="f-autoPostDependabot">Post scheduled Dependabot sweeps</label><input id="f-autoPostDependabot" type="checkbox" aria-describedby="f-autoPostDependabot-hint"></td>
+                    <td class="cell-what">
+                      <p id="f-autoDependabot-hint" class="hint">The Dependabot sweep over the open bot PRs, one reviewer at a time.</p>
+                      <p id="f-autoPostDependabot-hint" class="hint">Applies to scheduled sweeps. Manually launched sweeps always post and approve/request. (Default off.)</p>
+                      <p id="f-autoDependabot-error" class="field-error" hidden></p>
+                      <p id="f-autoPostDependabot-error" class="field-error" hidden></p>
+                      <p id="f-autoPostDependabot-inert" class="notice" data-tone="warn" hidden></p>
+                      <p id="f-autoPostDependabot-notice" class="notice" role="status" hidden></p>
+                      <div id="auto-post-ask-dependabot" class="post-ask" role="group" hidden></div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="hint">Your own PRs never post, whatever these say.</p>
+            <p id="instructions-ref" class="hint"></p>
+          </div>
+        </section>
+        <section id="group-limits" class="group" aria-labelledby="group-limits-heading">
+          <h3 id="group-limits-heading" class="group-heading">Limits</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <label for="f-autoDailyLimit">Daily limit</label>
+              <div class="setting-control">
+                <div class="inline-unit"><input id="f-autoDailyLimit" class="input mono input-number" type="number" inputmode="numeric" min="0" step="1" autocomplete="off" aria-describedby="f-autoDailyLimit-hint"><span class="unit" aria-hidden="true">runs a day</span></div>
+                <p id="f-autoDailyLimit-hint" class="hint">Auto-review runs per day, 10 by default. Manually-launched runs don't count. 0 means no limit.</p>
+                <p id="f-autoDailyLimit-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <span class="field-label">Running at once</span>
+              <div class="setting-control">
+                <p id="auto-concurrency-ref" class="hint"></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <span class="field-label">Where runs work</span>
+              <div class="setting-control">
+                <p id="clone-ref" class="hint"></p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+      <section id="pane-notifications" class="pane" data-pane="notifications" aria-labelledby="pane-notifications-heading">
+        <div class="pane-head">
+          <h2 id="pane-notifications-heading" class="pane-title" tabindex="-1">Notifications</h2>
+          <button id="reset-notifications" type="button" class="link-button pane-reset" aria-label="Reset Notifications to defaults">Reset to defaults</button>
+        </div>
+        <p class="pane-lede">The bell's panel always lists every kind. Choose which also toast in the page or banner on macOS.</p>
+        <section id="notify-group" class="group" aria-labelledby="notify-group-heading">
+          <h3 id="notify-group-heading" class="group-heading">Notifications</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <span class="field-label">Desktop notifications</span>
+              <div class="setting-control">
+                <label class="check">
+                  <input id="f-notifyEnabled" type="checkbox" aria-describedby="f-notifyEnabled-hint">
+                  Show desktop banners
+                </label>
+                <p id="f-notifyEnabled-hint" class="hint">Off by default. macOS only; a banner names the PR, but clicking it opens nothing. <button id="f-notifyEnabled-more-btn" type="button" class="more-btn" aria-expanded="false" aria-controls="f-notifyEnabled-more">More</button><span id="f-notifyEnabled-more" class="more-text" hidden>Delivered through macOS's built-in notification command; other systems show nothing yet. Clicking a banner does not open Pit View or the PR. The bell in the header works without them.</span></p>
+                <p id="f-notifyEnabled-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <fieldset id="f-notifyKinds" class="field setting kinds">
+              <legend class="field-label">Kinds</legend>
+              <div class="setting-control">
+                <p class="hint">The bell's panel lists every kind. Toast pops a short note in the page as well, and Desktop banner sends one to macOS while banners are on.</p>
+                <div id="notify-kinds" class="kinds-list"></div>
+              </div>
+            </fieldset>
+          </div>
+        </section>
+      </section>
+      <section id="pane-status" class="pane" data-pane="status" aria-labelledby="pane-status-heading">
+        <div class="pane-head">
+          <h2 id="pane-status-heading" class="pane-title" tabindex="-1">Keys and status</h2>
+          <span class="readonly-tag">read-only</span>
+        </div>
+        <p class="pane-lede">What Pit View reads from outside this page. Nothing here is saved by Save.</p>
+        <section id="openrouter-group" class="group" aria-labelledby="openrouter-group-heading">
+          <h3 id="openrouter-group-heading" class="group-heading">OpenRouter key</h3>
+          <div class="group-body">
+            <div class="status-box">
+              <p id="openrouter-keyFile" class="status-line" aria-live="polite">Reading…</p>
+              <p id="openrouter-profileEnv" class="status-line" aria-live="polite"></p>
+              <p id="openrouter-sync" class="status-line" aria-live="polite"></p>
+            </div>
+            <p class="hint">Pit View only reads these two files and never writes either. To change the key, edit <code>~/.config/pit-view/openrouter.json</code> and the <code>OPENROUTER_API_KEY</code> line in the Hermes profile's <code>.env</code> by hand.</p>
+          </div>
+        </section>
+        <section id="instance-group" class="group" aria-labelledby="instance-group-heading">
+          <h3 id="instance-group-heading" class="group-heading">This instance</h3>
+          <div class="group-body">
+            <dl class="status-box status-list">
+              <dt>Config file</dt>
+              <dd id="status-config-path" class="mono"></dd>
+              <dt>Start at login</dt>
+              <dd><strong id="login-agent-status">Checking…</strong> <span class="hint">Optional: auto-review runs whenever Pit View is running, however it was started. <code>pnpm service:install</code> sets it up.</span></dd>
+              <dt>Proxy hosts</dt>
+              <dd><span id="status-hosts" class="mono"></span> <span class="hint">Names a reverse proxy may reach Pit View by, besides its loopback names; set in the config file.</span></dd>
+              <dt>Auto-review log</dt>
+              <dd id="log-ref"></dd>
+              <dt>Resume size limit</dt>
+              <dd><span id="status-resume-limit" class="mono"></span> <span id="status-resume-limit-hint" class="hint">The largest session file a re-review resumes; a larger one starts fresh. Set in the config file.</span></dd>
+              <dt>Reviewer timeout</dt>
+              <dd><span id="status-reviewer-timeout" class="mono"></span> <span id="status-reviewer-timeout-hint" class="hint">How long each part of a review in tandem may run before its conductor ends it. Set in the config file.</span></dd>
+              <dt>Conductor wake</dt>
+              <dd><span id="status-conductor-wake" class="mono"></span> <span id="status-conductor-wake-hint" class="hint">How often a review in tandem's conductor looks at each part it runs. Set in the config file.</span></dd>
+            </dl>
+          </div>
+        </section>
+      </section>
+      <section id="pane-maintenance" class="pane" data-pane="maintenance" aria-labelledby="pane-maintenance-heading">
+        <div class="pane-head">
+          <h2 id="pane-maintenance-heading" class="pane-title" tabindex="-1">Maintenance</h2>
+        </div>
+        <p class="pane-lede">One-off housekeeping. Nothing here runs on Save, and each item will preview what it would do before it acts.</p>
+        <section id="maintenance-group" class="group" aria-label="Maintenance items">
+          <div class="group-body">
+            <p id="maintenance-empty" class="hint">Nothing here yet.</p>
+          </div>
+        </section>
+      </section>
+    </div>
 
-    <div id="save-bar" class="save-bar">
+    <div id="save-bar" class="save-bar" role="region" aria-label="Save settings" hidden>
       <p id="save-status" class="save-status" role="status"></p>
+      <p id="save-errors" class="save-errors" hidden></p>
       <div class="spacer"></div>
       <button id="revert" type="button" class="button">Discard changes</button>
       <button id="save" type="submit" class="button button-primary">Save</button>

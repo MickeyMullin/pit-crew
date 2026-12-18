@@ -74,7 +74,7 @@ export const workflowLines = (view: WorkflowsView, nowMs: number, timeZone?: str
 })
 
 // what the table says when the config names no workflow
-export const noWorkflowsText = 'No workflows configured. Name them in Settings, under Actions.'
+export const noWorkflowsText = 'No workflows configured. Name them in Settings, under Dashboard.'
 
 // the heading's count: how many workflows, and how many are running or failing now
 export const workflowsCount = (view: WorkflowsView): string => {

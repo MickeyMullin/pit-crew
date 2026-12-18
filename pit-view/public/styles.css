@@ -221,6 +221,42 @@ button {
   display: none;
 }
 
+/* the repository's link and the version label just right of it, one unit that wraps together and
+   follows the name's length. It is never wider than the header: a long name shrinks and ends in an
+   ellipsis, while the label keeps its full width beside it */
+.repo-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.repo-group .repo {
+  min-width: 0;
+}
+
+#repo-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* the release this server is running, from the top entry of the release log: just right of the
+   repository's name (after the title and instance badge on Settings), a size under it and in the
+   secondary text color, so it reads as a note on the name rather than a control */
+.version-label {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.version-label[hidden] {
+  display: none;
+}
+
 /* the header's Sign out, a form so it posts without script; only a page served through the proxy shows it */
 .sign-out {
   display: contents;
@@ -628,6 +664,12 @@ button {
   margin: 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+.auto-today {
+  margin: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .auto-state.auto-warn {
@@ -1325,6 +1367,52 @@ button {
 .group-sub {
   color: var(--muted);
   font-size: 12px;
+}
+
+/* a stack's header row: lighter than a group's, on the surface, with its members set in beneath it by a rule down their left edge */
+.stack-head th {
+  padding: 6px 16px;
+  font-weight: 400;
+}
+
+.stack-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.stack-bar .disclosure {
+  gap: 6px;
+  font-size: 13px;
+}
+
+.stack-label {
+  font-weight: 600;
+}
+
+.stack-count,
+.stack-next {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.stack-top {
+  display: inline-flex;
+  gap: 4px;
+  min-width: 0;
+  max-width: 48ch;
+}
+
+.stack-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prs tr.stack-member td:first-child {
+  box-shadow: inset 3px 0 0 var(--line-control);
 }
 
 .tone-text-blue {
@@ -3107,6 +3195,101 @@ button.agent:hover {
   }
 }
 
+/* release notes page: one card per release, newest first, the running one marked */
+
+.release-notes {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 24px 32px 48px;
+}
+
+.releases {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.releases[hidden] {
+  display: none;
+}
+
+.release-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  scroll-margin-top: calc(var(--header-height, 56px) + 16px);
+}
+
+.release-running {
+  border-color: var(--blue-fg);
+}
+
+.release-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.release-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.release-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--blue-bg);
+  color: var(--blue-fg);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.release-empty {
+  margin: 0;
+}
+
+.release-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.release-task-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.release-task-id {
+  flex: none;
+  font-size: 12px;
+}
+
+.release-task-title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.release-task-date {
+  flex: none;
+  white-space: nowrap;
+}
+
+.release-task-summary {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
 /* settings page */
 
 .back-link {
@@ -3253,9 +3436,8 @@ select.input {
   display: none;
 }
 
-/* the fallbacks in the agent settings, one per line, on the Models card */
+/* the fallbacks in the agent settings, one per line, under How a model is chosen */
 #models-agent-fallbacks {
-  padding: 0;
   list-style: none;
 }
 
@@ -4016,5 +4198,631 @@ select.input {
 
   .limits-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+
+/* the Settings page as panes: a sidebar of sections with Find a setting, one pane at a time, each made of groups of label-and-control rows, and a save bar that shows only while there is something to say */
+
+.settings:has(.settings-shell) {
+  max-width: 1180px;
+  padding: 24px 20px 0;
+}
+
+.settings-shell {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  align-items: start;
+  gap: 0 28px;
+}
+
+.settings-shell[hidden] {
+  display: none;
+}
+
+.settings-nav {
+  position: sticky;
+  top: calc(var(--header-height, 56px) + 24px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  grid-row: 1 / span 2;
+}
+
+.settings-find {
+  position: relative;
+}
+
+.settings-find .input {
+  height: 34px;
+  padding-right: 30px;
+  border-radius: 8px;
+}
+
+.find-key {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 0 4px;
+  border: 1px solid var(--line-control);
+  border-radius: 4px;
+  color: var(--muted);
+  font: 11px var(--font-mono);
+}
+
+.nav-list,
+.find-results {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nav-list[hidden],
+.find-results[hidden],
+.find-none[hidden] {
+  display: none;
+}
+
+.nav-link,
+.find-results a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  color: var(--ink);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.find-results a {
+  display: block;
+  padding: 6px 10px;
+}
+
+.find-results small {
+  display: block;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.nav-link:hover,
+.find-results a:hover,
+.find-results a:focus-visible {
+  background: var(--gray-bg);
+}
+
+.nav-link[aria-current='page'] {
+  background: var(--blue-bg);
+  color: var(--blue-fg);
+}
+
+.nav-name {
+  flex: 1;
+}
+
+.nav-group {
+  margin: 8px 10px 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.nav-sep {
+  height: 1px;
+  margin: 6px 10px;
+  background: var(--line);
+}
+
+.nav-dirty {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--blue-fg);
+}
+
+.nav-count {
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--red-fg);
+  color: var(--surface);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.nav-dirty[hidden],
+.nav-count[hidden] {
+  display: none;
+}
+
+/* on a narrow screen the sidebar gives way to one select of sections */
+.settings-pick {
+  display: none;
+}
+
+.settings-panes {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding-bottom: 24px;
+}
+
+.settings-panes > .form-errors {
+  margin-bottom: 16px;
+}
+
+.pane {
+  scroll-margin-top: calc(var(--header-height, 56px) + 16px);
+}
+
+.pane[hidden] {
+  display: none;
+}
+
+.pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 0 0 4px;
+}
+
+.pane-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+/* the heading takes focus only so a keyboard or screen reader lands at the top of the pane it opened; it is not a control, so it draws no ring */
+.pane-title:focus {
+  outline: none;
+}
+
+.pane-reset {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.pane-reset:disabled {
+  color: var(--muted);
+  opacity: 0.5;
+  cursor: default;
+  text-decoration: none;
+}
+
+.pane-lede {
+  max-width: 70ch;
+  margin: 0 0 18px;
+  color: var(--muted);
+}
+
+.pane > .auto-now {
+  margin-bottom: 16px;
+}
+
+.readonly-tag {
+  padding: 0 5px;
+  border: 1px solid var(--line-control);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.group {
+  margin-bottom: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  scroll-margin-top: calc(var(--header-height, 56px) + 16px);
+}
+
+.group-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 0;
+  padding: 14px 18px 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.group-sub {
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.group > .group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 18px 16px;
+}
+
+/* a setting is a row: its label on the left, its control, hint, and error on the right */
+.field.setting {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  align-items: start;
+  gap: 4px 20px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line-row);
+  scroll-margin-top: calc(var(--header-height, 56px) + 16px);
+}
+
+.group-body > .field.setting:first-child {
+  border-top: 0;
+}
+
+.field.setting > label,
+.field.setting > .field-label,
+.field.setting > legend.field-label {
+  padding-top: 7px;
+}
+
+.setting-control {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.setting-control > .input:not(textarea):not(.input-number) {
+  max-width: 520px;
+}
+
+/* a row whose control is only a line of text lines that text up with its label */
+.setting-control > .hint:only-child {
+  padding-top: 8px;
+}
+
+.input-number {
+  width: 90px;
+}
+
+.inline-unit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.unit {
+  color: var(--muted);
+}
+
+.plain-fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* a fieldset row's legend sits in the label column as a label does */
+fieldset.field.setting > legend {
+  float: left;
+  padding: 7px 0 0;
+}
+
+.more-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--blue-fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.more-btn:hover {
+  text-decoration: underline;
+}
+
+.more-text {
+  display: block;
+  margin-top: 4px;
+}
+
+.more-text[hidden] {
+  display: none;
+}
+
+.scroll-x {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.slots-table,
+.review-post-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.slots-table th,
+.review-post-table th {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.slots-table td,
+.slots-table tbody th,
+.review-post-table td,
+.review-post-table tbody th {
+  padding: 8px;
+  border-bottom: 1px solid var(--line-row);
+  vertical-align: top;
+}
+
+.slots-table tbody th,
+.review-post-table tbody th {
+  color: var(--ink);
+  font-size: 13px;
+  white-space: normal;
+}
+
+.slots-table tr:last-child > *,
+.review-post-table tr:last-child > * {
+  border-bottom: 0;
+}
+
+.slot-name {
+  min-width: 150px;
+}
+
+.slot-title {
+  display: block;
+  font-weight: 600;
+}
+
+.slot-cell {
+  min-width: 190px;
+}
+
+/* each slot's choice keeps its As read line and notes, under its select */
+.slot-cell .field {
+  gap: 4px;
+}
+
+.slot-cell .field > label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.slot-runs {
+  width: 1%;
+  color: var(--muted);
+  white-space: pre-line;
+}
+
+.cell-check {
+  width: 1%;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.review-post-table .cell-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--blue-fg);
+}
+
+.cell-what {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.review-post-table td.cell-what {
+  display: table-cell;
+}
+
+.cell-what > * + * {
+  margin-top: 4px;
+}
+
+.pill {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pill-off {
+  background: var(--gray-bg);
+  color: var(--gray-fg);
+}
+
+/* read-only status reads as status, apart from the inputs */
+.status-box {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--gray-bg);
+  font-size: 13px;
+}
+
+.status-box.status-list {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 6px 16px;
+}
+
+.status-list dt {
+  color: var(--muted);
+}
+
+.status-list dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+ul.status-box {
+  list-style: none;
+}
+
+/* the Registry and How a model is chosen disclosures */
+details.disclose {
+  border-top: 1px solid var(--line-row);
+}
+
+details.disclose:first-child {
+  border-top: 0;
+}
+
+details.disclose > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0;
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+}
+
+details.disclose > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.disclose > summary::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: rotate(-45deg);
+}
+
+details.disclose[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.disclose > summary::before {
+    transition: transform 0.15s;
+  }
+}
+
+.disclose-sum {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.disclose-block,
+.fallback-field {
+  padding-bottom: 12px;
+}
+
+details.disclose > .plain-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 12px;
+}
+
+/* the save bar shows only while there is something to say, and links each pane with changes and the first problems */
+.settings-shell > .save-bar {
+  grid-column: 1 / -1;
+  z-index: 15;
+  margin: 0 -20px;
+  padding: 12px 20px;
+}
+
+.save-bar[hidden] {
+  display: none;
+}
+
+.save-bar .save-status a,
+.save-errors a {
+  font-weight: 600;
+}
+
+.save-errors {
+  margin: 0;
+  color: var(--red-fg);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.save-errors[hidden] {
+  display: none;
+}
+
+@media (max-width: 820px) {
+  .settings:has(.settings-shell) {
+    padding: 12px 16px 0;
+  }
+
+  .settings-shell {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  /* the sidebar's pane list gives way to the select below, but Find a setting stays, above it, so / still has somewhere to go */
+  .settings-nav {
+    position: static;
+    grid-row: auto;
+  }
+
+  .settings-nav .nav-list {
+    display: none;
+  }
+
+  .settings-pick {
+    position: sticky;
+    top: var(--header-height, 56px);
+    z-index: 10;
+    display: flex;
+    padding: 8px 0;
+    background: var(--ground);
+  }
+
+  .field.setting {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .field.setting > label,
+  .field.setting > .field-label,
+  .field.setting > legend.field-label {
+    padding-top: 0;
+  }
+
+  fieldset.field.setting > legend {
+    float: none;
+  }
+
+  .status-box.status-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pane-reset {
+    margin-left: 0;
   }
 }

@@ -30,6 +30,10 @@ export const reportHash = (text: string): string => createHash('sha256').update(
 export const fixReportName = (number: number): string => `FIX-${number}.md`
 export const fixReportPattern = /^FIX-\d+\.md$/
 
+// fix-ci's report, one per PR: FIX-CI-<n>.md, which FIX-<n>.md's pattern never matches
+export const fixCiReportName = (number: number): string => `FIX-CI-${number}.md`
+export const fixCiReportPattern = /^FIX-CI-\d+\.md$/
+
 // the review commands' branch rule: anything not alphanumeric, - or _ becomes -, runs collapsed
 export const branchReportName = (branch: string): string => `${branch.replace(/[^A-Za-z0-9_-]/g, '-').replace(/-{2,}/g, '-')}.md`
 
@@ -80,9 +84,9 @@ export const listReports = async (dir: string): Promise<Set<string>> => {
 }
 
 // PR-<number>.md first, then the branch-named report; tandem drafts alone are not a report, and
-// neither is a fix report, even for a branch whose name would make one
+// neither is a fix report or a CI fix report, even for a branch whose name would make one
 export const findReport = async (dir: string, files: ReadonlySet<string>, target: ReportTarget): Promise<ReportInfo | null> => {
-  const file = [prReportName(target.number), branchReportName(target.headRefName)].find((name) => files.has(name) && !fixReportPattern.test(name))
+  const file = [prReportName(target.number), branchReportName(target.headRefName)].find((name) => files.has(name) && !fixReportPattern.test(name) && !fixCiReportPattern.test(name))
   if (file === undefined) return null
   const path = join(dir, file)
   try {
@@ -117,7 +121,7 @@ export type ReportVerdict = 'changesRequested' | 'clean'
 
 export type ReportListing = {
   name: string
-  // a review's report (PR-<n>.md and its drafts) or fix-pr's (FIX-<n>.md)
+  // a review's report (PR-<n>.md and its drafts), or fix-pr's (FIX-<n>.md) or fix-ci's (FIX-CI-<n>.md), both of which are a fix's
   kind: 'review' | 'fix'
   modifiedAt: string
   // as the report writes it (short): a review's `Reviewed commit:` SHA, a fix's head from its `PR:`
@@ -129,7 +133,7 @@ export type ReportListing = {
   tandem: boolean
 }
 
-// fix-pr's first line: PR: #<number> `<branch>` @ `<short head SHA>`
+// fix-pr's and fix-ci's first line: PR: #<number> `<branch>` @ `<short head SHA>`
 export const parseFixHead = (lines: readonly string[]): string | null => {
   const line = lines.find((text) => /^\s*PR:\s*#\d+/.test(text))
   if (line === undefined) return null
@@ -177,16 +181,17 @@ const belongsTo = (number: number) => {
     isReportName(name) && (name === own || (name.startsWith(prefix) && name.endsWith('.md') && name.length > prefix.length + 3))
 }
 
-// a PR's reports in dir, newest first: its review reports and its fix report; a missing folder
+// a PR's reports in dir, newest first: its review reports, its fix report, and its CI fix report; a missing folder
 // means none. Only regular files directly in dir are listed, so a symlink never leads out of it
 export const listPrReports = async (dir: string, number: number): Promise<ReportListing[]> => {
   const files = await listReports(dir)
   const reviews = [...files].filter(belongsTo(number))
   const drafts = reviews.some((name) => name !== prReportName(number))
-  const names = files.has(fixReportName(number)) ? [...reviews, fixReportName(number)] : reviews
+  const fixes = [fixReportName(number), fixCiReportName(number)].filter((name) => files.has(name))
+  const names = [...reviews, ...fixes]
   const listed = await Promise.all(names.map(async (name): Promise<ReportListing | null> => {
     const path = join(dir, name)
-    const fix = name === fixReportName(number)
+    const fix = fixes.includes(name)
     try {
       const [text, info] = await Promise.all([readPrefix(path, fix ? headBytes : verdictBytes), stat(path)])
       const head = text.split('\n').slice(0, headLines)
@@ -203,7 +208,7 @@ export const listPrReports = async (dir: string, number: number): Promise<Report
 }
 
 export const reportNamePattern = /^PR-\d+[A-Za-z0-9._-]*\.md$/
-export const isReportName = (name: string): boolean => (reportNamePattern.test(name) || fixReportPattern.test(name)) && !name.includes('..')
+export const isReportName = (name: string): boolean => (reportNamePattern.test(name) || fixReportPattern.test(name) || fixCiReportPattern.test(name)) && !name.includes('..')
 export const maxReportBytes = 1024 * 1024
 
 export type ReportReadErrorCode = 'badName' | 'notFound' | 'tooLarge'
@@ -224,7 +229,7 @@ const absent = (error: unknown): boolean => ['ENOENT', 'ENOTDIR', 'ELOOP'].inclu
 // one report's text. The name must be a report's, and the file it resolves to (symlinks followed)
 // must be a regular file directly inside the folder reportsDir resolves to; anything else is not found
 export const readReport = async (dir: string, name: string, limit = maxReportBytes): Promise<ReportFile> => {
-  if (!isReportName(name)) throw new ReportReadError('badName', 'a report is named like PR-101.md or FIX-101.md')
+  if (!isReportName(name)) throw new ReportReadError('badName', 'a report is named like PR-101.md, FIX-101.md, or FIX-CI-101.md')
   let root: string
   let path: string
   try {

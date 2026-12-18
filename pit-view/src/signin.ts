@@ -54,11 +54,11 @@ export type GuardedOpen = (path: string, flags: number) => Promise<GuardedHandle
 
 const failed = (shown: string, error: unknown): { problem: string } => ({ problem: `${shown} cannot be read (${(error as NodeJS.ErrnoException).code ?? 'error'})` })
 
-// reads one of the two files only when it is the owner's own plain file of mode 0600 or stricter, read through the descriptor that was checked, so the check and the read are of the same file. It never throws: a failure to open, stat, read, or close is a problem naming the file as shown and the error's code, never the error's message, which may hold the full path
+// reads one of the two files only when it is the owner's own plain file of mode 0600 or stricter, read through the descriptor that was checked, so the check and the read are of the same file. The open does not block, so a FIFO with no writer is opened at once and refused as not a plain file before anything reads it, instead of holding the open until a writer comes. It never throws: a failure to open, stat, read, or close is a problem naming the file as shown and the error's code, never the error's message, which may hold the full path
 export const readGuarded = async (path: string, shown: string, opener: GuardedOpen = open): Promise<{ text: string } | { missing: true } | { problem: string }> => {
   let handle: GuardedHandle
   try {
-    handle = await opener(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    handle = await opener(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT') return { missing: true }
