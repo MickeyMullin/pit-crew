@@ -1201,7 +1201,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         ' Open the sweep')
       open.addEventListener('click', () => options.openSweep(link))
       return section('sweep', 'Dependabot sweep',
-        h('p', {}, `#${link.number} was reviewed in the ${link.tip.charAt(0).toLowerCase()}${link.tip.slice(1)}, which has its own report beside this one.`),
+        h('p', {}, link.text),
         open)
     },
   })

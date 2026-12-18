@@ -211,7 +211,8 @@ test('a Dependabot PR in a settled sweep at its current head links to that sweep
   const link = sweepLinkFor([sweep], 201, sweepHead201.slice(0, 7), 'UTC')
   assert.deepEqual(link, {
     sweepId: 1, number: 201, when: 'Mon Oct 26 5:55 PM',
-    name: 'Open #201 in the Dependabot sweep of Mon Oct 26 5:55 PM', tip: 'Dependabot sweep of Mon Oct 26 5:55 PM',
+    name: 'Open #201 in the Dependabot sweep of Mon Oct 26 5:55 PM', tip: 'Dependabot sweep of Mon Oct 26 5:55 PM', ending: null,
+    text: '#201 was reviewed in the Dependabot sweep of Mon Oct 26 5:55 PM, which has its own report beside this one.',
   })
   assert.equal(sweepLinkFor([sweep], 202, sweepHead202, 'UTC')?.number, 202)
   // in no sweep, or not at the head the sweep read, or an unknown head: no broom
@@ -221,16 +222,62 @@ test('a Dependabot PR in a settled sweep at its current head links to that sweep
   assert.equal(sweepLinkFor([], 201, sweepHead201), null)
 })
 
-test('only a settled sweep links, and the newest sweep that read the PR at this head wins', () => {
+test('every settled sweep links, whatever its outcome, and a queued or running one never does', () => {
   const running = sweepView(record({ id: 5 }))
-  const failedWithRows = settled(sweepResult(), { id: 4, status: 'failed', note: 'noReport: x' })
-  const waiting = settled(sweepResult({ status: 'needsInput', question: 'q' }), { id: 6, status: 'needsInput' })
+  assert.equal(sweepLinkFor([running], 201, sweepHead201), null)
+  const failed = settled(sweepResult(), { id: 4, status: 'failed', note: 'noReport: x' })
+  const stopped = settled(sweepResult(), { id: 4, status: 'stopped' })
+  const waiting = settled(sweepResult({ status: 'needsInput', question: 'q' }), { id: 4, status: 'needsInput' })
+  const done = settled(sweepResult(), { id: 4 })
+  for (const sweep of [failed, stopped, waiting, done]) assert.equal(sweepLinkFor([running, sweep], 201, sweepHead201)?.sweepId, 4, sweep.status)
+  // a settled sweep that kept no rows, or no row for the PR, links nothing
+  const failedEmpty = sweepView(record({ id: 6, status: 'failed', note: 'noResult: x', finishedAt: '2026-10-26T17:55:00Z' }))
+  assert.equal(sweepLinkFor([failedEmpty], 201, sweepHead201), null)
+  const failedOther = settled(sweepResult({ rows: [sweepRow({ number: 202, head: sweepHead202 })] }), { id: 6, status: 'failed', note: 'noReport: x' })
+  assert.equal(sweepLinkFor([failedOther], 201, sweepHead201), null)
+  // a skipped sweep is not settled with a review of the PR
+  assert.equal(sweepLinkFor([settled(sweepResult(), { id: 8, status: 'skipped' })], 201, sweepHead201), null)
+})
+
+test('a sweep that did not finish says how it ended, in the tooltip, the name, and the drawer\'s sentence; a finished one keeps its words', () => {
+  const at = { finishedAt: '2026-10-26T17:55:00Z' }
+  const failed = sweepLinkFor([settled(sweepResult(), { status: 'failed', note: 'noReport: x', ...at })], 201, sweepHead201, 'UTC')
+  assert.deepEqual(failed, {
+    sweepId: 1, number: 201, when: 'Mon Oct 26 5:55 PM', ending: 'failed before it finished',
+    name: 'Open #201 in the Dependabot sweep of Mon Oct 26 5:55 PM, which failed before it finished',
+    tip: 'Dependabot sweep of Mon Oct 26 5:55 PM, which failed before it finished',
+    text: '#201 was reviewed in the Dependabot sweep of Mon Oct 26 5:55 PM, which failed before it finished. The sweep has its own report beside this one.',
+  })
+  const stopped = sweepLinkFor([settled(sweepResult(), { status: 'stopped', ...at })], 201, sweepHead201, 'UTC')
+  assert.equal(stopped?.tip, 'Dependabot sweep of Mon Oct 26 5:55 PM, which was stopped before it finished')
+  assert.equal(stopped?.name, 'Open #201 in the Dependabot sweep of Mon Oct 26 5:55 PM, which was stopped before it finished')
+  assert.equal(stopped?.text, '#201 was reviewed in the Dependabot sweep of Mon Oct 26 5:55 PM, which was stopped before it finished. The sweep has its own report beside this one.')
+  const waiting = sweepLinkFor([settled(sweepResult({ status: 'needsInput', question: 'q' }), { status: 'needsInput', ...at })], 201, sweepHead201, 'UTC')
+  assert.equal(waiting?.tip, 'Dependabot sweep of Mon Oct 26 5:55 PM, which is waiting for your answer and has not finished')
+  assert.equal(waiting?.name, 'Open #201 in the Dependabot sweep of Mon Oct 26 5:55 PM, which is waiting for your answer and has not finished')
+  assert.equal(waiting?.text, '#201 was reviewed in the Dependabot sweep of Mon Oct 26 5:55 PM, which is waiting for your answer and has not finished. The sweep has its own report beside this one.')
+  const done = sweepLinkFor([settled(sweepResult(), at)], 201, sweepHead201, 'UTC')
+  assert.equal(done?.tip, 'Dependabot sweep of Mon Oct 26 5:55 PM')
+  assert.equal(done?.ending, null)
+})
+
+test('the newest settled sweep that read the PR at this head wins, whatever its outcome or the outcome of the older one', () => {
   const old = settled(sweepResult(), { id: 2 })
   const newer = settled(sweepResult({ rows: [sweepRow()] }), { id: 3 })
-  assert.equal(sweepLinkFor([running, failedWithRows, waiting], 201, sweepHead201), null)
   assert.equal(sweepLinkFor([old, newer], 201, sweepHead201)?.sweepId, 3)
+  // a newer unfinished sweep takes the PR from an older done one, and its tooltip says how it ended
+  const newerFailed = settled(sweepResult(), { id: 9, status: 'failed', note: 'noReport: x' })
+  const linked = sweepLinkFor([old, newerFailed], 201, sweepHead201)
+  assert.deepEqual([linked?.sweepId, linked?.ending], [9, 'failed before it finished'])
+  // a newer done sweep takes it from an older unfinished one, and keeps the finished words
+  const oldWaiting = settled(sweepResult({ status: 'needsInput', question: 'q' }), { id: 2, status: 'needsInput' })
+  const newerDone = settled(sweepResult(), { id: 3 })
+  const back = sweepLinkFor([oldWaiting, newerDone], 201, sweepHead201)
+  assert.deepEqual([back?.sweepId, back?.ending], [3, null])
+  // a running sweep newer than both does not take it
+  assert.equal(sweepLinkFor([sweepView(record({ id: 10 })), old, newerFailed], 201, sweepHead201)?.sweepId, 9)
   // a newer sweep that saw the PR at another head does not take it from an older one at this head
-  const moved = settled(sweepResult({ rows: [sweepRow({ head: '9990000000000000000000000000000000000999' })] }), { id: 7 })
+  const moved = settled(sweepResult({ rows: [sweepRow({ head: '9990000000000000000000000000000000000999' })] }), { id: 7, status: 'stopped' })
   assert.equal(sweepLinkFor([moved, old], 201, sweepHead201)?.sweepId, 2)
   assert.equal(sweepLinkFor([moved, old], 201, '9990000')?.sweepId, 7)
 })
@@ -267,6 +314,8 @@ test('the bot group header, the broom, and the PR drawer are wired to the sweep 
   assert.match(tables, /'aria-label': link\.name,\s+title: link\.tip,/)
   const drawer = await readFile(join(dir, 'drawer.ts'), 'utf8')
   assert.match(drawer, /options\.sweepLink\(number\)/)
+  // the drawer's sentence is the model's, so its words and its casing come from one place
+  assert.match(drawer, /h\('p', \{\}, link\.text\)/)
   const app = await readFile(join(dir, 'app.ts'), 'utf8')
   assert.match(app, /sweepLink: \(number\) =>/)
   // the Agent cell never carries sweep state
