@@ -9,6 +9,7 @@ import type { OpenRow } from '../src/derive.ts'
 import type { StartOption } from '../src/launcher.ts'
 import type { ModelRole, RecordedRole } from '../src/models.ts'
 import type { View } from '../src/poller.ts'
+import type { RunnerAvailability } from '../src/runners.ts'
 import { startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
 import { scenario } from './fixtures/scenario.ts'
@@ -22,7 +23,7 @@ type Harness = { server: PitServer, launch: FakeLaunch, home: string, base: stri
 // an invented key, planted in the Hermes profile's .env when a test wants Hermes available
 const plantedKey = 'sk-or-v1-PLANTEDslotslotslotslotslotslot42aa'
 
-const setup = async (config: Partial<Config>, { hermesKey = false } = {}): Promise<Harness> => {
+const setup = async (config: Partial<Config>, { hermesKey = false, runners }: { hermesKey?: boolean, runners?: RunnerAvailability } = {}): Promise<Harness> => {
   const { dir: home, cleanup: removeHome } = await tempDir()
   if (hermesKey) {
     await mkdir(join(home, '.hermes', 'profiles', 'pitview'), { recursive: true })
@@ -36,7 +37,7 @@ const setup = async (config: Partial<Config>, { hermesKey = false } = {}): Promi
   const server = await startServer({
     home, port: 0, runner: fixtureRunner().runner, clock: time.clock, timers: time.timers, timeZone: scenario.timeZone, configPath,
     cachePath: join(home, '.local', 'state', 'pit-view', 'cache.sqlite'), stateDir: join(home, '.local', 'state', 'pit-view'), publicDir: join(home, 'public'),
-    launch: launch.deps, log: () => {}, pageSize: scenario.pageSize,
+    launch: { ...launch.deps, ...(runners === undefined ? {} : { runners: async () => runners }) }, log: () => {}, pageSize: scenario.pageSize,
   })
   const response = await fetch(`${server.url}/api/refresh`, { method: 'POST' })
   assert.equal(response.status, 200)
@@ -656,6 +657,33 @@ test('a Hermes slot start that waits in the review queue runs on the provider an
     } finally {
       await h.cleanup()
     }
+  }
+})
+
+test('a start that names a runner that is not installed or not signed in is refused with the reason and starts nothing, for either reviewer; a start that names none is decided as before, and the offer disables those models', async () => {
+  const codexOut = 'Codex is not signed in: codex login status says "Not logged in"'
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'sonnet'] } } }, { runners: { codex: codexOut } })
+  try {
+    const before = h.launch.children.length
+    for (const body of [
+      { kind: 'tandem', secondary: { runner: 'codex', model: 'gpt-6.1-terra' } },
+      { kind: 'tandem', runner: 'codex', model: 'gpt-6.1-terra' },
+      { kind: 'tandem', runner: 'codex' },
+      { kind: 'default', runner: 'codex' },
+    ]) {
+      const refused = await start(h, 113, body)
+      assert.equal(refused.status, 409, JSON.stringify(body))
+      assert.equal(refused.body.error, `${codexOut}. Nothing was started`, JSON.stringify(body))
+    }
+    assert.equal(h.launch.children.length, before)
+    // the offer the page reads names the runner and disables its models
+    const option = await optionOf(h, 113, 'tandem')
+    assert.deepEqual(option?.choice?.unavailable, { codex: codexOut })
+    assert.equal(option?.choice?.secondary?.picks.find((pick) => pick.id === 'gpt-6.1-terra')?.disabled, codexOut)
+    // a start on Claude, with no pick, still starts
+    assert.equal((await start(h, 113, { kind: 'tandem', runner: 'claude' })).status, 200)
+  } finally {
+    await h.cleanup()
   }
 })
 

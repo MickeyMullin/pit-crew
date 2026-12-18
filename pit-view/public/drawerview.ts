@@ -158,10 +158,11 @@ export type ReviewerPicker = { runners: ReviewerRunner[], runner: RunRunner, mod
 
 const runnerOrder: readonly RunRunner[] = ['claude', 'codex', 'hermes', 'agy']
 
-const reviewerRunners = (picks: readonly ModelPick[], own: readonly RunRunner[]): ReviewerRunner[] =>
+// a runner that cannot run now (not installed or not signed in, choice.unavailable) is disabled with that reason, whatever models it has
+const reviewerRunners = (picks: readonly ModelPick[], own: readonly RunRunner[], unavailable: StartChoices['unavailable']): ReviewerRunner[] =>
   runnerOrder.filter((name) => own.includes(name) || picks.some((pick) => pick.runner === name)).map((name): ReviewerRunner => {
     const models = picks.filter((pick) => pick.runner === name)
-    const blocked = own.includes(name) || models.some((pick) => pick.disabled === null) ? null : models[0]?.disabled ?? null
+    const blocked = unavailable?.[name] ?? (own.includes(name) || models.some((pick) => pick.disabled === null) ? null : models[0]?.disabled ?? null)
     return { name, label: runnerLabels[name], disabled: blocked }
   })
 
@@ -171,7 +172,7 @@ const modelChoice = (pick: ModelPick): PickChoice => ({ value: pick.id, label: p
 export const primaryPicker = (choice: StartChoices, runners: readonly RunRunner[], runner: RunRunner, model: string | undefined): ReviewerPicker => {
   const own = choice.byRunner[runner]?.text
   return {
-    runners: reviewerRunners(choice.picks, runners.filter((name) => choice.byRunner[name]?.text != null)),
+    runners: reviewerRunners(choice.picks, runners.filter((name) => choice.byRunner[name]?.text != null), choice.unavailable),
     runner,
     models: [...own == null ? [] : [{ value: '', label: own, disabled: false }], ...choice.picks.filter((pick) => pick.runner === runner).map(modelChoice)],
     pick: model ?? '',
@@ -204,7 +205,7 @@ export const secondaryPicker = (choice: StartChoices, secondary: SecondaryAsk | 
   const slotMissing = secondary === undefined && !models.some((entry) => entry.value === offer.id)
   return {
     // a runner whose every model this start cannot run is disabled, the review pair's own included, so a secondary Hermes slot while Hermes is unavailable reads as such
-    runners: reviewerRunners(offer.picks, []),
+    runners: reviewerRunners(offer.picks, [], choice.unavailable),
     runner,
     models: slotMissing ? [{ value: '', label: offer.text.split(' · Consolidator: ')[0] ?? offer.text, disabled: false }, ...models] : models,
     pick: secondary?.model ?? (slotMissing ? '' : offer.id ?? ''),
@@ -217,6 +218,13 @@ export const secondaryBlocked = (option: Pick<StartOption, 'choice'>, secondary:
   if (offer === undefined || settledSecondary(option, secondary) !== undefined) return null
   const own = offer.picks.find((pick) => pick.id === offer.id)
   return own === undefined || own.disabled === null ? null : `The secondary reviewer, ${own.id}, cannot run (${own.disabled}). Pick another secondary reviewer to start.`
+}
+
+// why Start is off for the runner a slot start runs on, or null: a runner that cannot run now (not installed or not signed in, src/runners.ts) is never started, and a review in tandem names it as its primary reviewer. A start that resumes an earlier session runs on that session's runner, not the one chosen here
+export const runnerBlocked = (option: Pick<StartOption, 'choice' | 'kind'>, runner: RunRunner, resuming = false): string | null => {
+  const reason = resuming ? undefined : option.choice?.unavailable?.[runner]
+  if (reason === undefined) return null
+  return option.kind === 'tandem' ? `The primary reviewer cannot run: ${reason}. Pick another primary reviewer to start.` : `${reason}. Choose another runner to start.`
 }
 
 // what a choice in the second reviewer's picker asks for: the review pair's own secondary sends nothing, so picking it (or its runner) drops the pick; another runner takes its first model this start can run; a model is that model on its runner
@@ -415,7 +423,7 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
     busy: push ? 'Starting fix session…' : 'Starting…',
     jump: option.jump ?? null,
     replaces: option.replaces ?? null,
-    refusal: chosen === 'claude' && option.commandMissing !== undefined ? sentence(option.commandMissing) : secondaryBlocked(option, secondaryAsked),
+    refusal: chosen === 'claude' && option.commandMissing !== undefined ? sentence(option.commandMissing) : runnerBlocked(option, chosen, resuming) ?? secondaryBlocked(option, secondaryAsked),
   }
 }
 

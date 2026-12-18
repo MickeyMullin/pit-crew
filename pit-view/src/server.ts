@@ -23,6 +23,8 @@ import type { Cache } from './cache.ts'
 import { createClients, keepsSchedule } from './clients.ts'
 import type { ClientState, Clients } from './clients.ts'
 import { readMissingCommands } from './commands.ts'
+import { readRunnerAvailability, runnersUnread, systemRunnerProbe } from './runners.ts'
+import type { RunnerAvailability } from './runners.ts'
 import { sessionFiles } from './sessionfiles.ts'
 import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
@@ -32,7 +34,7 @@ import type { RawClosedPr, Runner, WriteLimits } from './github.ts'
 import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
 import type { ClosedAnswer } from './derive.ts'
 import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
-import { chooseStartModel, chooseTandemSecondary, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
+import { childEnv, chooseStartModel, chooseTandemSecondary, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
 import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, SessionFile, Spawn, SecondaryChoice, StartChoice, StartKind } from './launcher.ts'
 import { modelsSaveProblem, modelsView, resolveModels } from './models.ts'
 import { hermesUnread, keyStatus, openRouterFileName, profileEnvPath, readHermesState, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
@@ -83,6 +85,8 @@ export type LaunchDeps = {
   newSessionId: () => string
   // the Claude commands not installed now (src/commands.ts), read at every call; none missing when left out. The real read checks ~/.claude/commands
   missingCommands?: () => MissingCommands
+  // which of Claude Code, Codex, and agy cannot run now and why: not installed, or not signed in (src/runners.ts). Every runner can run when left out, as in the tests' servers. The real read looks on the runs' PATH and asks claude auth status and codex login status
+  runners?: () => Promise<RunnerAvailability>
   // the lookup of an earlier run's session file, given the Hermes profile in effect (src/sessionfiles.ts); none is ever found when left out. The real one reads only names and sizes under ~/.claude, ~/.codex, and the profile's state.db
   sessionFiles?: (hermesProfile: () => string) => (runner: RunRunner, run: Pick<Run, 'id' | 'sessionId' | 'cwd'>) => Promise<SessionFile | null>
   pollMs?: number
@@ -326,6 +330,7 @@ const launchStatus: Readonly<Record<LaunchErrorCode, number>> = {
   fixRunner: 400,
   updateRunner: 400,
   hermesModel: 400,
+  runnerUnavailable: 409,
   agyModel: 400,
   modelRunner: 400,
   notRunning: 409,
@@ -457,6 +462,26 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     return hermesNow
   }
   await readHermes()
+  // whether Claude Code, Codex, and agy can run now (src/runners.ts): read at startup, at every start of a slot, at every read of the models, and again in the background once the copy the Agent cells read is older than a minute, so a runner installed or signed in later is offered again without a restart
+  let runnersNow: RunnerAvailability = runnersUnread
+  let runnersReadAt = Number.NEGATIVE_INFINITY
+  let runnersReading = false
+  const readRunners = async (): Promise<RunnerAvailability> => {
+    if (options.launch.runners === undefined) return runnersNow
+    runnersNow = await options.launch.runners()
+    runnersReadAt = clock.now()
+    return runnersNow
+  }
+  const runnersHeld = (): RunnerAvailability => {
+    if (options.launch.runners !== undefined && !runnersReading && clock.now() - runnersReadAt > 60_000) {
+      runnersReading = true
+      void readRunners().catch((error: unknown) => log(`runners: cannot read whether they can run: ${messageOf(error)}`)).finally(() => {
+        runnersReading = false
+      })
+    }
+    return runnersNow
+  }
+  await readRunners().catch((error: unknown) => log(`runners: cannot read whether they can run: ${messageOf(error)}`))
   // bearer tokens: tokens.json beside oauth.json, read through the same guarded open, and only when a request carries a bearer token
   const tokensPath = join(dirname(options.configPath), tokensFileName)
   const tokens = createTokenStore({ path: tokensPath, shown: tildePath(tokensPath, home), log })
@@ -582,6 +607,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     autoReview: () => schedulerRef?.view() ?? null,
     queueing: () => queueing?.() ?? { review: false, selfReview: false },
     hermes: () => hermesNow,
+    runners: runnersHeld,
     ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     notify: notifier.send,
     gh,
@@ -961,9 +987,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     let secondary: SecondaryChoice | null = null
     if (slot !== null) {
       const hermes = await readHermes()
+      const available = await readRunners().catch(() => runnersNow)
       try {
-        choice = chooseStartModel(config, slot, { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, hermes)
-        secondary = tandem ? secondaryAsked === null ? tandemSecondaryOf(config) : chooseTandemSecondary(config, secondaryAsked, hermes) : null
+        choice = chooseStartModel(config, slot, { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, hermes, available)
+        secondary = tandem ? secondaryAsked === null ? tandemSecondaryOf(config) : chooseTandemSecondary(config, secondaryAsked, hermes, available) : null
       } catch (error) {
         launchFailure(error)
       }
@@ -1469,6 +1496,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // the effective model registry and slots, read-only, for the Settings page (section 1 of DESIGN.md, Configuration)
     models: async (_req, res) => {
       const hermes = await readHermes()
+      await readRunners().catch(() => runnersNow)
       json(res, 200, { ...modelsView(effective().models), hermes, starts: slotStartsView(effective(), hermes) })
     },
     instance: async (_req, res) => json(res, 200, { name: options.instance ?? '', configPath: tildePath(options.configPath, home), pid: process.pid, loginAgent: { installed: await options.launch.fs.exists(loginAgentFile(home)) } }),
@@ -1693,6 +1721,8 @@ export const main = async (): Promise<void> => {
         env: process.env,
         newSessionId: randomUUID,
         missingCommands: () => readMissingCommands(home, isRegularFile),
+        // the same PATH and HOME a run is started with
+        runners: () => readRunnerAvailability(systemRunnerProbe(childEnv(process.env, home, 'review-pr'))),
         sessionFiles: (hermesProfile) => sessionFiles(home, hermesProfile),
       },
       deliver: systemDeliver(process.platform, systemExec),

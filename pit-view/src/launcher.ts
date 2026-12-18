@@ -13,6 +13,8 @@ import type { CiReading } from './derive.ts'
 import type { Stack } from './derive.ts'
 import { fetchViewerLogin } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
+import { runnersUnread } from './runners.ts'
+import type { RunnerAvailability } from './runners.ts'
 import { builtInRegistry, modelRunners, projectModels, resolveModels, roleFor, scanRegistry, slotShapeProblem, tandemPairProblem } from './models.ts'
 import type { ModelEntry, ModelRole, ModelSource, RecordedRole, RequestModels, RunModels } from './models.ts'
 import { commandRefusal, noneMissing } from './commands.ts'
@@ -602,8 +604,12 @@ const registryModelError = (picked: RunRunner | undefined, asked: RunRunner | un
 // id and provider are the entry chosen, carried to the launch so the run records that entry even when another lists the same runner and model, or the registry changes while the start waits in the queue
 export type StartChoice = { runner: RunRunner, id: string | null, provider: string, model: string | null, source: ModelSource, notice: string | null }
 
-export const chooseStartModel = (config: Pick<Config, 'models' | 'agent'>, slot: StartSlot, asked: { runner?: RunRunner, model?: string }, hermes: HermesState): StartChoice => {
+export const chooseStartModel = (config: Pick<Config, 'models' | 'agent'>, slot: StartSlot, asked: { runner?: RunRunner, model?: string }, hermes: HermesState, runners: RunnerAvailability = runnersUnread): StartChoice => {
   const registry = resolveModels(config.models).registry
+  // a runner the start names, or the runner of the model it names, must be installed and signed in now (src/runners.ts); a start that names none is decided as before
+  const named = asked.runner ?? (asked.model === undefined ? undefined : registry.find((candidate) => candidate.id === asked.model)?.runner)
+  const cannot = named === undefined ? undefined : runners[named]
+  if (cannot !== undefined) throw new LaunchError('runnerUnavailable', `${cannot}. Nothing was started`)
   const found = slotEntryOf(config, slot, hermes)
   const entry = found !== null && 'entry' in found ? found.entry : null
   if (asked.model !== undefined) {
@@ -648,13 +654,15 @@ export const tandemSecondaryOf = (config: Pick<Config, 'models'>): SecondaryChoi
 }
 
 // the second reviewer a review in tandem's confirmation picked for this run alone: a registry entry of the runner the pick names, on any runner, refused as a picked first reviewer is when it is not one, or when it is a Hermes model while Hermes is unavailable. A pick of the slot's own entry is the slot
-export const chooseTandemSecondary = (config: Pick<Config, 'models'>, asked: { runner: RunRunner, model: string }, hermes: HermesState): SecondaryChoice => {
+export const chooseTandemSecondary = (config: Pick<Config, 'models'>, asked: { runner: RunRunner, model: string }, hermes: HermesState, runners: RunnerAvailability = runnersUnread): SecondaryChoice => {
   const picked = resolveModels(config.models).registry.find((candidate) => candidate.id === asked.model)
   if (picked === undefined || picked.runner !== asked.runner) {
     const why = picked === undefined ? `${clip(asked.model, 60)} is not in the model registry` : `${picked.id} runs on ${picked.runner}, not ${asked.runner}`
     throw new LaunchError(registryModelError(picked?.runner, asked.runner), `The secondary reviewer must be a registry entry of the runner named with it; ${why}`)
   }
   if (picked.runner === 'hermes' && !hermes.available) throw new LaunchError('hermesModel', `Hermes is unavailable: ${hermes.reason ?? 'unknown'}. Nothing was started`)
+  const cannot = runners[picked.runner]
+  if (cannot !== undefined) throw new LaunchError('runnerUnavailable', `${cannot}. Nothing was started`)
   const slot = tandemSecondaryOf(config)
   return { id: picked.id, runner: picked.runner, provider: picked.provider, model: picked.model, notice: null, source: slot.id === picked.id ? 'slot' : 'override' }
 }
@@ -676,16 +684,17 @@ export type ChoiceByRunner = { text: string | null, source: ModelSource | null, 
 export type ModelPick = { id: string, runner: RunRunner, label: string, text: string, source: ModelSource, disabled: string | null }
 // a review in tandem's secondary: text is the second reviewer and the consolidator as the slots give them; id and runner are the slot's second reviewer, which the confirmation's Secondary reviewer picker opens with; consolidator is the consolidator's words alone; and picks lists every registry model as a pick for the second reviewer, as picks does for the first, with its own words (from the review slot for the slot's second reviewer)
 export type SecondaryOffer = { text: string, notice: string | null, id: string | null, runner: RunRunner, consolidator: string, picks: ModelPick[] }
-export type StartChoices = { slot: StartSlot, runner: RunRunner, byRunner: Partial<Record<RunRunner, ChoiceByRunner>>, notice: string | null, picks: ModelPick[], secondary?: SecondaryOffer }
+// unavailable, present only while some runner cannot run now, names each such runner and why (not installed or not signed in, src/runners.ts), which the confirmation disables; Hermes's own state disables its models in picks
+export type StartChoices = { slot: StartSlot, runner: RunRunner, byRunner: Partial<Record<RunRunner, ChoiceByRunner>>, notice: string | null, picks: ModelPick[], secondary?: SecondaryOffer, unavailable?: RunnerAvailability }
 
 const choiceText = (choice: StartChoice, slot: StartSlot): string => `${modelText(choice.runner, choice.id, choice.model)} (${runnerWords[choice.runner]}), ${sourceText(choice.source, slot)}`
 
 // every registry model as a per-run pick, with the words the confirmation shows for it; a pick of the slot's own model is the slot. A model this start cannot run is disabled with the reason: a runner the start does not run on, and a Hermes model while Hermes is unavailable
-const picksFor = (config: Pick<Config, 'models'>, slot: StartSlot, supported: readonly RunRunner[], hermes: HermesState, slotId: string | null): ModelPick[] =>
+const picksFor = (config: Pick<Config, 'models'>, slot: StartSlot, supported: readonly RunRunner[], hermes: HermesState, slotId: string | null, runners: RunnerAvailability = runnersUnread): ModelPick[] =>
   resolveModels(config.models).registry.map((entry): ModelPick => {
     const source: ModelSource = entry.id === slotId ? 'slot' : 'override'
     const disabled = !supported.includes(entry.runner) ? `this start does not run on ${runnerWords[entry.runner]}`
-        : entry.runner === 'hermes' && !hermes.available ? 'Hermes is unavailable' : null
+        : entry.runner === 'hermes' && !hermes.available ? 'Hermes is unavailable' : runners[entry.runner] ?? null
     return {
       id: entry.id, runner: entry.runner, label: `${entry.id} (${runnerWords[entry.runner]}, ${entry.model})`,
       text: `${modelText(entry.runner, entry.id, entry.model)} (${runnerWords[entry.runner]}), ${sourceText(source, slot)}`, source, disabled,
@@ -1246,7 +1255,7 @@ export const reviewOnlyArgs = (command: string, args: readonly string[]): string
 }
 
 // what a slot start's confirmation offers (StartChoices): the runner it opens with is what a start that names no runner would run, and every other runner offered, and every model picked, is a per-run override. Null for a start that reads no slot
-export const startChoicesFor = (config: Config, command: string, args: readonly string[], runners: readonly RunRunner[], hermes: HermesState): { choice: StartChoices, runners: RunRunner[] } | null => {
+export const startChoicesFor = (config: Config, command: string, args: readonly string[], runners: readonly RunRunner[], hermes: HermesState, available: RunnerAvailability = runnersUnread): { choice: StartChoices, runners: RunRunner[] } | null => {
   const slot = slotOfStart(command)
   if (slot === null) return null
   const tandem = isTandemRun(args)
@@ -1266,14 +1275,14 @@ export const startChoicesFor = (config: Config, command: string, args: readonly 
   const supported: RunRunner[] = registryReviews.includes(command) ? [...new Set<RunRunner>([...offered, ...registryRunners])] : offered
   if (supported.includes('hermes') && hermes.available && byRunner.hermes === undefined) byRunner.hermes = { text: null, source: null, ...runs('hermes') }
   if (supported.includes('agy') && byRunner.agy === undefined) byRunner.agy = { text: null, source: null, ...runs('agy') }
-  const picks = picksFor(config, slot, supported, hermes, opening.source === 'slot' ? opening.id : null)
+  const picks = picksFor(config, slot, supported, hermes, opening.source === 'slot' ? opening.id : null, available)
   const secondary = tandem ? tandemSecondaryOf(config) : null
   const offer = (second: SecondaryChoice): SecondaryOffer => ({
     text: secondaryText(config, second), notice: second.notice, id: second.id, runner: second.runner, consolidator: consolidatorWords(config),
-    picks: picksFor(config, slot, supported, hermes, second.id),
+    picks: picksFor(config, slot, supported, hermes, second.id, available),
   })
   return {
-    choice: { slot, runner: opening.runner, byRunner, notice: opening.notice, picks, ...(secondary === null ? {} : { secondary: offer(secondary) }) },
+    choice: { slot, runner: opening.runner, byRunner, notice: opening.notice, picks, ...(secondary === null ? {} : { secondary: offer(secondary) }), ...(Object.keys(available).length === 0 ? {} : { unavailable: available }) },
     runners: offered,
   }
 }
@@ -1317,10 +1326,10 @@ export const replacesText = 'This PR has an auto-review waiting in the queue. St
 const buttons: Readonly<Record<RunKind, string>> = { review: 'Review PR', reReview: 'Re-review PR', selfReview: 'Self-review' }
 
 // the starts a PR offers now; busy is whether a run for it is in flight, and replaces whether the only run in flight is an auto-review run still queued, which a start takes the place of (so the PR is not busy and each start says it replaces that run)
-export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null, busy: boolean, queueing: Queueing | null = null, runs: readonly Run[] = [], replaces = false, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing): StartOption[] => {
+export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null, busy: boolean, queueing: Queueing | null = null, runs: readonly Run[] = [], replaces = false, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing, available: RunnerAvailability = runnersUnread): StartOption[] => {
   // a slot start carries what each of its runners would start with, the registry models it can pick, and Hermes as a runner when its slot names a Hermes model that can run
   const chosen = (command: string, args: readonly string[], runners: RunRunner[]): Pick<StartOption, 'runners' | 'choice'> => {
-    const found = startChoicesFor(config, command, args, runners, hermes)
+    const found = startChoicesFor(config, command, args, runners, hermes, available)
     return found === null ? { runners } : { runners: found.runners, choice: found.choice }
   }
   const single = singleRun(pr, config)
@@ -1904,7 +1913,7 @@ export const currentOffers = (pr: RawOpenPr, config: Config, ownRun: Run | undef
   }
 }
 
-export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: ReportInfo | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing): AgentCell => {
+export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: ReportInfo | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing, available: RunnerAvailability = runnersUnread): AgentCell => {
   const mine = isMine(pr, config)
   const plan = defaultRun(pr, config)
   // the button's text; the run's own label is unchanged
@@ -1915,7 +1924,7 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
   const queuedAuto = ownRun?.status === 'queued' && ownRun.origin === 'auto'
   const ownInFlight = (ownRun?.status === 'running' || ownRun?.status === 'queued') && !queuedAuto
   const idle: AgentCell = {
-    state: 'idle', label: plan.label, action, models: modelLabels(config.agent), starts: startOptions(pr, config, stack, ownInFlight, queueing, ownRun === undefined || history.some((entry) => entry.id === ownRun.id) ? history : [ownRun, ...history], queuedAuto, hermes, missing), lastReviewAt,
+    state: 'idle', label: plan.label, action, models: modelLabels(config.agent), starts: startOptions(pr, config, stack, ownInFlight, queueing, ownRun === undefined || history.some((entry) => entry.id === ownRun.id) ? history : [ownRun, ...history], queuedAuto, hermes, missing, available), lastReviewAt,
     runId: null, runner: null, command: null, args: null, status: null, startedAt: null, lastStepAt: null, step: null,
     steps: emptySteps(), tandem: false, commit: null,
     finishedAt: null, text: null, result: null, question: null, note: null, jumped: false, resolvedByHand: false, firstNote: null, resume: null, costUsd: null, extraInstructions: null, recorded: null, sessionStart: null, origin: null, queuedAt: null, posted: null, postOffer: null, storedOffer: null, stackRun: null,
@@ -3097,7 +3106,7 @@ export const createPostGuard = (onRelease: () => void = () => {}): PostGuard => 
 // the launcher
 
 export type LaunchErrorCode =
-  | 'noClone' | 'notAClone' | 'identityMismatch' | 'identityUnknown' | 'busy' | 'unknownRun' | 'notRunning' | 'tandemRunner' | 'fixRunner' | 'updateRunner' | 'hermesModel' | 'agyModel' | 'modelRunner' | 'notRereadable' | 'rereadRefused' | 'tandemPair' | 'notJumpable' | 'commandMissing' | 'tandemPin' | 'notRetryable'
+  | 'noClone' | 'notAClone' | 'identityMismatch' | 'identityUnknown' | 'busy' | 'unknownRun' | 'notRunning' | 'tandemRunner' | 'fixRunner' | 'updateRunner' | 'hermesModel' | 'agyModel' | 'modelRunner' | 'notRereadable' | 'rereadRefused' | 'tandemPair' | 'notJumpable' | 'commandMissing' | 'tandemPin' | 'notRetryable' | 'runnerUnavailable'
 
 export class LaunchError extends Error {
   override name = 'LaunchError'

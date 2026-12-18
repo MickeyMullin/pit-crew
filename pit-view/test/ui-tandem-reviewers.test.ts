@@ -8,10 +8,11 @@ import type { OpenRow } from '../src/derive.ts'
 import type { RawOpenPr } from '../src/github.ts'
 import { agentCell } from '../src/launcher.ts'
 import type { HermesState } from '../src/openrouter.ts'
+import type { RunnerAvailability } from '../src/runners.ts'
 import { startRequest } from '../public/agent.ts'
 import type { AgentCell, SecondaryAsk } from '../public/agent.ts'
 import { createDrawer } from '../public/drawer.ts'
-import { drawerModel, primaryRunnerPick, secondaryBlocked, secondaryPick, settledSecondary } from '../public/drawerview.ts'
+import { drawerModel, primaryRunnerPick, runnerBlocked, secondaryBlocked, secondaryPick, settledSecondary } from '../public/drawerview.ts'
 import type { DrawerInput } from '../public/drawerview.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { installFakeBrowser, press } from './fake-dom.ts'
@@ -30,7 +31,7 @@ const prOf = async (number: number): Promise<RawOpenPr> => {
 }
 
 // PR #113 is someone else's, and offers a review in tandem
-const cellOf = async (settings: Config, hermes: HermesState = missing): Promise<AgentCell> => agentCell(await prOf(113), settings, undefined, undefined, null, null, undefined, [], undefined, hermes) as AgentCell
+const cellOf = async (settings: Config, hermes: HermesState = missing, available: RunnerAvailability = {}): Promise<AgentCell> => agentCell(await prOf(113), settings, undefined, undefined, null, null, undefined, [], undefined, hermes, undefined, available) as AgentCell
 
 const rowOf = (agent: AgentCell): OpenRow => ({
   number: 113, section: 'others', url: 'https://example.test/owner/name/pull/113', title: 'feat: an invented change', author: { login: 'sam-tran', alias: 'Sam' },
@@ -125,6 +126,40 @@ test('a review pair whose secondary cannot run (a Hermes model while Hermes is u
   assert.equal(secondaryBlocked(option, { runner: 'hermes', model: 'deepseek-flash' }), blocked)
   // with Hermes available the same pair starts
   assert.equal(confirmOf(await cellOf(pair('opus', 'kimi-code'), ready))?.refusal, null)
+})
+
+test('a runner that is not installed or not signed in is disabled with its reason in both reviewer pickers and in every model pick, and Start is off while either reviewer is on it', async () => {
+  const codexOut = 'Codex is not signed in: codex login status says "Not logged in"'
+  const agyGone = 'Antigravity is not installed: there is no agy command on the PATH Pit View starts runs with'
+  const cell = await cellOf(pair('opus', 'gpt-6.1-sol'), missing, { codex: codexOut, agy: agyGone })
+  const option = tandemOf(cell)
+  // every model of those runners is disabled with the reason, in the first reviewer's picks and the second's
+  for (const picks of [option.choice?.picks ?? [], option.choice?.secondary?.picks ?? []]) {
+    assert.deepEqual(picks.filter((pick) => pick.runner === 'codex').map((pick) => pick.disabled), [codexOut, codexOut])
+    assert.deepEqual(picks.filter((pick) => pick.runner === 'agy').map((pick) => pick.disabled), [agyGone, agyGone, agyGone])
+    assert.deepEqual(picks.filter((pick) => pick.runner === 'claude').map((pick) => pick.disabled), [null, null])
+  }
+  const ask = confirmOf(cell)
+  // the runner selects disable them too, Codex included though it has a model of its own in the agent settings
+  for (const role of ['primary', 'secondary'] as const) {
+    assert.deepEqual(ask?.reviewers?.[role].runners.map((runner) => [runner.name, runner.disabled]), [['claude', null], ['codex', codexOut], ['hermes', 'Hermes is unavailable'], ['agy', agyGone]], role)
+  }
+  // the pair's secondary is on Codex, so Start is off until another secondary is picked
+  assert.equal(ask?.refusal, `The secondary reviewer, gpt-6.1-sol, cannot run (${codexOut}). Pick another secondary reviewer to start.`)
+  const moved = confirmOf(cell, { secondary: { runner: 'claude', model: 'sonnet' } })
+  assert.equal(moved?.refusal, null)
+  // a primary on a runner that cannot run is refused the same way, and a pick of one is never taken
+  assert.equal(confirmOf(cell, { runner: 'codex', secondary: { runner: 'claude', model: 'sonnet' } })?.refusal, `The primary reviewer cannot run: ${codexOut}. Pick another primary reviewer to start.`)
+  assert.equal(runnerBlocked(option, 'claude'), null)
+  assert.equal(secondaryPick(option, undefined, { runner: 'agy' }), undefined)
+  assert.deepEqual(primaryRunnerPick(option, { runner: 'claude' }, 'agy'), { runner: 'claude' })
+  // a single-runner start names the reason in its own words
+  const single = cell.starts.find((start) => start.kind === 'default')!
+  assert.equal(runnerBlocked(single, 'codex'), `${codexOut}. Choose another runner to start.`)
+  // with every runner able to run, the choice names none, and nothing is refused
+  const fine = tandemOf(await cellOf(pair('opus', 'gpt-6.1-sol')))
+  assert.equal(fine.choice?.unavailable, undefined)
+  assert.equal(runnerBlocked(fine, 'codex'), null)
 })
 
 test('two reviewers on the same model are allowed, and the confirmation says the review is then less independent', async () => {

@@ -16,7 +16,7 @@ import { copyPromptButton } from './copyreport.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import {
-  secondaryBlocked, askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, primaryRunnerPick, refetchKeys, secondaryPick, settledSecondary, settledStart,
+  runnerBlocked, secondaryBlocked, askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, primaryRunnerPick, refetchKeys, secondaryPick, settledSecondary, settledStart,
   rereadBound, resumeReadyText, returnSelector,
 } from './drawerview.ts'
 import type { PostAllow } from './agent.ts'
@@ -719,6 +719,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (sent.runner === 'claude' && option.commandMissing !== undefined) return
     // nor is a review in tandem whose second reviewer cannot run, as the confirmation says
     if (secondaryBlocked(option, second) !== null) return
+    // nor one on a runner that cannot run now, unless it resumes a session, which runs on that session's runner
+    if (runnerBlocked(option, sent.runner, option.resumable !== undefined && asked.freshSession !== true) !== null) return
     busy = true
     error = ''
     paintConfirm()

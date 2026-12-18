@@ -1,4 +1,6 @@
 // src/poller.ts
+import { runnersUnread } from './runners.ts'
+import type { RunnerAvailability } from './runners.ts'
 import type { AutoReviewView } from './autoreview.ts'
 import type { Cache, CachedView, Cycle, CycleErrorKind, FinishResult, SectionFreshness, SnapshotKind, Trigger } from './cache.ts'
 import { expandHome } from './config.ts'
@@ -187,6 +189,8 @@ export type PollerOptions = {
   queueing?: () => Queueing
   // whether a Hermes model can be chosen now, as the server last read it; a slot start's confirmation offers a Hermes slot's model only while it can. Unread when left out
   hermes?: () => HermesState
+  // which runners cannot run now and why (src/runners.ts), as the server last read it; a slot start's confirmation disables their models. Every runner can run when left out
+  runners?: () => RunnerAvailability
   // the Claude commands not installed now, read again for every view, so the buttons that start them follow an install without a restart (src/commands.ts). None missing when left out
   missingCommands?: () => MissingCommands
   // the scheduler's state for the view and its patches; null when left out
@@ -349,7 +353,7 @@ export const createPoller = (options: PollerOptions): Poller => {
       reports: reportMap,
       freshness: (number) => freshness.get(number) ?? { state: 'current', fetchedAt: iso(clock.now()) },
       refresh: (number) => rowRefreshes.get(prKey(settings.repo, number)) ?? null,
-      agent: (pr, stack) => agentCell(pr, settings, runs.get(pr.number), reportMap.get(pr.number), stack, queueing, cover.get(pr.number), history.get(pr.number), posts.get(pr.number), options.hermes?.() ?? hermesUnread, missing),
+      agent: (pr, stack) => agentCell(pr, settings, runs.get(pr.number), reportMap.get(pr.number), stack, queueing, cover.get(pr.number), history.get(pr.number), posts.get(pr.number), options.hermes?.() ?? hermesUnread, missing, options.runners?.() ?? runnersUnread),
     })
     const rows = new Map<number, OpenRow>()
     for (const group of [...view.mine.groups, ...view.others.groups]) {
