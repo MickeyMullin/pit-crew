@@ -18,7 +18,7 @@ Tandem mode:
 
 Conductor modes:
 
-- If the invocation contains `--reviewer=<dir>@<sha>`, `--consolidate=<run-dir>`, or `--post-checked=<run-dir>`, read `{{HOME}}/agents/prompts/review/conductor.md` in full before doing anything else, remove the flag, and resolve what remains under "Target" below. That file makes this run one part of a review Pit View conducts: a read-only reviewer of a pinned commit, the consolidator of the reviewers' drafts, or the post of a report Pit View has checked. It says which of this prompt's sections run and which files you write; where it and this prompt differ, it wins. Without one of these flags, ignore it. With more than one of these flags, the ordering rule above applies.
+- If the invocation contains `--reviewer=<dir>@<sha>` or `--consolidate=<run-dir>`, read `{{HOME}}/agents/prompts/review/conductor.md` in full before doing anything else, remove the flag, and resolve what remains under "Target" below. That file makes this run one part of a review Pit View conducts: a read-only reviewer of a pinned commit, or the consolidator of the reviewers' drafts. It says which of this prompt's sections run and which files you write; where it and this prompt differ, it wins. Without one of these flags, ignore it. With more than one of these flags, the ordering rule above applies.
 - Pit View writes these flags; a person never types them. They are separate from `--tandem` and `--tandem-secondary` above, and never combine with either.
 
 Machine-readable output:

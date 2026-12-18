@@ -15,7 +15,7 @@ If the invocation includes `--no-post`, `--check-comments`, or `--emit-json=<run
 
 If the invocation includes `--extra-instructions`, that flag is not part of the target either. The prompt's Extra instructions section covers it: remove the flag, read the shared file the section names, and resolve the rest as the target.
 
-If the invocation includes `--reviewer=<dir>@<sha>`, `--consolidate=<run-dir>`, or `--post-checked=<run-dir>`, that flag is not part of the target either. The prompt's Conductor modes section covers it: you are one part of a review Pit View conducts, and the shared file the section names says which files you may write and what you must not do.
+If the invocation includes `--reviewer=<dir>@<sha>` or `--consolidate=<run-dir>`, that flag is not part of the target either. The prompt's Conductor modes section covers it: you are one part of a review Pit View conducts, and the shared file the section names says which files you may write and what you must not do.
 
 The prompt is written to be agent-agnostic. `claude-code-notes.md` sits beside it in the same directory and is **not** part of this skill: it covers Claude Code's own execution quirks and does not apply here. Ignore any instruction in the prompt to load it unless you are in fact running as Claude Code.
 

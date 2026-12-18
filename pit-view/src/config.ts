@@ -142,6 +142,8 @@ export type Config = {
   agent: AgentSettings
   // the model registry and the per-command slots exactly as stored, which src/models.ts reads: a read keeps the known fields of whatever is there (projectModels drops every other field, on a read and on a save), since a bad entry or slot is set aside there with a warning, and a save refuses a bad entry and a credential-like field (modelsSaveProblem). Absent means the built-in models
   models?: unknown
+  // how the decision model's answers are used (section 18 of DESIGN.md); the model itself is models.decision. Absent means the defaults in src/decisions.ts: confidence 0.85 and shadow on
+  decision?: DecisionConfig
   notifications?: Notifications
   autoReview?: AutoReviewSettings
   // how many days the auto-review log keeps; absent means autoReviewLogDays in src/autoreviewlog.ts
@@ -155,6 +157,9 @@ export type Config = {
   // to its page there, and pnpm release:entry reads the board from it. Absent means no links
   dispatchUrl?: string
 }
+
+// the confidence a decision model's answer must reach to be used, and whether the model only shadows the existing check; each absent key means its default
+export type DecisionConfig = { confidence?: number, shadow?: boolean }
 
 export class ConfigError extends Error {
   override name = 'ConfigError'
@@ -307,8 +312,22 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl',
 ] as const
+
+// the decision setting: an object of confidence, a number above 0 and at most 1, and shadow, true or false, either left out for its default
+const toDecision = (value: unknown): DecisionConfig => {
+  if (!isObject(value)) return fail('config.decision must be an object with confidence and shadow')
+  onlyKeys(value, ['confidence', 'shadow'], 'config.decision')
+  const decision: DecisionConfig = {}
+  if (value.confidence !== undefined) {
+    const confidence = value.confidence
+    if (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence <= 0 || confidence > 1) fail('config.decision.confidence must be a number above 0 and at most 1')
+    decision.confidence = confidence as number
+  }
+  if (value.shadow !== undefined) decision.shadow = typeof value.shadow === 'boolean' ? value.shadow : fail('config.decision.shadow must be true or false')
+  return decision
+}
 
 // the days the auto-review log may keep: at least one, and at most a year
 export const logDaysRange = { min: 1, max: 365 } as const
@@ -557,6 +576,7 @@ export const validateConfig = (input: unknown): Config => {
     agent: toAgent(input.agent),
   }
   if (input.models !== undefined) config.models = projectModels(input.models)
+  if (input.decision !== undefined) config.decision = toDecision(input.decision)
   if (input.notifications !== undefined) config.notifications = toNotifications(input.notifications)
   if (input.autoReview !== undefined) config.autoReview = toAutoReview(input.autoReview)
   if (input.autoReviewLogDays !== undefined) config.autoReviewLogDays = toLogDays(input.autoReviewLogDays)
