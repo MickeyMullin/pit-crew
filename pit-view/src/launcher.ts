@@ -46,7 +46,7 @@ export type PostForm = 'approve' | 'requestChanges' | 'comment'
 // head is the full SHA of the head a post from Pit View went onto, which it records beside the form and the URL; a post a reviewer made itself names none, having gone onto the commit it reviewed (section 10 of DESIGN.md, Posting, One post per PR and head)
 export type Posted = { form: PostForm, url: string, head?: string }
 // ciPending and headMoved mark a review that posted nothing because CI had not finished or the head moved off the commit it reviewed; a result written before they existed has null for either
-// degraded and reportRefused are written by Pit View's conductor alone: degraded on a review in tandem that ended with a reviewer missing, and reportRefused on one whose report its check before any post refused (postGate in src/tandem.ts). Neither is ever offered for a post, by Post it or by the post button
+// degraded and reportRefused are written by Pit View's conductor alone: degraded on a review in tandem that ended with a reviewer missing (never offered for a post), and reportRefused on one whose report its check before any post refused (postGate in src/tandem.ts), which Post it and the post button offer so the owner can review the hit and override on a second click
 export type NotPostedReason = 'noPost' | 'ownPr' | 'awaitingAnswer' | 'ghFailed' | 'postBlocked' | 'ciPending' | 'headMoved' | 'degraded' | 'reportRefused'
 export const notPostedReasons: readonly NotPostedReason[] = ['noPost', 'ownPr', 'awaitingAnswer', 'ghFailed', 'postBlocked', 'ciPending', 'headMoved', 'degraded', 'reportRefused']
 export type Verdict = 'changesRequested' | 'clean'
@@ -1892,12 +1892,12 @@ export type PostOffer = {
   command: string
 }
 
-// a blocked post stays open to Post it only for the run's own PR, at the head it reviewed, while the viewer has not reviewed that head some other way, with the report it finished with on record and no post begun. The run's own command and flags decide whether it may post at all; its result only names what there is to post, and each thing it names is checked against the run and the config
+// a blocked or refused post stays open to Post it only for the run's own PR, at the head it reviewed, while the viewer has not reviewed that head some other way, with the report it finished with on record and no post begun. The run's own command and flags decide whether it may post at all; its result only names what there is to post, and each thing it names is checked against the run and the config
 export const postOffer = (pr: RawOpenPr, config: Config, run: Run | undefined): PostOffer | null => {
   if (run === undefined || run.status !== 'done' || run.command === 'review-dependabot-sweep' || !mayPost(run.command, run.args) || isMine(pr, config)) return null
   if (run.reportHash === null || run.postAttemptedAt !== null) return null
   const result = run.result
-  if (result?.schema !== 'pit-crew/review-result@1' || result.notPostedReason !== 'postBlocked' || result.posted !== null || result.verdict === null) return null
+  if (result?.schema !== 'pit-crew/review-result@1' || (result.notPostedReason !== 'postBlocked' && result.notPostedReason !== 'reportRefused') || result.posted !== null || result.verdict === null) return null
   const target = result.target
   if (run.repo !== config.repo || run.number !== pr.number || target === null || !('pr' in target) || target.pr !== run.number || target.repo.toLowerCase() !== config.repo.toLowerCase()) return null
   // only the file the prompts write for this PR, in the folder they write it to: the name comes from the run's number, never from the result
@@ -1960,15 +1960,15 @@ export const recommendedFormOf = (result: Pick<ReviewResult, 'verdict' | 'comman
   return result.recommendation !== null && result.recommendation !== 'approve' && viewerReview(pr, config)?.state === 'APPROVED' ? 'requestChanges' : 'comment'
 }
 
-// a stored report is offered only for an auto-review run of this PR that ran with --no-post, or that posted nothing because CI had not finished or the head moved, with or without --no-post, and finished with its report on record, on someone else's open PR, with no post begun and no decided review of the head by the viewer. Unlike a blocked post it is offered after the head has moved: the confirmation says so, and the post goes on the PR's head as it is. The run's own origin and flags decide whether it was one; its result only names what there is to post, and each thing it names is checked against the run and the config
+// a stored report is offered only for an auto-review run of this PR that ran with --no-post, or that posted nothing because CI had not finished, the head moved, or the pre-post check refused the report, and finished with its report on record, on someone else's open PR, with no post begun and no decided review of the head by the viewer. Unlike a blocked post it is offered after the head has moved: the confirmation says so, and the post goes on the PR's head as it is. The run's own origin and flags decide whether it was one; its result only names what there is to post, and each thing it names is checked against the run and the config
 export const storedOffer = (pr: RawOpenPr, config: Config, run: Run | undefined): StoredOffer | null => {
   if (run === undefined || run.status !== 'done' || run.origin !== 'auto' || !['review-pr', 'review-dependabot'].includes(run.command) || isMine(pr, config)) return null
   if (run.reportHash === null || run.postAttemptedAt !== null) return null
   const result = run.result
   if (result?.schema !== 'pit-crew/review-result@1' || result.posted !== null || result.verdict === null) return null
-  // noPost counts only on a run whose own flags carried --no-post; the reason alone never makes a report postable
+  // noPost counts only on a run whose own flags carried --no-post; the reason alone never makes a report postable. reportRefused is offered so the owner can inspect the hit and post on a second click
   const told = result.notPostedReason === 'noPost' && run.args.includes('--no-post')
-  if (!told && !notPostedForCiOrHead(result.notPostedReason)) return null
+  if (!told && !notPostedForCiOrHead(result.notPostedReason) && result.notPostedReason !== 'reportRefused') return null
   const target = result.target
   if (run.repo !== config.repo || run.number !== pr.number || target === null || !('pr' in target) || target.pr !== run.number || target.repo.toLowerCase() !== config.repo.toLowerCase()) return null
   const report = prReportName(run.number)
@@ -1995,10 +1995,10 @@ export const storedOffer = (pr: RawOpenPr, config: Config, run: Run | undefined)
   }
 }
 
-// a post that was begun and is not on record may or may not have landed, which is what ghFailed says, so the run reads that way whether its result said the post was blocked (Post it) or that the run was told not to post or posted nothing because CI had not finished or the head moved (the stored report's button); the row keeps what its result said. ownPr and awaitingAnswer are never rewritten: no post is offered on one's own PR and none on a run that waits for an answer, so neither can carry a mark
+// a post that was begun and is not on record may or may not have landed, which is what ghFailed says, so the run reads that way whether its result said the post was blocked or refused (Post it) or that the run was told not to post or posted nothing because CI had not finished, the head moved, or the pre-post check refused it (the stored report's button); the row keeps what its result said. ownPr and awaitingAnswer are never rewritten: no post is offered on one's own PR and none on a run that waits for an answer, so neither can carry a mark
 const withPostFate = (run: Run): Run => {
   const result = run.result
-  return run.postAttemptedAt !== null && result?.schema === 'pit-crew/review-result@1' && (result.notPostedReason === 'postBlocked' || result.notPostedReason === 'noPost' || notPostedForCiOrHead(result.notPostedReason)) ? { ...run, result: { ...result, notPostedReason: 'ghFailed' } } : run
+  return run.postAttemptedAt !== null && result?.schema === 'pit-crew/review-result@1' && (result.notPostedReason === 'postBlocked' || result.notPostedReason === 'reportRefused' || result.notPostedReason === 'noPost' || notPostedForCiOrHead(result.notPostedReason)) ? { ...run, result: { ...result, notPostedReason: 'ghFailed' } } : run
 }
 
 // the layers a review-stack run covers: the run's own target stack once a result names one, otherwise the stack GitHub marks for the PR it started from. A number GitHub does not mark is left out either way, since a PR only based on another PR's branch gets nothing from a stack run

@@ -15,7 +15,7 @@ import type { ModelRole } from './models.ts'
 import type { PostedTextHit } from './models.ts'
 import { parseReviewedCommit, readReport, reportHash, ReportReadError } from './reports.ts'
 import { sweepOfferOf } from './sweeps.ts'
-import { postGate } from './tandem.ts'
+import { recordHitsInText, tandemStateProblem } from './tandem.ts'
 import type { GateFacts } from './tandem.ts'
 import type { SweepView } from './sweeps.ts'
 
@@ -524,7 +524,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     noun: 'run' | 'sweep'
     // the models the run recorded, or the sweep that ran the row's reviewer recorded with the row's report, which the scan reads besides the registry
     models: { roles: readonly ModelRole[] } | null
-    // a review in tandem's run, whose report passes the one check before any post (postGate) first, with no override; null for any other run and for a sweep's row
+    // a review in tandem's run, whose degraded state and consolidation record check (tandemStateProblem) cannot be overridden, while its text scan uses the same second-click override as every other post; null for any other run and for a sweep's row
     tandem: Run | null
     button: string
     offer: { report: string, reportPath: string }
@@ -557,16 +557,18 @@ export const createActions = (options: ActionsOptions): Actions => {
         throw error
       }
       if (reportHash(report) !== posting.hash) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} has changed since ${source} finished, so it is no longer that ${posting.noun}'s review; nothing was posted. Start a new review to post the report as it is now`)
-      // a review in tandem's report goes through the same check its conductor ran before its own post, on the very text read here: a degraded review, a record that is missing or was not accepted, and a report that names a model, a runner, a review-mode word, or a reviewer, or that repeats the record, are refused, and no second click overrides it
+      // a review in tandem's state and consolidation record check is non-overridable: a degraded review (a missing reviewer), a missing conductor record, or a record that did not pass Pit View's check refuses the post. Term and structural hits fall through to the overridable scan below
       if (posting.tandem !== null) {
         const facts = await options.tandemFacts(posting.tandem).catch(() => null)
         const refused = facts === null
           ? 'Pit View cannot read what its conductor left'
-          : postGate(report, scanRegistry(resolveModels(config.models), config.agent, posting.models), facts)?.note.replace(/(?::|, so) nothing is posted$/, '') ?? null
+          : tandemStateProblem(facts)?.note.replace(/(?::|, so) nothing is posted$/, '') ?? null
         if (refused !== null) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} is a review in tandem's, and the check before any post refuses it (${refused}); nothing was posted, and a second click does not post it. Start a new review`)
       }
-      // a posted report does not mention AI involvement: every registry id and full slug, every vendor, runner, and provider name, every term for AI, every phrase that credits a tool, and the review-mode words (postedTextTerms) are looked for in the very text that gets posted, and any found refuses the post before gh is asked anything, with the whole hit set and the report's hash in the refusal. The owner's second click sends exactly that back, and the post goes on only while the scan still finds the same set in a report of the same hash. The Post it path and both post buttons come through here, and nothing that posts unattended sends an override
-      const hits = namesInText({ registry: scanRegistry(resolveModels(config.models), config.agent, posting.models) }, report)
+      // a posted report does not mention AI involvement: every registry id and full slug, every vendor, runner, and provider name, every term for AI, and every phrase that credits a tool (postedTextTerms), plus structural consolidation-record markers on a tandem report (recordHitsInText), are looked for in the very text that gets posted, and any found refuses the post before gh is asked anything, with the whole hit set and the report's hash in the refusal. The owner's second click sends exactly that back, and the post goes on only while the scan still finds the same set in a report of the same hash. The Post it path and both post buttons come through here, tandem included, and nothing that posts unattended sends an override
+      const termHits = namesInText({ registry: scanRegistry(resolveModels(config.models), config.agent, posting.models) }, report)
+      const recordHits = posting.tandem !== null ? recordHitsInText(report) : []
+      const hits = [...termHits, ...recordHits.filter((hit) => !termHits.some((existing) => existing.term === hit.term))]
       if (hits.length > 0 && !overrides(request.allow, hits.map((hit) => hit.term), reportHash(report))) throw scanRefusal(offer.reportPath, hits, reportHash(report))
       const named = parseReviewedCommit(report.split('\n').slice(0, 20))
       if (named === null) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} does not say which commit it reviewed; nothing was posted`)
