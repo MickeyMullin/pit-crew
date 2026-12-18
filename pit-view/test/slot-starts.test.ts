@@ -800,3 +800,15 @@ test('a non-tandem re-review that resumes an earlier session checks the resumed 
     await h2.cleanup()
   }
 })
+
+test('a tandem start using the configured secondary refuses to launch when that secondary runner is unavailable', async () => {
+  const codexOut = 'Codex is not signed in: codex login status says "Not logged in"'
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-sol'] } } }, { runners: { codex: codexOut } })
+  try {
+    const refused = await start(h, 113, { kind: 'tandem', runner: 'claude' })
+    assert.equal(refused.status, 409)
+    assert.match(String(refused.body.error), /Codex is not signed in/)
+  } finally {
+    await h.cleanup()
+  }
+})

@@ -1055,7 +1055,14 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
           if (blocked !== undefined) throw new LaunchError('runnerUnavailable', `${blocked}. Nothing was started`)
         }
         choice = chooseStartModel(config, slot, { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, hermes, resumed !== undefined ? undefined : available)
-        secondary = tandem ? secondaryAsked === null ? tandemSecondaryOf(config) : chooseTandemSecondary(config, secondaryAsked, hermes, available) : null
+        if (tandem) {
+          secondary = secondaryAsked === null ? tandemSecondaryOf(config) : chooseTandemSecondary(config, secondaryAsked, hermes, available)
+          if (secondaryAsked === null) {
+            const blocked = available[secondary.runner]
+            if (blocked !== undefined) throw new LaunchError('runnerUnavailable', `${blocked}. Nothing was started`)
+            if (secondary.runner === 'hermes' && !hermes.available) throw new LaunchError('hermesModel', `${hermes.reason ?? 'Hermes is unavailable'}. Nothing was started`)
+          }
+        }
       } catch (error) {
         launchFailure(error)
       }
