@@ -1444,6 +1444,30 @@ for (const failure of ['rejects', 'empty'] as const) {
     }
   })
 
+  test(`a restart whose start time lookup ${failureText(failure)} at every try fails the run as serverRestarted even when it has written a done result.json, which proves no exit`, async () => {
+    const h = await harness({ config: { maxConcurrentReviews: 1 } })
+    const { run, child, pid, launcher } = await unprovedRun(h, failure)
+    try {
+      await h.report(106)
+      await child.result(reviewResult())
+      for (let poll = 1; poll < unprovedLookups - 1; poll++) {
+        h.time.advance(10 * second)
+        await quiet()
+      }
+      assert.equal(h.cache.getRun(run.id)?.status, 'running', 'a result written by a live process settles nothing')
+      const settled = launcher.settled(run.id)
+      h.time.advance(10 * second)
+      const final = await within(settled)
+      assert.deepEqual([final.status, noteKind(final.note), final.result], ['failed', 'serverRestarted', null])
+      assert.match(final.note ?? '', /could not be read in \d+ tries after the restart/)
+      assert.deepEqual(h.launch.kills, [])
+      assert.ok(h.launch.alive.has(pid))
+    } finally {
+      launcher.close()
+      await h.cleanup()
+    }
+  })
+
   test(`Stop on a run whose restart lookup ${failureText(failure)} signals nothing, and a run never proved settles as serverRestarted, not stopped`, async () => {
     const h = await harness()
     const { run, pid, launcher } = await unprovedRun(h, failure)

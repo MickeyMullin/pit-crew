@@ -2147,10 +2147,10 @@ export const foldStream = (state: StreamState, line: string, runner?: string): {
 
 export type JudgeInput = {
   stopped: boolean
-  // the process was already gone when the server came back, so nobody saw it exit, or a restart could never tell whether its live pid was still the run's
+  // the process was already gone when the server came back, so nobody saw it exit
   restarted: boolean
-  // why a restarted run with no result.json failed, after serverRestarted in its note; none when its process was simply gone
-  restartDetail?: string
+  // set when a restart could never tell whether the run's live pid was still its process: the run fails as serverRestarted with this after it in its note, whatever its files say, since a run may write result.json before it exits and nothing proved it had
+  unproved?: string
   exit: Exit | null
   // null when result.json does not exist
   parsed: Parsed<RunResultJson> | null
@@ -2191,6 +2191,7 @@ const resultMismatch = (value: RunResultJson): string | null => {
 export const judge = (input: JudgeInput): Judgement => {
   const result = input.parsed?.ok === true ? input.parsed.value : null
   if (input.stopped) return { status: 'stopped', note: null, result }
+  if (input.unproved !== undefined) return { status: 'failed', note: `serverRestarted: ${input.unproved}`, result: null }
   if (input.exit?.error != null) return { status: 'failed', note: `spawnFailed: ${input.exit.error}`, result }
   // a denied post leaves a finished review standing, but only on a run allowed to post, and only when the post is all that was denied
   if (input.denials.length > 0 && input.postDenied === true && input.mayPost === true && input.parsed?.ok === true) {
@@ -2199,7 +2200,7 @@ export const judge = (input: JudgeInput): Judgement => {
   }
   // a denied tool call never passes silently, whatever result.json says
   if (input.denials.length > 0) return { status: 'failed', note: `permissionDenied: ${[...new Set(input.denials)].join(', ')}`, result }
-  if (input.parsed === null && input.restarted) return { status: 'failed', note: input.restartDetail === undefined ? 'serverRestarted' : `serverRestarted: ${input.restartDetail}`, result: null }
+  if (input.parsed === null && input.restarted) return { status: 'failed', note: 'serverRestarted', result: null }
   if (input.parsed === null || !input.parsed.ok) {
     const why = input.parsed === null ? 'no result.json' : input.parsed.error
     return { status: 'failed', note: `noResult: ${why}; ${exitText(input.exit)}; last event: ${input.lastEvent ?? 'none'}`, result: null }
@@ -3868,9 +3869,10 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return { reportHash: text === null ? null : reportHash(text) }
   }
 
-  const settle = (entry: Live, exit: Exit | null, restarted: boolean, restartDetail?: string): Promise<T | null> => tracked(settleNow(entry, exit, restarted, restartDetail))
+  // unproved: why a recovered run whose live pid no lookup could prove is let go, which it fails with whatever its files say
+  const settle = (entry: Live, exit: Exit | null, restarted: boolean, unproved?: string): Promise<T | null> => tracked(settleNow(entry, exit, restarted, unproved))
 
-  const settleNow = async (entry: Live, exit: Exit | null, restarted: boolean, restartDetail?: string): Promise<T | null> => {
+  const settleNow = async (entry: Live, exit: Exit | null, restarted: boolean, unproved?: string): Promise<T | null> => {
     if (entry.settling || closed) return null
     entry.settling = true
     clear(entry)
@@ -3903,8 +3905,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
     let reportExists: boolean | null = null
     let finished: SweepChanges = {}
-    // any status: a blocked post leaves a finished review whose worker may have stopped to ask or failed over it
-    if (parsed?.ok === true) {
+    // any status: a blocked post leaves a finished review whose worker may have stopped to ask or failed over it. A run let go unproved records nothing from its result, which its process may still be writing
+    if (parsed?.ok === true && unproved === undefined) {
       const path = reportPath(parsed.value)
       const hermes = entry.row.runner === 'hermes'
       const named = hermes ? written ?? path : path
@@ -3917,7 +3919,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const judgement = judge({
       stopped: entry.stopping,
       restarted,
-      ...(restartDetail === undefined ? {} : { restartDetail }),
+      ...(unproved === undefined ? {} : { unproved }),
       exit,
       parsed,
       reportExists,
@@ -3927,8 +3929,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       unattended: started?.origin === 'auto' && started.args !== undefined && isTandemRun(started.args),
       lastEvent,
     })
-    // a review in tandem records each role as it ended, on its row and in request.json
-    const conducted = store.schema === null && store.recordsModels && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args) ? await conductedModels(entry) : null
+    // a review in tandem records each role as it ended, on its row and in request.json; one let go unproved may still be running its roles, so it records none
+    const conducted = unproved === undefined && store.schema === null && store.recordsModels && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args) ? await conductedModels(entry) : null
     if (conducted !== null) {
       const requestText = await ownText(join(entry.dir, 'request.json'))
       const requestRecord = requestText === null ? null : JSON.parse(requestText) as Record<string, unknown>
@@ -4029,7 +4031,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     void settle(entry, null, false).catch((error: unknown) => log(`${noun} ${entry.id}: cannot settle: ${messageOf(error)}`))
   }
 
-  // a recovered run whose live pid never answered a lookup is let go as a restart lets go of a process it cannot find: it settles from its result.json, or as serverRestarted without one, with nothing signaled, and a Stop asked meanwhile, which sent nothing, does not make it stopped
+  // a recovered run whose live pid never answered a lookup is let go with nothing signaled: it fails as serverRestarted whatever its files say, since a result.json it wrote proves no exit, and a Stop asked meanwhile, which sent nothing, does not make it stopped. The owner can read its result again once it has ended
   const settleUnproved = (entry: Live): void => {
     const detail = `the start time of live pid ${entry.pid} could not be read in ${entry.unproved} tries after the restart, so whether it is still this ${noun} is unknown; it was sent no signal and is no longer watched`
     log(`${noun} ${entry.id}: ${detail}`)
