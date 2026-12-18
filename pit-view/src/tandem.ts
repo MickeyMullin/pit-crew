@@ -2,7 +2,7 @@
 import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Clock, Config } from './config.ts'
-import { endGroup, runStep } from './conductor.ts'
+import { endGroup, runStep, statusAnswerOf } from './conductor.ts'
 import type { AttemptEnd, AttemptRecord, AttemptWatch, Child, ChildExit, ConductorDeps, ConductorEvent, ConductorSettings, Judged, RunOutcome, StepRun } from './conductor.ts'
 import type { ModelEntry, ModelRunner } from './models.ts'
 import { namesInText, normalizeForScan } from './models.ts'
@@ -10,6 +10,9 @@ import { parseResult } from './launcher.ts'
 import type { NotPostedReason, Parsed, Posted, Priority, ReviewResult, StepName, StepState } from './launcher.ts'
 import type { Timers } from './poller.ts'
 import { reportHash } from './reports.ts'
+import type { DecisionPlan } from './decisionlog.ts'
+import { stallQuestion } from './decisions.ts'
+import type { Decider } from './decisions.ts'
 
 // a review in tandem run by Pit View's conductor (section 8 of DESIGN.md, Launching runs, Tandem): N reviewers write drafts, one consolidator merges them into the report and writes the consolidation record, and Pit View checks the record and scans the report before the consolidator may post. The parts here are the review-specific ones; the watching is src/conductor.ts
 
@@ -552,6 +555,8 @@ export type TandemPlan = {
   settings: ConductorSettings
   // every name the pre-post scan looks for: the registry, the agent settings' models, and the run's own roles
   names: ModelEntry[]
+  // the decision model the stall check asks first (section 18 of DESIGN.md), or null or absent for none, which leaves the status check exactly as it was
+  decision?: DecisionPlan | null
 }
 
 export type TandemFs = {
@@ -592,6 +597,8 @@ export type TandemDeps = {
   halted?: () => boolean
   // hands every status check, from its start, to the conductor, whose way out waits for each before it reaps
   track?: (check: Promise<unknown>) => void
+  // the decision model's gate (src/decisions.ts), which the stall check goes through; absent, the status check runs alone, as it always did
+  decide?: Decider
 }
 
 // why a child's exit is not a clean one, or null for exit code 0 with no signal: a part succeeds only on a clean exit and a valid output both, so a draft or a result left behind by a process that failed or was killed is not used
@@ -732,32 +739,49 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
     const tail = stream + ((await fs.read(join(launch.dir, 'stderr.log'))) ?? '').slice(-1000)
     barred = checkBarred(watch)
     if (barred !== null) return barred
-    const question = [
-      'You are checking on another agent run that has written no output for several minutes. You only read; you change nothing, run nothing, and post nothing.',
-      'Below is the end of its output. Answer with exactly one line that starts with one word: working (it is still doing something that takes time), stuck (it has stopped making progress or is waiting on something that will not come), or asking (it is waiting for an answer from a person). After the word, a colon and a few words saying why.',
-      'Answer working, stuck, or asking, and nothing else.',
-      '',
-      tail === '' ? '(it has written no output at all)' : tail,
-    ].join('\n')
-    const child: ChildLaunch = { ...plan.statusCheck, label: `Status check of ${nameOf(run)}`, dir, stdin: question, files: [] }
-    await fs.mkdir(dir)
-    // the last ask, with nothing awaited between it and the spawn
-    barred = checkBarred(watch)
-    if (barred !== null) return barred
-    const spawned = deps.spawn(child)
-    let exited = false
-    const ended = spawned.exited.then(() => {
-      exited = true
+    // the status check #1109 defines: a short Claude run on the status check model, which reads the tail and answers one line
+    const haiku = async (): Promise<string> => {
+      const question = [
+        'You are checking on another agent run that has written no output for several minutes. You only read; you change nothing, run nothing, and post nothing.',
+        'Below is the end of its output. Answer with exactly one line that starts with one word: working (it is still doing something that takes time), stuck (it has stopped making progress or is waiting on something that will not come), or asking (it is waiting for an answer from a person). After the word, a colon and a few words saying why.',
+        'Answer working, stuck, or asking, and nothing else.',
+        '',
+        tail === '' ? '(it has written no output at all)' : tail,
+      ].join('\n')
+      const child: ChildLaunch = { ...plan.statusCheck, label: `Status check of ${nameOf(run)}`, dir, stdin: question, files: [] }
+      await fs.mkdir(dir)
+      // the last ask, with nothing awaited between it and the spawn
+      barred = checkBarred(watch)
+      if (barred !== null) return barred
+      const spawned = deps.spawn(child)
+      let exited = false
+      const ended = spawned.exited.then(() => {
+        exited = true
+      })
+      // the check is short: one that has not answered in two minutes is ended as a timed-out attempt is, and answers nothing, and one whose attempt settles meanwhile is ended at once, since its answer would be acted on by nothing. Either way its answer is read only once its process group is gone, whatever its process left in it included
+      let bound: unknown = null
+      await Promise.race([ended, watch.ended, new Promise<void>((resolveBound) => {
+        bound = deps.timers.set(() => resolveBound(), 2 * 60_000)
+      })])
+      deps.timers.clear(bound)
+      await endGroup(spawned, () => exited, deps.timers, plan.settings.killGraceMs)
+      const answer = ((await fs.read(join(dir, 'stream.jsonl'))) ?? '').split('\n').map((line) => line.trim()).find((line) => line !== '') ?? 'unknown: the status check gave no answer'
+      return clip(scrubbed(answer))
+    }
+    if (deps.decide === undefined) return haiku()
+    // with a decision model set, the gate asks it first: in shadow it only records its answer beside the status check's, and otherwise a confident answer is the check's line and an unconfident one falls through to the status check
+    return deps.decide({
+      point: 'stallCheck',
+      subject: `${plan.repo}#${plan.number} ${nameOf(run)}`,
+      state: tail === '' ? '(it has written no output at all)' : tail,
+      asked: stallQuestion,
+      existing: haiku,
+      labelOf: (line) => {
+        const answer = statusAnswerOf(line)
+        return answer === 'unknown' ? null : answer
+      },
+      fromModel: (label, confidence) => `${label}: the decision model's answer, at confidence ${confidence.toFixed(2)}`,
     })
-    // the check is short: one that has not answered in two minutes is ended as a timed-out attempt is, and answers nothing, and one whose attempt settles meanwhile is ended at once, since its answer would be acted on by nothing. Either way its answer is read only once its process group is gone, whatever its process left in it included
-    let bound: unknown = null
-    await Promise.race([ended, watch.ended, new Promise<void>((resolveBound) => {
-      bound = deps.timers.set(() => resolveBound(), 2 * 60_000)
-    })])
-    deps.timers.clear(bound)
-    await endGroup(spawned, () => exited, deps.timers, plan.settings.killGraceMs)
-    const answer = ((await fs.read(join(dir, 'stream.jsonl'))) ?? '').split('\n').map((line) => line.trim()).find((line) => line !== '') ?? 'unknown: the status check gave no answer'
-    return clip(scrubbed(answer))
   }
   const conductorDeps = (step: StepName, judge: (launch: ChildLaunch, exit: ChildExit) => Promise<Judged>): ConductorDeps<ChildLaunch> => ({
     clock: deps.clock,

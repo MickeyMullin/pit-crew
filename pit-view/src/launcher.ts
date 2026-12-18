@@ -24,6 +24,7 @@ import { parseVerdict, prReportName, reportHash } from './reports.ts'
 import type { ReportInfo } from './reports.ts'
 import { conductorSettingsOf } from './tandem.ts'
 import type { ConductorRecord, ConsolidationRecord, Reuse, TandemPlan } from './tandem.ts'
+import { decisionPlanOf } from './decisionlog.ts'
 import { tandemPlan } from './tandemplan.ts'
 import type { PlanEntry } from './tandemplan.ts'
 import { iso } from './time.ts'
@@ -4197,7 +4198,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     ]
     // the pre-post scan looks for every registry name, the agent settings' models, and every model this run may start, the fallback included
     const names = scanRegistry(resolved, config.agent, { roles: [...roles, ...plan.reviewers.flatMap((reviewer) => reviewer.fallback === null ? [] : [roleOf(reviewer.fallback, 'reviewer', reviewer.slot)])] })
-    return { plan: { ...plan, names }, models: { roles, degraded: false } }
+    // the decision model the stall check asks first (section 18 of DESIGN.md): in the plan only when one is set, as the paths to the key and the work store and never the key itself
+    const decision = decisionPlanOf(config, options.openRouterKeyFile, options.stateDir)
+    return { plan: { ...plan, names, ...(decision === null ? {} : { decision }) }, models: { roles, degraded: false } }
   }
 
   // a review in tandem's models as it ended, from the conductor's record: each role's every attempt with its outcome, and whether the review ended degraded; null when the conductor left no record it can read. A Hermes child's files are cleared of every key first, as a single Hermes run's are

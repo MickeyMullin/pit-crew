@@ -8,6 +8,10 @@ import { emptyStream, foldStream, systemSpawn } from './launcher.ts'
 import type { Spawn, SpawnedProcess } from './launcher.ts'
 import { systemTimers } from './poller.ts'
 import { planSchema, runTandem, systemTandemFs } from './tandem.ts'
+import { recordInStore } from './decisionlog.ts'
+import { decisionClient, makeDecider } from './decisions.ts'
+import type { Decider } from './decisions.ts'
+import { readOpenRouterKey } from './openrouter.ts'
 import type { ChildLaunch, TandemFs, TandemPlan } from './tandem.ts'
 
 // the conductor process (section 8 of DESIGN.md, Launching runs, Tandem): node src/conductmain.ts <run-dir>, spawned by the launcher in a review in tandem's place, detached in a group of its own. It reads plan.json, which the server wrote, runs the job, and exits; like src/server.ts it is the one place in its process that resolves the real clock, timers, spawn, and files. What it prints goes to the run's stream.jsonl and stderr.log, plain lines that name no model
@@ -196,6 +200,22 @@ const systemExec: Exec = (command, args, env) => new Promise((resolveExec, rejec
   execFile(command, args, { env, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => error === null ? resolveExec(stdout) : rejectExec(error))
 })
 
+// the stall check's gate under the plan's decision setting, or undefined when the plan names no decision model, which leaves the status check as it always was. The key is read from its file at each ask and goes nowhere but the request's header; each question is recorded in the work store, and each disagreement is also a line of the run's log
+export const deciderOf = (plan: Pick<TandemPlan, 'decision'>, log: (line: string) => void, fetchFn: typeof fetch = fetch): Decider | undefined => {
+  const decision = plan.decision
+  if (decision === undefined || decision === null) return undefined
+  return makeDecider({
+    settings: { model: decision.model, confidence: decision.confidence, shadow: decision.shadow },
+    ask: decisionClient({ fetch: fetchFn, readKey: async () => {
+      const read = await readOpenRouterKey(decision.keyFile)
+      return 'key' in read ? read.key : null
+    } }),
+    record: recordInStore(decision.stateDir),
+    clock: { now: () => Date.now() },
+    log,
+  })
+}
+
 const readPlan = async (runDir: string): Promise<TandemPlan> => {
   const plan = JSON.parse(await readFile(join(runDir, 'plan.json'), 'utf8')) as TandemPlan
   if (plan.schema !== planSchema) throw new Error(`plan.json is not ${planSchema}`)
@@ -240,6 +260,7 @@ const main = async (): Promise<number> => {
   process.on('SIGINT', () => ending('SIGINT'))
   // the launcher passes --no-post when its spawn gate took the run's leave to post away after the plan was written
   const posting = plan.posting && !process.argv.slice(3).includes('--no-post')
+  const decide = deciderOf(plan, (line) => console.log(`conductor: ${line}`))
   // the job, then, before the conductor exits for any reason, its status checks closed and awaited, and then the same ending over every group it ever started; after a Stop, Stop's own ending above runs as well
   const end = await runThenReap(() => runTandem({ ...plan, posting }, {
     clock: { now: () => Date.now() },
@@ -251,6 +272,7 @@ const main = async (): Promise<number> => {
     log: (line) => console.log(`conductor: ${line}`),
     halted: () => stopping || checks.closed(),
     track: checks.track,
+    ...(decide === undefined ? {} : { decide }),
   }), live, groupOps, groupsLeft, checks)
   console.log(`conductor: ended ${end.status}`)
   // after a Stop, the exit is Stop's, with its code, once its own ending is done

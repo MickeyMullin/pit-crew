@@ -42,7 +42,8 @@ export type RowField = 'entryId' | 'runner' | 'provider' | 'model'
 export type SlotsForm = { review: [string, string], autoReviewHuman: [string, string], stack: string, sweep: string, autoReviewBot: string, consolidator: string }
 
 // what the config held for a part the owner has not touched since it was read, as the server reads it: a row's entry fields that were stored, untrimmed and none added (by row id), the fallback, and each slot's value. A save writes these back as they were until the control is changed, so it never rewrites what the owner did not touch and never changes what the server resolves
-export type OriginalValues = { rows: Record<string, Partial<Record<'id' | 'runner' | 'provider' | 'model', string>>>, fallback?: string, slots: Partial<Record<SlotName, string | [string, string]>> }
+// decision is the decision model's slug (section 18 of DESIGN.md), which the page shows no control for and carries over as it was stored
+export type OriginalValues = { rows: Record<string, Partial<Record<'id' | 'runner' | 'provider' | 'model', string>>>, fallback?: string, slots: Partial<Record<SlotName, string | [string, string]>>, decision?: string }
 
 export type ModelsForm = { registry: RegistryRow[], fallback: string, slots: SlotsForm, original: OriginalValues }
 
@@ -114,6 +115,8 @@ export const toModelsForm = (raw: unknown, makeId: () => string): ModelsForm => 
   }
   const fallback = own(setting, 'fallback')
   if (isText(fallback)) original.fallback = fallback
+  const decision = own(setting, 'decision')
+  if (isText(decision)) original.decision = decision
   return {
     registry,
     fallback: text(fallback),
@@ -160,6 +163,7 @@ export const modelsSetting = (form: ModelsForm): Record<string, unknown> | undef
     else if (form.slots[name] !== '') slots[name] = form.slots[name]
   }
   if (Object.keys(slots).length > 0) setting.slots = slots
+  if (form.original.decision !== undefined) setting.decision = form.original.decision
   return Object.keys(setting).length === 0 ? undefined : setting
 }
 

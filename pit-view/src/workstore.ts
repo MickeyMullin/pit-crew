@@ -21,6 +21,8 @@ export class WorkStoreError extends Error {}
 const migrationList: readonly Migration[] = [
   // intake (section 16 of DESIGN.md): a line's optional group, acceptance text, weeks, ticket keys and PR numbers, and why and by whom it was dismissed; a batch's stored answer, so a repeat answers the same numbers; and the ranking read by batch
   { from: 1, to: 2, sql: 'ALTER TABLE register ADD COLUMN group_name TEXT; ALTER TABLE register ADD COLUMN detail TEXT; ALTER TABLE register ADD COLUMN weeks TEXT; ALTER TABLE register ADD COLUMN tickets TEXT; ALTER TABLE register ADD COLUMN prs TEXT; ALTER TABLE register ADD COLUMN dismissed_why TEXT; ALTER TABLE register ADD COLUMN dismissed_by TEXT; ALTER TABLE intake_batches ADD COLUMN result TEXT; CREATE INDEX today_batch ON today (batch_id)' },
+  // the decision log (section 18 of DESIGN.md): each question a decision point asked the decision model, with the existing check's answer beside it
+  { from: 2, to: 3, sql: 'CREATE TABLE decisions (id INTEGER PRIMARY KEY, at TEXT NOT NULL, point TEXT NOT NULL, subject TEXT, model TEXT, mode TEXT, model_answer TEXT, model_confidence REAL, model_error TEXT, existing_answer TEXT, used TEXT, answer TEXT, agreed INTEGER); CREATE INDEX decisions_point ON decisions (point, id)' },
 ]
 
 export const schemaVersion = 1 + migrationList.length
