@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import type { Config } from '../src/config.ts'
+import type { Runner } from '../src/github.ts'
 import { recordInStore } from '../src/decisionlog.ts'
 import { startServer } from '../src/server.ts'
 import { scenario } from './fixtures/scenario.ts'
@@ -25,7 +26,17 @@ const decisionsApi = (answer: Record<string, unknown>) => {
   return { sent, fetchFn }
 }
 
-const setup = async (config: Partial<Config> & Record<string, unknown> = {}, decisionFetch?: typeof fetch) => {
+// the claude command as a stub for the Haiku check: every argument list it is run with, answered with the given output and exit code
+const claudeStub = (stdout: string, code = 0) => {
+  const calls: string[][] = []
+  const runner: Runner = async (args) => {
+    calls.push(args)
+    return { code, stdout, stderr: '' }
+  }
+  return { calls, runner }
+}
+
+const setup = async (config: Partial<Config> & Record<string, unknown> = {}, decisionFetch?: typeof fetch, checkRunner?: Runner) => {
   const { dir: home, cleanup: removeHome } = await tempDir()
   const configPath = join(home, '.config', 'pit-view', 'config.json')
   await mkdir(dirname(configPath), { recursive: true })
@@ -49,6 +60,7 @@ const setup = async (config: Partial<Config> & Record<string, unknown> = {}, dec
     log: () => {},
     pageSize: scenario.pageSize,
     ...(decisionFetch === undefined ? {} : { decisionFetch }),
+    ...(checkRunner === undefined ? {} : { checkRunner }),
   })
   const refreshed = await fetch(`${server.url}/api/refresh`, { method: 'POST', headers: { Origin: server.url } })
   assert.equal(refreshed.status, 200)
@@ -187,70 +199,118 @@ test('end of run, shadow off: a confident reading of a question makes a done run
   }
 })
 
-// build sizing and an ambiguous PR link: the caller's answer is the existing check
+// build sizing and an ambiguous PR link: the Haiku check is the existing check, run only when the gate needs it
 
-const sizing = { subject: 'Invented task 12', state: 'Rename one constant in one file.', existing: 'medium' }
+const sizing = { subject: 'Invented task 12', state: 'Rename one constant in one file.' }
+const sure = { type: 'choice', choice: 'small', probabilities: { small: 0.93, medium: 0.05, large: 0.02 }, confidence: 0.93 }
+const unsure = { type: 'choice', choice: 'small', probabilities: { small: 0.6, medium: 0.3, large: 0.1 }, confidence: 0.6 }
 
-test('POST /api/decisions/buildSize with no decision model answers the caller\'s own answer, asking and recording nothing', async () => {
-  const api = decisionsApi({ type: 'choice', choice: 'small', confidence: 0.99 })
-  const h = await setup({}, api.fetchFn)
+test('POST /api/decisions/buildSize with no decision model is the Haiku check alone, asking the model nothing and recording nothing', async () => {
+  const api = decisionsApi(sure)
+  const claude = claudeStub('medium: an ordinary change\n')
+  const h = await setup({}, api.fetchFn, claude.runner)
   try {
     assert.deepEqual(await h.ask('buildSize', sizing), { status: 200, body: { point: 'buildSize', answer: 'medium', used: 'existing', confidence: null } })
     assert.equal(api.sent.length, 0)
+    assert.equal(claude.calls.length, 1)
+    const args = claude.calls[0] ?? []
+    assert.deepEqual(args.slice(0, 7), ['-p', '--model', 'haiku', '--permission-mode', 'plan', '--output-format', 'text'])
+    assert.match(args[7] ?? '', /^You are answering one question/)
+    assert.match(args[7] ?? '', /starts with one of these words: small, medium, large\./)
+    assert.match(args[7] ?? '', /Rename one constant in one file\.$/)
     assert.deepEqual(await h.log(), [])
   } finally {
     await h.cleanup()
   }
 })
 
-test('POST /api/decisions/buildSize in shadow answers the caller\'s answer and records the disagreement; with shadow off a confident answer is the model\'s', async () => {
-  const api = decisionsApi({ type: 'choice', choice: 'small', probabilities: { small: 0.93, medium: 0.05, large: 0.02 }, confidence: 0.93 })
-  const h = await setup({ models: { decision: 'invented/decider' } }, api.fetchFn)
+test('POST /api/decisions/buildSize in shadow asks both and answers the Haiku check\'s, recording the disagreement', async () => {
+  const api = decisionsApi(sure)
+  const claude = claudeStub('medium: an ordinary change\n')
+  const h = await setup({ models: { decision: 'invented/decider' } }, api.fetchFn, claude.runner)
   try {
     assert.deepEqual((await h.ask('buildSize', sizing)).body, { point: 'buildSize', answer: 'medium', used: 'existing', confidence: null })
-    const [entry] = await h.log()
-    assert.deepEqual([entry?.point, entry?.subject, entry?.modelAnswer, entry?.existingAnswer, entry?.agreed], ['buildSize', 'Invented task 12', 'small', 'medium', false])
+    assert.equal(api.sent.length, 1)
     assert.equal(api.sent[0]?.body.state, sizing.state)
+    assert.equal(claude.calls.length, 1)
+    const [entry] = await h.log()
+    assert.deepEqual([entry?.point, entry?.subject, entry?.mode, entry?.modelAnswer, entry?.existingAnswer, entry?.agreed], ['buildSize', 'Invented task 12', 'shadow', 'small', 'medium', false])
   } finally {
     await h.cleanup()
   }
-  const live = await setup({ models: { decision: 'invented/decider' }, decision: { shadow: false } }, api.fetchFn)
+})
+
+test('POST /api/decisions/buildSize with shadow off asks the model first: a confident answer is used and the Haiku check never runs; an unconfident one falls through to it', async () => {
+  const confident = claudeStub('medium: an ordinary change\n')
+  const h = await setup({ models: { decision: 'invented/decider' }, decision: { shadow: false } }, decisionsApi(sure).fetchFn, confident.runner)
   try {
-    assert.deepEqual((await live.ask('buildSize', { ...sizing, existing: null })).body, { point: 'buildSize', answer: 'small', used: 'model', confidence: 0.93 })
+    assert.deepEqual((await h.ask('buildSize', sizing)).body, { point: 'buildSize', answer: 'small', used: 'model', confidence: 0.93 })
+    assert.equal(confident.calls.length, 0)
+    assert.equal((await h.log())[0]?.used, 'model')
   } finally {
-    await live.cleanup()
+    await h.cleanup()
+  }
+  const fallsThrough = claudeStub('large: touches many parts\n')
+  const u = await setup({ models: { decision: 'invented/decider' }, decision: { shadow: false } }, decisionsApi(unsure).fetchFn, fallsThrough.runner)
+  try {
+    assert.deepEqual((await u.ask('buildSize', sizing)).body, { point: 'buildSize', answer: 'large', used: 'existing', confidence: null })
+    assert.equal(fallsThrough.calls.length, 1)
+    const [entry] = await u.log()
+    assert.deepEqual([entry?.modelAnswer, entry?.modelConfidence, entry?.existingAnswer, entry?.used], ['small', 0.6, 'large', 'existing'])
+  } finally {
+    await u.cleanup()
+  }
+  // a Haiku check that fails answers nothing
+  const failing = claudeStub('', 1)
+  const f = await setup({ models: { decision: 'invented/decider' }, decision: { shadow: false } }, decisionsApi(unsure).fetchFn, failing.runner)
+  try {
+    assert.deepEqual((await f.ask('buildSize', sizing)).body, { point: 'buildSize', answer: null, used: 'existing', confidence: null })
+  } finally {
+    await f.cleanup()
   }
 })
 
-test('POST /api/decisions/prLink asks a choice over the candidates and answers a work item id or neither', async () => {
+test('POST /api/decisions/prLink asks a choice over the candidates, model first, and answers a work item id or neither', async () => {
+  const body = { subject: 'octo-example/orbit#106', state: 'Invented PR title and description', candidates: [{ id: 7, title: 'Invented item seven' }, { id: 8, title: 'Invented item eight' }] }
   const api = decisionsApi({ type: 'choice', choice: 'item8', probabilities: { item7: 0.04, item8: 0.95, neither: 0.01 }, confidence: 0.95 })
-  const h = await setup({ models: { decision: 'invented/decider' }, decision: { shadow: false } }, api.fetchFn)
+  const claude = claudeStub('item7: the title names it\n')
+  const h = await setup({ models: { decision: 'invented/decider' }, decision: { shadow: false } }, api.fetchFn, claude.runner)
   try {
-    const body = { subject: 'octo-example/orbit#106', state: 'Invented PR title and description', existing: null, candidates: [{ id: 7, title: 'Invented item seven' }, { id: 8, title: 'Invented item eight' }] }
     assert.deepEqual((await h.ask('prLink', body)).body, { point: 'prLink', answer: '8', used: 'model', confidence: 0.95 })
     assert.deepEqual(Object.keys((api.sent[0]?.body.questions as { q: { criteria: Record<string, string> } }).q.criteria), ['item7', 'item8', 'neither'])
+    assert.equal(claude.calls.length, 0)
   } finally {
     await h.cleanup()
   }
+  const low = decisionsApi({ type: 'choice', choice: 'item8', probabilities: { item7: 0.4, item8: 0.5, neither: 0.1 }, confidence: 0.5 })
+  const u = await setup({ models: { decision: 'invented/decider' }, decision: { shadow: false } }, low.fetchFn, claude.runner)
+  try {
+    assert.deepEqual((await u.ask('prLink', body)).body, { point: 'prLink', answer: '7', used: 'existing', confidence: null })
+    assert.equal(claude.calls.length, 1)
+  } finally {
+    await u.cleanup()
+  }
 })
 
-test('POST /api/decisions/{point} refuses a point it does not ask, a bad body, and a request without the page token or a write token', async () => {
-  const h = await setup({ models: { decision: 'invented/decider' } })
+test('POST /api/decisions/{point} refuses a point it does not ask, a bad body, and a request without the page token or a write token, running neither check', async () => {
+  const api = decisionsApi(sure)
+  const claude = claudeStub('medium: x\n')
+  const h = await setup({ models: { decision: 'invented/decider' } }, api.fetchFn, claude.runner)
   try {
     assert.deepEqual(await h.ask('stallCheck', sizing), { status: 404, body: { error: 'only buildSize and prLink are asked through this route' } })
     const refusals: [string, unknown, string][] = [
-      ['buildSize', [], 'the body must be a JSON object with subject, state, and existing'],
-      ['buildSize', { ...sizing, extra: 1 }, 'extra is not a field of a buildSize question'],
+      ['buildSize', [], 'the body must be a JSON object with subject and state'],
+      ['buildSize', { ...sizing, existing: 'medium' }, 'existing is not a field of a buildSize question'],
       ['buildSize', { ...sizing, subject: 'two\nlines' }, 'subject must be one line of text, at most 200 characters'],
       ['buildSize', { ...sizing, state: '' }, 'state must be text, not empty, at most 100000 characters'],
-      ['buildSize', { ...sizing, existing: 'huge' }, 'existing must be null or one of small, medium, large'],
-      ['prLink', { ...sizing, existing: null }, 'candidates must be a list of 1 to 20 work items, each { "id", "title" }'],
-      ['prLink', { ...sizing, existing: null, candidates: [{ id: 0, title: 'x' }] }, 'each candidate must be { "id": a positive whole number, "title": text of at most 300 characters }'],
-      ['prLink', { ...sizing, existing: null, candidates: [{ id: 3, title: 'x' }, { id: 3, title: 'y' }] }, 'a candidate id appears twice'],
-      ['prLink', { ...sizing, existing: '4', candidates: [{ id: 3, title: 'x' }] }, 'existing must be null or one of 3, neither'],
+      ['prLink', sizing, 'candidates must be a list of 1 to 20 work items, each { "id", "title" }'],
+      ['prLink', { ...sizing, candidates: [{ id: 0, title: 'x' }] }, 'each candidate must be { "id": a positive whole number, "title": text of at most 300 characters }'],
+      ['prLink', { ...sizing, candidates: [{ id: 3, title: 'x' }, { id: 3, title: 'y' }] }, 'a candidate id appears twice'],
     ]
     for (const [point, body, error] of refusals) assert.deepEqual(await h.ask(point, body), { status: 400, body: { error } }, error)
     assert.equal((await h.ask('buildSize', sizing, { Origin: h.server.url })).status, 403)
+    assert.equal(api.sent.length, 0)
+    assert.equal(claude.calls.length, 0)
     assert.deepEqual(await h.log(), [])
   } finally {
     await h.cleanup()

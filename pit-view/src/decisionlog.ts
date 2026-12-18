@@ -127,27 +127,32 @@ export type DecisionRouteDeps = {
   settings: () => DecisionSettings
   // the server's gate as the settings stand now, undefined while no decision model is set
   decider: () => Decider | undefined
+  // the existing check of build sizing and a PR link: the Haiku check (src/decisioncheck.ts), answering a label or null
+  check: Check
   readJson: (req: IncomingMessage) => Promise<unknown>
   json: (res: ServerResponse, status: number, body: unknown) => void
 }
 
-// the points a caller outside Pit View decides today and may ask through POST /api/decisions/{point}: build sizing and an ambiguous PR link. The stall check and the end of a run are asked by Pit View's own conductor and launcher
+// the points asked through POST /api/decisions/{point}: build sizing and an ambiguous PR link, whose callers (the orchestrator today, the Build job and auto-linking later) live outside the conductor and the launcher. The stall check and the end of a run are asked by Pit View's own conductor and launcher
 export const askablePoints = ['buildSize', 'prLink'] as const
 export type AskablePoint = typeof askablePoints[number]
 
-// what a caller sends: what is being decided, the state the model reads, the caller's own answer (its existing check, or null for none), and for a PR link the candidate work items
-export type AskBody = { subject: string, state: string, existing: string | null, asked: PointQuestion }
+// what a caller sends: what is being decided, the state both checks read, and for a PR link the candidate work items, made into the question
+export type AskBody = { subject: string, state: string, asked: PointQuestion }
+
+// an existing check of a typed question: the label it answers, or null when it gave none
+export type Check = (asked: PointQuestion, state: string) => Promise<string | null>
 
 const maxState = 100_000
 const maxCandidates = 20
 
 // the body of POST /api/decisions/{point}, checked: every message names the field and never echoes its value
 export const askBodyOf = (point: AskablePoint, body: unknown): AskBody => {
-  if (!isObject(body)) throw new FilterError('the body must be a JSON object with subject, state, and existing')
-  const allowed = point === 'prLink' ? ['subject', 'state', 'existing', 'candidates'] : ['subject', 'state', 'existing']
+  if (!isObject(body)) throw new FilterError(`the body must be a JSON object with subject and state${point === 'prLink' ? ', and candidates' : ''}`)
+  const allowed = point === 'prLink' ? ['subject', 'state', 'candidates'] : ['subject', 'state']
   const extra = Object.keys(body).find((name) => !allowed.includes(name))
   if (extra !== undefined) throw new FilterError(`${extra.length > 40 ? 'a field' : extra} is not a field of a ${point} question`)
-  const { subject, state, existing } = body
+  const { subject, state } = body
   if (typeof subject !== 'string' || subject.trim() === '' || subject.length > 200 || /[\u0000-\u001f\u007f]/.test(subject)) throw new FilterError('subject must be one line of text, at most 200 characters')
   if (typeof state !== 'string' || state.trim() === '' || state.length > maxState) throw new FilterError(`state must be text, not empty, at most ${maxState} characters`)
   let asked: PointQuestion = buildSizeQuestion
@@ -162,25 +167,23 @@ export const askBodyOf = (point: AskablePoint, body: unknown): AskBody => {
     }
     asked = prLinkQuestion((candidates as { id: number, title: string }[]).map(({ id, title }) => ({ id, title })))
   }
-  const answers = Object.values(asked.labels)
-  if (existing !== null && (typeof existing !== 'string' || !answers.includes(existing))) throw new FilterError(`existing must be null or one of ${answers.join(', ')}`)
-  return { subject: subject.trim(), state, existing: existing as string | null, asked }
+  return { subject: subject.trim(), state, asked }
 }
 
 // what the route answers: the answer to act on (null when neither side gave one), whose it is, and the model's confidence when it was the model's
 export type AskAnswer = { point: AskablePoint, answer: string | null, used: 'model' | 'existing', confidence: number | null }
 type Gated = { answer: string | null, used: 'model' | 'existing', confidence: number | null }
 
-// one question through the gate, the caller's answer standing in for the existing check: with no decision model set it is answered as given, with nothing asked or recorded
-export const askThroughGate = async (decide: Decider | undefined, point: AskablePoint, ask: AskBody): Promise<AskAnswer> => {
-  const existing: Gated = { answer: ask.existing, used: 'existing', confidence: null }
-  if (decide === undefined) return { point, ...existing }
+// one question through the gate, model first: the existing check runs only when the gate needs it. With no decision model set it is the existing check alone, with nothing asked of the model or recorded; in shadow both answer and the existing check's answer is used; with shadow off the model's answer is used at or above the confidence, and below it the existing check is run and its answer used
+export const askThroughGate = async (decide: Decider | undefined, point: AskablePoint, ask: AskBody, check: Check): Promise<AskAnswer> => {
+  const existing = async (): Promise<Gated> => ({ answer: await check(ask.asked, ask.state), used: 'existing', confidence: null })
+  if (decide === undefined) return { point, ...await existing() }
   const gated = await decide<Gated>({
     point,
     subject: ask.subject,
     state: ask.state,
     asked: ask.asked,
-    existing: async () => existing,
+    existing,
     labelOf: (value) => value.answer,
     fromModel: (label, confidence) => ({ answer: label, used: 'model', confidence }),
   })
@@ -188,7 +191,7 @@ export const askThroughGate = async (decide: Decider | undefined, point: Askable
 }
 
 // GET /api/decisions: the settings in effect and the log, newest first (query limit, point, and disagreed); POST /api/decisions/{point}: one build sizing or PR link question through the gate
-export const decisionHandlers = ({ db, settings, decider, readJson, json }: DecisionRouteDeps): { decisions: Handler, decisionAsk: Handler } => ({
+export const decisionHandlers = ({ db, settings, decider, check, readJson, json }: DecisionRouteDeps): { decisions: Handler, decisionAsk: Handler } => ({
   decisionAsk: async (req, res, _url, match) => {
     const point = decodeURIComponent(match[1] ?? '')
     if (!(askablePoints as readonly string[]).includes(point)) return json(res, 404, { error: `only ${askablePoints.join(' and ')} are asked through this route` })
@@ -199,7 +202,7 @@ export const decisionHandlers = ({ db, settings, decider, readJson, json }: Deci
       if (!(error instanceof FilterError)) throw error
       return json(res, 400, { error: error.message })
     }
-    json(res, 200, await askThroughGate(decider(), point as AskablePoint, ask))
+    json(res, 200, await askThroughGate(decider(), point as AskablePoint, ask, check))
   },
   decisions: (_req, res, url) => {
     let filter: DecisionFilter

@@ -10,6 +10,7 @@ import type { Config } from '../src/config.ts'
 import { decisionHandlers, decisionPlanOf, decisionSettingsOf, listDecisions, recordDecision, recordInStore } from '../src/decisionlog.ts'
 import { buildSizeQuestion, decisionClient, decisionsEndpoint, endOfRunQuestion, makeDecider, prLinkQuestion, readAnswer, stallQuestion } from '../src/decisions.ts'
 import type { Ask, AskResult, DecideInput, DecisionRecord, DecisionSettings } from '../src/decisions.ts'
+import { checkLabel, checkPrompt } from '../src/decisioncheck.ts'
 import { asksEndOfRun, decideEndOfRun } from '../src/endofrun.ts'
 import type { Judgement, RunResultJson } from '../src/launcher.ts'
 import { modelsSaveProblem, projectModels } from '../src/models.ts'
@@ -267,14 +268,14 @@ test('GET /api/decisions answers the settings and the log, refuses a bad query, 
     const call = (handlers: ReturnType<typeof decisionHandlers>, query: string): void => {
       void handlers.decisions({} as never, {} as never, new URL(`http://localhost/api/decisions${query}`), [] as unknown as RegExpExecArray, { signedIn: null, actor: { kind: 'page' } })
     }
-    const open = decisionHandlers({ db: () => store.db, settings, decider: () => undefined, readJson: async () => ({}), json })
+    const open = decisionHandlers({ db: () => store.db, settings, decider: () => undefined, check: async () => null, readJson: async () => ({}), json })
     call(open, '?disagreed=true')
     assert.deepEqual(answers.pop(), { status: 200, body: { settings: settings(), decisions: [entry({})] } })
     for (const [query, error] of [['?limit=0', 'limit must be a whole number from 1 to 500'], ['?point=elsewhere', 'point must be one of stallCheck, endOfRun, buildSize, prLink'], ['?disagreed=maybe', 'disagreed must be true or false']]) {
       call(open, query!)
       assert.deepEqual(answers.pop(), { status: 400, body: { error } })
     }
-    call(decisionHandlers({ db: () => null, settings, decider: () => undefined, readJson: async () => ({}), json }), '')
+    call(decisionHandlers({ db: () => null, settings, decider: () => undefined, check: async () => null, readJson: async () => ({}), json }), '')
     assert.deepEqual(answers.pop(), { status: 503, body: { error: "the work store is not open; the server's log says why" } })
   } finally {
     store.close()
@@ -333,4 +334,24 @@ test('the end-of-run point asks only about a run judged done or needsInput from 
   const same = await decideEndOfRun({ decide: live({ ok: true, answer: 'asking', confidence: 0.9 }), subject: 'x', tail: 'tail', judgement: waiting, rejudge })
   assert.equal(same, waiting)
   assert.equal(rejudged.length, 1)
+})
+
+// the Haiku check, the existing check of build sizing and a PR link
+
+test('the Haiku check is asked the point\'s own question and its choices, and its first word is read as a label', () => {
+  const prompt = checkPrompt(buildSizeQuestion, 'Invented task text')
+  assert.match(prompt, /^You are answering one question for a local dashboard\. You only read; you change nothing, run nothing, and post nothing\.\n/)
+  assert.match(prompt, /\nQuestion: The state is a task an agent is about to build\./)
+  assert.match(prompt, /\n- small: A small, mechanical change/)
+  assert.match(prompt, /\nThe state:\nInvented task text$/)
+  assert.equal(checkLabel(buildSizeQuestion, '\n  **Large**: many parts\n'), 'large')
+  assert.equal(checkLabel(buildSizeQuestion, 'medium'), 'medium')
+  assert.equal(checkLabel(buildSizeQuestion, 'huge: everything'), null)
+  assert.equal(checkLabel(buildSizeQuestion, ''), null)
+  const link = prLinkQuestion([{ id: 7, title: 'Invented item seven' }])
+  assert.equal(checkLabel(link, 'item7: it names it'), '7')
+  assert.equal(checkLabel(link, 'neither: no match'), 'neither')
+  assert.equal(checkLabel(endOfRunQuestion, 'yes: it asks'), 'asking')
+  assert.equal(checkLabel(endOfRunQuestion, 'No, it finished'), 'finished')
+  assert.equal(checkLabel(stallQuestion, 'constructor: x'), null)
 })

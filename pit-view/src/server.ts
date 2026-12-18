@@ -59,6 +59,7 @@ import { openIntake } from './intake.ts'
 import type { Intake } from './intake.ts'
 import { intakeHandlers } from './intakeroutes.ts'
 import { decisionHandlers, decisionSettingsOf, storeDecider } from './decisionlog.ts'
+import { haikuCheck } from './decisioncheck.ts'
 import { openWorkStore } from './workstore.ts'
 import type { WorkStore } from './workstore.ts'
 import type { Run, Session, Sweep } from './cache.ts'
@@ -144,6 +145,8 @@ export type ServerOptions = {
   extraRoutes?: readonly ExtraRoute[]
   // what the decision model's requests go through (section 18 of DESIGN.md); the global fetch when left out, which only a test replaces
   decisionFetch?: typeof fetch
+  // the claude command the existing check of build sizing and a PR link runs through (src/decisioncheck.ts); the real claude when left out, which only a test replaces
+  checkRunner?: Runner
 }
 
 export type PitServer = {
@@ -1441,7 +1444,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     signInCallback: (req, res, url) => finishSignIn(req, res, url),
     signOut: (req, res) => signOut(req, res),
     ...intakeHandlers({ intake: () => intake, readJson, json }),
-    ...decisionHandlers({ db: () => workStore?.db ?? null, settings: () => decisionSettingsOf(effective()), decider, readJson, json }),
+    ...decisionHandlers({ db: () => workStore?.db ?? null, settings: () => decisionSettingsOf(effective()), decider, check: haikuCheck(options.checkRunner ?? commandRunner('claude')), readJson, json }),
   }
   const extraHandlers = new Map((options.extraRoutes ?? []).map((route) => [route.entry.id, route.handle]))
   const handlerOf = (entry: RouteEntry): Handler => (handlers as Record<string, Handler>)[entry.id] ?? extraHandlers.get(entry.id) ?? (() => {
