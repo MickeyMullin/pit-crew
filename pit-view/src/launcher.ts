@@ -2291,6 +2291,8 @@ export type SpawnedProcess = {
   pid: number | null
   stdin: { write: (text: string) => void, end: () => void } | null
   exited: Promise<Exit>
+  // whether the system has reaped the child, read from the child itself at the moment of asking; an end found this way is handed to exited, so a child whose end no listener heard is never taken for the holder of a pid it no longer holds
+  ended?: () => boolean
 }
 
 export type Spawn = (request: SpawnRequest) => SpawnedProcess
@@ -2315,12 +2317,7 @@ export type SpawnPrimitives = {
   spawn: (command: string, args: string[], options: { cwd: string, env: Record<string, string>, detached: true, stdio: ['pipe' | 'ignore', number, number] }) => ChildHandle
   // a signal to the process group a detached child leads, whose id is the child's pid
   killGroup: (pid: number, signal: NodeJS.Signals) => void
-  // calls fn once after ms, holding nothing open: it reads a child whose exit no listener hears
-  after: (ms: number, fn: () => void) => void
 }
-
-// how often a child whose exit no listener hears is read for its end
-const exitReadMs = 1000
 
 // detached in its own process group, its output in files: restarting the server does not end it. Once the process has started, nothing here throws, so it is always handed back to be watched: a descriptor that refuses to close is only leaked, a refused unref is ignored, an event no listener can hear is taken from the child's emit, a process whose exit cannot be heard even so is killed, and one whose stdin cannot be guarded is killed, its run failing with the reason
 export const spawnWith = (primitives: SpawnPrimitives): Spawn => (request) => {
@@ -2422,23 +2419,8 @@ export const spawnWith = (primitives: SpawnPrimitives): Spawn => (request) => {
     // an end nothing would report is ended here, while its pid cannot yet be another's: SIGKILL cannot be caught, so a kill sent, or a group already gone, ends the run
     const { outcome, ending } = killGroup()
     killedFor ??= `cannot watch its exit: ${exitUnheard}; ${outcome}`
-    if (ending) {
-      resolveExit({ code: null, signal: null, error: killedFor })
-    } else {
-      // a refused kill leaves the process counted and within Stop's reach, its end read from the code and signal Node records on the child before it frees the pid; a check that cannot be scheduled leaves it so until a Stop or the next start
-      const read = (): void => {
-        if (child.exitCode !== null || child.signalCode !== null) {
-          onExit(child.exitCode, child.signalCode)
-          return
-        }
-        try {
-          primitives.after(exitReadMs, read)
-        } catch {
-          // nothing more to read with
-        }
-      }
-      read()
-    }
+    // a refused kill leaves the process counted and within Stop's reach, and its end is read from the child whenever the launcher asks, before any signal and at each of its polls
+    if (ending) resolveExit({ code: null, signal: null, error: killedFor })
   }
   try {
     child.unref()
@@ -2461,6 +2443,12 @@ export const spawnWith = (primitives: SpawnPrimitives): Spawn => (request) => {
     pid,
     stdin: guarded === null ? null : { write: (text) => { guarded.write(text) }, end: () => { guarded.end() } },
     exited,
+    // Node records the code and signal on the child in the same step that reaps it, so a pid the child no longer holds always reads as ended; a child that never started has its spawn error to end it
+    ended: () => {
+      if (pid === null || (child.exitCode === null && child.signalCode === null)) return false
+      onExit(child.exitCode, child.signalCode)
+      return true
+    },
   }
 }
 
@@ -2469,9 +2457,6 @@ export const systemSpawn: Spawn = spawnWith({
   close: closeSync,
   spawn: (command, args, options) => spawnChild(command, args, options),
   killGroup: (pid, signal) => process.kill(-pid, signal),
-  after: (ms, fn) => {
-    setTimeout(fn, ms).unref()
-  },
 })
 
 export type OwnRead = { kind: 'absent' } | { kind: 'unsafe' } | { kind: 'file', text: string }
@@ -3525,7 +3510,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
 
   // the one place a signal is sent. An answer that was awaited is stale once its continuation resumes, so the state is read here, with nothing awaited between this reading and the kill: a run whose exit was observed, or that has begun to settle, is no longer ours to signal, and a server that has closed has handed its runs on to the next one. Answers whether the signal went
   const signalGroup = (entry: Live, pgid: number, signal: NodeJS.Signals): boolean => {
-    if (closed || entry.exited || entry.settling) {
+    // the child is read for its end here, with nothing awaited before the signal, so a pid reaped and reused is never signaled
+    if (closed || entry.exited || entry.settling || entry.child?.ended?.() === true) {
       log(`${noun} ${entry.id}: no ${signal} sent to process group ${pgid}, since ${closed ? 'the server has closed' : `the ${noun} has ended`}`)
       return false
     }
@@ -3540,7 +3526,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   // who holds a watched run's pid at this moment (section 8, Launching runs, Is this pid the run's). 'gone' is the same as an observed exit: its exit was observed, nothing holds the pid, or the holder's start time differs from the recorded one. 'ours' is a matching start time, or a child whose exit has not been observed, since the system keeps a pid until its parent has reaped the child and the exit is reported in that same step. 'unknown' is a recovered run's live pid whose start time cannot be read, which proves neither
   const pidHolder = async (entry: Live): Promise<PidHolder> => {
     const pid = entry.pid
-    if (pid === null || entry.exited || entry.settling || !alive(pid)) return 'gone'
+    if (pid === null || entry.exited || entry.settling || entry.child?.ended?.() === true || !alive(pid)) return 'gone'
     const child = entry.child !== null
     if (entry.pidStartedAt === null) return child ? 'ours' : 'unknown'
     let current: string | null = null
@@ -3550,7 +3536,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       log(`${noun} ${entry.id}: cannot read the start time of pid ${pid}: ${messageOf(error)}`)
     }
     // the exit or the settle may have come while ps ran, and this answer may then be another process's
-    if (entry.exited || entry.settling) return 'gone'
+    if (entry.exited || entry.settling || entry.child?.ended?.() === true) return 'gone'
     if (current === null) {
       if (!alive(pid)) return 'gone'
       log(`${noun} ${entry.id}: no start time for live pid ${pid}, so whether it is still this ${noun} is unknown`)
@@ -4036,6 +4022,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     entry.timer = timers.set(() => {
       entry.timer = null
       if (entry.settling || closed) return
+      // a child whose end no listener heard is read for it here, and settles through its exit
+      entry.child?.ended?.()
       void tracked(pumpOf(entry).then(async () => {
         if (entry.settling || closed) return
         if (entry.child === null && await pidHolder(entry) === 'gone') {

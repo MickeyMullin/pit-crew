@@ -6851,3 +6851,26 @@ test('a manual review in tandem takes exactly one review slot: at a cap of one t
     await h.cleanup()
   }
 })
+
+test('a child that ended with no listener to hear it is never signaled, its pid then perhaps another\'s, and its run settles at the next poll', async () => {
+  const h = await harness()
+  try {
+    const stopped = await h.launcher.start(request(106))
+    const reaped = h.launch.children[0]!
+    // reaped unheard, and its pid taken by another process at once
+    reaped.endUnheard(0)
+    const settled = h.launcher.settled(stopped.id)
+    h.launcher.stop(stopped.id)
+    assert.equal((await settled).status, 'stopped')
+    assert.deepEqual(h.launch.kills.filter((kill) => kill.signal !== 0), [], 'the process that took the pid is never signaled')
+    const polled = await h.launcher.start(request(113))
+    const unheard = h.launch.children[1]!
+    unheard.endUnheard(0)
+    const ending = h.launcher.settled(polled.id)
+    h.time.advance(10_000)
+    assert.notEqual((await ending).status, 'running')
+    assert.deepEqual(h.launch.kills.filter((kill) => kill.signal !== 0), [])
+  } finally {
+    await h.cleanup()
+  }
+})

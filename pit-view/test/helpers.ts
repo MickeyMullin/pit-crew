@@ -223,6 +223,8 @@ export type FakeChild = {
   // writes result.json as the command's last act
   result: (value: unknown) => Promise<void>
   exit: (code?: number | null, signal?: string | null) => void
+  // the child is reaped with no listener to hear it: its end is recorded on it, to be read through ended, and its pid stays alive as another process's
+  endUnheard: (code?: number | null, signal?: string | null) => void
 }
 
 export type Kill = { pid: number, signal: NodeJS.Signals | 0 }
@@ -279,6 +281,7 @@ export const fakeLaunch = ({ remotes = fakeRemotes('octo-example/orbit'), fs = {
         finish = resolve
       })
       const writes: string[] = []
+      let unheard: Exit | null = null
       const child: FakeChild = {
         request,
         pid,
@@ -292,6 +295,9 @@ export const fakeLaunch = ({ remotes = fakeRemotes('octo-example/orbit'), fs = {
         exit: (code = 0, signal = null) => {
           fake.alive.delete(pid)
           finish({ code, signal, error: null })
+        },
+        endUnheard: (code = 0, signal = null) => {
+          unheard = { code, signal, error: null }
         },
       }
       fake.alive.add(pid)
@@ -311,6 +317,11 @@ export const fakeLaunch = ({ remotes = fakeRemotes('octo-example/orbit'), fs = {
             }
           : null,
         exited,
+        ended: () => {
+          if (unheard === null) return false
+          finish(unheard)
+          return true
+        },
       }
     },
     fs: {
