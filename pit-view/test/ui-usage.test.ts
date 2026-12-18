@@ -57,8 +57,8 @@ test('every provider gets a block: bars, or why it has none, and a failed read b
   ])
 })
 
-test('the strip draws into the footer both pages carry, one block per provider, a meter per bar, and a short line when the route fails', async () => {
-  for (const page of ['index.html', 'settings.html']) {
+test('the strip draws into the footer every page carries, one block per provider, a meter per bar, and a short line when the route fails', async () => {
+  for (const page of ['index.html', 'settings.html', 'release-notes.html']) {
     const html = await readFile(new URL(`../public/${page}`, import.meta.url), 'utf8')
     assert.match(html, /<footer id="usage-strip" class="usage-strip" aria-label="Usage meters" hidden><\/footer>/, page)
     assert.match(html, /<script type="module" src="\/usagestrip\.ts"><\/script>/, page)

@@ -197,8 +197,8 @@ export const lastClaudeEvent = (text: string): { readings: Reading[], at: string
   return null
 }
 
-// the newest files first: the files given with their modification times, at most limit of them
-const newestFiles = async (paths: readonly string[], limit: number): Promise<{ path: string, mtimeMs: number }[]> => {
+// every existing file among paths, newest modification time first
+const newestFiles = async (paths: readonly string[]): Promise<{ path: string, mtimeMs: number }[]> => {
   const found = await Promise.all(paths.map(async (path) => {
     try {
       const info = await stat(path)
@@ -207,7 +207,7 @@ const newestFiles = async (paths: readonly string[], limit: number): Promise<{ p
       return []
     }
   }))
-  return found.flat().sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, limit)
+  return found.flat().sort((a, b) => b.mtimeMs - a.mtimeMs)
 }
 
 const subdirs = async (dir: string): Promise<string[]> => {
@@ -220,23 +220,42 @@ const subdirs = async (dir: string): Promise<string[]> => {
   return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name)
 }
 
-// how many of the newest files a reader opens each time
+// how many of the newest files a reader always checks before stopping once a reading is found, and the cap when earlier ones carry none
 const filesPerRead = 12
+const maxFilesPerRead = 200
 
-// Claude's reader: the newest rate_limit_event among the newest stream.jsonl files of the runs and sweeps folders
-export const claudeReader = (folders: readonly string[]): Reader => async () => {
-  const candidates = (await Promise.all(folders.map(async (folder) => (await subdirs(folder)).map((name) => join(folder, name, 'stream.jsonl'))))).flat()
+// walks files newest-modified first: always checks the first filesPerRead, and if none holds a reading keeps walking older files (up to maxFilesPerRead) until one does, plus any file modified at or after that reading's time
+const newestReading = async (
+  paths: readonly string[],
+  extract: (text: string) => { readings: Reading[], at: string } | null,
+): Promise<{ readings: Reading[], at: string } | null> => {
   let best: { readings: Reading[], at: string } | null = null
-  for (const file of await newestFiles(candidates, filesPerRead)) {
+  let bestAt = Number.NEGATIVE_INFINITY
+  const files = await newestFiles(paths)
+  for (let index = 0; index < files.length && index < maxFilesPerRead; index++) {
+    const file = files[index]!
+    if (index >= filesPerRead && best !== null && file.mtimeMs < bestAt) break
     let text: string
     try {
       text = await readFile(file.path, 'utf8')
     } catch {
       continue
     }
-    const found = lastClaudeEvent(text)
-    if (found !== null && (best === null || Date.parse(found.at) > Date.parse(best.at))) best = found
+    const found = extract(text)
+    if (found === null) continue
+    const at = Date.parse(found.at)
+    if (best === null || at > bestAt) {
+      best = found
+      bestAt = at
+    }
   }
+  return best
+}
+
+// Claude's reader: the newest rate_limit_event among the newest stream.jsonl files of the runs and sweeps folders
+export const claudeReader = (folders: readonly string[]): Reader => async () => {
+  const candidates = (await Promise.all(folders.map(async (folder) => (await subdirs(folder)).map((name) => join(folder, name, 'stream.jsonl'))))).flat()
+  const best = await newestReading(candidates, lastClaudeEvent)
   return best === null ? { unavailable: 'no Pit View Claude run has reported its usage yet' } : { readings: best.readings }
 }
 
@@ -300,17 +319,7 @@ export const codexReader = (sessionsRoot: string): Reader => async () => {
       continue
     }
   }
-  let best: { readings: Reading[], at: string } | null = null
-  for (const file of await newestFiles(files, filesPerRead)) {
-    let text: string
-    try {
-      text = await readFile(file.path, 'utf8')
-    } catch {
-      continue
-    }
-    const found = lastCodexLimits(text)
-    if (found !== null && (best === null || Date.parse(found.at) > Date.parse(best.at))) best = found
-  }
+  const best = await newestReading(files, lastCodexLimits)
   return best === null ? { unavailable: 'no recently written Codex session file reports rate limits' } : { readings: best.readings }
 }
 

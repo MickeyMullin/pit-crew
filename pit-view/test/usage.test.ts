@@ -210,6 +210,63 @@ test('the Codex reader takes rate_limits from the newest session file, with the 
   }
 })
 
+test('the Codex reader scans past 12 newer session files without rate_limits and picks the newest reading even when an earlier-reading file was modified later', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const root = join(dir, 'sessions')
+    const folder = join(root, '2026', '03', '04')
+    await mkdir(folder, { recursive: true })
+    const rollout = await fixture('codex-rollout.jsonl')
+    // 14th newest by mtime, but its rate_limits event is the newest at 08:06
+    const newerEvent = join(folder, 'rollout-2026-03-04T08-00-00-invented.jsonl')
+    await writeFile(newerEvent, rollout)
+    await utimes(newerEvent, new Date('2026-03-04T08:06:00Z'), new Date('2026-03-04T08:06:00Z'))
+    // 13th newest by mtime (written until 08:10), but its rate_limits event is older at 08:02
+    const olderEvent = join(folder, 'rollout-2026-03-04T08-01-00-invented.jsonl')
+    await writeFile(olderEvent, rollout.replaceAll('2026-03-04T08:06:00.000Z', '2026-03-04T08:02:00.000Z').replace('"used_percent":81.0', '"used_percent":70.0'))
+    await utimes(olderEvent, new Date('2026-03-04T08:10:00Z'), new Date('2026-03-04T08:10:00Z'))
+    // 14 more recently modified sessions that have not reported rate_limits
+    for (let index = 1; index <= 14; index++) {
+      const minute = String(index).padStart(2, '0')
+      const path = join(folder, `rollout-2026-03-04T09-${minute}-00-invented.jsonl`)
+      await writeFile(path, `{"timestamp":"2026-03-04T09:${minute}:00.000Z","type":"session_meta","payload":{"id":"invented-${index}"}}\n`)
+      const mtime = new Date(`2026-03-04T09:${minute}:00Z`)
+      await utimes(path, mtime, mtime)
+    }
+    const result = await codexReader(root)()
+    assert.ok('readings' in result)
+    const weekly = result.readings.find((reading) => reading.window === 'week')
+    assert.deepEqual(weekly && [weekly.usedPct, weekly.readAt], [81, '2026-03-04T08:06:00.000Z'])
+  } finally {
+    await cleanup()
+  }
+})
+
+test('the Claude reader scans past 12 newer streams without rate_limit_event to find an older stream that reported usage', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const runs = join(dir, 'runs')
+    await mkdir(join(runs, '1'), { recursive: true })
+    const oldest = join(runs, '1', 'stream.jsonl')
+    await writeFile(oldest, await fixture('claude-stream.jsonl'))
+    await utimes(oldest, new Date('2026-03-04T09:02:00Z'), new Date('2026-03-04T09:02:00Z'))
+    for (let index = 2; index <= 15; index++) {
+      const folder = join(runs, String(index))
+      await mkdir(folder, { recursive: true })
+      const path = join(folder, 'stream.jsonl')
+      const minute = String(index).padStart(2, '0')
+      await writeFile(path, `{"type":"system","written_at":"2026-03-04T10:${minute}:00.000Z"}\n`)
+      const mtime = new Date(`2026-03-04T10:${minute}:00Z`)
+      await utimes(path, mtime, mtime)
+    }
+    const result = await claudeReader([runs])()
+    assert.ok('readings' in result)
+    assert.deepEqual(result.readings.map((reading) => [reading.usedPct, reading.readAt]), [[34, '2026-03-04T09:02:00.000Z']])
+  } finally {
+    await cleanup()
+  }
+})
+
 test('the Gemini reader runs agy usage --json, keeps the Gemini rows only, and stores what is left as what is used', async () => {
   const runs: string[][] = []
   const agy = (stdout: string) => async (args: string[]): Promise<RunResult> => {
