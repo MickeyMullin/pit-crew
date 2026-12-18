@@ -245,13 +245,13 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
   const pick = settled.model === undefined ? undefined : option.choice?.picks.find((candidate) => candidate.id === settled.model)
   const chosen = settled.runner
   const runners = option.runners.includes(chosen) ? option.runners : [...option.runners, chosen]
-  // what the chosen runner starts with, from the server's choice for a start that reads a slot: the model and its source, and for Hermes the review-only command and post line
+  // what the chosen runner starts with, from the server's choice for a start that reads a slot: the model and its source, and for Hermes its own command and post line
   const picked = option.choice?.byRunner[chosen]
   const secondary = option.choice?.secondary
   const posts = picked?.posts ?? option.posts
   const push = posts.kind === 'push'
   const checked = commentsCheckOn({ checkComments }, option)
-  // a start that resumes runs on the earlier session's runner and model, so its arguments are the start's own, never a fresh pick's (a Hermes or agy pick's --no-post); the runner and model chosen here are what it starts with only if it starts fresh
+  // a start that resumes runs on the earlier session's runner and model, so its arguments are the start's own, never a fresh pick's; the runner and model chosen here are what it starts with only if it starts fresh
   const resumable = option.resumable
   const resuming = resumable !== undefined && !freshSession
   const args = checked ? option.checkCommentsArgs ?? option.args : resuming ? option.args : picked?.args ?? option.args
@@ -261,7 +261,7 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
   const flagged = handed !== null
     ? [...args, '--extra-instructions']
     : option.extraInstructions !== undefined && (sent !== undefined || kept !== undefined) ? [...args, option.extraInstructions.flag] : args
-  // what the resumed run starts with, built as the server builds it: the flags of the earlier run it carries, and review only on Hermes or agy
+  // what the resumed run starts with, built as the server builds it: the flags of the earlier run it carries, on any runner
   const shown = resuming ? resumedArgsShown(flagged, resumable.carried, resumable.runner) : flagged
   const effects = resuming ? resumable.posts : posts
   return {
@@ -323,13 +323,9 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
   }
 }
 
-// the page's copy of resumedArgs in src/launcher.ts, which a test keeps in step with it: a resumed run's arguments are the start's own with the earlier run's carried flags after the PR number, and a resume on Hermes or agy is review only, its --no-post going before the extra-instructions flag, which stays last
-export const resumedArgsShown = (args: readonly string[], carried: readonly string[], runner: RunRunner): string[] => {
-  const kept = carried.length === 0 ? [...args] : [args[0] ?? '', ...carried, ...args.slice(1)]
-  if ((runner !== 'hermes' && runner !== 'agy') || kept.includes('--no-post')) return kept
-  const flag = '--extra-instructions'
-  return [...kept.filter((arg) => arg !== flag), '--no-post', ...(kept.includes(flag) ? [flag] : [])]
-}
+// the page's copy of resumedArgs in src/launcher.ts, which a test keeps in step with it: a resumed run's arguments are the start's own with the earlier run's carried flags after the PR number, whatever runner it resumes on, so a resume on Hermes or agy posts as one on Claude would
+export const resumedArgsShown = (args: readonly string[], carried: readonly string[], _runner: RunRunner): string[] =>
+  carried.length === 0 ? [...args] : [args[0] ?? '', ...carried, ...args.slice(1)]
 
 // how a run's session started, for its card and its line in the previous runs (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session); null for every command but review-pr, and for a run from before it was recorded
 export const sessionLine = (start: SessionStart | null | undefined): string | null => {

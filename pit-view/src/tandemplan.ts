@@ -75,7 +75,7 @@ const childLaunch = (input: TandemPlanInput, label: string, role: ChildRole, ent
   }
 }
 
-// every launch the conductor may make for one review in tandem: each reviewer read only on the pinned commit with --no-post (never --check-comments), its one retry on the pinned fallback, the consolidator's write phase with --no-post, its post phase, and the status check
+// every launch the conductor may make for one review in tandem: each reviewer read only on the pinned commit with --no-post (never --check-comments), its one retry on the pinned fallback, the consolidator's write phase with --no-post, and the status check. No child posts: Pit View posts a checked report itself, through its own post path, whatever runner the consolidator is on
 export const tandemPlan = (input: TandemPlanInput): TandemPlan => {
   const instructions = input.extraText !== null
   const reviewer = (slot: number, attempt: number, entry: PlanEntry): ChildLaunch => {
@@ -101,7 +101,6 @@ export const tandemPlan = (input: TandemPlanInput): TandemPlan => {
       reuse: input.reuse?.[index + 1] ?? null,
     })),
     consolidator: childLaunch(input, 'Consolidator', 'consolidator', input.consolidator, consolidatorDir, [`--consolidate=${input.runDir}`, '--no-post', ...(input.checkComments ? ['--check-comments'] : [])], instructions, input.consolidatorSession),
-    poster: childLaunch(input, 'Poster', 'poster', input.consolidator, join(input.runDir, 'post'), [`--post-checked=${input.runDir}`], false, null),
     statusCheck: {
       label: 'Status check',
       role: 'statusCheck',

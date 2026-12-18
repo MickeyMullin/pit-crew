@@ -7,7 +7,7 @@ import type { AttemptEnd, AttemptRecord, AttemptWatch, Child, ChildExit, Conduct
 import type { ModelEntry, ModelRunner } from './models.ts'
 import { namesInText, normalizeForScan } from './models.ts'
 import { parseResult } from './launcher.ts'
-import type { NotPostedReason, Parsed, Posted, Priority, ReviewResult, StepName, StepState } from './launcher.ts'
+import type { NotPostedReason, Parsed, Priority, ReviewResult, StepName, StepState } from './launcher.ts'
 import type { Timers } from './poller.ts'
 import { reportHash } from './reports.ts'
 
@@ -479,7 +479,7 @@ export const recordInText = (report: string, record: ConsolidationRecord | null)
 export type GateFacts = { degraded: boolean, record: ConsolidationRecord | null, problems: readonly string[] }
 export type GateRefusal = { reason: 'degraded' | 'reportRefused', note: string }
 
-// the one check before any post of a review in tandem's report, on every path that can send one to GitHub: the conductor's own post, Post it, the stored report's post button, a Retry's, and a scheduled run's (section 8 of DESIGN.md, Launching runs, Tandem). A degraded review never posts; a record that is missing or did not pass Pit View's check refuses the post, and so does a report that disagrees with the record (reportDisagreements); and so does a report that names any registry id or full slug, a model the run may start, a provider, a runner, a vendor, a term for AI, a review-mode word (tandem, consolidator, or degraded), a reviewer by its label, or anything of the consolidation record. Null when the report may go. No click overrides it
+// the one check before any post of a review in tandem's report, on every path that can send one to GitHub: the conductor's before it hands the report on, Pit View's own post of the checked copy, Post it, the stored report's post button, a Retry's, and a scheduled run's (section 8 of DESIGN.md, Launching runs, Tandem). A degraded review never posts; a record that is missing or did not pass Pit View's check refuses the post, and so does a report that disagrees with the record (reportDisagreements); and so does a report that names any registry id or full slug, a model the run may start, a provider, a runner, a vendor, a term for AI, a review-mode word (tandem, consolidator, or degraded), a reviewer by its label, or anything of the consolidation record. Null when the report may go. No click overrides it
 export const postGate = (report: string, names: readonly ModelEntry[], facts: GateFacts): GateRefusal | null => {
   if (facts.degraded) return { reason: 'degraded', note: 'a reviewer is missing, so nothing is posted' }
   if (facts.record === null) return { reason: 'reportRefused', note: 'there is no consolidation record Pit View accepted: nothing is posted' }
@@ -493,7 +493,7 @@ export const postGate = (report: string, names: readonly ModelEntry[], facts: Ga
   return null
 }
 
-// whether the consolidated report goes to the consolidator's post phase, decided by Pit View before any post: the one check (postGate) first, so a report it refuses is never offered for a post later, then whether this run may post at all
+// whether the consolidated report goes on to Pit View's own post, decided by the conductor before any post: the one check (postGate) first, so a report it refuses is never offered for a post later, then whether this run may post at all
 export const prePostDecision = (input: { degraded: boolean, posting: boolean, report: string, names: readonly ModelEntry[], record: ConsolidationRecord | null, problems?: readonly string[] }): PostDecision => {
   const refused = postGate(input.report, input.names, { degraded: input.degraded, record: input.record, problems: input.problems ?? [] })
   if (refused !== null) return { post: false, ...refused }
@@ -501,10 +501,34 @@ export const prePostDecision = (input: { degraded: boolean, posting: boolean, re
   return { post: true }
 }
 
+// the copy of a checked report a conductor hands to Pit View's own post: post-check.json in the run folder, naming the copy, its SHA-256, and the pinned commit, and the copy itself, always post/body.md in the run folder
+export const postCheckFile = 'post-check.json'
+export const postCheckSchema = 'pit-view/post-check@2'
+export const checkedBodyFile = (runDir: string): string => join(runDir, 'post', 'body.md')
+// the post step's note while the checked report waits for Pit View's post
+export const handedNote = 'checked: Pit View posts it'
+export type CheckedCopy = { text: string, sha256: string, commit: string }
+
+// the checked copy as the conductor left it: post-check.json read, the copy read from its one place, and its hash compared with the one the conductor recorded when its check passed. Null when either file is missing or cannot be read, or when the copy is not the text that was checked, which no post goes past
+export const readCheckedCopy = async (fs: Pick<TandemFs, 'read'>, runDir: string): Promise<CheckedCopy | null> => {
+  const recorded = await fs.read(join(runDir, postCheckFile))
+  if (recorded === null) return null
+  let check: Record<string, unknown>
+  try {
+    check = JSON.parse(recorded) as Record<string, unknown>
+  } catch {
+    return null
+  }
+  if (typeof check !== 'object' || check === null || check.schema !== postCheckSchema || typeof check.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(check.sha256) || typeof check.commit !== 'string' || !/^[0-9a-f]{40}$/i.test(check.commit)) return null
+  const text = await fs.read(checkedBodyFile(runDir))
+  if (text === null || reportHash(text) !== check.sha256) return null
+  return { text, sha256: check.sha256, commit: check.commit.toLowerCase() }
+}
+
 // the job: what the conductor process runs from the plan the server wrote into the run folder
 
 // one child the job may spawn: who it is (its label, its role, and the model it records), where its files go, and its command line, built by the server from the launcher's own runner table
-export type ChildRole = 'reviewer' | 'consolidator' | 'poster' | 'statusCheck'
+export type ChildRole = 'reviewer' | 'consolidator' | 'statusCheck'
 export type ChildLaunch = {
   // the words notes and drafts.json use for it: Reviewer 1, Consolidator; never a model or a runner
   label: string
@@ -541,12 +565,10 @@ export type TandemPlan = {
   // the report the consolidator writes, as result.json names it (with ~), and the same file's absolute path
   report: string
   reportFile: string
-  // whether the run may post at all: false for a self-review and for a scheduled run whose posting switch is off
+  // whether the run may post at all: false for a self-review and for a scheduled run whose posting switch is off. A run that may post hands its checked report to Pit View's own post, whatever runner the consolidator is on
   posting: boolean
   reviewers: ReviewerPlan[]
   consolidator: ChildLaunch
-  // the consolidator's post phase, started only once Pit View's checks pass
-  poster: ChildLaunch
   // the status check's launch; each check gets its own folder and question
   statusCheck: ChildLaunch
   settings: ConductorSettings
@@ -709,13 +731,13 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
   const scrubbed = (line: string): string => namesInText({ registry: plan.names }, line).length > 0 ? line.split(/[\s:,]/)[0] ?? 'unknown' : line
 
   // every child's folder and its files, made before anything is spawned
-  const launches = [...plan.reviewers.flatMap((reviewer) => [reviewer.first, ...(reviewer.fallback === null ? [] : [reviewer.fallback])]), plan.consolidator, plan.poster]
+  const launches = [...plan.reviewers.flatMap((reviewer) => [reviewer.first, ...(reviewer.fallback === null ? [] : [reviewer.fallback])]), plan.consolidator]
   for (const launch of launches) {
     await fs.mkdir(launch.dir)
     for (const file of launch.files) await fs.write(file.path, file.text)
   }
 
-  const nameOf = (run: StepRun<ChildLaunch>): string => run.role === 'reviewer' ? `Reviewer ${run.slot}` : run.role === 'consolidator' ? 'The consolidator' : 'The post'
+  const nameOf = (run: StepRun<ChildLaunch>): string => run.role === 'reviewer' ? `Reviewer ${run.slot}` : 'The consolidator'
   const checks = new Map<string, number>()
   // why a status check may not start now, or null when it may: its attempt has settled, or the conductor is stopping or on its way out. It is asked before the check's first wait, after each of its waits, and just before it spawns, so a check whose part ended meanwhile starts nothing
   const checkBarred = (watch: AttemptWatch): string | null => watch.settled() ? 'unknown: the part ended before its status check started' : deps.halted?.() === true ? 'unknown: the run is ending, so no status check starts' : null
@@ -776,7 +798,7 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
       return check
     },
     onEvent: (seen: ConductorEvent) => {
-      const name = seen.key === 'consolidator' ? 'The consolidator' : seen.key === 'poster' ? 'The post' : `Reviewer ${seen.slot}`
+      const name = seen.key === 'consolidator' ? 'The consolidator' : `Reviewer ${seen.slot}`
       if (seen.kind === 'statusChecked') {
         statusChecks.push({ slot: seen.key.startsWith('reviewer') ? seen.slot : null, attempt: seen.attempt, at: now(), answer: seen.answer, line: seen.line })
         const note = `${name} stalled; status check: ${seen.line}`
@@ -911,32 +933,16 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
     await event('post', 'skipped', decision.note)
     return end(finalResult(plan, { ...base, notPostedReason: decision.reason }))
   }
-  // the post phase is handed the body the check approved, byte for byte: a copy in the post's own folder, read back and compared before the post starts and again after it ends, with its hash in post-check.json, which the post checks before it posts that file and nothing else. The report file itself may change meanwhile (a later review writes the same name); the copy is what was checked
+  // the checked report goes to Pit View's own post, whatever runner the consolidator is on (section 8 of DESIGN.md, Launching runs, Tandem): the approved text, byte for byte, as a copy in the run's post folder, read back and compared, with its hash in post-check.json. Once this run has settled, Pit View reads that copy, checks its hash, runs the check before any post on it again, re-reads the head, and posts exactly that copy. The report file itself may change meanwhile (a later review writes the same name); the copy is what was checked
   const approved = reportHash(report)
-  const bodyFile = join(plan.poster.dir, 'body.md')
+  const bodyFile = checkedBodyFile(plan.runDir)
   await fs.write(bodyFile, report)
   if ((await fs.read(bodyFile)) !== report) {
     await event('post', 'skipped', 'the copy of the checked report could not be written: nothing is posted')
     return end(finalResult(plan, { ...base, notPostedReason: 'reportRefused', error: 'the copy of the checked report for the post is not the report Pit View checked' }))
   }
-  await fs.write(join(plan.runDir, 'post-check.json'), `${JSON.stringify({ schema: 'pit-view/post-check@2', report: plan.report, body: bodyFile, sha256: approved, commit: plan.commit }, null, 2)}\n`)
-  await event('post', 'started')
-  const [posting] = await runStep([{ key: 'poster', role: 'poster', slot: 0, commit: plan.commit, first: { launch: plan.poster, unavailable: null }, fallback: null }], conductorDeps('post', async (launch, exit) => {
-    if (exit.error !== null) return { ok: false, end: 'failed', detail: `cannot start: ${exit.error}` }
-    return (await reviewResultIn(fs, launch.dir)) === null ? { ok: false, end: 'failed', detail: 'it wrote no result' } : { ok: true }
-  }))
-  const post = posting!.state === 'succeeded' ? await reviewResultIn(fs, plan.poster.dir) : null
-  // a post phase that left no result may or may not have posted, so it reads as a failed post, which offers nothing
-  if (post === null) {
-    await event('post', 'skipped', 'the post did not finish: it may or may not have landed')
-    return end(finalResult(plan, { ...base, notPostedReason: 'ghFailed', error: `the post did not finish: ${missingWhy(posting!.attempts)}` }))
-  }
-  const posted: Posted | null = post.posted
-  // the copy the post was handed must still be what the check approved; one that changed while the post ran is said plainly, since what landed may not be the checked text
-  const after = await fs.read(bodyFile)
-  const altered = after === null || reportHash(after) !== approved
-  if (altered) deps.log('the copy of the checked report changed while the post ran')
-  await event('post', posted === null ? 'skipped' : 'done', posted === null ? `not posted: ${post.notPostedReason ?? 'no reason given'}` : `posted as ${posted.form}${altered ? '; the checked copy changed while it ran' : ''}`)
-  const error = altered ? `bodyChanged: the copy of the checked report changed while the post ran${posted === null ? '' : ', so what was posted may not be the checked text'}` : post.error
-  return end(finalResult(plan, { ...base, ci: post.ci, posted, notPostedReason: posted === null ? post.notPostedReason : null, error }))
+  await fs.write(join(plan.runDir, postCheckFile), `${JSON.stringify({ schema: postCheckSchema, report: plan.report, body: bodyFile, sha256: approved, commit: plan.commit }, null, 2)}\n`)
+  // the run ends here with nothing posted and no reason not to: its post step stays started until Pit View's post records how it went
+  await event('post', 'started', handedNote)
+  return end(finalResult(plan, { ...base, posted: null, notPostedReason: null }))
 }

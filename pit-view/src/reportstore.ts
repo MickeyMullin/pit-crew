@@ -9,7 +9,7 @@ import type { Cache, Run } from './cache.ts'
 import { expandHome } from './config.ts'
 import type { Clock } from './config.ts'
 import { isTandemRun } from './launcher.ts'
-import type { FixResult, Posted, ReviewResult } from './launcher.ts'
+import type { FixResult, NotPostedReason, Posted, ReviewResult } from './launcher.ts'
 import type { RecordedRole, RunModels } from './models.ts'
 import { conductorSchema } from './tandem.ts'
 import type { ConductorRecord, ConsolidationRecord, GateFacts } from './tandem.ts'
@@ -98,6 +98,8 @@ export type ReportStore = {
   syncPrStates: (repo: string, seen: SeenPrs) => void
   // a post Post it or the post button made later: on a run's final report, or on the stored report with a sweep row's hash
   recordRunPost: (runId: number, posted: Posted) => void
+  // why Pit View's own post of a review in tandem's checked report posted nothing, on that run's final report
+  recordRunNotPosted: (runId: number, reason: NotPostedReason) => void
   recordRowPost: (repo: string, number: number, hash: string, posted: Posted) => void
   // a repository's reports, or one PR's, oldest first
   list: (repo: string, number?: number) => StoredReport[]
@@ -526,6 +528,10 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     exec('UPDATE reports SET posted_form = $form, posted_url = $url, posted_at = $at, not_posted_reason = NULL WHERE run_id = $runId AND role = \'consolidator\'', { runId, form: posted.form, url: posted.url, at: now() })
   }
 
+  const recordRunNotPosted = (runId: number, reason: NotPostedReason): void => {
+    exec('UPDATE reports SET not_posted_reason = $reason WHERE run_id = $runId AND role = \'consolidator\' AND posted_at IS NULL', { runId, reason })
+  }
+
   const recordRowPost = (repo: string, number: number, hash: string, posted: Posted): void => {
     exec('UPDATE reports SET posted_form = $form, posted_url = $url, posted_at = $at, not_posted_reason = NULL WHERE id = (SELECT id FROM reports WHERE repo = $repo AND pr_number = $number AND role = \'consolidator\' AND body_hash = $hash ORDER BY id DESC LIMIT 1)', { repo, number, hash, form: posted.form, url: posted.url, at: now() })
   }
@@ -546,6 +552,7 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     importFiles,
     syncPrStates,
     recordRunPost,
+    recordRunNotPosted,
     recordRowPost,
     list,
     consolidation,

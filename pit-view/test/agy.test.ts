@@ -9,7 +9,7 @@ import type { Run } from '../src/cache.ts'
 import { defaultConfig, isRegistryRunner, registryRunners, validateConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import { commandRunner, createGh } from '../src/github.ts'
-import { agyDirArgs, agyInvocation, createLauncher, createReviewLine, emptyStream, foldStream, LaunchError, procsFrom, reviewOnlyArgs, runners, systemFs, systemSpawn } from '../src/launcher.ts'
+import { agyDirArgs, agyInvocation, createLauncher, createReviewLine, emptyStream, foldStream, LaunchError, procsFrom, runners, systemFs, systemSpawn } from '../src/launcher.ts'
 import type { LaunchSpec } from '../src/launcher.ts'
 import { systemTimers } from '../src/poller.ts'
 import { scenario } from './fixtures/scenario.ts'
@@ -71,12 +71,11 @@ test('an agy stream folds into a session id from its init event, no cost, and no
   assert.equal(foldStream(state, JSON.stringify({ event: 'init', conversation_id: 'other' }), 'agy').state.sessionId, conversation)
 })
 
-test('agy is a registry runner like hermes, never the configured default, and a review it starts takes --no-post before the extra-instructions flag', () => {
+test('agy is a registry runner like hermes and never the configured default', () => {
   assert.deepEqual(registryRunners, ['hermes', 'agy'])
   assert.equal(isRegistryRunner('agy'), true)
   assert.equal(isRegistryRunner('codex'), false)
   assert.throws(() => validateConfig({ ...defaultConfig(), agent: { runner: 'agy' } }), /runner/)
-  assert.deepEqual(reviewOnlyArgs('review-pr', ['104', '--extra-instructions']), ['104', '--no-post', '--extra-instructions'])
 })
 
 // the fake agy: records what it was called with, prints the invented stream, and writes the steps, the report, and the result a clean --no-post review writes; mode.txt in HOME picks another ending
@@ -149,19 +148,20 @@ const shellAdded: ReadonlySet<string> = new Set(['PWD', 'SHLVL', '_', 'OLDPWD', 
 type Call = { argv: string[], cwd: string, envKeys: string[], request: string }
 const callOf = async (dir: string): Promise<Call> => JSON.parse(await readFile(join(dir, 'fake-call.json'), 'utf8')) as Call
 
-test('an agy review starts through the launcher on the registry entry named, review only, in the clone, with the launcher\'s own environment, and ends done with its conversation id and resume line recorded', async () => {
+test('an agy review starts through the launcher on the registry entry named, with its own flags and no --no-post added, in the clone, with the launcher\'s own environment, and ends done with its conversation id and resume line recorded', async () => {
   const h = await setup()
   try {
     const run = await h.launcher.start(request)
     assert.equal(run.runner, 'agy')
-    assert.deepEqual(run.args, ['104', '--no-post'])
+    // no start on agy is made review only: the review posts as its command and flags say, as on any runner
+    assert.deepEqual(run.args, ['104'])
     assert.equal(run.sessionId, null)
     const final = await h.launcher.settled(run.id)
     assert.equal(final.status, 'done', final.note ?? '')
     const dir = h.runDir(run)
     const call = await callOf(dir)
     assert.deepEqual(call.argv, [
-      '-p', `/review-pr 104 --no-post --emit-json=${dir}`, '--model', 'gemini-4-carbon-medium', '--output-format', 'stream-json',
+      '-p', `/review-pr 104 --emit-json=${dir}`, '--model', 'gemini-4-carbon-medium', '--output-format', 'stream-json',
       '--add-dir', join(h.home, 'dev', 'orbit', '.git'), '--add-dir', dir, '--add-dir', join(h.home, 'agents', 'output'), '--add-dir', join(h.home, 'agents', 'worktrees'),
     ])
     assert.equal(call.cwd, join(h.home, 'dev', 'orbit'))
@@ -176,7 +176,7 @@ test('an agy review starts through the launcher on the registry entry named, rev
     assert.equal(final.result?.schema, 'pit-crew/review-result@1')
     assert.notEqual(final.reportHash, null)
     const written = JSON.parse(await readFile(join(dir, 'request.json'), 'utf8')) as { runner: string, args: string[], models: { roles: { provider: string }[] } }
-    assert.deepEqual([written.runner, written.args, written.models.roles[0]?.provider], ['agy', ['104', '--no-post'], 'google'])
+    assert.deepEqual([written.runner, written.args, written.models.roles[0]?.provider], ['agy', ['104'], 'google'])
     assert.doesNotMatch(await readFile(join(dir, 'request.json'), 'utf8'), /invented-(google|gemini)-key/)
   } finally {
     await h.cleanup()
