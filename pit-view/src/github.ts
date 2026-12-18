@@ -495,8 +495,8 @@ const classify = (stderr: string): GhErrorKind => {
 
 const firstLine = (text: string): string => text.trim().split('\n')[0] ?? ''
 
-// uncertain-outcome indicators: a lost connection, a timeout, or any HTTP 5xx; these always take precedence over refusal words, since a post that hit them may have landed
-const uncertainOutcome = /error connecting|dial tcp|no such host|timeout|timed out|deadline exceeded|connection (refused|reset)|network is unreachable|TLS handshake|HTTP 5\d\d/i
+// uncertain-outcome indicators: a lost connection, a timeout, transport truncation/reset, or any HTTP 5xx; these always take precedence over refusal words, since a post that hit them may have landed
+const uncertainOutcome = /error connecting|dial tcp|no such host|timeout|timed out|deadline exceeded|context canceled|connection (refused|reset)|broken pipe|unexpected eof|\beof\b|closed network connection|network is unreachable|TLS handshake|HTTP 5\d\d/i
 
 // whether gh's error says GitHub answered and refused, so nothing landed: an authentication or rate-limit failure, an HTTP 4xx, or a GraphQL error, never a network failure or any uncertain-outcome indicator (a lost connection, a timeout, or any HTTP 5xx, which take precedence). kind is the error's own kind, which classify gave it from the same text unless the caller knew better
 export const refusedByGitHubText = (kind: GhErrorKind, stderr: string): boolean =>

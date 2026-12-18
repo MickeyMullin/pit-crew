@@ -6726,6 +6726,8 @@ test('a ghFailed report is offered only when its error shows GitHub refused the 
     'gh pr review failed: GraphQL: HTTP 500: Internal Server Error',
     'gh pr review failed: GraphQL: Something went wrong (timed out)',
     'gh pr review failed: GraphQL: context deadline exceeded',
+    'gh pr review failed: GraphQL: unexpected EOF',
+    'gh pr review failed: GraphQL: write tcp 10.0.0.1: broken pipe',
     'gh pr review failed: rate limit check failed: request timed out',
     'gh pr review failed: HTTP 401: connection reset by peer',
     'the post did not go through',
