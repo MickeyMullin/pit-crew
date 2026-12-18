@@ -103,7 +103,7 @@ const reviewDrawer = async (doc: ReturnType<typeof installFakeBrowser>['document
 test('a review\'s confirmation that holds a Hermes pick settles its runner radios, model select, model line, and command when Hermes becomes unavailable, and Start sends what it shows', async () => {
   await withFake(async (doc, sent) => {
     const { root, change } = await reviewDrawer(doc)
-    assert.deepEqual(shown(root, 'drawer-runner', 'drawer-model'), { checked: ['hermes'], pick: 'kimi-code', model: 'kimi-code (Hermes), a per-run override', command: '/review-pr 113 --no-post' })
+    assert.deepEqual(shown(root, 'drawer-runner', 'drawer-model'), { checked: ['hermes'], pick: 'kimi-code', model: 'kimi-code (Hermes), a per-run override', command: '/review-pr 113' })
     await change([opus, terra, kimi], missing)
     assert.deepEqual(shown(root, 'drawer-runner', 'drawer-model'), { checked: ['claude'], pick: '', model: 'Opus (Claude Code), from the review slot', command: '/review-pr 113' })
     sent.length = 0
@@ -151,7 +151,7 @@ const sweepDrawer = async (doc: ReturnType<typeof installFakeBrowser>['document'
 test('a sweep\'s confirmation that holds a Hermes pick settles its runner radios, model select, model line, and command when Hermes becomes unavailable, and Start sends what it shows', async () => {
   await withFake(async (doc, sent) => {
     const { root, change } = await sweepDrawer(doc)
-    assert.deepEqual(shown(root, 'sweep-runner', 'sweep-model'), { checked: ['hermes'], pick: 'kimi-code', model: 'kimi-code (Hermes), a per-run override', command: `/review-dependabot-sweep ${scenario.repo} --parallel 1 --no-post` })
+    assert.deepEqual(shown(root, 'sweep-runner', 'sweep-model'), { checked: ['hermes'], pick: 'kimi-code', model: 'kimi-code (Hermes), a per-run override', command: `/review-dependabot-sweep ${scenario.repo} --parallel 1` })
     await change([opus, terra, kimi], missing)
     assert.deepEqual(shown(root, 'sweep-runner', 'sweep-model'), { checked: ['claude'], pick: '', model: 'Opus (Claude Code), from the Dependabot sweep slot', command: `/review-dependabot-sweep ${scenario.repo} --parallel 1` })
     sent.length = 0

@@ -33,6 +33,15 @@ const fixTitles: Readonly<Record<string, string>> = {
   post: 'Push',
 }
 
+// fix-ci records them too (section 8, the CI fix command): it resolves the PR, reads the checks failing on its head and their logs and triages them, makes the clear fixes and runs the checks, writes its report, and pushes
+const fixCiTitles: Readonly<Record<string, string>> = {
+  resolveBase: 'Resolve',
+  review: 'Read checks',
+  consolidate: 'Fix and check',
+  writeReport: 'Write report',
+  post: 'Push',
+}
+
 // the sweep records the same five slots too (section 8, the Dependabot sweep): it enumerates, reviews every PR, works out the merge order, writes its summary, and posts nothing itself
 const sweepTitles: Readonly<Record<string, string>> = {
   resolveBase: 'Enumerate',
@@ -62,6 +71,7 @@ const updateTitles: Readonly<Record<string, string>> = {
 
 const titlesByCommand: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   'fix-pr': fixTitles,
+  'fix-ci': fixCiTitles,
   'update-pr': updateTitles,
   'relevancy-pr': relevancyTitles,
   'review-dependabot-sweep': sweepTitles,
@@ -199,7 +209,7 @@ export const tokenHeader = 'X-Pit-View-Token'
 
 export type RunRequest = { url: string, init: { method: 'POST', headers: Record<string, string>, body?: string } }
 
-// a Fix session names no runner: it runs with Claude only, which the server picks. A start also names the repository and viewer the confirmation showed, so the server refuses it when either is no longer the one in effect. The comments check and the jump are named only when they are on, the standing instructions only when the confirmation showed them and they were not omitted, the special instructions only when they were typed and checked, a model only when the confirmation's picker names one, and a Fix session's relevancy prompt only when it was started from the prompt, so every other start's body stays as it was
+// a Fix session and a Fix CI start name no runner: each runs with Claude only, which the server picks. A start also names the repository and viewer the confirmation showed, so the server refuses it when either is no longer the one in effect. The comments check and the jump are named only when they are on, the standing instructions only when the confirmation showed them and they were not omitted, the special instructions only when they were typed and checked, a model only when the confirmation's picker names one, and a Fix session's relevancy prompt only when it was started from the prompt, so every other start's body stays as it was
 export type FixPromptAsk = { runId: number, text: string }
 
 export const startRequest = (number: number, kind: StartKind, runner: RunRunner, repo: string, viewer: string, token: string, checkComments = false, extraInstructions?: string, jump = false, fixPrompt?: FixPromptAsk, model?: string, standingInstructions?: string, freshSession = false): RunRequest => ({
@@ -207,7 +217,17 @@ export const startRequest = (number: number, kind: StartKind, runner: RunRunner,
   init: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [tokenHeader]: token },
-    body: JSON.stringify(kind === 'fix' ? { kind, repo, viewer, ...(fixPrompt === undefined ? {} : { fixPrompt: { runId: fixPrompt.runId, text: fixPrompt.text } }) } : { kind, runner, repo, viewer, ...(model === undefined ? {} : { model }), ...(checkComments ? { checkComments } : {}), ...(standingInstructions === undefined ? {} : { standingInstructions }), ...(extraInstructions === undefined ? {} : { extraInstructions }), ...(jump ? { jump } : {}), ...(freshSession ? { freshSession } : {}) }),
+    body: JSON.stringify(kind === 'fixCi' ? { kind, repo, viewer } : kind === 'fix' ? { kind, repo, viewer, ...(fixPrompt === undefined ? {} : { fixPrompt: { runId: fixPrompt.runId, text: fixPrompt.text } }) } : { kind, runner, repo, viewer, ...(model === undefined ? {} : { model }), ...(checkComments ? { checkComments } : {}), ...(standingInstructions === undefined ? {} : { standingInstructions }), ...(extraInstructions === undefined ? {} : { extraInstructions }), ...(jump ? { jump } : {}), ...(freshSession ? { freshSession } : {}) }),
+  },
+})
+
+// Retry on a degraded review in tandem's failed reviewer: the same review in tandem, told which run it retries, so it reuses that run's surviving draft and runs only the missing reviewer
+export const retryRequest = (number: number, runId: number, repo: string, viewer: string, token: string): RunRequest => ({
+  url: `/api/prs/${number}/runs`,
+  init: {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', [tokenHeader]: token },
+    body: JSON.stringify({ kind: 'tandem', repo, viewer, retryOf: runId }),
   },
 })
 

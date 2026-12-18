@@ -421,6 +421,9 @@ const contextsOf = (pr: RawOpenPr): RawCheckContext[] => currentContexts(pr.head
 // the PR's CI as the cache holds it, read from the current runs only, for the post button's confirmation: failed when any check failed or, with none failing or running, any was canceled, since the head has not passed; pending while any still runs; none when no check has run; and green otherwise
 export type CiReading = 'green' | 'pending' | 'failed' | 'none'
 
+// whether any check of the PR's head is still running, whatever the others concluded: CI has not finished while one is
+export const ciRunning = (pr: RawOpenPr): boolean => contextsOf(pr).some(isRunning)
+
 export const ciStateOf = (pr: RawOpenPr): CiReading => {
   const contexts = contextsOf(pr)
   if (contexts.length === 0) return 'none'
@@ -439,6 +442,9 @@ const blockedByStatus = (status: string): Issue => {
   if (status === 'UNSTABLE') return { kind: 'blockedByGithub', label: 'Non-required checks not passing', tip: 'Only checks that are not required are failing or still pending, and GitHub does not call the PR clean while they are' }
   return { kind: 'blockedByGithub', label: 'Blocked by GitHub', tip: `GitHub reports the merge status ${status}, which blocks the merge` }
 }
+
+// how many current checks are failing on the PR's head: the count its CI failing chip shows, and what Fix CI is offered on (section 8 of DESIGN.md, Fix CI). The rollup is the head commit's own, so a failure on an older commit never counts
+export const failingChecksOf = (pr: RawOpenPr): number => contextsOf(pr).filter(isFailing).length
 
 export const deriveIssues = (pr: RawOpenPr): Issue[] => {
   const issues: Issue[] = []

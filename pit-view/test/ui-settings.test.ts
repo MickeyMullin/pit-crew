@@ -15,7 +15,7 @@ import { cycleKeys } from '../src/poller.ts'
 import { panes } from '../public/settings-nav.ts'
 import type { View } from '../src/poller.ts'
 import {
-  aliasOf, changeKind, colorFor, contrastWithWhite, errorId, fieldId, initialsOf, isDirty, kindDefaults, needsRefresh, newPerson, newTicket,
+  aliasOf, avatarChoices, changeKind, colorFor, contrastWithWhite, errorId, fieldId, initialsOf, isDirty, kindDefaults, needsRefresh, newPerson, newTicket,
   idleLimits, notifyChoices, openSuggestions, parseBots, parseIdleMinutes, parseMaxReviews, previewPerson, refreshChoices, refreshKeys, sampleTextsFrom, timeFormatChoices, serverError, ticketSample, toConfig, toForm,
   validateForm, autoDefaults, postingAsk, postingLoginOf, postAskIsStale, postSwitchesToTurnOff, postingNeedsViewer, postViewerNeededText, weekdayChoices, wantsPostConfirm,
   atPaneDefaults, autoCapError, configDefaults, inertPostKinds, inertPostNote, instructionsLine, intervalChoices, intervalLegacyNote, intervalOptions, nowLine, nowNotSetUp,
@@ -323,6 +323,21 @@ test('suggestions leave out anyone already listed, saved or not, and fill a row 
   const added = newPerson('t100', 'dependabot')
   assert.deepEqual({ ...added, color: '' }, { id: 't100', login: 'dependabot', alias: 'Dependabot', initials: 'DE', color: '', avatarMode: 'github', avatarPath: '' })
   assert.equal(newPerson('t101').login, '')
+})
+
+test('the Avatar choices list GitHub avatar first, and a new person starts on it while stored people keep theirs', () => {
+  assert.deepEqual(avatarChoices, [
+    { value: 'github', label: 'GitHub avatar' },
+    { value: 'initials', label: 'Initials' },
+    { value: 'image', label: 'Image file' },
+  ])
+  // added by hand (no login yet) and from the suggestions list (a login)
+  assert.equal(newPerson('t1').avatarMode, 'github')
+  assert.equal(newPerson('t2', 'sam-tran').avatarMode, 'github')
+  // a stored person on initials stays on initials through the form and back
+  const form = formOf()
+  assert.equal(form.people[0]!.avatarMode, 'initials')
+  assert.deepEqual(toConfig(form, sample()).people.map((person) => person.avatar), sample().people.map((person) => person.avatar))
 })
 
 test('the preview draws a row the way the dashboard would', () => {
@@ -1193,4 +1208,14 @@ test('the stylesheet styles the panes, their groups and rows, the sidebar\'s mar
     assert.doesNotMatch(block, /#[0-9a-fA-F]{3,8}\b|rgba?\(/, marker)
   }
 
+})
+
+test('a save carries over the reviewer timeout and the conductor wake, which the page does not edit', () => {
+  const saved: Config = { ...sample(), reviewerTimeoutMinutes: 45, conductorWakeSeconds: 10 }
+  const back = toConfig(formOf(saved), saved)
+  assert.equal(back.reviewerTimeoutMinutes, 45)
+  assert.equal(back.conductorWakeSeconds, 10)
+  const plain = toConfig(formOf(sample()), sample())
+  assert.equal('reviewerTimeoutMinutes' in plain, false)
+  assert.equal('conductorWakeSeconds' in plain, false)
 })

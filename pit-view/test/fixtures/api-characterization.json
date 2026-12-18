@@ -207,12 +207,11 @@
                 "args": [
                   "octo-example/orbit",
                   "--parallel",
-                  "1",
-                  "--no-post"
+                  "1"
                 ],
                 "posts": {
-                  "kind": "nothing",
-                  "text": "Posts nothing; writes the report only, since an agy run is review only."
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
                 }
               }
             },
@@ -772,7 +771,8 @@
           "sonnet",
           "gpt-6.1-terra"
         ],
-        "autoReviewBot": "sonnet"
+        "autoReviewBot": "sonnet",
+        "consolidator": "sonnet"
       },
       "warnings": [],
       "hermes": {
@@ -796,7 +796,7 @@
           "notice": null
         },
         "tandem": {
-          "text": "Primary: Sonnet (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), the tandem launcher's default",
+          "text": "Primary: Sonnet (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot",
           "source": "fallback",
           "notice": null
         }
@@ -1285,12 +1285,11 @@
                 "args": [
                   "octo-example/orbit",
                   "--parallel",
-                  "1",
-                  "--no-post"
+                  "1"
                 ],
                 "posts": {
-                  "kind": "nothing",
-                  "text": "Posts nothing; writes the report only, since an agy run is review only."
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
                 }
               }
             },
@@ -1511,7 +1510,7 @@
       "content-type": "application/json; charset=utf-8"
     },
     "body": {
-      "error": "repo is required and must be a string; send { \"kind\": \"default\" | \"tandem\" | \"stack\" | \"relevancy\" | \"fix\", \"runner\": \"claude\" | \"codex\" | \"hermes\" | \"agy\", \"model\": \"a registry id of that runner\", \"repo\": \"owner/name\", \"viewer\": \"login\", \"checkComments\": true | false, \"standingInstructions\": \"the standing instructions the confirmation showed\", \"extraInstructions\": \"special instructions\", \"jump\": true | false, \"freshSession\": true | false, \"fixPrompt\": { \"runId\": 12, \"text\": \"the relevancy check's prompt\" } }"
+      "error": "repo is required and must be a string; send { \"kind\": \"default\" | \"tandem\" | \"stack\" | \"relevancy\" | \"fix\" | \"fixCi\", \"runner\": \"claude\" | \"codex\" | \"hermes\" | \"agy\", \"model\": \"a registry id of that runner\", \"repo\": \"owner/name\", \"viewer\": \"login\", \"checkComments\": true | false, \"standingInstructions\": \"the standing instructions the confirmation showed\", \"extraInstructions\": \"special instructions\", \"jump\": true | false, \"freshSession\": true | false, \"fixPrompt\": { \"runId\": 12, \"text\": \"the relevancy check's prompt\" }, \"retryOf\": 12 }"
     }
   },
   "page GET /api/prs/101/runs": {
@@ -1850,7 +1849,8 @@
           "sonnet",
           "gpt-6.1-terra"
         ],
-        "autoReviewBot": "sonnet"
+        "autoReviewBot": "sonnet",
+        "consolidator": "sonnet"
       },
       "warnings": [],
       "hermes": {
@@ -1874,7 +1874,7 @@
           "notice": null
         },
         "tandem": {
-          "text": "Primary: Sonnet (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), the tandem launcher's default",
+          "text": "Primary: Sonnet (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot",
           "source": "fallback",
           "notice": null
         }
@@ -2363,12 +2363,11 @@
                 "args": [
                   "octo-example/orbit",
                   "--parallel",
-                  "1",
-                  "--no-post"
+                  "1"
                 ],
                 "posts": {
-                  "kind": "nothing",
-                  "text": "Posts nothing; writes the report only, since an agy run is review only."
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
                 }
               }
             },
@@ -2916,7 +2915,8 @@
           "sonnet",
           "gpt-6.1-terra"
         ],
-        "autoReviewBot": "sonnet"
+        "autoReviewBot": "sonnet",
+        "consolidator": "sonnet"
       },
       "warnings": [],
       "hermes": {
@@ -2940,7 +2940,7 @@
           "notice": null
         },
         "tandem": {
-          "text": "Primary: Sonnet (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), the tandem launcher's default",
+          "text": "Primary: Sonnet (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot",
           "source": "fallback",
           "notice": null
         }

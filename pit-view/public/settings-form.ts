@@ -240,7 +240,15 @@ export const defaultResumeLimitMb = 6
 // Keys and status' read-only line for resumeSessionLimitMb, as saved: the megabytes, and whether they are the default
 export const resumeLimitText = (mb: number | undefined): string => mb === undefined ? `${defaultResumeLimitMb} MB (the default)` : `${mb} MB`
 
-// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, autoReviewLogDays, and resumeSessionLimitMb) are carried over from the config it loaded
+// a review in tandem's reviewer timeout and conductor wake when the config does not say: copies of defaultReviewerTimeoutMinutes and defaultConductorWakeSeconds in src/tandem.ts, which a test keeps in step
+export const defaultTimeoutMinutes = 30
+export const defaultWakeSeconds = 30
+
+// Keys and status' read-only lines for reviewerTimeoutMinutes and conductorWakeSeconds, as saved, and whether each is the default
+export const reviewerTimeoutText = (minutes: number | undefined): string => minutes === undefined ? `${defaultTimeoutMinutes} minutes (the default)` : `${minutes} minute${minutes === 1 ? '' : 's'}`
+export const conductorWakeText = (seconds: number | undefined): string => seconds === undefined ? `${defaultWakeSeconds} seconds (the default)` : `${seconds} seconds`
+
+// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, and dispatchUrl) are carried over from the config it loaded
 export const toConfig = (form: Form, base: Config): Config => {
   const config: Config = {
     repo: form.repo.trim(),
@@ -291,7 +299,11 @@ export const toConfig = (form: Form, base: Config): Config => {
   if (base.autoReview !== undefined || JSON.stringify(auto) !== JSON.stringify(autoDefaults)) config.autoReview = auto
   // the log's days are not on the page; a value in the file is carried over, and an absent one stays absent
   if (base.autoReviewLogDays !== undefined) config.autoReviewLogDays = base.autoReviewLogDays
+  // so are a review in tandem's reviewer timeout and conductor wake
+  if (base.reviewerTimeoutMinutes !== undefined) config.reviewerTimeoutMinutes = base.reviewerTimeoutMinutes
+  if (base.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = base.conductorWakeSeconds
   if (base.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = base.resumeSessionLimitMb
+  if (base.dispatchUrl !== undefined) config.dispatchUrl = base.dispatchUrl
   return config
 }
 
@@ -778,8 +790,8 @@ export const timeFormatChoices: Choice<Config['timeFormat']>[] = [
 ]
 
 export const avatarChoices: Choice<AvatarMode>[] = [
-  { value: 'initials', label: 'Initials' },
   { value: 'github', label: 'GitHub avatar' },
+  { value: 'initials', label: 'Initials' },
   { value: 'image', label: 'Image file' },
 ]
 

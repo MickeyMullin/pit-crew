@@ -12,14 +12,14 @@ import { openCache, schemaVersion } from '../src/cache.ts'
 import { defaultConfig, extraInstructionsProblem, normalizeExtraInstructions, validateConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import type { Run } from '../src/cache.ts'
-import { systemFs } from '../src/launcher.ts'
+import { conductorFile, systemFs } from '../src/launcher.ts'
 import type { AgentCell, LauncherFs, RunView } from '../src/launcher.ts'
 import { startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
 import { startRequest } from '../public/agent.ts'
 import { optionOf, specialInstructionsSent, standingInstructionsSent, startConfirmModel } from '../public/drawerview.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { fakeLaunch, fakeTime, fixtureRunner, tempDir, waitFor } from './helpers.ts'
+import { conductorCall, fakeLaunch, fakeTime, fixtureRunner, tempDir, waitFor } from './helpers.ts'
 import type { FakeChild, FakeLaunch } from './helpers.ts'
 
 // flag-like words, both kinds of quote, a shell metacharacter, a tab, and a line that starts with a slash, none of which may reach a command line
@@ -115,6 +115,23 @@ const claudeRequest = (child: FakeChild): string =>
   (JSON.parse(child.writes[0] ?? '{}') as { message: { content: string } }).message.content
 const codexRequest = (child: FakeChild): string => (child.request.args.at(-1) ?? '').split('\n\n')[0] ?? ''
 
+// a review in tandem's process is the conductor: each reviewer and the consolidator takes the flag on its own request, and the text reaches each of their folders as a file, never a command line
+const assertTandemUnder = async (child: FakeChild, text: string | null, heading: 'Standing instructions:' | 'Special instructions:' = 'Standing instructions:', others: readonly string[] = []): Promise<void> => {
+  const call = conductorCall(child.request)
+  assert.ok(call, 'the run\'s process is the conductor')
+  for (const request of [...call.reviewers, ...call.fallbacks, call.consolidator]) {
+    if (text === null) assert.doesNotMatch(request, /--extra-instructions/)
+    else assert.match(request, / --no-post( --check-comments)? --extra-instructions --emit-json=/)
+  }
+  for (const launch of [...call.plan.reviewers.flatMap((reviewer) => reviewer.fallback === null ? [reviewer.first] : [reviewer.first, reviewer.fallback]), call.plan.consolidator]) {
+    const file = launch.files.find((one) => one.path === join(launch.dir, 'extra-instructions.txt'))
+    if (text === null) assert.equal(file, undefined)
+    else assert.equal(file?.text, `${heading}\n${text}\n`)
+  }
+  const plan = await readFile(join(call.runDir, 'plan.json'), 'utf8')
+  for (const other of others) assert.equal(plan.includes(other), false, other)
+}
+
 // nothing of the text anywhere the runner's process can see it but the file
 const trickyParts = ['test/fixtures/**', '--no-post=false', '$(rm -rf x)', '/review-pr 999', '--approve', 'it\'s fine']
 const assertNotOnCommandLine = (child: FakeChild, parts: readonly string[]): void => {
@@ -189,7 +206,8 @@ test('every review kind on every runner takes one valueless flag beside --emit-j
       const child = h.launch.children.at(-1) as FakeChild
       const dir = runDir(h, started.body.id)
       const command = number === 111 || number === 112 ? 'review-stack' : 'review-pr'
-      if (ask.runner === 'claude') assert.equal(claudeRequest(child), `/${command} ${args.join(' ')} --emit-json=${dir}`, name)
+      if (args.includes('--tandem')) await assertTandemUnder(child, tricky, 'Special instructions:')
+      else if (ask.runner === 'claude') assert.equal(claudeRequest(child), `/${command} ${args.join(' ')} --emit-json=${dir}`, name)
       else assert.equal(codexRequest(child), `$${command} ${args.join(' ')} --emit-json=${dir}`, name)
       assertNotOnCommandLine(child, trickyParts)
       assert.equal(await readFile(fileOf(h, started.body.id), 'utf8'), `Special instructions:\n${tricky}\n`, name)
@@ -581,7 +599,7 @@ test('an unattended review of someone else\'s PR or the viewer\'s own takes the 
       assert.deepEqual((await requestOf(h, run.id)).extraInstructions, { source: 'review', standing: 'skip fixtures', special: null })
     }
     for (const child of h.launch.children) {
-      assert.match(claudeRequest(child), /^\/review-pr \d+ --tandem --no-post --extra-instructions --emit-json=/)
+      await assertTandemUnder(child, 'skip fixtures')
       assertNotOnCommandLine(child, ['skip fixtures'])
     }
   } finally {
@@ -667,6 +685,21 @@ const assertSpawnedUnder = async (h: Harness, run: Run | undefined, text: string
   assert.deepEqual(stored?.args, args)
   assert.deepEqual(stored?.extraInstructions, text === null ? null : { source: 'review', standing: text, special: null })
   const child = childOf(h, run.id)
+  // a review in tandem spawns the conductor, whose plan carries the text to each reviewer and the consolidator
+  if (args.includes('--tandem')) {
+    assert.equal(child.request.command, process.execPath)
+    if (text === null) assert.equal(await exists(fileOf(h, run.id)), false)
+    else assert.equal(await readFile(fileOf(h, run.id), 'utf8'), `Standing instructions:\n${text}\n`)
+    const record = await requestOf(h, run.id)
+    assert.deepEqual(record.args, args)
+    assert.deepEqual(record.argv, [process.execPath, conductorFile, runDir(h, run.id), ...args.includes('--no-post') ? ['--no-post'] : []])
+    assert.deepEqual(child.request.args, (record.argv as string[]).slice(1))
+    await assertTandemUnder(child, text, 'Standing instructions:', ['old text', 'new text'].filter((other) => text === null || (other !== text && !text.includes(other))))
+    assertNotOnCommandLine(child, text === null ? ['old text', 'new text'] : [text, 'old text', 'new text'])
+    if (text === null) assert.equal(Object.hasOwn(record, 'extraInstructions'), false)
+    else assert.deepEqual(record.extraInstructions, { source: 'review', standing: text, special: null })
+    return
+  }
   const line = `review-pr ${args.join(' ')} --emit-json=${runDir(h, run.id)}`
   assert.equal(child.request.command, runner)
   assert.equal(runner === 'codex' ? codexRequest(child) : claudeRequest(child), runner === 'codex' ? `$${line}` : `/${line}`)

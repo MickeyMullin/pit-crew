@@ -69,7 +69,22 @@ pnpm service:restart
 pnpm service:status
 ```
 
-`pnpm service:restart` kicks the running agent (`launchctl kickstart -k`) and waits for it to answer again. Run `pnpm service:install` instead when `deploy/com.mickey.pit-view.plist` changed, or after upgrading or moving Node, since the plist pins the Node binary that ran the install.
+`pnpm service:restart` kicks the running agent (`launchctl kickstart -k`) and waits for it to answer again. The header's version label, beside the repository's name, then shows the top entry of the pulled `release-log.json`, and links to that entry on the release notes page, which lists every entry; a deploy writes nothing to that file and reads no board. Run `pnpm service:install` instead when `deploy/com.mickey.pit-view.plist` changed, or after upgrading or moving Node, since the plist pins the Node binary that ran the install.
+
+## Release notes
+
+The release notes are written on the branch, before it lands, never by a deploy. In the branch's own checkout, before its last commit:
+
+```bash
+git fetch origin
+cd pit-view
+pnpm release:entry --task <id>   # one --task for each Dispatch task the branch lands
+git add release-log.json
+```
+
+The writer reads the Dispatch board from that shell, at `--board <url>`, else `DISPATCH_URL`, else `dispatchUrl` in the instance's config, sending `DISPATCH_TOKEN` as its bearer token when it is set, and prints the tasks it listed; read them before committing. `pnpm release:entry --check` confirms the file is current without reading the board.
+
+What stays manual: running the writer before a branch's last commit (no hook, check, or worker step runs it yet), naming the branch's tasks with `--task`, and, for the task links on the page, setting `dispatchUrl` by hand in `~/.config/pit-view/config.json` (the Settings page carries it over but does not edit it), then `pnpm service:restart`.
 
 ## Service commands
 

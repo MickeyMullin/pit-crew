@@ -22,12 +22,13 @@ export const builtInEntries: readonly ModelEntry[] = [
 
 export const builtInFallbackId = 'kimi-code'
 
-export const builtInSlotDefaults: { review: readonly [string, string], autoReviewHuman: readonly [string, string], stack: string, sweep: string, autoReviewBot: string } = {
+export const builtInSlotDefaults: { review: readonly [string, string], autoReviewHuman: readonly [string, string], stack: string, sweep: string, autoReviewBot: string, consolidator: string } = {
   review: ['sonnet', 'gpt-6.1-terra'],
   autoReviewHuman: ['sonnet', 'gpt-6.1-terra'],
   stack: 'sonnet',
   sweep: 'sonnet',
   autoReviewBot: 'sonnet',
+  consolidator: 'sonnet',
 }
 
 export const runnerNames: readonly string[] = ['claude', 'codex', 'hermes', 'agy']
@@ -38,7 +39,7 @@ export type RegistryRow = { rowId: string, entryId: string, runner: string, prov
 export type RowField = 'entryId' | 'runner' | 'provider' | 'model'
 
 // a slot as typed: the id a control chose, or empty for unset, which leaves the key out
-export type SlotsForm = { review: [string, string], autoReviewHuman: [string, string], stack: string, sweep: string, autoReviewBot: string }
+export type SlotsForm = { review: [string, string], autoReviewHuman: [string, string], stack: string, sweep: string, autoReviewBot: string, consolidator: string }
 
 // what the config held for a part the owner has not touched since it was read, as the server reads it: a row's entry fields that were stored, untrimmed and none added (by row id), the fallback, and each slot's value. A save writes these back as they were until the control is changed, so it never rewrites what the owner did not touch and never changes what the server resolves
 export type OriginalValues = { rows: Record<string, Partial<Record<'id' | 'runner' | 'provider' | 'model', string>>>, fallback?: string, slots: Partial<Record<SlotName, string | [string, string]>> }
@@ -56,6 +57,7 @@ export const slotControls: readonly SlotControl[] = [
   { field: 'models.slots.stack', slot: 'stack', index: null, label: 'Stack review', defaultId: builtInSlotDefaults.stack },
   { field: 'models.slots.sweep', slot: 'sweep', index: null, label: 'Dependabot sweep', defaultId: builtInSlotDefaults.sweep },
   { field: 'models.slots.autoReviewBot', slot: 'autoReviewBot', index: null, label: 'Auto-review of bots', defaultId: builtInSlotDefaults.autoReviewBot },
+  { field: 'models.slots.consolidator', slot: 'consolidator', index: null, label: 'Tandem consolidator', defaultId: builtInSlotDefaults.consolidator },
 ]
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -115,7 +117,7 @@ export const toModelsForm = (raw: unknown, makeId: () => string): ModelsForm => 
   return {
     registry,
     fallback: text(fallback),
-    slots: { review: shown('review') as [string, string], autoReviewHuman: shown('autoReviewHuman') as [string, string], stack: shown('stack') as string, sweep: shown('sweep') as string, autoReviewBot: shown('autoReviewBot') as string },
+    slots: { review: shown('review') as [string, string], autoReviewHuman: shown('autoReviewHuman') as [string, string], stack: shown('stack') as string, sweep: shown('sweep') as string, autoReviewBot: shown('autoReviewBot') as string, consolidator: shown('consolidator') as string },
     original,
   }
 }
@@ -152,7 +154,7 @@ export const modelsSetting = (form: ModelsForm): Record<string, unknown> | undef
     if (kept !== undefined) slots[name] = typeof kept === 'string' ? kept : [...kept]
     else if (primary !== '' || secondary !== '') slots[name] = [primary === '' ? builtInSlotDefaults[name][0] : primary, secondary === '' ? builtInSlotDefaults[name][1] : secondary]
   }
-  for (const name of ['stack', 'sweep', 'autoReviewBot'] as const) {
+  for (const name of ['stack', 'sweep', 'autoReviewBot', 'consolidator'] as const) {
     const kept = form.original.slots[name]
     if (kept !== undefined) slots[name] = kept
     else if (form.slots[name] !== '') slots[name] = form.slots[name]
@@ -276,7 +278,7 @@ export const unsetLabel = (form: ModelsForm, control: SlotControl): string => {
 export type SlotNotes = { note: string | null, uses: string | null, tandem: string | null, notice: string | null }
 
 const slotNoteTexts: Readonly<Record<'review' | 'stack' | 'sweep', string>> = {
-  review: 'What a review, re-review, or self-review uses, on one runner or as the primary of a review in tandem, which runs it on Claude only. A tandem\'s secondary runs on the tandem launcher\'s default, not on the secondary below.',
+  review: 'What a review, re-review, or self-review uses, on one runner, or as the two reviewers of a review in tandem you start, the primary as the first and the secondary below as the second, on any runner.',
   stack: 'What a stack review uses.',
   sweep: 'What a Dependabot sweep you start uses. A sweep the scheduler starts does not read this slot.',
 }
@@ -449,7 +451,7 @@ export const modelsServerError = (message: string, form: ModelsForm): FieldError
 export type RoutedWarnings = { general: string[], registry: string[], fallback: string[], slots: Record<SlotName, string[]> }
 
 export const routeWarnings = (warnings: readonly string[]): RoutedWarnings => {
-  const routed: RoutedWarnings = { general: [], registry: [], fallback: [], slots: { review: [], stack: [], sweep: [], autoReviewHuman: [], autoReviewBot: [] } }
+  const routed: RoutedWarnings = { general: [], registry: [], fallback: [], slots: { review: [], stack: [], sweep: [], autoReviewHuman: [], autoReviewBot: [], consolidator: [] } }
   for (const warning of warnings) {
     const slot = /^Slot (\w+) /.exec(warning)?.[1]
     if (/^Registry entry |^models\.registry /.test(warning)) routed.registry.push(warning)

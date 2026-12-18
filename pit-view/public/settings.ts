@@ -15,12 +15,12 @@ import { tokenHeader } from './agent.ts'
 import { byId, h, setText, svg } from './dom.ts'
 import type { Shape } from './dom.ts'
 import { browserTimeZone, formatClock, parseTimeFormat, setTimeFormat } from './format.ts'
-import { loadInstance, loginAgentText, showInstance, showSignOut } from './instance.ts'
+import { loadInstance, loginAgentText, showInstance, showSignOut, showVersion } from './instance.ts'
 import {
   atPaneDefaults, autoCapError, avatarChoices, changeKind, configChannel, configPathText, dayNames, densityChoices, errorId, fieldId, inertPostKinds, inertPostNote, instructionsLine, intervalLegacyNote, intervalOptions, isDirty,
   kindChoices, needsRefresh, nowLine, nowUnsavedNote, postingAsLine, resetPane, scheduleSummary,
   newPerson, newTicket, notifyChoices, openSuggestions, previewPerson, refreshChoices, sampleTextsFrom, serverError, sourceChoices, ticketSample, timeFormatChoices,
-  postAskIsStale, postSwitchesToTurnOff, postViewerNeededText, postingAsk, postingLoginOf, postingNeedsViewer, resumeLimitText, toConfig, todayChoices, toForm, validateForm, wantsPostConfirm, weekdayChoices,
+  postAskIsStale, postSwitchesToTurnOff, postViewerNeededText, postingAsk, postingLoginOf, postingNeedsViewer, resumeLimitText, reviewerTimeoutText, conductorWakeText, toConfig, todayChoices, toForm, validateForm, wantsPostConfirm, weekdayChoices,
 } from './settings-form.ts'
 import type { AvatarMode, Choice, FieldError, FieldKey, Form, PersonForm, PostConfirmed, PostKind, ResetPane, SampleText, Suggestion, TicketForm, TicketKind } from './settings-form.ts'
 import { defaultPane, dirtyPanes, errorCounts, findSettings, opensFind, paneOfField, paneTitle, panes, parseRoute, routeHash, settingEntries } from './settings-nav.ts'
@@ -851,6 +851,8 @@ const showAuto = (): void => {
   setText(byId('status-hosts'), page.saved.allowedHosts.length === 0 ? 'None: loopback only' : page.saved.allowedHosts.join(', '))
   // the resume size limit comes from the config file alone, as saved
   setText(byId('status-resume-limit'), resumeLimitText(page.saved.resumeSessionLimitMb))
+  setText(byId('status-reviewer-timeout'), reviewerTimeoutText(page.saved.reviewerTimeoutMinutes))
+  setText(byId('status-conductor-wake'), conductorWakeText(page.saved.conductorWakeSeconds))
 }
 
 // the errors the form shows without a Save: only the cap rule, which follows either number as it is typed; every other check waits for the first Save
@@ -1191,9 +1193,10 @@ const renderModelChoices = (): void => {
 // the slots table's rows: each slot's name and the runs that read it
 const slotRows: readonly { slot: SlotControl['slot'], name: string, usedBy: string }[] = [
   { slot: 'review', name: 'Review', usedBy: 'A review, re-review, or self-review, on one runner or in tandem.' },
+  { slot: 'consolidator', name: 'Tandem consolidator', usedBy: 'Merges a review in tandem\'s drafts into the one report it posts.' },
   { slot: 'stack', name: 'Stack', usedBy: 'A stack review.' },
   { slot: 'sweep', name: 'Sweep', usedBy: 'A Dependabot sweep you start.' },
-  { slot: 'autoReviewHuman', name: 'Auto-review, people', usedBy: 'Scheduled reviews of people\'s PRs. Needs a primary on Claude and two different models, or the run is refused.' },
+  { slot: 'autoReviewHuman', name: 'Auto-review, people', usedBy: 'Scheduled reviews of people\'s PRs. Needs two different models, or the run is refused.' },
   { slot: 'autoReviewBot', name: 'Auto-review, bots', usedBy: 'Scheduled Dependabot sweeps.' },
 ]
 
@@ -1305,6 +1308,7 @@ mountStickyHeader(byId('site-header'))
 trackHeight(byId('save-bar'), '--save-bar-height')
 mountThemeToggle(byId<HTMLButtonElement>('theme'))
 showSignOut(document)
+showVersion(document)
 bindStatic()
 
 byId('settings-form').addEventListener('submit', (event) => {

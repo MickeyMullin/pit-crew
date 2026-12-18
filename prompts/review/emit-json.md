@@ -1,4 +1,4 @@
-Machine-readable output: a review invoked with `--emit-json=<run-dir>` records its progress and its outcome as JSON files in `<run-dir>`, for the program that started the run and is watching it. This file is loaded by `review-pr.md`, `review-stack.md`, `review-dependabot.md`, and `review-dependabot-sweep.md`, by `prompts/fix/fix-pr.md`, and by `prompts/update/update-pr.md`, when the invocation carries the flag. It is loaded by `prompts/relevancy/relevancy-pr.md` too, when its invocation carries the flag. It adds two files and changes nothing else: everything in the calling prompt applies as written, and the human-readable report is written, printed, and posted, or not posted, exactly as it would be without the flag (for `fix-pr`, the fixes are pushed, or not pushed, exactly as they would be, and for `update-pr`, which writes no report, the update is pushed, or not pushed, exactly as it would be).
+Machine-readable output: a review invoked with `--emit-json=<run-dir>` records its progress and its outcome as JSON files in `<run-dir>`, for the program that started the run and is watching it. This file is loaded by `review-pr.md`, `review-stack.md`, `review-dependabot.md`, and `review-dependabot-sweep.md`, by `prompts/fix/fix-pr.md` and `prompts/fix/fix-ci.md`, and by `prompts/update/update-pr.md`, when the invocation carries the flag. It is loaded by `prompts/relevancy/relevancy-pr.md` too, when its invocation carries the flag. It adds two files and changes nothing else: everything in the calling prompt applies as written, and the human-readable report is written, printed, and posted, or not posted, exactly as it would be without the flag (for `fix-pr` and `fix-ci`, the fixes are pushed, or not pushed, exactly as they would be, and for `update-pr`, which writes no report, the update is pushed, or not pushed, exactly as it would be).
 
 The flag:
 
@@ -165,6 +165,55 @@ The fix's response, `pit-crew/fix-result@1`:
 - `report`: `~/agents/output/FIX-<number>.md`, with the home directory written as `~`. Null when no report was written, as at a stop to ask before touching code.
 - `question`, `error`: as in `review-result@1`; `error` also carries git's error for a refused push.
 
+The CI fix's response, `pit-crew/fix-ci-result@1`:
+
+- This schema applies only to `prompts/fix/fix-ci.md`, which loads this file when its invocation carries the flag. That prompt says what each of the five steps above covers in a CI fix, and where each is recorded; its step meanings replace the single-review ones above, so a CI fix records `review` for reading the failing checks and their logs and triaging them, `consolidate` for making the fixes and running the checks rather than skipping it as `no tandem review`, and `post` for the push.
+- `fix-ci`'s stops to ask (a failure that needs judgment, a tooling fix that would be needed among them, a local branch holding unpushed commits, a failed check, checks that cannot run, a fix or a formatter that needs a file outside its rules) are stops to ask under "Stopping to ask" below. Its instructions to stop and say so are failures under "Failing" below, and so is a refused push other than the first refusal by a pre-push hook that names a formatting fix, which `fix-ci` formats and pushes once more (see its "Pushing"): for `fix-ci`, the rule that a failed post is not a failure of the run does not apply.
+- `result.json` is written as the run's last act, under the rules above: after the report is written and updated, after any push, and after the worktree is removed. Every field is always present, with null where it does not apply:
+
+```json
+{
+  "schema": "pit-crew/fix-ci-result@1",
+  "command": "fix-ci",
+  "status": "done",
+  "target": { "repo": "owner/name", "pr": 101, "branch": "fix/example" },
+  "head": { "sha": "755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7" },
+  "failures": [
+    { "name": "unit tests", "workflow": "CI", "required": true, "url": "https://github.com/owner/name/actions/runs/1/job/2", "summary": "retry.test.ts expects three attempts; the PR's loop makes two", "triage": "clear", "tooling": null, "outcome": "fixed", "commits": ["9f8e7d6c5b4a39281706f5e4d3c2b1a098765432"] },
+    { "name": "e2e", "workflow": "CI", "required": true, "url": "https://github.com/owner/name/actions/runs/1/job/3", "summary": "the runner lost its connection mid-job; no test failed", "triage": "flaky", "tooling": null, "outcome": "notFixed", "commits": [] }
+  ],
+  "stale": [],
+  "checks": [ { "name": "pnpm test", "result": "passed" } ],
+  "pushed": { "branch": "fix/example", "head": "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432", "commits": [ { "sha": "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432", "subject": "Make the retry loop try three times" } ] },
+  "notPushedReason": null,
+  "worktree": null,
+  "report": "~/agents/output/FIX-CI-101.md",
+  "question": null,
+  "error": null
+}
+```
+
+- `schema`: `"pit-crew/fix-ci-result@1"`.
+- `command`: `"fix-ci"`.
+- `status`: `"done"` when the run reached its end: the fixes were pushed, there was nothing to fix, or the owner, answering a stop, told it to discard its commits. `"needsInput"` when it stopped to ask; `"failed"` when it cannot complete, a push still refused after the one format-and-retry included.
+- `target`: `{ "repo": "<owner>/<name>", "pr": <number>, "branch": "<the PR's head branch>" }`. Null when the run stopped before resolving its target.
+- `head`: `{ "sha": "<full SHA>" }`, the full 40-character SHA of the PR head the run read and pinned every check to, and at which any worktree was created. When the run started again because the head moved, the head of the pass that ended the run. Null when the run stopped before reading it.
+- `failures`: one object per failing check on the head, in the report's order (required ones first), the same failures as the report's Failing checks section:
+  - `name`: the check's name, as `gh pr checks` gives it.
+  - `workflow`: the GitHub Actions workflow's name, or null for a check GitHub Actions did not run.
+  - `required`: true when the check is required, false otherwise.
+  - `url`: the check's link, an absolute https URL, or null when it has none.
+  - `summary`: the cause in one line, with no log text beyond a short error and never anything that looks like a secret.
+  - `triage`: `"clear"`, `"flaky"` (flaky or infrastructure), `"needsJudgment"`, or `"noChange"`, as `fix-ci.md` defines them; for a failure the owner settled at a stop, still the triage the run gave it.
+  - `tooling`: `{ "path": "<repo-relative path>", "why": "<one line>" }` when the failure's cause or fix is in a tooling file, the tooling fix that would be needed, which the command never makes; otherwise null. A failure with `tooling` is always `"needsJudgment"`.
+  - `outcome`: `"fixed"` when a commit answers it, pushed or not (`pushed` says which); `"notFixed"` when the run settled it without a fix (`flaky`, `noChange`, a tooling fix that would be needed, or the owner's answer); `"awaitingAnswer"` when the run stopped to ask before it was settled.
+  - `commits`: the full SHAs of the commits that fix it, or `[]`.
+  - `[]` when no check was failing on the head, and when the run stopped before reading the checks.
+- `stale`: one object per failing check whose run belongs to an older commit than the head, never addressed: `{ "name": "<the check's name>", "sha": "<the full SHA it ran on>", "url": "<its link>" | null }`. `[]` when there is none.
+- `checks`, `pushed`, `notPushedReason`, `worktree`: as in `fix-result@1`, with `"nothingToFix"` also covering a head whose only failing checks are flaky, need no change, or are stale, and `"awaitingAnswer"` covering a stop on a failure that needs judgment, a tooling fix that would be needed included.
+- `report`: `~/agents/output/FIX-CI-<number>.md`, with the home directory written as `~`. A run that stops to ask on a failure that needs judgment writes its report before asking, so `report` is set there too. Null when no report was written.
+- `question`, `error`: as in `review-result@1`; `error` also carries git's error for a refused push.
+
 The update's response, `pit-crew/update-result@1`:
 
 - This schema applies only to `prompts/update/update-pr.md`, which loads this file when its invocation carries the flag. That prompt says what each of the five steps above covers in an update, and where each is recorded; its step meanings replace the single-review ones above, so an update records `review` for choosing the method, `consolidate` for the rebase or merge with its conflicts and checks, `writeReport` always as `skipped` (it writes no report file), and `post` for the push.
@@ -271,6 +320,7 @@ What the flag never changes:
 - `review-pr` fixing only the viewer's own PR, confirmed by matching `gh api user` against the PR author login, never inferred from a checked-out branch.
 - `review-stack` never fixing, on any stack, under any authorship.
 - `fix-pr` acting only on the viewer's own PR, confirmed the same way; its push as its only GitHub write; its one fix attempt; and its report written before the push.
+- `fix-ci` acting only on the viewer's own PR, confirmed the same way; its push as its only GitHub write, with no check ever re-run; its never editing a tooling file; its one fix attempt; and its report written before the push.
 - `update-pr` acting only on the viewer's own PR, confirmed the same way; its push of the PR's branch as its only GitHub write, a rebase only with `--force-with-lease` on the head it read; and its never rewriting a commit of the primary branch.
 - `relevancy-pr` acting only on the viewer's own PR, confirmed the same way; and its making no GitHub write and no change to any file, branch, or worktree, with `git fetch origin` its only write.
 - Where the report goes, what it says, and when it is written. The JSON describes the run; it never replaces the report or the chat response.

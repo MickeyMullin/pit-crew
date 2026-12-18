@@ -225,6 +225,7 @@ test('a run waiting for an answer shows the question and the resume command to c
     copyName: 'Copy resume command for #101',
     extra: [],
     models: { term: 'Models', text: 'not recorded', flags: [] },
+    record: null,
     jumped: null,
     session: null,
   })

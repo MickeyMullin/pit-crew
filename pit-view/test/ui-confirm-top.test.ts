@@ -122,26 +122,36 @@ const assertActionsFirst = (confirm: FakeElement, go: string, document: FakeDocu
   return row
 }
 
-type Case = { name: string, number: number, kind: StartKind, stack?: Stack, go: string, after: string[] }
+// busy is the Start button's text while the request is on its way, Starting… unless given; failing marks the PR's Unit tests check failed on its head, which a Fix CI start needs
+type Case = { name: string, number: number, kind: StartKind, stack?: Stack, go: string, after: string[], busy?: string, failing?: boolean }
 
 // the controls after Cancel and Start are listed in the order they had before the row moved
 const cases: Case[] = [
   { name: 'a review of someone else\'s PR', number: 113, kind: 'default', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
-  { name: 'a review in tandem', number: 113, kind: 'tandem', go: 'Start', after: ['confirm-model', 'confirm-extra-on'] },
+  { name: 'a review in tandem', number: 113, kind: 'tandem', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
   { name: 'a re-review', number: 106, kind: 'default', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
-  { name: 'a re-review in tandem', number: 106, kind: 'tandem', go: 'Start', after: ['confirm-model', 'confirm-extra-on'] },
+  { name: 'a re-review in tandem', number: 106, kind: 'tandem', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
   { name: 'a self-review', number: 104, kind: 'default', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-comments', 'confirm-extra-on'] },
-  { name: 'a self-review in tandem', number: 104, kind: 'tandem', go: 'Start', after: ['confirm-model', 'confirm-extra-on'] },
+  { name: 'a self-review in tandem', number: 104, kind: 'tandem', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
   { name: 'a stack review', number: 111, kind: 'stack', stack: { position: 2, size: 3 }, go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
   { name: 'a relevancy check', number: 104, kind: 'relevancy', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex'] },
-  { name: 'a Fix session', number: 101, kind: 'fix', go: 'Start fix session', after: [] },
+  { name: 'a Fix session', number: 101, kind: 'fix', go: 'Start fix session', after: [], busy: 'Starting fix session…' },
+  { name: 'a Fix CI start', number: 101, kind: 'fixCi', go: 'Start Fix CI', after: [], busy: 'Starting Fix CI…', failing: true },
 ]
+
+// the PR with its Unit tests check failed on its head, as the CI failing chip reads it
+const withFailingCheck = (pr: RawOpenPr): RawOpenPr => {
+  const commit = pr.headCommit.nodes[0]!.commit
+  const contexts = commit.statusCheckRollup!.contexts
+  return { ...pr, headCommit: { nodes: [{ commit: { ...commit, statusCheckRollup: { contexts: { ...contexts, nodes: contexts.nodes.map((context) => context.__typename === 'CheckRun' && context.name === 'Unit tests' ? { ...context, conclusion: 'FAILURE' } : context) } } } }] } }
+}
 
 type DrawerPage = { root: FakeElement, document: FakeDocument, sent: Sent[], watches: Watch[], frames: Frames, drawer: ReturnType<typeof createDrawer>, release: () => void, byKey: (key: string) => FakeElement | null, confirm: () => FakeElement | null }
 
 // the real drawer on the fake page with the start's confirmation asked; a start's request waits until release, so the state while it is on its way can be seen
 const withDrawer = async (item: Case, check: (page: DrawerPage) => Promise<void>): Promise<void> => {
-  const cell = agentCell(await prOf(item.number), config, undefined, undefined, item.stack ?? null) as unknown as AgentCell
+  const pr = await prOf(item.number)
+  const cell = agentCell(item.failing === true ? withFailingCheck(pr) : pr, config, undefined, undefined, item.stack ?? null) as unknown as AgentCell
   const sent: Sent[] = []
   let release = (): void => undefined
   const fake = installFakeBrowser((async (input: string, init?: RequestInit) => {
@@ -286,7 +296,7 @@ for (const item of cases) {
       const go = page.byKey('confirm-go') as FakeElement
       assert.equal((page.byKey('confirm-cancel') as FakeElement).disabled, true)
       assert.equal(go.disabled, true)
-      assert.equal(go.textContent, item.kind === 'fix' ? 'Starting fix session…' : 'Starting…')
+      assert.equal(go.textContent, item.busy ?? 'Starting…')
       assert.equal(page.drawer.escape(), false)
       assert.equal(page.drawer.outside({ inPanel: false, opener: false }), false)
       assert.ok(page.confirm() !== null)
