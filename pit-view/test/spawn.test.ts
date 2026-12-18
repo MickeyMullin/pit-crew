@@ -90,7 +90,7 @@ test('a spawn that throws closes both output files and throws, and an output fil
 })
 
 // a spawn over a fake child whose kills are recorded, each succeeding unless refusals holds an error for it, and whose waits pass at once
-const recorded = (child: ChildHandle, refusals: Error[] = []) => {
+const recorded = (child: ChildHandle, refusals: Error[] = [], refuseWaits = false) => {
   const kills: Array<[number, string]> = []
   const waits: number[] = []
   const spawn = spawnWith({
@@ -104,6 +104,7 @@ const recorded = (child: ChildHandle, refusals: Error[] = []) => {
     },
     after: (ms, fn) => {
       waits.push(ms)
+      if (refuseWaits) throw new Error('no timer')
       setTimeout(fn, 1)
     },
   })
@@ -119,6 +120,12 @@ const deafTo = <C extends EventEmitter>(event: string, child: C): C => {
       return once(name, listener)
     },
   })
+}
+
+// a fake child whose emit cannot be replaced
+const sealed = <C extends EventEmitter>(child: C): C => {
+  Object.defineProperty(child, 'emit', { value: child.emit.bind(child), writable: false })
+  return child
 }
 
 // ends a fake child the way Node does: its code and signal recorded first, then its exit emitted
@@ -157,23 +164,28 @@ test('an unref that throws leaves the process handed back and watched, and nothi
   assert.deepEqual(await spawned.exited, { code: 0, signal: null, error: null })
 })
 
-test('an exit that cannot be listened for leaves the process running and counted, and its end is read from the child once it comes', async () => {
+test('an exit that cannot be listened for is taken from the child\'s emit, so the process runs on watched and nothing is killed', async () => {
   for (const [code, signal] of [[0, null], [null, 'SIGTERM']] as const) {
     const child = deafTo('exit', fakeChild())
+    let close = false
+    child.on('close', () => {
+      close = true
+    })
     const { spawn, kills, waits } = recorded(child)
     const spawned = spawn(spawnRequest)
     assert.equal(spawned.pid, 4242)
-    // still running, so not ended, and nothing is killed
     assert.equal(await settledSoon(spawned.exited), false)
-    assert.deepEqual(kills, [])
     end(child, code, signal)
     assert.deepEqual(await spawned.exited, { code, signal, error: null })
-    // read once a second
-    assert.ok(waits.length > 1 && waits.every((ms) => ms === 1000))
+    assert.deepEqual(kills, [])
+    assert.deepEqual(waits, [])
+    // the child's other events still reach their listeners
+    child.emit('close')
+    assert.equal(close, true)
   }
 })
 
-test('an error that cannot be listened for leaves a started process watched by its exit, and an error it emits is taken without throwing', async () => {
+test('an error that cannot be listened for is taken from the child\'s emit, so a started process stays watched and a failed spawn\'s error never throws', async () => {
   const started = deafTo('error', fakeChild())
   const { spawn, kills } = recorded(started)
   const spawned = spawn(spawnRequest)
@@ -186,20 +198,57 @@ test('an error that cannot be listened for leaves a started process watched by i
   assert.equal(failed.pid, null)
   assert.doesNotThrow(() => unstarted.emit('error', new Error('spawn claude ENOENT')))
   assert.deepEqual(await failed.exited, { code: null, signal: null, error: 'spawn claude ENOENT' })
-  // the child's other events still reach their listeners
-  let heard = false
-  unstarted.on('close', () => {
-    heard = true
-  })
-  unstarted.emit('close')
-  assert.equal(heard, true)
 })
 
-test('a child that refuses both an error listener and a new emit ends at once when it never started', async () => {
-  const unstarted = deafTo('error', Object.assign(fakeChild(), { pid: undefined }))
-  Object.defineProperty(unstarted, 'emit', { value: unstarted.emit.bind(unstarted), writable: false })
+test('a child that takes neither listener has both its error and its exit taken from its emit', async () => {
+  const child = deafTo('error', deafTo('exit', fakeChild()))
+  const { spawn, kills } = recorded(child)
+  const spawned = spawn(spawnRequest)
+  assert.doesNotThrow(() => child.emit('error', new Error('kill EPERM')))
+  end(child, 0, null)
+  assert.deepEqual(await spawned.exited, { code: null, signal: null, error: 'kill EPERM' })
+  assert.deepEqual(kills, [])
+})
+
+test('a child that refuses an error listener and a new emit ends at once when it never started', async () => {
+  const unstarted = sealed(deafTo('error', Object.assign(fakeChild(), { pid: undefined })))
   const failed = recorded(unstarted).spawn(spawnRequest)
   assert.deepEqual(await failed.exited, { code: null, signal: null, error: 'cannot watch its spawn: cannot listen for error' })
+})
+
+test('a process whose exit can be heard neither way is killed at once, before its pid can be reused, and its run ends', async () => {
+  const gone = Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+  for (const [refusals, outcome] of [[[], 'killed'], [[gone], 'already gone']] as const) {
+    const { spawn, kills, waits } = recorded(sealed(deafTo('exit', fakeChild())), [...refusals])
+    const spawned = spawn(spawnRequest)
+    assert.deepEqual(kills, [[4242, 'SIGKILL']])
+    assert.deepEqual(await spawned.exited, { code: null, signal: null, error: `cannot watch its exit: cannot listen for exit; ${outcome}` })
+    assert.deepEqual(waits, [])
+  }
+})
+
+test('a refused kill of a process whose exit can be heard neither way leaves it counted, its end read from the child once a second', async () => {
+  const child = sealed(deafTo('exit', fakeChild()))
+  const { spawn, kills, waits } = recorded(child, [Object.assign(new Error('kill EPERM'), { code: 'EPERM' })])
+  const spawned = spawn(spawnRequest)
+  assert.equal(await settledSoon(spawned.exited), false)
+  assert.deepEqual(kills, [[4242, 'SIGKILL']])
+  end(child, 0, null)
+  assert.deepEqual(await spawned.exited, { code: 0, signal: null, error: 'cannot watch its exit: cannot listen for exit; cannot kill it: kill EPERM' })
+  assert.ok(waits.length > 1 && waits.every((ms) => ms === 1000))
+})
+
+test('a check that cannot be scheduled never throws from the spawn, and leaves the process counted, never signaled again', async () => {
+  const { child } = pipedChild()
+  Object.assign(child.stdin, { on: () => { throw new Error('stdin refused a listener') } })
+  const { spawn, kills, waits } = recorded(sealed(deafTo('exit', child)), [Object.assign(new Error('kill EPERM'), { code: 'EPERM' })], true)
+  const spawned = spawn({ ...spawnRequest, stdin: 'pipe' })
+  assert.equal(spawned.pid, 4242)
+  assert.equal(spawned.stdin, null)
+  assert.deepEqual(waits, [1000])
+  // the one kill, refused; the stdin that cannot be guarded sends no second
+  assert.deepEqual(kills, [[4242, 'SIGKILL']])
+  assert.equal(await settledSoon(spawned.exited), false)
 })
 
 test('a stdin that cannot be guarded is never handed back, and the process is killed while its exit is still watched', async () => {
@@ -231,7 +280,7 @@ test('a refused or needless kill of a process whose stdin cannot be guarded leav
   }
 })
 
-test('a stdin that cannot be guarded on a process whose exit cannot be heard kills it, and its end is still read from the child', async () => {
+test('a stdin that cannot be guarded on a process whose exit has no listener kills it, and its end is still taken from its emit', async () => {
   const { child } = pipedChild()
   Object.assign(child.stdin, { on: () => { throw new Error('stdin refused a listener') } })
   const { spawn, kills } = recorded(deafTo('exit', child))

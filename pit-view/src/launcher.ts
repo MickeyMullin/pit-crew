@@ -2322,7 +2322,7 @@ export type SpawnPrimitives = {
 // how often a child whose exit no listener hears is read for its end
 const exitReadMs = 1000
 
-// detached in its own process group, its output in files: restarting the server does not end it. Once the process has started, nothing here throws, so it is always handed back to be watched: a descriptor that refuses to close is only leaked, a refused unref is ignored, an error no listener can hear is taken from the child's emit, an exit no listener can hear is read from the child once a second, and a process whose stdin cannot be guarded is killed, its run failing with the reason
+// detached in its own process group, its output in files: restarting the server does not end it. Once the process has started, nothing here throws, so it is always handed back to be watched: a descriptor that refuses to close is only leaked, a refused unref is ignored, an event no listener can hear is taken from the child's emit, a process whose exit cannot be heard even so is killed, and one whose stdin cannot be guarded is killed, its run failing with the reason
 export const spawnWith = (primitives: SpawnPrimitives): Spawn => (request) => {
   const closeAll = (fds: number[]): void => {
     for (const fd of fds) {
@@ -2355,18 +2355,21 @@ export const spawnWith = (primitives: SpawnPrimitives): Spawn => (request) => {
   const pid = child.pid ?? null
   // why this process was killed here, which its ending reports in place of a plain exit; the first reason stands
   let killedFor: string | null = null
-  // SIGKILL to the whole group, which cannot be caught; a group with no process left answers ESRCH
-  const kill = (reason: string): void => {
-    if (pid === null) {
-      killedFor ??= reason
-      return
-    }
+  // SIGKILL to the whole group, which cannot be caught: what came of it, for the run's note, and whether the process is surely ending
+  const killGroup = (): { outcome: string, ending: boolean } => {
+    if (pid === null) return { outcome: 'never started', ending: true }
     try {
       primitives.killGroup(pid, 'SIGKILL')
-      killedFor ??= `${reason}; killed`
+      return { outcome: 'killed', ending: true }
     } catch (error) {
-      killedFor ??= (error as NodeJS.ErrnoException).code === 'ESRCH' ? `${reason}; already gone` : `${reason}; cannot kill it: ${messageOf(error)}`
+      // a group with no process left answers ESRCH
+      return (error as NodeJS.ErrnoException).code === 'ESRCH' ? { outcome: 'already gone', ending: true } : { outcome: `cannot kill it: ${messageOf(error)}`, ending: false }
     }
+  }
+  // the first reason stands, and a process already killed here, or whose kill was refused, is never signaled again
+  const kill = (reason: string): void => {
+    if (killedFor !== null) return
+    killedFor = pid === null ? reason : `${reason}; ${killGroup().outcome}`
   }
   let resolveExit: (exit: Exit) => void = () => {}
   const exited = new Promise<Exit>((resolve) => {
@@ -2375,32 +2378,67 @@ export const spawnWith = (primitives: SpawnPrimitives): Spawn => (request) => {
   const onError = (error: unknown): void => {
     resolveExit({ code: null, signal: null, error: killedFor ?? messageOf(error) })
   }
-  // a child with a pid emits error only when the child's own kill or send fails, which nothing here calls; without a pid nothing is running, and its spawn error ends it
-  try {
-    child.once('error', onError)
-  } catch (error) {
-    // Node throws an error event no listener hears, and a spawn that failed emits one on the next tick, so the child's own emit takes it instead
-    try {
-      const emit = child.emit
-      child.emit = (event, ...args) => {
-        if (event !== 'error') return emit.call(child, event, ...args)
-        onError(args[0])
+  const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+    resolveExit({ code, signal, error: killedFor })
+  }
+  // the events no listener could be added for, taken from the child's own emit instead: Node emits exit in the same step that reaps the child, before its pid can be reused, and throws an error event no listener hears
+  const taken = new Map<string, (...args: unknown[]) => void>()
+  const takeOver = (): void => {
+    const emit = child.emit
+    child.emit = (name, ...args) => {
+      const take = taken.get(name)
+      if (take === undefined) return emit.call(child, name, ...args)
+      taken.delete(name)
+      take(...args)
+      if (name === 'error') return true
+      try {
+        return emit.call(child, name, ...args)
+      } catch {
+        // the end is taken already, and Node's own step must not throw
         return true
       }
-    } catch {
-      // a child that refuses its emit too can no longer be kept from throwing; one that never started has nothing running to end
-      if (pid === null) resolveExit({ code: null, signal: null, error: `cannot watch its spawn: ${messageOf(error)}` })
     }
   }
-  try {
-    child.once('exit', (code, signal) => resolveExit({ code, signal, error: killedFor }))
-  } catch {
-    // Node records the end on the child before it emits exit, so an end no listener hears is read from there, which no reused pid can fool; until then the process stays counted and within Stop's reach
-    const read = (): void => {
-      if (child.exitCode !== null || child.signalCode !== null) resolveExit({ code: child.exitCode, signal: child.signalCode, error: killedFor })
-      else primitives.after(exitReadMs, read)
+  // null once the event will be heard, or why it cannot be
+  const listen = (event: 'error' | 'exit', add: () => unknown, take: (...args: unknown[]) => void): string | null => {
+    try {
+      add()
+      return null
+    } catch (error) {
+      try {
+        if (taken.size === 0) takeOver()
+        taken.set(event, take)
+        return null
+      } catch {
+        return messageOf(error)
+      }
     }
-    read()
+  }
+  // a child with a pid emits error only when the child's own kill or send fails, which nothing here calls; without a pid nothing is running, and its spawn error ends it. A child that refuses both cannot be kept from throwing that error: one that never started ends here
+  const errorUnheard = listen('error', () => child.once('error', onError), (error) => onError(error))
+  if (errorUnheard !== null && pid === null) resolveExit({ code: null, signal: null, error: `cannot watch its spawn: ${errorUnheard}` })
+  const exitUnheard = listen('exit', () => child.once('exit', onExit), (code, signal) => onExit(code as number | null, signal as NodeJS.Signals | null))
+  if (exitUnheard !== null) {
+    // an end nothing would report is ended here, while its pid cannot yet be another's: SIGKILL cannot be caught, so a kill sent, or a group already gone, ends the run
+    const { outcome, ending } = killGroup()
+    killedFor ??= `cannot watch its exit: ${exitUnheard}; ${outcome}`
+    if (ending) {
+      resolveExit({ code: null, signal: null, error: killedFor })
+    } else {
+      // a refused kill leaves the process counted and within Stop's reach, its end read from the code and signal Node records on the child before it frees the pid; a check that cannot be scheduled leaves it so until a Stop or the next start
+      const read = (): void => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          onExit(child.exitCode, child.signalCode)
+          return
+        }
+        try {
+          primitives.after(exitReadMs, read)
+        } catch {
+          // nothing more to read with
+        }
+      }
+      read()
+    }
   }
   try {
     child.unref()
