@@ -987,6 +987,66 @@ test('a one-PR refresh that began after a cycle started keeps its row through th
   assert.equal(cache.readView(scenario.repo).open.find((row) => row.number === kept.number)?.pr.title, 'refreshed mid-cycle')
 })
 
+test('the cache holds the start number of the running cycle only, across many cycles of every ending, and the running cycle\'s pages still yield to a newer refresh', async () => {
+  const { pages, closed } = await fetched()
+  const cache = frozenCache()
+  const kept = pages[0]!.prs[1]!
+  for (let round = 0; round < 30; round++) {
+    const cycle = cache.startCycle(scenario.repo, 'manual')
+    assert.equal(cache.cycleSequences(), 1)
+    // a refresh that began after this cycle started holds newer state than the cycle's page, so the page does not overwrite it: writeOpenPage still finds this cycle's number
+    const ticket = cache.beginRefresh()
+    cache.writePr(scenario.repo, { ...kept, title: `refreshed in round ${round}` }, null, ticket)
+    cache.writeOpenPage(cycle.id, pages[0]!)
+    assert.equal(cache.readPr(scenario.repo, kept.number)?.pr.title, `refreshed in round ${round}`)
+    const ending = round % 3
+    if (ending === 0) {
+      cache.writeOpenPage(cycle.id, pages[1]!)
+      cache.writeClosed(cycle.id, closed)
+      assert.equal(cache.finishCycle(cycle.id).cycle.state, 'finished')
+    } else if (ending === 1) {
+      assert.equal(cache.finishCycle(cycle.id, 'closed search failed').cycle.state, 'failed')
+    } else {
+      // never reached the last page
+      assert.equal(cache.finishCycle(cycle.id).cycle.state, 'finished')
+    }
+    assert.equal(cache.cycleSequences(), 0)
+  }
+  // a finish that throws leaves nothing behind either
+  assert.throws(() => cache.finishCycle(1))
+  assert.equal(cache.cycleSequences(), 0)
+})
+
+test('a cycle that ended without finishCycle leaves no start number behind once the next cycle starts', async () => {
+  const { pages } = await fetched()
+  const cache = frozenCache()
+  const abandoned = cache.startCycle(scenario.repo, 'manual')
+  cache.writeOpenPage(abandoned.id, pages[0]!)
+  // ended behind the cache's back, as closeInterrupted ends a cycle the last server left running
+  cache.db.prepare('UPDATE cycles SET finished_at = ?, ok = 0 WHERE id = ?').run(scenario.now, abandoned.id)
+  assert.equal(cache.runningCycle(), null)
+  const next = cache.startCycle(scenario.repo, 'manual')
+  assert.equal(cache.cycleSequences(), 1)
+  cache.finishCycle(next.id)
+  assert.equal(cache.cycleSequences(), 0)
+})
+
+test('a cache reopened over a cycle the last server left running holds no start number', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'state', 'cache.sqlite')
+    const first = openCache({ path, clock: handClock().clock })
+    first.startCycle(scenario.repo, 'manual')
+    first.close()
+    const second = openCache({ path, clock: handClock().clock })
+    assert.equal(second.runningCycle(), null)
+    assert.equal(second.cycleSequences(), 0)
+    second.close()
+  } finally {
+    await cleanup()
+  }
+})
+
 const otherRepo = 'octo-example/elsewhere'
 
 // the PR's row as stored, whatever its state, or undefined when there is none

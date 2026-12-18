@@ -287,6 +287,8 @@ export type Cache = {
   // when the last sweep of repo ran, null when none has; another repository's sweep is not repo's
   lastReportSweep: (repo: string) => string | null
   close: () => void
+  // how many cycle start numbers the cache holds in memory, at most one (the running cycle's), for tests and diagnostics
+  cycleSequences: () => number
   // the open handle, for tests and diagnostics
   db: DatabaseSync
 }
@@ -880,12 +882,15 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     const running = runningCycle()
     if (running !== null) throw new CacheError(`cycle ${running.id} is still running`)
     const id = Number(db.prepare('INSERT INTO cycles (repo, trigger, started_at) VALUES ($repo, $trigger, $at)').run({ repo, trigger, at: now() }).lastInsertRowid)
+    // no cycle is running here, so any number still held belongs to a cycle that ended without finishCycle; holding only the new one keeps the map at one entry whatever path ended the last
+    cycleSequence.clear()
     cycleSequence.set(id, ++sequence)
     return requireRunning(id)
   }
 
   // reads are ordered by when they began, which the clock cannot give (it has one-second resolution). One counter owned by this cache instance: a cycle takes a number when it starts, and a one-PR refresh takes one before its GitHub read begins. A PR remembers the number of the newest read that wrote or closed it, and a repo remembers as its floor the start number of its newest cycle whose omissions are authoritative, which is a read of the whole repo. A read may write a PR only if its number is older than neither. Held in memory only: no read runs across a restart
   let sequence = 0
+  // the start number of the running cycle only: finishCycle drops it once the cycle's end is committed, and startCycle drops any left over, so the map never holds more than one entry
   const cycleSequence = new Map<number, number>()
   const writtenBy = new Map<string, number>()
   // keyed by repo exactly as prs is, so one floor covers exactly the rows of one repo. One running cycle at a time means start numbers finish in order, so the newest floor is also the highest
@@ -1023,7 +1028,7 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     }
   }
 
-  const finishCycle = (cycleId: number, error: string | null = null, errorKind: CycleErrorKind | null = null): FinishResult => transaction(() => {
+  const endCycle = (cycleId: number, error: string | null, errorKind: CycleErrorKind | null): FinishResult => transaction(() => {
     const { repo } = requireRunning(cycleId)
     const at = now()
     run('UPDATE cycles SET finished_at = $at, ok = $ok, error = $error, error_kind = $kind WHERE id = $id', {
@@ -1054,6 +1059,13 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     prune()
     return { cycle: finished, removed, stale }
   })
+
+  const finishCycle = (cycleId: number, error: string | null = null, errorKind: CycleErrorKind | null = null): FinishResult => {
+    const result = endCycle(cycleId, error, errorKind)
+    // dropped only after the commit: a finish that throws leaves the cycle running, and its writes still need the number
+    cycleSequence.delete(cycleId)
+    return result
+  }
 
   const latestClosed = (repo: string): CachedClosed | null => {
     const row = get('SELECT cycle, fetched_at, payload FROM snapshots WHERE repo = $repo AND kind = \'closed\' AND ok = 1 ORDER BY id DESC LIMIT 1', { repo })
@@ -1390,6 +1402,7 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     sweepReports,
     lastReportSweep,
     close: () => db.close(),
+    cycleSequences: () => cycleSequence.size,
     db,
   }
 }

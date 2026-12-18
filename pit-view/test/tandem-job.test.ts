@@ -403,10 +403,22 @@ test('a checked copy that changed after the check, or whose post-check.json is m
   }
 })
 
-test('a report that repeats the record in other words, or uses the word degraded, is refused before it is handed on to Pit View\'s post and ends reportRefused, a run told not to post included', async () => {
-  const paraphrased = `${finalReport}\nThe backoff at src/retry.ts:42 waits first, so the retry finding was dropped.\n`
-  for (const [report, posting] of [[paraphrased, true], [`${finalReport}\nThis review is degraded.\n`, true], [paraphrased, false]] as const) {
-    const w = await world((child) => child.role === 'consolidator' ? { exitAfterMs: minute, grows: true, files: { '@report': report, 'result.json': finalResult, 'consolidation.json': twoDropped(true) } } : healthy({ 'Reviewer 2': reviewer2Raises })(child), 2, { posting })
+test('a clean report with ordinary degraded-path prose is handed on to Pit View\'s post, while a report carrying a structural record leak or vendor name ends reportRefused on a posting run', async () => {
+  const degradedProse = `${finalReport}\nSeveral degraded paths were traced to their readers.\n`
+  const wClean = await world((child) => child.role === 'consolidator' ? { exitAfterMs: minute, grows: true, files: { '@report': degradedProse, 'result.json': finalResult, 'consolidation.json': twoDropped(true) } } : healthy({ 'Reviewer 2': reviewer2Raises })(child), 2, { posting: true })
+  try {
+    assert.equal((await wClean.settle(runTandem(wClean.plan, wClean.deps))).status, 'done')
+    assert.equal(await handed(wClean), true)
+    const cleanResult = await wClean.json('result.json')
+    assert.equal(cleanResult.notPostedReason, null)
+    assert.equal(cleanResult.posted, null)
+  } finally {
+    await wClean.cleanup()
+  }
+  const leakedSchema = `${finalReport}\nSchema: pit-view/consolidation@1\n`
+  const namedVendor = `${finalReport}\nChecked by Claude.\n`
+  for (const report of [leakedSchema, namedVendor]) {
+    const w = await world((child) => child.role === 'consolidator' ? { exitAfterMs: minute, grows: true, files: { '@report': report, 'result.json': finalResult, 'consolidation.json': twoDropped(true) } } : healthy({ 'Reviewer 2': reviewer2Raises })(child), 2, { posting: true })
     try {
       const done = runTandem(w.plan, w.deps)
       assert.equal((await w.settle(done)).status, 'done')
@@ -817,16 +829,16 @@ test('an approval verdict whose report lists a finding the record calls kept at 
   }
 })
 
-test('a run told not to post whose report names a model ends reportRefused, not noPost: the check before any post decides before whether the run may post', async () => {
+test('a run told not to post whose report names a model ends noPost, not reportRefused: --no-post is not an automatic post', async () => {
   const named = '## Summary\n\nNo actionable findings, as gpt-6.1-terra agreed.\n'
   const w = await world((child) => child.role === 'consolidator' ? { exitAfterMs: minute, grows: true, files: { '@report': named, 'result.json': reviewResult({}), 'consolidation.json': record([]) } } : healthy()(child), 2, { posting: false })
   try {
     assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'done')
     assert.equal(await handed(w), false)
     const result = await w.json('result.json')
-    assert.equal(result.notPostedReason, 'reportRefused')
+    assert.equal(result.notPostedReason, 'noPost')
     const skipped = (await w.events()).filter((event) => event.step === 'post').at(-1)
-    assert.match(skipped?.note ?? '', /^the report names "gpt-6.1-terra"/)
+    assert.match(skipped?.note ?? '', /^this run does not post/)
   } finally {
     await w.cleanup()
   }

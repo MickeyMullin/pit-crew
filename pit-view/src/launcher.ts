@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import type { Cache, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, SessionStart, Sweep, SweepChanges, SweepRowReport } from './cache.ts'
 import { defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, registryRunners, resumeLimitBytes, tildePath } from './config.ts'
 import type { AgentSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
-import { ciStateOf, hasStandingChangeRequest, isBotLogin, isMine, markedStack, markedStackMembers, viewerReview } from './derive.ts'
+import { ciStateOf, failingChecksOf, hasStandingChangeRequest, isBotLogin, isMine, markedStack, markedStackMembers, viewerReview } from './derive.ts'
 import type { CiReading } from './derive.ts'
 import type { Stack } from './derive.ts'
 import { fetchViewerLogin } from './github.ts'
@@ -46,7 +46,7 @@ export type PostForm = 'approve' | 'requestChanges' | 'comment'
 // head is the full SHA of the head a post from Pit View went onto, which it records beside the form and the URL; a post a reviewer made itself names none, having gone onto the commit it reviewed (section 10 of DESIGN.md, Posting, One post per PR and head)
 export type Posted = { form: PostForm, url: string, head?: string }
 // ciPending and headMoved mark a review that posted nothing because CI had not finished or the head moved off the commit it reviewed; a result written before they existed has null for either
-// degraded and reportRefused are written by Pit View's conductor alone: degraded on a review in tandem that ended with a reviewer missing, and reportRefused on one whose report its check before any post refused (postGate in src/tandem.ts). Neither is ever offered for a post, by Post it or by the post button
+// degraded and reportRefused are written by Pit View's conductor alone: degraded on a review in tandem that ended with a reviewer missing (never offered for a post), and reportRefused on one whose report its check before any post refused (postGate in src/tandem.ts), which Post it and the post button offer so the owner can review the hit and override on a second click
 export type NotPostedReason = 'noPost' | 'ownPr' | 'awaitingAnswer' | 'ghFailed' | 'postBlocked' | 'ciPending' | 'headMoved' | 'degraded' | 'reportRefused'
 export const notPostedReasons: readonly NotPostedReason[] = ['noPost', 'ownPr', 'awaitingAnswer', 'ghFailed', 'postBlocked', 'ciPending', 'headMoved', 'degraded', 'reportRefused']
 export type Verdict = 'changesRequested' | 'clean'
@@ -152,6 +152,49 @@ export type FixResult = {
   error: string | null
 }
 
+// fix-ci's response, pinned with it as pit-crew/fix-ci-result@1 (section 8 of DESIGN.md, the CI fix command): each check failing on the PR's head, how the run triaged it, and the tooling fix it would need; the push and its reasons are fix-pr's
+export type FixCiTriage = 'clear' | 'flaky' | 'needsJudgment' | 'noChange'
+export const fixCiTriages: readonly FixCiTriage[] = ['clear', 'flaky', 'needsJudgment', 'noChange']
+
+// a tooling fix that would be needed: the command never edits a tooling file, so it names the file and why the cause is there
+export type ToolingFix = { path: string, why: string }
+
+export type FixCiFailure = {
+  // the check's name, as gh pr checks gives it
+  name: string
+  // the GitHub Actions workflow, or null for a check another app ran
+  workflow: string | null
+  required: boolean
+  url: string | null
+  summary: string
+  triage: FixCiTriage
+  tooling: ToolingFix | null
+  outcome: FixOutcome
+  // full SHAs
+  commits: string[]
+}
+
+// a failing check whose run belongs to an older commit than the head: never addressed
+export type StaleCheck = { name: string, sha: string, url: string | null }
+
+export type FixCiResult = {
+  schema: 'pit-crew/fix-ci-result@1'
+  command: 'fix-ci'
+  status: ResultStatus
+  target: { repo: string, pr: number, branch: string } | null
+  // the PR head the run read and pinned every check to
+  head: { sha: string } | null
+  failures: FixCiFailure[]
+  stale: StaleCheck[]
+  checks: FixCheck[]
+  pushed: Pushed | null
+  notPushedReason: NotPushedReason | null
+  worktree: string | null
+  report: string | null
+  question: string | null
+  error: string | null
+}
+
 // update-pr's response, pinned with it as pit-crew/update-result@1 (section 8 of DESIGN.md): how the PR's branch was brought up to date with the primary branch
 export type UpdateMethod = 'rebase' | 'merge'
 export const updateMethods: readonly UpdateMethod[] = ['rebase', 'merge']
@@ -205,7 +248,7 @@ export type RelevancyResult = {
   error: string | null
 }
 
-export type RunResultJson = ReviewResult | SweepResult | FixResult | UpdateResult | RelevancyResult
+export type RunResultJson = ReviewResult | SweepResult | FixResult | FixCiResult | UpdateResult | RelevancyResult
 
 export type Parsed<T> = { ok: true, value: T } | { ok: false, error: string }
 
@@ -227,6 +270,7 @@ const check = (ok: boolean, message: string): void => {
 const relevancyFields = ['schema', 'command', 'status', 'target', 'head', 'upstream', 'verdict', 'reason', 'needsUpdates', 'fixPrompt', 'question', 'error']
 const updateFields = ['schema', 'command', 'status', 'target', 'head', 'upstream', 'method', 'methodReason', 'conflicts', 'checks', 'pushed', 'notPushedReason', 'worktree', 'question', 'error']
 const fixFields = ['schema', 'command', 'status', 'target', 'head', 'requests', 'checks', 'pushed', 'notPushedReason', 'worktree', 'report', 'question', 'error']
+const fixCiFields = ['schema', 'command', 'status', 'target', 'head', 'failures', 'stale', 'checks', 'pushed', 'notPushedReason', 'worktree', 'report', 'question', 'error']
 const reviewFields = ['schema', 'command', 'status', 'target', 'reviewed', 'verdict', 'recommendation', 'findings', 'ci', 'fixAttempts', 'posted', 'notPostedReason', 'report', 'question', 'error']
 // notPostedReason is absent from a sweep result written before the field existed, so it is not required here
 const sweepFields = ['schema', 'command', 'status', 'repo', 'counts', 'rows', 'mergeOrder', 'summary', 'question', 'error']
@@ -362,6 +406,45 @@ const checkFix = (value: Record<string, unknown>): void => {
   check(isStringOrNull(value.report), 'report must be a path or null')
 }
 
+const checkFixCiFailure = (failure: unknown, index: number): void => {
+  const at = `failures[${index}]`
+  check(isObject(failure), `${at} must be an object`)
+  const value = failure as Record<string, unknown>
+  check(typeof value.name === 'string' && value.name !== '', `${at}.name must be the check's name`)
+  check(isStringOrNull(value.workflow), `${at}.workflow must be a workflow name or null`)
+  check(typeof value.required === 'boolean', `${at}.required must be true or false`)
+  // the page may link it, so it is held to the same rule as posted.url
+  check(value.url === null || isHttpUrl(value.url), `${at}.url must be null or an absolute http or https url`)
+  check(typeof value.summary === 'string', `${at}.summary must be a string`)
+  check(fixCiTriages.includes(value.triage as FixCiTriage), `${at}.triage must be clear, flaky, needsJudgment or noChange`)
+  const tooling = value.tooling
+  check(tooling === null || (isObject(tooling) && typeof tooling.path === 'string' && tooling.path !== '' && typeof tooling.why === 'string'), `${at}.tooling must be null or { path, why }`)
+  check(fixOutcomes.includes(value.outcome as FixOutcome), `${at}.outcome must be fixed, notFixed or awaitingAnswer`)
+  check(Array.isArray(value.commits) && value.commits.every(isFullSha), `${at}.commits must be a list of full SHAs`)
+}
+
+const checkFixCi = (value: Record<string, unknown>): void => {
+  for (const field of fixCiFields) check(field in value, `${field} is missing`)
+  check(value.command === 'fix-ci', 'command must be fix-ci')
+  checkStatus(value)
+  const target = value.target
+  check(target === null || (isObject(target) && typeof target.repo === 'string' && isPositiveInteger(target.pr) && typeof target.branch === 'string' && target.branch !== ''),
+    'target must be null or { repo, pr, branch }')
+  const head = value.head
+  check(head === null || (isObject(head) && isFullSha(head.sha)), 'head must be null or { sha } with a full 40-character SHA')
+  check(Array.isArray(value.failures), 'failures must be a list')
+  ;(value.failures as unknown[]).forEach(checkFixCiFailure)
+  check(Array.isArray(value.stale) && value.stale.every((entry) =>
+    isObject(entry) && typeof entry.name === 'string' && entry.name !== '' && isFullSha(entry.sha) && (entry.url === null || isHttpUrl(entry.url))), 'stale must be a list of { name, sha, url } with full SHAs and http or https urls or null')
+  check(Array.isArray(value.checks) && value.checks.every((entry) =>
+    isObject(entry) && typeof entry.name === 'string' && ['passed', 'failed', 'notRun'].includes(entry.result as string)), 'checks must be a list of { name, result: passed, failed or notRun }')
+  checkPushed(value.pushed)
+  check(oneOfOrNull(value.notPushedReason, notPushedReasons), 'notPushedReason must be nothingToFix, awaitingAnswer, checksFailed, checksNotRun, pushFailed or null')
+  check(value.pushed === null || value.notPushedReason === null, 'notPushedReason must be null when pushed')
+  check(isStringOrNull(value.worktree), 'worktree must be a path or null')
+  check(isStringOrNull(value.report), 'report must be a path or null')
+}
+
 const checkUpdate = (value: Record<string, unknown>): void => {
   for (const field of updateFields) check(field in value, `${field} is missing`)
   check(value.command === 'update-pr', 'command must be update-pr')
@@ -475,6 +558,34 @@ export const fixMismatch = (result: FixResult): string | null => {
   return null
 }
 
+// the file name a CI fix's report must have: FIX-CI-<the PR's number>.md
+const fixCiReportFile = (result: FixCiResult): string | null => result.target === null ? null : `FIX-CI-${result.target.pr}.md`
+
+// a well-formed CI fix result whose fields contradict each other: the run fails, keeping the result for the drawer. Null when they agree
+export const fixCiMismatch = (result: FixCiResult): string | null => {
+  const file = fixCiReportFile(result)
+  if (result.report !== null && (file === null || baseName(result.report) !== file)) {
+    return `report ${result.report} is not ${file ?? 'FIX-CI-<n>.md'} for the run's target`
+  }
+  if (result.pushed !== null && result.pushed.branch !== result.target?.branch) {
+    return `pushed.branch ${result.pushed.branch} is not the target branch ${result.target?.branch ?? '(none)'}`
+  }
+  // the command never edits a tooling file, so a tooling fix it names is always one that needs the owner, and never one it made
+  const tooled = result.failures.find((failure) => failure.tooling !== null && (failure.triage !== 'needsJudgment' || failure.outcome === 'fixed'))
+  if (tooled !== undefined) return `failure ${tooled.name} names a tooling fix but is ${tooled.outcome === 'fixed' ? 'fixed' : tooled.triage}; a tooling fix is always needsJudgment and never made`
+  // a flaky or infrastructure failure is reported and left alone, never fixed
+  const fixedFlaky = result.failures.find((failure) => failure.triage === 'flaky' && failure.outcome === 'fixed')
+  if (fixedFlaky !== undefined) return `failure ${fixedFlaky.name} is flaky but marked fixed; a flaky or infrastructure failure is only reported`
+  // a stale check ran on an older commit than the head, so one on the head is not stale
+  const head = result.head?.sha.toLowerCase()
+  const onHead = result.stale.find((entry) => entry.sha.toLowerCase() === head)
+  if (onHead !== undefined) return `stale check ${onHead.name} ran on the head the run read, so it is not stale`
+  if (result.status === 'done' && result.pushed === null && result.notPushedReason === null) {
+    return 'a done CI fix result carries neither pushed nor notPushedReason'
+  }
+  return null
+}
+
 // result.json checked against its schema; anything else is no result at all
 export const parseResult = (text: string): Parsed<RunResultJson> => {
   let value: unknown
@@ -492,6 +603,8 @@ export const parseResult = (text: string): Parsed<RunResultJson> => {
       checkSweep(result)
     } else if (result.schema === 'pit-crew/fix-result@1') {
       checkFix(result)
+    } else if (result.schema === 'pit-crew/fix-ci-result@1') {
+      checkFixCi(result)
     } else if (result.schema === 'pit-crew/update-result@1') {
       checkUpdate(result)
     } else if (result.schema === 'pit-crew/relevancy-result@1') {
@@ -992,7 +1105,7 @@ const gitCredentialEnv = {
 } as const
 
 // the commands whose sessions keep the repository's git hooks: they commit and push on the owner's behalf with prompts that never pass --no-verify, so the repository's own checks, a pre-push one included, are meant to run. The Resolve conflicts button runs update-pr, so it is here too. Nothing else belongs in this list: a command that is not exactly one of these runs no hook, so one nobody thought of never keeps them
-export const hooksKeptCommands: readonly string[] = ['fix-pr', 'update-pr']
+export const hooksKeptCommands: readonly string[] = ['fix-pr', 'fix-ci', 'update-pr']
 
 // a run's git config, written by the launcher and read by git after every config file, so no clone, global, or system setting overrides it: the credential pair for every run, and a third entry that points core.hooksPath at nothing for every run that does not keep its hooks. A hook in a directory a PR can write would otherwise run as the owner during a review's git commands, possibly before anything has read the PR (section 10 of DESIGN.md, Worktrees, Hooks)
 export const gitConfigEnv = (command: string): Readonly<Record<string, string>> =>
@@ -1081,8 +1194,8 @@ const argsUnderText = (args: readonly string[], extra: ExtraInstructions | null)
 
 // the starts the drawer offers (section 8 of DESIGN.md, Drawer): the row's default run, the same review in tandem, a review of the whole stack, and on the viewer's own PRs a relevancy check, which reads the PR and its base and changes nothing, and a fix session (Claude only), which acts on the changes reviewers requested and pushes its fixes
 
-export type StartKind = 'default' | 'tandem' | 'stack' | 'relevancy' | 'fix'
-export const startKinds: readonly StartKind[] = ['default', 'tandem', 'stack', 'relevancy', 'fix']
+export type StartKind = 'default' | 'tandem' | 'stack' | 'relevancy' | 'fix' | 'fixCi'
+export const startKinds: readonly StartKind[] = ['default', 'tandem', 'stack', 'relevancy', 'fix', 'fixCi']
 
 // what a start does on GitHub, for the confirmation: the kind says how to style it, the text is
 // ready to show
@@ -1112,6 +1225,8 @@ export type StartOption = {
   checkCommentsArgs?: string[]
   // only a Fix session's start has this: what it has to act on, which the confirmation names
   fix?: FixOffer
+  // only a Fix CI start has this: how many checks are failing on the PR's head and that head, short, which the confirmation names
+  fixCi?: FixCiOffer
   // only a review's start of a human-authored PR has this: the standing instructions in effect, which its confirmation shows with the box that omits them, and the flag the run takes while standing or special instructions apply, so the page builds neither
   extraInstructions?: { standing: string, flag: string }
   // only a review's start has this, and only while that start would wait: the confirmation's second start, Start immediately (jump queue), and the line that says what it does
@@ -1137,6 +1252,11 @@ export const offersFix = (pr: RawOpenPr, config: Config): boolean =>
 
 // what a Fix session has to act on, as far as the cached PR and its runs show (section 8 of DESIGN.md, Fix session): remote is whether GitHub has a change request standing, and selfReview is the PR's self-review that finished last when it read the PR's current head and has findings. The start passes no --source, so the command picks the more recent of the two itself. relevancy is the PR's latest run when it is a relevancy check of the current head that found updates needed, whose prompt a Fix session may take (relevancyPromptOf)
 export type FixOffer = { remote: boolean, selfReview: { sha: string, findings: number } | null, relevancy: { runId: number } | null }
+
+// what a Fix CI start has to act on: the checks failing on the PR's head as the cached rollup shows them, which is what its CI failing chip counts, and that head
+export type FixCiOffer = { failing: number, head: string }
+
+export const fixCiOfferOf = (pr: RawOpenPr): FixCiOffer => ({ failing: failingChecksOf(pr), head: pr.headRefOid.slice(0, 7).toLowerCase() })
 
 // two commits are the same when one SHA is a prefix of the other, in any letter case
 const sameCommit = (a: string, b: string): boolean => {
@@ -1190,8 +1310,8 @@ export const fixOfferOf = (pr: RawOpenPr, runs: readonly Run[]): FixOffer => {
   }
 }
 
-// the commands that only Claude can run: the fix session and the update session. A review in tandem runs its reviewers and its consolidator on any runner
-export const claudeOnly = (command: string, _args: readonly string[]): boolean => command === 'fix-pr' || command === 'update-pr'
+// the commands that only Claude can run: the fix session, the CI fix, and the update session. A review in tandem runs its reviewers and its consolidator on any runner
+export const claudeOnly = (command: string, _args: readonly string[]): boolean => command === 'fix-pr' || command === 'fix-ci' || command === 'update-pr'
 
 // null when the kind is offered for this PR, otherwise why it is not
 export const notOffered = (kind: StartKind, pr: RawOpenPr, config: Config, stack: Stack | null, runs: readonly Run[] = []): string | null => {
@@ -1200,6 +1320,9 @@ export const notOffered = (kind: StartKind, pr: RawOpenPr, config: Config, stack
   // the check reads the PR as its author, and judges it against what its own body set out to do, so it is offered on the viewer's own PRs alone, never a bot's
   if (kind === 'relevancy' && !offersFix(pr, config)) return `Relevancy check is offered only on your own PRs, and #${pr.number} is not yours`
   if (kind === 'fix' && !offersFix(pr, config)) return `Fix session is offered only on your own PRs, and #${pr.number} is not yours`
+  // Fix CI pushes to the PR's branch as Fix session does, so it has the same owner rule, and it acts only on what the CI failing chip shows: checks failing on the PR's current head, never an older commit's
+  if (kind === 'fixCi' && !offersFix(pr, config)) return `Fix CI is offered only on your own PRs, and #${pr.number} is not yours`
+  if (kind === 'fixCi' && failingChecksOf(pr) === 0) return `Fix CI is not offered for #${pr.number}: no check is failing on its current head`
   // a relevancy check's prompt is something to act on too; the start route still refuses a start that has only that and does not send the prompt (fixNeedsPrompt)
   if (kind === 'fix') {
     const offer = fixOfferOf(pr, runs)
@@ -1357,6 +1480,21 @@ export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null,
       ...replacing,
     })
   }
+  // the CI fix: Claude only, on the viewer's own PR that shows the CI failing chip. Like a Fix session it is never the default, never waits in the review queue, and takes no box
+  if (notOffered('fixCi', pr, config, stack, runs) === null) {
+    options.push({
+      kind: 'fixCi', label: 'Fix CI', button: 'Fix CI', command: 'fix-ci', args: [String(pr.number)], runners: ['claude'],
+      posts: {
+        kind: 'push',
+        text: `Pushes new commits to ${pr.headRefName} on GitHub. It re-runs no check and posts nothing, reports flaky or infrastructure failures and tooling fixes without making them, and stops to ask when a failure needs judgment.`,
+      },
+      repo,
+      viewer,
+      unavailable,
+      fixCi: fixCiOfferOf(pr),
+      ...replacing,
+    })
+  }
   return options.map((option) => withCommandCheck(option, missing, option.kind === 'tandem' ? tandemFixedRunners(config) : []))
 }
 
@@ -1403,6 +1541,29 @@ export type FixSummary = {
   report: string | null
 }
 
+// the cell's summary of a CI fix's result.json: what the drawer's finished block shows without reading the file
+export type FixCiSummary = {
+  kind: 'fixCi'
+  // how many checks were failing on the head, how many of them are required, then how many of each triage and each outcome (every key present)
+  failures: number
+  required: number
+  triage: Record<FixCiTriage, number>
+  outcomes: Record<FixOutcome, number>
+  // the checks a commit fixed, by name
+  addressed: string[]
+  // the flaky or infrastructure failures, reported and left alone
+  flaky: { name: string, summary: string }[]
+  // the tooling fixes that would be needed, which the command never makes
+  tooling: { name: string, path: string, why: string }[]
+  // how many failing checks belonged to an older commit and were not addressed
+  stale: number
+  pushed: { branch: string, head: string, count: number, commits: FixCommit[] } | null
+  notPushedReason: NotPushedReason | null
+  checks: FixCheck[]
+  worktree: string | null
+  report: string | null
+}
+
 // the cell's summary of an update's result.json
 export type UpdateSummary = {
   kind: 'update'
@@ -1432,7 +1593,7 @@ export type RelevancySummary = {
 }
 
 // null for a sweep, whose rows the bot group's drawer renders (P2.7)
-export type AgentResult = ReviewSummary | FixSummary | UpdateSummary | RelevancySummary
+export type AgentResult = ReviewSummary | FixSummary | FixCiSummary | UpdateSummary | RelevancySummary
 
 export type AgentCell = {
   // queued while a review waits for a slot under the cap; running while a run is in flight; done while its latest run's outcome still stands; idle with no run, or once the PR's head has moved past the commit the latest run reviewed
@@ -1526,7 +1687,8 @@ const notPushedTexts: Readonly<Record<NotPushedReason, string>> = {
   pushFailed: 'Not pushed · push refused',
 }
 
-const fixText = (result: FixResult): string => {
+// a CI fix reads as a fix does: what it pushed, or why it pushed nothing
+const fixText = (result: Pick<FixResult, 'pushed' | 'notPushedReason'>): string => {
   if (result.pushed !== null) return `Fixed · pushed ${plural(result.pushed.commits.length, 'commit')}`
   return result.notPushedReason === null ? 'Done' : notPushedTexts[result.notPushedReason]
 }
@@ -1547,7 +1709,7 @@ const updateText = (result: UpdateResult): string => {
 }
 
 const pushRefused = (result: RunResultJson | null): boolean =>
-  (result?.schema === 'pit-crew/fix-result@1' || result?.schema === 'pit-crew/update-result@1') && result.notPushedReason === 'pushFailed'
+  (result?.schema === 'pit-crew/fix-result@1' || result?.schema === 'pit-crew/fix-ci-result@1' || result?.schema === 'pit-crew/update-result@1') && result.notPushedReason === 'pushFailed'
 
 const postNotes: Partial<Readonly<Record<NotPostedReason, string>>> = { ghFailed: ' · post failed', postBlocked: ' · post not made' }
 
@@ -1566,7 +1728,7 @@ export const doneText = (run: Pick<Run, 'status' | 'result' | 'note'> & { resolv
   }
   const result = run.result
   const byHand = run.resolvedByHand === true ? ' · finished by hand' : ''
-  if (result?.schema === 'pit-crew/fix-result@1') return `${fixText(result)}${byHand}`
+  if (result?.schema === 'pit-crew/fix-result@1' || result?.schema === 'pit-crew/fix-ci-result@1') return `${fixText(result)}${byHand}`
   if (result?.schema === 'pit-crew/update-result@1') return `${updateText(result)}${byHand}`
   // Relevant or Irrelevant and nothing more, whether or not updates are needed: the drawer says that
   if (result?.schema === 'pit-crew/relevancy-result@1') return `${result.verdict === 'irrelevant' ? 'Irrelevant' : result.verdict === 'relevant' ? 'Relevant' : 'Done'}${byHand}`
@@ -1602,6 +1764,29 @@ const fixSummary = (result: FixResult): FixSummary => ({
   report: result.report !== null && baseName(result.report) === fixReportFile(result) ? result.report : null,
 })
 
+const fixCiSummary = (result: FixCiResult): FixCiSummary => ({
+  kind: 'fixCi',
+  failures: result.failures.length,
+  required: result.failures.filter((failure) => failure.required).length,
+  triage: countBy(fixCiTriages, result.failures.map((failure) => failure.triage)),
+  outcomes: countBy(fixOutcomes, result.failures.map((failure) => failure.outcome)),
+  addressed: result.failures.filter((failure) => failure.outcome === 'fixed').map((failure) => failure.name),
+  flaky: result.failures.filter((failure) => failure.triage === 'flaky').map((failure) => ({ name: failure.name, summary: failure.summary })),
+  tooling: result.failures.flatMap((failure) => failure.tooling === null ? [] : [{ name: failure.name, path: failure.tooling.path, why: failure.tooling.why }]),
+  stale: result.stale.length,
+  pushed: result.pushed === null ? null : {
+    branch: result.pushed.branch,
+    head: result.pushed.head,
+    count: result.pushed.commits.length,
+    commits: result.pushed.commits.map((commit) => ({ sha: commit.sha.slice(0, 7), subject: commit.subject })),
+  },
+  notPushedReason: result.notPushedReason,
+  checks: result.checks,
+  worktree: result.worktree,
+  // only FIX-CI-<n>.md, so the drawer never opens another report from a CI fix run
+  report: result.report !== null && baseName(result.report) === fixCiReportFile(result) ? result.report : null,
+})
+
 const updateSummary = (result: UpdateResult): UpdateSummary => ({
   kind: 'update',
   base: result.target?.base ?? null,
@@ -1627,6 +1812,7 @@ const relevancySummary = (result: RelevancyResult): RelevancySummary => ({
 
 const agentResult = (result: RunResultJson | null): AgentResult | null => {
   if (result?.schema === 'pit-crew/fix-result@1') return fixSummary(result)
+  if (result?.schema === 'pit-crew/fix-ci-result@1') return fixCiSummary(result)
   if (result?.schema === 'pit-crew/relevancy-result@1') return relevancySummary(result)
   if (result?.schema === 'pit-crew/update-result@1') return updateSummary(result)
   if (result === null || result.schema !== 'pit-crew/review-result@1') return null
@@ -1646,7 +1832,7 @@ const agentResult = (result: RunResultJson | null): AgentResult | null => {
 const standingShas = (run: Run): string[] => {
   const result = run.result
   if (result?.schema === 'pit-crew/review-result@1') return result.reviewed === null ? [] : [result.reviewed.sha]
-  if (result?.schema === 'pit-crew/fix-result@1' || result?.schema === 'pit-crew/update-result@1') {
+  if (result?.schema === 'pit-crew/fix-result@1' || result?.schema === 'pit-crew/fix-ci-result@1' || result?.schema === 'pit-crew/update-result@1') {
     return [result.pushed?.head, result.head?.sha].filter((sha) => sha !== undefined)
   }
   if (result?.schema === 'pit-crew/relevancy-result@1') return result.head === null ? [] : [result.head.sha]
@@ -1657,7 +1843,7 @@ const standingShas = (run: Run): string[] => {
 const recordedCommit = (run: Run): string | null => {
   const result = run.result
   if (result?.schema === 'pit-crew/review-result@1') return result.reviewed?.sha ?? null
-  if (result?.schema === 'pit-crew/fix-result@1' || result?.schema === 'pit-crew/update-result@1' || result?.schema === 'pit-crew/relevancy-result@1') return result.head?.sha ?? null
+  if (result?.schema === 'pit-crew/fix-result@1' || result?.schema === 'pit-crew/fix-ci-result@1' || result?.schema === 'pit-crew/update-result@1' || result?.schema === 'pit-crew/relevancy-result@1') return result.head?.sha ?? null
   return null
 }
 
@@ -1692,12 +1878,12 @@ export type PostOffer = {
   command: string
 }
 
-// a blocked post stays open to Post it only for the run's own PR, at the head it reviewed, while the viewer has not reviewed that head some other way, with the report it finished with on record and no post begun. The run's own command and flags decide whether it may post at all; its result only names what there is to post, and each thing it names is checked against the run and the config
+// a blocked or refused post stays open to Post it only for the run's own PR, at the head it reviewed, while the viewer has not reviewed that head some other way, with the report it finished with on record and no post begun. The run's own command and flags decide whether it may post at all; its result only names what there is to post, and each thing it names is checked against the run and the config
 export const postOffer = (pr: RawOpenPr, config: Config, run: Run | undefined): PostOffer | null => {
   if (run === undefined || run.status !== 'done' || run.command === 'review-dependabot-sweep' || !mayPost(run.command, run.args) || isMine(pr, config)) return null
   if (run.reportHash === null || run.postAttemptedAt !== null) return null
   const result = run.result
-  if (result?.schema !== 'pit-crew/review-result@1' || result.notPostedReason !== 'postBlocked' || result.posted !== null || result.verdict === null) return null
+  if (result?.schema !== 'pit-crew/review-result@1' || (result.notPostedReason !== 'postBlocked' && result.notPostedReason !== 'reportRefused') || result.posted !== null || result.verdict === null) return null
   const target = result.target
   if (run.repo !== config.repo || run.number !== pr.number || target === null || !('pr' in target) || target.pr !== run.number || target.repo.toLowerCase() !== config.repo.toLowerCase()) return null
   // only the file the prompts write for this PR, in the folder they write it to: the name comes from the run's number, never from the result
@@ -1769,15 +1955,15 @@ export const recommendedFormOf = (result: Pick<ReviewResult, 'verdict' | 'comman
   return result.recommendation !== null && result.recommendation !== 'approve' && viewerReview(pr, config)?.state === 'APPROVED' ? 'requestChanges' : 'comment'
 }
 
-// a stored report is offered only for an auto-review run of this PR that ran with --no-post, or that posted nothing because CI had not finished or the head moved, with or without --no-post, and finished with its report on record, on someone else's open PR, with no post begun and no decided review of the head by the viewer. Unlike a blocked post it is offered after the head has moved: the confirmation says so, and the post goes on the PR's head as it is. The run's own origin and flags decide whether it was one; its result only names what there is to post, and each thing it names is checked against the run and the config
+// a stored report is offered only for an auto-review run of this PR that ran with --no-post, or that posted nothing because CI had not finished, the head moved, or the pre-post check refused the report, and finished with its report on record, on someone else's open PR, with no post begun and no decided review of the head by the viewer. Unlike a blocked post it is offered after the head has moved: the confirmation says so, and the post goes on the PR's head as it is. The run's own origin and flags decide whether it was one; its result only names what there is to post, and each thing it names is checked against the run and the config
 export const storedOffer = (pr: RawOpenPr, config: Config, run: Run | undefined): StoredOffer | null => {
   if (run === undefined || run.status !== 'done' || run.origin !== 'auto' || !['review-pr', 'review-dependabot'].includes(run.command) || isMine(pr, config)) return null
   if (run.reportHash === null || run.postAttemptedAt !== null) return null
   const result = run.result
   if (result?.schema !== 'pit-crew/review-result@1' || result.posted !== null || result.verdict === null) return null
-  // noPost counts only on a run whose own flags carried --no-post; the reason alone never makes a report postable
+  // noPost counts only on a run whose own flags carried --no-post; the reason alone never makes a report postable. reportRefused is offered so the owner can inspect the hit and post on a second click
   const told = result.notPostedReason === 'noPost' && run.args.includes('--no-post')
-  if (!told && !notPostedForCiOrHead(result.notPostedReason)) return null
+  if (!told && !notPostedForCiOrHead(result.notPostedReason) && result.notPostedReason !== 'reportRefused') return null
   const target = result.target
   if (run.repo !== config.repo || run.number !== pr.number || target === null || !('pr' in target) || target.pr !== run.number || target.repo.toLowerCase() !== config.repo.toLowerCase()) return null
   const report = prReportName(run.number)
@@ -1804,10 +1990,10 @@ export const storedOffer = (pr: RawOpenPr, config: Config, run: Run | undefined)
   }
 }
 
-// a post that was begun and is not on record may or may not have landed, which is what ghFailed says, so the run reads that way whether its result said the post was blocked (Post it), that the run was told not to post or posted nothing because CI had not finished or the head moved (the stored report's button), or that a review in tandem handed its checked report to Pit View's own post (no reason yet); the row keeps what its result said. ownPr and awaitingAnswer are never rewritten: no post is offered on one's own PR and none on a run that waits for an answer, so neither can carry a mark
+// a post that was begun and is not on record may or may not have landed, which is what ghFailed says, so the run reads that way whether its result said the post was blocked or refused (Post it), that the run was told not to post or posted nothing because CI had not finished, the head moved, or the pre-post check refused it (the stored report's button), or that a review in tandem handed its checked report to Pit View's own post (no reason yet); the row keeps what its result said. ownPr and awaitingAnswer are never rewritten: no post is offered on one's own PR and none on a run that waits for an answer, so neither can carry a mark
 const withPostFate = (run: Run): Run => {
   const result = run.result
-  return run.postAttemptedAt !== null && result?.schema === 'pit-crew/review-result@1' && result.posted === null && (result.notPostedReason === 'postBlocked' || result.notPostedReason === 'noPost' || result.notPostedReason === null || notPostedForCiOrHead(result.notPostedReason)) ? { ...run, result: { ...result, notPostedReason: 'ghFailed' } } : run
+  return run.postAttemptedAt !== null && result?.schema === 'pit-crew/review-result@1' && result.posted === null && (result.notPostedReason === 'postBlocked' || result.notPostedReason === 'reportRefused' || result.notPostedReason === 'noPost' || result.notPostedReason === null || notPostedForCiOrHead(result.notPostedReason)) ? { ...run, result: { ...result, notPostedReason: 'ghFailed' } } : run
 }
 
 // the layers a review-stack run covers: the run's own target stack once a result names one, otherwise the stack GitHub marks for the PR it started from. A number GitHub does not mark is left out either way, since a PR only based on another PR's branch gets nothing from a stack run
@@ -2176,6 +2362,7 @@ const blockedPost = (value: RunResultJson, reportExists: boolean | null): Review
 // the consistency check of a result's own schema, or null for a schema that has none
 const resultMismatch = (value: RunResultJson): string | null => {
   if (value.schema === 'pit-crew/fix-result@1') return fixMismatch(value)
+  if (value.schema === 'pit-crew/fix-ci-result@1') return fixCiMismatch(value)
   if (value.schema === 'pit-crew/update-result@1') return updateMismatch(value)
   if (value.schema === 'pit-crew/relevancy-result@1') return relevancyMismatch(value)
   return null
@@ -4579,6 +4766,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   const runnerRefusal = (request: StartRequest, config: Config): void => {
     if (claudeOnly(request.command, request.args) && (request.runner ?? config.agent.runner) !== 'claude') {
       if (request.command === 'update-pr') throw new LaunchError('updateRunner', 'Update session runs with Claude only')
+      if (request.command === 'fix-ci') throw new LaunchError('fixRunner', 'Fix CI runs with Claude only; send runner claude or leave it out')
       throw new LaunchError('fixRunner', 'Fix session runs with Claude only; send runner claude or leave it out')
     }
   }
@@ -4916,7 +5104,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       // the report the result names is cleared before any refusal below, so a refused re-read leaves no key in it
       const named = run.runner === 'hermes' ? written ?? reportPath(value) : reportPath(value)
       if (run.runner === 'hermes') await clearReport(value, id, secrets, named)
-      const expected = run.command === 'fix-pr' ? 'pit-crew/fix-result@1' : run.command === 'update-pr' ? 'pit-crew/update-result@1' : run.command === 'relevancy-pr' ? 'pit-crew/relevancy-result@1' : 'pit-crew/review-result@1'
+      const expected = run.command === 'fix-pr' ? 'pit-crew/fix-result@1' : run.command === 'fix-ci' ? 'pit-crew/fix-ci-result@1' : run.command === 'update-pr' ? 'pit-crew/update-result@1' : run.command === 'relevancy-pr' ? 'pit-crew/relevancy-result@1' : 'pit-crew/review-result@1'
       if (value.schema !== expected) return refuse(`result.json has schema ${value.schema}, but this run's result has schema ${expected}`)
       if (value.command !== run.command) return refuse(`result.json is for command ${value.command}, not ${run.command}`)
       const moved = targetMismatch(run, run.result, value) ?? reviewedMismatch(run.result, value)

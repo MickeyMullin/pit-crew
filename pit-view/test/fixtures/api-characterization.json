@@ -1510,7 +1510,7 @@
       "content-type": "application/json; charset=utf-8"
     },
     "body": {
-      "error": "repo is required and must be a string; send { \"kind\": \"default\" | \"tandem\" | \"stack\" | \"relevancy\" | \"fix\", \"runner\": \"claude\" | \"codex\" | \"hermes\" | \"agy\", \"model\": \"a registry id of that runner\", \"repo\": \"owner/name\", \"viewer\": \"login\", \"checkComments\": true | false, \"standingInstructions\": \"the standing instructions the confirmation showed\", \"extraInstructions\": \"special instructions\", \"jump\": true | false, \"freshSession\": true | false, \"fixPrompt\": { \"runId\": 12, \"text\": \"the relevancy check's prompt\" }, \"retryOf\": 12 }"
+      "error": "repo is required and must be a string; send { \"kind\": \"default\" | \"tandem\" | \"stack\" | \"relevancy\" | \"fix\" | \"fixCi\", \"runner\": \"claude\" | \"codex\" | \"hermes\" | \"agy\", \"model\": \"a registry id of that runner\", \"repo\": \"owner/name\", \"viewer\": \"login\", \"checkComments\": true | false, \"standingInstructions\": \"the standing instructions the confirmation showed\", \"extraInstructions\": \"special instructions\", \"jump\": true | false, \"freshSession\": true | false, \"fixPrompt\": { \"runId\": 12, \"text\": \"the relevancy check's prompt\" }, \"retryOf\": 12 }"
     }
   },
   "page GET /api/prs/101/runs": {

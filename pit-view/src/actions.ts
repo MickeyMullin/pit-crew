@@ -16,7 +16,7 @@ import type { ModelRole } from './models.ts'
 import type { PostedTextHit } from './models.ts'
 import { parseReviewedCommit, prReportName, readReport, reportHash, ReportReadError } from './reports.ts'
 import { sweepOfferOf } from './sweeps.ts'
-import { postGate } from './tandem.ts'
+import { postGate, recordHitsInText, tandemStateProblem } from './tandem.ts'
 import type { CheckedCopy, GateFacts } from './tandem.ts'
 import type { SweepView } from './sweeps.ts'
 
@@ -540,7 +540,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     noun: 'run' | 'sweep'
     // the models the run recorded, or the sweep that ran the row's reviewer recorded with the row's report, which the scan reads besides the registry
     models: { roles: readonly ModelRole[] } | null
-    // a review in tandem's run, whose report passes the one check before any post (postGate) first, with no override; null for any other run and for a sweep's row
+    // a review in tandem's run, whose degraded state and consolidation record check (tandemStateProblem) cannot be overridden, while its text scan uses the same second-click override as every other post; null for any other run and for a sweep's row
     tandem: Run | null
     button: string
     offer: { report: string, reportPath: string }
@@ -581,34 +581,56 @@ export const createActions = (options: ActionsOptions): Actions => {
         if (posting.read !== undefined) throw new ActionError('notAllowed', `the checked copy of ${offer.reportPath} is not the text the check before any post passed; nothing was posted`, null, { notPosted: 'reportRefused' })
         throw new ActionError('notAllowed', `the saved report ${offer.reportPath} has changed since ${source} finished, so it is no longer that ${posting.noun}'s review; nothing was posted. Start a new review to post the report as it is now`)
       }
-      // a review in tandem's report goes through the same check its conductor ran before its own post, on the very text read here: a degraded review, a record that is missing or was not accepted, and a report that names a model, a runner, a review-mode word, or a reviewer, or that repeats the record, are refused, and no second click overrides it
+      // a review in tandem's state and consolidation record check is non-overridable on every path; Pit View's own automatic post (posting.read !== undefined) also runs the full postGate with no override, while manual posts let term and structural hits fall through to the overridable scan below
       if (posting.tandem !== null) {
         const facts = await options.tandemFacts(posting.tandem).catch(() => null)
-        const gate = facts === null ? null : postGate(report, scanRegistry(resolveModels(config.models), config.agent, posting.models), facts)
-        const refused = facts === null ? 'Pit View cannot read what its conductor left' : gate?.note.replace(/(?::|, so) nothing is posted$/, '') ?? null
+        const gate = facts === null
+          ? null
+          : posting.read !== undefined
+            ? postGate(report, scanRegistry(resolveModels(config.models), config.agent, posting.models), facts)
+            : tandemStateProblem(facts)
+        const refused = facts === null
+          ? 'Pit View cannot read what its conductor left'
+          : gate?.note.replace(/(?::|, so) nothing is posted$/, '') ?? null
         if (refused !== null) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} is a review in tandem's, and the check before any post refuses it (${refused}); nothing was posted, and a second click does not post it. Start a new review`, null, { notPosted: gate?.reason ?? 'reportRefused' })
       }
-      // a posted report does not mention AI involvement: every registry id and full slug, every vendor, runner, and provider name, every term for AI, every phrase that credits a tool, and the review-mode words (postedTextTerms) are looked for in the very text that gets posted, and any found refuses the post before gh is asked anything, with the whole hit set and the report's hash in the refusal. The owner's second click sends exactly that back, and the post goes on only while the scan still finds the same set in a report of the same hash. The Post it path and both post buttons come through here, and nothing that posts unattended sends an override
-      const hits = namesInText({ registry: scanRegistry(resolveModels(config.models), config.agent, posting.models) }, report)
+      // a posted report does not mention AI involvement: every registry id and full slug, every vendor, runner, and provider name, every term for AI, and every phrase that credits a tool (postedTextTerms), plus structural consolidation-record markers on a tandem report (recordHitsInText), are looked for in the very text that gets posted, and any found refuses the post before gh is asked anything, with the whole hit set and the report's hash in the refusal. The owner's second click sends exactly that back, and the post goes on only while the scan still finds the same set in a report of the same hash. The Post it path and both post buttons come through here, tandem included, and nothing that posts unattended sends an override
+      const termHits = namesInText({ registry: scanRegistry(resolveModels(config.models), config.agent, posting.models) }, report)
+      const recordHits = posting.tandem !== null ? recordHitsInText(report) : []
+      const hits = [...termHits, ...recordHits.filter((hit) => !termHits.some((existing) => existing.term === hit.term))]
       if (hits.length > 0 && !overrides(request.allow, hits.map((hit) => hit.term), reportHash(report))) throw scanRefusal(offer.reportPath, hits, reportHash(report))
       const named = parseReviewedCommit(report.split('\n').slice(0, 20))
       if (named === null) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} does not say which commit it reviewed; nothing was posted`)
       if (!reviewedAt.startsWith(named)) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} is about another commit (${named}); nothing was posted`)
       let marked = false
       const check = async (read: (args: string[]) => Promise<string>): Promise<void> => {
-        let live: LivePr
+        const readLive = async (): Promise<LivePr> => {
+          try {
+            return JSON.parse(await read(['api', `repos/${repo}/pulls/${number}`])) as LivePr
+          } catch (error) {
+            if (error instanceof GhError) throw error
+            throw new ActionError('ghFailed', `cannot read #${number} before posting: ${messageOf(error)}; nothing was posted`)
+          }
+        }
+        const checkLive = (live: LivePr): void => {
+          if (live.state !== 'open' || live.merged === true) throw new ActionError('notAllowed', `#${number} is no longer open; nothing was posted`)
+          if (live.head?.sha?.toLowerCase() !== headSha) throw new ActionError('notAllowed', `#${number} has new commits since you saw it; nothing was posted`, null, { notPosted: 'headMoved' })
+        }
+        const live = await readLive()
         let reviews: string
         try {
-          live = JSON.parse(await read(['api', `repos/${repo}/pulls/${number}`])) as LivePr
           reviews = await read(reviewsArgs(repo, number))
         } catch (error) {
           if (error instanceof GhError) throw error
           throw new ActionError('ghFailed', `cannot read #${number} before posting: ${messageOf(error)}; nothing was posted`)
         }
-        if (live.state !== 'open' || live.merged === true) throw new ActionError('notAllowed', `#${number} is no longer open; nothing was posted`)
-        if (live.head?.sha?.toLowerCase() !== headSha) throw new ActionError('notAllowed', `#${number} has new commits since you saw it; nothing was posted`, null, { notPosted: 'headMoved' })
+        checkLive(live)
         if (reviewedHead(reviews, viewer, headSha)) throw new ActionError('notAllowed', `you have already reviewed this commit of #${number}; nothing was posted`)
-        if (posting.live !== undefined) await posting.live(read)
+        if (posting.live !== undefined) {
+          await posting.live(read)
+          // re-read the PR after the extra live check (CI on the commit reviewed), immediately before marking and posting, so a push or close that landed while those requests were in flight never takes a post for the old head
+          checkLive(await readLive())
+        }
         // the offer derived once more from the cache as it is now, with nothing awaited between this reading and the mark below: a run that got in by a path the hold does not cover is seen here, and the hold refuses every run after it
         const again = posting.again()
         if (again.offer.report !== offer.report || again.offer.reportPath !== offer.reportPath || again.reviewedAt !== reviewedAt) throw new ActionError('stale', 'This report is no longer the one offered for this PR; nothing was posted. Reload the PR to see its current state')

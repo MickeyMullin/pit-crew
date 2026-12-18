@@ -27,8 +27,8 @@ const nowhere = '/nonexistent/pit-view-test-home'
 
 const config = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer })
 
-// the real poller over the fixture gh, recording each patch and the view right after it
-const harness = () => {
+// the real poller over the fixture gh, recording each patch and the view right after it. The first view scans the reports folder before it reads anything, and under load that scan can outlast several patches, so the view recorded for a patch would carry a later version; one view taken before any cycle runs does that scan, and from then on each view reads its version in the same synchronous step as the patch that asked for it
+const harness = async () => {
   const time = fakeTime()
   const cache = openCache({ path: ':memory:', clock: time.clock })
   const patches: Patch[] = []
@@ -47,6 +47,7 @@ const harness = () => {
     },
     pageSize: scenario.pageSize,
   })
+  await poller.view()
   return { time, poller, patches, views }
 }
 
@@ -62,7 +63,7 @@ const viewAt = (views: readonly View[], version: number): View => {
 }
 
 test('a page that loaded before a cycle and applied every patch matches a fresh view, groups and order included', async () => {
-  const { poller, patches } = harness()
+  const { poller, patches } = await harness()
   const before = await poller.view()
   assert.ok(before.mine.groups.every((group) => group.rows.length === 0))
   poller.setActive(1, true)
@@ -76,7 +77,7 @@ test('a page that loaded before a cycle and applied every patch matches a fresh 
 })
 
 test('a page loading at any point mid-cycle drops the patches at or below its view and catches up', async () => {
-  const { poller, patches, views } = harness()
+  const { poller, patches, views } = await harness()
   poller.setActive(1, true)
   await poller.idle()
   const final = await poller.view()
@@ -93,7 +94,7 @@ test('a page loading at any point mid-cycle drops the patches at or below its vi
 })
 
 test('patches at or below the view are dropped, the next one applies, and a gap asks for a refetch', async () => {
-  const { poller, patches, views } = harness()
+  const { poller, patches, views } = await harness()
   poller.setActive(1, true)
   await poller.idle()
   assert.ok(patches.length >= 5)
@@ -122,7 +123,7 @@ test('patches at or below the view are dropped, the next one applies, and a gap 
 })
 
 test('a gap inside the buffer refetches again, and a reconnect restarts from a fresh view', async () => {
-  const { poller, patches, views } = harness()
+  const { poller, patches, views } = await harness()
   poller.setActive(1, true)
   await poller.idle()
   const holey = [patches[1]!, patches[3]!].reduce(step, emptyFeed())
@@ -201,7 +202,7 @@ test('a patch carries autoReview whole and the page replaces its own, and a patc
 })
 
 test('a row moving group or section, or removed, lands where its fields say', async () => {
-  const { poller } = harness()
+  const { poller } = await harness()
   poller.setActive(1, true)
   await poller.idle()
   const view = await poller.view()
@@ -238,7 +239,7 @@ test('while a cycle runs, rows fetched before it started read as pending', () =>
 })
 
 test('the sync status reads updated, refreshing or paused, and its key changes only per cycle edge or pause', async () => {
-  const { poller, patches } = harness()
+  const { poller, patches } = await harness()
   const nowMs = Date.parse(scenario.now)
   const idle = (await poller.view()).sync
   assert.deepEqual(syncStatus(idle, { paused: false, nowMs }), { text: 'not updated yet · every 5m', shown: { before: 'not updated yet / 5m', clock: false, after: '' }, tone: 'normal', key: '0:none:live' })
@@ -285,7 +286,7 @@ test('ages, intervals and times format as the page shows them', () => {
 })
 
 test('a page applying a one-PR refresh\'s patches matches a fresh view, through the refreshing state and back', async () => {
-  const { poller, patches } = harness()
+  const { poller, patches } = await harness()
   poller.refresh('manual')
   await poller.idle()
   const loaded = await poller.view()
