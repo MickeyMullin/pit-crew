@@ -11,7 +11,7 @@ import type { HermesState } from '../src/openrouter.ts'
 import { startRequest } from '../public/agent.ts'
 import type { AgentCell, SecondaryAsk } from '../public/agent.ts'
 import { createDrawer } from '../public/drawer.ts'
-import { drawerModel, primaryRunnerPick, secondaryPick, settledSecondary } from '../public/drawerview.ts'
+import { drawerModel, primaryRunnerPick, secondaryBlocked, secondaryPick, settledSecondary } from '../public/drawerview.ts'
 import type { DrawerInput } from '../public/drawerview.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { installFakeBrowser, press } from './fake-dom.ts'
@@ -110,6 +110,23 @@ test('a secondary pick the start no longer offers, or that is now disabled, is d
   assert.equal(shown?.secondary, 'Secondary: gpt-6.1-sol (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot')
 })
 
+test('a review pair whose secondary cannot run (a Hermes model while Hermes is unavailable) shows it disabled and keeps Start off until another secondary is picked', async () => {
+  const cell = await cellOf(pair('opus', 'kimi-code'), missing)
+  const option = tandemOf(cell)
+  const blocked = 'The secondary reviewer, kimi-code, cannot run (Hermes is unavailable). Pick another secondary reviewer to start.'
+  const ask = confirmOf(cell)
+  assert.equal(ask?.reviewers?.secondary.runner, 'hermes')
+  assert.deepEqual(ask?.reviewers?.secondary.runners.find((runner) => runner.name === 'hermes')?.disabled, 'Hermes is unavailable')
+  assert.equal(ask?.reviewers?.secondary.models.find((model) => model.value === 'kimi-code')?.disabled, true)
+  assert.equal(ask?.refusal, blocked)
+  assert.equal(secondaryBlocked(option, undefined), blocked)
+  // a pick the start can run clears it, and one it cannot run is dropped and leaves it
+  assert.equal(confirmOf(cell, { secondary: { runner: 'codex', model: 'gpt-6.1-terra' } })?.refusal, null)
+  assert.equal(secondaryBlocked(option, { runner: 'hermes', model: 'deepseek-flash' }), blocked)
+  // with Hermes available the same pair starts
+  assert.equal(confirmOf(await cellOf(pair('opus', 'kimi-code'), ready))?.refusal, null)
+})
+
 test('two reviewers on the same model are allowed, and the confirmation says the review is then less independent', async () => {
   const cell = await cellOf(pair('opus', 'gpt-6.1-sol'))
   const same = 'Both reviewers run gpt-6.1-sol, so the two reviews are less independent than with two different models.'
@@ -126,6 +143,45 @@ test('the start request carries the secondary reviewer only on a review in tande
   assert.deepEqual(body('tandem', { runner: 'agy', model: 'gemini-4-neon-medium' }), { kind: 'tandem', runner: 'codex', repo: scenario.repo, viewer: scenario.viewer, model: 'gpt-6.1-terra', secondary: { runner: 'agy', model: 'gemini-4-neon-medium' } })
   assert.deepEqual(body('tandem'), { kind: 'tandem', runner: 'codex', repo: scenario.repo, viewer: scenario.viewer, model: 'gpt-6.1-terra' })
   assert.deepEqual(body('default', { runner: 'agy', model: 'gemini-4-neon-medium' }), { kind: 'default', runner: 'codex', repo: scenario.repo, viewer: scenario.viewer, model: 'gpt-6.1-terra' })
+})
+
+test('in the real drawer, Start stays off and sends nothing while the secondary reviewer cannot run, and comes on once another is picked', async () => {
+  const cell = await cellOf(pair('opus', 'kimi-code'), missing)
+  const sent: Record<string, unknown>[] = []
+  const fake = installFakeBrowser((async (_url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') sent.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+    return new Response(JSON.stringify(init?.method === 'POST' ? { id: 1 } : []), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }) as unknown as typeof fetch)
+  const settle = async (): Promise<void> => {
+    for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve))
+  }
+  try {
+    const root = fake.document.createElement('aside')
+    fake.document.body.appendChild(root)
+    const drawer = createDrawer({
+      root: root as unknown as HTMLElement, token: 'token-1', nowMs: () => Date.parse('2026-10-28T15:00:00Z'),
+      rowOf: (number) => number === 113 ? rowOf(cell) : undefined, repo: () => scenario.repo, viewer: () => scenario.viewer, say: () => undefined,
+      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
+    })
+    drawer.open(113, { key: 'agent:113', number: 113 }, 'tandem')
+    await settle()
+    const byKey = (key: string): FakeElement => root.querySelector(`[data-focus-key="${key}"]`) as FakeElement
+    assert.equal(root.querySelector('[data-confirm="refusal"]')?.textContent, 'The secondary reviewer, kimi-code, cannot run (Hermes is unavailable). Pick another secondary reviewer to start.')
+    assert.equal(byKey('confirm-go').disabled, true)
+    press(byKey('confirm-go'))
+    await settle()
+    assert.deepEqual(sent, [])
+    const runner = byKey('confirm-secondary-runner')
+    runner.value = 'codex'
+    runner.dispatch('change')
+    assert.equal(root.querySelector('[data-confirm="refusal"]'), null)
+    assert.equal(byKey('confirm-go').disabled, false)
+    press(byKey('confirm-go'))
+    await settle()
+    assert.deepEqual(sent, [{ kind: 'tandem', runner: 'claude', repo: scenario.repo, viewer: scenario.viewer, secondary: { runner: 'codex', model: 'gpt-6.1-terra' } }])
+  } finally {
+    fake.restore()
+  }
 })
 
 test('in the real drawer, the reviewer pickers replace the runner choice, and Start sends both picks as chosen', async () => {

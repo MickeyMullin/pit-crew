@@ -203,11 +203,20 @@ export const secondaryPicker = (choice: StartChoices, secondary: SecondaryAsk | 
   // the slot's secondary is always selectable as itself, even when the registry no longer lists it by that id
   const slotMissing = secondary === undefined && !models.some((entry) => entry.value === offer.id)
   return {
-    runners: reviewerRunners(offer.picks, [offer.runner]),
+    // a runner whose every model this start cannot run is disabled, the review pair's own included, so a secondary Hermes slot while Hermes is unavailable reads as such
+    runners: reviewerRunners(offer.picks, []),
     runner,
     models: slotMissing ? [{ value: '', label: offer.text.split(' · Consolidator: ')[0] ?? offer.text, disabled: false }, ...models] : models,
     pick: secondary?.model ?? (slotMissing ? '' : offer.id ?? ''),
   }
+}
+
+// why Start is off for the second reviewer, or null: with no pick of its own, the review pair's secondary is what would run, and while this start cannot run it (a Hermes model while Hermes is unavailable) the confirmation does not start until another is picked. A pick is always one the start can run, since settledSecondary drops any other
+export const secondaryBlocked = (option: Pick<StartOption, 'choice'>, secondary: SecondaryAsk | undefined): string | null => {
+  const offer = option.choice?.secondary
+  if (offer === undefined || settledSecondary(option, secondary) !== undefined) return null
+  const own = offer.picks.find((pick) => pick.id === offer.id)
+  return own === undefined || own.disabled === null ? null : `The secondary reviewer, ${own.id}, cannot run (${own.disabled}). Pick another secondary reviewer to start.`
 }
 
 // what a choice in the second reviewer's picker asks for: the review pair's own secondary sends nothing, so picking it (or its runner) drops the pick; another runner takes its first model this start can run; a model is that model on its runner
@@ -406,7 +415,7 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
     busy: push ? 'Starting fix session…' : 'Starting…',
     jump: option.jump ?? null,
     replaces: option.replaces ?? null,
-    refusal: chosen === 'claude' && option.commandMissing !== undefined ? sentence(option.commandMissing) : null,
+    refusal: chosen === 'claude' && option.commandMissing !== undefined ? sentence(option.commandMissing) : secondaryBlocked(option, secondaryAsked),
   }
 }
 

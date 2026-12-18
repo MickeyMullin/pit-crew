@@ -659,6 +659,34 @@ test('a Hermes slot start that waits in the review queue runs on the provider an
   }
 })
 
+test('a tandem start that waits in the review queue runs its picked secondary reviewer on the runner and model it was confirmed with, after the owner edits or removes that registry entry while it waits', async () => {
+  const entry = { id: 'wren-custom', runner: 'codex', provider: 'openai', model: 'gpt-6.1-wren' }
+  const edits: [string, (stored: Config) => Config][] = [
+    ['edited', (stored) => ({ ...stored, models: { registry: [{ ...entry, model: 'gpt-6.1-finch' }], slots: { review: ['opus', 'gpt-6.1-sol'] } } })],
+    ['moved', (stored) => ({ ...stored, models: { registry: [{ ...entry, runner: 'claude', provider: 'anthropic', model: 'opus' }], slots: { review: ['opus', 'gpt-6.1-sol'] } } })],
+    ['removed', (stored) => ({ ...stored, models: { slots: { review: ['opus', 'gpt-6.1-sol'] } } })],
+  ]
+  for (const [label, edit] of edits) {
+    const h = await setup({ maxConcurrentReviews: 1, agent: { runner: 'claude', claudeModel: 'haiku' }, models: { registry: [entry], slots: { review: ['opus', 'gpt-6.1-sol'] } } })
+    try {
+      assert.equal((await start(h, 113, { kind: 'default', runner: 'claude' })).body.status, 'running', label)
+      const waiting = await start(h, 106, { kind: 'tandem', secondary: { runner: 'codex', model: 'wren-custom' } })
+      assert.equal(waiting.body.status, 'queued', label)
+      await saveConfig(h, edit)
+      h.launch.children[0]!.exit(1)
+      await waitFor(() => h.launch.children.length >= 2)
+      const plan = conductorCall((h.launch.children[1] as FakeChild).request)?.plan
+      const second = plan?.reviewers[1]?.first
+      assert.deepEqual([second?.runner, second?.id, second?.command, second === undefined ? null : modelArg(second)], ['codex', 'wren-custom', 'codex', 'gpt-6.1-wren'], label)
+      const id = Number(waiting.body.id)
+      const role = (await requestModels(h, id)).roles[1]
+      assert.deepEqual([role?.slot, role?.id, role?.runner, role?.provider, role?.model, role?.choice], [2, 'wren-custom', 'codex', 'openai', 'gpt-6.1-wren', 'override'], label)
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
 // the Claude-only rule is lifted for the conductor of a review in tandem alone (section 8 of DESIGN.md, Launching runs, Tandem): a Codex or a Hermes first reviewer is accepted when Settings saves the pair, is what the tandem start's confirmation offers, and is what the conductor's plan launches, while a Fix session stays Claude only
 test('a Codex primary and a Hermes primary are each accepted for a review in tandem at the save, in the confirmation, and at the launch, and a Fix session is still Claude only', async () => {
   const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' } }, { hermesKey: true })

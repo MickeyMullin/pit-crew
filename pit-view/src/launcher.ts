@@ -4284,11 +4284,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const picked: PlanEntry | null = chosen === undefined || run.origin === 'auto' || retry !== null
       ? null
       : resolved.registry.find((entry) => entry.id === chosen.id) ?? { id: chosen.id, runner: chosen.runner ?? request.runner ?? 'claude', provider: chosen.provider, model: chosen.model }
-    // and its second on the review pair's secondary as it is at the launch, unless the confirmation picked one for this run, which it runs on as confirmed, as the first does, though the registry changed while it waited
+    // and its second on the review pair's secondary as it is at the launch, unless the confirmation picked one for this run, which it runs on exactly as confirmed (its runner, provider, and model as recorded on the start), as the first does, though the registry entry was edited or removed while it waited
     const secondPick = chosen?.secondary?.source === undefined || run.origin === 'auto' || retry !== null ? null : chosen.secondary
-    const confirmed: PlanEntry | undefined = chosen?.secondary === undefined || run.origin === 'auto'
-      ? undefined
-      : resolved.registry.find((entry) => entry.id === chosen.secondary?.id) ?? (secondPick === null ? undefined : { id: secondPick.id, runner: secondPick.runner, provider: secondPick.provider, model: secondPick.model })
+    const confirmed: PlanEntry | undefined = secondPick !== null
+      ? { id: secondPick.id, runner: secondPick.runner, provider: secondPick.provider, model: secondPick.model }
+      : chosen?.secondary === undefined || run.origin === 'auto' ? undefined : resolved.registry.find((entry) => entry.id === chosen.secondary?.id)
     const reviewers = retry?.reviewers ?? [picked ?? primary, confirmed ?? secondary]
     const known = [...resolved.registry, ...builtInRegistry]
     const number = request.number
