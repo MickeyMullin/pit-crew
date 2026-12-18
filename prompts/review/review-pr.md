@@ -103,6 +103,7 @@ Output file:
 
 - After completing the review, write the full response (Summary, Findings, the Comments check under `--check-comments`, and closing notes, verbatim) to a file in the `{{HOME}}/agents/output/` directory, in addition to printing it in chat.
 - With `--emit-json`, record `review` `done` once the findings are final (under tandem mode, once your own draft is written), then `consolidate` as `emit-json.md` describes, then `writeReport` `started` before this write and `done` after it.
+- **With `--emit-json`, the findings are data first.** Settle them as the list `result.json` carries (see `findings` in `emit-json.md`), then write the report's `## Findings` section from that list, entry by entry, in the form below, and the Summary index from the same list. The list is the review's findings: Pit View renders the saved report's `## Findings` section from it, never reads a finding out of the prose, and flags to the owner any line elsewhere that states a finding the list does not hold. A draft written under `conductor.md` follows the same rule.
 - Name the file after the associated GitHub PR number if one exists for this branch, e.g. `{{HOME}}/agents/output/PR-482.md`. If no PR exists yet, name it after the current branch instead, e.g. `{{HOME}}/agents/output/atomic-feedback-lineage.md`.
 - When deriving the filename from the branch name, replace any character that is not alphanumeric, `-`, or `_` with `-`, and collapse consecutive `-` into one.
 - Overwrite the file if it already exists from a prior run on this branch/PR. Because overwriting destroys the prior report, do the prior-report read described under "Scope" before you write.
@@ -291,6 +292,8 @@ No actionable findings.
 ## Findings
 
 No actionable findings.
+
+A review with no findings may still recommend `do not merge` in its closing notes, for a reason that is not a finding in the code, such as a PR another change has superseded; say the reason there.
 
 With `--check-comments`, add a `## Comments check` section here, after Findings and before the closing notes, laid out as `check-comments.md` says. Without the flag, the report has no such section.
 

@@ -391,7 +391,7 @@ export const reviewResult = (patch: Record<string, unknown> = {}): Record<string
   reviewed: { kind: 'commit', sha: 'f00dfacecafebeefdeadbeef0123456789abcdef' },
   verdict: 'changesRequested',
   recommendation: null,
-  findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'] }],
+  findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'], file: 'src/retry.ts', line: 12, body: 'The retry loop sleeps a fixed second, so a failing call is retried at full rate.' }],
   ci: 'green',
   fixAttempts: 0,
   posted: { form: 'requestChanges', url: 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-1' },

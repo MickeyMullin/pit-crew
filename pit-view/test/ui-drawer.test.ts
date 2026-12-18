@@ -314,6 +314,8 @@ test('a failed run shows why in words, with the detail kept, and a stopped run s
   assert.equal(noteText('noReport'), 'The run said it was done, but its report file is missing.')
   // the command's own error is shown as it came
   assert.equal(noteText('gh could not read the PR'), 'gh could not read the PR')
+  // an advisory, a finding set aside or prose flagged, reads as one that changed nothing
+  assert.equal(noteText('advisory: Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten'), 'For your attention, and it changed no outcome: Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten')
   assert.equal(noteText(null), null)
   assert.equal(noteText('  '), null)
   const stopped = drawerModel(input(finished({ status: 'stopped', text: 'Stopped', note: null, result: null })))

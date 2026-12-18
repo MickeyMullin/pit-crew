@@ -709,6 +709,8 @@ const failureWords: Readonly<Record<string, string>> = {
   permissionDenied: 'A tool call was denied, so the run was failed rather than left half done',
   serverRestarted: 'Pit View restarted while the run was going and could not tell how it ended',
   spawnFailed: 'The runner could not be started',
+  // not a failure: a finished review's note for what the owner must see, each finding the review set aside and why, and prose that appears to state a finding its list leaves out
+  advisory: 'For your attention, and it changed no outcome',
 }
 
 export const noteText = (note: string | null): string | null => {

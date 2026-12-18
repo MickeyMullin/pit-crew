@@ -2427,8 +2427,10 @@ test('a report another run replaced at the same head posts nothing, and the run\
   const h = await blockedHarness(behavior)
   try {
     const { sha } = await listed(106)
-    const own = reportText(sha, 'No actionable findings.')
-    const { id } = await blockedRun(h, {}, own)
+    const { id } = await blockedRun(h, {}, reportText(sha, 'No actionable findings.'))
+    // the run finished with its report as Pit View rendered its findings into it
+    const own = await readFile(reportOf(h), 'utf8')
+    assert.match(own, /^## Findings\n\nNo actionable findings\.$/m)
     await writeFile(reportOf(h), reportText(sha, '- **P1**\n\n**[P1] A later run found this**'))
     const refused = await postIt(h, id, postBody(sha))
     assert.equal(refused.status, 422)
@@ -2450,9 +2452,9 @@ test('a replacement after the report was checked never reaches GitHub: gh reads 
   const h = await blockedHarness(behavior)
   try {
     const { sha } = await listed(106)
-    const own = reportText(sha, 'No actionable findings.')
     const later = reportText(sha, '- **P1**\n\n**[P1] A later run found this**')
-    const { id } = await blockedRun(h, {}, own)
+    const { id } = await blockedRun(h, {}, reportText(sha, 'No actionable findings.'))
+    const own = await readFile(reportOf(h), 'utf8')
     behavior.onReviews = () => writeFile(reportOf(h), later)
     assert.equal((await postIt(h, id, postBody(sha))).status, 200)
     assert.equal(await readFile(reportOf(h), 'utf8'), later)
@@ -3895,5 +3897,24 @@ test('the post button on a scheduled review in tandem\'s stored report runs the 
     assert.deepEqual(postsOf(refused.runner), [])
   } finally {
     await refused.cleanup()
+  }
+})
+
+test('a review in tandem whose conductor set findings aside or flagged prose settles with each one on the run\'s note as an advisory, and one with none has no note', async () => {
+  const h = await blockedHarness({ bodies: [] })
+  try {
+    const sha = (await listed(106)).sha
+    const advisories = ['Set aside: Reviewer 2\'s P1 "Retry loop never backs off", dismissed as out of date: the loop was replaced in the commit after the review', 'Reviewer 1\'s prose appears to state a finding its findings list does not hold, which Pit View ignored: "**[P2] Data loss**"']
+    const { id } = await tandemRun(h, { conductor: tandemConductor(sha, { advisories }) })
+    assert.equal(h.server.cache.getRun(id)?.note, `advisory: ${advisories.join(' · ')}`)
+  } finally {
+    await h.cleanup()
+  }
+  const quiet = await blockedHarness({ bodies: [] })
+  try {
+    const { id } = await tandemRun(quiet)
+    assert.equal(quiet.server.cache.getRun(id)?.note ?? null, null)
+  } finally {
+    await quiet.cleanup()
   }
 })

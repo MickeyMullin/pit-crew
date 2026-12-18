@@ -510,7 +510,7 @@ test('the consolidator merges by root cause, keeps the higher priority unless co
   assert.match(consolidator, /Never consolidate drafts of different code\./)
   assert.match(consolidator, /Merge by root cause, not by title\./)
   assert.match(consolidator, /Every finding raised by only one reviewer is verified against the code before it goes in or comes out\./)
-  assert.match(consolidator, /Never drop a finding on severity alone\.\*\* A finding is dropped only when code refutes it/)
+  assert.match(consolidator, /Never drop a finding on severity alone\.\*\* A finding is dropped only when it is set aside on one of the grounds above\./)
   assert.match(consolidator, /On a priority disagreement, the higher priority stands\*\* unless you can refute it with code\./)
   assert.match(consolidator, /Re-derive every citation from a fresh read/)
   assert.match(consolidator, /you alone read the PR's comments, as `check-comments\.md` says; the reviewers never do/)
@@ -523,7 +523,7 @@ test('a degraded report says so in its summary, and the record has every finding
   assert.ok(prompt.includes('`<run-dir>/consolidator/consolidation.json`'))
   assert.ok(prompt.includes('{ "schema": "pit-view/consolidation@1", "findings": [...] }'))
   assert.match(prompt, /one entry for every finding of every draft/)
-  for (const field of ['`slot`', '`summary`', '`original`', '`final`', '`disposition`', '`mergedInto`', '`refutation`']) assert.ok(prompt.includes(`- ${field}:`), field)
+  for (const field of ['`slot`', '`summary`', '`original`', '`final`', '`disposition`', '`mergedInto`', '`refutation`', '`advice`']) assert.ok(prompt.includes(`- ${field}:`), field)
   for (const disposition of ['`kept`', '`merged`', '`dropped`', '`reranked`']) assert.ok(prompt.includes(disposition), disposition)
   assert.ok(prompt.includes('{ "file": "<path in the repository>", "line": <number>, "quote": "<the code at that line>", "reason": "<one sentence>" }'))
   // the record is matched to the drafts finding by finding, and a refutation is checked against the pinned commit
@@ -531,8 +531,8 @@ test('a degraded report says so in its summary, and the record has every finding
   assert.match(prompt, /`quote`: the code at that line, copied exactly as the pinned commit has it/)
   assert.match(prompt, /A merge into a finding of lower priority lowers the merged finding, and needs a refutation as a rerank does\./)
   assert.match(prompt, /A P1 or P2 dropped with a reason that argues severity \("covered by", "the weekly sweep", "low risk", "unlikely", "out of scope", "not important", or "minor"\) is refused/)
-  assert.match(prompt, /The record never reaches GitHub\.\*\* Nothing of it, no reason, no file and line, no disposition, no reviewer label, and no heading or table of it, appears in the report, in its words or in yours\./)
-  assert.match(prompt, /cites a refutation's file and line beside a disposition word \(kept, merged, dropped, or reranked\), names a reviewer by its label, or holds the record's heading or table is not posted\./)
+  assert.match(prompt, /The record never reaches GitHub\.\*\* Nothing of it, no reason, no file and line, no disposition, no advice, no reviewer label, and no heading or table of it, appears in the report, in its words or in yours\./)
+  assert.match(prompt, /cites a refutation's file and line beside a disposition word \(kept, merged, dropped, reranked, adopted, dismissed, or superseded\), names a reviewer by its label, or holds the record's heading or table is not posted\./)
 })
 
 test('no file a part writes names a model, a runner, or the review mode', async () => {
@@ -568,24 +568,50 @@ test('the wrappers and the docs list the conductor flags, and no other prompt ac
   }
 })
 
-test('a reviewer\'s result.json lists exactly its draft\'s findings, which Pit View reads from the draft itself', async () => {
+test('a reviewer\'s findings are the list in its result.json, every entry with file, line, and body, and an empty list is valid whatever the merge recommendation', async () => {
   const prompt = await read(conductorFile)
   const reviewer = prompt.slice(prompt.indexOf('Reviewer (`--reviewer=<dir>@<sha>`):'), prompt.indexOf('Consolidator (`--consolidate=<run-dir>`):'))
-  assert.match(reviewer, /its `findings` exactly the draft's `## Findings` headings, each with the title and priority the draft gives it/)
-  assert.match(reviewer, /Pit View reads your findings from the draft itself, and a `result\.json` that lists other findings than the draft makes the draft unusable, as a draft that fails a check is\./)
+  assert.match(reviewer, /Your findings are the list in `<dir>\/result\.json`, never the draft's prose\.\*\*/)
+  assert.match(reviewer, /`findings` your findings list, every entry with `file`, `line`, and `body` as `emit-json\.md` says for `review-pr`\. `\[\]` is a valid list, whatever your merge recommendation: a draft with no findings that recommends `do not merge` is accepted\./)
+  assert.match(reviewer, /A missing `result\.json`, one that cannot be read, and one with no `findings` key or an entry missing a field each make the draft unusable\./)
+  assert.ok(!reviewer.includes('in both `## Summary` and `## Findings`'), 'a clean draft is no longer told to repeat No actionable findings. in both sections')
 })
 
-test('a reviewer writes each finding in the draft format, says No actionable findings. in both sections of a clean draft, and is told a draft whose findings cannot be read is unusable', async () => {
+test('Pit View renders a reviewer\'s draft from its list, and a finding stated only in prose is ignored and flagged, never read', async () => {
   const prompt = await read(conductorFile)
   const reviewer = prompt.slice(prompt.indexOf('Reviewer (`--reviewer=<dir>@<sha>`):'), prompt.indexOf('Consolidator (`--consolidate=<run-dir>`):'))
-  assert.match(reviewer, /It has a `## Findings` section, each finding headed exactly `\*\*\[P1\] Title\*\*` on a line of its own, as `review-pr\.md`'s format shows; a draft with no findings says `No actionable findings\.` in both `## Summary` and `## Findings`\./)
-  assert.match(reviewer, /hold a `## Summary` section and a `## Findings` section that Pit View can read: a finding headed in any other form, a draft that is not clean but holds no finding Pit View can read, and a `result\.json` that cannot be read each make the draft unusable\./)
+  assert.match(reviewer, /Pit View renders the draft's `## Findings` section from your list\*\*, replacing whatever the section held\. A line elsewhere in the draft that states a finding the list does not hold is ignored and flagged to the owner in the run's log and its notification/)
+  const consolidator = prompt.slice(prompt.indexOf('Consolidator (`--consolidate=<run-dir>`):'), prompt.indexOf('Post (`--post-checked=<run-dir>`):'))
+  assert.match(consolidator, /Each draft's findings are its `## Findings` section, which Pit View rendered from that reviewer's findings list\*\*/)
 })
 
-test('the consolidated report holds each finding the record keeps or reranks under its summary at its final priority, and its result.json lists the report\'s own findings', async () => {
+test('findings are advice: the consolidator may set one aside only as refuted, out of date, or overridden by the owner or a related process, records each as advice, and the owner sees every one', async () => {
   const prompt = await read(conductorFile)
   const consolidator = prompt.slice(prompt.indexOf('Consolidator (`--consolidate=<run-dir>`):'), prompt.indexOf('Post (`--post-checked=<run-dir>`):'))
-  assert.match(consolidator, /The report agrees with the record\.\*\* Each finding the record keeps or reranks is in the report's `## Findings` with its `summary` as its heading \(`\*\*\[P1\] <summary>\*\*`\), at its `final` priority/)
-  assert.match(consolidator, /Pit View reads the report's Findings headings and stops the run for the owner when a finding the record keeps, reranks, or merges into is missing from the report or shown there at another priority, or when `result\.json` lists other findings than the report\./)
-  assert.match(consolidator, /write `result\.json` in your own folder with the report's path, the verdict, and the findings, exactly the report's own/)
+  assert.match(consolidator, /Findings are advice, not commands\.\*\*/)
+  for (const ground of ['**Refuted by the code** (`dismissed`, `refuted`)', '**Out of date** (`dismissed`, `outOfDate`)', '**Overridden by a later instruction from the owner** (`superseded`, `ownerInstruction`)', '**Overridden by a related process** (`superseded`, `relatedProcess`)']) assert.ok(consolidator.includes(ground), ground)
+  assert.match(consolidator, /Every finding set aside is shown to the owner, each one in the run's log and its notification with its ground and your reason: none is set aside silently\./)
+  assert.ok(consolidator.includes('`advice`: what became of the finding as advice, always present: `{ "disposition": "adopted" | "dismissed" | "superseded", "basis": "refuted" | "outOfDate" | "ownerInstruction" | "relatedProcess" | null, "reason": "<one sentence>" | null }`.'))
+  assert.match(consolidator, /Pit View checks that every entry has one and that it fits the entry's disposition/)
+})
+
+test('the consolidated report\'s findings are the list in its result.json, which the record must agree with, and Pit View renders the Findings section from it', async () => {
+  const prompt = await read(conductorFile)
+  const consolidator = prompt.slice(prompt.indexOf('Consolidator (`--consolidate=<run-dir>`):'), prompt.indexOf('Post (`--post-checked=<run-dir>`):'))
+  assert.match(consolidator, /The report's findings are the list in your `result\.json`\*\*, and Pit View renders the report's `## Findings` section from it/)
+  assert.match(consolidator, /The report agrees with the record\.\*\* Each finding the record keeps or reranks is in your findings list with its `summary` as its title, at its `final` priority/)
+  assert.match(consolidator, /A report with no findings and a `do not merge` recommendation is a valid report\./)
+  assert.match(consolidator, /write `result\.json` in your own folder with the report's path, the verdict, and the findings list, every entry with `file`, `line`, and `body`/)
+})
+
+test('emit-json requires a findings list on every result, and a review-pr entry carries file, line, and body from which Pit View renders the Findings section', async () => {
+  const emit = await read('prompts/review/emit-json.md')
+  assert.match(emit, /- `findings`: always present, never omitted: `\[\]` when the run found nothing actionable/)
+  assert.match(emit, /For `review-pr`, the findings list is the review's findings, as data, and every entry also has `file`, `line`, and `body`\.\*\*/)
+  assert.match(emit, /Decide the list first, then write the report's `## Findings` section from it\*\*/)
+  assert.match(emit, /Prose is never read for findings\.\*\*/)
+  assert.match(emit, /A `result\.json` with no `findings` key is not: Pit View treats it as a failed run and tells the owner\./)
+  const pr = await read('prompts/review/review-pr.md')
+  assert.match(pr, /With `--emit-json`, the findings are data first\.\*\*/)
+  assert.match(pr, /A review with no findings may still recommend `do not merge` in its closing notes/)
 })

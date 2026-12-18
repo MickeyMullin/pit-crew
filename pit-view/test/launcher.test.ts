@@ -6323,8 +6323,10 @@ test('a run records the hash of the report it finished with, and a re-read recor
   try {
     await h.report(106)
     const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
-    const written = await readFile(reportFile, 'utf8')
     const blocked = await settledWith(h, [deniedPost], askedAboutIt())
+    // the report is hashed as it stands once its ## Findings section is rendered from the run's findings list
+    const written = await readFile(reportFile, 'utf8')
+    assert.equal(written, 'Reviewed commit: `x` @ `f00dfac`\n\n## Findings\n\nNo actionable findings.\n\n---\n')
     assert.equal(blocked.reportHash, sha256(written))
     assert.equal(h.cache.getRun(blocked.id)?.reportHash, sha256(written))
     assert.equal(blocked.postAttemptedAt, null)
@@ -6891,5 +6893,63 @@ test('a start time read while a child was reaped with nothing to hear it is disc
     assert.equal(request_.pidStartedAt, null)
   } finally {
     await h.cleanup()
+  }
+})
+
+// a single review's findings are the list in its result.json (section 8 of DESIGN.md, Structured findings)
+
+test('a single review\'s stored report has its Findings section rendered from its list, and prose stating a finding the list leaves out is flagged on the run\'s note as an advisory, changing nothing else', async () => {
+  const h = await harness()
+  try {
+    await h.report(106)
+    const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
+    await writeFile(reportFile, 'Reviewed commit: `x` @ `f00dfac`\n\n## Summary\n\n- **P1**\n  - Retry loop never backs off (src/retry.ts)\n\n## Findings\n\n**[P1] Retry loop never backs off**\n\nAs the review wrote it.\n\n## Notes\n\n**[P2] Data loss on retry**\n\n---\n\n- Merge recommendation: fix before merge\n')
+    const run = await settledWith(h, [], reviewResult())
+    assert.equal(run.status, 'done')
+    assert.equal(run.note, 'advisory: The report\'s prose appears to state a finding its findings list does not hold, which Pit View ignored: "**[P2] Data loss on retry**"')
+    assert.equal((run.result as ReviewResult).verdict, 'changesRequested')
+    const written = await readFile(reportFile, 'utf8')
+    assert.ok(written.includes('## Findings\n\n**[P1] Retry loop never backs off**\n\nThe retry loop sleeps a fixed second, so a failing call is retried at full rate.\n\n## Notes'), written)
+    assert.ok(written.endsWith('---\n\n- Merge recommendation: fix before merge\n'), written)
+    assert.equal(run.reportHash, sha256(written))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a single review with no findings and a do not merge recommendation is a finished review, with no advisory', async () => {
+  const h = await harness()
+  try {
+    await h.report(106)
+    const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
+    await writeFile(reportFile, 'Reviewed commit: `x` @ `f00dfac`\n\n## Summary\n\nNo actionable findings.\n\n## Findings\n\nNo actionable findings.\n\n---\n\n- Merge recommendation: do not merge\n')
+    const run = await settledWith(h, [], reviewResult({ verdict: 'clean', findings: [], posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-1' } }))
+    assert.equal(run.status, 'done')
+    assert.equal(run.note, null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a review-pr result with no findings key fails as noResult, and one whose findings are not data fails as badResult, each for the owner to see', async () => {
+  const h = await harness()
+  try {
+    await h.report(106)
+    const missing = reviewResult()
+    delete missing.findings
+    const run = await settledWith(h, [], missing)
+    assert.equal(run.status, 'failed')
+    assert.match(run.note ?? '', /^noResult: result\.json: findings is missing: a review lists its findings in result\.json, \[\] when it found none/)
+  } finally {
+    await h.cleanup()
+  }
+  const again = await harness()
+  try {
+    await again.report(106)
+    const run = await settledWith(again, [], reviewResult({ findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'] }] }))
+    assert.equal(run.status, 'failed')
+    assert.match(run.note ?? '', /^badResult: its findings are not listed as data: findings\[0\]/)
+  } finally {
+    await again.cleanup()
   }
 })

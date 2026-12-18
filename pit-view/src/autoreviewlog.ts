@@ -3,7 +3,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { QueueReason, Session, Tick, TickSkip, TickState } from './cache.ts'
 import type { Clock, Config } from './config.ts'
-import { doneText } from './launcher.ts'
+import { advisoryPrefix, doneText } from './launcher.ts'
 import type { RunModels } from './models.ts'
 import { iso } from './time.ts'
 
@@ -101,6 +101,9 @@ export const tickEntry = (tick: Pick<Tick, 'id' | 'repo' | 'startedAt'>, outcome
   return { ...base, decision: 'checked', reason: (outcome.queued ?? 0) > 0 ? 'queued' : 'nothingNew' }
 }
 
+// a finished line's note: the Agent cell's words, and after them what the run's advisory note says, each finding the review set aside and prose that appears to state one its list leaves out, so the log shows it too (section 8 of DESIGN.md, Structured findings)
+const withAdvisory = (words: string, note: string | null): string => note?.startsWith(advisoryPrefix) === true ? `${words} · ${note.slice(advisoryPrefix.length)}` : words
+
 // what a scheduled run's or sweep's status says it did, or null for a queued row (the tick writes its queued line) and for anything the owner started
 export const sessionEntry = (kind: 'run' | 'sweep', session: Session & { number?: number, headOid?: string | null, models?: RunModels | null }): NewLogEntry | null => {
   if (session.origin !== 'auto' || session.status === 'queued') return null
@@ -120,9 +123,9 @@ export const sessionEntry = (kind: 'run' | 'sweep', session: Session & { number?
     case 'running':
       return { ...base, model, decision: 'started', reason: session.reason, note: null, at: session.startedAt }
     case 'done':
-      return { ...base, model, decision: 'finished', reason: 'done', note: doneText(session, session.reason === 'selfReview'), at: ended }
+      return { ...base, model, decision: 'finished', reason: 'done', note: withAdvisory(doneText(session, session.reason === 'selfReview'), session.note), at: ended }
     case 'needsInput':
-      return { ...base, model, decision: 'finished', reason: 'needsInput', note: doneText(session, false), at: ended }
+      return { ...base, model, decision: 'finished', reason: 'needsInput', note: withAdvisory(doneText(session, false), session.note), at: ended }
     case 'failed':
       return { ...base, model, decision: 'failed', reason: null, note: session.note, at: ended }
     case 'stopped':
