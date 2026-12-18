@@ -2147,8 +2147,10 @@ export const foldStream = (state: StreamState, line: string, runner?: string): {
 
 export type JudgeInput = {
   stopped: boolean
-  // the process was already gone when the server came back, so nobody saw it exit
+  // the process was already gone when the server came back, so nobody saw it exit, or a restart could never tell whether its live pid was still the run's
   restarted: boolean
+  // why a restarted run with no result.json failed, after serverRestarted in its note; none when its process was simply gone
+  restartDetail?: string
   exit: Exit | null
   // null when result.json does not exist
   parsed: Parsed<RunResultJson> | null
@@ -2197,7 +2199,7 @@ export const judge = (input: JudgeInput): Judgement => {
   }
   // a denied tool call never passes silently, whatever result.json says
   if (input.denials.length > 0) return { status: 'failed', note: `permissionDenied: ${[...new Set(input.denials)].join(', ')}`, result }
-  if (input.parsed === null && input.restarted) return { status: 'failed', note: 'serverRestarted', result: null }
+  if (input.parsed === null && input.restarted) return { status: 'failed', note: input.restartDetail === undefined ? 'serverRestarted' : `serverRestarted: ${input.restartDetail}`, result: null }
   if (input.parsed === null || !input.parsed.ok) {
     const why = input.parsed === null ? 'no result.json' : input.parsed.error
     return { status: 'failed', note: `noResult: ${why}; ${exitText(input.exit)}; last event: ${input.lastEvent ?? 'none'}`, result: null }
@@ -3341,6 +3343,8 @@ type Live = {
   pidStartedAt: string | null
   // the child's exit has been observed, so its pid is free for another process to take
   exited: boolean
+  // how many lookups of the start time of a recovered run's live pid have failed since the restart found it, the restart's own included, while none has yet answered; null once one answers, and for every run a restart proved or that this server launched
+  unproved: number | null
   offsets: { events: number, stream: number }
   // the step slots folded from every events.jsonl line read so far
   steps: StepSlot[]
@@ -3361,6 +3365,9 @@ type Live = {
 
 // who holds a watched run's pid when asked: the run's process, no process of the run's, or a live process that cannot be told apart
 type PidHolder = 'ours' | 'gone' | 'unknown'
+
+// how many times a restart, and then the polls of the run it found, may fail to read the start time of a recovered run's live pid before the run settles as serverRestarted, unwatched and unsignaled (section 8 of DESIGN.md, Launching runs, Is this pid the run's)
+export const unprovedLookups = 30
 
 // a git remote names the repo: https or ssh, with or without .git
 export const remoteNamesRepo = (remotes: string, repo: string): boolean => {
@@ -3542,7 +3549,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       log(`${noun} ${entry.id}: no start time for live pid ${pid}, so whether it is still this ${noun} is unknown`)
       return child ? 'ours' : 'unknown'
     }
-    if (current === entry.pidStartedAt) return 'ours'
+    if (current === entry.pidStartedAt) {
+      if (entry.unproved !== null) log(`${noun} ${entry.id}: pid ${pid} started at the recorded time, so it is still this ${noun}, after ${entry.unproved} failed ${entry.unproved === 1 ? 'lookup' : 'lookups'}`)
+      entry.unproved = null
+      return 'ours'
+    }
     log(`${noun} ${entry.id}: pid ${pid} started at ${current}, not at ${entry.pidStartedAt}, so another process holds it and the ${noun} has exited`)
     return 'gone'
   }
@@ -3857,9 +3868,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return { reportHash: text === null ? null : reportHash(text) }
   }
 
-  const settle = (entry: Live, exit: Exit | null, restarted: boolean): Promise<T | null> => tracked(settleNow(entry, exit, restarted))
+  const settle = (entry: Live, exit: Exit | null, restarted: boolean, restartDetail?: string): Promise<T | null> => tracked(settleNow(entry, exit, restarted, restartDetail))
 
-  const settleNow = async (entry: Live, exit: Exit | null, restarted: boolean): Promise<T | null> => {
+  const settleNow = async (entry: Live, exit: Exit | null, restarted: boolean, restartDetail?: string): Promise<T | null> => {
     if (entry.settling || closed) return null
     entry.settling = true
     clear(entry)
@@ -3906,6 +3917,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const judgement = judge({
       stopped: entry.stopping,
       restarted,
+      ...(restartDetail === undefined ? {} : { restartDetail }),
       exit,
       parsed,
       reportExists,
@@ -4017,7 +4029,15 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     void settle(entry, null, false).catch((error: unknown) => log(`${noun} ${entry.id}: cannot settle: ${messageOf(error)}`))
   }
 
-  // a run is read on every change in its folder and on a timer; one without a child handle (a recovered run) also has its pid's holder checked on that timer, and a lookup that fails only waits for the next tick. A child's own exit settles it, so its pid is not consulted here. A tick under way at the close is waited for and arms no other, since the timer is armed again only while the engine is open, with nothing awaited between that reading and the arming
+  // a recovered run whose live pid never answered a lookup is let go as a restart lets go of a process it cannot find: it settles from its result.json, or as serverRestarted without one, with nothing signaled, and a Stop asked meanwhile, which sent nothing, does not make it stopped
+  const settleUnproved = (entry: Live): void => {
+    const detail = `the start time of live pid ${entry.pid} could not be read in ${entry.unproved} tries after the restart, so whether it is still this ${noun} is unknown; it was sent no signal and is no longer watched`
+    log(`${noun} ${entry.id}: ${detail}`)
+    entry.stopping = false
+    void settle(entry, null, true, detail).catch((error: unknown) => log(`${noun} ${entry.id}: cannot settle: ${messageOf(error)}`))
+  }
+
+  // a run is read on every change in its folder and on a timer; one without a child handle (a recovered run) also has its pid's holder checked on that timer, and a lookup that fails only waits for the next tick, unless no lookup has answered since the restart found the run and the tries have run out. A child's own exit settles it, so its pid is not consulted here. A tick under way at the close is waited for and arms no other, since the timer is armed again only while the engine is open, with nothing awaited between that reading and the arming
   const poll = (entry: Live, ms: number): void => {
     entry.timer = timers.set(() => {
       entry.timer = null
@@ -4026,9 +4046,14 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       entry.child?.ended?.()
       void tracked(pumpOf(entry).then(async () => {
         if (entry.settling || closed) return
-        if (entry.child === null && await pidHolder(entry) === 'gone') {
+        const holder = entry.child === null ? await pidHolder(entry) : 'ours'
+        if (holder === 'gone') {
           settleGone(entry)
-        } else if (!entry.settling && !closed) {
+        } else if (entry.settling || closed) {
+          // settled or handed on while the lookup ran
+        } else if (holder === 'unknown' && entry.unproved !== null && ++entry.unproved >= unprovedLookups) {
+          settleUnproved(entry)
+        } else {
           poll(entry, ms)
         }
       }))
@@ -4047,6 +4072,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       pid: run.pid,
       pidStartedAt: run.pidStartedAt,
       exited: false,
+      unproved: null,
       offsets: { events: 0, stream: 0 },
       steps: emptySteps(),
       reviewed: null,
@@ -4836,16 +4862,27 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const startTimes = new Set([request.pidStartedAt, run.pidStartedAt].filter((value) => typeof value === 'string'))
       const pid = pids.size === 1 ? [...pids][0]! : null
       const startedAt = startTimes.size === 1 ? [...startTimes][0]! : null
-      // a pid alone could have been reused; its start time must match too, so a pid with no start time recorded anywhere is never watched again
-      const same = pid !== null && startedAt !== null && alive(pid) && await procs.startTime(pid).catch(() => null) === startedAt
+      // a pid alone could have been reused; its start time must match too, so a pid with no start time recorded anywhere is never watched again. A live pid whose start time cannot be read proves neither, and is watched while it is asked again at each poll
+      let holder: PidHolder = 'gone'
+      if (pid !== null && startedAt !== null && alive(pid)) {
+        let current: string | null = null
+        try {
+          current = await procs.startTime(pid)
+        } catch (error) {
+          log(`${noun} ${run.id}: cannot read the start time of pid ${pid}: ${messageOf(error)}`)
+        }
+        holder = current === startedAt ? 'ours' : current === null && alive(pid) ? 'unknown' : 'gone'
+        if (current !== null && current !== startedAt) log(`${noun} ${run.id}: pid ${pid} started at ${current}, not at ${startedAt}, so another process holds it and the ${noun} has exited`)
+      }
       if (closed) return
       // a sweep whose rows' reports it may record keeps the models it was launched with, which its result's report digests let it record after a restart too
       const models = store.schema !== null && recordsRowReports(run) ? requestModelsOf(request.models) : null
-      if (same) {
-        log(`${noun} ${run.id}: still running after the restart (pid ${pid}); watching it again`)
+      if (holder !== 'gone') {
+        log(holder === 'ours' ? `${noun} ${run.id}: still running after the restart (pid ${pid}); watching it again` : `${noun} ${run.id}: pid ${pid} is alive after the restart, but its start time cannot be read, so it is watched, holding its slot, and asked again at each poll, up to ${unprovedLookups} tries`)
         watching(run)
-        // the start time just compared, from whichever record kept it
-        watchRun({ ...run, pid, pidStartedAt: startedAt }, dir, null, false, null, recoveredSlot(run), models)
+        // the start time just compared, or to compare, from whichever record kept it
+        const entry = watchRun({ ...run, pid, pidStartedAt: startedAt }, dir, null, false, null, recoveredSlot(run), models)
+        if (holder === 'unknown') entry.unproved = 1
       } else {
         const entry = watchRun({ ...run, pid: null }, dir, null, false, null, recoveredSlot(run), models)
         await settle(entry, null, true)

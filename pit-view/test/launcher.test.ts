@@ -18,7 +18,7 @@ import {
   agentCell, childEnv, currentOffers, claudeInvocation, codexInvocation, codexNote, createLauncher, createReviewLine, defaultRun, descendantGroups, doneText, emptyStream, gitConfigEnv,
   emptySteps, fixOfferOf, foldStream, foldSteps, isHttpUrl, isTandemRun, judge, LaunchError, notOffered, parsePs, parseResult, parseStepEvent, procsFrom, remoteNamesRepo,
   modelLabels, noteKind, requestText, reviewFits, runners, runView, shellPath, startOptions, stepsOf, systemFs, updateRequest,
-  codexSandboxArgs,
+  codexSandboxArgs, unprovedLookups,
 } from '../src/launcher.ts'
 import type { Launcher, LaunchSpec, ReviewResult, RunResultJson, StartRequest, StepEvent } from '../src/launcher.ts'
 import { createPoller } from '../src/poller.ts'
@@ -1339,6 +1339,134 @@ test('a recovered run whose start time matches, or cannot be read for its live p
     await h.cleanup()
   }
 })
+
+// a restart whose own lookup of a live pid's start time fails: the run is watched while it is asked again, not settled as if another process held the pid
+const unprovedRun = async (h: Harness, failure: 'rejects' | 'empty') => {
+  const run = await h.launcher.start(request())
+  const child = h.launch.children.at(-1)!
+  h.launcher.close()
+  h.launch.startTimeFailure = failure
+  const launcher = h.make()
+  h.watched.length = 0
+  await launcher.recover()
+  return { run, child, pid: child.pid, launcher }
+}
+
+const failureText = (failure: 'rejects' | 'empty'): string => failure === 'rejects' ? 'rejects' : 'gives nothing for its live pid'
+
+for (const failure of ['rejects', 'empty'] as const) {
+  test(`a restart whose start time lookup ${failureText(failure)} watches the run again, holding its slot, and proves it once a later poll's lookup answers`, async () => {
+    const h = await harness({ config: { maxConcurrentReviews: 1 } })
+    const { run, child, pid, launcher } = await unprovedRun(h, failure)
+    try {
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      assert.deepEqual(h.watched, [run.id])
+      // its slot is held, so the next review waits
+      const queued = await launcher.start(request(113, { label: 'Review' }))
+      assert.equal(queued.status, 'queued')
+      for (let poll = 0; poll < 3; poll++) {
+        h.time.advance(10 * second)
+        await quiet()
+      }
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      assert.equal(h.cache.getRun(queued.id)?.status, 'queued')
+      // the lookup answers again with the recorded start time, and the run, proved, is watched past the bound
+      h.launch.startTimeFailure = null
+      h.time.advance(10 * second)
+      await quiet()
+      h.launch.startTimeFailure = failure
+      for (let poll = 0; poll < unprovedLookups + 2; poll++) {
+        h.time.advance(10 * second)
+        await quiet()
+      }
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      assert.deepEqual(h.launch.kills, [])
+      // its process ends, and it settles from its result.json, freeing its slot
+      h.launch.startTimeFailure = null
+      await h.report(106)
+      await child.result(reviewResult())
+      h.launch.alive.delete(pid)
+      const settled = launcher.settled(run.id)
+      h.time.advance(10 * second)
+      assert.equal((await within(settled)).status, 'done')
+      await waitFor(() => h.cache.getRun(queued.id)?.status === 'running')
+    } finally {
+      launcher.close()
+      await h.cleanup()
+    }
+  })
+
+  test(`a restart whose start time lookup ${failureText(failure)} settles the run as gone once a later lookup finds another start time or no process`, async () => {
+    for (const ending of ['replaced', 'exited'] as const) {
+      const h = await harness()
+      const { run, pid, launcher } = await unprovedRun(h, failure)
+      try {
+        h.time.advance(10 * second)
+        await quiet()
+        assert.equal(h.cache.getRun(run.id)?.status, 'running', ending)
+        h.launch.startTimeFailure = null
+        if (ending === 'replaced') h.launch.startTimes.set(pid, 'a replacement')
+        else h.launch.alive.delete(pid)
+        const settled = launcher.settled(run.id)
+        h.time.advance(10 * second)
+        assert.deepEqual([(await within(settled)).status, noteKind(h.cache.getRun(run.id)?.note ?? null)], ['failed', 'noResult'], ending)
+        assert.deepEqual(h.launch.kills, [], ending)
+      } finally {
+        launcher.close()
+        await h.cleanup()
+      }
+    }
+  })
+
+  test(`a restart whose start time lookup ${failureText(failure)} at every try settles the run as serverRestarted after ${unprovedLookups} tries, unsignaled, and frees its slot`, async () => {
+    const h = await harness({ config: { maxConcurrentReviews: 1 } })
+    const { run, pid, launcher } = await unprovedRun(h, failure)
+    try {
+      const queued = await launcher.start(request(113, { label: 'Review' }))
+      assert.equal(queued.status, 'queued')
+      // the restart's lookup was the first try, so the polls make the rest
+      for (let poll = 1; poll < unprovedLookups - 1; poll++) {
+        h.time.advance(10 * second)
+        await quiet()
+      }
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      const settled = launcher.settled(run.id)
+      h.time.advance(10 * second)
+      const final = await within(settled)
+      assert.equal(final.status, 'failed')
+      assert.match(final.note ?? '', new RegExp(`^serverRestarted: the start time of live pid ${pid} could not be read in ${unprovedLookups} tries after the restart`))
+      assert.deepEqual(h.launch.kills, [])
+      assert.ok(h.launch.alive.has(pid), 'the process is never signaled')
+      await waitFor(() => h.cache.getRun(queued.id)?.status === 'running')
+    } finally {
+      launcher.close()
+      await h.cleanup()
+    }
+  })
+
+  test(`Stop on a run whose restart lookup ${failureText(failure)} signals nothing, and a run never proved settles as serverRestarted, not stopped`, async () => {
+    const h = await harness()
+    const { run, pid, launcher } = await unprovedRun(h, failure)
+    try {
+      const settled = launcher.settled(run.id)
+      assert.equal(launcher.stop(run.id).status, 'running')
+      for (let poll = 1; poll < unprovedLookups - 1; poll++) {
+        h.time.advance(10 * second)
+        await quiet()
+      }
+      assert.deepEqual(h.launch.kills, [])
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      h.time.advance(10 * second)
+      const final = await within(settled)
+      assert.deepEqual([final.status, noteKind(final.note)], ['failed', 'serverRestarted'])
+      assert.deepEqual(h.launch.kills, [])
+      assert.ok(h.launch.alive.has(pid))
+    } finally {
+      launcher.close()
+      await h.cleanup()
+    }
+  })
+}
 
 test('a poll whose lookup finds no process because the process has just gone reads it as exited, not as a failed lookup', async () => {
   const h = await harness()
