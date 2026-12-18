@@ -144,58 +144,98 @@ test('GET /api/decisions answers the settings in effect and the log the conducto
   }
 })
 
-// the end-of-run point: the launcher's judge is the existing check
+// the end-of-run point: the Haiku check is the existing check, run beside the model in shadow and on low confidence with shadow off
 
 const question = 'Two fixes are possible here. Should I keep the old timeout or use the new setting? I will wait for your answer.'
 
-test('end of run, no decision model: a run is judged from its result alone, and nothing is asked or recorded', async () => {
+test('end of run, no decision model: a run is judged from its result alone, and neither the decision model nor Haiku runs', async () => {
   const api = decisionsApi({ type: 'noul', noul: 0.99 })
-  const h = await setup({}, api.fetchFn)
+  const claude = claudeStub('yes: it asks a question\n')
+  const h = await setup({}, api.fetchFn, claude.runner)
   try {
     assert.deepEqual(await h.finishReview(question), { status: 'done', question: null })
     assert.equal(api.sent.length, 0)
+    assert.equal(claude.calls.length, 0)
     assert.deepEqual(await h.log(), [])
   } finally {
     await h.cleanup()
   }
 })
 
-test('end of run, shadow: the run settles on its result, and the decision model\'s reading of its last output is recorded beside it', async () => {
+test('end of run, shadow: both the decision model and Haiku answer, Haiku\'s answer is used, and disagreements against Haiku are logged', async () => {
+  // decision model says asking, Haiku says finished: stays done, disagreement logged against Haiku
   const api = decisionsApi({ type: 'noul', noul: 0.97 })
-  const h = await setup({ models: { decision: 'invented/decider' } }, api.fetchFn)
+  const haikuFinished = claudeStub('no: it finished its work\n')
+  const h = await setup({ models: { decision: 'invented/decider' } }, api.fetchFn, haikuFinished.runner)
   try {
     assert.deepEqual(await h.finishReview(question), { status: 'done', question: null })
     assert.equal(api.sent.length, 1)
+    assert.equal(haikuFinished.calls.length, 1)
     assert.equal(api.sent[0]?.headers.authorization, `Bearer ${key}`)
     assert.equal(api.sent[0]?.body.model, 'invented/decider')
     assert.match(String(api.sent[0]?.body.state), /Should I keep the old timeout/)
     assert.equal(JSON.stringify(api.sent[0]?.body).includes(key), false)
+    const args = haikuFinished.calls[0] ?? []
+    assert.deepEqual(args.slice(0, 7), ['-p', '--model', 'haiku', '--permission-mode', 'plan', '--output-format', 'text'])
+    assert.match(args[7] ?? '', /Should I keep the old timeout/)
     const [entry] = await h.log()
     assert.deepEqual([entry?.point, entry?.mode, entry?.modelAnswer, entry?.existingAnswer, entry?.used, entry?.agreed], ['endOfRun', 'shadow', 'asking', 'finished', 'existing', false])
     assert.match(String(entry?.subject), /^octo-example\/orbit#106 review-pr run \d+$/)
   } finally {
     await h.cleanup()
   }
+  // decision model says finished, Haiku says asking: Haiku's answer is used (not result.json's done), and disagreement against Haiku is logged
+  const apiFinished = decisionsApi({ type: 'noul', noul: 0.05 })
+  const haikuAsking = claudeStub('yes: it waits for an answer\n')
+  const s = await setup({ models: { decision: 'invented/decider' } }, apiFinished.fetchFn, haikuAsking.runner)
+  try {
+    const run = await s.finishReview(question)
+    assert.equal(run.status, 'needsInput')
+    assert.match(String(run.question), /^The end-of-run check read the end of this session as a question for you/)
+    assert.equal(haikuAsking.calls.length, 1)
+    const [entry] = await s.log()
+    assert.deepEqual([entry?.point, entry?.mode, entry?.modelAnswer, entry?.existingAnswer, entry?.used, entry?.agreed], ['endOfRun', 'shadow', 'finished', 'asking', 'existing', false])
+  } finally {
+    await s.cleanup()
+  }
 })
 
-test('end of run, shadow off: a confident reading of a question makes a done run wait for an answer, and an unconfident one leaves it done', async () => {
+test('end of run, shadow off: a confident model answer skips Haiku, and an unconfident one falls through to Haiku', async () => {
   const sure = decisionsApi({ type: 'noul', noul: 0.95 })
-  const h = await setup({ models: { decision: 'invented/decider' }, decision: { shadow: false } }, sure.fetchFn)
+  const unused = claudeStub('no: finished\n')
+  const h = await setup({ models: { decision: 'invented/decider' }, decision: { shadow: false } }, sure.fetchFn, unused.runner)
   try {
     const run = await h.finishReview(question)
     assert.equal(run.status, 'needsInput')
     assert.match(String(run.question), /^The decision model read the end of this session as a question for you \(confidence 0\.95\)/)
+    assert.equal(unused.calls.length, 0)
     assert.equal((await h.log())[0]?.used, 'model')
   } finally {
     await h.cleanup()
   }
   const unsure = decisionsApi({ type: 'noul', noul: 0.6 })
-  const u = await setup({ models: { decision: 'invented/decider' }, decision: { shadow: false } }, unsure.fetchFn)
+  const haikuAsking = claudeStub('yes: waiting for the owner\n')
+  const u = await setup({ models: { decision: 'invented/decider' }, decision: { shadow: false } }, unsure.fetchFn, haikuAsking.runner)
   try {
-    assert.deepEqual(await u.finishReview(question), { status: 'done', question: null })
-    assert.equal((await u.log())[0]?.used, 'existing')
+    const run = await u.finishReview(question)
+    assert.equal(run.status, 'needsInput')
+    assert.match(String(run.question), /^The end-of-run check read the end of this session as a question for you/)
+    assert.equal(haikuAsking.calls.length, 1)
+    const [entry] = await u.log()
+    assert.deepEqual([entry?.modelAnswer, entry?.existingAnswer, entry?.used, entry?.agreed], ['asking', 'asking', 'existing', true])
   } finally {
     await u.cleanup()
+  }
+  // a Haiku fallback that fails leaves result.json's judgement standing
+  const failing = claudeStub('', 1)
+  const f = await setup({ models: { decision: 'invented/decider' }, decision: { shadow: false } }, unsure.fetchFn, failing.runner)
+  try {
+    assert.deepEqual(await f.finishReview(question), { status: 'done', question: null })
+    assert.equal(failing.calls.length, 1)
+    const [entry] = await f.log()
+    assert.deepEqual([entry?.existingAnswer, entry?.used, entry?.agreed], [null, 'existing', null])
+  } finally {
+    await f.cleanup()
   }
 })
 

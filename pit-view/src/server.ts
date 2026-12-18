@@ -145,7 +145,7 @@ export type ServerOptions = {
   extraRoutes?: readonly ExtraRoute[]
   // what the decision model's requests go through (section 18 of DESIGN.md); the global fetch when left out, which only a test replaces
   decisionFetch?: typeof fetch
-  // the claude command the existing check of build sizing and a PR link runs through (src/decisioncheck.ts); the real claude when left out, which only a test replaces
+  // the claude command the existing Haiku check of end-of-run, build sizing, and PR link decisions runs through (src/decisioncheck.ts); the real claude when left out, which only a test replaces
   checkRunner?: Runner
 }
 
@@ -624,6 +624,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const openRouterKeyFile = join(dirname(options.configPath), openRouterFileName)
   // the decision model's gate (section 18 of DESIGN.md), as the settings stand at each call: the launchers ask it at a run's end, and POST /api/decisions/{point} asks it for a caller
   const decider = storeDecider({ settings: () => decisionSettingsOf(effective()), keyFile: openRouterKeyFile, db: () => workStore?.db ?? null, fetch: options.decisionFetch ?? fetch, clock, log })
+  const decisionCheck = haikuCheck(options.checkRunner ?? commandRunner('claude'))
   const launcher = createLauncher({
     cache,
     posts,
@@ -641,6 +642,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     env: options.launch.env,
     openRouterKeyFile,
     decide: decider,
+    decisionCheck,
     ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     ...(options.launch.sessionFiles === undefined ? {} : { sessionFile: options.launch.sessionFiles(() => effective().agent.hermesProfile ?? defaultHermesProfile) }),
     hermes: readHermes,
@@ -691,6 +693,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     env: options.launch.env,
     openRouterKeyFile,
     decide: decider,
+    decisionCheck,
     ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     newSessionId: options.launch.newSessionId,
     onWatch: (sweep) => sweeps.set(sweep),
@@ -1488,7 +1491,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     signInCallback: (req, res, url) => finishSignIn(req, res, url),
     signOut: (req, res) => signOut(req, res),
     ...intakeHandlers({ intake: () => intake, readJson, json }),
-    ...decisionHandlers({ db: () => workStore?.db ?? null, settings: () => decisionSettingsOf(effective()), decider, check: haikuCheck(options.checkRunner ?? commandRunner('claude')), readJson, json }),
+    ...decisionHandlers({ db: () => workStore?.db ?? null, settings: () => decisionSettingsOf(effective()), decider, check: decisionCheck, readJson, json }),
   }
   const extraHandlers = new Map((options.extraRoutes ?? []).map((route) => [route.entry.id, route.handle]))
   const handlerOf = (entry: RouteEntry): Handler => (handlers as Record<string, Handler>)[entry.id] ?? extraHandlers.get(entry.id) ?? (() => {

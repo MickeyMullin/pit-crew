@@ -1,5 +1,5 @@
 // src/decisioncheck.ts
-// the existing check of the build sizing and PR link decision points (section 18 of DESIGN.md): the Haiku check #1109 defines for a stall, put the point's own typed question instead. A read-only Claude run on Haiku answers one line whose first word is one of the question's choices. The gate runs it only when it is needed: always while no decision model is set, beside the model in shadow, and with shadow off only when the model's answer is below the confidence
+// the existing check of the end-of-run, build sizing, and PR link decision points (section 18 of DESIGN.md): the Haiku check #1109 defines for a stall, put the point's own typed question instead. A read-only Claude run on Haiku answers one line whose first word is one of the question's choices. The gate runs it only when it is needed: beside the model in shadow, with shadow off only when the model's answer is below the confidence or errors, and for build sizing and PR links when no decision model is set
 import type { Runner } from './github.ts'
 import type { PointQuestion } from './decisions.ts'
 import { statusCheckModel } from './tandem.ts'

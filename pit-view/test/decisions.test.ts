@@ -312,28 +312,54 @@ test('the conductor builds no gate for a plan without a decision model, and one 
   }
 })
 
-// the end-of-run point's wrapper around the judge
+// the end-of-run point's wrapper around the judge and the Haiku check
 
-test('the end-of-run point asks only about a run judged done or needsInput from a result, and a used answer that differs judges the result again on the model\'s reading', async () => {
+test('the end-of-run point asks only about a run judged done or needsInput from a result, uses Haiku in shadow and on low confidence, and rejudges only when the chosen reading differs', async () => {
   const result = { schema: 'pit-crew/review-result@1', command: 'review-pr', status: 'needsInput', question: 'Which base should this go to?' } as unknown as RunResultJson
   const waiting: Judgement = { status: 'needsInput', note: null, result }
   assert.equal(asksEndOfRun(waiting), true)
   assert.equal(asksEndOfRun({ status: 'failed', note: 'noResult', result: null }), false)
   assert.equal(asksEndOfRun({ status: 'failed', note: 'boom', result }), false)
   assert.equal(asksEndOfRun({ status: 'done', note: null, result: null }), false)
-  const live = (answer: AskResult) => makeDecider({ settings: { model: 'invented/decider', confidence: 0.85, shadow: false }, ask: async () => answer, record: () => {}, clock })
+  const records: DecisionRecord[] = []
+  const gate = (shadow: boolean, answer: AskResult) => makeDecider({ settings: { model: 'invented/decider', confidence: 0.85, shadow }, ask: async () => answer, record: (one) => { records.push(one) }, clock })
   const rejudged: RunResultJson[] = []
   const rejudge = (value: RunResultJson): Judgement => {
     rejudged.push(value)
     return { status: value.status === 'done' ? 'done' : 'needsInput', note: null, result: value }
   }
-  const finished = await decideEndOfRun({ decide: live({ ok: true, answer: 'finished', confidence: 0.9 }), subject: 'octo-example/orbit#7 review-pr run 3', tail: '', judgement: waiting, rejudge })
+  // live + confident: model answer is used and Haiku check never runs
+  let checkCalls = 0
+  const countingCheck = (answer: string | null) => async () => {
+    checkCalls += 1
+    return answer
+  }
+  const finished = await decideEndOfRun({ decide: gate(false, { ok: true, answer: 'finished', confidence: 0.9 }), check: countingCheck('asking'), subject: 'octo-example/orbit#7 review-pr run 3', tail: '', judgement: waiting, rejudge })
   assert.equal(finished.status, 'done')
+  assert.equal(checkCalls, 0)
   assert.deepEqual([rejudged[0]?.status, rejudged[0]?.question], ['done', null])
   // an answer that agrees with the judge leaves the judgement as it was, unjudged again
-  const same = await decideEndOfRun({ decide: live({ ok: true, answer: 'asking', confidence: 0.9 }), subject: 'x', tail: 'tail', judgement: waiting, rejudge })
+  const same = await decideEndOfRun({ decide: gate(false, { ok: true, answer: 'asking', confidence: 0.9 }), check: countingCheck('finished'), subject: 'x', tail: 'tail', judgement: waiting, rejudge })
   assert.equal(same, waiting)
+  assert.equal(checkCalls, 0)
   assert.equal(rejudged.length, 1)
+  // live + low confidence: falls through to Haiku check, whose answer is used and recorded
+  const doneResult = { schema: 'pit-crew/review-result@1', command: 'review-pr', status: 'done', question: null } as unknown as RunResultJson
+  const doneJudgement: Judgement = { status: 'done', note: null, result: doneResult }
+  const fellThrough = await decideEndOfRun({ decide: gate(false, { ok: true, answer: 'finished', confidence: 0.55 }), check: countingCheck('asking'), subject: 'octo-example/orbit#7 review-pr run 4', tail: 'Should I proceed?', judgement: doneJudgement, rejudge })
+  assert.equal(checkCalls, 1)
+  assert.equal(fellThrough.status, 'needsInput')
+  assert.match(String(fellThrough.result?.question), /^The end-of-run check read the end of this session as a question for you/)
+  assert.deepEqual([records.at(-1)?.existingAnswer, records.at(-1)?.used, records.at(-1)?.agreed], ['asking', 'existing', false])
+  // shadow: both answer, Haiku's answer is used and compared against the model (not result.json)
+  const shadowed = await decideEndOfRun({ decide: gate(true, { ok: true, answer: 'finished', confidence: 0.96 }), check: countingCheck('asking'), subject: 'octo-example/orbit#7 review-pr run 5', tail: 'Should I proceed?', judgement: doneJudgement, rejudge })
+  assert.equal(checkCalls, 2)
+  assert.equal(shadowed.status, 'needsInput')
+  assert.deepEqual([records.at(-1)?.modelAnswer, records.at(-1)?.existingAnswer, records.at(-1)?.used, records.at(-1)?.agreed], ['finished', 'asking', 'existing', false])
+  // Haiku returning null leaves the original judgement standing
+  const noAnswer = await decideEndOfRun({ decide: gate(true, { ok: true, answer: 'asking', confidence: 0.96 }), check: countingCheck(null), subject: 'octo-example/orbit#7 review-pr run 6', tail: 'tail', judgement: doneJudgement, rejudge })
+  assert.equal(noAnswer, doneJudgement)
+  assert.deepEqual([records.at(-1)?.existingAnswer, records.at(-1)?.agreed], [null, null])
 })
 
 // the Haiku check, the existing check of build sizing and a PR link
