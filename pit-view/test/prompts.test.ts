@@ -532,13 +532,14 @@ test('a degraded report says so in its summary, and the record has every finding
   assert.match(prompt, /A merge into a finding of lower priority lowers the merged finding, and needs a refutation as a rerank does\./)
   assert.match(prompt, /A P1 or P2 dropped with a reason that argues severity \("covered by", "the weekly sweep", "low risk", "unlikely", "out of scope", "not important", or "minor"\) is refused/)
   assert.match(prompt, /The record never reaches GitHub\.\*\* Nothing of it, no reason, no file and line, no disposition, no reviewer label, and no heading or table of it, appears in the report, in its words or in yours\./)
-  assert.match(prompt, /cites a refutation's file and line beside a disposition word \(kept, merged, dropped, or reranked\), names a reviewer by its label, or holds the record's heading or table is not posted\./)
+  assert.match(prompt, /holds the record's schema string \(`pit-view\/consolidation@1`\) or names a reviewer by its label is not posted automatically\./)
+  assert.match(prompt, /Leave out any "Not posted" closing line/)
 })
 
-test('no file a part writes names a model, a runner, or the review mode', async () => {
+test('no file a part writes names a model, an agent, a runner, or a provider, or carries AI attribution', async () => {
   const prompt = await read(conductorFile)
-  assert.match(prompt, /Nothing you write names a model, an agent, a runner, a provider, or a review mode\./)
-  assert.match(prompt, /no "tandem", "conductor", "consolidator", or "degraded", and no count of reviewers/)
+  assert.match(prompt, /Nothing you write names a model, an agent, a runner, or a provider, or carries AI attribution\./)
+  assert.match(prompt, /no agent, vendor, or model names, no AI-credit phrases, and no count of reviewers/)
 })
 
 test('the post part posts only the file Pit View checked, only on the pinned head, and reviews nothing', async () => {

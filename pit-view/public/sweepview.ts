@@ -347,23 +347,38 @@ export const shownSweep = (items: readonly SweepView[], id: number | null): Swee
 
 // ---- the links from a PR to its sweep ----
 
-// the sweep a PR belongs to, derived from the sweeps' rows and not stored: the newest done sweep of the repository whose rows name this PR at this head. A PR that moved on since belongs to none. The row's head is a full SHA and the PR row's a short one (or the same): either may prefix the other
-export type SweepLink = { sweepId: number, number: number, when: string, name: string, tip: string }
+// the sweep a PR belongs to, derived from the sweeps' rows and not stored: the newest settled sweep of the repository (done, failed, stopped, or waiting for an answer) whose rows name this PR at this head, whatever its outcome. A queued or running sweep never links, and a PR that moved on since belongs to none. The row's head is a full SHA and the PR row's a short one (or the same): either may prefix the other. A sweep that did not finish says how it ended in the link's names and in the drawer's sentence
+export type SweepLink = { sweepId: number, number: number, when: string, name: string, tip: string, ending: string | null, text: string }
+
+const linkedStatuses: ReadonlySet<SweepView['status']> = new Set(['done', 'failed', 'stopped', 'needsInput'])
+
+// how a settled sweep that did not finish ended, as the end of "the Dependabot sweep of <date>, which ..."; null for a finished one
+export const sweepEnding = (status: SweepView['status']): string | null =>
+  status === 'failed' ? 'failed before it finished'
+    : status === 'stopped' ? 'was stopped before it finished'
+      : status === 'needsInput' ? 'is waiting for your answer and has not finished'
+        : null
 
 export const sweepLinkFor = (items: readonly SweepView[], number: number, headOid: string, timeZone?: string): SweepLink | null => {
   if (headOid === '') return null
   for (const sweep of [...items].sort((a, b) => b.id - a.id)) {
-    if (sweep.status !== 'done' || sweep.result === null) continue
+    if (!linkedStatuses.has(sweep.status) || sweep.result === null) continue
     const row = sweep.result.rows.find((candidate) => candidate.number === number)
     if (row === undefined || row.head === '') continue
     if (!row.head.startsWith(headOid) && !headOid.startsWith(row.head)) continue
     const when = sweepWhen(sweep, timeZone)
+    const ending = sweepEnding(sweep.status)
+    const which = ending === null ? '' : `, which ${ending}`
     return {
       sweepId: sweep.id,
       number,
       when,
-      name: `Open #${number} in the Dependabot sweep of ${when}`,
-      tip: `Dependabot sweep of ${when}`,
+      name: `Open #${number} in the Dependabot sweep of ${when}${which}`,
+      tip: `Dependabot sweep of ${when}${which}`,
+      ending,
+      text: ending === null
+        ? `#${number} was reviewed in the Dependabot sweep of ${when}, which has its own report beside this one.`
+        : `#${number} was reviewed in the Dependabot sweep of ${when}, which ${ending}. The sweep has its own report beside this one.`,
     }
   }
   return null

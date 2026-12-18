@@ -1128,10 +1128,21 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       const parts = result.facts.map((fact) => h('div', { class: 'drawer-fact' },
         h('dt', {}, fact.label),
         h('dd', {}, fact.href === null ? fact.value : h('a', { ...newTab, href: fact.href }, fact.value))))
-      const fix = result.fix
+      // a Fix CI run's block is a Fix session's, with its failing checks in place of the requests and the lines only it has
+      const ci = result.fixCi
+      const fix = result.fix ?? ci
       if (fix !== null) {
-        parts.push(h('div', { class: 'drawer-fact' }, h('dt', {}, 'Requests'), h('dd', {}, fix.requests)))
+        parts.push(h('div', { class: 'drawer-fact' }, h('dt', {}, ci === null ? 'Requests' : 'Failing checks'), h('dd', {}, fix.requests)))
         if (fix.outcomes !== null) parts.push(h('div', { class: 'drawer-fact' }, h('dt', {}, 'Outcome'), h('dd', {}, fix.outcomes)))
+        if (ci?.addressed != null) parts.push(h('div', { class: 'drawer-fact' }, h('dt', {}, 'Fixed'), h('dd', {}, ci.addressed)))
+        if (ci != null && ci.flaky.length > 0) {
+          parts.push(h('div', { class: 'drawer-fact', 'data-fix-ci': 'flaky' }, h('dt', {}, 'Flaky or infrastructure, not re-run'), h('dd', {},
+            h('ul', { class: 'drawer-checks' }, ci.flaky.map((line) => h('li', {}, line))))))
+        }
+        if (ci != null && ci.tooling.length > 0) {
+          parts.push(h('div', { class: 'drawer-fact', 'data-fix-ci': 'tooling' }, h('dt', {}, 'Tooling fixes needed'), h('dd', {},
+            h('ul', { class: 'drawer-checks' }, ci.tooling.map((line) => h('li', {}, line))))))
+        }
         if (fix.checks.length > 0) {
           parts.push(h('div', { class: 'drawer-fact' }, h('dt', {}, 'Checks'), h('dd', {},
             h('ul', { class: 'drawer-checks' }, fix.checks.map((check) => h('li', {},
@@ -1166,6 +1177,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           h('ul', { class: 'drawer-commits' }, fix.pushed.commits.map((commit) => h('li', {},
             h('code', { class: 'mono drawer-commit-sha' }, commit.sha), ' ', h('span', {}, commit.subject))))),
         parts.length === 0 ? null : h('dl', { class: 'drawer-facts' }, parts),
+        ci?.stale == null ? null : h('p', { class: 'drawer-note', 'data-fix-ci': 'stale' }, ci.stale),
         fix?.worktree == null ? null : h('p', { class: 'drawer-notice' }, fix.worktree),
         fix?.report == null ? null : reportButton(fix.report.name, fix.report.openName, 'Open report'),
         result.report === null ? null : reportButton(result.report.name, result.report.openName, 'Open report'),
@@ -1201,7 +1213,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         ' Open the sweep')
       open.addEventListener('click', () => options.openSweep(link))
       return section('sweep', 'Dependabot sweep',
-        h('p', {}, `#${link.number} was reviewed in the ${link.tip.charAt(0).toLowerCase()}${link.tip.slice(1)}, which has its own report beside this one.`),
+        h('p', {}, link.text),
         open)
     },
   })

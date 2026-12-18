@@ -80,7 +80,9 @@ export const childSpawner = (spawn: Spawn, fs: TandemFs, signal: (pid: number, n
     exited,
     pid,
     alive: () => {
-      const left = !ended || (pid !== null && alive(pid))
+      // a child whose exit no listener heard is read for it here, so its end counts as one observed
+      const reaped = spawned.ended?.() === true
+      const left = (!ended && !reaped) || (pid !== null && alive(pid))
       if (!left && pid !== null) live.delete(pid)
       return left
     },

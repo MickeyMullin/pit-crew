@@ -47,7 +47,7 @@ import type { Patch, Poller, Timers } from './poller.ts'
 import { listPrReports, readReport, ReportReadError } from './reports.ts'
 import { createReportSweeper, openReportStore } from './reportstore.ts'
 import { readReleaseLog, readRunningRelease, releaseLogName } from './releaselog.ts'
-import type { IngestContext, ReportStore } from './reportstore.ts'
+import type { IngestContext, ReportKind, ReportStore } from './reportstore.ts'
 import type { ReportReadErrorCode } from './reports.ts'
 import { clearCookie, createSignIn, githubEndpoints, loopbackNames, openLoopback, sessionCookieName, stateCookieName } from './signin.ts'
 import type { OAuthEndpoints } from './signin.ts'
@@ -364,6 +364,9 @@ const reportStatus: Readonly<Record<ReportReadErrorCode, number>> = {
   notFound: 404,
   tooLarge: 413,
 }
+
+// the kinds GET /api/prs/{number}/reports/latest may be asked for; without one it answers a review or a self-review, never a fix report
+const latestKinds: readonly ReportKind[] = ['review', 'self', 'fix']
 
 const flag = (value: string | null, fallback: boolean): boolean => {
   if (value === null) return fallback
@@ -880,7 +883,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // a start from the drawer (section 8 of DESIGN.md): the row's default run, the same review in tandem, a review of its stack, or a relevancy check or a fix session on the viewer's own PR, with the configured runner or the one asked for
   const startRun = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
     const number = prNumber(raw)
-    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "standingInstructions": "the standing instructions the confirmation showed", "extraInstructions": "special instructions", "jump": true | false, "freshSession": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" }, "retryOf": 12 }'
+    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix" | "fixCi", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "standingInstructions": "the standing instructions the confirmation showed", "extraInstructions": "special instructions", "jump": true | false, "freshSession": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" }, "retryOf": 12 }'
     const length = Number(req.headers['content-length'] ?? 0)
     const body = length > 0 || req.headers['transfer-encoding'] !== undefined ? await readJson(req) : {}
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, usage)
@@ -891,7 +894,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (confirmed !== undefined && typeof confirmed !== 'string') throw new HttpError(400, 'viewer must be a string')
     if (asked !== undefined && !askableRunners.includes(asked as RunRunner)) throw new HttpError(400, 'runner must be claude, codex, hermes, or agy')
     if (askedModel !== undefined && typeof askedModel !== 'string') throw new HttpError(400, 'model must be a registry id, a string')
-    if (askedKind !== undefined && !startKinds.includes(askedKind as StartKind)) throw new HttpError(400, 'kind must be default, tandem, stack, relevancy, or fix')
+    if (askedKind !== undefined && !startKinds.includes(askedKind as StartKind)) throw new HttpError(400, 'kind must be default, tandem, stack, relevancy, fix, or fixCi')
     if (checkComments !== undefined && typeof checkComments !== 'boolean') throw new HttpError(400, 'checkComments must be true or false')
     if (jump !== undefined && typeof jump !== 'boolean') throw new HttpError(400, 'jump must be true or false')
     // Retry on a degraded review in tandem's failed reviewer names the run it retries, and is a review in tandem
@@ -904,6 +907,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (boxProblem !== null) throw new HttpError(400, `extraInstructions ${boxProblem}`)
     const handed = fixPromptOf(fixPrompt)
     if (askedKind === 'fix' && (asked === 'codex' || isRegistryRunner(asked))) throw new HttpError(400, 'Fix session runs with Claude only; send runner claude or leave it out')
+    if (askedKind === 'fixCi' && (asked === 'codex' || isRegistryRunner(asked))) throw new HttpError(400, 'Fix CI runs with Claude only; send runner claude or leave it out')
     const config = effective()
     // the repository the viewer confirmed must still be the one in effect: a run posts or pushes on GitHub, and a PR number means another PR in another repository
     if (confirmedRepo !== config.repo) throw new HttpError(409, `the repository is now ${config.repo}, not ${confirmedRepo}; the confirmation was for ${confirmedRepo}, so nothing was started`)
@@ -959,9 +963,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         launchFailure(error)
       }
     }
-    // a fix start without a runner is Claude's, whatever the configured default is. A review in tandem's row runs on its consolidator's runner, so its resume command opens the consolidator's session, and its choice carries the first reviewer's runner
+    // a fix or CI fix start without a runner is Claude's, whatever the configured default is. A review in tandem's row runs on its consolidator's runner, so its resume command opens the consolidator's session, and its choice carries the first reviewer's runner
     const consolidator = tandem ? resolveModels(config.models).slots.consolidator : null
-    const runner = consolidator?.runner ?? choice?.runner ?? asked as RunRunner | undefined ?? (kind === 'fix' ? 'claude' : undefined)
+    const runner = consolidator?.runner ?? choice?.runner ?? asked as RunRunner | undefined ?? (kind === 'fix' || kind === 'fixCi' ? 'claude' : undefined)
     // a slot start names its hermes or agy model by registry id, as every hermes or agy start does, and passes a Claude or Codex model through its choice; a review in tandem names every model in its choice and its slots
     const model = tandem ? undefined : choice === null ? askedModel as string | undefined : isRegistryRunner(choice.runner) ? choice.id ?? undefined : undefined
     try {
@@ -1047,6 +1051,42 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   const listReportsFor = async (res: ServerResponse, raw: string): Promise<void> => {
     json(res, 200, await listPrReports(reportsFolder(), prNumber(raw)))
+  }
+
+  // a PR's latest stored report, for an agent that fixes its findings (section 3 of DESIGN.md, HTTP API): the PR's files in the reports folder are imported first, the same import a refresh cycle makes, so a report written a moment ago is found; when that import fails or is not whole (a folder that cannot be listed, a file of the PR that cannot be read or is too large), the answer is the table's, and importProblem says why. Nothing else is written, and GitHub is never asked
+  const serveLatestReport = async (res: ServerResponse, url: URL, raw: string): Promise<void> => {
+    const number = prNumber(raw)
+    const asked = url.searchParams.getAll('kind')
+    if (asked.length > 1 || (asked.length === 1 && !latestKinds.includes(asked[0] as ReportKind))) throw new HttpError(400, 'kind must be review, self, or fix, given once')
+    const kinds: readonly ReportKind[] = asked.length === 1 ? [asked[0] as ReportKind] : ['review', 'self']
+    const { repo } = effective()
+    let importProblem: string | null = null
+    try {
+      const { problems } = await reports.importPr(reportContext(repo), number)
+      if (problems.length > 0) importProblem = problems.join('; ')
+    } catch (error) {
+      importProblem = messageOf(error)
+    }
+    if (importProblem !== null) log(`reports: the import of PR #${number}'s files from ${effective().reportsDir} was not whole: ${importProblem}`)
+    const report = reports.latest(repo, number, kinds)
+    if (report === null) throw new HttpError(404, `PR #${number} has no stored ${kinds.map((kind) => kind === 'self' ? 'self-review' : kind).join(' or ')} report${importProblem === null ? '' : `; the reports folder could not be imported first: ${importProblem}`}`)
+    const head = cache.readPr(repo, number)?.headOid ?? null
+    const reviewed = report.reviewedOid?.toLowerCase() ?? null
+    json(res, 200, {
+      id: report.id,
+      repo: report.repo,
+      prNumber: report.prNumber,
+      kind: report.kind,
+      verdict: report.verdict,
+      reviewedCommit: report.reviewedOid,
+      isCurrentHead: head === null || reviewed === null || reviewed === '' ? null : head.toLowerCase().startsWith(reviewed),
+      createdAt: report.createdAt,
+      posted: report.postedForm === null ? null : { form: report.postedForm, url: report.postedUrl, at: report.postedAt },
+      notPostedReason: report.notPostedReason,
+      findings: report.findings,
+      body: report.body,
+      importProblem,
+    })
   }
 
   // what the cache last held of one PR, for the read-only drawer on a Closed row: a read of the cache alone, which asks GitHub nothing. null when the cache holds nothing of it. The cached default branch lets the merge state read the PR's base as its open row did
@@ -1397,6 +1437,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       return record === null ? runView(run) : { ...runView(run), consolidation: record }
     }))),
     reportList: (_req, res, _url, match) => listReportsFor(res, match[1] ?? ''),
+    reportLatest: (_req, res, url, match) => serveLatestReport(res, url, match[1] ?? ''),
+    // the short path a person can type, the same handler, so nothing can differ between the two
+    reportLatestAlias: (_req, res, url, match) => serveLatestReport(res, url, match[1] ?? ''),
+    reportLatestShort: (_req, res, url, match) => serveLatestReport(res, url, match[1] ?? ''),
     prLast: (_req, res, _url, match) => serveLast(res, match[1] ?? ''),
     closed: (_req, res, url) => serveClosed(res, url),
     report: (_req, res, _url, match) => serveReport(res, match[1] ?? ''),
@@ -1547,11 +1591,11 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     await dispatchTo(req, res, url, matching, method, bearer, signedIn)
   }
 
-  // the entry of the request's method among those whose path matched, admitted and handled; 405 with the methods there are
+  // the entry of the request's method among those whose path matched, admitted and handled; 405 with the methods there are. A route of its own outside /api (GET /pr/{number}) is matched by the static fallback's pattern too, and is the one taken, whatever the table's order
   const dispatchTo = async (req: IncomingMessage, res: ServerResponse, url: URL, matching: readonly CompiledRoute[], method: string, bearer: string | null, signedIn: string | null): Promise<void> => {
-    const entry = matching.find((candidate) => candidate.method === method)
+    const entry = matching.find((candidate) => candidate.method === method && candidate.match !== 'fallback') ?? matching.find((candidate) => candidate.method === method)
     if (entry === undefined) {
-      res.setHeader('Allow', matching.map((candidate) => candidate.method).join(', '))
+      res.setHeader('Allow', [...new Set(matching.map((candidate) => candidate.method))].join(', '))
       throw new HttpError(405, 'method not allowed')
     }
     const actor = await admit(req, res, entry, bearer)
