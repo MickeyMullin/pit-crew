@@ -2,11 +2,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { builtInRegistry, namesInText } from '../src/models.ts'
-import { runTandem, systemTandemFs } from '../src/tandem.ts'
+import { handedNote, readCheckedCopy, runTandem, systemTandemFs } from '../src/tandem.ts'
 import * as tandemModule from '../src/tandem.ts'
 import type { ChildLaunch, TandemFs, TandemPlan } from '../src/tandem.ts'
 import type { Child, ChildExit } from '../src/conductor.ts'
@@ -51,7 +50,6 @@ const planFor = (runDir: string, reportFile: string, reviewers: number, patch: P
     fallbackUnavailable: null,
   })),
   consolidator: launch(runDir, 'Consolidator', 'consolidator', 'consolidator', 'sonnet'),
-  poster: launch(runDir, 'Poster', 'poster', 'post', 'sonnet'),
   statusCheck: launch(runDir, 'Status check', 'statusCheck', 'status', 'haiku'),
   settings: { wakeMs: 30_000, timeoutMs: 30 * minute, stallMs: 5 * minute, killGraceMs: 10_000 },
   names: [...builtInRegistry],
@@ -181,6 +179,9 @@ const finalReport = '## Summary\n\n- **P2**\n  - Timeout is not configurable (sr
 // the consolidator's result.json for finalReport: the same one finding at the same priority
 const finalResult = reviewResult({ verdict: 'changesRequested', findings: [{ priority: 'P2', summary: 'Timeout is not configurable', files: ['src/config.ts'] }] })
 
+// whether the job handed a checked report on to Pit View's own post: post-check.json is written only then
+const handed = async (w: { runDir: string }): Promise<boolean> => readFile(join(w.runDir, 'post-check.json'), 'utf8').then(() => true, () => false)
+
 const record = (findings: unknown[]): string => JSON.stringify({ schema: 'pit-view/consolidation@1', findings })
 
 // a healthy run: each reviewer writes a draft in four minutes, and the consolidator writes the report, its record, and its result
@@ -189,7 +190,6 @@ const healthy = (overrides: Partial<Record<string, Behavior>> = {}, consolidatio
   if (own !== undefined) return own
   if (child.role === 'reviewer') return { exitAfterMs: 4 * minute, grows: true, files: { 'draft.md': draftText([]), 'result.json': reviewResult({ findings: [] }) } }
   if (child.role === 'consolidator') return { exitAfterMs: 2 * minute, grows: true, files: { '@report': finalReport, 'result.json': consolidated, 'consolidation.json': consolidation } }
-  if (child.role === 'poster') return { exitAfterMs: minute, grows: true, files: { 'result.json': reviewResult({ posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/101' }, notPostedReason: null, ci: 'green' }) } }
   return { exitAfterMs: 10_000, grows: false, files: { 'stream.jsonl': 'working: reading the diff\n' } }
 }
 
@@ -286,21 +286,30 @@ test('every reviewer failing ends the run failed with no consolidation', async (
   }
 })
 
-test('a run that may post, with a clean record and a clean report, posts through the consolidator\'s post phase alone', async () => {
-  const w = await world(healthy(), 2, { posting: true })
-  try {
-    const done = runTandem(w.plan, w.deps)
-    assert.equal((await w.settle(done)).status, 'done')
-    assert.deepEqual(w.spawned.map((child) => child.role), ['reviewer', 'reviewer', 'consolidator', 'poster'])
-    const check = await w.json('post-check.json')
-    assert.equal(check.commit, pin)
-    assert.match(String(check.sha256), /^[0-9a-f]{64}$/)
-    const result = await w.json('result.json')
-    assert.deepEqual(result.posted, { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/101' })
-    assert.equal(result.notPostedReason, null)
-    assert.equal(result.ci, 'green')
-  } finally {
-    await w.cleanup()
+test('a run that may post, with a clean record and a clean report, starts no post of its own: it hands the checked report to Pit View\'s own post, whatever runner the consolidator is on', async () => {
+  for (const runner of ['claude', 'codex', 'hermes', 'agy'] as const) {
+    const w = await world(healthy(), 2, { posting: true })
+    w.plan.consolidator = { ...w.plan.consolidator, runner, command: runner }
+    try {
+      const done = runTandem(w.plan, w.deps)
+      assert.equal((await w.settle(done)).status, 'done', runner)
+      assert.deepEqual(w.spawned.map((child) => child.role), ['reviewer', 'reviewer', 'consolidator'], runner)
+      const check = await w.json('post-check.json')
+      assert.equal(check.commit, pin)
+      assert.equal(check.sha256, createHash('sha256').update(finalReport).digest('hex'))
+      const result = await w.json('result.json')
+      assert.equal(result.status, 'done')
+      assert.equal(result.posted, null)
+      assert.equal(result.notPostedReason, null, runner)
+      assert.equal(result.verdict, 'changesRequested')
+      assert.equal(result.error, null)
+      const post = (await w.events()).filter((event) => event.step === 'post').at(-1)
+      assert.equal(post?.state, 'started')
+      assert.equal(post?.note, handedNote)
+      assert.deepEqual(await readCheckedCopy(systemTandemFs, w.runDir), { text: finalReport, sha256: check.sha256, commit: pin })
+    } finally {
+      await w.cleanup()
+    }
   }
 })
 
@@ -319,7 +328,7 @@ test('a two-reviewer run where one draft\'s P1 and P2 are both dropped with refu
     const conductor = await w.json('conductor.json')
     assert.deepEqual(conductor.problems, [])
     assert.equal(conductor.record, join(w.runDir, 'consolidator', 'consolidation.json'))
-    assert.ok(w.spawned.some((child) => child.role === 'poster'))
+    assert.ok(await handed(w))
   } finally {
     await w.cleanup()
   }
@@ -331,7 +340,7 @@ test('the same drops without refutations post no approval: the run stops for the
     const done = runTandem(w.plan, w.deps)
     const end = await w.settle(done)
     assert.equal(end.status, 'needsInput')
-    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.equal(await handed(w), false)
     const result = await w.json('result.json')
     assert.equal(result.status, 'needsInput')
     assert.equal(result.posted, null)
@@ -343,77 +352,68 @@ test('the same drops without refutations post no approval: the run stops for the
   }
 })
 
-test('a report that names a registry model is not posted: the scan runs before the post phase is started', async () => {
+test('a report that names a registry model is not posted: the scan runs before the report is handed on to Pit View\'s post', async () => {
   const named = '## Summary\n\nNo actionable findings, as gpt-6.1-terra agreed.\n'
   const w = await world((child) => child.role === 'consolidator' ? { exitAfterMs: minute, grows: true, files: { '@report': named, 'result.json': reviewResult({}), 'consolidation.json': record([]) } } : healthy()(child), 2, { posting: true })
   try {
     const done = runTandem(w.plan, w.deps)
     assert.equal((await w.settle(done)).status, 'done')
-    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.equal(await handed(w), false)
     assert.equal((await w.json('result.json')).notPostedReason, 'reportRefused')
   } finally {
     await w.cleanup()
   }
 })
 
-// the body the fake post phase was handed: post-check.json and the file it names, read the moment the post is spawned
-const capturing = (into: { check?: Record<string, unknown>, body?: string }, poster?: Behavior) => (child: ChildLaunch): Behavior | null => {
-  if (child.role !== 'poster') return null
-  const check = JSON.parse(readFileSync(join(dirname(child.dir), 'post-check.json'), 'utf8')) as Record<string, unknown>
-  into.check = check
-  into.body = typeof check.body === 'string' ? readFileSync(check.body, 'utf8') : readFileSync(join(dirname(child.dir), String(check.report).replace(/^~\/agents\/output\//, '../../output/')), 'utf8')
-  return poster ?? null
-}
-
-test('the post phase is handed the very body the check approved, byte for byte: a copy in its own folder whose hash post-check.json carries, holding no name, no review-mode word, and nothing of the record', async () => {
-  const seen: { check?: Record<string, unknown>, body?: string } = {}
-  const capture = capturing(seen)
-  const w = await world((child) => capture(child) ?? healthy({ 'Reviewer 2': reviewer2Raises }, twoDropped(true))(child), 2, { posting: true })
+test('Pit View\'s post is handed the very body the check approved, byte for byte: a copy in the run\'s post folder whose hash post-check.json carries, holding no name, no review-mode word, and nothing of the record', async () => {
+  const w = await world(healthy({ 'Reviewer 2': reviewer2Raises }, twoDropped(true)), 2, { posting: true })
   try {
     const done = runTandem(w.plan, w.deps)
     assert.equal((await w.settle(done)).status, 'done')
-    assert.equal(seen.check?.body, join(w.runDir, 'post', 'body.md'))
-    assert.equal(seen.body, finalReport)
-    assert.equal(seen.check?.sha256, createHash('sha256').update(finalReport).digest('hex'))
-    assert.equal(seen.check?.schema, 'pit-view/post-check@2')
+    const check = await w.json('post-check.json')
+    const body = await readFile(join(w.runDir, 'post', 'body.md'), 'utf8')
+    assert.equal(check.body, join(w.runDir, 'post', 'body.md'))
+    assert.equal(body, finalReport)
+    assert.equal(check.sha256, createHash('sha256').update(finalReport).digest('hex'))
+    assert.equal(check.schema, 'pit-view/post-check@2')
     // the body handed over is scanned as the check scans it: no registry id or slug, no review-mode word, and none of the record
     const recorded = JSON.parse(await readFile(join(w.runDir, 'consolidator', 'consolidation.json'), 'utf8')) as { findings: { refutation: { reason: string } | null }[] }
-    assert.deepEqual(namesInText({ registry: [...builtInRegistry] }, seen.body!), [])
-    for (const word of ['tandem', 'degraded', 'consolidator', 'Reviewer 1', 'Reviewer 2']) assert.ok(!seen.body!.toLowerCase().includes(word.toLowerCase()), word)
-    for (const entry of recorded.findings) assert.ok(entry.refutation === null || !seen.body!.includes(entry.refutation.reason))
+    assert.deepEqual(namesInText({ registry: [...builtInRegistry] }, body), [])
+    for (const word of ['tandem', 'degraded', 'consolidator', 'Reviewer 1', 'Reviewer 2']) assert.ok(!body.toLowerCase().includes(word.toLowerCase()), word)
+    for (const entry of recorded.findings) assert.ok(entry.refutation === null || !body.includes(entry.refutation.reason))
     const scan = (tandemModule as { recordInText?: (report: string, record: unknown) => string | null }).recordInText
-    assert.equal(scan?.(seen.body!, recorded), null)
+    assert.equal(scan?.(body, recorded), null)
     assert.equal((await w.json('result.json')).error, null)
   } finally {
     await w.cleanup()
   }
 })
 
-test('a copy that changes while the post runs is said plainly in the result: what was posted may not be the checked text', async () => {
-  const seen: { check?: Record<string, unknown>, body?: string } = {}
-  const tampering: Behavior = { exitAfterMs: minute, grows: true, files: { 'body.md': `${finalReport}\nAn added line.\n`, 'result.json': reviewResult({ posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/101' }, notPostedReason: null, ci: 'green' }) } }
-  const capture = capturing(seen, tampering)
-  const w = await world((child) => capture(child) ?? healthy()(child), 2, { posting: true })
+test('a checked copy that changed after the check, or whose post-check.json is missing or unreadable, is no copy Pit View posts', async () => {
+  const w = await world(healthy(), 2, { posting: true })
   try {
-    const done = runTandem(w.plan, w.deps)
-    assert.equal((await w.settle(done)).status, 'done')
-    const result = await w.json('result.json')
-    assert.match(String(result.error), /^bodyChanged: the copy of the checked report changed while the post ran, so what was posted may not be the checked text$/)
-    assert.ok(w.logged.includes('the copy of the checked report changed while the post ran'))
+    assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'done')
+    assert.notEqual(await readCheckedCopy(systemTandemFs, w.runDir), null)
+    await writeFile(join(w.runDir, 'post', 'body.md'), `${finalReport}\nAn added line.\n`)
+    assert.equal(await readCheckedCopy(systemTandemFs, w.runDir), null)
+    await writeFile(join(w.runDir, 'post', 'body.md'), finalReport)
+    assert.notEqual(await readCheckedCopy(systemTandemFs, w.runDir), null)
+    await writeFile(join(w.runDir, 'post-check.json'), '{"schema": "pit-view/post-check@2", "sha256": ')
+    assert.equal(await readCheckedCopy(systemTandemFs, w.runDir), null)
   } finally {
     await w.cleanup()
   }
 })
 
-test('a clean report with ordinary degraded-path prose posts, while a report carrying a structural record leak or vendor name ends reportRefused on a posting run', async () => {
+test('a clean report with ordinary degraded-path prose is handed on to Pit View\'s post, while a report carrying a structural record leak or vendor name ends reportRefused on a posting run', async () => {
   const degradedProse = `${finalReport}\nSeveral degraded paths were traced to their readers.\n`
   const wClean = await world((child) => child.role === 'consolidator' ? { exitAfterMs: minute, grows: true, files: { '@report': degradedProse, 'result.json': finalResult, 'consolidation.json': twoDropped(true) } } : healthy({ 'Reviewer 2': reviewer2Raises })(child), 2, { posting: true })
   try {
     assert.equal((await wClean.settle(runTandem(wClean.plan, wClean.deps))).status, 'done')
-    assert.equal(wClean.spawned.some((child) => child.role === 'poster'), true)
+    assert.equal(await handed(wClean), true)
     const cleanResult = await wClean.json('result.json')
     assert.equal(cleanResult.notPostedReason, null)
-    assert.notEqual(cleanResult.posted, null)
+    assert.equal(cleanResult.posted, null)
   } finally {
     await wClean.cleanup()
   }
@@ -424,7 +424,7 @@ test('a clean report with ordinary degraded-path prose posts, while a report car
     try {
       const done = runTandem(w.plan, w.deps)
       assert.equal((await w.settle(done)).status, 'done')
-      assert.equal(w.spawned.some((child) => child.role === 'poster'), false, report)
+      assert.equal(await handed(w), false, report)
       assert.equal((await w.json('result.json')).notPostedReason, 'reportRefused', report)
       // the stored report is the file as written
       assert.equal(await readFile(w.reportFile, 'utf8'), report)
@@ -514,7 +514,7 @@ test('a reviewer killed by a signal after writing a valid draft has failed too, 
     assert.deepEqual((await roleRows(w)).filter((row) => row[1] === 2), [['reviewer', 2, 1, false, 'failed', 'it was killed by SIGKILL'], ['reviewer', 2, 2, true, 'failed', 'it was killed by SIGKILL']])
     assert.equal((await w.json('conductor.json')).degraded, true)
     assert.equal((await w.json('result.json')).notPostedReason, 'degraded')
-    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.equal(await handed(w), false)
   } finally {
     await w.cleanup()
   }
@@ -526,7 +526,7 @@ test('a consolidator that writes its result and the report but exits nonzero has
     : healthy()(child), 2, { posting: true })
   try {
     assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'failed')
-    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.equal(await handed(w), false)
     assert.match(String((await w.json('result.json')).error), /^consolidationFailed: it failed \(it exited with code 2\)/)
   } finally {
     await w.cleanup()
@@ -590,7 +590,7 @@ test('a P1 dropped as "The weekly sweep covers it." stops the run for the owner 
   const w = await world(healthy({ 'Reviewer 2': reviewer2Raises }, sweep), 2, { posting: true })
   try {
     assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'needsInput')
-    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.equal(await handed(w), false)
     const result = await w.json('result.json')
     assert.equal(result.posted, null)
     assert.match(String(result.question), /Reviewer 2's P1 "Retry loop never backs off" was dropped on a severity argument \("the weekly sweep"\), not on the code at src\/retry\.ts:42\./)
@@ -610,7 +610,7 @@ test('a reviewer whose draft raises a P1 while its result.json lists findings: [
   const w = await world(healthy({ 'Reviewer 2': hidesP1 }), 2, { posting: true })
   try {
     assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'done')
-    assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Reviewer 2 fallback', 'Consolidator', 'Poster'])
+    assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Reviewer 2 fallback', 'Consolidator'])
     const rows = (await roleRows(w)).filter((row) => row[1] === 2)
     assert.deepEqual(rows.map((row) => row.slice(0, 5)), [['reviewer', 2, 1, false, 'invalidDraft'], ['reviewer', 2, 2, true, 'done']])
     assert.equal(rows[0]![5], 'its result.json lists other findings than its draft: the draft raises P1 "Retry loop never backs off", and the result.json lists none')
@@ -629,7 +629,7 @@ test('a reviewer whose result.json disagrees with its draft on a finding\'s prio
     assert.deepEqual((await roleRows(w)).filter((row) => row[1] === 2).map((row) => row.slice(0, 5)), [['reviewer', 2, 1, false, 'invalidDraft'], ['reviewer', 2, 2, true, 'invalidDraft']])
     assert.equal((await w.json('conductor.json')).degraded, true)
     assert.equal((await w.json('result.json')).notPostedReason, 'degraded')
-    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.equal(await handed(w), false)
   } finally {
     await w.cleanup()
   }
@@ -665,7 +665,7 @@ test('a draft reused on Retry is matched by the same parse of draft.md: a P1 it 
   try {
     const plan = { ...w.plan, reviewers: w.plan.reviewers.map((reviewer) => reviewer.slot === 1 ? { ...reviewer, reuse: { path: kept, attempt: 1, fallback: false, id: 'sonnet', runner: 'claude' as const, provider: 'anthropic', model: 'sonnet' } } : reviewer) }
     assert.equal((await w.settle(runTandem(plan, w.deps))).status, 'needsInput')
-    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.equal(await handed(w), false)
     assert.deepEqual((await w.json('conductor.json')).problems, ['Reviewer 1\'s P1 "Retry loop never backs off" is not in the record.'])
   } finally {
     await w.cleanup()
@@ -694,7 +694,7 @@ test('a reviewer whose draft writes its findings under another heading format, w
     assert.equal(rows[1]![5], 'its ## Findings section has a finding heading Pit View cannot read: "**P1: Retry loop never backs off**"; a finding is written **[P1] Title**')
     assert.equal((await w.json('conductor.json')).degraded, true)
     assert.equal((await w.json('result.json')).notPostedReason, 'degraded')
-    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.equal(await handed(w), false)
   } finally {
     await w.cleanup()
   }
@@ -704,7 +704,7 @@ test('a reviewer whose draft is not clean but yields no finding Pit View can rea
   const w = await world(healthy({ 'Reviewer 2': { exitAfterMs: 4 * minute, grows: true, files: { 'draft.md': summaryOnly, 'result.json': reviewResult({ verdict: 'changesRequested', findings: [] }) } } }), 2, { posting: true })
   try {
     assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'done')
-    assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Reviewer 2 fallback', 'Consolidator', 'Poster'])
+    assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Reviewer 2 fallback', 'Consolidator'])
     const rows = (await roleRows(w)).filter((row) => row[1] === 2)
     assert.deepEqual(rows.map((row) => row.slice(0, 5)), [['reviewer', 2, 1, false, 'invalidDraft'], ['reviewer', 2, 2, true, 'done']])
     assert.equal(rows[0]![5], 'its ## Findings section holds no finding Pit View can read, but the draft is not clean: its ## Summary does not say No actionable findings.')
@@ -724,7 +724,7 @@ test('a reviewer whose result.json is present but cannot be read, as JSON or as 
     assert.equal(rows[0]![5], 'its result.json cannot be read: result.json is not valid JSON')
     assert.match(String(rows[1]![5]), /^its result\.json cannot be read: .*findings/)
     assert.equal((await w.json('conductor.json')).degraded, true)
-    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.equal(await handed(w), false)
   } finally {
     await w.cleanup()
   }
@@ -735,7 +735,7 @@ test('a clean draft with no findings stays valid, whether its findings section i
   const w = await world(healthy({ 'Reviewer 1': { exitAfterMs: 4 * minute, grows: true, files: { 'draft.md': saysSo } }, 'Reviewer 2': { exitAfterMs: 4 * minute, grows: true, files: { 'draft.md': draftText([]), 'result.json': reviewResult({ verdict: 'clean', findings: [] }) } } }), 2, { posting: true })
   try {
     assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'done')
-    assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Consolidator', 'Poster'])
+    assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Consolidator'])
     assert.deepEqual((await roleRows(w)).filter((row) => row[0] === 'reviewer').map((row) => row.slice(0, 5)), [['reviewer', 1, 1, false, 'done'], ['reviewer', 2, 1, false, 'done']])
   } finally {
     await w.cleanup()
@@ -778,7 +778,7 @@ test('a P1 merged into a kept P1 that the report holds at P1 posts: the record a
   try {
     assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'done')
     assert.deepEqual((await w.json('conductor.json')).problems, [])
-    assert.ok(w.spawned.some((child) => child.role === 'poster'))
+    assert.ok(await handed(w))
   } finally {
     await w.cleanup()
   }
@@ -788,7 +788,7 @@ test('a P1 merged into a kept P1 that the report omits stops the run for the own
   const w = await world(consolidating(reportOf([]), resultOf([])), 2, { posting: true })
   try {
     assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'needsInput')
-    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.equal(await handed(w), false)
     const conductor = await w.json('conductor.json')
     assert.deepEqual(conductor.problems, [
       'Reviewer 1\'s P1 "Retry loop never backs off" is kept in the record, but the report does not hold it.',
@@ -807,7 +807,7 @@ test('the same merge target shown as P3 in the report stops the run: the report 
   const w = await world(consolidating(reportOf(['P3 Retry loop never backs off']), resultOf([['P3', 'Retry loop never backs off']])), 2, { posting: true })
   try {
     assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'needsInput')
-    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.equal(await handed(w), false)
     assert.deepEqual((await w.json('conductor.json')).problems, [
       'Reviewer 1\'s "Retry loop never backs off" is P1 in the record, but the report shows it as P3.',
       'Reviewer 2\'s P1 "Retries never wait between attempts" was merged into "Retry loop never backs off", which the report shows as P3, not P1.',
@@ -821,7 +821,7 @@ test('an approval verdict whose report lists a finding the record calls kept at 
   const w = await world(consolidating(reportOf(['P1 Retry loop never backs off']), resultOf([], 'clean')), 2, { posting: true })
   try {
     assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'needsInput')
-    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.equal(await handed(w), false)
     assert.deepEqual((await w.json('conductor.json')).problems, ['The result.json beside the report lists other findings than the report: the report holds P1 "Retry loop never backs off", and the result.json lists none.'])
     const result = await w.json('result.json')
     assert.equal(result.posted, null)
@@ -836,7 +836,7 @@ test('a run told not to post whose report names a model ends noPost, not reportR
   const w = await world((child) => child.role === 'consolidator' ? { exitAfterMs: minute, grows: true, files: { '@report': named, 'result.json': reviewResult({}), 'consolidation.json': record([]) } } : healthy()(child), 2, { posting: false })
   try {
     assert.equal((await w.settle(runTandem(w.plan, w.deps))).status, 'done')
-    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.equal(await handed(w), false)
     const result = await w.json('result.json')
     assert.equal(result.notPostedReason, 'noPost')
     const skipped = (await w.events()).filter((event) => event.step === 'post').at(-1)
@@ -846,27 +846,27 @@ test('a run told not to post whose report names a model ends noPost, not reportR
   }
 })
 
-test('a stuck poster that ignores SIGTERM is gone, by SIGKILL after the grace, before the job writes its result or returns, and a status check\'s group left behind by its process is gone before its answer is acted on', async () => {
-  const stuckPoster: Behavior = { exitAfterMs: null, grows: false, files: {} }
+test('a stuck consolidator that ignores SIGTERM is gone, by SIGKILL after the grace, before the job writes its result or returns, and a status check\'s group left behind by its process is gone before its answer is acted on', async () => {
+  const stuckConsolidator: Behavior = { exitAfterMs: null, grows: false, files: {} }
   const stuckAnswer: Behavior = { exitAfterMs: 10_000, grows: false, files: { 'stream.jsonl': 'stuck: waiting on a prompt\n' } }
-  const w = await world(healthy({ 'Poster': stuckPoster, 'Status check of The post': stuckAnswer }), 2, { posting: true })
+  const w = await world(healthy({ 'Consolidator': stuckConsolidator, 'Status check of The consolidator': stuckAnswer }), 2, { posting: true })
   try {
-    // what happened, in order, to the poster's group and the status check's group
+    // what happened, in order, to the consolidator's group and the status check's group
     const seen: string[] = []
-    let posterGroup = false
+    let consolidatorGroup = false
     let checkGroup = false
     const spawn = w.deps.spawn
     const deps = {
       ...w.deps,
       spawn: (launch: ChildLaunch): Child => {
         const child = spawn(launch)
-        if (launch.role === 'poster') {
-          posterGroup = true
-          // the poster ignores SIGTERM and ends only on SIGKILL
-          return { exited: child.exited, pid: child.pid, alive: () => posterGroup, kill: (signal) => {
-            seen.push(`poster ${signal}`)
+        if (launch.role === 'consolidator') {
+          consolidatorGroup = true
+          // the consolidator ignores SIGTERM and ends only on SIGKILL
+          return { exited: child.exited, pid: child.pid, alive: () => consolidatorGroup, kill: (signal) => {
+            seen.push(`consolidator ${signal}`)
             if (signal === 'SIGKILL') {
-              posterGroup = false
+              consolidatorGroup = false
               child.kill(signal)
             }
           } } as Child
@@ -883,27 +883,28 @@ test('a stuck poster that ignores SIGTERM is gone, by SIGKILL after the grace, b
         return child
       },
       fs: { ...w.deps.fs, write: async (path: string, text: string): Promise<void> => {
-        if (path === join(w.runDir, 'result.json')) seen.push(`result written, poster ${posterGroup ? 'there' : 'gone'}`)
+        if (path === join(w.runDir, 'result.json')) seen.push(`result written, consolidator ${consolidatorGroup ? 'there' : 'gone'}`)
         return w.deps.fs.write(path, text)
       } },
     }
     let returned = false
     const done = runTandem(w.plan, deps).then((end) => {
-      seen.push(`returned, poster ${posterGroup ? 'there' : 'gone'}`)
+      seen.push(`returned, consolidator ${consolidatorGroup ? 'there' : 'gone'}`)
       returned = true
       return end
     })
-    // the clock runs until the poster is sent SIGTERM and is then held with the job idle: a job that did not wait for the poster's group would have written its result by then
-    assert.ok(await w.runUntil(() => seen.includes('poster SIGTERM'), 100 * minute), seen.join(' | '))
-    assert.deepEqual(seen.filter((line) => line.startsWith('result') || line.startsWith('returned')), [], 'nothing written while the poster\'s group is there')
+    // the clock runs until the consolidator is sent SIGTERM and is then held with the job idle: a job that did not wait for the consolidator's group would have written its result by then
+    assert.ok(await w.runUntil(() => seen.includes('consolidator SIGTERM'), 100 * minute), seen.join(' | '))
+    assert.deepEqual(seen.filter((line) => line.startsWith('result') || line.startsWith('returned')), [], 'nothing written while the consolidator\'s group is there')
     assert.ok(await w.runUntil(() => returned, 40_000), seen.join(' | '))
     assert.deepEqual(w.drift, [])
     const end = await done
-    assert.equal(end.status, 'done')
-    assert.deepEqual(seen, ['status check SIGTERM', 'poster SIGTERM', 'poster SIGKILL', 'result written, poster gone', 'returned, poster gone'])
+    assert.equal(end.status, 'failed')
+    assert.deepEqual(seen, ['status check SIGTERM', 'consolidator SIGTERM', 'consolidator SIGKILL', 'result written, consolidator gone', 'returned, consolidator gone'])
     const result = await w.json('result.json')
-    assert.equal(result.notPostedReason, 'ghFailed')
-    assert.match(String(result.error), /^the post did not finish: /)
+    assert.equal(result.posted, null)
+    assert.match(String(result.error), /^consolidationFailed: /)
+    assert.equal(await handed(w), false)
   } finally {
     await w.cleanup()
   }
@@ -966,25 +967,10 @@ test('a consolidator that exits 0 with its report, record, and result while its 
     const signals: string[] = []
     const end = await w.settle(runTandem(w.plan, { ...w.deps, spawn: undying(w.deps.spawn, 'Consolidator', signals) }))
     assert.equal(end.status, 'failed')
-    assert.equal(w.spawned.some((child) => child.role === 'poster'), false)
+    assert.equal(await handed(w), false)
     const result = await w.json('result.json')
     assert.equal(result.posted, null)
     assert.match(String(result.error), /^consolidationFailed: it failed \(its process group was still there 30 seconds after SIGKILL\)$/)
-  } finally {
-    await w.cleanup()
-  }
-})
-
-test('a post that exits 0 with a posted result while its group outlives every SIGKILL is no success: the run says the post did not finish, never that it posted', async () => {
-  const w = await world(healthy(), 2, { posting: true })
-  try {
-    const signals: string[] = []
-    const end = await w.settle(runTandem(w.plan, { ...w.deps, spawn: undying(w.deps.spawn, 'Poster', signals) }))
-    assert.equal(end.status, 'done')
-    const result = await w.json('result.json')
-    assert.equal(result.posted, null)
-    assert.equal(result.notPostedReason, 'ghFailed')
-    assert.match(String(result.error), /^the post did not finish: .*its process group was still there 30 seconds after SIGKILL/)
   } finally {
     await w.cleanup()
   }
@@ -1015,28 +1001,6 @@ test('a status check whose folder is still being made when its reviewer exits ne
     gate.release()
     assert.equal((await w.settle(done)).status, 'done')
     await w.runUntil(() => false, 0)
-    assert.deepEqual(w.spawned.filter((child) => child.role === 'statusCheck').map((child) => child.label), [])
-  } finally {
-    await w.cleanup()
-  }
-})
-
-test('a status check of the post whose folder is still being made when the post exits never spawns, even once the folder is made', async () => {
-  const quietPost: Behavior = { exitAfterMs: 6 * minute, grows: false, files: { 'result.json': reviewResult({ posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/101' }, notPostedReason: null, ci: 'green' }) } }
-  const w = await world(healthy({ 'Poster': quietPost }), 2, { posting: true })
-  try {
-    const gate = heldStatusDirs(w.deps.fs)
-    const done = runTandem(w.plan, { ...w.deps, fs: gate.fs })
-    assert.ok(await w.runUntil(() => gate.held.length > 0, 30 * minute), 'the status check reached its folder')
-    let returned = false
-    void done.then(() => {
-      returned = true
-    })
-    assert.ok(await w.runUntil(() => returned, 10 * minute), 'the post exited and the job ended')
-    gate.release()
-    await w.runUntil(() => false, 0)
-    assert.equal((await done).status, 'done')
-    assert.equal((await w.json('result.json')).notPostedReason, null)
     assert.deepEqual(w.spawned.filter((child) => child.role === 'statusCheck').map((child) => child.label), [])
   } finally {
     await w.cleanup()

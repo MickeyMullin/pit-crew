@@ -22,7 +22,7 @@ import type { HermesState, KeyRead } from './openrouter.ts'
 import type { Timers } from './poller.ts'
 import { parseVerdict, prReportName, reportHash } from './reports.ts'
 import type { ReportInfo } from './reports.ts'
-import { conductorSettingsOf } from './tandem.ts'
+import { conductorSettingsOf, handedNote } from './tandem.ts'
 import type { ConductorRecord, ConsolidationRecord, Reuse, TandemPlan } from './tandem.ts'
 import { decisionPlanOf } from './decisionlog.ts'
 import type { Check } from './decisionlog.ts'
@@ -769,7 +769,7 @@ const secondaryText = (config: Pick<Config, 'models'>, secondary: SecondaryChoic
   return `${modelText(secondary.runner, secondary.id, secondary.model)} (${runnerWords[secondary.runner]}), from the review slot · Consolidator: ${modelText(consolidator.runner, consolidator.id, consolidator.model)} (${runnerWords[consolidator.runner]}), from the consolidator slot`
 }
 
-// what a slot start's confirmation offers: the runner it opens with; for each runner it offers, the model that runner would start with, where it comes from, and the command and post line it would run with, since a hermes run is review only (text is null for a runner offered only through a picked model, such as Hermes when the slot names none); every registry model as a per-run pick, each disabled with the reason when this start cannot run it; and, for a review in tandem, the secondary
+// what a slot start's confirmation offers: the runner it opens with; for each runner it offers, the model that runner would start with, where it comes from, and the command and post line it would run with, which for Hermes is its own (text is null for a runner offered only through a picked model, such as Hermes when the slot names none); every registry model as a per-run pick, each disabled with the reason when this start cannot run it; and, for a review in tandem, the secondary
 export type ChoiceByRunner = { text: string | null, source: ModelSource | null, args: string[], posts: StartPosts }
 export type ModelPick = { id: string, runner: RunRunner, label: string, text: string, source: ModelSource, disabled: string | null }
 export type StartChoices = { slot: StartSlot, runner: RunRunner, byRunner: Partial<Record<RunRunner, ChoiceByRunner>>, notice: string | null, picks: ModelPick[], secondary?: { text: string, notice: string | null } }
@@ -844,7 +844,7 @@ export const codexNote = (reportsDir: string): string =>
 export const mayPost = (command: string, args: readonly string[]): boolean =>
   ['review-pr', 'review-dependabot', 'review-dependabot-sweep'].includes(command) && !args.includes('--no-post')
 
-// the commands a hermes or agy start serves, every one of them review only: a stack review stops to offer its post and a sweep or Dependabot review posts, so each takes --no-post
+// the commands a hermes or agy start serves. Each posts, or stops to offer its post, by its own rules and flags, as on any other runner: no start on hermes or agy is made review only
 const registryReviews: readonly string[] = ['review-pr', 'review-stack', 'review-dependabot', 'review-dependabot-sweep']
 
 // the posting switch for a scheduled run's kind under this config: post.dependabot for a sweep or a Dependabot run, and post.others for any other. A config with no autoReview key gives no leave to post
@@ -1041,11 +1041,8 @@ export const withCarried = (args: readonly string[], earlier: readonly string[])
   return carried.length === 0 ? [...args] : [args[0] ?? '', ...carried, ...args.slice(1)]
 }
 
-// the arguments a resumed run starts with: its own, with the flags of the earlier run it carries, made review only when it resumes on Hermes or agy, as every start on them is. The confirmation shows the same through the page's copy of this rule, resumedArgsShown in public/drawerview.ts, which a test keeps in step with this one
-export const resumedArgs = (args: readonly string[], earlier: readonly string[], runner: RunRunner): string[] => {
-  const kept = withCarried(args, earlier)
-  return isRegistryRunner(runner) ? reviewOnlyArgs('review-pr', kept) : kept
-}
+// the arguments a resumed run starts with: its own, with the flags of the earlier run it carries, whatever runner it resumes on, so a resume on Hermes or agy posts as one on Claude would. The confirmation shows the same through the page's copy of this rule, resumedArgsShown in public/drawerview.ts, which a test keeps in step with this one
+export const resumedArgs = (args: readonly string[], earlier: readonly string[], _runner: RunRunner): string[] => withCarried(args, earlier)
 
 // the one user message a resumed session is sent: what this run is, the commit the earlier review reached, how to treat what it found, and this run's own invocation in full, so nothing of the earlier one's is reused
 export const resumeMessage = ({ prefix, command, args, runDir, number, commit }: { prefix: '/' | '$', command: string, args: readonly string[], runDir: string, number: number, commit: string | null }): string => [
@@ -1344,13 +1341,6 @@ export const fixNeedsPrompt = (pr: RawOpenPr, runs: readonly Run[]): string | nu
   return !offer.remote && offer.selfReview === null ? `Fix requested changes is not offered for #${pr.number}: GitHub shows no request to act on and no finished self-review of its current head has findings, so a Fix session here starts only with the relevancy check's prompt` : null
 }
 
-// a hermes or agy start of a review command is review only: --no-post is added before the extra-instructions flag, which stays last. Every start passes through registryRequest, which applies this, and a slot start's confirmation shows it
-export const reviewOnlyArgs = (command: string, args: readonly string[]): string[] => {
-  if (!registryReviews.includes(command) || args.includes('--no-post')) return [...args]
-  const flagged = args.includes(extraInstructionsFlag)
-  return [...args.filter((arg) => arg !== extraInstructionsFlag), '--no-post', ...(flagged ? [extraInstructionsFlag] : [])]
-}
-
 // what a slot start's confirmation offers (StartChoices): the runner it opens with is what a start that names no runner would run, and every other runner offered, and every model picked, is a per-run override. Null for a start that reads no slot
 export const startChoicesFor = (config: Config, command: string, args: readonly string[], runners: readonly RunRunner[], hermes: HermesState): { choice: StartChoices, runners: RunRunner[] } | null => {
   const slot = slotOfStart(command)
@@ -1358,10 +1348,10 @@ export const startChoicesFor = (config: Config, command: string, args: readonly 
   const tandem = isTandemRun(args)
   const opening = chooseStartModel(config, slot, {}, hermes)
   const offered: RunRunner[] = runners.includes(opening.runner) ? [...runners] : [...runners, opening.runner]
-  // a review in tandem keeps its own flags whatever runner its first reviewer is on: no reviewer posts, and only the consolidator's post phase may
-  const runs = (runner: RunRunner): Pick<ChoiceByRunner, 'args' | 'posts'> => ({
-    args: isRegistryRunner(runner) && !tandem ? reviewOnlyArgs(command, args) : [...args],
-    posts: tandem ? postsFor(command, args, config.viewer) : postsOn(runner, command, args, config.viewer),
+  // every runner keeps the start's own flags and posts as they say: a review in tandem's reviewers never post whatever runner the first is on, and Pit View posts its checked report
+  const runs = (_runner: RunRunner): Pick<ChoiceByRunner, 'args' | 'posts'> => ({
+    args: [...args],
+    posts: postsFor(command, args, config.viewer),
   })
   const byRunner: Partial<Record<RunRunner, ChoiceByRunner>> = {}
   for (const runner of offered) {
@@ -1390,10 +1380,6 @@ const postsFor = (command: string, args: readonly string[], viewer: string): Sta
   if (args.includes('--no-post')) return { kind: 'nothing', text: 'Posts nothing; writes the report only.' }
   return { kind: 'review', text: `Posts its report to the PR as @${viewer}: an approval, a request for changes, or a comment, per the findings.` }
 }
-
-// what a start on a runner posts: a Hermes or agy start is review only, and any other posts as its arguments say
-const postsOn = (runner: RunRunner, command: string, args: readonly string[], viewer: string): StartPosts =>
-  isRegistryRunner(runner) ? { kind: 'nothing', text: `Posts nothing; writes the report only, since ${runner === 'agy' ? 'an agy' : 'a Hermes'} run is review only.` } : postsFor(command, args, viewer)
 
 // the slot a review of this PR takes under the cap: a self-review for the viewer's own PR, otherwise a review
 export const slotOf = (pr: RawOpenPr, config: Config): ReviewSlot => isMine(pr, config) ? 'selfReview' : 'review'
@@ -1446,7 +1432,7 @@ export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null,
     const target = resumeTarget(earlier, config, hermes, inTandem(kept))
     if ('unavailable' in target) return {}
     const carried = kept.filter((arg) => !args.includes(arg))
-    return { resumable: { runId: earlier.id, sessionId: earlier.sessionId, runner: target.runner, model: target.model, text: `${modelText(target.runner, target.id, target.model)} (${runnerWords[target.runner]})`, carried, posts: postsOn(target.runner, 'review-pr', resumedArgs(args, earlier.args, target.runner), viewer) } }
+    return { resumable: { runId: earlier.id, sessionId: earlier.sessionId, runner: target.runner, model: target.model, text: `${modelText(target.runner, target.id, target.model)} (${runnerWords[target.runner]})`, carried, posts: postsFor('review-pr', resumedArgs(args, earlier.args, target.runner), viewer) } }
   }
   const options: StartOption[] = []
   // the tandem review leads, the plain one follows it; the Comments check box is offered by the plain Self-review alone
@@ -1917,6 +1903,15 @@ export const postOffer = (pr: RawOpenPr, config: Config, run: Run | undefined): 
   return { runId: run.id, form, report, reportPath, headSha: head.toLowerCase(), repo: config.repo, viewer: config.viewer, command: `gh ${postArgs(config.repo, run.number, form, reportPath).join(' ')}` }
 }
 
+// a review in tandem that handed its checked report to Pit View's own post and has no outcome of that post on record (section 8, Launching runs, Tandem): done, allowed to post by its own command and flags, its result a review with a verdict, the commit it reviewed, its report, no post, and no reason it did not post, its post step started with the conductor's note, and no post begun. Pit View posts it once, when it settles, or after a restart from the refresh that follows; whatever that post comes to is recorded, so this holds no longer
+export const awaitsCheckedPost = (run: Run): boolean => {
+  if (run.status !== 'done' || run.command !== 'review-pr' || !isTandemRun(run.args) || !mayPost(run.command, run.args) || run.postAttemptedAt !== null) return false
+  const result = run.result
+  if (result?.schema !== 'pit-crew/review-result@1' || result.posted !== null || result.notPostedReason !== null || result.verdict === null || result.report === null || !isFullSha(result.reviewed?.sha)) return false
+  const post = stepsOf(run).find((slot) => slot.step === 'post')
+  return post?.state === 'started' && post.note === handedNote
+}
+
 // what the post button would do for the stored report of an auto-review run that ran with --no-post, or that posted nothing because CI had not finished or the head moved (section 10, Posting); the server judges every click by this same function, against the cache as it is then
 export type StoredOffer = {
   runId: number
@@ -1999,10 +1994,10 @@ export const storedOffer = (pr: RawOpenPr, config: Config, run: Run | undefined)
   }
 }
 
-// a post that was begun and is not on record may or may not have landed, which is what ghFailed says, so the run reads that way whether its result said the post was blocked or refused (Post it) or that the run was told not to post or posted nothing because CI had not finished, the head moved, or the pre-post check refused it (the stored report's button); the row keeps what its result said. ownPr and awaitingAnswer are never rewritten: no post is offered on one's own PR and none on a run that waits for an answer, so neither can carry a mark
+// a post that was begun and is not on record may or may not have landed, which is what ghFailed says, so the run reads that way whether its result said the post was blocked or refused (Post it), that the run was told not to post or posted nothing because CI had not finished, the head moved, or the pre-post check refused it (the stored report's button), or that a review in tandem handed its checked report to Pit View's own post (no reason yet); the row keeps what its result said. ownPr and awaitingAnswer are never rewritten: no post is offered on one's own PR and none on a run that waits for an answer, so neither can carry a mark
 const withPostFate = (run: Run): Run => {
   const result = run.result
-  return run.postAttemptedAt !== null && result?.schema === 'pit-crew/review-result@1' && (result.notPostedReason === 'postBlocked' || result.notPostedReason === 'reportRefused' || result.notPostedReason === 'noPost' || notPostedForCiOrHead(result.notPostedReason)) ? { ...run, result: { ...result, notPostedReason: 'ghFailed' } } : run
+  return run.postAttemptedAt !== null && result?.schema === 'pit-crew/review-result@1' && result.posted === null && (result.notPostedReason === 'postBlocked' || result.notPostedReason === 'reportRefused' || result.notPostedReason === 'noPost' || result.notPostedReason === null || notPostedForCiOrHead(result.notPostedReason)) ? { ...run, result: { ...result, notPostedReason: 'ghFailed' } } : run
 }
 
 // the layers a review-stack run covers: the run's own target stack once a result names one, otherwise the stack GitHub marks for the PR it started from. A number GitHub does not mark is left out either way, since a PR only based on another PR's branch gets nothing from a stack run
@@ -3346,8 +3341,10 @@ export type Launcher<T extends Session = Run> = {
   reread: (id: number) => Promise<T>
   // marks a run as having begun its post, or takes the mark off
   markPost: (id: number, posting: boolean) => void
-  // records the post Post it made for a blocked run; a sweep has none
-  recordPost: (id: number, posted: Posted) => T
+  // records the post Post it, the post button, or Pit View's own post of a review in tandem's checked report made; a sweep has none. ci, when given, is the PR's CI as that post read it
+  recordPost: (id: number, posted: Posted, ci?: CiReading) => T
+  // records why Pit View's own post of a review in tandem's checked report posted nothing, with the note its post step shows
+  recordNotPosted: (id: number, reason: NotPostedReason, note: string, ci?: CiReading) => T
   // the same two for one row of a sweep: its post button's mark, and the post it made (section 10, Posting); a run has no rows
   markRowPost: (id: number, number: number, posting: boolean) => void
   recordRowPost: (id: number, number: number, posted: Posted) => T
@@ -3497,8 +3494,8 @@ export type SessionStore<T extends Session> = {
 // a report as it stood at one reading: its hash, its modification time, and its size
 type ReportSnapshot = { hash: string, mtimeMs: number, size: number }
 
-// whether a sweep's rows can be posted from its drawer, so its rows' reports are recorded: the scheduler started it with --no-post, and its runner is neither hermes nor agy
-const recordsRowReports = (row: Partial<Session>): boolean => row.origin === 'auto' && row.args?.includes('--no-post') === true && !isRegistryRunner(row.runner)
+// whether a sweep's rows can be posted from its drawer, so its rows' reports are recorded: the scheduler started it with --no-post, and its runner is not hermes, whose child's reports are never cleared of keys
+const recordsRowReports = (row: Partial<Session>): boolean => row.origin === 'auto' && row.args?.includes('--no-post') === true && row.runner !== 'hermes'
 
 // the hash a sweep row's reportDigest names (section 8 of DESIGN.md, Sweeps, Settling): the SHA-256 of the report the row's reviewer returned, which the sweep wrote from that return, tied to the row's report and the commit it reviewed. Read strictly: exactly its four keys, sha256 as the algorithm, 64 lowercase hex digits, and the row's own report path and full head SHA. Anything else, null included, names no hash
 export const rowReportDigest = (row: Record<string, unknown>): string | null => {
@@ -4478,8 +4475,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       runDir: spec.runDir,
       report: `~/agents/output/${prReportName(number)}`,
       reportFile: join(home, 'agents', 'output', prReportName(number)),
-      // a consolidator on hermes or agy never posts, as no hermes or agy run does
-      posting: mayPost('review-pr', spec.args) && !isRegistryRunner(resolved.slots.consolidator.runner),
+      // the run's own flags alone decide, whatever runner the consolidator is on: Pit View posts the checked report itself
+      posting: mayPost('review-pr', spec.args),
       checkComments: run.args.includes('--check-comments'),
       extraText: extra === null ? null : extraInstructionsText(extra),
       reviewers,
@@ -4773,9 +4770,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return store.get(run.id) ?? run
   }
 
-  // a hermes or agy start is made review only here, where every start passes: its --no-post goes before the extra-instructions flag, which stays last. Whatever is not a hermes or agy start passes unchanged, but a model named on one is refused, so a registry id never picks a runner by accident
+  // a hermes or agy start's model is checked here, where every start passes: it must name an entry of that runner in the registry. Its flags pass unchanged, so it posts as its command and flags say, as on any runner. A model named on any other start is refused, so a registry id never picks a runner by accident
   const registryRequest = (asked: StartRequest, config: Config): StartRequest => {
-    // a review in tandem names its models in its choice and its slots, and keeps its own flags: no reviewer posts, and its consolidator's post phase may
+    // a review in tandem names its models in its choice and its slots, and keeps its own flags: no reviewer posts, and Pit View posts its checked report
     if (asked.command === 'review-pr' && isTandemRun(asked.args)) return asked
     const runner = asked.runner ?? config.agent.runner
     if (runner !== 'hermes' && runner !== 'agy') {
@@ -4785,8 +4782,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     // a command that cannot run under hermes or agy is refused by the check that follows, with its own reason
     if (claudeOnly(asked.command, asked.args)) return asked
     registryEntry(config, asked.model, runner)
-    if (!registryReviews.includes(asked.command) || asked.args.includes('--no-post')) return asked
-    return { ...asked, args: reviewOnlyArgs(asked.command, asked.args) }
+    return asked
   }
 
   // the fix and update sessions are pinned to Claude; the runner is the one asked for or the configured default, so no caller gets around this
@@ -4798,7 +4794,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
   }
 
-  // a resumed start's fresh fallback, made review only as its start was, or none when it could not start as asked, so a resume command that fails to start then fails as any start does
+  // a resumed start's fresh fallback, checked as its start was, or none when it could not start as asked, so a resume command that fails to start then fails as any start does
   const freshFallback = (plan: SessionPlan, config: Config): SessionPlan => {
     if (plan.fresh === null) return plan
     try {
@@ -5174,21 +5170,40 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     store.update(id, { postAttemptedAt: posting ? now() : null })
   }
 
-  // the post Post it made for a blocked run (section 8, Launching runs, Blocked post): the run now reads as posted, and its step bar with it. Its folder is left as the worker wrote it, and a done run is never read from it again
-  const recordPost = (id: number, posted: Posted): T => {
+  // the post Post it made for a blocked run (section 8, Launching runs, Blocked post), or the one Pit View made of a review in tandem's checked report: the run now reads as posted, and its step bar with it. Its folder is left as the worker wrote it, and a done run is never read from it again
+  const recordPost = (id: number, posted: Posted, ci?: CiReading): T => {
     const run = store.get(id)
     if (run === null) throw new LaunchError('unknownRun', `${noun} ${id} does not exist`)
     const result = run.result
     if (store.schema !== null || result?.schema !== 'pit-crew/review-result@1') throw new LaunchError('notRunning', `${noun} ${id} has no review to record a post on`)
     const at = now()
     const updated = store.update(id, {
-      result: { ...result, posted, notPostedReason: null },
+      result: { ...result, ...(ci === undefined ? {} : { ci }), posted, notPostedReason: null },
       steps: foldSteps(stepsOf(run), [{ at, step: 'post', state: 'done', note: 'posted from Pit View' }]),
       lastStepAt: at,
       step: 'post',
       stepState: 'done',
     })
     log(`${noun} ${id}: post recorded (${posted.form})`)
+    changed(updated)
+    return updated
+  }
+
+  // why Pit View's own post of a review in tandem's checked report posted nothing (section 8, Launching runs, Tandem): the reason on its result, an existing one, and the post step skipped with the note, so the run reads as any review that posted nothing for that reason, and never as one still on its way
+  const recordNotPosted = (id: number, reason: NotPostedReason, note: string, ci?: CiReading): T => {
+    const run = store.get(id)
+    if (run === null) throw new LaunchError('unknownRun', `${noun} ${id} does not exist`)
+    const result = run.result
+    if (store.schema !== null || result?.schema !== 'pit-crew/review-result@1') throw new LaunchError('notRunning', `${noun} ${id} has no review to record a post on`)
+    const at = now()
+    const updated = store.update(id, {
+      result: { ...result, ...(ci === undefined ? {} : { ci }), posted: null, notPostedReason: reason },
+      steps: foldSteps(stepsOf(run), [{ at, step: 'post', state: 'skipped', note }]),
+      lastStepAt: at,
+      step: 'post',
+      stepState: 'skipped',
+    })
+    log(`${noun} ${id}: not posted (${reason})`)
     changed(updated)
     return updated
   }
@@ -5397,5 +5412,5 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
 
   const busy = (target: { repo: string, number?: number }): boolean => starting.has(store.key(target)) || store.inFlight(target)
 
-  return { start, stop, reread, markPost, recordPost, markRowPost, recordRowPost, recover, drain: line.admit, check: checkAll, settled, queueing: line.queueing, flushed: line.flushed, close, queueScheduled, startScheduled, skipQueued, annotate, resumeInClone, busy }
+  return { start, stop, reread, markPost, recordPost, recordNotPosted, markRowPost, recordRowPost, recover, drain: line.admit, check: checkAll, settled, queueing: line.queueing, flushed: line.flushed, close, queueScheduled, startScheduled, skipQueued, annotate, resumeInClone, busy }
 }

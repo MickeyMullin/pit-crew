@@ -2,7 +2,6 @@
 import type { Cache, PostRecord, Run, Sweep } from './cache.ts'
 import { commandRefusal, noneMissing } from './commands.ts'
 import type { MissingCommands } from './commands.ts'
-import { isRegistryRunner } from './config.ts'
 import type { Config, RunRunner } from './config.ts'
 import { ciStateOf, isMine, viewerReview } from './derive.ts'
 import type { RawOpenPr } from './github.ts'
@@ -217,7 +216,7 @@ const rewroteReport = (run: Run, sweep: Sweep, pr: RawOpenPr, config: Config): b
   return run.finishedAt === null || !(Date.parse(run.finishedAt) <= started)
 }
 
-// the stored report a sweep row offers to post, and the sweep that has the say over the PR (section 10 of DESIGN.md, Posting). sweeps holds the repo's sweeps newest first; runs holds the PR's own runs. A sweep queued, running, or waiting for an answer has the say and offers nothing, since its reviewer may write the PR's report again; otherwise the newest settled sweep with a row for the PR has it, and every older sweep is passed over. That sweep offers the row only when the scheduler started it with --no-post and it finished done saying so, on someone else's open PR, for a row that posted nothing, whose report is the PR's own file and was recorded with its hash and verdict when the sweep settled, with no post begun from it, no post begun on the PR whose outcome is not known and none on record at the head the row reviewed or at the PR's head now (posts, section 10, One post per PR and head), no decided review of the head by the viewer, and no review of the PR that may have written the report since. Like a single run's stored report it stays on offer after the head has moved, and the confirmation says so. A hermes sweep offers nothing, since its reports are never cleared of keys. The drawer's buttons and the server's check at click time both come from this one function
+// the stored report a sweep row offers to post, and the sweep that has the say over the PR (section 10 of DESIGN.md, Posting). sweeps holds the repo's sweeps newest first; runs holds the PR's own runs. A sweep queued, running, or waiting for an answer has the say and offers nothing, since its reviewer may write the PR's report again; otherwise the newest settled sweep with a row for the PR has it, and every older sweep is passed over. That sweep offers the row only when the scheduler started it with --no-post and it finished done saying so, on someone else's open PR, for a row that posted nothing, whose report is the PR's own file and was recorded with its hash and verdict when the sweep settled, with no post begun from it, no post begun on the PR whose outcome is not known and none on record at the head the row reviewed or at the PR's head now (posts, section 10, One post per PR and head), no decided review of the head by the viewer, and no review of the PR that may have written the report since. Like a single run's stored report it stays on offer after the head has moved, and the confirmation says so. A hermes sweep offers nothing, since its reports are never cleared of keys; an agy sweep is judged as any other. The drawer's buttons and the server's check at click time both come from this one function
 export const sweepOfferOf = (pr: RawOpenPr, config: Config, sweeps: readonly Sweep[], runs: readonly Run[] = [], posts: PostRecord = noPosts): { sweepId: number | null, offer: SweepOffer | null } => {
   for (const sweep of sweeps) {
     if (sweep.repo !== config.repo) continue
@@ -233,7 +232,7 @@ export const sweepOfferOf = (pr: RawOpenPr, config: Config, sweeps: readonly Swe
 }
 
 const rowOffer = (pr: RawOpenPr, config: Config, sweep: Sweep, result: SweepResult, row: SweepRow, runs: readonly Run[]): SweepOffer | null => {
-  if (sweep.status !== 'done' || sweep.origin !== 'auto' || !sweep.args.includes('--no-post') || result.notPostedReason !== 'noPost' || isRegistryRunner(sweep.runner) || isMine(pr, config)) return null
+  if (sweep.status !== 'done' || sweep.origin !== 'auto' || !sweep.args.includes('--no-post') || result.notPostedReason !== 'noPost' || sweep.runner === 'hermes' || isMine(pr, config)) return null
   if (result.repo === null || result.repo.toLowerCase() !== config.repo.toLowerCase()) return null
   // only the file the prompts write for this PR, in the folder they write it to: the name comes from the PR's number, never from the row
   const report = prReportName(pr.number)

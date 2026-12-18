@@ -444,7 +444,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (command !== null && model?.confirm != null) setText(command, model.confirm.command)
     const modelLine = root.querySelector<HTMLElement>('[data-confirm="model"]')
     if (modelLine !== null && model?.confirm != null) setText(modelLine, model.confirm.model)
-    // a Hermes run is review only, so its post line differs from a review's; the line follows the runner without a rebuild, as the command and the model do
+    // the post line follows the runner without a rebuild, as the command and the model do
     const startEffect = root.querySelector<HTMLElement>('[data-confirm="start-effect"]')
     if (startEffect !== null && model?.confirm != null) setText(startEffect, model.confirm.effect)
     const effect = root.querySelector<HTMLElement>('[data-confirm="effect"]')

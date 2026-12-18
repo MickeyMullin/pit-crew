@@ -1,11 +1,11 @@
-Conductor modes: Pit View runs a review in tandem as a conductor, a small program of its own that starts each part of the review as a separate run of `review-pr.md` and checks every file between them. This file is loaded by `review-pr.md` when the invocation carries `--reviewer=<dir>@<sha>`, `--consolidate=<run-dir>`, or `--post-checked=<run-dir>`. Each flag is one part, and a run is exactly one of them. It changes only what it says it changes; everything else in `review-pr.md` applies as written. These flags are written by Pit View, never typed by a person.
+Conductor modes: Pit View runs a review in tandem as a conductor, a small program of its own that starts each part of the review as a separate run of `review-pr.md` and checks every file between them. This file is loaded by `review-pr.md` when the invocation carries `--reviewer=<dir>@<sha>` or `--consolidate=<run-dir>`. Each flag is one part, and a run is exactly one of them. No part posts: Pit View posts the consolidated report itself, once its checks pass. It changes only what it says it changes; everything else in `review-pr.md` applies as written. These flags are written by Pit View, never typed by a person.
 
 Flags:
 
 - **Remove the flag from the invocation before resolving the target.** `805 --reviewer=<dir>@<sha>` names PR 805.
-- **Exactly one of the three.** More than one of them, or any of them together with `--tandem` (in any form) or `--tandem-secondary`, is bad usage: stop and say so, and do nothing else.
+- **Exactly one of the two.** Both of them, or either of them together with `--tandem` (in any form) or `--tandem-secondary`, is bad usage: stop and say so, and do nothing else.
 - `--reviewer=<dir>@<sha>` and `--consolidate=<run-dir>` always come with `--no-post`. A run of either without it is bad usage: stop and say so.
-- `--check-comments` is the consolidator's alone. `--reviewer=<dir>@<sha>` together with `--check-comments` is bad usage, and so is `--post-checked=<run-dir>` together with it.
+- `--check-comments` is the consolidator's alone. `--reviewer=<dir>@<sha>` together with `--check-comments` is bad usage.
 - These flags never carry over to a re-review, whatever "Re-reviews" in `review-pr.md` says of other flags: each belongs to one run that Pit View started.
 - `--emit-json=<run-dir>` and `--extra-instructions` keep their own meaning in every mode, with the run directory that `--emit-json` names. That directory is this part's own folder, never the review's run directory, except where a rule below names the review's run directory.
 
@@ -61,17 +61,6 @@ You merge the reviewers' drafts into the one report. `<run-dir>` is the review's
     - `quote`: the code at that line, copied exactly as the pinned commit has it (the whole line; for a refutation that spans lines, each of them in full, in order, from `line` on). Pit View reads the line at `commit` and compares it with `quote`, whitespace aside; a quote that differs, or a line past the end of the file, stops the run for the owner.
     - `reason` argues from that code. A P1 or P2 dropped with a reason that argues severity ("covered by", "the weekly sweep", "low risk", "unlikely", "out of scope", "not important", or "minor") is refused, whatever code it cites.
 - **The record never reaches GitHub.** Nothing of it, no reason, no file and line, no disposition, no reviewer label, and no heading or table of it, appears in the report, in its words or in yours. Pit View stores it beside the report for the owner, and a report that holds the record's schema string (`pit-view/consolidation@1`) or names a reviewer by its label is not posted automatically.
-- **Post nothing, and never enter fix mode.** `--no-post` already says so. Whether the report is posted is decided afterward by Pit View, which posts it through a separate run (`--post-checked`, below) only when every check passes.
+- **Post nothing, and never enter fix mode.** `--no-post` already says so. Whether the report is posted is decided afterward by Pit View, which posts it itself, after you have exited, only when every check passes.
 - **With `--emit-json`**, write `result.json` in your own folder with the report's path, the verdict, and the findings, exactly the report's own, and `posted` null with `notPostedReason` `noPost`, as `emit-json.md` says for a run under `--no-post`. Record the steps there as it says.
 - Tell the user in chat which findings came from which reviewer slot, which were merged, and which were dropped or reranked and why. Chat is where that belongs; the report is not.
-
-Post (`--post-checked=<run-dir>`):
-
-Pit View has checked the consolidated report and the record, and asks you to post the report. You review nothing.
-
-- **Read `<run-dir>/post-check.json`.** It holds `report`, the report's path; `body`, the path of the copy of that report Pit View checked, in your own folder; `sha256`, the hex SHA-256 of that copy; and `commit`, the full SHA the review pinned.
-- **The copy must be exactly what was checked.** Compute the SHA-256 of the file at `body` (`shasum -a 256 <path>`). If it differs from `sha256`, or the file is missing, post nothing, and say so. Never write to that file.
-- **The PR's head must still be `commit`.** Read it with `gh` as `review-pr.md` does before posting. If it has moved, post nothing, and say so, as `review-pr.md` does for a head that moved.
-- **Post that copy as `review-pr.md` posts a report**: the form its findings select, the authorship checks, the CI check, and the single write it permits, with `--body-file <body>`, the path from `post-check.json`. Never post the file at `report`, which may have changed since Pit View checked it, and never pass the text any other way (`--body`, a heredoc, or a copy of your own). Post it as it is; never edit it, add to it, or re-review. Pit View hashes the copy again when you exit.
-- **Never enter fix mode**, whatever the findings or the PR's author. That is the owner's to start.
-- **With `--emit-json`**, write `result.json` in your own folder as `emit-json.md` says, with `posted` or `notPostedReason`, and the same `report`, verdict, and findings the report carries.

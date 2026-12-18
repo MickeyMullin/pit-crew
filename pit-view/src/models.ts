@@ -1,7 +1,7 @@
 // src/models.ts
 // the model registry and the per-command slots (section 1 of DESIGN.md, Configuration, the models key). Pure functions of the owner's setting: nothing here reads a file, a key, or a spend figure, and an entry never carries one
 
-// the agents a registry entry can run under: hermes and agy start only for a registry entry that names them, and run review only (section 8 of DESIGN.md, The hermes runner, The agy runner)
+// the agents a registry entry can run under: hermes and agy start only for a registry entry that names them, and post by the same rules as any other runner (section 8 of DESIGN.md, The hermes runner, The agy runner)
 export type ModelRunner = 'claude' | 'codex' | 'hermes' | 'agy'
 export const modelRunners: readonly ModelRunner[] = ['claude', 'codex', 'hermes', 'agy']
 

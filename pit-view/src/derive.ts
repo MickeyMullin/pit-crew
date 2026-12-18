@@ -421,6 +421,9 @@ const contextsOf = (pr: RawOpenPr): RawCheckContext[] => currentContexts(pr.head
 // the PR's CI as the cache holds it, read from the current runs only, for the post button's confirmation: failed when any check failed or, with none failing or running, any was canceled, since the head has not passed; pending while any still runs; none when no check has run; and green otherwise
 export type CiReading = 'green' | 'pending' | 'failed' | 'none'
 
+// whether any check of the PR's head is still running, whatever the others concluded: CI has not finished while one is
+export const ciRunning = (pr: RawOpenPr): boolean => contextsOf(pr).some(isRunning)
+
 export const ciStateOf = (pr: RawOpenPr): CiReading => {
   const contexts = contextsOf(pr)
   if (contexts.length === 0) return 'none'

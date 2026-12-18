@@ -32,7 +32,7 @@ import type { RawClosedPr, Runner, WriteLimits } from './github.ts'
 import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
 import type { ClosedAnswer } from './derive.ts'
 import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
-import { chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
+import { awaitsCheckedPost, chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
 import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, SessionFile, Spawn, StartChoice, StartKind } from './launcher.ts'
 import { modelsSaveProblem, modelsView, resolveModels } from './models.ts'
 import { hermesUnread, keyStatus, openRouterFileName, profileEnvPath, readHermesState, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
@@ -53,6 +53,7 @@ import { clearCookie, createSignIn, githubEndpoints, loopbackNames, openLoopback
 import type { OAuthEndpoints } from './signin.ts'
 import { createSweepMemory, sweepRequest, sweepView } from './sweeps.ts'
 import type { SweepMemory } from './sweeps.ts'
+import { readCheckedCopy, systemTandemFs } from './tandem.ts'
 import { createTokenStore, tokensFileName } from './tokens.ts'
 import { importInbox, inboxDir } from './inbox.ts'
 import { openIntake } from './intake.ts'
@@ -580,6 +581,20 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let queueing: (() => Queueing) | null = null
   // made below from the launchers; a run recovered before then is seen by its first sweep
   let schedulerRef: Scheduler | null = null
+  // Pit View's own post of a review in tandem's checked report (postChecked in src/actions.ts), set once the actions exist: a run that settles before then, in recovery, is posted from the first refresh after them
+  let postChecked: ((id: number) => Promise<unknown>) | null = null
+  // the runs whose settle is storing their report and then posting it: the cycle's retry leaves them to it, so their stored report exists before any post is recorded on it
+  const settling = new Set<number>()
+  // every run of the repository whose checked report still waits for that post, posted now, unawaited: the runs recovery settled, and any whose post never started because the server stopped first. Older runs are tried too, so one a newer run has superseded meanwhile is recorded as not posted rather than left waiting
+  const postWaitingChecked = (repo: string): void => {
+    const posting = postChecked
+    if (posting === null || effective().viewer === '') return
+    for (const runs of cache.runsByPr(repo).values()) {
+      for (const run of runs) {
+        if (!settling.has(run.id) && awaitsCheckedPost(run)) void posting(run.id).catch((error: unknown) => log(`PR #${run.number}: run ${run.id}'s checked report could not be posted: ${messageOf(error)}`))
+      }
+    }
+  }
   // what recovery changed before the scheduler existed, each run and sweep by its newest state: the scheduler logs their outcomes once it does, and does nothing else with them
   const recovered = new Map<string, { kind: 'run' | 'sweep', session: Session }>()
   const poller = createPoller({
@@ -610,6 +625,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // a finished cycle has read which PRs are open and which closed, so the stored reports' closing times follow it; only then does a weekly sweep that is due run, and only on the repository the cycle refreshed, so a PR that reopened is never swept on a stale closing time. This is the one place the sweep runs
     afterCycle: (finished, removed) => {
       syncReportStates(finished.repo, removed)
+      postWaitingChecked(finished.repo)
       reportSweeper.check(finished.repo)
     },
   })
@@ -660,7 +676,14 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     },
     // a run's end, recovery's included: its result.json and the report it names become stored reports
     onSettled: async (run) => {
-      await reports.ingestRun(run, reportContext(run.repo))
+      settling.add(run.id)
+      try {
+        await reports.ingestRun(run, reportContext(run.repo))
+        // a review in tandem whose conductor handed its checked report on is posted by Pit View itself, now that its report is stored
+        if (postChecked !== null && effective().viewer !== '' && awaitsCheckedPost(run)) await postChecked(run.id)
+      } finally {
+        settling.delete(run.id)
+      }
     },
     line,
     log,
@@ -1016,11 +1039,16 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     reportsFolder: () => expandHome(effective().reportsDir, home),
     tempFolder: tmpdir(),
     tandemFacts: (run) => reports.runGateFacts(run),
+    checkedCopy: (run) => readCheckedCopy(systemTandemFs, resolve(expandHome(run.dir, home))),
     markPost: (id, posting) => launcher.markPost(id, posting),
-    recordPost: (id, posted) => {
-      const run = launcher.recordPost(id, posted)
+    recordPost: (id, posted, ci) => {
+      const run = launcher.recordPost(id, posted, ci)
       recordStoredPost(() => reports.recordRunPost(id, posted))
       return runView(run)
+    },
+    recordNotPosted: (id, reason, note, ci) => {
+      launcher.recordNotPosted(id, reason, note, ci)
+      recordStoredPost(() => reports.recordRunNotPosted(id, reason))
     },
     // the mark goes into memory too, unannounced as a run's is, so the sweep's next view shows a post that may have landed
     markSweepPost: (id, number, posting) => {
@@ -1036,6 +1064,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     },
     log,
   })
+  postChecked = (id) => actions.postChecked(id)
 
   // a direct action on the viewer's own PR (section 9 of DESIGN.md); answers once gh has finished, while the PR's refresh runs on and its row arrives as a patch
   const prAction = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
