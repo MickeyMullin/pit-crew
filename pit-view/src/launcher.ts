@@ -2308,9 +2308,11 @@ export type SpawnPrimitives = {
   open: (path: string) => number
   close: (fd: number) => void
   spawn: (command: string, args: string[], options: { cwd: string, env: Record<string, string>, detached: true, stdio: ['pipe' | 'ignore', number, number] }) => ChildHandle
+  // a signal to the process group a detached child leads, whose id is the child's pid
+  killGroup: (pid: number, signal: NodeJS.Signals) => void
 }
 
-// detached in its own process group, its output in files: restarting the server does not end it. Once the process has started, nothing here throws, so it is always handed back to be watched: a descriptor that refuses to close is only a leaked descriptor
+// detached in its own process group, its output in files: restarting the server does not end it. Once the process has started, nothing here throws, so it is always handed back to be watched: a descriptor that refuses to close is only a leaked descriptor, a refused unref only keeps the server's loop waiting on the child, and a process whose exit cannot be observed, or whose stdin cannot be kept from crashing the server, is killed and handed back already ended or ending, its run failing with the reason
 export const spawnWith = (primitives: SpawnPrimitives): Spawn => (request) => {
   const closeAll = (fds: number[]): void => {
     for (const fd of fds) {
@@ -2340,17 +2342,54 @@ export const spawnWith = (primitives: SpawnPrimitives): Spawn => (request) => {
   } finally {
     closeAll([out, err])
   }
-  const exited = new Promise<Exit>((resolveExit) => {
-    child.once('error', (error) => resolveExit({ code: null, signal: null, error: error.message }))
-    child.once('exit', (code, signal) => resolveExit({ code, signal, error: null }))
+  const pid = child.pid ?? null
+  // why this process was killed here, which its exit reports in place of a plain signal
+  let killedFor: string | null = null
+  // SIGKILL to the whole group, which cannot be caught; a group already gone has nothing left to stop
+  const kill = (reason: string): string => {
+    let outcome = reason
+    if (pid !== null) {
+      try {
+        primitives.killGroup(pid, 'SIGKILL')
+        outcome = `${reason}; killed`
+      } catch (error) {
+        outcome = (error as NodeJS.ErrnoException).code === 'ESRCH' ? `${reason}; already gone` : `${reason}; cannot kill it: ${messageOf(error)}`
+      }
+    }
+    killedFor = outcome
+    return outcome
+  }
+  let resolveExit: (exit: Exit) => void = () => {}
+  const exited = new Promise<Exit>((resolve) => {
+    resolveExit = resolve
   })
-  child.unref()
-  const stdin = child.stdin
-  // the runner may exit before its stdin closes
-  stdin?.on('error', () => {})
+  try {
+    child.once('error', (error) => resolveExit({ code: null, signal: null, error: killedFor ?? error.message }))
+    child.once('exit', (code, signal) => resolveExit({ code, signal, error: killedFor }))
+  } catch (error) {
+    // an exit nothing would report leaves no way to watch the process, so it is killed and ends here
+    resolveExit({ code: null, signal: null, error: kill(`cannot watch its exit: ${messageOf(error)}`) })
+  }
+  try {
+    child.unref()
+  } catch {
+    // the process is watched all the same; the server only waits for it before exiting on its own
+  }
+  let stdin = child.stdin
+  if (stdin !== null) {
+    try {
+      // the runner may exit before its stdin closes
+      stdin.on('error', () => {})
+    } catch (error) {
+      // an error on an unguarded stdin would crash the server, so the request is never written and the process is killed, its exit still watched
+      stdin = null
+      kill(`cannot guard its stdin: ${messageOf(error)}`)
+    }
+  }
+  const guarded = stdin
   return {
-    pid: child.pid ?? null,
-    stdin: stdin === null ? null : { write: (text) => { stdin.write(text) }, end: () => { stdin.end() } },
+    pid,
+    stdin: guarded === null ? null : { write: (text) => { guarded.write(text) }, end: () => { guarded.end() } },
     exited,
   }
 }
@@ -2359,6 +2398,7 @@ export const systemSpawn: Spawn = spawnWith({
   open: (path) => openSync(path, 'a'),
   close: closeSync,
   spawn: (command, args, options) => spawnChild(command, args, options),
+  killGroup: (pid, signal) => process.kill(-pid, signal),
 })
 
 export type OwnRead = { kind: 'absent' } | { kind: 'unsafe' } | { kind: 'file', text: string }
