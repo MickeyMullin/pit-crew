@@ -89,6 +89,14 @@ test('fix-ci reports a flaky or infrastructure failure with its evidence, never 
   assert.equal(prompt.split('gh workflow run').length - 1, 1)
 })
 
+test('fix-ci reads gh pr checks exiting 1 for a failed check or 8 for a pending one as the check list, never as a failure of the run', async () => {
+  const prompt = await read('prompts/fix/fix-ci.md')
+  assert.ok(prompt.includes("it exits `1` when a check failed and `8` when a check is still pending, and in both cases the JSON it printed is still the list, read exactly as on exit `0`."))
+  assert.ok(prompt.includes('Exit `8` is never a failure of this run: with no check failing, say that nothing is failing on the head right now, count the pending checks in the Summary, and end with nothing to fix.'))
+  assert.ok(prompt.includes('Stop and say so only when it exits with any other code, or exits `1` or `8` without printing that JSON list'))
+  assert.ok(!prompt.includes('exits non-zero only because a check failed'), 'the rule that stopped on a pending check is gone')
+})
+
 test('fix-ci pins a check GitHub Actions did not run to the head SHA by its own lookup, and one it cannot confirm there is never fixed', async () => {
   const prompt = await read('prompts/fix/fix-ci.md')
   assert.ok(prompt.includes('- **A check that GitHub Actions did not run is pinned to the head SHA too**, before it is triaged.'))
