@@ -24,6 +24,10 @@ import { parseVerdict, prReportName, reportHash } from './reports.ts'
 import type { ReportInfo } from './reports.ts'
 import { conductorSettingsOf, handedNote } from './tandem.ts'
 import type { ConductorRecord, ConsolidationRecord, Reuse, TandemPlan } from './tandem.ts'
+import { decisionPlanOf } from './decisionlog.ts'
+import type { Check } from './decisionlog.ts'
+import type { Decider } from './decisions.ts'
+import { asksEndOfRun, decideEndOfRun } from './endofrun.ts'
 import { tandemPlan } from './tandemplan.ts'
 import type { PlanEntry } from './tandemplan.ts'
 import { iso } from './time.ts'
@@ -3454,6 +3458,10 @@ export type LauncherOptions<T extends Session = Run> = {
   log?: (line: string) => void
   // the file Pit View's OpenRouter key is in (section 8 of DESIGN.md, The OpenRouter key); only read, to warn when it differs from the profile's copy and to take the key out of a stderr tail
   openRouterKeyFile?: string
+  // the decision model's gate as the settings stand now (section 18 of DESIGN.md), asked at the end of every run that ended with a result; undefined, or left out, while no decision model is set, and the run is judged exactly as before
+  decide?: () => Decider | undefined
+  // the Haiku check for the end-of-run decision point (src/decisioncheck.ts); answers nothing when left out
+  decisionCheck?: Check
   // the Claude commands not installed now, read again at every call (src/commands.ts); none when left out
   missingCommands?: () => MissingCommands
   // an earlier run's session file, where it is and how many bytes it holds, or null when it cannot be found (src/sessionfiles.ts). None is ever found when left out, so a launcher a test makes never reads a real session
@@ -4100,7 +4108,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
     const lastEvent = await hermesTail(entry, parsed, secrets)
     await clearLogs(entry, secrets)
-    const judgement = judge({
+    const judgeInput: JudgeInput = {
       stopped: entry.stopping,
       restarted,
       exit,
@@ -4111,7 +4119,20 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       mayPost: started?.command !== undefined && started.args !== undefined && mayPost(started.command, started.args),
       unattended: started?.origin === 'auto' && started.args !== undefined && isTandemRun(started.args),
       lastEvent,
-    })
+    }
+    let judgement = judge(judgeInput)
+    // the end-of-run decision point (section 18 of DESIGN.md): with a decision model set, a run judged done or needsInput from its result goes through the gate on the end of its output, after its logs are cleared of every key. In shadow both the decision model and the Haiku check answer and Haiku's answer is used; with shadow off a confident model answer is used and an unconfident or failed one falls through to the Haiku check. A gate that fails leaves the judgement as it was
+    const decide = asksEndOfRun(judgement) ? options.decide?.() : undefined
+    if (decide !== undefined) {
+      const tail = ((await ownText(join(entry.dir, 'stream.jsonl'))) ?? '').slice(-3000) + ((await ownText(join(entry.dir, 'stderr.log'))) ?? '').slice(-1000)
+      const subject = `${started?.repo ?? entry.row.repo}${started?.number === undefined ? '' : `#${started.number}`} ${started?.command ?? entry.row.command} ${noun} ${entry.id}`
+      const judged = judgement
+      const check: Check = options.decisionCheck ?? (async () => null)
+      judgement = await decideEndOfRun({ decide, check, subject, tail, judgement: judged, rejudge: (value) => judge({ ...judgeInput, parsed: { ok: true, value } }) }).catch((error: unknown) => {
+        log(`${noun} ${entry.id}: the decision model's end-of-run check failed, so its judgement stands: ${messageOf(error)}`)
+        return judged
+      })
+    }
     // a review in tandem records each role as it ended, on its row and in request.json
     const conducted = store.schema === null && store.recordsModels && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args) ? await conductedModels(entry) : null
     if (conducted !== null) {
@@ -4495,7 +4516,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     ]
     // the pre-post scan looks for every registry name, the agent settings' models, and every model this run may start, the fallback included
     const names = scanRegistry(resolved, config.agent, { roles: [...roles, ...plan.reviewers.flatMap((reviewer) => reviewer.fallback === null ? [] : [roleOf(reviewer.fallback, 'reviewer', reviewer.slot)])] })
-    return { plan: { ...plan, names }, models: { roles, degraded: false } }
+    // the decision model the stall check asks first (section 18 of DESIGN.md): in the plan only when one is set, as the paths to the key and the work store and never the key itself
+    const decision = decisionPlanOf(config, options.openRouterKeyFile, options.stateDir)
+    return { plan: { ...plan, names, ...(decision === null ? {} : { decision }) }, models: { roles, degraded: false } }
   }
 
   // a review in tandem's models as it ended, from the conductor's record: each role's every attempt with its outcome, and whether the review ended degraded; null when the conductor left no record it can read. A Hermes child's files are cleared of every key first, as a single Hermes run's are

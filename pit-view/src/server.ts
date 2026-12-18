@@ -59,6 +59,8 @@ import { importInbox, inboxDir } from './inbox.ts'
 import { openIntake } from './intake.ts'
 import type { Intake } from './intake.ts'
 import { intakeHandlers } from './intakeroutes.ts'
+import { decisionHandlers, decisionSettingsOf, openRouterKeyReader, storeDecider } from './decisionlog.ts'
+import { haikuCheck } from './decisioncheck.ts'
 import { openWorkStore } from './workstore.ts'
 import type { WorkStore } from './workstore.ts'
 import type { Run, Session, Sweep } from './cache.ts'
@@ -142,6 +144,10 @@ export type ServerOptions = {
   releaseLogPath?: string
   // routes a test adds after the real table, with their handlers, to show the bearer rules on a route no real entry has yet; never set outside tests
   extraRoutes?: readonly ExtraRoute[]
+  // what the decision model's requests go through (section 18 of DESIGN.md); the global fetch when left out, which only a test replaces
+  decisionFetch?: typeof fetch
+  // the claude command the existing Haiku check of end-of-run, build sizing, and PR link decisions runs through (src/decisioncheck.ts); the real claude when left out, which only a test replaces
+  checkRunner?: Runner
 }
 
 export type PitServer = {
@@ -632,6 +638,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const posts = createPostGuard(() => schedulerRef?.released())
   // Pit View's OpenRouter key: a file of its own beside config.json, never read into the config (section 8 of DESIGN.md, The OpenRouter key)
   const openRouterKeyFile = join(dirname(options.configPath), openRouterFileName)
+  // the decision model's gate (section 18 of DESIGN.md), as the settings stand at each call: the launchers ask it at a run's end, and POST /api/decisions/{point} asks it for a caller
+  const readKey = openRouterKeyReader(openRouterKeyFile)
+  const decider = storeDecider({ settings: () => decisionSettingsOf(effective()), keyFile: openRouterKeyFile, db: () => workStore?.db ?? null, fetch: options.decisionFetch ?? fetch, clock, log })
+  const decisionCheck = haikuCheck(options.checkRunner ?? commandRunner('claude'), readKey)
   const launcher = createLauncher({
     cache,
     posts,
@@ -648,6 +658,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     stateDir: options.stateDir,
     env: options.launch.env,
     openRouterKeyFile,
+    decide: decider,
+    decisionCheck,
     ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     ...(options.launch.sessionFiles === undefined ? {} : { sessionFile: options.launch.sessionFiles(() => effective().agent.hermesProfile ?? defaultHermesProfile) }),
     hermes: readHermes,
@@ -704,6 +716,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     stateDir: options.stateDir,
     env: options.launch.env,
     openRouterKeyFile,
+    decide: decider,
+    decisionCheck,
     ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     newSessionId: options.launch.newSessionId,
     onWatch: (sweep) => sweeps.set(sweep),
@@ -1507,6 +1521,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     signInCallback: (req, res, url) => finishSignIn(req, res, url),
     signOut: (req, res) => signOut(req, res),
     ...intakeHandlers({ intake: () => intake, readJson, json }),
+    ...decisionHandlers({ db: () => workStore?.db ?? null, settings: () => decisionSettingsOf(effective()), decider, check: decisionCheck, readKey, readJson, json }),
   }
   const extraHandlers = new Map((options.extraRoutes ?? []).map((route) => [route.entry.id, route.handle]))
   const handlerOf = (entry: RouteEntry): Handler => (handlers as Record<string, Handler>)[entry.id] ?? extraHandlers.get(entry.id) ?? (() => {

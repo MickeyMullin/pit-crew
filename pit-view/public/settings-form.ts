@@ -248,7 +248,7 @@ export const defaultWakeSeconds = 30
 export const reviewerTimeoutText = (minutes: number | undefined): string => minutes === undefined ? `${defaultTimeoutMinutes} minutes (the default)` : `${minutes} minute${minutes === 1 ? '' : 's'}`
 export const conductorWakeText = (seconds: number | undefined): string => seconds === undefined ? `${defaultWakeSeconds} seconds (the default)` : `${seconds} seconds`
 
-// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, and dispatchUrl) are carried over from the config it loaded
+// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, decision, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, and dispatchUrl) are carried over from the config it loaded
 export const toConfig = (form: Form, base: Config): Config => {
   const config: Config = {
     repo: form.repo.trim(),
@@ -304,6 +304,8 @@ export const toConfig = (form: Form, base: Config): Config => {
   if (base.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = base.conductorWakeSeconds
   if (base.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = base.resumeSessionLimitMb
   if (base.dispatchUrl !== undefined) config.dispatchUrl = base.dispatchUrl
+  // and the decision model's confidence and shadow switch (section 18 of DESIGN.md)
+  if (base.decision !== undefined) config.decision = { ...base.decision }
   return config
 }
 
@@ -853,7 +855,9 @@ export const resetPane = (form: Form, pane: ResetPane, makeId: MakeId): Form => 
   const defaults = defaultForm(makeId)
   const next: Form = { ...form, autoDays: [...form.autoDays], notifyKinds: [...form.notifyKinds], notifyToasts: [...form.notifyToasts] }
   for (const key of paneResetKeys[pane]) Object.assign(next, { [key]: copied(defaults[key]) })
-  if (pane === 'models') next.models = defaults.models
+  // the decision model has no control on the pane, so a reset of the pane keeps it as it was stored
+  const decision = form.models.original.decision
+  if (pane === 'models') next.models = decision === undefined ? defaults.models : { ...defaults.models, original: { ...defaults.models.original, decision } }
   return next
 }
 
@@ -862,7 +866,11 @@ const comparable = (value: unknown): string =>
   JSON.stringify(Array.isArray(value) ? [...value as string[]].sort() : typeof value === 'string' ? value.trim() : value)
 
 export const atPaneDefaults = (form: Form, pane: ResetPane): boolean => {
-  if (pane === 'models') return modelsSetting(form.models) === undefined
+  if (pane === 'models') {
+    // the decision model, which a reset keeps, does not count
+    const { decision: _decision, ...original } = form.models.original
+    return modelsSetting({ ...form.models, original }) === undefined
+  }
   const defaults = defaultForm(() => '')
   return paneResetKeys[pane].every((key) => comparable(form[key]) === comparable(defaults[key]))
 }
