@@ -22,6 +22,7 @@ const formatRule = (prompt: string): string => {
 const prompts = [
   { name: 'update-pr', path: 'prompts/update/update-pr.md', install: /Install dependencies first, in the repo's frozen or locked mode/ },
   { name: 'fix-pr', path: 'prompts/fix/fix-pr.md', install: /Dependencies were installed when the worktree was created/ },
+  { name: 'fix-ci', path: 'prompts/fix/fix-ci.md', install: /Dependencies were installed when the worktree was created/ },
 ]
 
 for (const { name, path, install } of prompts) {
@@ -89,7 +90,8 @@ test('emit-json excepts the first formatting-hook refusal from every statement t
   const emit = await read('prompts/review/emit-json.md')
   const lines = emit.split('\n')
   const mentions = lines.filter((line) => /so is a refused push|cannot complete, a /.test(line))
-  assert.equal(mentions.length, 4, 'the refused-push statements are found')
+  // fix-pr's, fix-ci's, and update-pr's schemas each say it twice
+  assert.equal(mentions.length, 6, 'the refused-push statements are found')
   for (const line of mentions) assert.match(line, /format-and-retry|formatting/i, line.slice(0, 80))
   const pushFailed = lines.filter((line) => line.includes('"pushFailed"'))
   assert.equal(pushFailed.length, 2)
@@ -142,8 +144,8 @@ test('the specification describes the format-and-retry wherever it says a refuse
   assert.match(design, /A push still refused after the one format-and-retry, or refused for any other reason, is `failed`/)
 })
 
-test('the hooks stay on for exactly the Fix and Update sessions', () => {
-  assert.deepEqual([...hooksKeptCommands], ['fix-pr', 'update-pr'])
+test('the hooks stay on for exactly the Fix, Fix CI, and Update sessions', () => {
+  assert.deepEqual([...hooksKeptCommands], ['fix-pr', 'fix-ci', 'update-pr'])
 })
 
 test('the README says the format-and-retry for both commands and no longer calls every refused push a failure', async () => {

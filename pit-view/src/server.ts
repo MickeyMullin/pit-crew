@@ -873,7 +873,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // a start from the drawer (section 8 of DESIGN.md): the row's default run, the same review in tandem, a review of its stack, or a relevancy check or a fix session on the viewer's own PR, with the configured runner or the one asked for
   const startRun = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
     const number = prNumber(raw)
-    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "standingInstructions": "the standing instructions the confirmation showed", "extraInstructions": "special instructions", "jump": true | false, "freshSession": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" }, "retryOf": 12 }'
+    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix" | "fixCi", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "standingInstructions": "the standing instructions the confirmation showed", "extraInstructions": "special instructions", "jump": true | false, "freshSession": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" }, "retryOf": 12 }'
     const length = Number(req.headers['content-length'] ?? 0)
     const body = length > 0 || req.headers['transfer-encoding'] !== undefined ? await readJson(req) : {}
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, usage)
@@ -884,7 +884,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (confirmed !== undefined && typeof confirmed !== 'string') throw new HttpError(400, 'viewer must be a string')
     if (asked !== undefined && !askableRunners.includes(asked as RunRunner)) throw new HttpError(400, 'runner must be claude, codex, hermes, or agy')
     if (askedModel !== undefined && typeof askedModel !== 'string') throw new HttpError(400, 'model must be a registry id, a string')
-    if (askedKind !== undefined && !startKinds.includes(askedKind as StartKind)) throw new HttpError(400, 'kind must be default, tandem, stack, relevancy, or fix')
+    if (askedKind !== undefined && !startKinds.includes(askedKind as StartKind)) throw new HttpError(400, 'kind must be default, tandem, stack, relevancy, fix, or fixCi')
     if (checkComments !== undefined && typeof checkComments !== 'boolean') throw new HttpError(400, 'checkComments must be true or false')
     if (jump !== undefined && typeof jump !== 'boolean') throw new HttpError(400, 'jump must be true or false')
     // Retry on a degraded review in tandem's failed reviewer names the run it retries, and is a review in tandem
@@ -897,6 +897,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (boxProblem !== null) throw new HttpError(400, `extraInstructions ${boxProblem}`)
     const handed = fixPromptOf(fixPrompt)
     if (askedKind === 'fix' && (asked === 'codex' || isRegistryRunner(asked))) throw new HttpError(400, 'Fix session runs with Claude only; send runner claude or leave it out')
+    if (askedKind === 'fixCi' && (asked === 'codex' || isRegistryRunner(asked))) throw new HttpError(400, 'Fix CI runs with Claude only; send runner claude or leave it out')
     const config = effective()
     // the repository the viewer confirmed must still be the one in effect: a run posts or pushes on GitHub, and a PR number means another PR in another repository
     if (confirmedRepo !== config.repo) throw new HttpError(409, `the repository is now ${config.repo}, not ${confirmedRepo}; the confirmation was for ${confirmedRepo}, so nothing was started`)
@@ -952,9 +953,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         launchFailure(error)
       }
     }
-    // a fix start without a runner is Claude's, whatever the configured default is. A review in tandem's row runs on its consolidator's runner, so its resume command opens the consolidator's session, and its choice carries the first reviewer's runner
+    // a fix or CI fix start without a runner is Claude's, whatever the configured default is. A review in tandem's row runs on its consolidator's runner, so its resume command opens the consolidator's session, and its choice carries the first reviewer's runner
     const consolidator = tandem ? resolveModels(config.models).slots.consolidator : null
-    const runner = consolidator?.runner ?? choice?.runner ?? asked as RunRunner | undefined ?? (kind === 'fix' ? 'claude' : undefined)
+    const runner = consolidator?.runner ?? choice?.runner ?? asked as RunRunner | undefined ?? (kind === 'fix' || kind === 'fixCi' ? 'claude' : undefined)
     // a slot start names its hermes or agy model by registry id, as every hermes or agy start does, and passes a Claude or Codex model through its choice; a review in tandem names every model in its choice and its slots
     const model = tandem ? undefined : choice === null ? askedModel as string | undefined : isRegistryRunner(choice.runner) ? choice.id ?? undefined : undefined
     try {

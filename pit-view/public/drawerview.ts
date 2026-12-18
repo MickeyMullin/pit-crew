@@ -235,6 +235,13 @@ export const fixSourcesLine = (fix: StartOption['fix']): string | null => {
   return fix.remote ? `${named}.` : `${named}; GitHub shows no request, so it addresses that report.`
 }
 
+// what a Fix CI start says it reads and does: the checks failing on the head its confirmation names, required or not, and what it leaves alone
+export const fixCiSourcesLine = (offer: StartOption['fixCi']): string | null => {
+  if (offer === undefined) return null
+  const read = offer.failing === 1 ? 'the 1 check failing on head ' + offer.head + ' and the log of its failed run' : `the ${offer.failing} checks failing on head ${offer.head} and the logs of their failed runs`
+  return `It reads ${read}, fixes only the failures this PR clearly causes, and reports flaky or infrastructure failures and tooling fixes without making them. It re-runs no check.`
+}
+
 export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headRef'>, cell: AgentCell, kind: StartKind, runner: RunRunner, checkComments = false, extraText?: string, extraOn = false, fixPrompt?: FixPromptAsk, model?: string, omitStanding = false, freshSession = false): StartConfirmModel | null => {
   const option = optionOf(cell, kind)
   if (option === undefined) return null
@@ -266,7 +273,7 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
   const effects = resuming ? resumable.posts : posts
   return {
     kind,
-    heading: push ? `Push fixes to ${row.headRef}?` : `${option.label} #${row.number}?`,
+    heading: kind === 'fixCi' ? `Push CI fixes to ${row.headRef}?` : push ? `Push fixes to ${row.headRef}?` : `${option.label} #${row.number}?`,
     title: row.title,
     command: commandLine({ command: option.command, args: shown }, resuming ? resumable.runner : chosen),
     runners: runners.map((name) => ({ name, label: runnerLabels[name] })),
@@ -312,11 +319,11 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
       : `Starts in a fresh session; the session of run ${resumable.runId} is not resumed.`,
     effect: effects.text,
     effectKind: effects.kind,
-    sources: option.kind !== 'fix' ? null : handed === null ? fixSourcesLine(option.fix) : fixPromptSourcesLine(option.fix),
+    sources: option.kind === 'fixCi' ? fixCiSourcesLine(option.fixCi) : option.kind !== 'fix' ? null : handed === null ? fixSourcesLine(option.fix) : fixPromptSourcesLine(option.fix),
     prompt: handed?.text ?? null,
     caution: push ? `It pushes new commits to ${row.headRef} on GitHub under your account, and never force-pushes.` : null,
-    confirm: push ? 'Start fix session' : 'Start',
-    busy: push ? 'Starting fix session…' : 'Starting…',
+    confirm: kind === 'fixCi' ? 'Start Fix CI' : push ? 'Start fix session' : 'Start',
+    busy: kind === 'fixCi' ? 'Starting Fix CI…' : push ? 'Starting fix session…' : 'Starting…',
     jump: option.jump ?? null,
     replaces: option.replaces ?? null,
     refusal: chosen === 'claude' && option.commandMissing !== undefined ? sentence(option.commandMissing) : null,
@@ -846,6 +853,47 @@ export const fixModel = (result: FixSummary): FixModel => {
   }
 }
 
+// a finished Fix CI run: a Fix session's block, with the failing checks in place of the requests, and the lines only a CI fix has: the checks it fixed, the flaky or infrastructure failures and the tooling fixes it reported without making, and the stale checks it did not address
+type FixCiSummary = Extract<AgentResult, { kind: 'fixCi' }>
+
+export type FixCiModel = FixModel & {
+  // "Fixed: unit tests, lint"; null when it fixed none
+  addressed: string | null
+  // one line per flaky or infrastructure failure: "e2e: the runner lost its connection mid-job"
+  flaky: string[]
+  // one line per tooling fix that would be needed: "build: .github/workflows/ci.yml, the Node version in the workflow is older than the engines field"
+  tooling: string[]
+  // how many failing checks belonged to an older commit, in words; null for none
+  stale: string | null
+}
+
+const ciTriageWords: readonly [keyof FixCiSummary['triage'], string][] = [
+  ['clear', 'clear'],
+  ['flaky', 'flaky or infrastructure'],
+  ['needsJudgment', 'needing judgment'],
+  ['noChange', 'needing no change'],
+]
+
+export const fixCiModel = (result: FixCiSummary): FixCiModel => {
+  const kinds = counted(result.triage, ciTriageWords)
+  const name = reportName(result.report)
+  const required = result.required === 0 ? '' : ` (${result.required} required)`
+  return {
+    pushed: result.pushed === null ? null : { branch: result.pushed.branch, commits: result.pushed.commits.map((commit) => ({ ...commit })) },
+    requests: result.failures === 0 ? 'No check failing on the head' : `${result.failures} failing ${result.failures === 1 ? 'check' : 'checks'}${required}${kinds === '' ? '' : `: ${kinds}`}`,
+    outcomes: result.failures === 0 ? null : counted(result.outcomes, outcomeWords) || null,
+    checks: result.checks.map((check) => ({ name: check.name, ...(checkWords[check.result] ?? { text: check.result, tone: 'gray' }) })),
+    worktree: result.worktree === null ? null : result.pushed === null
+      ? `Commits not pushed are in ${result.worktree}`
+      : `Its worktree was left behind in ${result.worktree}`,
+    report: name === null ? null : { name, openName: `Open report ${name}` },
+    addressed: result.addressed.length === 0 ? null : result.addressed.join(', '),
+    flaky: result.flaky.map((entry) => `${entry.name}: ${entry.summary}`),
+    tooling: result.tooling.map((entry) => `${entry.name}: ${entry.path}, ${entry.why}`),
+    stale: result.stale === 0 ? null : `${result.stale} failing ${result.stale === 1 ? 'check belongs' : 'checks belong'} to an older commit than the head, so the run did not address ${result.stale === 1 ? 'it' : 'them'}.`,
+  }
+}
+
 // the reviewed commit on the latest-run card: its short SHA, a link to it on GitHub (null when the repository is not a plausible owner/name), and whether the PR's head has moved past it
 export type CommitModel = { short: string, href: string | null, moved: boolean }
 
@@ -884,6 +932,8 @@ export type ResultModel = {
   facts: Fact[]
   // a Fix session's own block; null for a review
   fix: FixModel | null
+  // a Fix CI run's own block; null for every other run
+  fixCi: FixCiModel | null
   // a relevancy check's own block; null for every other run
   relevancy: RelevancyModel | null
   // set when the PR's head moved past the commit this run reviewed
@@ -969,7 +1019,7 @@ const staleText = (cell: AgentCell, baseRef: string): string | null => {
   const judged = judgedBaseIfRetargeted(cell, baseRef)
   if (cell.command === 'relevancy-pr' && judged !== null) return `The PR now targets ${baseRef}, not ${judged}, the base this check judged. Check relevancy again for the current one.`
   if (cell.command === 'relevancy-pr') return 'The head has moved since this check, so it covers an earlier commit. Check relevancy again for the current one.'
-  if (cell.command === 'fix-pr' || cell.command === 'update-pr') return 'The head has moved since this run, so it covers an earlier commit.'
+  if (cell.command === 'fix-pr' || cell.command === 'fix-ci' || cell.command === 'update-pr') return 'The head has moved since this run, so it covers an earlier commit.'
   return 'The head has moved since this run, so it covers an earlier commit. Start a new review for the current one.'
 }
 
@@ -986,6 +1036,7 @@ export const resultModel = (cell: AgentCell, number: number, headOid: string, of
   copyName: `Copy resume command for #${number}`,
   facts: resultFacts(cell),
   fix: cell.result?.kind === 'fix' ? fixModel(cell.result) : null,
+  fixCi: cell.result?.kind === 'fixCi' ? fixCiModel(cell.result) : null,
   relevancy: relevancyModel(cell, number, offers, baseRef),
   stale: staleText(cell, baseRef),
   byHand: cell.resolvedByHand && cell.status === 'done' ? byHandText(cell.firstNote ?? cell.note) : null,
@@ -1053,7 +1104,7 @@ const notPushedTexts: Readonly<Record<string, string>> = {
   pushFailed: 'Not pushed · push refused',
 }
 
-type FixResultJson = Extract<NonNullable<RunView['result']>, { schema: 'pit-crew/fix-result@1' }>
+type FixResultJson = Extract<NonNullable<RunView['result']>, { schema: 'pit-crew/fix-result@1' | 'pit-crew/fix-ci-result@1' }>
 type UpdateResultJson = Extract<NonNullable<RunView['result']>, { schema: 'pit-crew/update-result@1' }>
 
 // a finished update's text, a client copy of the server's (section 8, the update-result@1 reading)
@@ -1086,12 +1137,12 @@ const outcomeText = (run: Pick<RunView, 'status' | 'result' | 'note'>): { text: 
   if (run.status === 'failed') {
     const short = failureShort[(run.note ?? '').split(':')[0] ?? '']
     if (short !== undefined) return { text: `Failed · ${short}`, tone: 'red' }
-    const pushRefused = (run.result?.schema === 'pit-crew/fix-result@1' || run.result?.schema === 'pit-crew/update-result@1') && run.result.notPushedReason === 'pushFailed'
+    const pushRefused = (run.result?.schema === 'pit-crew/fix-result@1' || run.result?.schema === 'pit-crew/fix-ci-result@1' || run.result?.schema === 'pit-crew/update-result@1') && run.result.notPushedReason === 'pushFailed'
     return { text: pushRefused ? 'Failed · push refused' : 'Failed', tone: 'red' }
   }
   const result = run.result
-  if (result?.schema === 'pit-crew/fix-result@1' || result?.schema === 'pit-crew/update-result@1') {
-    const text = result.schema === 'pit-crew/fix-result@1' ? fixDoneText(result) : updateDoneText(result)
+  if (result?.schema === 'pit-crew/fix-result@1' || result?.schema === 'pit-crew/fix-ci-result@1' || result?.schema === 'pit-crew/update-result@1') {
+    const text = result.schema === 'pit-crew/update-result@1' ? updateDoneText(result) : fixDoneText(result)
     return { text, tone: doneTone({ status: 'done', text }) }
   }
   // a relevancy check reads as its verdict, a client copy of the server's
@@ -1397,6 +1448,29 @@ export const summaryOf = (result: RunView['result']): AgentResult | null => {
       requests: result.requests.length,
       triage: countBy(['needsJudgment', 'noChange', 'disagree', 'outOfScope', 'clear'], result.requests.map((request) => request.triage)),
       outcomes: countBy(['fixed', 'notFixed', 'awaitingAnswer'], result.requests.map((request) => request.outcome)),
+      pushed: result.pushed === null ? null : {
+        branch: result.pushed.branch,
+        head: result.pushed.head,
+        count: result.pushed.commits.length,
+        commits: result.pushed.commits.map((commit) => ({ sha: commit.sha.slice(0, 7), subject: commit.subject })),
+      },
+      notPushedReason: result.notPushedReason,
+      checks: result.checks,
+      worktree: result.worktree,
+      report: result.report,
+    }
+  }
+  if (result?.schema === 'pit-crew/fix-ci-result@1') {
+    return {
+      kind: 'fixCi',
+      failures: result.failures.length,
+      required: result.failures.filter((failure) => failure.required).length,
+      triage: countBy(['clear', 'flaky', 'needsJudgment', 'noChange'], result.failures.map((failure) => failure.triage)),
+      outcomes: countBy(['fixed', 'notFixed', 'awaitingAnswer'], result.failures.map((failure) => failure.outcome)),
+      addressed: result.failures.filter((failure) => failure.outcome === 'fixed').map((failure) => failure.name),
+      flaky: result.failures.filter((failure) => failure.triage === 'flaky').map((failure) => ({ name: failure.name, summary: failure.summary })),
+      tooling: result.failures.flatMap((failure) => failure.tooling === null ? [] : [{ name: failure.name, path: failure.tooling.path, why: failure.tooling.why }]),
+      stale: result.stale.length,
       pushed: result.pushed === null ? null : {
         branch: result.pushed.branch,
         head: result.pushed.head,
