@@ -390,6 +390,54 @@ test('createWriter refuses to fork when its per-PR hold is refused, and releases
   }
 })
 
+test('a fork stopped by the timeout fails and stores nothing even if a partial document was written, removing the file and releasing its hold', async () => {
+  const { dir: home, cleanup } = await tempDir()
+  try {
+    await mkdir(join(home, 'dev', 'orbit'), { recursive: true })
+    const reportsDir = join(home, 'agents', 'output')
+    await mkdir(reportsDir, { recursive: true })
+    let held = false
+    const kills: [number, NodeJS.Signals | 0][] = []
+    const stored: unknown[] = []
+    const ends: ((exit: Exit) => void)[] = []
+    const scheduled: (() => void)[] = []
+    const writer = createWriter({
+      spawn: () => ({ pid: 9003, stdin: { write: () => {}, end: () => {} }, exited: new Promise<Exit>((resolve) => { ends.push(resolve) }) }),
+      kill: (pid, signal) => kills.push([pid, signal]),
+      timers: { set: (fn) => { scheduled.push(fn); return scheduled.length }, clear: () => {} },
+      clock,
+      home,
+      stateDir: join(home, 'state'),
+      env: { HOME: home },
+      log: () => {},
+      newSessionId: () => 'fork-timeout-1',
+      hold: () => {
+        held = true
+        return { ok: true, release: () => { held = false } }
+      },
+      readDocument: async (path) => ({ text: await readFile(path, 'utf8'), mtimeMs: (await stat(path)).mtimeMs }),
+      store: async (input) => { stored.push(input) },
+    })
+    const request = { repo, number: 101, headSha: fixPushedHead, session: session(), claudeModel: 'sonnet' }
+    const forkFile = join(reportsDir, `HANDOFF-101-write-${clock.now()}.md`)
+    await writer.fork(request)
+    assert.equal(held, true)
+    // partial document written before the timeout kills the fork
+    await writeFile(forkFile, '# Handoff: PR #101 partial\n')
+    scheduled[0]?.()
+    assert.deepEqual(kills, [[9003, 'SIGTERM']])
+    ends[0]?.({ code: null, signal: 'SIGTERM', error: null })
+    await writer.idle()
+    assert.equal(held, false)
+    assert.deepEqual(stored, [])
+    assert.equal(writer.state(repo, 101)?.state, 'failed')
+    assert.match((writer.state(repo, 101) as { error?: string } | null)?.error ?? '', /timed out after 10 minutes/)
+    await assert.rejects(access(forkFile))
+  } finally {
+    await cleanup()
+  }
+})
+
 test('the drawer marks a handoff written at an older head, and Write handoff says what it would do', () => {
   const list: HandoffList = {
     number: 101,

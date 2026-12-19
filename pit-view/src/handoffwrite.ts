@@ -161,6 +161,7 @@ export const createWriter = (deps: WriteDeps): Writer => {
     }
     let spec: ForkSpec
     let exited: Promise<Exit>
+    let timedOut = false
     try {
       const message = writeMessage({ repo: request.repo, number: request.number, headSha: request.headSha, documentPath, prompt: join(deps.home, 'agents', 'prompts', 'handoff', 'handoff-document.md') })
       spec = forkInvocation({
@@ -183,6 +184,7 @@ export const createWriter = (deps: WriteDeps): Writer => {
         child.stdin?.end()
       }
       const timer = deps.timers.set(() => {
+        timedOut = true
         if (child.pid !== null) deps.kill(child.pid, 'SIGTERM')
       }, writeTimeoutMs)
       exited = child.exited.finally(() => deps.timers.clear(timer))
@@ -192,6 +194,11 @@ export const createWriter = (deps: WriteDeps): Writer => {
       throw error
     }
     const done = exited.then(async (exit) => {
+      if (timedOut) {
+        await rm(documentPath, { force: true })
+        fail(`the fork timed out after ${writeTimeoutMs / 60_000} minutes`)
+        return
+      }
       const read = await deps.readDocument(documentPath).finally(() => rm(documentPath, { force: true }))
       if (read === null || read.mtimeMs < startMs - 1000) {
         fail(exit.error ?? `the fork ended (${exit.code === null ? `signal ${exit.signal ?? 'unknown'}` : `exit ${exit.code}`}) without writing ${basename(documentPath)}`)
