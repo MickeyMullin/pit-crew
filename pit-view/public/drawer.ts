@@ -17,11 +17,11 @@ import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import {
   runnerBlocked, secondaryBlocked, askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, primaryRunnerPick, refetchKeys, secondaryPick, settledSecondary, settledStart,
-  rereadBound, resumeReadyText, returnSelector,
+  nextKey, rereadBound, resumeReadyText, returnSelector,
 } from './drawerview.ts'
 import type { PostAllow } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
-import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, LastState, Loadable, ModelsLine, Opener, RecordView, RelevancyModel, ReviewerPicker, RetryOffer, StartConfirmModel, StopModel, StoredAskModel, StoredButtonsModel } from './drawerview.ts'
+import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, LastState, Loadable, ModelsLine, NextAction, Opener, RecordView, RelevancyModel, ReviewerPicker, RetryOffer, StartConfirmModel, StopModel, StoredAskModel, StoredButtonsModel } from './drawerview.ts'
 import { formatSince } from './format.ts'
 import type { ReportPanel } from './reportpanel.ts'
 import { createP3Dialog } from './promptdialog.ts'
@@ -576,14 +576,14 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     }
   }
 
-  // fixPrompt is the relevancy check's prompt, when its own button asked for the Fix session; focus goes back to that button
-  const askStart = (kind: StartKind, fixPrompt?: FixPromptAsk): void => {
+  // fixPrompt is the relevancy check's prompt, when its own button asked for the Fix session; focus goes back to that button. from is the focus key of the button that asked when it is not the start's own, as a Next Action button's is, so Cancel returns focus there
+  const askStart = (kind: StartKind, fixPrompt?: FixPromptAsk, from?: string): void => {
     const cell = latest()
     if (cell === null) return
     const option = optionOf(cell, kind)
     if (option === undefined || option.unavailable !== null || options.rowOf(number ?? 0) === undefined) return
     confirm = { type: 'start', kind, runner: defaultRunner(option, cell.action.runner), ...(fixPrompt === undefined ? {} : { fixPrompt }) }
-    confirmFrom = fixPrompt === undefined ? `start:${kind}` : 'relevancy-fix'
+    confirmFrom = from ?? (fixPrompt === undefined ? `start:${kind}` : 'relevancy-fix')
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
@@ -592,7 +592,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   }
 
   // a direct action: one click opens the confirmation, naming the PR and the action; nothing is sent until its own button is clicked. A review request first reads the people it chooses from
-  const askAction = async (action: ActionKind): Promise<void> => {
+  const askAction = async (action: ActionKind, from?: string): Promise<void> => {
     const n = number
     if (n === null || options.rowOf(n) === undefined) return
     actionNote = ''
@@ -619,7 +619,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       if (ask === null) return
       confirm = ask
     } else confirm = { type: 'action', action, repo: options.repo(), viewer: options.viewer(), reviewer: '', headSha: row.headSha, baseRef: row.baseRef, ...(action === 'requestReview' ? { draft: row.merge.state === 'draft' } : {}) }
-    confirmFrom = `action:${action}`
+    confirmFrom = from ?? `action:${action}`
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
@@ -629,6 +629,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (busy || confirm?.type !== 'action' || number === null) return
     const asked = confirm
     const n = number
+    const from = confirmFrom
     // the reviewer shown is the one sent: a stale choice falls back to the first listed
     const ask = current()?.actionAsk
     const sent = { ...asked, reviewer: asked.action === 'requestReview' ? ask?.reviewer ?? '' : '' }
@@ -647,7 +648,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       actionNote = actionDoneText(n, sent, people ?? [])
       options.say(actionNote)
       render()
-      focusKey(`action:${asked.action}`)
+      focusKey(from ?? `action:${asked.action}`)
       return
     }
     error = actionRefusalText(answer.status, answer.error)
@@ -655,33 +656,33 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     byKey('confirm-go')?.focus({ preventScroll: true })
   }
 
-  const askStop = (andOpen: boolean): void => {
+  const askStop = (andOpen: boolean, from?: string): void => {
     const runId = latest()?.runId
     if (runId === null || runId === undefined) return
     confirm = { type: 'stop', andOpen, runId }
-    confirmFrom = andOpen ? 'stop-open' : 'stop'
+    confirmFrom = from ?? (andOpen ? 'stop-open' : 'stop')
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
   }
 
-  const askReread = (): void => {
+  const askReread = (from?: string): void => {
     const cell = latest()
     const who = cell?.starts[0]
     if (cell === null || cell.runId === null || who === undefined || last === null) return
     confirm = { type: 'reread', runId: cell.runId, repo: who.repo, viewer: who.viewer, headSha: last.headSha, baseRef: last.baseRef }
-    confirmFrom = 'reread'
+    confirmFrom = from ?? 'reread'
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
   }
 
   // one click opens the confirmation; nothing is sent until its own button is clicked, and what it shows now is what the request is bound to
-  const askPost = (): void => {
+  const askPost = (from?: string): void => {
     const offer = latest()?.postOffer
     if (offer == null) return
     confirm = { type: 'post', runId: offer.runId, repo: offer.repo, viewer: offer.viewer, headSha: offer.headSha, form: offer.form }
-    confirmFrom = 'post-it'
+    confirmFrom = from ?? 'post-it'
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
@@ -893,8 +894,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   // ---- the parts ----
 
-  const copyButton = (name: string, command: string, n: number): HTMLButtonElement => {
-    const button = h('button', { type: 'button', class: 'button button-small', 'aria-label': name, title: name, 'data-focus-key': 'copy-resume' }, 'Copy resume command')
+  const copyButton = (name: string, command: string, n: number, key = 'copy-resume', className = 'button button-small'): HTMLButtonElement => {
+    const button = h('button', { type: 'button', class: className, 'aria-label': name, title: name, 'data-focus-key': key }, 'Copy resume command')
     button.addEventListener('click', () => {
       void copyText(command).then((copied) => {
         if (copied) {
@@ -918,6 +919,33 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       h('p', { class: 'drawer-label' }, 'Resume the session'),
       h('code', { class: 'confirm-command mono drawer-command', tabindex: '0' }, resume),
       copyButton(copyName, resume, n))
+  }
+
+  // the Next Action section (section 8 of DESIGN.md, Drawer, Next Action): copies of buttons the drawer has elsewhere, each calling the same handler as its original, so it opens the same confirmation in the same place, and Cancel brings focus back here. It is rebuilt only when the chosen actions change, so a patch that leaves them as they were never replaces a button under the pointer or the keyboard
+  const nextButton = (action: NextAction, lead: boolean, n: number): HTMLButtonElement => {
+    const className = action.kind === 'stop' ? 'button button-danger-outline' : lead ? 'button button-primary' : 'button'
+    const key = `next:${nextKey(action)}`
+    if (action.kind === 'copyResume') return copyButton(action.name, action.command, n, key, className)
+    const label = action.kind === 'report' ? { 'aria-label': action.openName, title: action.openName } : {}
+    const button = h('button', { type: 'button', class: className, 'data-focus-key': key, ...label }, action.text)
+    button.addEventListener('click', () => {
+      if (action.kind === 'report') return options.reports.open(action.name, key)
+      // a request on its way keeps the confirmation it was sent from
+      if (busy) return
+      if (action.kind === 'start') askStart(action.start, undefined, key)
+      else if (action.kind === 'action') void askAction(action.action, key)
+      else if (action.kind === 'stop') askStop(action.andOpen, key)
+      else if (action.kind === 'reread') askReread(key)
+      else askPost(key)
+    })
+    return button
+  }
+
+  const nextPart = (model: DrawerModel, n: number): Part | null => model.next.length === 0 ? null : {
+    key: 'next',
+    sig: JSON.stringify(model.next),
+    build: () => section('next', 'Next Action',
+      h('div', { class: 'drawer-starts' }, model.next.map((action, index) => h('div', { class: 'drawer-start' }, nextButton(action, index === 0, n))))),
   }
 
   const startPart = (model: DrawerModel): Part => ({
@@ -1430,7 +1458,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const current = (): DrawerModel | null => {
     if (number === null || last === null) return null
     const cell = latest()
-    return drawerModel({ row: cell === last.agent ? last : { ...last, agent: cell }, open: options.rowOf(number) !== undefined, runs, reports, confirm, people: people ?? [], asked: askedRun(shownCell(), runs, shown, number), closed: closed === null ? null : { row: closed, last: held, nowMs: options.nowMs() } })
+    return drawerModel({ row: cell === last.agent ? last : { ...last, agent: cell }, open: options.rowOf(number) !== undefined, runs, reports, confirm, people: people ?? [], asked: askedRun(shownCell(), runs, shown, number), closed: closed === null ? null : { row: closed, last: held, nowMs: options.nowMs() }, olderRun: cell !== shownCell() })
   }
 
   const render = (): void => {
@@ -1453,6 +1481,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     setText(refsLine, model.header.refs)
 
     const items: (Part | Keyed)[] = []
+    const next = nextPart(model, number)
+    if (next !== null) items.push(next)
     if (back !== null) items.push(backPart(back.anchor))
     if (model.gone !== null) items.push(goneNote(model.gone))
     if (model.closed === null) items.push(startPart(model))

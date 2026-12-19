@@ -2,13 +2,13 @@
 // the Agent drawer's words and shapes, as pure functions of the open row, the runs and reports
 // fetched for it, and the drawer's own confirmation state; drawer.ts turns the model into
 // elements. Nothing here reads the DOM or the clock: every time is passed in
-import type { ClosedRow, LastReadings, OpenRow, ReviewerState } from '../src/derive.ts'
+import type { ClosedRow, IssueKind, LastReadings, MineRow, OpenRow, OtherRow, ReviewerState } from '../src/derive.ts'
 import type { RecordedRole, RunModels } from '../src/models.ts'
 import type { ConsolidationRecord, Disposition, RecordFinding } from '../src/tandem.ts'
 import type { SessionStart } from '../src/cache.ts'
 import type { ReportListing } from '../src/reports.ts'
 import { actionConfirmModel, actionOffers, p3Model } from './actionsview.ts'
-import type { ActionConfirm, ActionConfirmModel, ActionOffer, P3Model, PersonChoice } from './actionsview.ts'
+import type { ActionConfirm, ActionConfirmModel, ActionKind, ActionOffer, P3Model, PersonChoice } from './actionsview.ts'
 import { commandLine, doneTone, runnerLabels, sentence, stepTitle } from './agent.ts'
 import type { AgentCell, AgentResult, DoneTone, FixPromptAsk, PostForm, SecondaryAsk, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
@@ -1458,6 +1458,135 @@ const closedModel = ({ row, last, nowMs }: ClosedInput, runs: Loadable<RunView>,
   }
 }
 
+// the Next Action section (section 8 of DESIGN.md, Drawer, Next Action): at most two of the drawer's existing buttons, the likely next step first and an alternate after it, chosen by the first row of the Mine or Others' table whose state holds. Each names the handler of the button it copies, so both open the same confirmation, and its text is that button's own. Nothing here is new: every action is one the drawer already offers elsewhere, and an action the drawer shows disabled, or does not show, is never chosen
+export type NextAction =
+  | { kind: 'start', start: StartKind, text: string }
+  | { kind: 'action', action: ActionKind, text: string }
+  // Stop or Stop and open on the Running card, Remove from queue on the Queued card
+  | { kind: 'stop', andOpen: boolean, text: string }
+  | { kind: 'copyResume', text: string, command: string, name: string }
+  | { kind: 'reread', text: string }
+  | { kind: 'post', text: string }
+  // opens the report panel on the latest run's report, as the Reports on disk list's Open does
+  | { kind: 'report', text: string, name: string, openName: string }
+
+// rule names the table row that chose the actions (M1 to M16 for Mine, O1 to O5 for Others'), or null when no row's state holds; actions is empty for a row that offers nothing, and the section is then hidden
+export type NextChoice = { rule: string | null, actions: NextAction[] }
+
+const noNext: NextChoice = { rule: null, actions: [] }
+
+// a start the Start section shows enabled now: offered, able to run, and not the Fix session that only the relevancy check's prompt starts
+const startNow = (cell: AgentCell | null, kind: StartKind): NextAction | null => {
+  const option = cell === null ? undefined : optionOf(cell, kind)
+  return option === undefined || option.unavailable !== null || promptOnly(option) ? null : { kind: 'start', start: kind, text: option.button }
+}
+
+// the review the Start section leads with: the review in tandem where it is offered, the plain one otherwise
+const leadReview = (cell: AgentCell | null): NextAction | null => startNow(cell, 'tandem') ?? startNow(cell, 'default')
+
+// a row that matches only while its first action is offered now; a row whose first action is not offered falls through to the next row. The alternate is kept only when it is offered too
+const chosen = (rule: string, first: NextAction | null, second: NextAction | null = null): NextChoice | null =>
+  first === null ? null : { rule, actions: second === null ? [first] : [first, second] }
+
+const copyResume = (cell: AgentCell, number: number): NextAction | null =>
+  cell.resume === null ? null : { kind: 'copyResume', text: 'Copy resume command', command: cell.resume, name: `Copy resume command for #${number}` }
+
+const reportOf = (path: string | null): NextAction | null => {
+  const name = reportName(path)
+  return name === null ? null : { kind: 'report', text: 'Open report', name, openName: `Open report ${name}` }
+}
+
+// the Mine table, first match wins: the live run's own controls, then a blocked post, then the branch's problems before the review's, then the review states
+const mineNext = (row: MineRow, open: boolean): NextChoice => {
+  const cell = row.agent
+  const offers = actionOffers(row, open)
+  const action = (kind: ActionKind): NextAction | null => {
+    const offer = offers.find((candidate) => candidate.action === kind)
+    return offer === undefined || offer.reason !== undefined ? null : { kind: 'action', action: kind, text: offer.text }
+  }
+  const has = (kind: IssueKind): boolean => row.issues.some((issue) => issue.kind === kind)
+  if (cell !== null) {
+    const card = cardKind(cell)
+    if (card === 'queued') return { rule: 'M1', actions: [{ kind: 'stop', andOpen: false, text: 'Remove from queue' }] }
+    if (card === 'running') return { rule: 'M2', actions: [{ kind: 'stop', andOpen: false, text: 'Stop' }, { kind: 'stop', andOpen: true, text: 'Stop and open' }] }
+    const reread = rereadOffer(cell, open, row.number)
+    const m3 = card === 'waiting' ? chosen('M3', copyResume(cell, row.number), reread === null || reread.disabled ? null : { kind: 'reread', text: reread.button }) : null
+    if (m3 !== null) return m3
+    const post = card === 'result' ? postItOffer(cell, open, row.number) : null
+    const m4 = post === null || post.disabled ? null : chosen('M4', { kind: 'post', text: post.button }, reportOf(blockedReport(cell.result)?.name ?? null))
+    if (m4 !== null) return m4
+  }
+  const m5 = has('conflicts') ? chosen('M5', action('resolveConflicts')) : null
+  if (m5 !== null) return m5
+  // Open session: the resume command of the Fix session that ran last, while it has one
+  const fixSession = cell !== null && cell.command === 'fix-pr' ? copyResume(cell, row.number) : null
+  const m6 = row.stage === 'changesRequested' ? chosen('M6', startNow(cell, 'fix'), fixSession) : null
+  if (m6 !== null) return m6
+  const m7 = has('behind') && row.primaryBase ? chosen('M7', action('update')) : null
+  if (m7 !== null) return m7
+  const m8 = chosen('M8', action('merge'))
+  if (m8 !== null) return m8
+  if (row.merge.state === 'draft') {
+    const fixOffer = cell === null ? undefined : optionOf(cell, 'fix')?.fix
+    const findings = fixOffer?.selfReview != null
+    const reviewed = row.selfReview.state !== 'none' || cell?.result?.kind === 'review' || findings
+    const m9 = reviewed ? null : chosen('M9', leadReview(cell))
+    if (m9 !== null) return m9
+    // a self-review that read an earlier head than the PR's has moved past leaves the cell idle with its outcome kept
+    const clean = cell?.text?.startsWith('Clean · mark ready?') === true && !has('conflicts')
+    const m10 = clean ? chosen('M10', action('markReady'), cell?.state === 'idle' ? leadReview(cell) : null) : null
+    if (m10 !== null) return m10
+    const m11 = findings ? chosen('M11', startNow(cell, 'fix'), cell?.result?.kind === 'review' ? reportOf(cell.result.report) : null) : null
+    if (m11 !== null) return m11
+  } else {
+    const m12 = row.reviewers.length === 0 ? chosen('M12', action('requestReview')) : null
+    if (m12 !== null) return m12
+    const m13 = row.stage === 'updatedNotRequested' ? chosen('M13', action('requestReview'), leadReview(cell)) : null
+    if (m13 !== null) return m13
+    if (row.stage === 'reReviewRequested' || row.stage === 'awaitingReview') return { rule: 'M14', actions: [] }
+  }
+  const m15 = has('ciFailing') ? chosen('M15', startNow(cell, 'fixCi')) : null
+  if (m15 !== null) return m15
+  if (row.merge.state === 'checking') return { rule: 'M16', actions: [] }
+  return noNext
+}
+
+// the Others' table, first match wins: the review starts the row already offers, and nothing on a PR that is not the viewer's move. The server's default start is labeled Re-review once the viewer has reviewed the PR, which in Your move means commits since that review or a new request
+const othersNext = (row: OtherRow): NextChoice => {
+  const cell = row.agent
+  const single = cell === null ? undefined : optionOf(cell, 'default')
+  if (row.group === 'yourMove') {
+    const o1 = single?.label === 'Review' ? chosen('O1', startNow(cell, 'tandem'), startNow(cell, 'default')) : null
+    if (o1 !== null) return o1
+    const o2 = single?.label === 'Re-review' ? chosen('O2', leadReview(cell)) : null
+    if (o2 !== null) return o2
+  }
+  const o3 = row.stack != null ? chosen('O3', startNow(cell, 'stack'), startNow(cell, 'default')) : null
+  if (o3 !== null) return o3
+  const o4 = row.group === 'bots' && single?.command === 'review-dependabot' ? chosen('O4', startNow(cell, 'default')) : null
+  if (o4 !== null) return o4
+  return { rule: 'O5', actions: [] }
+}
+
+// a Next Action button's focus key after `next:`, the key of the button it copies, so each is unique in the section and stays the same while its action does
+export const nextKey = (action: NextAction): string => {
+  if (action.kind === 'start') return `start:${action.start}`
+  if (action.kind === 'action') return `action:${action.action}`
+  if (action.kind === 'stop') return action.andOpen ? 'stop-open' : 'stop'
+  if (action.kind === 'copyResume') return 'copy-resume'
+  if (action.kind === 'post') return 'post-it'
+  if (action.kind === 'report') return `report:${action.name}`
+  return 'reread'
+}
+
+// what the Next Action section shows for an open PR: a pure function of the row and its latest run, so it changes only when one of them does
+export const nextActions = (row: OpenRow, open: boolean): NextChoice => {
+  if (!open) return noNext
+  if (row.section === 'mine') return mineNext(row, open)
+  if (row.section === 'others') return othersNext(row)
+  return noNext
+}
+
 export type DrawerInput = {
   row: OpenRow
   // false once the PR has left the open tables; the last row stays shown
@@ -1471,6 +1600,8 @@ export type DrawerInput = {
   asked?: AskedRun | null
   // set for the read-only form on a Closed row
   closed?: ClosedInput | null
+  // true while the card shows a run the auto-review log asked for that is not the PR's newest, whose state says nothing of the PR's next step
+  olderRun?: boolean
 }
 
 export type DrawerModel = {
@@ -1479,6 +1610,8 @@ export type DrawerModel = {
   closed: ClosedModel | null
   header: HeaderModel
   gone: string | null
+  // the Next Action section's buttons, the likely next step first; empty when the section is hidden: no table row offers anything, the PR left the open tables, the drawer is read-only, or the card shows a run other than the newest
+  next: NextAction[]
   starts: StartsModel
   confirm: StartConfirmModel | null
   // direct actions: what the row offers (Squash and merge alone on a bot's PR that reads Ready, none for other Others' rows and PRs that left the open tables), and the confirmation being asked
@@ -1528,6 +1661,7 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
     closed: closed === null ? null : closedModel(closed, input.runs, input.reports),
     header: headerModel(row),
     gone: input.open || !act ? null : goneText(row.number),
+    next: act && asked === null && input.olderRun !== true ? nextActions(row, input.open).actions : [],
     starts: cell === null || !act ? { buttons: [], shared: null } : startsModel(cell, input.open, row.number),
     confirm: startAsk,
     actions: actionOffers(row, input.open),
