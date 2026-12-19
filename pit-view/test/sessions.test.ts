@@ -664,12 +664,12 @@ test('an unchanged Hermes database is reconsidered when a new Pit View run assoc
     const dynamicRuns: RunRef[] = [...runs]
     const scanner = createSessionScanner({ db: store.db, home: world.home, config: () => ({ repo, cloneDir: world.clone }), runs: () => dynamicRuns, prs: () => refs, clock, log: () => {}, io: systemScanIo })
     await scanner.scan()
-    // h_other lives in world.paths.hermes with cwd outside the repo, so the first scan excludes it
-    assert.equal(scanner.get(repo, 'hermes:h_other'), null)
-    // a new Pit View run associates h_other with the tracked repo without touching state.db
-    dynamicRuns.push({ id: 99, repo, number: 8, runner: 'hermes', sessionId: 'h_other' })
+    // h_elsewhere lives in world.paths.hermes with cwd outside the repo, so the first scan excludes it
+    assert.equal(scanner.get(repo, 'hermes:h_elsewhere'), null)
+    // a new Pit View run associates h_elsewhere with the tracked repo without touching state.db
+    dynamicRuns.push({ id: 99, repo, number: 8, runner: 'hermes', sessionId: 'h_elsewhere' })
     await scanner.scan()
-    const found = scanner.get(repo, 'hermes:h_other')
+    const found = scanner.get(repo, 'hermes:h_elsewhere')
     assert.ok(found !== null)
     assert.equal(found.runId, 99)
     assert.equal(found.origin, 'pitview')
