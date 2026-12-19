@@ -553,8 +553,8 @@ export const createPoller = (options: PollerOptions): Poller => {
     }
     if (live()) await rescan(config())
 
-    // the open PRs this cycle's own pages read, and when the first of those reads began, for afterRead
-    const pagesRead: RawOpenPr[] = []
+    // the newest accepted open PRs this cycle's own pages wrote, keyed by PR number so a PR seen on two pages keeps the later accepted copy, and when the first of those reads began, for afterRead
+    const pagesRead = new Map<number, RawOpenPr>()
     let readStartedAt: number | null = null
     if (live()) {
       const window = closedSearchWindow(clock, { todayStartsAt: config().todayStartsAt, timeZone })
@@ -562,10 +562,10 @@ export const createPoller = (options: PollerOptions): Poller => {
       // the two fetch units run concurrently; the first failure stops both
       const openUnit = fetchOpenPrs(gh, repo, async (page) => {
         if (!live()) throw new CycleStopped()
-        pagesRead.push(...page.prs)
         await scanNew(page.prs, config())
         if (!live()) throw new CycleStopped()
         const written = cache.writeOpenPage(cycle.id, page)
+        for (const row of written) pagesRead.set(row.number, row.pr)
         // a row the cycle fetched no longer carries its own failed refresh
         for (const row of written) {
           if (rowRefreshes.get(prKey(repo, row.number))?.state === 'failed') rowRefreshes.delete(prKey(repo, row.number))
@@ -602,8 +602,10 @@ export const createPoller = (options: PollerOptions): Poller => {
     }
 
     if (stopped) return
+    // keep only PRs whose newest cache writer is still this cycle, dropping any a newer one-PR refresh overwrote mid-cycle
+    const accepted = failure === null && readStartedAt !== null ? [...pagesRead.values()].filter((pr) => cache.cycleCurrent(cycle.id, pr.number)) : []
     const finished = cache.finishCycle(cycle.id, failure, failureKind)
-    if (failure === null && readStartedAt !== null) read(repo, pagesRead, readStartedAt)
+    if (failure === null && readStartedAt !== null && accepted.length > 0) read(repo, accepted, readStartedAt)
     log(`cycle ${cycle.id} (${cycle.trigger}) ${failure === null ? `finished: ${finished.cycle.prsUpdated} PRs, ${finished.removed.length} removed` : `failed: ${failure}`}`)
     if (shown()) applyFinish(finished, sent, carried)
     if (failure === null) {
@@ -700,8 +702,9 @@ export const createPoller = (options: PollerOptions): Poller => {
       if (!stopped) {
         if (found.state === 'OPEN') {
           if (shown()) await scanNew([found.pr], config(), true)
-          cache.writePr(repo, found.pr, found.defaultBranch, ticket)
-          read(repo, [found.pr], readStartedAt)
+          const written = cache.writePr(repo, found.pr, found.defaultBranch, ticket)
+          // only an accepted read settles marks: a stale response rejected by writePr carries older state than the cache already holds
+          if (written?.pr === found.pr) read(repo, [found.pr], readStartedAt)
         } else {
           // the next cycle's closed search shows it in Closed
           cache.closePr(repo, number, ticket)

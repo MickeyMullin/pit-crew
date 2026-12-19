@@ -4965,10 +4965,10 @@ test('a comment begun from Pit View on a head that moved since its review is fou
     assert.equal(h.server.cache.getRun(id)?.postForm, 'comment')
     assert.equal(h.server.cache.getRun(id)?.postHead, sha, 'the head read just before the write is kept with the mark')
     assert.equal((await rowOf(h, 106))?.agent?.clearMark?.form, 'comment')
+    // before the settle time, an approval is never mistaken for the comment that was begun
     listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, 5000), commit: sha, id: 9003 }] })
-    h.time.advance(unknownMarkSettleMs)
     await refreshLine(h)
-    assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, attempted, 'an approval since then cannot be told from the post, so nothing changes')
+    assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, attempted, 'an approval is not matched as a comment')
     // the comment names, in full, the commit its report reviewed, which is not where it went
     listOn106(behavior, { comments: [{ at: later(attempted, 5000), id: 77, reviewed: otherSha }] })
     await refreshLine(h)
@@ -5114,6 +5114,100 @@ test('clearing a mark by hand or on a refresh that found no post clears both mar
     assert.equal(ok.status, 200)
     assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'hand')
     assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('after the settle time, a viewer post of another definite form clears a mark as none, while a dismissed review or an unrecorded form keeps it', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    h.time.advance(unknownMarkSettleMs)
+    // a dismissed review's original form is unknown to GitHub, so it stays conservative
+    listOn106(behavior, { reviews: [{ state: 'DISMISSED', at: later(attempted, 5000), commit: sha, id: 9030 }] })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    await stillMarked(h, id, attempted, 'a dismissed review stays conservative')
+    // an unrecorded form cannot tell whether any post since the attempt was the post
+    h.server.cache.updateRun(id, { postForm: null })
+    listOn106(behavior, { comments: [{ at: later(attempted, 5000), id: 78 }] })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, attempted, 'an unrecorded form with a post since then keeps the mark')
+    // once the attempted form is known (approve), a plain comment is definitely not an approval, so the mark clears as none
+    h.server.cache.updateRun(id, { postForm: 'approve' })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null)
+    assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'none')
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+    await offeredAgain(h, postKinds[0]!, id)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a review begun before post_head was recorded is still recorded on GitHub\'s review commit when a refresh finds it', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    h.server.cache.updateRun(id, { postHead: null })
+    listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, 5000), commit: sha, id: 9031 }] })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    const run = h.server.cache.getRun(id)!
+    assert.equal(run.markCleared?.by, 'found')
+    assert.deepEqual(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted, { form: 'approve', url: `https://github.com/${scenario.repo}/pull/106#pullrequestreview-9031`, head: sha })
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+    assert.equal(h.server.cache.postRecords(scenario.repo).get(106)?.heads.has(sha), true)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a stale single-PR refresh rejected by the cache never clears a mark that a newer cycle kept or recorded', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    h.time.advance(unknownMarkSettleMs)
+    // a single-PR refresh starts when GitHub does not list the review yet and is held open
+    listOn106(behavior, { reviews: [] })
+    const held = holdNext(behavior, isQuery('SinglePullRequest'))
+    const stale = refreshLine(h)
+    await until(held.reached)
+    // a newer page refresh begins after the single-PR refresh, finds the review, and wins the cache
+    listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, 5000), commit: sha, id: 9032 }] })
+    await refreshPage(h)
+    assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'found')
+    // simulate a second unknown mark whose stale response arrives after a newer write rejected it: reset to marked while keeping cache sequence ahead
+    const staleRun = h.server.cache.getRun(id)!
+    const resetResult = staleRun.result?.schema === 'pit-crew/review-result@1' ? { ...staleRun.result, posted: null } : staleRun.result
+    h.server.cache.updateRun(id, { postAttemptedAt: attempted, postForm: 'approve', postHead: sha, markCleared: null, result: resetResult })
+    h.server.cache.beginPostMark(scenario.repo, 106, `run ${id}`)
+    // release the stale single-PR read (empty reviews): writePr rejects it because the cycle's floor is newer, so settleMarks must not run on it
+    held.release()
+    assert.equal((await stale).outcome, 'open')
+    await stillMarked(h, id, attempted, 'stale single-PR refresh rejected by cache')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a cycle that is superseded mid-flight by a newer single-PR refresh never clears that PR\'s mark with its older page copy', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    h.time.advance(unknownMarkSettleMs)
+    // the cycle starts when GitHub lists no review yet, writes its open page, then pauses on ClosedPullRequests
+    listOn106(behavior, { reviews: [] })
+    const closedHold = holdNext(behavior, isQuery('ClosedPullRequests'))
+    assert.equal((await fetch(`${h.base}/api/refresh`, { method: 'POST' })).status, 200)
+    await until(closedHold.reached)
+    // while the cycle is paused, a newer single-PR refresh reads GitHub showing a dismissed review (leaves mark intact) and overwrites #106 in the cache
+    listOn106(behavior, { reviews: [{ state: 'DISMISSED', at: later(attempted, 5000), commit: sha, id: 9033 }] })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    await stillMarked(h, id, attempted, 'newer single-PR refresh saw dismissed review')
+    // now the older cycle finishes: its page copy of #106 had no reviews, but #106 was overwritten by the newer single-PR refresh, so the cycle must not settle #106 from its older copy
+    closedHold.release()
+    await h.server.poller.idle()
+    await stillMarked(h, id, attempted, 'older cycle finishing after newer single-PR refresh')
   } finally {
     await h.cleanup()
   }

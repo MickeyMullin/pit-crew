@@ -2209,13 +2209,18 @@ export const markReading = (run: Run, pr: RawOpenPr, viewer: string, readStarted
   const form = run.postForm
   const match = form === null ? undefined : since.find((post) => post.form === form)
   if (form !== null && match !== undefined) {
-    // recorded as a post from Pit View records it: at the head the server read just before the write, which is what that post is on record at. A comment's commit is the one its report names, never the head it went onto, so it is not taken for one; a review's commit is where GitHub put it, so it goes on record beside that head. A post begun before that head was recorded cannot be recorded this way, and stays as it is
-    const head = run.postHead
-    if (head === null || !isFullSha(head)) return null
+    // recorded as a post from Pit View records it: at the head the server read just before the write, which is what that post is on record at. A comment's commit is the one its report names, never the head it went onto, so it is not taken for one; a review's commit is where GitHub put it, so it goes on record beside that head, and stands in for it on a review begun before post_head was recorded. A comment begun before that head was recorded cannot be recorded this way, and stays as it is
+    const head = run.postHead !== null && isFullSha(run.postHead)
+      ? run.postHead
+      : match.kind === 'review' && match.commit !== null && isFullSha(match.commit)
+        ? match.commit
+        : null
+    if (head === null) return null
     const reviewAt = match.kind === 'review' && match.commit !== null && isFullSha(match.commit) && match.commit !== head.toLowerCase() ? match.commit : undefined
     return { kind: 'found', posted: { form, url: match.url ?? pr.url, head: head.toLowerCase() }, ...(reviewAt === undefined ? {} : { alsoAt: reviewAt }) }
   }
-  if (since.length > 0) return null
+  // a post whose form cannot be told from the one begun (a dismissed review, whose original state GitHub no longer says, or any post when the form was not recorded) stays conservative and changes nothing; a post of another definite form is not the post begun
+  if (since.some((post) => form === null || post.form === 'dismissed')) return null
   return readStartedMs - attempted >= unknownMarkSettleMs ? { kind: 'none' } : null
 }
 

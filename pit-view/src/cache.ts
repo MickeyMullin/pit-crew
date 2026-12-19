@@ -222,6 +222,8 @@ export type Cache = {
   // stores a failed response, so the section can report the error it hit
   recordError: (cycleId: number, kind: SnapshotKind, page: number | null, error: string) => void
   // a null error marks the cycle successful; one that reached the last page of the open list also removes the PRs absent from it and sets the repo's floor
+  // whether cycleId is still the newest writer of number in its repository (not overwritten by a newer one-PR refresh); false once the cycle has finished
+  cycleCurrent: (cycleId: number, number: number) => boolean
   finishCycle: (cycleId: number, error?: string | null, errorKind?: CycleErrorKind | null) => FinishResult
   readView: (repo: string) => CachedView
   // the Actions section (section 3 of DESIGN.md, Workflow runs): a cycle's snapshot replaces the repository's whole and clears its error; a failed read keeps the snapshot and records why, for the section's freshness
@@ -1085,6 +1087,13 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     return { cycle: finished, removed, stale }
   })
 
+  const cycleCurrent = (cycleId: number, number: number): boolean => {
+    const order = cycleSequence.get(cycleId)
+    if (order === undefined) return false
+    const found = cycle(cycleId)
+    return found !== null && writtenBy.get(writerKey(found.repo, number)) === order
+  }
+
   const finishCycle = (cycleId: number, error: string | null = null, errorKind: CycleErrorKind | null = null): FinishResult => {
     const result = endCycle(cycleId, error, errorKind)
     // dropped only after the commit: a finish that throws leaves the cycle running, and its writes still need the number
@@ -1386,6 +1395,7 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     heldNumbers,
     closePr,
     recordError,
+    cycleCurrent,
     finishCycle,
     readView,
     writeWorkflows,
