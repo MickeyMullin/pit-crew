@@ -708,14 +708,15 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
       if (!unchanged || consumed !== start) putFile(repo, indexPath, { provider: 'codex', state: 'index', sessionKey: null, size: index.size, mtime: mtimeOf(index), scanOffset: consumed })
     }
 
-    // ---- Hermes: each profile's state.db, a table of sessions rather than a file of one, read only when the database or its WAL changed
+    // ---- Hermes: each profile's state.db, a table of sessions rather than a file of one, read only when the database, its WAL, the worktrees, or Hermes run associations changed
+    const hermesRuns = [...runsBySession.keys()].filter((key) => key.startsWith('hermes:')).sort().join(',')
     const hermesDbs = [join(home, '.hermes', 'state.db'), ...(await io.list(join(home, '.hermes', 'profiles'))).sort().map((profile) => join(home, '.hermes', 'profiles', profile, 'state.db'))]
     for (const path of hermesDbs) {
       const file = await io.stat(path)
       if (file === null) continue
       const wal = await io.stat(`${path}-wal`)
-      // the clone's worktrees are part of what a row is judged against, so a worktree added or removed queries the database again
-      const signature = `${mtimeOf(file)} ${wal === null ? '-' : `${wal.size}@${mtimeOf(wal)}`} ${places.roots.map((root) => root.path).join('|')}`
+      // the clone's worktrees and Hermes run associations are part of what a row is judged against, so a change queries the database again
+      const signature = `${mtimeOf(file)} ${wal === null ? '-' : `${wal.size}@${mtimeOf(wal)}`} ${places.roots.map((root) => root.path).join('|')} ${hermesRuns}`
       const known = fileOf(repo, path)
       if (known !== null && known.size === file.size && known.mtime === signature) continue
       stats.files++

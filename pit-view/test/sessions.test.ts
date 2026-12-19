@@ -658,6 +658,26 @@ test('Claude and Codex sessions classified as another repository are reconsidere
   }
 }))
 
+test('an unchanged Hermes database is reconsidered when a new Pit View run associates one of its sessions with the tracked repository', () => withWorld(async (world, stateDir) => {
+  const store = openWorkStore({ stateDir })
+  try {
+    const dynamicRuns: RunRef[] = [...runs]
+    const scanner = createSessionScanner({ db: store.db, home: world.home, config: () => ({ repo, cloneDir: world.clone }), runs: () => dynamicRuns, prs: () => refs, clock, log: () => {}, io: systemScanIo })
+    await scanner.scan()
+    // h_other lives in world.paths.hermes with cwd outside the repo, so the first scan excludes it
+    assert.equal(scanner.get(repo, 'hermes:h_other'), null)
+    // a new Pit View run associates h_other with the tracked repo without touching state.db
+    dynamicRuns.push({ id: 99, repo, number: 8, runner: 'hermes', sessionId: 'h_other' })
+    await scanner.scan()
+    const found = scanner.get(repo, 'hermes:h_other')
+    assert.ok(found !== null)
+    assert.equal(found.runId, 99)
+    assert.equal(found.origin, 'pitview')
+  } finally {
+    store.close()
+  }
+}))
+
 test('GET /api/sessions answers the repository\'s sessions with paths written with ~, and GET /api/sessions/{key} one of them', () => withWorld(async (world) => {
   const configDir = join(world.home, '.config', 'pit-view')
   const configPath = join(configDir, 'config.json')
