@@ -943,8 +943,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   const nextPart = (model: DrawerModel, n: number): Part | null => model.next.length === 0 ? null : {
     key: 'next',
-    sig: JSON.stringify(model.next),
+    sig: JSON.stringify([model.next, model.nextQuestion]),
     build: () => section('next', 'Next Action',
+      model.nextQuestion === null ? null : h('p', { class: 'drawer-question', 'data-next-question': '' }, model.nextQuestion),
       h('div', { class: 'drawer-starts' }, model.next.map((action, index) => h('div', { class: 'drawer-start' }, nextButton(action, index === 0, n))))),
   }
 

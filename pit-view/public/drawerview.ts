@@ -799,10 +799,13 @@ export const storedAskModel = (row: Pick<OpenRow, 'number' | 'title'>, cell: Age
   }
 }
 
+// the question a waiting run asked, as the Waiting card and the Next Action section show it
+export const questionText = (cell: Pick<AgentCell, 'question'>): string => cell.question ?? 'The run stopped to ask a question but did not record it. Open its session to see it.'
+
 export type WaitingModel = { question: string, resume: string | null, copyName: string, extra: ExtraLine[], models: ModelsLine, record: RecordView | null, jumped: string | null, session: string | null }
 
 export const waitingModel = (cell: AgentCell, number: number, record: ConsolidationRecord | null = null): WaitingModel => ({
-  question: cell.question ?? 'The run stopped to ask a question but did not record it. Open its session to see it.',
+  question: questionText(cell),
   resume: cell.resume,
   copyName: `Copy resume command for #${number}`,
   extra: extraLines(cell.extraInstructions),
@@ -1471,7 +1474,8 @@ export type NextAction =
   | { kind: 'report', text: string, name: string, openName: string }
 
 // rule names the table row that chose the actions (M1 to M16 for Mine; O0a to O0d, a live run's controls and a blocked post, then O1 to O5 for Others'), or null when no row's state holds; actions is empty for a row that offers nothing, and the section is then hidden
-export type NextChoice = { rule: string | null, actions: NextAction[] }
+// question is set for a run waiting on an answer: the question it asked, which the section shows above its buttons
+export type NextChoice = { rule: string | null, actions: NextAction[], question?: string }
 
 const noNext: NextChoice = { rule: null, actions: [] }
 
@@ -1504,8 +1508,11 @@ const runNext = (row: OpenRow, open: boolean, names: readonly [string, string, s
   if (card === 'queued') return { rule: names[0], actions: [{ kind: 'stop', andOpen: false, text: 'Remove from queue' }] }
   if (card === 'running') return { rule: names[1], actions: [{ kind: 'stop', andOpen: false, text: 'Stop' }, { kind: 'stop', andOpen: true, text: 'Stop and open' }] }
   const reread = rereadOffer(cell, open, row.number)
-  const waiting = card === 'waiting' ? chosen(names[2], copyResume(cell, row.number), reread === null || reread.disabled ? null : { kind: 'reread', text: reread.button }) : null
-  if (waiting !== null) return waiting
+  // a run waiting on an answer holds the section whatever it can offer: its state rows wait until it ends, and with neither a resume command nor Re-read result the section is hidden
+  if (card === 'waiting') {
+    const actions = [copyResume(cell, row.number), reread === null || reread.disabled ? null : { kind: 'reread', text: reread.button } as const].filter((action): action is NextAction => action !== null)
+    return { rule: names[2], actions, question: questionText(cell) }
+  }
   const post = card === 'result' ? postItOffer(cell, open, row.number) : null
   return post === null || post.disabled ? null : chosen(names[3], { kind: 'post', text: post.button }, reportOf(blockedReport(cell.result)?.name ?? null))
 }
@@ -1621,6 +1628,8 @@ export type DrawerModel = {
   gone: string | null
   // the Next Action section's buttons, the likely next step first; empty when the section is hidden: no table row offers anything, the PR left the open tables, the drawer is read-only, or the card shows a run other than the newest
   next: NextAction[]
+  // the question of a run waiting on an answer, shown in the Next Action section above its buttons; null otherwise, and whenever the section is hidden
+  nextQuestion: string | null
   starts: StartsModel
   confirm: StartConfirmModel | null
   // direct actions: what the row offers (Squash and merge alone on a bot's PR that reads Ready, none for other Others' rows and PRs that left the open tables), and the confirmation being asked
@@ -1660,6 +1669,7 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
   // the read-only form has no Stop, so a run still going there is a line of its history
   const card = closed !== null && (kind === 'queued' || kind === 'running') ? 'none' : kind
   const act = closed === null
+  const nextChoice = act && asked === null && input.olderRun !== true ? nextActions(row, input.open) : noNext
   const startAsk = confirm?.type === 'start' && cell !== null ? startConfirmModel(row, cell, confirm.kind, confirm.runner, confirm.checkComments, confirm.extraText, confirm.extraOn, confirm.fixPrompt, confirm.model, confirm.omitStanding, confirm.freshSession, confirm.secondary) : null
   const runs = input.runs
   const reports = input.reports
@@ -1670,7 +1680,8 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
     closed: closed === null ? null : closedModel(closed, input.runs, input.reports),
     header: headerModel(row),
     gone: input.open || !act ? null : goneText(row.number),
-    next: act && asked === null && input.olderRun !== true ? nextActions(row, input.open).actions : [],
+    next: nextChoice.actions,
+    nextQuestion: nextChoice.actions.length === 0 ? null : nextChoice.question ?? null,
     starts: cell === null || !act ? { buttons: [], shared: null } : startsModel(cell, input.open, row.number),
     confirm: startAsk,
     actions: actionOffers(row, input.open),

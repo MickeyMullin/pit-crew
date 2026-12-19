@@ -364,6 +364,35 @@ test('Fix requested changes in Next Action opens the same Fix session confirmati
   })
 })
 
+test('a run waiting on an answer holds the section even without a resume command, so no state action is offered while it waits', () => {
+  // an approved PR ready to merge, whose state row would offer Squash and merge
+  const asking = (patch: Partial<AgentCell>): OpenRow => approved({ agent: cell({ ...ran({ status: 'needsInput' }), state: 'done', question: 'Post it?', ...patch }) })
+  assert.deepEqual(pick(asking({ resume: null })), { rule: 'M3', buttons: [] })
+  assert.deepEqual(drawerModel(input(asking({ resume: null }))).next, [])
+  const others101 = others({ group: 'readyToMerge', flags: [], agent: cell({ ...ran({ status: 'needsInput' }), state: 'done', question: 'Post it?', resume: null, starts: othersStarts(false) }) })
+  assert.deepEqual(pick(others101), { rule: 'O0c', buttons: [] })
+})
+
+test('the section shows a waiting run\'s question above its buttons, and no question for any other row', () => {
+  const waiting = drawerModel(input(approved({ agent: cell({ ...ran({ status: 'needsInput' }), state: 'done', question: 'Post the request for changes?', resume: 'cd ~/dev/orbit && claude --resume 6f1c' }) })))
+  assert.equal(waiting.nextQuestion, 'Post the request for changes?')
+  assert.deepEqual(shown(waiting.next), [['copyResume', 'Copy resume command'], ['reread', 'Re-read result']])
+  // a question the run did not record reads as the Waiting card says it
+  const unrecorded = drawerModel(input(approved({ agent: cell({ ...ran({ status: 'needsInput' }), state: 'done', question: null, resume: 'cd ~/dev/orbit && claude --resume 6f1c' }) })))
+  assert.equal(unrecorded.nextQuestion, 'The run stopped to ask a question but did not record it. Open its session to see it.')
+  assert.equal(drawerModel(input(approved())).nextQuestion, null)
+})
+
+test('in the real drawer, the Next Action section shows the waiting run\'s question above Copy resume command', async () => {
+  const waiting = cell({ ...ran({ status: 'needsInput' }), state: 'done', question: 'Post the request for changes?', resume: 'cd ~/dev/orbit && claude --resume 6f1c' })
+  await withDrawer(approved({ agent: waiting }), async (root) => {
+    const section = root.querySelector('[data-next-question]')
+    assert.equal(section?.textContent, 'Post the request for changes?')
+    assert.equal(titles(root)[0], 'Next Action')
+    assert.deepEqual(nextButtons(root).map((button) => button.textContent), ['Copy resume command', 'Re-read result'])
+  })
+})
+
 test('Stop in Next Action opens the Running card\'s own stop confirmation', async () => {
   const running = cell({ ...ran({ status: 'running' }), state: 'running', starts: mineStarts().map((option) => ({ ...option, unavailable: busy })) })
   await withDrawer(mine({ agent: running }), async (root, _drawer, _live, active) => {
@@ -396,7 +425,7 @@ test('a patch that leaves the chosen actions as they were replaces no Next Actio
 test('the drawer draws the Next Action part first and sends each button to its original\'s handler', async () => {
   const source = await readFile(join(import.meta.dirname, '..', 'public', 'drawer.ts'), 'utf8')
   assert.match(source, /const next = nextPart\(model, number\)\n {4}if \(next !== null\) items\.push\(next\)\n {4}if \(back !== null\) items\.push\(backPart/)
-  assert.match(source, /sig: JSON\.stringify\(model\.next\)/)
+  assert.match(source, /sig: JSON\.stringify\(\[model\.next, model\.nextQuestion\]\)/)
   for (const call of ['askStart(action.start, undefined, key)', 'void askAction(action.action, key)', 'askStop(action.andOpen, key)', 'askReread(key)', 'else askPost(key)', 'return options.reports.open(action.name, key)', 'if (busy) return\n      if (action.kind === \'start\')']) {
     assert.ok(source.includes(call), call)
   }
