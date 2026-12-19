@@ -31,7 +31,7 @@ const pr104 = async (sha = relevancyHead): Promise<RawOpenPr> => {
 }
 
 const run = (result: Record<string, unknown>, patch: Partial<Run> = {}): Run => ({
-  extraInstructions: null, models: null, sessionStart: null, jumped: false, postForm: null, markCleared: null,
+  extraInstructions: null, models: null, sessionStart: null, jumped: false, postForm: null, postHead: null, markCleared: null,
   id: 12, repo: scenario.repo, number: 104, command: 'relevancy-pr', args: ['104'], label: 'Relevancy check', runner: 'claude',
   cwd: '~/dev/orbit', dir: '~/.local/state/pit-view/runs/12', sessionId: 'sess-12', pid: 4012, pidStartedAt: 'start-4012',
   startedAt: '2026-11-20T14:00:00Z', lastStepAt: null, step: null, stepState: null, steps: null, finishedAt: '2026-11-20T14:03:00Z',

@@ -2167,7 +2167,8 @@ export const clearMarkOffer = (config: Pick<Config, 'repo' | 'viewer'>, ownRun: 
 export const unknownMarkSettleMs = 2 * 60_000
 
 // what a refresh's read of a PR says of a run's post of unknown outcome (section 8, Launching runs, Clearing the mark): found when the read is complete and shows a post by the viewer at or after the time the post was begun in the form it was begun as (a review whose state is that form, or for a comment a plain comment or a review that commented), which is then recorded as that post; none when the read is complete, shows no post by the viewer at or after that time, and the read began once the settle time had passed since then (readStartedMs is when the read of GitHub began, never when its answer was handled, so a slow read that began earlier cannot pass for a later one); null, which changes nothing, for anything else: no such mark, no viewer, a read paginated past what was read, the settle time not yet passed, or a post by the viewer since then that cannot be matched (a dismissed review, whose form GitHub no longer says, or any post when the form was not recorded)
-export type MarkReading = { kind: 'found', posted: Posted } | { kind: 'none' }
+// alsoAt is the commit a found review is on when it is not the head recorded with the post, which goes on record beside it
+export type MarkReading = { kind: 'found', posted: Posted & { head: string }, alsoAt?: string } | { kind: 'none' }
 
 export const markReading = (run: Run, pr: RawOpenPr, viewer: string, readStartedMs: number): MarkReading | null => {
   if (!unknownMark(run) || viewer === '' || run.number !== pr.number) return null
@@ -2181,8 +2182,11 @@ export const markReading = (run: Run, pr: RawOpenPr, viewer: string, readStarted
   const form = run.postForm
   const match = form === null ? undefined : since.find((post) => post.form === form)
   if (form !== null && match !== undefined) {
-    const head = match.commit !== null && isFullSha(match.commit) ? match.commit : undefined
-    return { kind: 'found', posted: { form, url: match.url ?? pr.url, ...(head === undefined ? {} : { head }) } }
+    // recorded as a post from Pit View records it: at the head the server read just before the write, which is what that post is on record at. A comment's commit is the one its report names, never the head it went onto, so it is not taken for one; a review's commit is where GitHub put it, so it goes on record beside that head. A post begun before that head was recorded cannot be recorded this way, and stays as it is
+    const head = run.postHead
+    if (head === null || !isFullSha(head)) return null
+    const reviewAt = match.kind === 'review' && match.commit !== null && isFullSha(match.commit) && match.commit !== head.toLowerCase() ? match.commit : undefined
+    return { kind: 'found', posted: { form, url: match.url ?? pr.url, head: head.toLowerCase() }, ...(reviewAt === undefined ? {} : { alsoAt: reviewAt }) }
   }
   if (since.length > 0) return null
   return readStartedMs - attempted >= unknownMarkSettleMs ? { kind: 'none' } : null
@@ -3483,7 +3487,7 @@ export type Launcher<T extends Session = Run> = {
   // the owner's re-read of a failed or waiting run's folder (section 8, Re-reading a result): the new result.json replaces the recorded outcome when it passes every guard, and a refusal changes nothing
   reread: (id: number) => Promise<T>
   // marks a run as having begun its post, in the form it is posted as, or takes the mark off
-  markPost: (id: number, posting: boolean, form?: PostForm) => void
+  markPost: (id: number, posting: boolean, form?: PostForm, head?: string) => void
   // takes a post of unknown outcome's mark off the run (section 8, Launching runs, Clearing the mark): by the owner's Clear mark, or by a refresh that found no post on GitHub once the settle time had passed; or, given the post a refresh found, records it as Post it records a post, leaving the mark as a recorded post leaves it. Either way the run keeps how and when, for the drawer's line about it
   clearMark: (id: number, by: MarkCleared['by'], posted?: Posted) => T
   // records the post Post it, the post button, or Pit View's own post of a review in tandem's checked report made; a sweep has none. ci, when given, is the PR's CI as that post read it
@@ -5317,8 +5321,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
 
   // Post it's mark (section 8, Launching runs, Blocked post): on the record before gh runs, and off it only when GitHub refused the post. Nothing is announced: the row changes when the post is recorded or when the refresh after a failure arrives
-  const markPost = (id: number, posting: boolean, form?: PostForm): void => {
-    store.update(id, posting ? { postAttemptedAt: now(), postForm: form ?? null, markCleared: null } : { postAttemptedAt: null, postForm: null })
+  const markPost = (id: number, posting: boolean, form?: PostForm, head?: string): void => {
+    store.update(id, posting ? { postAttemptedAt: now(), postForm: form ?? null, postHead: head ?? null, markCleared: null } : { postAttemptedAt: null, postForm: null, postHead: null })
   }
 
   // the changes that record a post on a run's result and its step bar
@@ -5339,7 +5343,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (run === null) throw new LaunchError('unknownRun', `${noun} ${id} does not exist`)
     const at = now()
     const markCleared: MarkCleared = { by, at }
-    const updated = store.update(id, posted === undefined ? { postAttemptedAt: null, postForm: null, markCleared } : { ...postedChanges(run, posted, at), markCleared })
+    const updated = store.update(id, posted === undefined ? { postAttemptedAt: null, postForm: null, postHead: null, markCleared } : { ...postedChanges(run, posted, at), markCleared })
     log(`${noun} ${id}: ${posted === undefined ? `mark of a post of unknown outcome cleared (${by === 'hand' ? 'by hand' : 'a refresh found no post on GitHub'})` : `a refresh found its post on GitHub (${posted.form}) and recorded it`}`)
     changed(updated)
     return updated

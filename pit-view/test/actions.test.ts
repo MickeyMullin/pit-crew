@@ -4734,14 +4734,14 @@ const timedOutPost = async (kind: PostKind, behavior: Behavior, offsetMs = 0): P
 const later = (at: string, ms: number): string => new Date(Date.parse(at) + ms).toISOString()
 
 // the viewer's posts GitHub lists on #106, put on the PR in every read of it (the one-PR refresh and the open list alike); total is what GitHub says it has, which is more than it sent when the list was paginated past what was read
-type Listed = { reviews?: { state: string, at: string, commit: string, id: number }[], comments?: { at: string, id: number }[], reviewTotal?: number, commentTotal?: number }
+type Listed = { reviews?: { state: string, at: string, commit: string, id: number }[], comments?: { at: string, id: number, reviewed?: string }[], reviewTotal?: number, commentTotal?: number }
 const listOn106 = (behavior: Behavior, listed: Listed): void => {
   behavior.edit = (node) => {
     if (node.number !== 106) return
     const reviews = listed.reviews ?? []
     const comments = listed.comments ?? []
     node.submittedReviews = { totalCount: listed.reviewTotal ?? reviews.length, nodes: reviews.map((review) => ({ databaseId: review.id, author: { __typename: 'User', login: scenario.viewer }, state: review.state, submittedAt: review.at, commit: { oid: review.commit }, body: 'No actionable findings.' })) }
-    node.comments = { totalCount: listed.commentTotal ?? comments.length, nodes: comments.map((comment) => ({ databaseId: comment.id, author: { __typename: 'User', login: scenario.viewer }, createdAt: comment.at, url: `https://github.com/${scenario.repo}/pull/106#issuecomment-${comment.id}`, body: 'Reviewed commit: `fix/x` @ `abc1234`\n\nNo actionable findings.' })) }
+    node.comments = { totalCount: listed.commentTotal ?? comments.length, nodes: comments.map((comment) => ({ databaseId: comment.id, author: { __typename: 'User', login: scenario.viewer }, createdAt: comment.at, url: `https://github.com/${scenario.repo}/pull/106#issuecomment-${comment.id}`, body: `Reviewed commit: \`fix/x\` @ \`${comment.reviewed ?? 'abc1234'}\`\n\nNo actionable findings.` })) }
   }
 }
 
@@ -4946,31 +4946,44 @@ for (const kind of postKinds) {
   })
 }
 
-test('a comment begun from Pit View is found as the viewer\'s plain comment, and a review of another form is not it', async () => {
+test('a comment begun from Pit View on a head that moved since its review is found as the viewer\'s plain comment and recorded at the head read before the write, never at the commit its report names, and a review of another form is not it', async () => {
   const behavior: Behavior = { bodies: [] }
   const h = await deadlineHarness(behavior)
   try {
-    const { id, sha } = await storedRun(h)
+    // the report reviewed otherSha; the PR's head has moved on to sha, which the post goes onto
+    const { id, sha } = await storedRun(h, { reviewed: otherSha })
     hangAt(h, behavior, writeHang.matches)
-    assert.equal((await postBounded(h, id, storedBody(106, sha, sha, 'comment'))).status, 502)
+    assert.equal((await postBounded(h, id, storedBody(106, sha, otherSha, 'comment'))).status, 502)
     await h.server.poller.refreshPrAfterWrite(scenario.repo, 106)
     const attempted = h.server.cache.getRun(id)!.postAttemptedAt!
     assert.equal(h.server.cache.getRun(id)?.postForm, 'comment')
+    assert.equal(h.server.cache.getRun(id)?.postHead, sha, 'the head read just before the write is kept with the mark')
     assert.equal((await rowOf(h, 106))?.agent?.clearMark?.form, 'comment')
     listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, 5000), commit: sha, id: 9003 }] })
     h.time.advance(unknownMarkSettleMs)
     await refreshLine(h)
     assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, attempted, 'an approval since then cannot be told from the post, so nothing changes')
-    listOn106(behavior, { comments: [{ at: later(attempted, 5000), id: 77 }] })
+    // the comment names, in full, the commit its report reviewed, which is not where it went
+    listOn106(behavior, { comments: [{ at: later(attempted, 5000), id: 77, reviewed: otherSha }] })
     await refreshLine(h)
     const run = h.server.cache.getRun(id)!
-    assert.deepEqual(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted, { form: 'comment', url: `https://github.com/${scenario.repo}/pull/106#issuecomment-77` })
+    assert.deepEqual(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted, { form: 'comment', url: `https://github.com/${scenario.repo}/pull/106#issuecomment-77`, head: sha })
     assert.equal(run.markCleared?.by, 'found')
     assert.equal(run.postAttemptedAt, attempted)
-    // a plain comment names no full commit, so the head it went onto is not known: the post is on record without it, which withholds every head of the PR as any such post does, until a review of a newer head finishes
-    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), `run ${id}, head not on record`)
-    assert.equal(h.server.cache.postRecords(scenario.repo).get(106)?.heads.has(sha), true)
-    assert.equal((await rowOf(h, 106))?.agent?.clearMark, null, 'the run is posted, so nothing is left to clear by hand')
+    // on record at the head it went onto and at the commit its report reviewed, as a post that answered in time is, and the PR's mark is resolved
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+    const heads = h.server.cache.postRecords(scenario.repo).get(106)?.heads
+    assert.equal(heads?.has(sha), true)
+    assert.equal(heads?.has(otherSha), true)
+    const agent = (await rowOf(h, 106))?.agent
+    assert.equal(agent?.clearMark, null)
+    assert.equal(agent?.storedOffer, null)
+    assert.equal(agent?.postOffer, null)
+    // and a click on the actual head is refused before any gh call
+    const calls = h.runner.calls.length
+    const again = await postIt(h, id, storedBody(106, sha, otherSha, 'comment'))
+    assert.equal(again.status, 422)
+    assert.equal(h.runner.calls.length, calls)
   } finally {
     await h.cleanup()
   }

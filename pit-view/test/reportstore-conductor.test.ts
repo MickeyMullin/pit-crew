@@ -73,7 +73,7 @@ const finishConductor = async (w: World, roles: ConductorRole[], drafts: Record<
 const twoReviewers = [role(1, 1, 'sonnet', 'claude', 'done'), role(2, 1, 'gpt-6.1-terra', 'codex', 'done'), role(null, 1, 'opus', 'claude', 'done')]
 
 test('cache version 29 adds the consolidations table and the indexes the sweep reads, and changes no GitHub table', () => {
-  assert.equal(schemaVersion, 31)
+  assert.equal(schemaVersion, 32)
   assert.equal(githubTablesVersion, 30)
   const cache = openCache({ path: ':memory:', clock: fakeTime(monday).clock })
   assert.deepEqual(cache.db.prepare('PRAGMA table_info(consolidations)').all().map((column) => String(column.name)), ['id', 'repo', 'run_id', 'group_id', 'record', 'created_at'])

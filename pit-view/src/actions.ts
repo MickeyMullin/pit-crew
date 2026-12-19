@@ -362,7 +362,7 @@ export type ActionsOptions = {
   // where a post's private copy of its report goes
   tempFolder: string
   // puts a run's mark on the record just before gh writes and takes it off when GitHub refused; a failure to put it there stops the post
-  markPost: (id: number, posting: boolean, form?: PostForm) => void
+  markPost: (id: number, posting: boolean, form?: PostForm, head?: string) => void
   // records a post on its run, with the PR's CI as Pit View's own post read it; a failure here is logged, since the post has landed by then, and the mark keeps it from being made twice
   recordPost: (id: number, posted: Posted, ci?: CiReading) => RunView
   // the same two for a row of a sweep, by the sweep's id and the row's PR
@@ -896,7 +896,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     return deliver({
       config, request, source: `run ${id}`, noun: 'run', models: run.models, tandem: isTandemRun(run.args) ? run : null, button: 'Post it', offer, reviewedAt, hash: run.reportHash,
       again: () => offeredBy(current()),
-      mark: (posting) => options.markPost(id, posting, form),
+      mark: (posting) => options.markPost(id, posting, form, headSha),
       record: (posted) => options.recordPost(id, posted),
     }).then(({ posted, recorded }) => ({ number, runId: id, posted, run: recorded }))
   }
@@ -1020,7 +1020,7 @@ export const createActions = (options: ActionsOptions): Actions => {
             if (later !== null) throw new ActionError('stale', `${later}; nothing was posted`)
             return { offer, reviewedAt: commit }
           },
-          mark: (posting) => options.markPost(id, posting, form),
+          mark: (posting) => options.markPost(id, posting, form, commit),
           record: (posted) => options.recordPost(id, posted, ci),
         })
         return { posted, reason: null, note: 'posted from Pit View' }
@@ -1094,7 +1094,7 @@ export const createActions = (options: ActionsOptions): Actions => {
           if (reading.kind === 'found') {
             options.clearRunMark(run.id, 'found', reading.posted)
             const reviewed = run.result?.schema === 'pit-crew/review-result@1' ? run.result.reviewed?.sha : undefined
-            cache.resolvePostMark(repo, pr.number, [reading.posted.head, reviewed].filter((head): head is string => head !== undefined), `run ${run.id}`)
+            cache.resolvePostMark(repo, pr.number, [reading.posted.head, reading.alsoAt, reviewed].filter((head): head is string => head !== undefined), `run ${run.id}`)
             log(`PR #${pr.number}: a refresh found run ${run.id}'s post on GitHub (${reading.posted.form}) and recorded it`)
           } else {
             cache.clearPostMark(repo, pr.number, `run ${run.id}`)

@@ -1184,7 +1184,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     tempFolder: tmpdir(),
     tandemFacts: (run) => reports.runGateFacts(run),
     checkedCopy: (run) => readCheckedCopy(systemTandemFs, resolve(expandHome(run.dir, home))),
-    markPost: (id, posting, form) => launcher.markPost(id, posting, form),
+    markPost: (id, posting, form, head) => launcher.markPost(id, posting, form, head),
     recordPost: (id, posted, ci) => {
       const run = launcher.recordPost(id, posted, ci)
       recordStoredPost(() => reports.recordRunPost(id, posted))
