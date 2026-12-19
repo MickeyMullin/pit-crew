@@ -1,7 +1,7 @@
 // test/workstore.test.ts
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
@@ -26,9 +26,9 @@ const tableColumns: Record<string, string[]> = {
   tickets: ['key', 'summary', 'status', 'status_category', 'assignee', 'parent_key', 'url', 'updated', 'fetched_at', 'source'],
 }
 
-// what the migrations in src/workstore.ts add to version 1, in order: version 2's session scanners
-const addedColumns: Record<string, string[]> = {
-  sessions: ['pr_links', 'pr_via', 'title_source'],
+// the tables later versions add, with the version that adds each
+const laterColumns: Record<string, string[]> = {
+  usage_readings: ['id', 'provider', 'window', 'used_pct', 'resets_at', 'read_at', 'seen_at', 'source', 'used_usd', 'limit_usd'],
   session_files: ['repo', 'path', 'provider', 'state', 'session_key', 'size', 'mtime', 'scan_offset', 'scanned_at', 'cwd'],
 }
 
@@ -54,11 +54,31 @@ const withDir = async (run: (dir: string) => void | Promise<void>): Promise<void
   }
 }
 
-// a store with two invented rows per table: at the code's version, or, given no migrations, at version 1, which the engine's own tests migrate with migrations of their own
-const seed = (dir: string, migrations: readonly Migration[] = migrationList): void => {
-  const store = openWorkStore({ stateDir: dir, migrations })
+// the columns each version's migration added, after version 1's
+const addedColumns: Record<string, string[]> = {
+  register: ['group_name', 'detail', 'weeks', 'tickets', 'prs', 'dismissed_why', 'dismissed_by'],
+  intake_batches: ['result'],
+  sessions: ['pr_links', 'pr_via', 'title_source'],
+}
+// the tables a later version's migration added: version 3's decision log, version 4's usage readings, and version 5's session files
+const addedTables: Record<string, string[]> = {
+  decisions: ['id', 'at', 'point', 'subject', 'model', 'mode', 'model_answer', 'model_confidence', 'model_error', 'existing_answer', 'used', 'answer', 'agreed'],
+  ...laterColumns,
+}
+const currentColumns: Record<string, string[]> = { ...Object.fromEntries(Object.entries(tableColumns).map(([table, columns]) => [table, [...columns, ...addedColumns[table] ?? []]])), ...addedTables }
+
+// a version 1 store holding the invented rows, so the migration mechanism is shown from version 1 whatever the code's version
+const seed = (dir: string): void => {
+  const store = openWorkStore({ stateDir: dir, migrations: [] })
   for (const statement of invented) store.db.exec(statement)
   store.close()
+}
+
+// the same rows in a store at the code's version, with no backup beside it
+const seedCurrent = (dir: string): void => {
+  seed(dir)
+  openWorkStore({ stateDir: dir }).close()
+  for (const name of readdirSync(dir).filter((file) => file.endsWith('.bak'))) unlinkSync(join(dir, name))
 }
 
 const raw = <T>(path: string, read: (db: DatabaseSync) => T): T => {
@@ -81,32 +101,38 @@ const workFiles = (dir: string): string[] => readdirSync(dir).filter((name) => n
 
 const addColumn: Migration = { from: 1, to: 2, sql: 'ALTER TABLE register ADD COLUMN invented_extra TEXT; CREATE TABLE invented_new (id INTEGER PRIMARY KEY); CREATE INDEX invented_index ON register (status)' }
 
-test('a new store is at the code\'s version with exactly the planned tables and columns and what each migration added, and no backup', () => withDir((dir) => {
+test('a new store is at the current version with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
   const store = openWorkStore({ stateDir: dir })
-  assert.equal(schemaVersion, 2)
+  assert.equal(schemaVersion, 5)
   assert.equal(store.path, join(dir, 'work.sqlite'))
-  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 2)
-  const expected = { ...tableColumns }
-  for (const [table, columns] of Object.entries(addedColumns)) expected[table] = [...(expected[table] ?? []), ...columns]
+  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 5)
   const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
-  assert.deepEqual(names, Object.keys(expected).sort())
-  for (const [table, columns] of Object.entries(expected)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
+  assert.deepEqual(names, Object.keys(currentColumns).sort())
+  for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
+  assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'today_batch\'').get() !== undefined)
+  assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'decisions_point\'').get() !== undefined)
   store.close()
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
 }))
 
-test('a version 1 store with rows moves to version 2 keeping every row, after a backup', () => withDir((dir) => {
-  seed(dir, [])
+test('the intake, decision log, usage, and session migrations take a version 1 store to version 5: every row kept, the new columns empty, and a backup before each step', () => withDir((dir) => {
+  seed(dir)
   const path = workStoreFile(dir)
-  assert.equal(userVersion(path), 1)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 2)
+  assert.equal(userVersion(path), 5)
   assert.deepEqual(dump(path), before)
   assert.equal(userVersion(`${path}.pre-v1.bak`), 1)
-  assert.deepEqual(dump(`${path}.pre-v1.bak`), before)
-  assert.equal(raw(path, (db) => db.prepare('SELECT count(*) AS n FROM session_files').get()?.n), 0)
-  assert.equal(raw(path, (db) => db.prepare('SELECT pr_links, pr_via, title_source FROM sessions WHERE key = \'claude:aaaa\'').get()?.pr_via), null)
+  assert.equal(userVersion(`${path}.pre-v2.bak`), 2)
+  assert.equal(userVersion(`${path}.pre-v3.bak`), 3)
+  assert.equal(userVersion(`${path}.pre-v4.bak`), 4)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM decisions').get()?.n)), 0)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM session_files').get()?.n)), 0)
+  for (const [table, columns] of Object.entries(addedColumns)) {
+    for (const row of raw(path, (db) => db.prepare(`SELECT ${columns.join(', ')} FROM ${table}`).all())) assert.ok(Object.values(row).every((value) => value === null), table)
+  }
+  assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(usage_readings)').all().map((column) => String(column.name))), laterColumns.usage_readings)
+  assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(session_files)').all().map((column) => String(column.name))), laterColumns.session_files)
 }))
 
 test('the planned unique constraints refuse a second row', () => withDir((dir) => {
@@ -163,7 +189,7 @@ test('the store uses WAL with full sync, and close leaves no data in the WAL eve
 }))
 
 test('opening and closing a current store does not change its bytes', () => withDir((dir) => {
-  seed(dir)
+  seedCurrent(dir)
   const before = hash(workStoreFile(dir))
   for (let index = 0; index < 2; index++) {
     openWorkStore({ stateDir: dir }).close()
@@ -212,7 +238,7 @@ test('a cache rebuild while the work store is open leaves its file and WAL alone
 }))
 
 test('a migration keeps every row, moves the version, and writes a 0600 backup first', () => withDir((dir) => {
-  seed(dir, [])
+  seed(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   for (const table of Object.keys(tableColumns)) assert.equal(before[table]!.length, 2, table)
@@ -238,7 +264,7 @@ test('a migration keeps every row, moves the version, and writes a 0600 backup f
 }))
 
 test('additive SQL migrations run in order, each after its own backup', () => withDir((dir) => {
-  seed(dir, [])
+  seed(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   openWorkStore({ stateDir: dir, migrations: [addColumn, { from: 2, to: 3, sql: 'ALTER TABLE today ADD COLUMN invented_more TEXT' }] }).close()
@@ -255,7 +281,7 @@ test('a new file under later code gets every migration and no backup', () => wit
 }))
 
 test('a failed migration rolls back, and a retry never overwrites the earlier backup', () => withDir((dir) => {
-  seed(dir, [])
+  seed(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   const failing: Migration = { from: 1, to: 2, run: (db) => {
@@ -275,7 +301,7 @@ test('a failed migration rolls back, and a retry never overwrites the earlier ba
 }))
 
 test('a migration does not start when its backup cannot be written', () => withDir((dir) => {
-  seed(dir, [])
+  seed(dir)
   const path = workStoreFile(dir)
   let ran = false
   assert.throws(() => openWorkStore({
@@ -289,7 +315,7 @@ test('a migration does not start when its backup cannot be written', () => withD
 }))
 
 test('SQL that could drop, rewrite, or delete is refused before anything is touched', () => withDir((dir) => {
-  seed(dir, [])
+  seed(dir)
   const before = workFiles(dir)
   for (const sql of [
     'DROP TABLE register',
@@ -306,7 +332,7 @@ test('SQL that could drop, rewrite, or delete is refused before anything is touc
 }))
 
 test('a migration function that loses or changes anything is rolled back', () => withDir((dir) => {
-  seed(dir, [])
+  seed(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   const rewrite = 'CREATE TABLE copy AS SELECT * FROM register; DROP TABLE register; ALTER TABLE copy RENAME TO register'
@@ -326,7 +352,7 @@ test('a migration function that loses or changes anything is rolled back', () =>
 }))
 
 test('migrations that do not step one version at a time are refused', () => withDir((dir) => {
-  seed(dir, [])
+  seed(dir)
   assert.throws(() => openWorkStore({ stateDir: dir, migrations: [{ from: 1, to: 3, sql: 'CREATE TABLE invented_new (id INTEGER)' }] }), WorkStoreError)
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
 }))

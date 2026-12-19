@@ -112,7 +112,7 @@ test('drawer.ts draws a Model fact in the start and the action confirmations, an
   const source = await publicFile('drawer.ts')
   // a review in tandem adds its secondary under the primary in the same fact
   assert.match(source, /const modelFact: Node = ask\.secondary === null \? h\('span', \{ 'data-confirm': 'model' \}, ask\.model\) : h\('span', \{\}, h\('span', \{ 'data-confirm': 'model' \}, ask\.model\), h\('br'\), h\('span', \{ 'data-confirm': 'secondary' \}, ask\.secondary\)\)/)
-  assert.match(source, /\['Runner', runner\], \['Model', modelFact\]/)
+  assert.match(source, /\.\.\.\(ask\.reviewers === null \? \[\['Runner', runner\] as \[string, Node\]\] : \[\]\), \['Model', modelFact\]/)
   assert.match(source, /\.\.\.\(ask\.session === null \? \[\] : \[\['Runner', ask\.session\.runner\] as \[string, string\], \['Model', ask\.session\.model\] as \[string, string\]\]\)/)
   assert.match(source, /querySelector<HTMLElement>\('\[data-confirm="model"\]'\)/)
   assert.match(source, /setText\(modelLine, model\.confirm\.model\)/)

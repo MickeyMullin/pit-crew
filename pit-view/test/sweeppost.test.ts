@@ -128,7 +128,8 @@ test('no offer unless the sweep was a scheduled one that ran with --no-post and 
   await none(sweepOf(3, [row114()], { postAttempts: { 114: '2026-10-26T14:00:00Z' } }), 'a post already begun')
   await none(sweepOf(3, [row114()], { repo: 'other-org/other-repo' }), 'another repository')
   await none(sweepOf(3, [row114()], { runner: 'hermes' }), 'a hermes sweep, whose reports are never cleared of keys')
-  await none(sweepOf(3, [row114()], { runner: 'agy' }), 'an agy sweep, which is review only like a hermes one')
+  // agy is no longer review only, so an agy sweep the scheduler ran with --no-post is judged as any other sweep: a hermes one alone is withheld, for its keys
+  assert.equal(sweepOfferOf(pr, config(), [sweepOf(3, [row114()], { runner: 'agy' })]).offer?.sweepId, 3)
 })
 
 test('no offer once the viewer has approved or requested changes on the PR\'s current head', async () => {
@@ -1388,10 +1389,10 @@ test('settings saved while the click\'s live read waits on GitHub are the ones i
 test('a post refused over the scan names the term, and the second click with that hit set and hash posts it', async () => {
   const h = await setup()
   try {
-    const sweep = await scheduledSweep(h, [row114()], { 114: reportText(head114, 'No actionable findings. Checked with an assistant.') })
+    const sweep = await scheduledSweep(h, [row114()], { 114: reportText(head114, 'No actionable findings. Checked with Claude.') })
     const first = await post(h, sweep.id, bodyOf())
     assert.equal(first.status, 422)
-    assert.match(String(first.body.error), /contains "assistant"/)
+    assert.match(String(first.body.error), /contains "claude"/)
     assert.deepEqual(postsOf(h.runner), [])
     const hits = first.body.hits as { term: string }[]
     const second = await post(h, sweep.id, bodyOf('approve', { allow: { terms: hits.map((hit) => hit.term), reportHash: first.body.reportHash } }))

@@ -70,8 +70,9 @@ const harness = async (config: Partial<Config> = {}) => {
 
 type Harness = Awaited<ReturnType<typeof harness>>
 
+// a review in tandem pins the PR's head, which the server's start passes as head
 const review = (number: number, patch: Partial<StartRequest> = {}): StartRequest =>
-  ({ repo: scenario.repo, number, command: 'review-pr', args: [String(number)], label: 'Review', ...patch })
+  ({ repo: scenario.repo, number, command: 'review-pr', args: [String(number)], label: 'Review', ...(patch.args?.includes('--tandem') === true ? { head: 'f00dfacecafebeefdeadbeef0123456789abcdef' } : {}), ...patch })
 
 // the auto-review run the scheduler has queued for a PR, as its own tick leaves it: a queued row of origin auto
 const queueAuto = (h: Harness, number: number) => {

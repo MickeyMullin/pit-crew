@@ -51,7 +51,10 @@ export const createAutoReviewMenu = ({ root, button, popover, token, nowMs, view
   const section = (title: string, ...children: Node[]): HTMLElement => h('section', { class: 'auto-section' }, h('h3', { class: 'auto-heading' }, title), ...children)
 
   const content = (model: PopoverModel): Node[] => {
-    const parts: Node[] = [h('p', { class: model.now.tone === 'warn' ? 'auto-state auto-warn' : 'auto-state' }, model.now.text)]
+    const parts: Node[] = [
+      h('p', { class: model.now.tone === 'warn' ? 'auto-state auto-warn' : 'auto-state' }, model.now.text),
+      h('p', { class: 'auto-today', 'data-auto-today': '' }, model.today),
+    ]
     const runs = model.runs.map((run) => {
       const href = safeHref(run.url)
       return href === null ? run.text : h('a', { href, ...newTab, title: run.title, 'data-focus-key': runLinkKey(run) }, run.text)

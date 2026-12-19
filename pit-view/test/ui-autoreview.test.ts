@@ -114,6 +114,17 @@ test('the popover names the worktrees left in place, those git no longer lists, 
   assert.equal(popoverModel(view(), [], [], [], reading).hold, null)
 })
 
+test('the popover counts the auto-reviews started today, and those running now', () => {
+  assert.equal(popoverModel(view(), [], [], [], reading).today, 'No auto-reviews started today')
+  assert.equal(popoverModel(view({ startedToday: 1 }), [], [], [], reading).today, '1 auto-review started today')
+  assert.equal(popoverModel(view({ startedToday: 3 }), [], [], [], reading).today, '3 auto-reviews started today')
+  assert.equal(popoverModel(view({ state: 'running', startedToday: 3, running: 1, queued: 2 }), [], [], [], reading).today, '3 auto-reviews started today · 1 running now')
+  // a run started before midnight still running has not started today
+  assert.equal(popoverModel(view({ state: 'running', startedToday: 0, running: 1 }), [], [], [], reading).today, 'No auto-reviews started today · 1 running now')
+  // off, the day's count still shows
+  assert.equal(popoverModel(view({ enabled: false, state: 'off', nextTickAt: null, startedToday: 4 }), [], [], [], reading).today, '4 auto-reviews started today')
+})
+
 test('Run now is offered only while auto-review is on, and its request carries the per-start token and no body', () => {
   assert.deepEqual(popoverModel(view(), [], [], [], reading).runNow, { disabled: false, reason: null })
   assert.deepEqual(popoverModel(view({ enabled: false, state: 'off' }), [], [], [], reading).runNow, { disabled: true, reason: 'Auto-review is off; turn it on in Settings.' })

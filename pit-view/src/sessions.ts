@@ -376,19 +376,19 @@ type FileState = 'kept' | 'other' | 'pending' | 'index' | 'db'
 // cwd is where the file's session started, kept for a file judged another repository's so a later scan can judge it again without reading it
 type FileRow = { provider: Provider, state: FileState, sessionKey: string | null, size: number, mtime: string, scanOffset: number, cwd?: string | null }
 
-const viaRank: Record<PrVia, number> = { prLink: 0, run: 1, branch: 2, worktree: 3 }
+const viaRank: Record<PrVia, number> = { prLink: 0, branch: 1, worktree: 2, run: 3 }
 const sameList = (a: readonly number[], b: readonly number[]): boolean => a.length === b.length && a.every((value, index) => value === b[index])
 const sorted = (values: Iterable<number>): number[] => [...new Set(values)].sort((a, b) => a - b)
 
-// the session's PRs by the strongest rank that finds any; a rank weaker than the one stored never replaces it, and the same rank adds to it, so a PR that has left the cache keeps its link
+// the session's PRs by the strongest rank that finds any (prLink, branch, worktree, then run); a rank weaker than the one stored never replaces it, and the same rank adds to it, so a PR that has left the cache keeps its link
 export const linkPrs = (record: Pick<SessionRecord, 'prLinks' | 'branch' | 'cwd' | 'prNumbers' | 'prVia'>, runNumbers: readonly number[], refs: PrRefs, worktree: Worktree | null): { prNumbers: number[], prVia: PrVia | null } => {
   const usable = (branch: string | null): branch is string => branch !== null && branch !== '' && branch !== 'HEAD' && branch !== refs.defaultBranch
   const headsOf = (branch: string | null): number[] => usable(branch) ? refs.prs.filter((pr) => pr.headRef === branch).map((pr) => pr.number) : []
   const found: [PrVia, number[]][] = [
     ['prLink', [...record.prLinks]],
-    ['run', [...runNumbers]],
     ['branch', headsOf(record.branch)],
     ['worktree', headsOf(worktree?.branch ?? null)],
+    ['run', [...runNumbers]],
   ]
   const best = found.find(([, list]) => list.length > 0)
   if (best === undefined) return { prNumbers: record.prNumbers, prVia: record.prVia }
@@ -519,9 +519,9 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     const claudeFile = async (path: string, id: string, file: FileStat): Promise<void> => {
       const key = `claude:${id}`
       const known = fileOf(repo, path)
-      // a file whose session started outside the repository stays out, since where a session started cannot change, unless that directory is now in one of the clone's worktrees or the session has since become one of Pit View's runs; judged with nothing read
+      // a file whose session started outside the repository stays out unless its checkout now belongs to the tracked repository (for example, its remote changed or its directory became a worktree) or the session has since become one of Pit View's runs; judged with nothing read
       if (known?.state === 'other') {
-        if (!runsBySession.has(key) && !(inRepo(places, known.cwd ?? null) && await belongs(known.cwd ?? null))) return
+        if (!runsBySession.has(key) && !(await belongs(known.cwd ?? null))) return
       } else if (known !== null && known.size === file.size && known.mtime === mtimeOf(file)) return
       stats.files++
       const stored = known?.state === 'kept' ? readRecord(key) : null
@@ -595,8 +595,8 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     const codexFile = async (path: string, file: FileStat): Promise<void> => {
       const known = fileOf(repo, path)
       if (known?.state === 'other') {
-        // looked at again only when where it started is now in one of the clone's worktrees, or its id, which ends its name, has since become one of Pit View's runs
-        if (!(inRepo(places, known.cwd ?? null) && await belongs(known.cwd ?? null)) && !codexRunIds.some((runId) => path.endsWith(`-${runId}.jsonl`))) return
+        // looked at again when its checkout now belongs to the tracked repository (for example, its remote changed or its directory became a worktree), or its id, which ends its name, has since become one of Pit View's runs
+        if (!(await belongs(known.cwd ?? null)) && !codexRunIds.some((runId) => path.endsWith(`-${runId}.jsonl`))) return
       } else if (known !== null && known.size === file.size && known.mtime === mtimeOf(file)) return
       if (known?.state === 'kept' && known.sessionKey !== null) {
         // the first line is already read: the rest of a rollout says nothing the scanner keeps, so only its size and time move

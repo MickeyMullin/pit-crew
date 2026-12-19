@@ -610,13 +610,15 @@ test('the clone and its worktrees are read from git\'s own files', () => withWor
   assert.deepEqual(await worktreesOf(systemScanIo, join(world.home, 'missing')), [{ path: join(world.home, 'missing'), branch: null }])
 }))
 
-test('PR links take the strongest rank that finds any, keep what a weaker rank cannot see, and never link the primary branch', () => {
+test('PR links take the strongest rank that finds any (prLink, branch, worktree, then run), keep what a weaker rank cannot see, and never link the primary branch', () => {
   const blank = { prLinks: [], branch: null, cwd: null, prNumbers: [], prVia: null }
   const alpha = { path: '/invented/alpha', branch: 'feature/alpha' }
   assert.deepEqual(linkPrs({ ...blank, prLinks: [9], branch: 'feature/alpha' }, [7], refs, alpha), { prNumbers: [9], prVia: 'prLink' })
-  assert.deepEqual(linkPrs({ ...blank, branch: 'feature/alpha' }, [7], refs, alpha), { prNumbers: [7], prVia: 'run' })
+  // a matching branch ranks above a Pit View run, so a resumed session on another PR's branch links to that branch's PR
+  assert.deepEqual(linkPrs({ ...blank, branch: 'feature/alpha' }, [7], refs, alpha), { prNumbers: [8], prVia: 'branch' })
   assert.deepEqual(linkPrs({ ...blank, branch: 'feature/nine' }, [], refs, alpha), { prNumbers: [9], prVia: 'branch' })
-  assert.deepEqual(linkPrs({ ...blank, branch: 'main' }, [], refs, alpha), { prNumbers: [8], prVia: 'worktree' })
+  assert.deepEqual(linkPrs({ ...blank, branch: 'main' }, [7], refs, alpha), { prNumbers: [8], prVia: 'worktree' })
+  assert.deepEqual(linkPrs({ ...blank, branch: 'main' }, [7], refs, null), { prNumbers: [7], prVia: 'run' })
   assert.deepEqual(linkPrs({ ...blank, branch: 'main' }, [], { ...refs, prs: [...refs.prs, { number: 5, headRef: 'main' }] }, null), { prNumbers: [], prVia: null })
   // a PR gone from the cache keeps its link; the same rank adds; a stronger one replaces
   assert.deepEqual(linkPrs({ ...blank, branch: 'feature/nine', prNumbers: [9], prVia: 'branch' }, [], { defaultBranch: 'main', prs: [] }, null), { prNumbers: [9], prVia: 'branch' })
@@ -624,6 +626,37 @@ test('PR links take the strongest rank that finds any, keep what a weaker rank c
   assert.deepEqual(linkPrs({ ...blank, prLinks: [3], prNumbers: [4], prVia: 'branch' }, [], refs, null), { prNumbers: [3], prVia: 'prLink' })
   assert.deepEqual(linkPrs({ ...blank, branch: 'feature/nine', prNumbers: [3], prVia: 'prLink' }, [], refs, null), { prNumbers: [3], prVia: 'prLink' })
 })
+
+test('Claude and Codex sessions classified as another repository are reconsidered when their checkout remote later changes to the tracked repository', () => withWorld(async (world, stateDir) => {
+  const store = openWorkStore({ stateDir })
+  try {
+    const ext = join(world.home, 'dev', 'switched-repo')
+    await mkdir(join(ext, '.git'), { recursive: true })
+    await writeFile(join(ext, '.git', 'HEAD'), 'ref: refs/heads/feature/nine\n')
+    await writeFile(join(ext, '.git', 'config'), '[remote "origin"]\n\turl = git@github.com:other-org/unrelated.git\n')
+    const claudeId = '11111111-1111-4111-8111-111111111199'
+    const codexId = '22222222-2222-4222-8222-222222222299'
+    const claudeDir = join(world.home, '.claude', 'projects', claudeProjectName(ext))
+    await mkdir(claudeDir, { recursive: true })
+    await writeFile(join(claudeDir, `${claudeId}.jsonl`), `${JSON.stringify({ timestamp: '2026-11-02T10:00:00.000Z', cwd: ext, gitBranch: 'feature/nine', type: 'user', message: { content: 'Switch test' } })}\n`)
+    const codexDir = join(world.home, '.codex', 'sessions', '2026', '11', '02')
+    await mkdir(codexDir, { recursive: true })
+    await writeFile(join(codexDir, `rollout-2026-11-02T10-00-00-${codexId}.jsonl`), `${JSON.stringify({ timestamp: '2026-11-02T10:00:00.000Z', type: 'session_meta', payload: { id: codexId, cwd: ext, git: { branch: 'feature/nine' } } })}\n`)
+
+    const scanner = scannerFor(world, store.db, systemScanIo)
+    await scanner.scan()
+    assert.equal(scanner.list(repo).some((row) => row.key === `claude:${claudeId}` || row.key === `codex:${codexId}`), false)
+
+    // change the checkout's remote to the tracked repository (still outside configured clone/worktrees and not a Pit View run)
+    await writeFile(join(ext, '.git', 'config'), `[remote "origin"]\n\turl = git@github.com:${repo}.git\n`)
+    await scanner.scan()
+    const keys = new Set(scanner.list(repo).map((row) => row.key))
+    assert.equal(keys.has(`claude:${claudeId}`), true)
+    assert.equal(keys.has(`codex:${codexId}`), true)
+  } finally {
+    store.close()
+  }
+}))
 
 test('GET /api/sessions answers the repository\'s sessions with paths written with ~, and GET /api/sessions/{key} one of them', () => withWorld(async (world) => {
   const configDir = join(world.home, '.config', 'pit-view')
