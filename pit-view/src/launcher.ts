@@ -3521,6 +3521,8 @@ export type LauncherOptions<T extends Session = Run> = {
   pollMs?: number
   watchedPollMs?: number
   stopGraceMs?: number
+  // how long a settle waits for the key holder of a run found again after a restart before it clears with the keys the files hold alone; five seconds unless set
+  holderWaitMs?: number
 }
 
 // where a launcher keeps what it launches. Review runs live in the runs table, one in flight per PR; sweeps in the sweeps table, one in flight per repository. Everything else about launching is shared
@@ -3689,6 +3691,10 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   const pollMs = options.pollMs ?? 1000
   const watchedPollMs = options.watchedPollMs ?? 10_000
   const stopGraceMs = options.stopGraceMs ?? 10_000
+  // how a run found again after a restart asks its key holder: while it is read, at most once a second; when it settles, every quarter second for up to holderWaitMs, five seconds unless set, before it clears with the keys the files hold alone
+  const holderRetryMs = 1000
+  const holderRetryPauseMs = 250
+  const holderWaitMs = options.holderWaitMs ?? 5000
   const runsDir = resolve(options.stateDir, store.folder)
   // the runs watched here; each one taken or released marks on the line, whichever engine watches it
   const live = new Moving<Live>(line.mark)
@@ -3700,8 +3706,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   const warnings = new Map<number, string>()
   // the keys a live hermes run was started with, read once at its launch and held in memory only (never on a row, in a file, or in a log) so that its end clears the keys of the profile it started under, whatever the setting says by then
   const heldKeys = new Map<number, HeldKeys>()
-  // the runs found again after a restart whose launch keys were already asked of their holder, so it is asked once
-  const askedHolder = new Set<number>()
+  // a run found again after a restart asks its holder for its launch keys: while it is read, at most once per holderRetryMs, and when it settles, patiently, again and again for up to holderWaitMs, since a holder started just before a restart may not be listening yet and a socket may fail once; askedHolder holds when each run last asked, and gaveUpHolder the runs whose settle has already waited in vain, so one settle waits once
+  const askedHolder = new Map<number, number>()
+  const gaveUpHolder = new Set<number>()
+  // the runs this engine launched with no launch keys, which have no holder to ask
+  const noHolder = new Set<number>()
   // a run's holder is named by its store and id, which the socket's path hashes with the state folder
   const holderName = (id: number): string => `${store.folder}-${id}`
   // each hold still being handed over, so a release made before its holder answers waits for it rather than finding no one
@@ -3907,7 +3916,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const cost = ownCostOf(entry.stream.costUsd, 'sessionStart' in run ? run.sessionStart as SessionStart | null : null)
       if (cost !== run.costUsd) changes.costUsd = cost
       // a hermes child may name a key as its session; such an id is dropped, so the run has none, as one killed before its last event has none
-      if (entry.row.runner === 'hermes' && entry.stream.sessionId !== null && holdsKey(entry.stream.sessionId, await hermesSecrets(entry.id))) entry.stream = { ...entry.stream, sessionId: null }
+      if (entry.row.runner === 'hermes' && entry.stream.sessionId !== null && holdsKey(entry.stream.sessionId, await hermesSecrets(entry.id, true))) entry.stream = { ...entry.stream, sessionId: null }
       if (run.sessionId === null && entry.stream.sessionId !== null) {
         changes.sessionId = entry.stream.sessionId
         entry.spec ??= await specFor(entry.models === null ? run : { ...run, models: entry.models }, entry.dir)
@@ -4125,7 +4134,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     await pumpOf(entry)
     // a server that closed while the run's last output was read leaves the run recorded as running, for recovery to find gone and settle from its result.json: a read that ends after the close takes in nothing, so a judgment made here could miss what the run last wrote. A settle past this point finishes, and close waits for it
     if (closed) return null
-    const secrets = entry.row.runner === 'hermes' ? await hermesSecrets(entry.id) : []
+    const secrets = entry.row.runner === 'hermes' ? await hermesSecrets(entry.id, true) : []
     const text = await ownText(join(entry.dir, 'result.json'))
     // a hermes child may write a key into any field of a valid result, so the result is cleared of every whole key, in the text and then in every string of what was parsed, before anything judges, stores, shows, or logs it
     // the path the child wrote, before any key in it is replaced: held for the guarded clearing of the report alone
@@ -4208,11 +4217,16 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const recorded = (started as Partial<Session> | null)?.keyWarnings ?? []
     const stale = entry.row.runner === 'hermes' ? await staleCopyOf(entry.id) : null
     const keyWarnings = stale === null ? {} : { keyWarnings: [...recorded.filter((one) => one.kind !== 'staleCopy'), stale] }
+    // a session id stored before the launch keys were found, which holds one of the keys the settle clears with, is taken off with its resume line
+    const storedSession = (started as Partial<Session> | null)?.sessionId ?? null
+    const keySession = entry.row.runner === 'hermes' && storedSession !== null && holdsKey(storedSession, secrets) ? { sessionId: null, resume: null } : {}
     const launchNote = warnings.get(entry.id) ?? recorded.find((one) => one.kind === 'keyMismatch')?.text ?? null
-    const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: judgement.note ?? launchNote, ...finished, ...resume, ...keyWarnings, ...(conducted === null ? {} : { models: conducted }), finishedAt: now() }, `settled as ${judgement.status}`)
+    const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: judgement.note ?? launchNote, ...finished, ...resume, ...keySession, ...keyWarnings, ...(conducted === null ? {} : { models: conducted }), finishedAt: now() }, `settled as ${judgement.status}`)
     warnings.delete(entry.id)
     heldKeys.delete(entry.id)
     askedHolder.delete(entry.id)
+    gaveUpHolder.delete(entry.id)
+    noHolder.delete(entry.id)
     // the holder of its launch keys forgets them now, and a holder that does not answer ends by itself after its grace
     if ((entry.row.runner === 'hermes' || (started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args))) && options.keyHolder !== undefined) {
       const holder = options.keyHolder
@@ -4238,22 +4252,37 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return { file, env, shown }
   }
 
-  // every key a hermes run's end clears: those read at its launch, and those in the two files now when they are readable
-  const hermesSecrets = async (id: number): Promise<string[]> => {
+  // every key a hermes run's end clears: those read at its launch, and those in the two files now when they are readable; patient when the run settles, so a holder not yet listening is waited for
+  const hermesSecrets = async (id: number, patient = false): Promise<string[]> => {
     const { file, env } = await readKeys()
-    const launch = await launchKeysOf(id)
+    const launch = await launchKeysOf(id, patient)
     return [...new Set([launch?.file ?? null, launch?.env ?? null, ...[file, env].map((read) => 'key' in read ? read.key : null)].filter((key) => key !== null))]
   }
 
-  // the keys a hermes run was launched with: held in memory since its launch, or, for a run found again after a restart, asked once of the holder its launch left them with; null when neither has them
-  const launchKeysOf = async (id: number): Promise<HeldKeys | null> => {
+  // the keys a hermes run was launched with: held in memory since its launch, or, for a run found again after a restart, asked of the holder its launch left them with; null when neither has them yet. A failed ask is never final while the run is read: it is asked again at most once per holderRetryMs, and a settle asks patiently, every holderRetryPauseMs for up to holderWaitMs, before it clears with the keys the files hold alone
+  const launchKeysOf = async (id: number, patient = false): Promise<HeldKeys | null> => {
     const held = heldKeys.get(id)
     if (held !== undefined) return held
-    if (options.keyHolder === undefined || askedHolder.has(id)) return null
-    askedHolder.add(id)
-    const fetched = await options.keyHolder.fetch(holderName(id)).catch(() => null)
-    if (fetched !== null) heldKeys.set(id, fetched)
-    return fetched
+    const holder = options.keyHolder
+    if (holder === undefined || noHolder.has(id) || gaveUpHolder.has(id)) return null
+    const ask = async (): Promise<HeldKeys | null> => {
+      askedHolder.set(id, clock.now())
+      const fetched = await holder.fetch(holderName(id)).catch(() => null)
+      if (fetched !== null) heldKeys.set(id, fetched)
+      return fetched
+    }
+    if (!patient) {
+      const last = askedHolder.get(id)
+      return last !== undefined && clock.now() - last < holderRetryMs ? null : await ask()
+    }
+    for (let waited = 0; ; waited += holderRetryPauseMs) {
+      const fetched = await ask()
+      if (fetched !== null) return fetched
+      if (closed || waited >= holderWaitMs) break
+      await new Promise<void>((resume) => timers.set(resume, holderRetryPauseMs))
+    }
+    gaveUpHolder.add(id)
+    return null
   }
 
   // the stale-copy warning: a copy of the key whose file holds, when the run settles, another key than it held at the launch, or none, so the copy the run started with is stale. Only a launch whose keys are known is compared, and a file that cannot be read now is left out, since it shows no change. Names the files and the first 8 hex characters of each key's hash, never a key
@@ -4635,7 +4664,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (record.schema !== 'pit-view/conductor@1' || !Array.isArray(record.roles)) return null
     const roles: RecordedRole[] = record.roles.map((role) => ({ role: role.role, slot: role.slot, attempt: role.attempt, id: role.id, runner: role.runner, provider: role.provider, model: role.model, fallback: role.fallback, outcome: role.outcome }))
     if (roles.some((role) => role.runner === 'hermes')) {
-      const secrets = await hermesSecrets(entry.id)
+      const secrets = await hermesSecrets(entry.id, true)
       const folders = record.roles.map((role) => role.role === 'consolidator' ? join(entry.dir, 'consolidator') : join(entry.dir, 'reviewers', `${role.slot}-${role.attempt}`))
       for (const folder of new Set(folders)) await clearLogs({ dir: folder, id: entry.id }, secrets, ['stderr.log', 'stream.jsonl', 'result.json', 'events.jsonl', 'draft.md', 'consolidation.json'])
     }
@@ -4845,6 +4874,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (warning !== null) warnings.set(run.id, warning)
     const holdsLaunchKeys = launchKeys.file !== null || launchKeys.env !== null
     if (holdsLaunchKeys) heldKeys.set(run.id, launchKeys)
+    else noHolder.add(run.id)
     // from here the process exists: nothing is awaited and nothing may throw until it is watched, so it is never left running unwatched, uncounted, or out of Stop's reach
     const pid = child.pid
     // the pid goes to request.json first and then to the row, each write on its own, so one refused write never leaves a restart without it; the file's write is begun here and awaited only after the watch
