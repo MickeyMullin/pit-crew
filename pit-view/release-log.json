@@ -2,6 +2,19 @@
   "//": "Pit View's release log, newest entry first; the header's version label reads the top entry, and the release notes page (/release-notes.html) shows every entry. Do not edit it by hand: before a branch's last commit, run `pnpm release:entry --task <id>` in pit-view/, naming each Dispatch task the branch lands, which adds one entry for the branch at the top (or replaces the branch's entry on a re-run, keeping its key). An entry lists the tasks it brings: those named with --task, and every finished task of the Dispatch project Pit View, of any kind and whenever it was finished, that no entry lists yet, each with its day and a one-sentence summary; a branch that brings none adds no entry and takes no version number. An entry's key is an autonumber surrogate, one more than the largest key on master; its version is the date the entry was written, in Eastern time, with (2), (3) and so on for a second or later entry that day; its branch names the branch that wrote it, so no two branches ever write the same entry. Two branches in flight on the same day both take the same key and day number from master's copy, and since their branches differ, the second to merge conflicts at the top of this file: merge master into that branch and run `pnpm release:entry` again, which rebuilds the file from master's copy and renumbers the branch's entry above it, carrying its task list over from the branch's last commit and dropping any task master now lists. `pnpm release:entry --check` fails whenever this file is not what the writer would write from the tasks it already lists, so a stale entry is caught before landing; it never reads the board, so it cannot tell that a task is missing.",
   "entries": [
     {
+      "key": 18,
+      "version": "v 2026 Dec 19 (4)",
+      "date": "2026-12-19",
+      "branch": "night-crew/1125-clear-mark-clear-the-unknown-outcome-of",
+      "tasks": [
+        {
+          "id": 1125,
+          "title": "Clear mark: clear the unknown outcome of a timed-out post, by hand or on refresh",
+          "date": "2026-12-19"
+        }
+      ]
+    },
+    {
       "key": 17,
       "version": "v 2026 Dec 19 (3)",
       "date": "2026-12-19",
