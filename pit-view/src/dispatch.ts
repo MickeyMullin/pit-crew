@@ -22,7 +22,11 @@ export type DispatchTask = {
   externalTicket: { system: string, key: string | null, url: string | null } | null
   readiness: { ready: boolean, blockers: DispatchBlocker[] }
   updatedAt: string | null
+  // the task's checklist in its own order, present only when Dispatch sent one (a single task's read does; a project's list may not)
+  checklist?: DispatchCheckItem[]
 }
+
+export type DispatchCheckItem = { text: string, checked: boolean }
 
 export type NewTask = { title: string, body?: string, project: string, externalTicket?: { system: string, key: string, url?: string }, actor: string }
 
@@ -121,8 +125,16 @@ export const parseTask = (value: unknown): DispatchTask | null => {
     externalTicket: ticket,
     readiness: { ready: readiness.ready === true, blockers },
     updatedAt: text(value.updatedAt),
+    ...Array.isArray(value.checklist) ? { checklist: checklistOf(value.checklist) } : {},
   }
 }
+
+// the items that carry text, by their position when they have one, else in the order sent
+const checklistOf = (items: unknown[]): DispatchCheckItem[] =>
+  items.filter(isRecord).map((item, index) => ({ text: text(item.text), checked: item.checked === true, position: whole(item.position) ?? index }))
+    .filter((item): item is { text: string, checked: boolean, position: number } => item.text !== null)
+    .sort((a, b) => a.position - b.position)
+    .map(({ text: line, checked }) => ({ text: line, checked }))
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
 

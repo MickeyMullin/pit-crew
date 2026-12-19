@@ -1,0 +1,313 @@
+// test/handoffs.test.ts
+// handoffs (section 14 of DESIGN.md, Handoffs), piece by piece: the handoff a fix or update result names, its storage at the head it was written at, whether a handoff is at the PR's head now, the generated pack's contents, which way Write handoff goes, and the fork it starts. Every repository, task, session, and line here is invented
+import assert from 'node:assert/strict'
+import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import type { Run } from '../src/cache.ts'
+import { currencyOf, handoffView, openHandoffStore, packMarkdown, runHandoffHead } from '../src/handoffs.ts'
+import type { PackInput } from '../src/handoffs.ts'
+import { chooseWrite, createWriter, forkInvocation, writeBusyMs, writeMaxSessionAgeMs } from '../src/handoffwrite.ts'
+import { fixMismatch, parseResult, updateMismatch } from '../src/launcher.ts'
+import type { Exit, FixResult, SpawnRequest, UpdateResult } from '../src/launcher.ts'
+import type { SessionView } from '../src/sessions.ts'
+import { openWorkStore } from '../src/workstore.ts'
+import { handoffRows, writeModel } from '../public/handoffview.ts'
+import type { HandoffList } from '../public/handoffview.ts'
+import { fixHead, fixPushedHead, fixResult, tempDir, updateHead, updateResult } from './helpers.ts'
+
+const repo = 'octo-example/orbit'
+const startedAt = '2026-10-26T14:00:00.000Z'
+const clock = { now: () => Date.parse('2026-10-26T14:30:00.000Z') }
+
+const parsed = (value: Record<string, unknown>) => {
+  const result = parseResult(JSON.stringify(value))
+  assert.ok(result.ok, result.ok ? '' : result.error)
+  return result.value
+}
+
+test('a fix or update result may name its handoff, as a path or null, and one written before the field existed is still read', () => {
+  for (const make of [fixResult, updateResult]) {
+    assert.equal((parsed(make({ handoff: '~/agents/output/HANDOFF-101.md' })) as FixResult).handoff, '~/agents/output/HANDOFF-101.md')
+    assert.equal((parsed(make({ handoff: null })) as FixResult).handoff, null)
+    assert.equal('handoff' in parsed(make()), false)
+    for (const wrong of [3, '', ['~/agents/output/HANDOFF-101.md']]) {
+      const result = parseResult(JSON.stringify(make({ handoff: wrong })))
+      assert.deepEqual(result, { ok: false, error: 'result.json: handoff must be a path or null' })
+    }
+  }
+})
+
+test('a handoff named for another PR, or not a handoff at all, contradicts the result', () => {
+  assert.equal(fixMismatch(parsed(fixResult({ handoff: '~/agents/output/HANDOFF-101.md' })) as FixResult), null)
+  assert.match(fixMismatch(parsed(fixResult({ handoff: '~/agents/output/HANDOFF-102.md' })) as FixResult) ?? '', /handoff ~\/agents\/output\/HANDOFF-102\.md is not HANDOFF-101\.md/)
+  assert.match(fixMismatch(parsed(fixResult({ handoff: '~/agents/output/FIX-101.md' })) as FixResult) ?? '', /is not HANDOFF-101\.md/)
+  assert.equal(updateMismatch(parsed(updateResult({ handoff: '~/agents/output/HANDOFF-101.md' })) as UpdateResult), null)
+  assert.match(updateMismatch(parsed(updateResult({ handoff: '~/agents/output/PR-101.md' })) as UpdateResult) ?? '', /is not HANDOFF-101\.md/)
+  // a run that stopped before resolving its target cannot name one
+  assert.match(updateMismatch(parsed(updateResult({ target: null, pushed: null, notPushedReason: null, status: 'failed', error: 'no PR', handoff: '~/agents/output/HANDOFF-101.md' })) as UpdateResult) ?? '', /is not HANDOFF-<n>\.md/)
+})
+
+test('a handoff is stored against the head it was written at: the pushed head, else the head the run read', () => {
+  assert.equal(runHandoffHead(parsed(fixResult()) as FixResult), fixPushedHead)
+  assert.equal(runHandoffHead(parsed(fixResult({ pushed: null, notPushedReason: 'nothingToFix' })) as FixResult), fixHead)
+  assert.equal(runHandoffHead(parsed(updateResult({ pushed: null, notPushedReason: 'upToDate', method: null, methodReason: null })) as UpdateResult), updateHead)
+  assert.equal(runHandoffHead(parsed(updateResult({ head: null, upstream: null, pushed: null, notPushedReason: null, method: null, methodReason: null, status: 'failed', error: 'x' })) as UpdateResult), null)
+})
+
+test('a handoff at the PR\'s head is current; one at an older head says so, naming both', () => {
+  assert.deepEqual(currencyOf(fixPushedHead, fixPushedHead.toUpperCase()), { current: true, note: null })
+  assert.deepEqual(currencyOf(fixPushedHead, null), { current: null, note: null })
+  const older = currencyOf(fixHead, fixPushedHead)
+  assert.equal(older.current, false)
+  assert.equal(older.note, `Written at an older head, ${fixHead.slice(0, 7)}; the PR's head is now ${fixPushedHead.slice(0, 7)}, so what came after it is not in this handoff.`)
+  assert.match(currencyOf(null, fixPushedHead).note ?? '', /not on record/)
+})
+
+// a store over a fresh work store, with an invented fix run of #101 whose handoff is in the reports folder
+const storeRig = async () => {
+  const { dir: home, cleanup } = await tempDir()
+  const stateDir = join(home, '.local', 'state', 'pit-view')
+  const reportsDir = join(home, 'agents', 'output')
+  await mkdir(reportsDir, { recursive: true })
+  const work = openWorkStore({ stateDir })
+  const logs: string[] = []
+  const store = openHandoffStore({ db: work.db, stateDir, home, clock, log: (line) => logs.push(line) })
+  const run = (patch: Partial<Run> = {}): Run => ({
+    id: 7, repo, number: 101, command: 'fix-pr', args: ['101'], label: 'Fix session', runner: 'claude', cwd: '~/dev/orbit', dir: '~/.local/state/pit-view/runs/7',
+    sessionId: 'aaaa-1111', pid: null, pidStartedAt: null, startedAt, lastStepAt: null, step: null, stepState: null, steps: null, finishedAt: null, status: 'done',
+    result: parsed(fixResult({ handoff: '~/agents/output/HANDOFF-101.md' })), note: null, costUsd: null, resume: null, origin: 'manual', tick: null, reason: null,
+    queuedAt: null, posting: false, worktree: null, jumped: false, resolvedByHand: false, firstNote: null, reportHash: null, postAttemptedAt: null, headOid: null,
+    extraInstructions: null, models: null, sessionStart: null, ...patch,
+  })
+  return { home, stateDir, reportsDir, work, store, run, logs, cleanup: async () => { work.close(); await cleanup() } }
+}
+
+const document = '# Handoff: PR #101 Invented retries\n\nPR: #101 `fix/webhook-retry` @ `bbbbbbb` into `main`\n\n## What was asked\n\nBack off between retries.\n'
+
+test('a fix run\'s end copies its handoff into Pit View\'s folder once, at the pushed head, linked to the PR\'s work item', async () => {
+  const r = await storeRig()
+  try {
+    r.work.db.prepare('INSERT INTO links (dispatch_id, kind, ref, origin, created_at) VALUES (1001, \'pr\', ?, \'auto\', ?)').run(`${repo}#101`, startedAt)
+    await writeFile(join(r.reportsDir, 'HANDOFF-101.md'), document)
+    const stored = await r.store.ingestRun(r.run(), { reportsDir: '~/agents/output' })
+    assert.ok(stored !== null)
+    assert.deepEqual([stored.prNumber, stored.headSha, stored.kind, stored.sessionKey, stored.runId, stored.command, stored.dispatchId, stored.sourcePath], [101, fixPushedHead, 'session', 'claude:aaaa-1111', 7, 'fix-pr', 1001, '~/agents/output/HANDOFF-101.md'])
+    assert.equal(stored.path, join(r.stateDir, 'handoffs', `${stored.sha256}.md`))
+    assert.equal(await readFile(stored.path, 'utf8'), document)
+    assert.equal((await stat(stored.path)).mode & 0o777, 0o600)
+    assert.deepEqual(r.work.db.prepare('SELECT dispatch_id, kind, ref, origin FROM links WHERE kind = \'handoff\'').all().map((row) => ({ ...row })), [{ dispatch_id: 1001, kind: 'handoff', ref: String(stored.id), origin: 'launch' }])
+    // a later run overwrites the file; the stored copy is the one the run wrote
+    await writeFile(join(r.reportsDir, 'HANDOFF-101.md'), 'later\n')
+    const read = await r.store.read(stored.id)
+    assert.ok(read !== null && 'text' in read)
+    assert.equal(read.text, document)
+    // the same run's end again (recovery) stores nothing more
+    assert.equal(await r.store.ingestRun(r.run(), { reportsDir: '~/agents/output' }), null)
+    assert.equal(r.store.list(repo, 101).length, 1)
+  } finally {
+    await r.cleanup()
+  }
+})
+
+test('an update run that pushed nothing stores its handoff at the head it read', async () => {
+  const r = await storeRig()
+  try {
+    await writeFile(join(r.reportsDir, 'HANDOFF-101.md'), document)
+    const result = parsed(updateResult({ pushed: null, notPushedReason: 'upToDate', method: null, methodReason: null, conflicts: [], checks: [], handoff: '~/agents/output/HANDOFF-101.md' }))
+    const stored = await r.store.ingestRun(r.run({ command: 'update-pr', result }), { reportsDir: '~/agents/output' })
+    assert.deepEqual([stored?.headSha, stored?.command, stored?.dispatchId], [updateHead, 'update-pr', null])
+  } finally {
+    await r.cleanup()
+  }
+})
+
+test('a handoff is not stored when the run named none, the file is older than the run, is outside the reports folder, or is not there', async () => {
+  const r = await storeRig()
+  try {
+    assert.equal(await r.store.ingestRun(r.run({ result: parsed(fixResult()) }), { reportsDir: '~/agents/output' }), null)
+    assert.equal(await r.store.ingestRun(r.run({ id: 8 }), { reportsDir: '~/agents/output' }), null)
+    assert.match(r.logs.at(-1) ?? '', /cannot be read/)
+    const path = join(r.reportsDir, 'HANDOFF-101.md')
+    await writeFile(path, document)
+    await utimes(path, new Date('2026-10-01T00:00:00Z'), new Date('2026-10-01T00:00:00Z'))
+    assert.equal(await r.store.ingestRun(r.run({ id: 9 }), { reportsDir: '~/agents/output' }), null)
+    assert.match(r.logs.at(-1) ?? '', /before the run started/)
+    await mkdir(join(r.home, 'elsewhere'), { recursive: true })
+    await writeFile(join(r.home, 'elsewhere', 'HANDOFF-101.md'), document)
+    assert.equal(await r.store.ingestRun(r.run({ id: 10, result: parsed(fixResult({ handoff: '~/elsewhere/HANDOFF-101.md' })) }), { reportsDir: '~/agents/output' }), null)
+    assert.match(r.logs.at(-1) ?? '', /not HANDOFF-101\.md in ~\/agents\/output/)
+    assert.deepEqual(r.store.list(repo, 101), [])
+  } finally {
+    await r.cleanup()
+  }
+})
+
+test('a stored copy that changed on disk is not shown', async () => {
+  const r = await storeRig()
+  try {
+    const stored = await r.store.add({ repo, number: 101, headSha: fixHead, sessionKey: null, kind: 'generated', body: document, command: 'generate' })
+    await writeFile(stored.path, 'tampered\n')
+    const read = await r.store.read(stored.id)
+    assert.ok(read !== null && 'problem' in read)
+    assert.match(read.problem, /changed since it was stored/)
+  } finally {
+    await r.cleanup()
+  }
+})
+
+const packInput = (patch: Partial<PackInput> = {}): PackInput => ({
+  repo,
+  number: 101,
+  at: '2026-10-26T14:30:00.000Z',
+  pr: { title: 'Invented webhook retries', url: 'https://github.com/octo-example/orbit/pull/101', body: 'Invented description: retries back off now.', headRef: 'fix/webhook-retry', baseRef: 'main', headSha: fixPushedHead, author: 'vera-quill' },
+  commits: [{ sha: fixCommits0, subject: 'Back off between retries', date: '2026-10-25T10:00:00Z' }, { sha: fixPushedHead, subject: 'Log the attempt number', date: null }],
+  commitsTotal: 2,
+  dispatchId: 1001,
+  task: { id: 1001, title: 'Invented webhook retries', body: 'Invented task body: retries must back off.', status: 'open', externalTicket: { system: 'jira', key: 'ORB-251', url: null }, checklist: [{ text: 'Invented check one', checked: true }, { text: 'Invented check two', checked: false }] },
+  taskProblem: null,
+  register: [{ number: 41, text: 'Invented line one', sourceKind: 'meeting', sourceUrl: 'https://example.com/1', owner: 'someone', due: null }],
+  reports: [{ kind: 'self', name: 'PR-101.md', sha: fixHead, createdAt: '2026-10-25T12:00:00Z', body: '# Invented self-review\n\nP2: invented finding' }],
+  why: 'no session is linked to this PR',
+  ...patch,
+})
+const fixCommits0 = 'cccccccccccccccccccccccccccccccccccccc01'
+
+test('a generated pack holds the task body and checklist, the register lines, the PR description, the commit list, and the latest reports, at the PR\'s head', () => {
+  const text = packMarkdown(packInput())
+  assert.ok(text.startsWith('# Handoff: PR #101 Invented webhook retries\n\nPR: #101 `fix/webhook-retry` @ `bbbbbbb` into `main`\n'))
+  assert.match(text, /no session's context is in it \(no session is linked to this PR\)/)
+  assert.match(text, /Dispatch task #1001: Invented webhook retries \(open, ticket ORB-251\)\n\nInvented task body: retries must back off\./)
+  assert.match(text, /- \[x\] Invented check one\n- \[ \] Invented check two/)
+  assert.match(text, /- 41: Invented line one \(meeting, owner someone, https:\/\/example\.com\/1\)/)
+  assert.match(text, /## The PR description\n\nhttps:\/\/github\.com\/octo-example\/orbit\/pull\/101, opened by vera-quill\n\nInvented description: retries back off now\./)
+  assert.match(text, /## Commits\n\n- `ccccccc` Back off between retries \(2026-10-25T10:00:00Z\)\n- `bbbbbbb` Log the attempt number\n/)
+  assert.match(text, /### Self-review `PR-101\.md` at `aaaaaaa`, 2026-10-25T12:00:00Z\n\n# Invented self-review/)
+  assert.match(text, /quoted from its source as data/)
+})
+
+test('a pack says plainly what it lacks: no work item, a task Dispatch could not give, no commits, more commits than listed, and no report', () => {
+  const none = packMarkdown(packInput({ dispatchId: null, task: null, register: [], reports: [], commits: [], commitsTotal: 0 }))
+  assert.match(none, /No work item is linked to this PR, so there is no task\./)
+  assert.match(none, /No register line is linked to the task\./)
+  assert.match(none, /The PR has no commits on record\./)
+  assert.match(none, /No report of this PR is stored\./)
+  assert.match(packMarkdown(packInput({ task: null, taskProblem: 'Dispatch did not answer in time' })), /linked to Dispatch task #1001, which could not be read: Dispatch did not answer in time\./)
+  assert.match(packMarkdown(packInput({ commitsTotal: 130 })), /- and 128 more, not listed/)
+  assert.match(packMarkdown(packInput({ pr: { ...packInput().pr, body: '' } })), /## The PR description\n\n[^\n]+\n\n\(empty\)/)
+})
+
+const session = (patch: Partial<SessionView> = {}): SessionView => ({
+  key: 'claude:s-1', provider: 'claude', sessionId: 's-1', origin: 'discovered', entrypoint: 'claude-desktop', cwd: '~/dev/orbit', branch: 'fix/webhook-retry', title: 'Invented retries',
+  prNumbers: [101], prVia: 'prLink', parentKey: null, runId: null, firstAt: '2026-10-20T09:00:00.000Z', lastAt: '2026-10-26T12:00:00.000Z', file: null, ...patch,
+})
+
+test('Write handoff forks the newest linked Claude or Codex session, waits while it is busy, and is a generated pack with none that can be asked', () => {
+  const now = clock.now()
+  const older = session({ key: 'claude:s-0', sessionId: 's-0', lastAt: '2026-10-25T12:00:00.000Z' })
+  assert.deepEqual(chooseWrite([older, session()], 101, now), { mode: 'fork', session: session() })
+  assert.deepEqual(chooseWrite([session({ provider: 'codex', key: 'codex:s-1' })], 101, now).mode, 'fork')
+  assert.deepEqual(chooseWrite([session({ lastAt: new Date(now - writeBusyMs + 1000).toISOString() })], 101, now).mode, 'busy')
+  assert.deepEqual(chooseWrite([], 101, now), { mode: 'generated', why: 'no session is linked to this PR' })
+  assert.deepEqual(chooseWrite([session({ prNumbers: [102] })], 101, now), { mode: 'generated', why: 'no session is linked to this PR' })
+  assert.deepEqual(chooseWrite([session({ provider: 'hermes', key: 'hermes:s-1' })], 101, now), { mode: 'generated', why: 'no linked session can be continued headless here' })
+  assert.deepEqual(chooseWrite([session({ lastAt: new Date(now - writeMaxSessionAgeMs - 1000).toISOString() })], 101, now), { mode: 'generated', why: 'every linked session is more than 14 days old' })
+})
+
+test('the fork\'s command line: Claude under a new session id with the message on stdin, Codex with its root and sandbox before fork', () => {
+  const claude = forkInvocation({ session: session(), cwd: '/home/invented/dev/orbit', home: '/home/invented', message: 'Write it.', claudeModel: 'sonnet', reportsDir: '/home/invented/agents/output', newSessionId: 'new-1' })
+  assert.deepEqual(claude, {
+    command: 'claude',
+    args: ['-p', '--resume', 's-1', '--fork-session', '--session-id', 'new-1', '--output-format', 'json', '--model', 'sonnet', '--permission-mode', 'auto', '--add-dir', '/home/invented/agents'],
+    stdin: 'Write it.', cwd: '/home/invented/dev/orbit', forkKey: 'claude:new-1',
+  })
+  const codex = forkInvocation({ session: session({ provider: 'codex', key: 'codex:s-1' }), cwd: '/home/invented/dev/orbit', home: '/home/invented', message: 'Write it.', claudeModel: 'sonnet', codexModel: 'gpt-invented', reportsDir: '/home/invented/agents/output', newSessionId: 'new-1' })
+  assert.deepEqual(codex.args, ['exec', '--json', '-m', 'gpt-invented', '-C', '/home/invented/dev/orbit', '-s', 'workspace-write', '--add-dir', '/home/invented/agents/output', 'fork', 's-1', 'Write it.'])
+  assert.equal(codex.stdin, null)
+})
+
+test('a fork that writes the document has it stored as the session\'s handoff; one that ends without writing it is a failure the drawer can show', async () => {
+  const { dir: home, cleanup } = await tempDir()
+  try {
+    await mkdir(join(home, 'dev', 'orbit'), { recursive: true })
+    const reportsDir = join(home, 'agents', 'output')
+    await mkdir(reportsDir, { recursive: true })
+    const spawned: SpawnRequest[] = []
+    const stdin: string[] = []
+    const ends: ((exit: Exit) => void)[] = []
+    const stored: unknown[] = []
+    const timers = { set: () => 1, clear: () => {} }
+    const writer = createWriter({
+      spawn: (request) => {
+        spawned.push(request)
+        return { pid: 9001, stdin: { write: (text) => stdin.push(text), end: () => {} }, exited: new Promise<Exit>((resolve) => ends.push(resolve)) }
+      },
+      kill: () => {},
+      timers,
+      clock,
+      home,
+      stateDir: join(home, 'state'),
+      env: { HOME: home },
+      log: () => {},
+      newSessionId: () => 'fork-1',
+      readDocument: async (path) => {
+        try {
+          return { text: await readFile(path, 'utf8'), mtimeMs: (await stat(path)).mtimeMs }
+        } catch {
+          return null
+        }
+      },
+      store: async (input) => {
+        stored.push(input)
+      },
+    })
+    const request = { repo, number: 101, headSha: fixPushedHead, session: session(), cloneDir: '~/dev/orbit', reportsDir: '~/agents/output', claudeModel: 'sonnet' }
+    const started = await writer.fork(request)
+    assert.deepEqual(started, { startedAt: '2026-10-26T14:30:00.000Z', sessionKey: 'claude:s-1', forkKey: 'claude:fork-1' })
+    assert.deepEqual(writer.state(repo, 101), { state: 'writing', startedAt: started.startedAt, sessionKey: 'claude:s-1' })
+    await assert.rejects(writer.fork(request), /already being written/)
+    assert.equal(spawned.length, 1)
+    assert.equal(spawned[0]?.cwd, join(home, 'dev', 'orbit'))
+    assert.match(stdin.join(''), new RegExp(`Write it to ${join(reportsDir, 'HANDOFF-101.md').replace(/[/.]/g, '\\$&')}, replacing any file there\\.`))
+    assert.match(stdin.join(''), new RegExp(`The PR's head is now ${fixPushedHead}`))
+    assert.match(stdin.join(''), /make no GitHub write of any kind/)
+    await writeFile(join(reportsDir, 'HANDOFF-101.md'), document)
+    ends[0]?.({ code: 0, signal: null, error: null })
+    await writer.idle()
+    assert.deepEqual(stored, [{ repo, number: 101, headSha: fixPushedHead, sessionKey: 'claude:s-1', body: document, sourcePath: join(reportsDir, 'HANDOFF-101.md') }])
+    assert.equal(writer.state(repo, 101), null)
+    // a second fork whose session ends without writing anything new: the old file is older than the fork, so nothing is stored
+    await utimes(join(reportsDir, 'HANDOFF-101.md'), new Date('2026-10-01T00:00:00Z'), new Date('2026-10-01T00:00:00Z'))
+    await writer.fork(request)
+    ends[1]?.({ code: 1, signal: null, error: null })
+    await writer.idle()
+    assert.equal(stored.length, 1)
+    assert.deepEqual(writer.state(repo, 101), { state: 'failed', startedAt: started.startedAt, sessionKey: 'claude:s-1', error: 'the fork ended (exit 1) without writing HANDOFF-101.md' })
+  } finally {
+    await cleanup()
+  }
+})
+
+test('the drawer marks a handoff written at an older head, and Write handoff says what it would do', () => {
+  const list: HandoffList = {
+    number: 101,
+    head: fixPushedHead,
+    handoffs: [
+      handoffView({ id: 2, repo, prNumber: 101, dispatchId: null, headSha: fixPushedHead, sessionKey: null, kind: 'generated', path: '/x', sha256: 'a', createdAt: startedAt, runId: null, command: 'generate', sourcePath: null, actor: 'page' }, fixPushedHead),
+      handoffView({ id: 1, repo, prNumber: 101, dispatchId: null, headSha: fixHead, sessionKey: 'claude:s-1', kind: 'session', path: '/y', sha256: 'b', createdAt: startedAt, runId: 7, command: 'fix-pr', sourcePath: null, actor: 'page' }, fixPushedHead),
+    ],
+    write: null,
+    offer: { mode: 'fork', text: 'Forks "Invented retries" (the desktop app, started 2026-10-20) once and asks it only for the document.', sessionKey: 'claude:s-1' },
+    sessionsProblem: null,
+  }
+  const rows = handoffRows(list)
+  assert.deepEqual(rows.map((row) => [row.name, row.kind.text, row.older?.text ?? null, row.facts]), [
+    ['Generated pack for #101 at bbbbbbb', 'Generated', null, 'at bbbbbbb · assembled by Pit View'],
+    ['Handoff for #101 at aaaaaaa', 'Session', 'Older head', 'at aaaaaaa · Fix session · run 7'],
+  ])
+  assert.match(rows[1]?.older?.title ?? '', /Written at an older head, aaaaaaa; the PR's head is now bbbbbbb/)
+  assert.deepEqual(writeModel(list), { disabled: false, label: 'Write handoff', text: list.offer.text, failure: null })
+  assert.deepEqual(writeModel({ ...list, write: { state: 'writing', startedAt, sessionKey: 'claude:s-1' } }).disabled, true)
+  assert.equal(writeModel({ ...list, offer: { mode: 'busy', text: 'Waits.', sessionKey: 'claude:s-1' } }).disabled, true)
+  assert.match(writeModel({ ...list, write: { state: 'failed', startedAt, sessionKey: 'claude:s-1', error: 'invented' } }).failure ?? '', /The last Write handoff failed: invented/)
+})

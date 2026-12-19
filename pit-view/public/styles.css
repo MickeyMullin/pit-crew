@@ -2726,6 +2726,23 @@ button.agent:hover {
   overflow-wrap: anywhere;
 }
 
+/* the Handoffs section's Write handoff, with what a click does beside it, and a handoff's older-head note above the document in the report panel */
+.drawer-handoff-write {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.drawer-handoff-write > p {
+  margin: 0;
+  flex: 1 1 200px;
+}
+
+.report-note {
+  margin: 0 0 8px;
+}
+
 .drawer-result > .button {
   align-self: flex-start;
 }

@@ -114,7 +114,7 @@ const withPage = async (agent: AgentCell, runs: RunView[], check: (page: Page) =
       repo: () => repo,
       viewer: () => 'viewer',
       say: (text) => said.push(text),
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
       sweepLink: () => null,
       openSweep: () => undefined,
     })

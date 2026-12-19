@@ -300,7 +300,7 @@ test('in the real drawer, Show P3 prompt opens the dialog with the prompt and se
     fake.document.body.appendChild(root)
     const drawer = createDrawer({
       root: root as unknown as HTMLElement, token: 't', nowMs: () => Date.now(), rowOf: (n: number) => n === 102 ? row : undefined, repo: () => scenario.repo, viewer: () => scenario.viewer,
-      say: () => undefined, reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
+      say: () => undefined, reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
     } as unknown as Parameters<typeof createDrawer>[0])
     drawer.open(102, { key: 'agent:102', number: 102 })
     for (let i = 0; i < 4; i += 1) await new Promise<void>((resolve) => setImmediate(resolve))

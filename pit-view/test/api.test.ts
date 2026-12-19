@@ -69,6 +69,7 @@ const audit: Record<string, boolean> = {
   intakePost: false,
   registerPatch: false,
   decisionAsk: false,
+  handoffWrite: false,
 }
 
 // the writes a write token may call: work items, the intake's, and the decision model's ask, which write to the work store (and Dispatch) and never to GitHub

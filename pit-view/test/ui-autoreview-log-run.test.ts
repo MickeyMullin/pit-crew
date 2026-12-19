@@ -116,7 +116,7 @@ const withPages = async (check: (page: Page) => Promise<void>, served: Served = 
       repo: () => repo,
       viewer: () => 'viewer',
       say: () => undefined,
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
       sweepLink: () => null,
       openSweep: () => undefined,
     })
@@ -127,7 +127,7 @@ const withPages = async (check: (page: Page) => Promise<void>, served: Served = 
       nowMs: () => Date.parse('2026-10-28T15:00:00Z'),
       sweeps: sweepsOf,
       say: () => undefined,
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
     })
     const panel = createAutoReviewLogPanel({
       root: panelRoot as unknown as HTMLElement,

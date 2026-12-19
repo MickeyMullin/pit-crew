@@ -159,6 +159,8 @@ export type FixResult = {
   newPr?: NewPr | null
   worktree: string | null
   report: string | null
+  // the handoff document the run wrote at its end (section 14 of DESIGN.md, Handoffs), ~/agents/output/HANDOFF-<n>.md; null when it wrote none. A result that lacks it is still read
+  handoff?: string | null
   question: string | null
   error: string | null
 }
@@ -232,6 +234,8 @@ export type UpdateResult = {
   pushed: UpdatePushed | null
   notPushedReason: NotUpdatedReason | null
   worktree: string | null
+  // the handoff document the run wrote at its end, as fix-result@1's; a result that lacks it is still read
+  handoff?: string | null
   question: string | null
   error: string | null
 }
@@ -400,6 +404,11 @@ const checkNewPr = (newPr: unknown): void => {
   'newPr must be null or { branch, base, opened: null or { number, url } } with an absolute http or https url')
 }
 
+// the handoff a fix or an update names is optional, so a result written before the field existed is still read
+const checkHandoff = (value: Record<string, unknown>): void => {
+  check(!('handoff' in value) || value.handoff === null || (typeof value.handoff === 'string' && value.handoff !== ''), 'handoff must be a path or null')
+}
+
 const checkFix = (value: Record<string, unknown>): void => {
   for (const field of fixFields) check(field in value, `${field} is missing`)
   check(value.command === 'fix-pr', 'command must be fix-pr')
@@ -424,6 +433,7 @@ const checkFix = (value: Record<string, unknown>): void => {
   check(value.pushed === null || value.notPushedReason === null, 'notPushedReason must be null when pushed')
   check(isStringOrNull(value.worktree), 'worktree must be a path or null')
   check(isStringOrNull(value.report), 'report must be a path or null')
+  checkHandoff(value)
 }
 
 const checkFixCiFailure = (failure: unknown, index: number): void => {
@@ -488,6 +498,7 @@ const checkUpdate = (value: Record<string, unknown>): void => {
   check(oneOfOrNull(value.notPushedReason, notUpdatedReasons), 'notPushedReason must be upToDate, awaitingAnswer, checksFailed, checksNotRun, pushFailed or null')
   check(value.pushed === null || value.notPushedReason === null, 'notPushedReason must be null when pushed')
   check(isStringOrNull(value.worktree), 'worktree must be a path or null')
+  checkHandoff(value)
 }
 
 const checkRelevancy = (value: Record<string, unknown>): void => {
@@ -545,6 +556,8 @@ export const relevancyMismatch = (result: RelevancyResult): string | null => {
 export const updateMismatch = (result: UpdateResult): string | null => {
   const target = result.target
   if (target !== null && target.branch === target.base) return `the PR's branch ${target.branch} is the primary branch it updates from`
+  const handoff = handoffMismatch(result)
+  if (handoff !== null) return handoff
   const pushed = result.pushed
   if (pushed !== null) {
     if (pushed.branch !== target?.branch) return `pushed.branch ${pushed.branch} is not the target branch ${target?.branch ?? '(none)'}`
@@ -561,6 +574,17 @@ const fixReportFile = (result: FixResult): string | null => result.target === nu
 
 const baseName = (path: string): string => path.split('/').at(-1) ?? ''
 
+// the file name a handoff must have: HANDOFF-<the PR's number>.md, so a run can never name another PR's handoff, or a report, as its own
+export const handoffFileOf = (pr: number): string => `HANDOFF-${pr}.md`
+
+// a handoff named by a result whose target cannot own it; null when it has none or the name fits
+const handoffMismatch = (result: FixResult | UpdateResult): string | null => {
+  const handoff = result.handoff ?? null
+  if (handoff === null) return null
+  const file = result.target === null ? null : handoffFileOf(result.target.pr)
+  return file !== null && baseName(handoff) === file ? null : `handoff ${handoff} is not ${file ?? 'HANDOFF-<n>.md'} for the run's target`
+}
+
 // a well-formed fix result whose fields contradict each other: the run fails, keeping the result
 // for the drawer. Null when they agree
 export const fixMismatch = (result: FixResult): string | null => {
@@ -568,6 +592,8 @@ export const fixMismatch = (result: FixResult): string | null => {
   if (result.report !== null && (file === null || baseName(result.report) !== file)) {
     return `report ${result.report} is not ${file ?? 'FIX-<n>.md'} for the run's target`
   }
+  const handoff = handoffMismatch(result)
+  if (handoff !== null) return handoff
   const newPr = result.newPr ?? null
   // a Resolve P3s session pushes its new branch, never the PR's own, and opens its PR only after that push lands
   if (newPr !== null) {

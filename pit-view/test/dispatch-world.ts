@@ -20,6 +20,8 @@ export type FakeTask = {
   updatedAt: string
   notes: { text: string, actor: string }[]
   actor?: string
+  // sent only when a test gives one, as Dispatch sends a task's checklist
+  checklist?: { id: number, text: string, position: number, checked: boolean }[]
 }
 
 export type FakeCall = { method: string, path: string, body: unknown, authorization: string | null }

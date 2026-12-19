@@ -100,7 +100,7 @@ test('the Special instructions checkbox the page builds sits in the shared rule,
       repo: () => scenario.repo,
       viewer: () => scenario.viewer,
       say: () => undefined,
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
       sweepLink: () => null,
       openSweep: () => undefined,
     })

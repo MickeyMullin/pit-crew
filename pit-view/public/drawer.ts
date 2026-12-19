@@ -23,6 +23,8 @@ import type { PostAllow } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
 import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, LastState, Loadable, ModelsLine, Opener, RecordView, RelevancyModel, ReviewerPicker, RetryOffer, StartConfirmModel, StopModel, StoredAskModel, StoredButtonsModel } from './drawerview.ts'
 import { formatSince } from './format.ts'
+import { handoffRows, writeAnswerText, writeHandoffRequest, writeModel } from './handoffview.ts'
+import type { HandoffList } from './handoffview.ts'
 import type { ReportPanel } from './reportpanel.ts'
 import { createP3Dialog } from './promptdialog.ts'
 import { getJson, sendRun } from './runapi.ts'
@@ -109,6 +111,12 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   // the log line this drawer was opened from, when it was: where its link back leads and what it does
   let back: { anchor: string, go: () => void } | null = null
   let reports: Loadable<ReportListing> = { state: 'loading' }
+  // the PR's handoffs and what Write handoff would do (section 14 of DESIGN.md, Handoffs); read with the reports, and again every 5 seconds while a fork writes one
+  let handoffs: { state: 'loading' } | { state: 'error', message: string } | { state: 'ready', list: HandoffList } = { state: 'loading' }
+  let handoffsRequest = 0
+  let handoffPoll: ReturnType<typeof setTimeout> | undefined
+  let handoffBusy = false
+  let handoffNote = ''
   // the Closed row the read-only form shows, kept after the row leaves the Closed ranges, and what the cache last held of that PR
   let closed: ClosedRow | null = null
   let held: LastState = { state: 'loading' }
@@ -1399,6 +1407,43 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         }))),
   })
 
+  // the PR's handoffs, each opening in the report panel with its note when it was written at an older head, and Write handoff on an open PR
+  const handoffsPart = (writable: boolean): Part => {
+    const list = handoffs.state === 'ready' ? handoffs.list : null
+    const rows = list === null ? [] : handoffRows(list)
+    const write = writeModel(list)
+    return {
+      key: 'handoffs',
+      sig: JSON.stringify([handoffs.state, handoffs.state === 'error' ? handoffs.message : null, rows, write, writable, handoffBusy, handoffNote]),
+      build: () => {
+        const button = h('button', { type: 'button', class: 'button button-small', 'data-focus-key': 'handoff-write', title: write.text }, handoffBusy ? 'Starting…' : write.label)
+        button.disabled = write.disabled || handoffBusy
+        button.addEventListener('click', () => void writeHandoff())
+        return section('handoffs', 'Handoffs',
+          listState('handoffs', handoffs.state, handoffs.state === 'error' ? handoffs.message : null, () => void loadHandoffs()),
+          writable && list !== null ? h('div', { class: 'drawer-handoff-write' }, button, h('p', { class: 'muted' }, write.text)) : null,
+          write.failure === null ? null : h('p', { class: 'drawer-notice', role: 'alert' }, write.failure),
+          handoffNote === '' ? null : h('p', { class: 'drawer-note', role: 'status' }, handoffNote),
+          list !== null && rows.length === 0 ? h('p', { class: 'muted' }, 'No handoff is stored for this PR.') : null,
+          rows.length === 0 ? null : h('ul', { class: 'drawer-list' },
+            rows.map((row) => {
+              const key = `handoff:${row.id}`
+              const open = h('button', { type: 'button', class: 'button button-small', 'aria-label': row.openName, title: row.openName, 'data-focus-key': key }, 'Open')
+              open.addEventListener('click', () => options.reports.openHandoff(row.id, row.name, key))
+              const older = row.older === null ? null : tag(row.older.text, row.older.tone)
+              if (older !== null) older.setAttribute('title', row.older!.title)
+              return h('li', { class: 'drawer-item', 'data-handoff': String(row.id) },
+                h('span', { class: 'drawer-item-main' },
+                  h('span', { class: 'drawer-item-name' }, row.name),
+                  tag(row.kind.text, row.kind.tone),
+                  older,
+                  open),
+                h('span', { class: 'drawer-item-meta' }, ageSpan(row.createdAt, '', options.nowMs()), row.facts === '' ? '' : ` · ${row.facts}`))
+            })))
+      },
+    }
+  }
+
   // ---- the read-only form on a Closed row ----
 
   const closedPart = (shut: ClosedModel): Part => ({
@@ -1470,7 +1515,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (sweepLink !== null) items.push(sweepPart(sweepLink))
     if (model.autoRuns.length > 0) items.push(autoRunsPart(model))
     if (model.closed?.empty != null) items.push(emptyPart(model.closed.empty))
-    else items.push(...model.closed === null ? [runsPart(model), reportsPart(model)] : [reportsPart(model), runsPart(model)])
+    else items.push(...model.closed === null ? [runsPart(model), reportsPart(model), handoffsPart(model.gone === null)] : [reportsPart(model), runsPart(model), handoffsPart(false)])
     sync(body, items)
 
     refreshAges(root, options.nowMs())
@@ -1520,9 +1565,40 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     }
   }
 
+  const loadHandoffs = async (): Promise<void> => {
+    const n = number
+    if (n === null) return
+    handoffsRequest += 1
+    const mine = handoffsRequest
+    clearTimeout(handoffPoll)
+    const answer = await getJson<HandoffList>(`/api/prs/${n}/handoffs`)
+    if (mine !== handoffsRequest || n !== number) return
+    handoffs = answer.ok && answer.value !== null && Array.isArray(answer.value.handoffs) && typeof answer.value.offer === 'object' && answer.value.offer !== null
+      ? { state: 'ready', list: answer.value }
+      : { state: 'error', message: loadErrorText('handoffs', answer.status, answer.ok ? null : answer.error) }
+    if (handoffs.state === 'ready' && handoffs.list.write?.state === 'writing') handoffPoll = setTimeout(() => void loadHandoffs(), 5_000)
+    render()
+  }
+
+  const writeHandoff = async (): Promise<void> => {
+    const n = number
+    if (n === null || handoffBusy) return
+    handoffBusy = true
+    handoffNote = ''
+    render()
+    const request = writeHandoffRequest(n, options.token)
+    const answer = await sendRun(request)
+    handoffBusy = false
+    if (n !== number) return
+    handoffNote = writeAnswerText(answer.status, answer.ok ? null : answer.error)
+    options.say(handoffNote)
+    await loadHandoffs()
+  }
+
   const loadReports = async (): Promise<void> => {
     const n = number
     if (n === null) return
+    void loadHandoffs()
     reportsRequest += 1
     const mine = reportsRequest
     const answer = await getJson<ReportListing[]>(`/api/prs/${n}/reports`)
@@ -1663,6 +1739,11 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       goneRunning = false
       runsRequest += 1
       reportsRequest += 1
+      handoffs = { state: 'loading' }
+      handoffsRequest += 1
+      clearTimeout(handoffPoll)
+      handoffBusy = false
+      handoffNote = ''
       closed = null
       lastRequest += 1
       if (shut !== undefined) showClosed(shut)
@@ -1687,6 +1768,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const n = number
     if (n === null) return
     p3Dialog.close()
+    clearTimeout(handoffPoll)
+    handoffsRequest += 1
     number = null
     last = null
     closed = null
