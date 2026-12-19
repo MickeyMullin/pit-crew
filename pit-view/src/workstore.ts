@@ -18,9 +18,26 @@ export type WorkStoreOptions = {
 export class WorkStoreError extends Error {}
 
 // add one entry per version, in order; never edit or remove one that has shipped
-const migrationList: readonly Migration[] = [
-  // version 2 (work items, section 13 of DESIGN.md): what a linked PR last was, which outlives the cache's closed window so a merged PR still reads as merged, who made each link, and the Dispatch project and address each work item was read from
-  { from: 1, to: 2, sql: 'CREATE TABLE pr_states (repo TEXT NOT NULL, number INTEGER NOT NULL, title TEXT, url TEXT, head_ref TEXT, state TEXT, seen_at TEXT, PRIMARY KEY (repo, number)); ALTER TABLE links ADD COLUMN actor TEXT; ALTER TABLE work_items ADD COLUMN project TEXT; ALTER TABLE work_items ADD COLUMN dispatch_url TEXT' },
+export const migrationList: readonly Migration[] = [
+  // version 2: intake (section 16 of DESIGN.md): a line's optional group, acceptance text, weeks, ticket keys and PR numbers, and why and by whom it was dismissed; a batch's stored answer, so a repeat answers the same numbers; and the ranking read by batch
+  { from: 1, to: 2, sql: 'ALTER TABLE register ADD COLUMN group_name TEXT; ALTER TABLE register ADD COLUMN detail TEXT; ALTER TABLE register ADD COLUMN weeks TEXT; ALTER TABLE register ADD COLUMN tickets TEXT; ALTER TABLE register ADD COLUMN prs TEXT; ALTER TABLE register ADD COLUMN dismissed_why TEXT; ALTER TABLE register ADD COLUMN dismissed_by TEXT; ALTER TABLE intake_batches ADD COLUMN result TEXT; CREATE INDEX today_batch ON today (batch_id)' },
+  // version 3: the decision log (section 18 of DESIGN.md): each question a decision point asked the decision model, with the existing check's answer beside it
+  { from: 2, to: 3, sql: 'CREATE TABLE decisions (id INTEGER PRIMARY KEY, at TEXT NOT NULL, point TEXT NOT NULL, subject TEXT, model TEXT, mode TEXT, model_answer TEXT, model_confidence REAL, model_error TEXT, existing_answer TEXT, used TEXT, answer TEXT, agreed INTEGER); CREATE INDEX decisions_point ON decisions (point, id)' },
+  // version 4: the usage meters' readings (section 19 of DESIGN.md), one row per change of a window's value
+  { from: 3, to: 4, sql: 'CREATE TABLE usage_readings (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, window TEXT NOT NULL, used_pct REAL NOT NULL, resets_at TEXT, read_at TEXT NOT NULL, seen_at TEXT NOT NULL, source TEXT, used_usd REAL, limit_usd REAL); CREATE INDEX usage_readings_window ON usage_readings (provider, window, id); CREATE INDEX usage_readings_seen ON usage_readings (seen_at)' },
+  // version 5: the session scanners (section 14 of DESIGN.md, The session scanners): the PR numbers a session's own records name and how its PRs were linked, where its title came from, and how far each session file has been read and where its session started, for every file looked at, kept or not
+  {
+    from: 4,
+    to: 5,
+    sql: [
+      'ALTER TABLE sessions ADD COLUMN pr_links TEXT',
+      'ALTER TABLE sessions ADD COLUMN pr_via TEXT',
+      'ALTER TABLE sessions ADD COLUMN title_source TEXT',
+      'CREATE TABLE session_files (repo TEXT NOT NULL, path TEXT NOT NULL, provider TEXT, state TEXT, session_key TEXT, size INTEGER, mtime TEXT, scan_offset INTEGER, scanned_at TEXT, cwd TEXT, PRIMARY KEY (repo, path))',
+    ].join('; '),
+  },
+  // version 6 (work items, section 13 of DESIGN.md): what a linked PR last was, which outlives the cache's closed window so a merged PR still reads as merged, who made each link, and the Dispatch project and address each work item was read from
+  { from: 5, to: 6, sql: 'CREATE TABLE pr_states (repo TEXT NOT NULL, number INTEGER NOT NULL, title TEXT, url TEXT, head_ref TEXT, state TEXT, seen_at TEXT, PRIMARY KEY (repo, number)); ALTER TABLE links ADD COLUMN actor TEXT; ALTER TABLE work_items ADD COLUMN project TEXT; ALTER TABLE work_items ADD COLUMN dispatch_url TEXT' },
 ]
 
 export const schemaVersion = 1 + migrationList.length

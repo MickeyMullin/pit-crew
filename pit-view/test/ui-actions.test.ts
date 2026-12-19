@@ -188,7 +188,12 @@ test('a request is built only from a confirmation, with the token header and exa
   // a merge sends the action alone: the method is the server's, never the page's
   assert.deepEqual(JSON.parse(actionRequest(102, mergeAsk(), 'tok').init.body ?? ''), { action: 'merge', repo: shown, headSha: fullSha, base: 'main' })
   assert.deepEqual(JSON.parse(actionRequest(101, { type: 'action', action: 'convertToDraft', repo: shown, viewer: 'vera-quill', reviewer: '', headSha: '', baseRef: '' }, 'tok').init.body ?? ''), { action: 'convertToDraft', repo: shown })
-  assert.deepEqual(JSON.parse(actionRequest(7, { type: 'action', action: 'requestReview', repo: shown, viewer: 'vera-quill', reviewer: 'sam-tran', headSha: '', baseRef: '' }, 'tok').init.body ?? ''), { action: 'requestReview', repo: shown, reviewer: 'sam-tran' })
+  // a review request also says whether the confirmation showed a draft: false unless it did
+  assert.deepEqual(JSON.parse(actionRequest(7, { type: 'action', action: 'requestReview', repo: shown, viewer: 'vera-quill', reviewer: 'sam-tran', headSha: '', baseRef: '' }, 'tok').init.body ?? ''), { action: 'requestReview', repo: shown, reviewer: 'sam-tran', draft: false })
+  assert.deepEqual(JSON.parse(actionRequest(7, { type: 'action', action: 'requestReview', repo: shown, viewer: 'vera-quill', reviewer: 'sam-tran', headSha: '', baseRef: '', draft: false }, 'tok').init.body ?? ''), { action: 'requestReview', repo: shown, reviewer: 'sam-tran', draft: false })
+  assert.deepEqual(JSON.parse(actionRequest(7, { type: 'action', action: 'requestReview', repo: shown, viewer: 'vera-quill', reviewer: 'sam-tran', headSha: '', baseRef: '', draft: true }, 'tok').init.body ?? ''), { action: 'requestReview', repo: shown, reviewer: 'sam-tran', draft: true })
+  // no other action carries it, even from a confirmation that holds one
+  assert.deepEqual(JSON.parse(actionRequest(7, { type: 'action', action: 'markReady', repo: shown, viewer: 'vera-quill', reviewer: '', headSha: '', baseRef: '', draft: true }, 'tok').init.body ?? ''), { action: 'markReady', repo: shown })
 })
 
 test('a refusal is the server\'s message as a sentence, a reload for the token, and a plain line when Pit View is down', () => {
@@ -240,7 +245,40 @@ test('a merge confirmation names the head it is bound to, and sends the displaye
 
 test('in drawer.ts the confirmation captures the head and base from the row when it is asked', async () => {
   const source = await readFile(join(import.meta.dirname, '..', 'public', 'drawer.ts'), 'utf8')
-  assert.match(source, /confirm = \{ type: 'action', action, repo: options\.repo\(\), viewer: options\.viewer\(\), reviewer: '', headSha: row\.headSha, baseRef: row\.baseRef \}/)
+  assert.match(source, /confirm = \{ type: 'action', action, repo: options\.repo\(\), viewer: options\.viewer\(\), reviewer: '', headSha: row\.headSha, baseRef: row\.baseRef, \.\.\.\(action === 'requestReview' \? \{ draft: row\.merge\.state === 'draft' \} : \{\}\) \}/)
+})
+
+const reviewAsk = (draft: boolean): ActionConfirm => ({ type: 'action', action: 'requestReview', repo: shown, viewer: 'vera-quill', reviewer: 'sam-tran', headSha: '', baseRef: '', draft })
+
+test('Request review on a draft says it also takes the PR out of draft and who is notified; on a PR that is not a draft its words are as before', () => {
+  const draft = actionConfirmModel(mine('draft'), reviewAsk(true), people)
+  assert.equal(draft?.heading, 'Request a review on #101?')
+  assert.equal(draft?.effect, 'Takes the PR out of draft under your account, then asks GitHub to request a review from Sam (@sam-tran). Its requested reviewers and watchers are notified that it is ready, and Sam is notified of the request. If the review request fails, the PR stays ready.')
+  assert.equal(draft?.confirm, 'Request review')
+  assert.equal(draft?.canConfirm, true)
+  for (const ask of [reviewAsk(false), { ...reviewAsk(false), draft: undefined }]) {
+    assert.equal(actionConfirmModel(mine('ready'), ask, people)?.effect, 'Asks GitHub to request a review from Sam (@sam-tran) under your account. They are notified.')
+  }
+  // with no one to choose, the draft's words are the same plain line
+  assert.equal(actionConfirmModel(mine('draft'), reviewAsk(true), [{ login: 'vera-quill', alias: 'You' }])?.effect, 'No one else is listed in people. Add reviewers in Settings first.')
+})
+
+test('a review request\'s confirmation is dropped when the PR became a draft or stopped being one since it opened', () => {
+  assert.equal(actionHolds(reviewAsk(true), mine('draft'), true), true)
+  assert.equal(actionHolds(reviewAsk(false), mine('ready'), true), true)
+  // a patch took the draft out of draft: the text promised a mark ready that would not happen
+  assert.equal(actionHolds(reviewAsk(true), mine('ready'), true), false)
+  assert.equal(actionConfirmModel(mine('ready'), reviewAsk(true), people), null)
+  // a patch made it a draft: the text did not say it would be marked ready
+  assert.equal(actionHolds(reviewAsk(false), mine('draft'), true), false)
+  assert.equal(actionConfirmModel(mine('draft'), reviewAsk(false), people), null)
+})
+
+test('on a draft Mark ready and Request review are both still offered, and the done line after its review request names both', () => {
+  assert.deepEqual(actionOffers(mine('draft'), true).map((offer) => offer.action).filter((action) => action === 'markReady' || action === 'requestReview'), ['markReady', 'requestReview'])
+  assert.deepEqual(actionOffers(mine('ready'), true).map((offer) => offer.action).filter((action) => action === 'convertToDraft' || action === 'requestReview'), ['convertToDraft', 'requestReview'])
+  assert.equal(actionDoneText(101, reviewAsk(true), people), '#101: marked ready for review and review requested from Sam. The row is refreshing.')
+  assert.equal(actionDoneText(101, reviewAsk(false), people), '#101: review requested from Sam. The row is refreshing.')
 })
 
 test('every request sends the repository the confirmation displayed, and a confirmation for another repository no longer holds', () => {

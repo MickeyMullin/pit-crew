@@ -241,6 +241,14 @@ test('the model a run records reads as its registry id and runner, a record of b
   assert.equal(modelText({ roles: [], degraded: false }), null)
 })
 
+test('a review in tandem\'s record reads as each reviewer by its slot, a retry on the fallback as that slot\'s fallback, and the consolidator, each with how it ended when that was not done, and a degraded review says so last', () => {
+  const reviewer = (slot: number, attempt: number, id: string, runner: 'claude' | 'codex' | 'hermes', outcome: string | null) => ({ role: 'reviewer', id, runner, provider: 'invented', model: id, fallback: attempt === 2, slot, attempt, outcome })
+  const both = { roles: [reviewer(1, 1, 'sonnet', 'claude', 'done'), reviewer(2, 1, 'gpt-6.1-terra', 'codex', 'done'), { ...sonnetRole, role: 'consolidator', slot: null, attempt: 1, outcome: 'done' }], degraded: false }
+  assert.equal(modelText(both), 'Reviewer 1: sonnet (Claude Code) · Reviewer 2: gpt-6.1-terra (Codex) · Consolidator: sonnet (Claude Code)')
+  const degraded = { roles: [reviewer(1, 1, 'sonnet', 'claude', 'done'), reviewer(2, 1, 'gpt-6.1-terra', 'codex', 'failed'), reviewer(2, 2, 'kimi-code', 'hermes', 'timedOut'), { ...sonnetRole, role: 'consolidator', slot: null, attempt: 1, outcome: 'done' }], degraded: true }
+  assert.equal(modelText(degraded), 'Reviewer 1: sonnet (Claude Code) · Reviewer 2: gpt-6.1-terra (Codex), failed · Reviewer 2 fallback: kimi-code (Hermes), timed out · Consolidator: sonnet (Claude Code) · degraded')
+})
+
 test('a run that started, finished, failed, or stopped names the model its record holds; a dropped, queued, or model-less run, and a sweep, names none', () => {
   const models = { roles: [sonnetRole], degraded: false }
   for (const status of ['running', 'done', 'needsInput', 'failed', 'stopped'] as const) {

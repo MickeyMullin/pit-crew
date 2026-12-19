@@ -73,12 +73,21 @@ export type NewLogEntry = {
 
 const runnerNames: Readonly<Record<string, string>> = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes', agy: 'Antigravity' }
 
-// what a run's record says ran the review, in the owner's words: the registry id (or the model's name, or Codex's own default) and the runner, and for a record of several roles each under its role, in the order recorded, so a record that holds both roles of a tandem run reads as its pair. Null for a run with no record, which is every run that never reached its spawn
+// how a review in tandem's role ended, in words, for each outcome the conductor records but done
+export const outcomeWords: Readonly<Record<string, string>> = { failed: 'failed', timedOut: 'timed out', stalled: 'stalled', invalidDraft: 'invalid draft', unavailable: 'unavailable' }
+
+// what a run's record says ran the review, in the owner's words: the registry id (or the model's name, or Codex's own default) and the runner, and for a record of several roles each under its role, in the order recorded, so a record that holds both roles of a tandem run reads as its pair. A review in tandem's roles read as Reviewer 1, Reviewer 2 fallback, and Consolidator, each with how it ended when that was not done, and a degraded review says so last. Null for a run with no record, which is every run that never reached its spawn
 export const modelText = (models: RunModels | null | undefined): string | null => {
   const roles = models?.roles ?? []
   if (roles.length === 0) return null
   const named = (role: RunModels['roles'][number]): string => `${role.id ?? role.model ?? 'Codex default'} (${runnerNames[role.runner] ?? role.runner})`
-  return roles.length === 1 ? named(roles[0]!) : roles.map((role) => `${role.role}: ${named(role)}`).join(' · ')
+  if (roles.length === 1) return named(roles[0]!)
+  const label = (role: RunModels['roles'][number]): string => {
+    if (role.role === 'reviewer' && typeof role.slot === 'number') return `Reviewer ${role.slot}${role.fallback ? ' fallback' : ''}`
+    return role.role === 'consolidator' ? 'Consolidator' : role.role
+  }
+  const ended = (role: RunModels['roles'][number]): string => role.outcome === null || role.outcome === undefined || role.outcome === 'done' ? '' : `, ${outcomeWords[role.outcome] ?? role.outcome}`
+  return [...roles.map((role) => `${label(role)}: ${named(role)}${ended(role)}`), ...(models?.degraded === true ? ['degraded'] : [])].join(' · ')
 }
 
 export type TickOutcome = { state: TickState, skipReason: TickSkip | null, qualified: number | null, alreadyCurrent: number | null, queued: number | null }

@@ -9,7 +9,7 @@ export type RouteScope = 'read' | 'write'
 export type BearerRule = 'none' | 'read' | 'write'
 // what a request without a bearer token needs besides the Host check, the foreign-Origin refusal, and sign-in through the proxy: nothing more, an Origin header, the page's token, or both
 export type PageRule = 'none' | 'origin' | 'token' | 'token+origin'
-// how the path is matched: exactly, with parameters in braces, exactly but answered with a server-sent event stream, or as the static fallback for every path outside /api
+// how the path is matched: exactly, with parameters in braces, exactly but answered with a server-sent event stream, or as the static fallback for every path outside /api that no other entry matches
 export type RouteMatch = 'exact' | 'parameters' | 'stream' | 'fallback'
 
 export type RouteEntry = {
@@ -49,7 +49,7 @@ const githubWrite = { scope: 'write', writesGithub: true, bearer: 'none' } as co
 // a write that stays inside Pit View and Dispatch, which a write token may call as well as the page
 const tokenWrite = { scope: 'write', writesGithub: false, bearer: 'write', page: 'token+origin' } as const
 
-// every route the server answers, in the order the server tries them: the order decides nothing but the methods a 405's Allow header lists, which follow it
+// every route the server answers, in the order the server tries them: the order decides nothing but the methods a 405's Allow header lists, which follow it; a route whose path the static fallback's pattern also matches is taken before the fallback wherever it stands
 export const routeTable = [
   { id: 'frontDoor', method: 'GET', path: '/api', match: 'exact', description: 'The front door: what Pit View is, where the route catalog is, how to authenticate, and the version.', ...read },
   { id: 'routes', method: 'GET', path: '/api/routes', match: 'exact', description: 'The route catalog: every route with its method, path, match, description, scope, whether it writes to GitHub, the bearer tokens it accepts, and what a page needs.', ...read },
@@ -60,15 +60,18 @@ export const routeTable = [
   { id: 'getNew', method: 'POST', path: '/api/prs/new', match: 'exact', description: 'Get new: add the open PRs the cache has never held; it reads GitHub.', ...localWrite, page: 'none' },
   { id: 'prRefresh', method: 'POST', path: '/api/prs/{number}/refresh', match: 'parameters', description: "Read one PR from GitHub again, outside any cycle.", ...localWrite, page: 'none' },
   { id: 'prAction', method: 'POST', path: '/api/prs/{number}/actions', match: 'parameters', description: "A direct action on the viewer's own PR, or a merge of a bot's: merge, mark ready, convert to draft, request a review, close, or an Update session that pushes.", ...githubWrite, page: 'token+origin' },
-  { id: 'runStart', method: 'POST', path: '/api/prs/{number}/runs', match: 'parameters', description: 'Start a review, a re-review, a self-review, a tandem or stack review, a relevancy check, or a Fix session; a review may post and a Fix session pushes.', ...githubWrite, page: 'token' },
-  { id: 'runList', method: 'GET', path: '/api/prs/{number}/runs', match: 'parameters', description: "A PR's runs, newest first.", ...read },
+  { id: 'runStart', method: 'POST', path: '/api/prs/{number}/runs', match: 'parameters', description: "Start a review, a re-review, a self-review, a tandem or stack review, a degraded review in tandem's Retry, a relevancy check, or a Fix session; a review may post and a Fix session pushes.", ...githubWrite, page: 'token' },
+  { id: 'runList', method: 'GET', path: '/api/prs/{number}/runs', match: 'parameters', description: "A PR's runs, newest first, a review in tandem's with its consolidation record.", ...read },
   { id: 'reportList', method: 'GET', path: '/api/prs/{number}/reports', match: 'parameters', description: "A PR's reports in the reports folder, newest first.", ...read },
+  { id: 'reportLatest', method: 'GET', path: '/api/prs/{number}/reports/latest', match: 'parameters', description: "A PR's newest stored review or self-review report that nothing superseded, with its verdict, commit, post, findings, and Markdown (query kind: review, self, or fix); the reports folder is imported first, and nothing else is written.", ...read },
+  { id: 'reportLatestAlias', method: 'GET', path: '/api/pr/{number}', match: 'parameters', description: 'Short for GET /api/prs/{number}/reports/latest, answered by the same handler with the same query, body, and 404.', ...read },
+  { id: 'reportLatestShort', method: 'GET', path: '/pr/{number}', match: 'parameters', description: 'Shortest for GET /api/prs/{number}/reports/latest, to type by hand: the same handler with the same query, body, and 404; taken before the static fallback, which no page is served from at this path.', ...read },
   { id: 'prLast', method: 'GET', path: '/api/prs/{number}/last', match: 'parameters', description: 'What the cache last held of a PR, for the read-only drawer of a closed PR.', ...read },
   { id: 'closed', method: 'GET', path: '/api/closed', match: 'exact', description: "The Closed section's own dates (query from and to); it may search GitHub, and stores nothing.", ...read },
   { id: 'report', method: 'GET', path: '/api/reports/{name}', match: 'parameters', description: 'One report, as rendered HTML and as Markdown.', ...read },
   { id: 'runStop', method: 'POST', path: '/api/runs/{id}/stop', match: 'parameters', description: 'Stop a running run, or take a queued one out of the queue.', ...localWrite, page: 'token' },
   { id: 'runReread', method: 'POST', path: '/api/runs/{id}/reread', match: 'parameters', description: "Read a failed or waiting run's result again.", ...localWrite, page: 'token' },
-  { id: 'runPost', method: 'POST', path: '/api/runs/{id}/post', match: 'parameters', description: "Post it, and the post button: post a run's saved report on GitHub.", ...githubWrite, page: 'token+origin' },
+  { id: 'runPost', method: 'POST', path: '/api/runs/{id}/post', match: 'parameters', description: "Post it, and the post button: post a run's saved report on GitHub, unless the check before any post refuses it.", ...githubWrite, page: 'token+origin' },
   { id: 'sweepStart', method: 'POST', path: '/api/sweeps', match: 'exact', description: 'Start the Dependabot sweep, which may post reviews.', ...githubWrite, page: 'token' },
   { id: 'sweepList', method: 'GET', path: '/api/sweeps', match: 'exact', description: "The repository's recent sweeps, newest first.", ...read },
   { id: 'sweepStop', method: 'POST', path: '/api/sweeps/{id}/stop', match: 'parameters', description: 'Stop a running sweep, or take a queued one out of the queue.', ...localWrite, page: 'token' },
@@ -77,9 +80,13 @@ export const routeTable = [
   { id: 'autoReviewLog', method: 'GET', path: '/api/auto-review/log', match: 'exact', description: 'The auto-review log, newest first.', ...read },
   { id: 'notifications', method: 'GET', path: '/api/notifications', match: 'exact', description: 'The stored notifications, newest first.', ...read },
   { id: 'runNow', method: 'POST', path: '/api/auto-review/run', match: 'exact', description: "Run now: one auto-review tick at once, whose runs post when auto-review's posting is on.", ...githubWrite, page: 'token+origin' },
+  { id: 'sessions', method: 'GET', path: '/api/sessions', match: 'exact', description: "The agent sessions of the repository in effect, Pit View's own and those found in Claude's, Codex's, and Hermes's files, with their PRs, most recently active first; it scans first when the last scan is more than 15 seconds old.", ...read },
+  { id: 'session', method: 'GET', path: '/api/sessions/{key}', match: 'parameters', description: 'One session by its key, such as claude:<id>.', ...read },
   { id: 'models', method: 'GET', path: '/api/models', match: 'exact', description: 'The model registry and slots in effect, and what each start would run on.', ...read },
   { id: 'instance', method: 'GET', path: '/api/instance', match: 'exact', description: "The instance's name, config path, process id, and login agent.", ...read },
   { id: 'openRouterKey', method: 'GET', path: '/api/openrouter-key', match: 'exact', description: "Whether Pit View's OpenRouter key and the Hermes profile's are set and agree; never a key.", ...read },
+  { id: 'usage', method: 'GET', path: '/api/usage', match: 'exact', description: 'The usage meters: for Claude, Codex, Gemini, and OpenRouter, each window the source reports, with its percent used, pace, projection, tone, reset, and age.', ...read },
+  { id: 'releaseNotes', method: 'GET', path: '/api/release-notes', match: 'exact', description: "The release notes: the committed release log's entries, newest first, the release this start is running, and the Dispatch board's address the task links use.", ...read },
   { id: 'configRead', method: 'GET', path: '/api/config', match: 'exact', description: 'The config as stored.', ...read },
   { id: 'configSave', method: 'PUT', path: '/api/config', match: 'exact', description: 'Replace the config; a save can turn on auto-review and its posting, so it counts as a GitHub write.', ...githubWrite, page: 'token+origin' },
   { id: 'people', method: 'GET', path: '/api/people/suggestions', match: 'exact', description: 'Logins seen in cached PRs that the people list lacks.', ...read },
@@ -89,6 +96,13 @@ export const routeTable = [
   { id: 'workItem', method: 'GET', path: '/api/work/{id}', match: 'parameters', description: 'One work item, with its links, the links removed by hand, and its linked PRs.', ...read },
   { id: 'workLinkAdd', method: 'POST', path: '/api/work/{id}/links', match: 'parameters', description: 'Attach a PR, session, branch, handoff, register line, or ticket to a work item by hand.', ...tokenWrite },
   { id: 'workLinkRemove', method: 'DELETE', path: '/api/work/{id}/links/{linkId}', match: 'parameters', description: 'Detach a link from a work item; it is kept as removed, so auto-linking never makes it again.', ...tokenWrite },
+  { id: 'intakePost', method: 'POST', path: '/api/intake/batches', match: 'exact', description: 'Store a pit-view/intake@1 batch: its lines numbered in the register, its ranking, and its ticket snapshot; the same batch again changes nothing and answers the same numbers.', ...localWrite, bearer: 'write', page: 'token+origin' },
+  { id: 'intakeList', method: 'GET', path: '/api/intake/batches', match: 'exact', description: 'The intake batches received, newest first (query limit), each with its key-to-number map.', ...read },
+  { id: 'register', method: 'GET', path: '/api/register', match: 'exact', description: "The register's lines by number (query source, status, and dismissed) and the newest ranking.", ...read },
+  { id: 'registerPatch', method: 'PATCH', path: '/api/register/{number}', match: 'parameters', description: 'Dismiss a register line with why, take the dismissal back, or set its status.', ...localWrite, bearer: 'write', page: 'token+origin' },
+  { id: 'tickets', method: 'GET', path: '/api/tickets', match: 'exact', description: 'The stored ticket snapshot, by key.', ...read },
+  { id: 'decisionAsk', method: 'POST', path: '/api/decisions/{point}', match: 'parameters', description: "Ask one build sizing (buildSize) or PR link (prLink) question, model first: the decision model is asked through its gate, and the Haiku check (a read-only Claude run) is the existing check, run only when the gate needs it. Answers the answer to act on, whose it is, and the model's confidence. With no decision model set it is the Haiku check alone and nothing is recorded; otherwise the question and both answers are recorded in the decision log, and the state goes to OpenRouter.", ...localWrite, bearer: 'write', page: 'token+origin' },
+  { id: 'decisions', method: 'GET', path: '/api/decisions', match: 'exact', description: "The decision model's settings in effect and its log, newest first (query limit, point, and disagreed): each question a decision point asked it, its answer, and the existing check's beside it.", ...read },
   { id: 'static', method: 'GET', path: '/*', match: 'fallback', description: "The pages and their assets, from public/; every page carries this start's page token, so no bearer token is served one.", ...read, bearer: 'none' },
   { id: 'signIn', method: 'GET', path: '/auth/sign-in', match: 'exact', description: "Through the proxy: start a sign-in at GitHub.", scope: 'read', writesGithub: false, bearer: 'none', page: 'none', proxyOnly: true },
   { id: 'signInCallback', method: 'GET', path: '/auth/callback', match: 'exact', description: "Through the proxy: GitHub's return from a sign-in, which makes the session.", scope: 'write', writesGithub: false, bearer: 'none', page: 'none', proxyOnly: true },

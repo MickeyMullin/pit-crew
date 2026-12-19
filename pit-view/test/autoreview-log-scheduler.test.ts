@@ -769,13 +769,15 @@ test('a run\'s lines name the model that ran it once it has spawned: started, fi
     assert.equal(world.server.cache.getRun(first.id)?.models?.roles[0]?.id, 'sonnet')
     let lines = await entries(world)
     const modelsOf = (run: Run): [string, string | null][] => ofRun(lines, run).map((line) => [line.decision, line.model]).sort() as [string, string | null][]
-    assert.deepEqual(modelsOf(first), [['queued', null], ['started', 'sonnet (Claude Code)']])
+    // the first run is a review in tandem, so its line names each role
+    const tandem = 'Reviewer 1: sonnet (Claude Code) · Reviewer 2: gpt-6.1-terra (Codex) · Consolidator: sonnet (Claude Code)'
+    assert.deepEqual(modelsOf(first), [['queued', null], ['started', tandem]])
     await finish(world, first, { reviewed: { kind: 'commit', sha: first.headOid } })
     const second = running(world)[0]!
     await failRun(world, second, 'the session gave up')
     lines = await entries(world)
-    assert.deepEqual(modelsOf(first), [['finished', 'sonnet (Claude Code)'], ['queued', null], ['started', 'sonnet (Claude Code)']])
-    assert.deepEqual(modelsOf(second), [['failed', 'sonnet (Claude Code)'], ['queued', null], ['started', 'sonnet (Claude Code)']])
+    assert.deepEqual(modelsOf(first), [['finished', tandem], ['queued', null], ['started', tandem]])
+    assert.deepEqual(modelsOf(second), [['failed', tandem], ['queued', null], ['started', tandem]])
     // lines that ran nothing: the tick's checks, the skips, and the queued lines
     const idle = lines.filter((line) => line.decision === 'checked' || line.decision === 'skipped' || line.decision === 'queued')
     assert.ok(idle.length > 0)
@@ -799,12 +801,12 @@ test('a run that fails before it spawns holds no record and its line names no mo
   }
 })
 
-test('a run whose record holds the primary and the secondary (set up by hand, since the scheduler starts no tandem run) names its pair, and the panel\'s data carries it', async () => {
+test('a run whose record holds an older tandem\'s primary and secondary (set up by hand, as a row from before the conductor holds them) names its pair, and the panel\'s data carries it', async () => {
   const world = await setup({ auto: { others: false, own: true, concurrency: 1 } })
   try {
     await tick(world)
     const run = running(world)[0]!
-    // the record as a conductor that kept both roles would leave it; the launcher itself writes the one role it starts
+    // the record as the in-session tandem left it, before the conductor recorded each reviewer and the consolidator
     world.server.cache.updateRun(run.id, { args: [String(run.number), '--tandem', '--no-post'], models: { roles: [roleOf('primary', 'sonnet', 'claude', 'sonnet'), roleOf('secondary', 'gpt-6.1-terra', 'codex', 'gpt-6.1-terra')], degraded: false } })
     await finish(world, run, { reviewed: { kind: 'commit', sha: run.headOid } })
     const ended = ofRun(await entries(world), run).find((line) => line.decision === 'finished')

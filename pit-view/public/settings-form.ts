@@ -246,7 +246,15 @@ export const defaultResumeLimitMb = 6
 // Keys and status' read-only line for resumeSessionLimitMb, as saved: the megabytes, and whether they are the default
 export const resumeLimitText = (mb: number | undefined): string => mb === undefined ? `${defaultResumeLimitMb} MB (the default)` : `${mb} MB`
 
-// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, autoReviewLogDays, and resumeSessionLimitMb) are carried over from the config it loaded
+// a review in tandem's reviewer timeout and conductor wake when the config does not say: copies of defaultReviewerTimeoutMinutes and defaultConductorWakeSeconds in src/tandem.ts, which a test keeps in step
+export const defaultTimeoutMinutes = 30
+export const defaultWakeSeconds = 30
+
+// Keys and status' read-only lines for reviewerTimeoutMinutes and conductorWakeSeconds, as saved, and whether each is the default
+export const reviewerTimeoutText = (minutes: number | undefined): string => minutes === undefined ? `${defaultTimeoutMinutes} minutes (the default)` : `${minutes} minute${minutes === 1 ? '' : 's'}`
+export const conductorWakeText = (seconds: number | undefined): string => seconds === undefined ? `${defaultWakeSeconds} seconds (the default)` : `${seconds} seconds`
+
+// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, decision, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, and dispatchUrl) are carried over from the config it loaded
 export const toConfig = (form: Form, base: Config): Config => {
   const config: Config = {
     repo: form.repo.trim(),
@@ -297,11 +305,17 @@ export const toConfig = (form: Form, base: Config): Config => {
   if (base.autoReview !== undefined || JSON.stringify(auto) !== JSON.stringify(autoDefaults)) config.autoReview = auto
   // the log's days are not on the page; a value in the file is carried over, and an absent one stays absent
   if (base.autoReviewLogDays !== undefined) config.autoReviewLogDays = base.autoReviewLogDays
+  // so are a review in tandem's reviewer timeout and conductor wake
+  if (base.reviewerTimeoutMinutes !== undefined) config.reviewerTimeoutMinutes = base.reviewerTimeoutMinutes
+  if (base.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = base.conductorWakeSeconds
   if (base.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = base.resumeSessionLimitMb
   // both empty leaves work items off and the key out
   const dispatchUrl = form.workDispatchUrl.trim().replace(/\/+$/, '')
   const project = form.workProject.trim()
   if (dispatchUrl !== '' || project !== '') config.work = { dispatchUrl, project }
+  if (base.dispatchUrl !== undefined) config.dispatchUrl = base.dispatchUrl
+  // and the decision model's confidence and shadow switch (section 18 of DESIGN.md)
+  if (base.decision !== undefined) config.decision = { ...base.decision }
   return config
 }
 
@@ -831,8 +845,8 @@ export const timeFormatChoices: Choice<Config['timeFormat']>[] = [
 ]
 
 export const avatarChoices: Choice<AvatarMode>[] = [
-  { value: 'initials', label: 'Initials' },
   { value: 'github', label: 'GitHub avatar' },
+  { value: 'initials', label: 'Initials' },
   { value: 'image', label: 'Image file' },
 ]
 
@@ -894,7 +908,9 @@ export const resetPane = (form: Form, pane: ResetPane, makeId: MakeId): Form => 
   const defaults = defaultForm(makeId)
   const next: Form = { ...form, autoDays: [...form.autoDays], notifyKinds: [...form.notifyKinds], notifyToasts: [...form.notifyToasts] }
   for (const key of paneResetKeys[pane]) Object.assign(next, { [key]: copied(defaults[key]) })
-  if (pane === 'models') next.models = defaults.models
+  // the decision model has no control on the pane, so a reset of the pane keeps it as it was stored
+  const decision = form.models.original.decision
+  if (pane === 'models') next.models = decision === undefined ? defaults.models : { ...defaults.models, original: { ...defaults.models.original, decision } }
   return next
 }
 
@@ -903,7 +919,11 @@ const comparable = (value: unknown): string =>
   JSON.stringify(Array.isArray(value) ? [...value as string[]].sort() : typeof value === 'string' ? value.trim() : value)
 
 export const atPaneDefaults = (form: Form, pane: ResetPane): boolean => {
-  if (pane === 'models') return modelsSetting(form.models) === undefined
+  if (pane === 'models') {
+    // the decision model, which a reset keeps, does not count
+    const { decision: _decision, ...original } = form.models.original
+    return modelsSetting({ ...form.models, original }) === undefined
+  }
   const defaults = defaultForm(() => '')
   return paneResetKeys[pane].every((key) => comparable(form[key]) === comparable(defaults[key]))
 }

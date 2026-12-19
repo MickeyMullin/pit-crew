@@ -373,3 +373,79 @@ test('the work settings are saved with the config and refused when they are not 
     await cleanup()
   }
 })
+
+test('an old needsInput run superseded by a newer done run does not leave the work item in Needs you', async () => {
+  const world = fakeDispatch()
+  const ids = seedWorld(world)
+  const { server, cleanup } = await start(world)
+  try {
+    await cycle(server)
+    const base = {
+      repo: scenario.repo, number: 101, command: 'review-pr', args: ['101'], runner: 'claude' as const, label: 'Review', cwd: '~/agents/worktrees/run-1',
+      origin: 'manual' as const, pid: null, pidStartedAt: null, lastStepAt: null, step: null, stepState: null,
+      sessionId: null, result: null, note: null, costUsd: null, resume: null, posting: false,
+    }
+    server.cache.createRun({ ...base, status: 'needsInput', startedAt: '2026-10-26T10:00:00Z', finishedAt: '2026-10-26T10:01:00Z' }, (id) => `~/runs/${id}`)
+    assert.equal(body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${ids.retry}`)).stage, 'needsYou')
+    server.cache.createRun({ ...base, status: 'done', startedAt: '2026-10-26T10:05:00Z', finishedAt: '2026-10-26T10:06:00Z' }, (id) => `~/runs/${id}`)
+    assert.notEqual(body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${ids.retry}`)).stage, 'needsYou')
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a linked session whose Pit View run is needsInput puts the work item in Needs you', async () => {
+  const world = fakeDispatch()
+  const ids = seedWorld(world)
+  const { server, home, cleanup } = await start(world)
+  try {
+    await cycle(server)
+    const run = server.cache.createRun({
+      repo: scenario.repo, number: 999, command: 'review-pr', args: ['999'], runner: 'claude', label: 'Review', cwd: '~/agents/worktrees/run-q',
+      status: 'needsInput', origin: 'manual', pid: null, pidStartedAt: null, startedAt: '2026-10-26T10:00:00Z', lastStepAt: null, step: null, stepState: null,
+      finishedAt: '2026-10-26T10:01:00Z', sessionId: 'sess-q', result: null, note: null, costUsd: null, resume: null, posting: false,
+    }, (id) => `~/runs/${id}`)
+    // link a session row directly to the blocked item (no PR linked) whose run_id points at the needsInput run
+    const workDb = new (await import('node:sqlite')).DatabaseSync((await import('../src/workstore.ts')).workStoreFile((await import('../src/config.ts')).stateDir(home)))
+    try {
+      workDb.prepare(`INSERT INTO sessions (key, provider, session_id, origin, repo, run_id, last_at) VALUES (?, 'claude', 'sess-q', 'pitview', ?, ?, '2020-01-01T00:00:00.000Z')`).run('claude:sess-q', scenario.repo, run.id)
+    } finally {
+      workDb.close()
+    }
+    const linked = await ask(server.port, 'POST', `/api/work/${ids.blocked}/links`, page(server), JSON.stringify({ kind: 'session', ref: 'claude:sess-q' }))
+    assert.equal(linked.status, 201)
+    assert.equal(body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${ids.blocked}`)).stage, 'needsYou')
+  } finally {
+    await cleanup()
+  }
+})
+
+test('POST /api/work still reports the created task against its original scope if work settings change while Dispatch creates it', async () => {
+  const world = fakeDispatch()
+  seedWorld(world)
+  const inCreate = Promise.withResolvers<void>()
+  const waitCreate = Promise.withResolvers<void>()
+  const origFetch = world.fetch
+  world.fetch = async (url, init) => {
+    if (init?.method === 'POST' && url.endsWith('/api/tasks')) {
+      inCreate.resolve()
+      await waitCreate.promise
+    }
+    return origFetch(url, init)
+  }
+  const { server, cleanup } = await start(world)
+  try {
+    await cycle(server)
+    const pending = ask(server.port, 'POST', '/api/work', page(server), JSON.stringify({ title: 'Created across settings switch' }))
+    await inCreate.promise
+    const stored = body<Record<string, unknown>>(await ask(server.port, 'GET', '/api/config'))
+    const switched = await ask(server.port, 'PUT', '/api/config', page(server), JSON.stringify({ ...stored, work: { dispatchUrl: fakeDispatchUrl, project: 'Other Project' } }))
+    assert.equal(switched.status, 200)
+    waitCreate.resolve()
+    const created = await pending
+    assert.equal(created.status, 201)
+    assert.equal(body<WorkItemDetail>(created).title, 'Created across settings switch')
+  } finally {
+    await cleanup()
+  }
+})

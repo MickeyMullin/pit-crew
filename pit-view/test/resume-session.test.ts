@@ -9,7 +9,7 @@ import type { NewRun, Run } from '../src/cache.ts'
 import { defaultConfig, defaultResumeSessionLimitMb, resumeLimitBytes, validateConfig } from '../src/config.ts'
 import type { Config, RunRunner } from '../src/config.ts'
 import { createGh } from '../src/github.ts'
-import { createLauncher, createReviewLine, earlierSessionOf, resumeMessage } from '../src/launcher.ts'
+import { conductorFile, createLauncher, createReviewLine, earlierSessionOf, resumeMessage } from '../src/launcher.ts'
 import type { LauncherFs, SessionFile, StartRequest } from '../src/launcher.ts'
 import type { HermesState } from '../src/openrouter.ts'
 import { toConfig, toForm } from '../public/settings-form.ts'
@@ -77,21 +77,21 @@ const harness = async ({ config = {}, files = new Map<string, number>(), hermes 
 
 type Harness = Awaited<ReturnType<typeof harness>>
 
-// an earlier run of a PR, as the cache holds it once it ended: a review-pr in tandem on Claude by default, whose session exists, with the models it recorded
+// an earlier run of a PR, as the cache holds it once it ended: a single-runner review-pr on Claude by default, whose session exists, with the models it recorded
 const seed = (h: Harness, patch: Partial<NewRun> = {}): Run => {
   const number = patch.number ?? 106
   return h.cache.createRun({
-    repo: scenario.repo, number, command: 'review-pr', args: [String(number), '--tandem'], label: 'Tandem review', runner: 'claude', cwd: '~/agents/worktrees/run-gone',
+    repo: scenario.repo, number, command: 'review-pr', args: [String(number)], label: 'Review', runner: 'claude', cwd: '~/agents/worktrees/run-gone',
     sessionId: earlierSession, pid: 4321, pidStartedAt: 'start-4321', startedAt: '2026-10-20T10:00:00.000Z', lastStepAt: null, step: null, stepState: null,
     finishedAt: '2026-10-20T10:20:00.000Z', status: 'done', result: reviewResult({ target: { repo: scenario.repo, pr: number }, reviewed: { kind: 'commit', sha: earlierHead } }) as unknown as Run['result'], note: null, costUsd: 0.5,
     resume: `cd ~/agents/worktrees/run-gone && claude --resume ${earlierSession}`, posting: false,
-    models: { roles: [{ role: 'primary', id: 'opus', runner: 'claude', provider: 'anthropic', model: 'opus', fallback: false, outcome: null }], degraded: false },
+    models: { roles: [{ role: 'reviewer', id: 'opus', runner: 'claude', provider: 'anthropic', model: 'opus', fallback: false, outcome: null }], degraded: false },
     ...patch,
   }, (id) => `~/.local/state/pit-view/runs/${id}`)
 }
 
 const review = (number: number, patch: Partial<StartRequest> = {}): StartRequest =>
-  ({ repo: scenario.repo, number, command: 'review-pr', args: [String(number), '--tandem'], label: 'Tandem re-review', runner: 'claude', ...patch })
+  ({ repo: scenario.repo, number, command: 'review-pr', args: [String(number)], label: 'Re-review', runner: 'claude', ...patch })
 
 // the one user message a Claude run was sent
 const sentText = (child: FakeChild): string => {
@@ -104,12 +104,12 @@ const count = (args: readonly string[], word: string): number => args.filter((ar
 test('a first review, with no earlier session, starts exactly as before: the same argv byte for byte and the same message, and records that it started fresh with no earlier review session', async () => {
   const h = await harness()
   try {
-    const run = await h.runs.start(review(113, { label: 'Tandem review' }))
+    const run = await h.runs.start(review(113, { label: 'Review' }))
     const child = h.launch.children[0]!
     const dir = join(h.stateDir, 'runs', String(run.id))
     assert.equal(child.request.command, 'claude')
     assert.deepEqual(child.request.args, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--model', 'sonnet', '--session-id', newSession, '--permission-mode', 'auto', '--add-dir', join(h.home, 'agents')])
-    assert.equal(sentText(child), `/review-pr 113 --tandem --emit-json=${dir}`)
+    assert.equal(sentText(child), `/review-pr 113 --emit-json=${dir}`)
     assert.deepEqual(run.sessionStart, { mode: 'fresh', reason: 'no earlier review session', fromRun: null })
     assert.deepEqual((await h.requestFile(run.id)).sessionStart, run.sessionStart)
     // nothing was looked for, since nothing earlier names a session
@@ -123,10 +123,10 @@ test('a self-review whose PR has no earlier review session starts fresh as befor
   const h = await harness({ files: new Map([[earlierSession, 1000]]) })
   try {
     for (const command of ['fix-pr', 'update-pr', 'relevancy-pr', 'review-dependabot', 'review-stack']) seed(h, { number: 104, command, args: ['104'] })
-    const run = await h.runs.start(review(104, { args: ['104', '--tandem', '--no-post'], label: 'Tandem self-review' }))
+    const run = await h.runs.start(review(104, { args: ['104', '--no-post'], label: 'Self-review' }))
     const child = h.launch.children[0]!
     assert.equal(count(child.request.args, '--resume'), 0)
-    assert.equal(sentText(child), `/review-pr 104 --tandem --no-post --emit-json=${join(h.stateDir, 'runs', String(run.id))}`)
+    assert.equal(sentText(child), `/review-pr 104 --no-post --emit-json=${join(h.stateDir, 'runs', String(run.id))}`)
     assert.deepEqual(run.sessionStart, { mode: 'fresh', reason: 'no earlier review session', fromRun: null })
   } finally {
     await h.cleanup()
@@ -174,26 +174,26 @@ test('a re-review on Claude resumes the earlier session as a fork from the new r
   }
 })
 
-test('the resumed run is sent one message: a re-review of the current head, the commit the earlier review reached, the instruction to re-verify, and this run\'s own invocation, with the earlier --tandem and --no-post carried and nothing of the earlier --emit-json or --extra-instructions', async () => {
+test('the resumed run is sent one message: a re-review of the current head, the commit the earlier review reached, the instruction to re-verify, and this run\'s own invocation, with the earlier --no-post carried and nothing of the earlier --emit-json or --extra-instructions', async () => {
   const h = await harness({ files: new Map([[earlierSession, 1000]]) })
   try {
-    const earlier = seed(h, { args: ['106', '--tandem', '--no-post', '--extra-instructions'] })
+    const earlier = seed(h, { args: ['106', '--no-post', '--extra-instructions'] })
     // a plain re-review on Codex, with special instructions of its own
     const run = await h.runs.start(review(106, { args: ['106', '--extra-instructions'], label: 'Re-review', runner: 'codex', extraInstructions: { source: 'review', standing: null, special: 'look at the parser' } }))
     const child = h.launch.children[0]!
     const dir = join(h.stateDir, 'runs', String(run.id))
     // the earlier session ran on Claude, so the resume does too, and the carried flags join the run's own
     assert.equal(child.request.command, 'claude')
-    assert.deepEqual(run.args, ['106', '--tandem', '--no-post', '--extra-instructions'])
+    assert.deepEqual(run.args, ['106', '--no-post', '--extra-instructions'])
     assert.equal(run.posting, false)
     const text = sentText(child)
     assert.match(text, /This is a re-review of PR #106 at its current head\./)
     assert.match(text, new RegExp(`reached commit ${earlierHead}`))
     assert.match(text, /Treat your earlier verdict as unverified, re-read the current code for each prior finding, and review the whole diff fresh\./)
     assert.match(text, /--emit-json and --extra-instructions of the earlier invocation do not carry over/)
-    assert.ok(text.endsWith(`/review-pr 106 --tandem --no-post --extra-instructions --emit-json=${dir}`), text)
+    assert.ok(text.endsWith(`/review-pr 106 --no-post --extra-instructions --emit-json=${dir}`), text)
     assert.ok(!text.includes(`runs/${earlier.id} `) && !text.endsWith(`runs/${earlier.id}`))
-    assert.deepEqual((await h.requestFile(run.id)).args, ['106', '--tandem', '--no-post', '--extra-instructions'])
+    assert.deepEqual((await h.requestFile(run.id)).args, ['106', '--no-post', '--extra-instructions'])
     // the message is the one builder's, and says so when the commit is not on record
     assert.match(resumeMessage({ prefix: '$', command: 'review-pr', args: ['7'], runDir: '/x/runs/9', number: 7, commit: null }), /The commit the earlier review reached is not on record\./)
   } finally {
@@ -222,10 +222,10 @@ test('a re-review whose earlier session ran on Codex resumes it with codex exec 
   }
 })
 
-test('a re-review whose earlier session ran on Hermes resumes it with hermes chat --resume on the earlier registry model, and stays review only', async () => {
+test('a re-review whose earlier session ran on Hermes resumes it with hermes chat --resume on the earlier registry model, and posts as its own flags say: a resume on Hermes gains no --no-post', async () => {
   const h = await harness({ files: new Map([['hermes-session-1', 3000]]) })
   try {
-    const earlier = seed(h, { runner: 'hermes', costUsd: null, args: ['106', '--no-post'], sessionId: 'hermes-session-1', resume: 'cd ~/dev/orbit && hermes -p pitview chat --resume hermes-session-1', models: { roles: [{ role: 'reviewer', id: 'kimi-code', runner: 'hermes', provider: 'openrouter', model: 'moonshotai/kimi-k2.7-code', fallback: false, outcome: null }], degraded: false } })
+    const earlier = seed(h, { runner: 'hermes', costUsd: null, args: ['106'], sessionId: 'hermes-session-1', resume: 'cd ~/dev/orbit && hermes -p pitview chat --resume hermes-session-1', models: { roles: [{ role: 'reviewer', id: 'kimi-code', runner: 'hermes', provider: 'openrouter', model: 'moonshotai/kimi-k2.7-code', fallback: false, outcome: null }], degraded: false } })
     const run = await h.runs.start(review(106, { args: ['106'], label: 'Re-review', runner: 'claude' }))
     const child = h.launch.children[0]!
     assert.equal(child.request.command, 'hermes')
@@ -234,11 +234,12 @@ test('a re-review whose earlier session ran on Hermes resumes it with hermes cha
     assert.ok(args.includes('--no-restore-cwd'))
     assert.deepEqual(args.slice(args.indexOf('--provider'), args.indexOf('--provider') + 4), ['--provider', 'openrouter', '--model', 'moonshotai/kimi-k2.7-code'])
     assert.equal(run.runner, 'hermes')
-    assert.deepEqual(run.args, ['106', '--no-post'])
+    assert.deepEqual(run.args, ['106'])
     assert.deepEqual(run.sessionStart, { mode: 'resumed', fromRun: earlier.id, fromSession: 'hermes-session-1', runner: 'hermes', model: 'moonshotai/kimi-k2.7-code', baseCostUsd: null })
     const prompt = await readFile(join(h.stateDir, 'runs', String(run.id), 'prompt.txt'), 'utf8')
     assert.match(prompt, /^This is a re-review of PR #106/)
-    assert.match(prompt, /\/review-pr 106 --no-post --emit-json=/)
+    assert.match(prompt, /\/review-pr 106 --emit-json=/)
+    assert.doesNotMatch(prompt, /--no-post/)
   } finally {
     await h.cleanup()
   }
@@ -267,7 +268,7 @@ test('a missing session file starts fresh as a first review would, and says so',
     const child = h.launch.children[0]!
     assert.equal(count(child.request.args, '--resume'), 0)
     assert.equal(child.request.args[child.request.args.indexOf('--model') + 1], 'sonnet')
-    assert.equal(sentText(child), `/review-pr 106 --tandem --emit-json=${join(h.stateDir, 'runs', String(run.id))}`)
+    assert.equal(sentText(child), `/review-pr 106 --emit-json=${join(h.stateDir, 'runs', String(run.id))}`)
     assert.deepEqual(run.sessionStart, { mode: 'fresh', reason: 'session file not found', fromRun: earlier.id })
   } finally {
     await h.cleanup()
@@ -281,25 +282,24 @@ test('a session file over the size limit starts fresh, one exactly at the limit 
     const over = await h.runs.start(review(106))
     assert.equal(freshReason(over), 'session too large to resume')
     assert.equal(count(h.launch.children[0]!.request.args, '--resume'), 0)
-    seed(h, { number: 113, args: ['113', '--tandem'], sessionId: 'at-limit' })
+    seed(h, { number: 113, args: ['113'], sessionId: 'at-limit' })
     const at = await h.runs.start(review(113))
     assert.equal(at.sessionStart?.mode, 'resumed')
     assert.equal(count(h.launch.children[1]!.request.args, '--resume'), 1)
     h.settings.current = { ...h.settings.current, resumeSessionLimitMb: 1 }
-    seed(h, { number: 104, args: ['104', '--tandem', '--no-post'], sessionId: 'one-mb-plus' })
-    const changed = await h.runs.start(review(104, { args: ['104', '--tandem', '--no-post'] }))
+    seed(h, { number: 104, args: ['104', '--no-post'], sessionId: 'one-mb-plus' })
+    const changed = await h.runs.start(review(104, { args: ['104', '--no-post'] }))
     assert.equal(freshReason(changed), 'session too large to resume')
   } finally {
     await h.cleanup()
   }
 })
 
-test('an earlier runner or model that is no longer available starts fresh and says which: agy, a Hermes model gone from the registry, Hermes unavailable, and a tandem whose earlier session ran on Codex', async () => {
+test('an earlier runner or model that is no longer available starts fresh and says which: agy, a Hermes model gone from the registry, and Hermes unavailable', async () => {
   const cases: { name: string, patch: Partial<NewRun>, hermes?: HermesState, request: Partial<StartRequest>, reason: RegExp }[] = [
     { name: 'agy', patch: { runner: 'agy', args: ['106', '--no-post'], sessionId: 'agy-conv', models: { roles: [{ role: 'reviewer', id: 'gemini-4-neon-medium', runner: 'agy', provider: 'google', model: 'gemini-4-neon-medium', fallback: false, outcome: null }], degraded: false } }, request: { args: ['106'], label: 'Re-review' }, reason: /^earlier runner or model unavailable: .*agy has no headless resume/ },
     { name: 'hermes gone', patch: { runner: 'hermes', args: ['106', '--no-post'], sessionId: 'hermes-gone', models: { roles: [{ role: 'reviewer', id: 'retired-model', runner: 'hermes', provider: 'openrouter', model: 'example/retired-model', fallback: false, outcome: null }], degraded: false } }, request: { args: ['106'], label: 'Re-review' }, reason: /^earlier runner or model unavailable: .*retired-model.*no longer in the model registry/ },
     { name: 'hermes off', patch: { runner: 'hermes', args: ['106', '--no-post'], sessionId: 'hermes-off', models: { roles: [{ role: 'reviewer', id: 'kimi-code', runner: 'hermes', provider: 'openrouter', model: 'moonshotai/kimi-k2.7-code', fallback: false, outcome: null }], degraded: false } }, hermes: { available: false, reason: 'the profile sets no key' }, request: { args: ['106'], label: 'Re-review' }, reason: /^earlier runner or model unavailable: Hermes is unavailable/ },
-    { name: 'tandem on codex', patch: { runner: 'codex', args: ['106'], sessionId: 'codex-thread-2' }, request: {}, reason: /^earlier runner or model unavailable: .*Codex.*tandem runs on Claude only/ },
   ]
   for (const entry of cases) {
     const h = await harness({ files: new Map([[entry.patch.sessionId!, 100]]), ...(entry.hermes === undefined ? {} : { hermes: entry.hermes }) })
@@ -367,21 +367,58 @@ test('Start in a fresh session starts fresh as a first review would, and says it
   }
 })
 
-test('a tandem re-review resumes the primary alone: one --resume on its command line, and nothing in the secondary\'s recorded role names a session', async () => {
+// a review in tandem never resumes a session (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session, A review in tandem): its conductor's reviewers are independent fresh runs
+test('a re-review in tandem never resumes the PR\'s latest review session: it runs the conductor, no part of its plan resumes, and it records that it started fresh because it is in tandem, with no session file looked up', async () => {
   const h = await harness({ files: new Map([[earlierSession, 100]]) })
   try {
-    seed(h)
-    const secondary = { id: 'gpt-6.1-terra', runner: 'codex' as const, provider: 'openai', model: 'gpt-6.1-terra', notice: null }
-    const run = await h.runs.start(review(106, { choice: { source: 'slot', notice: null, id: 'sonnet', provider: 'anthropic', model: 'sonnet', secondary } }))
-    const args = h.launch.children[0]!.request.args
-    assert.equal(count(args, '--resume'), 1)
-    assert.equal(count(args, '--fork-session'), 1)
-    const roles = run.models?.roles ?? []
-    assert.deepEqual(roles.map((role) => role.role), ['primary', 'secondary'])
-    assert.equal(roles[0]?.model, 'opus')
-    const recorded = JSON.stringify(roles[1])
-    assert.ok(!/session/i.test(recorded) && !recorded.includes(earlierSession), recorded)
-    assert.equal(roles[1]?.choice, 'launcher')
+    const earlier = seed(h)
+    const run = await h.runs.start(review(106, { args: ['106', '--tandem'], label: 'Tandem re-review', head: earlierHead }))
+    const child = h.launch.children[0]!
+    assert.equal(child.request.command, process.execPath)
+    assert.equal(child.request.args[0], conductorFile)
+    assert.deepEqual(run.args, ['106', '--tandem'])
+    assert.deepEqual(run.sessionStart, { mode: 'fresh', reason: 'a review in tandem starts its reviewers fresh', fromRun: earlier.id })
+    assert.deepEqual((await h.requestFile(run.id)).sessionStart, run.sessionStart)
+    const plan = await readFile(join(h.stateDir, 'runs', String(run.id), 'plan.json'), 'utf8')
+    assert.ok(!plan.includes('--resume') && !plan.includes('--fork-session') && !plan.includes(earlierSession), 'no part of the plan resumes the earlier session')
+    assert.deepEqual(h.lookups, [])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a single-runner re-review whose PR\'s latest review session is a review in tandem\'s starts fresh without the earlier tandem flag, and says why', async () => {
+  const h = await harness({ files: new Map([[earlierSession, 100]]) })
+  try {
+    const earlier = seed(h, { args: ['106', '--tandem'], label: 'Tandem review' })
+    const run = await h.runs.start(review(106))
+    const child = h.launch.children[0]!
+    assert.equal(child.request.command, 'claude')
+    assert.equal(count(child.request.args, '--resume'), 0)
+    assert.deepEqual(run.args, ['106'])
+    assert.equal(sentText(child), `/review-pr 106 --emit-json=${join(h.stateDir, 'runs', String(run.id))}`)
+    assert.deepEqual(run.sessionStart, { mode: 'fresh', reason: 'the earlier review ran in tandem, whose session is never resumed', fromRun: earlier.id })
+    assert.deepEqual(h.lookups, [])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a scheduled re-review in tandem starts fresh too, as a start by hand in tandem does', async () => {
+  const h = await harness({ files: new Map([[earlierSession, 100]]) })
+  try {
+    const earlier = seed(h, { origin: 'auto', args: ['106', '--no-post'], label: 'Re-review' })
+    const request = review(106, { args: ['106', '--tandem', '--no-post'], label: 'Tandem re-review' })
+    const tick = h.cache.createTick(scenario.repo)
+    const queued = h.runs.queueScheduled(request, join(h.home, 'dev', 'orbit'), { tick: tick.id, reason: 'pushed', headOid: earlierHead, posting: false })
+    const worktree = join(h.home, 'agents', 'worktrees', 'run-106')
+    await mkdir(worktree, { recursive: true })
+    const started = await h.runs.startScheduled(queued.id, request, { args: request.args, posting: false }, async () => worktree)
+    assert.equal(started?.status, 'running')
+    assert.deepEqual(started?.sessionStart, { mode: 'fresh', reason: 'a review in tandem starts its reviewers fresh', fromRun: earlier.id })
+    assert.deepEqual(started?.args, ['106', '--tandem', '--no-post'])
+    assert.equal(h.launch.children[0]!.request.args[0], conductorFile)
+    assert.deepEqual(h.lookups, [])
   } finally {
     await h.cleanup()
   }

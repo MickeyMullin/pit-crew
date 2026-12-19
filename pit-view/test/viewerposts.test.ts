@@ -57,17 +57,17 @@ const pr = (over: Partial<PostsInput> = {}): PostsInput => ({
 
 // the query
 
-test('the open list, the one-PR refresh, and Get new all ask for the newest 50 plain comments with what a post needs, and nothing more', () => {
+test('the open list, the one-PR refresh, and Get new all ask for the newest 50 plain comments with what a post needs, its author\'s type included, and nothing more', () => {
   assert.equal(commentsPageSize, 50)
   for (const query of [openPrsQuery, singlePrQuery, newPrsQuery]) {
-    assert.match(query, /\bcomments\(last: 50\) \{ totalCount nodes \{ databaseId author \{ login \} createdAt url body \} \}/)
+    assert.match(query, /\bcomments\(last: 50\) \{ totalCount nodes \{ databaseId author \{ __typename login \} createdAt url body \} \}/)
   }
 })
 
-test('the open list, the one-PR refresh, and Get new all ask for the newest 50 submitted reviews, which keep what a re-request or a newer review drops from latestReviews', () => {
+test('the open list, the one-PR refresh, and Get new all ask for the newest 50 submitted reviews with their bodies, which keep what a re-request or a newer review drops from latestReviews and are read for their P3 findings', () => {
   assert.equal(reviewsPageSize, 50)
   for (const query of [openPrsQuery, singlePrQuery, newPrsQuery]) {
-    assert.match(query, /\bsubmittedReviews: reviews\(last: 50, states: \[APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED\]\) \{ totalCount nodes \{ databaseId author \{ login \} state submittedAt commit \{ oid \} \} \}/)
+    assert.match(query, /\bsubmittedReviews: reviews\(last: 50, states: \[APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED\]\) \{ totalCount nodes \{ databaseId author \{ __typename login \} state submittedAt commit \{ oid \} body \} \}/)
   }
 })
 
@@ -277,8 +277,8 @@ test('every read of the open-PR query drops each comment\'s body and keeps the c
 // the cache schema
 
 test('version 27 added the submitted reviews and the comments to the open-PR query, so a cache from version 26 has its cached PRs refetched and keeps its runs', async () => {
-  assert.equal(schemaVersion, 28)
-  assert.equal(githubTablesVersion, 27)
+  assert.equal(schemaVersion, 30)
+  assert.equal(githubTablesVersion, 30)
   const { dir, cleanup } = await tempDir()
   try {
     const path = join(dir, 'cache.sqlite')

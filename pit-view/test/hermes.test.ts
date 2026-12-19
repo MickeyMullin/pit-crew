@@ -388,14 +388,17 @@ test('a hermes review starts through the launcher on the registry entry named, i
   }
 })
 
-test('a hermes review that is asked to post is made --no-post, whoever asked, and its request says so', async () => {
+test('a hermes review asked to post is not made --no-post: it starts with the flags it was asked with, whoever asked, and its request says so, while one asked with --no-post keeps it', async () => {
   const h = await setup()
   try {
     const run = await h.launcher.start({ ...request, args: ['104'] })
-    assert.deepEqual(run.args, ['104', '--no-post'])
+    assert.deepEqual(run.args, ['104'])
     await h.launcher.settled(run.id)
-    assert.equal((await callOf(h.runDir(run))).request, `/review-pr 104 --no-post --emit-json=${h.runDir(run)}`)
-    assert.equal(JSON.parse(await readFile(join(h.runDir(run), 'request.json'), 'utf8')).args.includes('--no-post'), true)
+    assert.equal((await callOf(h.runDir(run))).request, `/review-pr 104 --emit-json=${h.runDir(run)}`)
+    assert.equal(JSON.parse(await readFile(join(h.runDir(run), 'request.json'), 'utf8')).args.includes('--no-post'), false)
+    const told = await h.launcher.start({ ...request, number: 105, args: ['105', '--no-post'] })
+    assert.deepEqual(told.args, ['105', '--no-post'])
+    await h.launcher.settled(told.id)
   } finally {
     await h.cleanup()
   }
@@ -430,7 +433,7 @@ test('a model on a Claude or Codex start is refused, so a registry id never pick
   }
 })
 
-test('the fix session, the update session, and a review in tandem never run under hermes, whoever asks', async () => {
+test('the fix session, the update session, and a review in tandem whose consolidator is on another runner never run under hermes, whoever asks', async () => {
   const h = await setup()
   try {
     const cases: [string, string[], string][] = [['fix-pr', ['104'], 'fixRunner'], ['update-pr', ['104', '--head=f00dfacecafebeefdeadbeef0123456789abcdef'], 'updateRunner'], ['review-pr', ['104', '--tandem'], 'tandemRunner']]
@@ -608,7 +611,7 @@ test('planted keys are in no log line, request.json, run row, report, or drawer 
 })
 
 // every start of a review the hermes runner serves carries --no-post, whichever command it is, and the extra-instructions flag stays last
-test('every hermes start of review-pr, review-stack, review-dependabot, and the Dependabot sweep carries --no-post, and the Claude and Codex starts of them do not gain it', async () => {
+test('no hermes start of review-pr, review-stack, review-dependabot, or the Dependabot sweep gains --no-post: each starts with the flags it was asked with, the extra-instructions flag last, as the Claude and Codex starts of them do', async () => {
   const stack: StartRequest = { ...request, number: 106, command: 'review-stack', args: ['106'], label: 'Review stack' }
   const dependabot: StartRequest = { ...request, number: 107, command: 'review-dependabot', args: ['107'], label: 'Review' }
   const sweep: StartRequest = { ...sweepRequest(scenario.repo, 'hermes'), model: 'kimi-code' }
@@ -624,15 +627,14 @@ test('every hermes start of review-pr, review-stack, review-dependabot, and the 
       await h.mode('noresult')
       const launcher = sweeping ? h.sweeps : h.launcher
       const run = await launcher.start(asked)
-      assert.equal(run.args.filter((arg) => arg === '--no-post').length, 1, name)
-      assert.equal(run.args.at(-1), '--no-post', name)
+      assert.deepEqual(run.args, asked.args, name)
       await ended(launcher, run.id)
       const call = await callOf(join(h.home, '.local', 'state', 'pit-view', sweeping ? 'sweeps' : 'runs', String(run.id)))
-      assert.match(call.request, / --no-post --emit-json=/, name)
-      assert.ok(!call.argv.includes('--no-post'), 'the flag is in the request text, never an argument')
-      // the extra-instructions flag stays last
-      const flagged = await launcher.start({ ...asked, args: [...asked.args.filter((arg) => arg !== '--no-post'), '--extra-instructions'], number: sweeping ? 0 : asked.number + 1 })
-      assert.deepEqual(flagged.args.slice(-2), ['--no-post', '--extra-instructions'], name)
+      assert.doesNotMatch(call.request, /--no-post/, name)
+      assert.ok(!call.argv.includes('--no-post'), name)
+      // the extra-instructions flag stays last, with nothing added before it
+      const flagged = await launcher.start({ ...asked, args: [...asked.args, '--extra-instructions'], number: sweeping ? 0 : asked.number + 1 })
+      assert.deepEqual(flagged.args, [...asked.args, '--extra-instructions'], name)
       await ended(launcher, flagged.id)
     } finally {
       await h.cleanup()
@@ -657,7 +659,7 @@ test('every hermes start of review-pr, review-stack, review-dependabot, and the 
   }
 })
 
-test('the fix session, the update session, and a tandem review stay refused under hermes after the review-only flag is added', async () => {
+test('the fix session, the update session, and a tandem stack review stay refused under hermes', async () => {
   const h = await setup()
   try {
     for (const [command, args, code] of [['fix-pr', ['104'], 'fixRunner'], ['update-pr', ['104'], 'updateRunner'], ['review-stack', ['106', '--tandem'], 'tandemRunner']] as const) {

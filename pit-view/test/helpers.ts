@@ -1,4 +1,5 @@
 // test/helpers.ts
+import { readFileSync } from 'node:fs'
 import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +8,7 @@ import type { RawClosedResponse, RawOpenPr, RawOpenResponse, RawPrState, RawSing
 import { systemFs } from '../src/launcher.ts'
 import type { Exit, LauncherFs, ProcessEntry, SpawnRequest } from '../src/launcher.ts'
 import type { Timers } from '../src/poller.ts'
+import type { ChildLaunch, TandemPlan } from '../src/tandem.ts'
 import type { LaunchDeps } from '../src/server.ts'
 import { scenario } from './fixtures/scenario.ts'
 
@@ -83,6 +85,8 @@ export type FakeTime = {
   advance: (ms: number) => void
   // timers set and not yet run or cleared
   pending: () => number
+  // when the earliest of those falls due, or null when there is none
+  nextAt: () => number | null
 }
 
 // a clock and timers that move only when the test says so
@@ -112,7 +116,8 @@ export const fakeTime = (start: string = scenario.now): FakeTime => {
     }
     now = target
   }
-  return { clock: { now: () => now }, timers, advance, pending: () => tasks.size }
+  const nextAt = (): number | null => tasks.size === 0 ? null : Math.min(...[...tasks.values()].map((task) => task.at))
+  return { clock: { now: () => now }, timers, advance, pending: () => tasks.size, nextAt }
 }
 
 export type GatedRunner = FakeRunner & { release: () => void, hold: () => void }
@@ -218,6 +223,8 @@ export type FakeChild = {
   // writes result.json as the command's last act
   result: (value: unknown) => Promise<void>
   exit: (code?: number | null, signal?: string | null) => void
+  // the child is reaped with no listener to hear it: its end is recorded on it, to be read through ended, and its pid stays alive as another process's
+  endUnheard: (code?: number | null, signal?: string | null) => void
 }
 
 export type Kill = { pid: number, signal: NodeJS.Signals | 0 }
@@ -274,18 +281,23 @@ export const fakeLaunch = ({ remotes = fakeRemotes('octo-example/orbit'), fs = {
         finish = resolve
       })
       const writes: string[] = []
+      let unheard: Exit | null = null
       const child: FakeChild = {
         request,
         pid,
         writes,
         stdinEnded: false,
-        runDir: runDirOf(request.stdin === 'pipe' ? '' : request.args.at(-1) ?? ''),
+        // the conductor of a review in tandem names its run folder as its second argument, and a fake child stands in for it there
+        runDir: (request.args[0] ?? '').endsWith('conductmain.ts') ? request.args[1] ?? '' : runDirOf(request.stdin === 'pipe' ? '' : request.args.at(-1) ?? ''),
         stream: (...events) => appendFile(request.stdoutPath, lines(events)),
         events: (...events) => appendFile(join(child.runDir, 'events.jsonl'), lines(events)),
         result: (value) => writeFile(join(child.runDir, 'result.json'), typeof value === 'string' ? value : JSON.stringify(value)),
         exit: (code = 0, signal = null) => {
           fake.alive.delete(pid)
           finish({ code, signal, error: null })
+        },
+        endUnheard: (code = 0, signal = null) => {
+          unheard = { code, signal, error: null }
         },
       }
       fake.alive.add(pid)
@@ -305,6 +317,11 @@ export const fakeLaunch = ({ remotes = fakeRemotes('octo-example/orbit'), fs = {
             }
           : null,
         exited,
+        ended: () => {
+          if (unheard === null) return false
+          finish(unheard)
+          return true
+        },
       }
     },
     fs: {
@@ -516,3 +533,27 @@ export const relevancyResult = (patch: Record<string, unknown> = {}): Record<str
   error: null,
   ...patch,
 })
+
+// a review in tandem's process is the conductor (section 8 of DESIGN.md, Launching runs, The conductor): its run folder, whether the launcher told it not to post, and the request text each child of the plan beside it is given, in the slash or dollar form its runner reads
+export type ConductorCall = { runDir: string, noPost: boolean, plan: TandemPlan, reviewers: string[], fallbacks: string[], consolidator: string }
+
+export const requestTextOf = (launch: ChildLaunch): string => {
+  if (launch.runner === 'claude') return (JSON.parse(launch.stdin ?? '{}') as { message: { content: string } }).message.content
+  if (launch.runner === 'hermes') return (launch.files.find((file) => file.path.endsWith('prompt.txt'))?.text ?? '').trim()
+  if (launch.runner === 'agy') return launch.args[launch.args.indexOf('-p') + 1] ?? ''
+  return (launch.args.at(-1) ?? '').split('\n')[0] ?? ''
+}
+
+export const conductorCall = (request: { command: string, args: readonly string[] }): ConductorCall | null => {
+  if (request.command !== process.execPath || !(request.args[0] ?? '').endsWith('conductmain.ts')) return null
+  const runDir = request.args[1] ?? ''
+  const plan = JSON.parse(readFileSync(join(runDir, 'plan.json'), 'utf8')) as TandemPlan
+  return {
+    runDir,
+    noPost: request.args.includes('--no-post'),
+    plan,
+    reviewers: plan.reviewers.map((reviewer) => requestTextOf(reviewer.first)),
+    fallbacks: plan.reviewers.flatMap((reviewer) => reviewer.fallback === null ? [] : [requestTextOf(reviewer.fallback)]),
+    consolidator: requestTextOf(plan.consolidator),
+  }
+}

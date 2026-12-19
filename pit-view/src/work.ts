@@ -272,8 +272,10 @@ export type WorkDeps = {
   follow?: (client: DispatchClient, onTasks: (ids: number[] | null) => void) => Follower
   // the PRs of the repository in effect as the cache holds them now: open rows and the closed search's
   prs: () => { open: PrFact[], closed: PrFact[] }
-  // Pit View's runs on one PR
+  // Pit View's runs on one PR, newest first
   runsFor: (repo: string, number: number) => readonly { status: RunStatus }[]
+  // one Pit View run by its id, for deriving a linked session's question state
+  runById?: (id: number) => { status: RunStatus } | null
 }
 
 export type NewWorkItem = { title: string, body?: string, ticketKey?: string, ticketSystem?: string }
@@ -518,7 +520,7 @@ export const createWork = (deps: WorkDeps): Work => {
     }
     const sessionKeys = active.filter((link) => link.kind === 'session').map((link) => link.ref)
     const numbers = prs.map((pr) => pr.number)
-    const sessions = db.prepare('SELECT key, last_at, pr_numbers FROM sessions WHERE repo = ?').all(repo()).filter((row) => {
+    const sessions = db.prepare('SELECT key, last_at, pr_numbers, run_id FROM sessions WHERE repo = ?').all(repo()).filter((row) => {
       if (sessionKeys.includes(String(row.key))) return true
       try {
         const listed = JSON.parse(String(row.pr_numbers ?? '[]')) as unknown
@@ -527,15 +529,36 @@ export const createWork = (deps: WorkDeps): Work => {
         return false
       }
     })
-    const attention = numbers.length === 0 ? [] : db.prepare(`SELECT state FROM attention WHERE repo = ? AND pr_number IN (${numbers.map(() => '?').join(', ')})`).all(repo(), ...numbers)
+    const linkedSessionKeys = sessions.map((row) => String(row.key))
+    const prAttention = numbers.length === 0 ? [] : db.prepare(`SELECT state FROM attention WHERE repo = ? AND pr_number IN (${numbers.map(() => '?').join(', ')})`).all(repo(), ...numbers)
+    const sessionNeedsYou = linkedSessionKeys.length === 0
+      ? new Set<string>()
+      : new Set(
+        db.prepare(`SELECT session_key FROM attention WHERE repo = ? AND state = 'needsYou' AND session_key IN (${linkedSessionKeys.map(() => '?').join(', ')})`)
+          .all(repo(), ...linkedSessionKeys)
+          .map((row) => String(row.session_key)),
+      )
+    // only active runs (running/queued) or the newest run of each linked PR govern the stage, so an older resolved needsInput run never leaves an item in Needs you
+    const relevantRuns = numbers.flatMap((number) => {
+      const history = deps.runsFor(repo(), number)
+      if (history.length === 0) return []
+      const activeRuns = history.filter((run) => run.status === 'running' || run.status === 'queued')
+      if (activeRuns.length > 0) return activeRuns
+      return [history[0]!]
+    })
     const stage = stageOf({
       status: item.status,
       ready: item.ready,
       blockers: item.blockers.length,
       prs: prs.map((pr) => ({ state: pr.state, approvedMergeable: facts.get(pr.number)?.approvedMergeable ?? false })),
-      attention: attention.map((row) => ({ state: String(row.state) })),
-      sessions: sessions.map((row) => ({ lastAt: row.last_at === null ? null : String(row.last_at), question: false })),
-      runs: numbers.flatMap((number) => deps.runsFor(repo(), number)),
+      attention: prAttention.map((row) => ({ state: String(row.state) })),
+      sessions: sessions.map((row) => {
+        const key = String(row.key)
+        const runId = typeof row.run_id === 'number' ? row.run_id : null
+        const runNeedsInput = runId !== null && deps.runById?.(runId)?.status === 'needsInput'
+        return { lastAt: row.last_at === null ? null : String(row.last_at), question: sessionNeedsYou.has(key) || runNeedsInput }
+      }),
+      runs: relevantRuns,
       branches: active.filter((link) => link.kind === 'branch').length,
       links: active.length,
       now: clock.now(),
@@ -636,16 +659,36 @@ export const createWork = (deps: WorkDeps): Work => {
       throw error
     }
     const at = iso()
-    // the settings may have changed while Dispatch made it; it is then that project's to read
-    if (keepTask(task, scope) && stillCurrent(begun, scope)) writeTask(task, scope, at)
-    try {
-      syncPrs()
-    } catch (error) {
-      log(`work: ${messageOf(error)}`)
+    if (!keepTask(task, scope)) throw new WorkError(502, `Dispatch made task ${task.id}, but not in the project ${scope.project}`)
+    // the settings may have changed while Dispatch made it: store and read it only if the original scope is still in effect; otherwise report the completed creation against its original scope rather than failing or reading an unrelated item
+    if (stillCurrent(begun, scope)) {
+      writeTask(task, scope, at)
+      try {
+        syncPrs()
+      } catch (error) {
+        log(`work: ${messageOf(error)}`)
+      }
+      const made = item(task.id)
+      if (made !== null) return made
     }
-    const made = item(task.id)
-    if (made === null) throw new WorkError(502, `Dispatch made task ${task.id}, but not in the project ${settings.project}`)
-    return made
+    const stage = stageOf({ status: task.status, ready: task.readiness.ready, blockers: task.readiness.blockers.length, prs: [], attention: [], sessions: [], runs: [], branches: 0, links: 0, now: clock.now() })
+    return {
+      id: task.id,
+      title: task.title,
+      ticketKey: ticketKeyOf(task),
+      status: task.status,
+      kind: task.kind,
+      parentId: task.parentId,
+      ready: task.readiness.ready,
+      blockers: task.readiness.blockers,
+      stage,
+      stageLabel: stageLabels[stage],
+      prs: [],
+      links: [],
+      updatedAt: task.updatedAt,
+      fetchedAt: at,
+      removedLinks: [],
+    }
   }
 
   // a ref as stored for its kind, or a refusal

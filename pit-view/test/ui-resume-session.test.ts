@@ -57,14 +57,18 @@ test('a review-pr start of a PR with an earlier review session says it would res
   // the carried --no-post is what the start runs with, so its post line is the one of a run that posts nothing
   assert.equal(posts?.kind, 'nothing')
   assert.equal(byKind.get('default')?.posts.kind, 'review')
-  assert.deepEqual(byKind.get('tandem')?.resumable?.carried, ['--no-post'])
+  // a review in tandem never resumes a session, on any runner (Launching runs, Resuming a re-review's session, A review in tandem)
+  assert.equal(byKind.get('tandem')?.resumable, undefined)
   assert.equal(byKind.get('stack')?.resumable, undefined)
   assert.equal(startOptions(prOf(113), config, null, false).every((option) => option.resumable === undefined), true)
-  // a tandem start never resumes a session that ran on Codex, though the plain start does
+  // the plain start resumes a session that ran on Codex, and the tandem start does not
   const codex = earlierRun({ runner: 'codex', sessionId: 'codex-thread-1', models: null })
   const codexStarts = new Map(startOptions(prOf(106), config, null, false, null, [codex]).map((option) => [option.kind, option]))
   assert.equal(codexStarts.get('tandem')?.resumable, undefined)
   assert.equal(codexStarts.get('default')?.resumable?.runner, 'codex')
+  // and when the PR's latest review session is a review in tandem's, no start offers to resume it
+  const tandem = earlierRun({ args: ['106', '--tandem'], label: 'Tandem re-review' })
+  assert.equal(startOptions(prOf(106), config, null, false, null, [tandem]).every((option) => option.resumable === undefined), true)
   // agy has no headless resume form, so nothing offers to resume its session
   const agy = earlierRun({ runner: 'agy', sessionId: 'agy-conv', models: { roles: [{ role: 'reviewer', id: 'gemini-4-neon-medium', runner: 'agy', provider: 'google', model: 'gemini-4-neon-medium', fallback: false, outcome: null }], degraded: false } })
   assert.equal(startOptions(prOf(106), config, null, false, null, [agy]).every((option) => option.resumable === undefined), true)
@@ -194,7 +198,7 @@ test('the drawer\'s card for a finished run shows the session line beside its mo
   }
 })
 
-test('the confirmation previews what each choice runs: unchecked, the resumed run\'s own command and post line, with no flag of the fresh pick, and checked, the fresh pick\'s', () => {
+test('the confirmation previews what each choice runs: unchecked, the resumed run\'s own command and post line, and checked, the fresh pick\'s, which on Hermes adds no --no-post', () => {
   const hermes: HermesState = { available: true, reason: null }
   const cellOf = (earlier: Run): AgentCell => agentCell(prOf(106), config, earlier, undefined, null, null, undefined, [earlier], undefined, hermes) as AgentCell
   // an earlier Claude run that may post, with Hermes picked for a fresh start
@@ -206,8 +210,9 @@ test('the confirmation previews what each choice runs: unchecked, the resumed ru
   assert.match(resumed.model, /^Opus \(Claude Code\), the model of the session it resumes$/)
   const fresh = startConfirmModel(rowOf(106), cellOf(posting), 'default', 'hermes', false, undefined, false, undefined, 'kimi-code', false, true)
   assert.ok(fresh !== null)
-  assert.match(fresh.command, /review-pr 106 --no-post$/)
-  assert.equal(fresh.effectKind, 'nothing')
+  assert.match(fresh.command, /review-pr 106$/)
+  assert.equal(fresh.effectKind, 'review')
+  assert.match(fresh.model, /^kimi-code \(Hermes\)/)
   // the reverse: the earlier run's --no-post is carried into the resumed run, and a fresh Claude start has none
   const quiet = earlierRun()
   const carried = startConfirmModel(rowOf(106), cellOf(quiet), 'default', 'claude')
@@ -218,7 +223,7 @@ test('the confirmation previews what each choice runs: unchecked, the resumed ru
   assert.equal(freshClaude?.effectKind, 'review')
 })
 
-test('the page\'s copy of the resumed arguments rule is the server\'s: the carried flags after the PR number, and a resume on Hermes or agy made review only before the extra-instructions flag', () => {
+test('the page\'s copy of the resumed arguments rule is the server\'s: the carried flags after the PR number, whatever runner it resumes on, and a resume on Hermes or agy gains no --no-post', () => {
   const cases: { args: string[], earlier: string[], runner: RunRunner }[] = [
     { args: ['106'], earlier: ['106'], runner: 'claude' },
     { args: ['106'], earlier: ['106', '--tandem', '--no-post'], runner: 'claude' },
@@ -226,8 +231,12 @@ test('the page\'s copy of the resumed arguments rule is the server\'s: the carri
     { args: ['106', '--check-comments', '--extra-instructions'], earlier: ['106', '--tandem=codex'], runner: 'claude' },
     { args: ['106', '--extra-instructions'], earlier: ['106'], runner: 'hermes' },
     { args: ['106'], earlier: ['106', '--no-post'], runner: 'hermes' },
+    { args: ['106'], earlier: ['106'], runner: 'agy' },
     { args: ['106', '--no-post'], earlier: ['106', '--tandem'], runner: 'claude' },
   ]
+  // a resume on Hermes or agy of a run that may post keeps its leave to post, the extra-instructions flag last
+  assert.deepEqual(resumedArgs(['106', '--extra-instructions'], ['106'], 'hermes'), ['106', '--extra-instructions'])
+  assert.deepEqual(resumedArgs(['106'], ['106'], 'agy'), ['106'])
   for (const entry of cases) {
     const server = resumedArgs(entry.args, entry.earlier, entry.runner)
     const carried = withCarried(entry.args, entry.earlier).filter((arg) => !entry.args.includes(arg))

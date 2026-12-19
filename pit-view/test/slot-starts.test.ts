@@ -4,16 +4,19 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import type { Run } from '../src/cache.ts'
 import type { Config } from '../src/config.ts'
 import type { OpenRow } from '../src/derive.ts'
-import { tandemSecondaryModel } from '../src/launcher.ts'
 import type { StartOption } from '../src/launcher.ts'
 import type { ModelRole, RecordedRole } from '../src/models.ts'
 import type { View } from '../src/poller.ts'
+import type { RunnerAvailability } from '../src/runners.ts'
 import { startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { fakeLaunch, fakeTime, fixtureRunner, tempDir } from './helpers.ts'
+import { startConfirmModel } from '../public/drawerview.ts'
+import type { AgentCell } from '../public/agent.ts'
+import { conductorCall, fakeLaunch, fakeTime, fixtureRunner, tempDir } from './helpers.ts'
 import type { FakeChild, FakeLaunch } from './helpers.ts'
 
 type Harness = { server: PitServer, launch: FakeLaunch, home: string, base: string, cleanup: () => Promise<void> }
@@ -21,7 +24,7 @@ type Harness = { server: PitServer, launch: FakeLaunch, home: string, base: stri
 // an invented key, planted in the Hermes profile's .env when a test wants Hermes available
 const plantedKey = 'sk-or-v1-PLANTEDslotslotslotslotslotslot42aa'
 
-const setup = async (config: Partial<Config>, { hermesKey = false } = {}): Promise<Harness> => {
+const setup = async (config: Partial<Config>, { hermesKey = false, runners }: { hermesKey?: boolean, runners?: RunnerAvailability } = {}): Promise<Harness> => {
   const { dir: home, cleanup: removeHome } = await tempDir()
   if (hermesKey) {
     await mkdir(join(home, '.hermes', 'profiles', 'pitview'), { recursive: true })
@@ -35,7 +38,7 @@ const setup = async (config: Partial<Config>, { hermesKey = false } = {}): Promi
   const server = await startServer({
     home, port: 0, runner: fixtureRunner().runner, clock: time.clock, timers: time.timers, timeZone: scenario.timeZone, configPath,
     cachePath: join(home, '.local', 'state', 'pit-view', 'cache.sqlite'), stateDir: join(home, '.local', 'state', 'pit-view'), publicDir: join(home, 'public'),
-    launch: launch.deps, log: () => {}, pageSize: scenario.pageSize,
+    launch: { ...launch.deps, ...(runners === undefined ? {} : { runners: async () => runners }) }, log: () => {}, pageSize: scenario.pageSize,
   })
   const response = await fetch(`${server.url}/api/refresh`, { method: 'POST' })
   assert.equal(response.status, 200)
@@ -53,9 +56,9 @@ const start = async (h: Harness, number: number, body: Record<string, unknown>):
 }
 
 // the model flag the child was given: Claude's and Hermes's --model, Codex's -m, or null when Codex runs its own default
-const modelArg = (child: FakeChild): string | null => {
-  const { args } = child.request
-  const at = child.request.command === 'codex' ? args.indexOf('-m') : args.indexOf('--model')
+const modelArg = (request: { command: string, args: readonly string[] }): string | null => {
+  const { args } = request
+  const at = request.command === 'codex' ? args.indexOf('-m') : args.indexOf('--model')
   return at < 0 ? null : args[at + 1] ?? null
 }
 
@@ -69,7 +72,10 @@ const started = async (h: Harness, answer: { status: number, body: Record<string
   const child = h.launch.children.at(-1) as FakeChild
   const role = h.server.cache.getRun(id)?.models?.roles[0] as ModelRole
   const file = (await requestModels(h, id)).roles[0] as ModelRole
-  return { runner: String(answer.body.runner), command: child.request.command, model: modelArg(child), args: h.server.cache.getRun(id)?.args ?? [], role, file }
+  // a review in tandem's process is the conductor: what its first reviewer runs on is in its plan
+  const first = conductorCall(child.request)?.plan.reviewers[0]?.first
+  const request = first ?? child.request
+  return { runner: String(answer.body.runner), command: request.command, model: modelArg(request), args: h.server.cache.getRun(id)?.args ?? [], role, file }
 }
 
 const rowOf = async (h: Harness, number: number): Promise<OpenRow | undefined> => {
@@ -128,7 +134,7 @@ test('a slot start that waits in the review queue keeps the model it was confirm
     h.launch.children[0]!.exit(1)
     for (let tries = 0; tries < 400 && h.launch.children.length < 2; tries += 1) await new Promise((resolve) => setTimeout(resolve, 5))
     const child = h.launch.children[1] as FakeChild
-    assert.deepEqual([child.request.command, modelArg(child)], ['claude', 'opus'])
+    assert.deepEqual([child.request.command, modelArg(child.request)], ['claude', 'opus'])
     const id = Number(waiting.body.id)
     for (let tries = 0; tries < 400 && h.server.cache.getRun(id)?.models === null; tries += 1) await new Promise((resolve) => setTimeout(resolve, 5))
     const role = h.server.cache.getRun(id)?.models?.roles[0]
@@ -201,17 +207,18 @@ test('a slot of the wrong shape in a hand-edited config falls back to the agent 
   }
 })
 
-test('a Hermes slot starts a review-only hermes run while the profile holds a key, and a start that still asks for hermes once the key is gone is refused rather than switched to another runner', async () => {
+test('a Hermes slot starts a hermes run with the start\'s own flags while the profile holds a key, and a start that still asks for hermes once the key is gone is refused rather than switched to another runner', async () => {
   const ready = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { stack: 'kimi-code' } } }, { hermesKey: true })
   try {
     const option = await optionOf(ready, 111, 'stack')
     assert.equal(option?.choice?.runner, 'hermes')
     assert.ok(option?.runners.includes('hermes'))
-    assert.equal(option?.choice?.byRunner.hermes?.posts.kind, 'nothing')
-    assert.deepEqual(option?.choice?.byRunner.hermes?.args, ['111', '--no-post'])
+    // a stack review on Hermes stops to offer its post as one on any runner does, and takes no --no-post
+    assert.equal(option?.choice?.byRunner.hermes?.posts.kind, 'offer')
+    assert.deepEqual(option?.choice?.byRunner.hermes?.args, ['111'])
     const run = await started(ready, await start(ready, 111, { kind: 'stack', runner: 'hermes' }))
     assert.deepEqual([run.runner, run.command, run.model, run.role.id, run.role.choice], ['hermes', 'hermes', 'moonshotai/kimi-k2.7-code', 'kimi-code', 'slot'])
-    assert.ok(run.args.includes('--no-post'))
+    assert.equal(run.args.includes('--no-post'), false)
   } finally {
     await ready.cleanup()
   }
@@ -288,12 +295,13 @@ const rolesOf = async (h: Harness, answer: { status: number, body: Record<string
   return { row: h.server.cache.getRun(id)?.models?.roles ?? [], file: (await requestModels(h, id)).roles }
 }
 
-const launcherSecondary = { role: 'secondary', id: 'gpt-6.1-terra', runner: 'codex', provider: 'openai', model: 'gpt-6.1-terra', fallback: false, choice: 'launcher' }
+// the second reviewer and the consolidator a tandem start records, each from its slot
+const secondReviewer = { role: 'reviewer', id: 'gpt-6.1-sol', runner: 'codex', provider: 'openai', model: 'gpt-6.1-sol', fallback: false, slot: 2, attempt: 1 }
+const consolidator = { role: 'consolidator', id: 'sonnet', runner: 'claude', provider: 'anthropic', model: 'sonnet', fallback: false, slot: null, attempt: 1 }
 
-test('a review, re-review, and self-review in tandem start their primary on the review pair\'s primary, and record the primary and the secondary the tandem launcher runs, each with where it came from', async () => {
+test('a review, re-review, and self-review in tandem start their first reviewer on the review pair\'s primary and their second on its secondary, consolidate on the consolidator slot, and record all three roles, each with where it came from', async () => {
   const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-sol'] } } })
   try {
-    const secondaryNotice = 'The review slot\'s secondary, gpt-6.1-sol, is not what the secondary runs on: the primary starts it through the tandem launcher, which runs its own default, gpt-6.1-terra on Codex.'
     for (const [number, label] of [[113, 'Review'], [106, 'Re-review'], [101, 'Self-review']] as const) {
       const answer = await start(h, number, { kind: 'tandem' })
       const run = await started(h, answer)
@@ -301,44 +309,51 @@ test('a review, re-review, and self-review in tandem start their primary on the 
       const { row, file } = await rolesOf(h, answer)
       for (const roles of [row.map(({ outcome: _, ...role }) => role), file]) {
         assert.deepEqual(roles, [
-          { role: 'primary', id: 'opus', runner: 'claude', provider: 'anthropic', model: 'opus', fallback: false, choice: 'slot', notice: null },
-          { ...launcherSecondary, notice: secondaryNotice },
+          { role: 'reviewer', id: 'opus', runner: 'claude', provider: 'anthropic', model: 'opus', fallback: false, slot: 1, attempt: 1, choice: 'slot', notice: null },
+          secondReviewer,
+          consolidator,
         ], label)
       }
+      // the conductor's plan runs the same three
+      const plan = conductorCall((h.launch.children.at(-1) as FakeChild).request)?.plan
+      assert.deepEqual([plan?.reviewers.map((reviewer) => [reviewer.first.command, modelArg(reviewer.first)]), plan?.consolidator.command], [[['claude', 'opus'], ['codex', 'gpt-6.1-sol']], 'claude'], label)
     }
     // the confirmation said the same before the click
     const option = await optionOf(h, 116, 'tandem')
     assert.equal(option?.choice?.byRunner.claude?.text, 'Opus (Claude Code), from the review slot')
-    assert.deepEqual(option?.choice?.secondary, { text: 'gpt-6.1-terra (Codex), the tandem launcher\'s default', notice: secondaryNotice })
-    assert.deepEqual(option?.runners, ['claude'])
+    const { picks: secondPicks, ...offer } = option?.choice?.secondary ?? { picks: [] }
+    assert.deepEqual(offer, { text: 'gpt-6.1-sol (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot', notice: null, id: 'gpt-6.1-sol', runner: 'codex', consolidator: 'Sonnet (Claude Code), from the consolidator slot' })
+    // the Secondary reviewer picker offers every registry model, the slot's own secondary as from the slot
+    assert.deepEqual(secondPicks.map((pick) => pick.id), option?.choice?.picks.map((pick) => pick.id))
+    assert.equal(secondPicks.find((pick) => pick.id === 'gpt-6.1-sol')?.text, 'gpt-6.1-sol (Codex), from the review slot')
+    assert.equal(secondPicks.find((pick) => pick.id === 'opus')?.text, 'Opus (Claude Code), a per-run override')
   } finally {
     await h.cleanup()
   }
 })
 
-test('a tandem whose review pair names nothing a tandem primary can run on falls back to the agent settings\' Claude model and says why, and an unset pair falls back with no notice', async () => {
-  const cases: [Config['models'], RegExp | null][] = [
-    [{ slots: { review: ['gpt-6.1-sol', 'gpt-6.1-terra'] } }, /^The review slot's primary, gpt-6\.1-sol, runs on Codex, and a review in tandem runs its primary on Claude only, so a tandem start does not use it\.$/],
-    [{ slots: { review: ['ghost', 'gpt-6.1-terra'] } }, /^The review slot names ghost, which is not in the model registry, so a start does not use it\.$/],
-    [undefined, null],
+test('a tandem\'s first reviewer runs on whatever runner the review pair\'s primary names, Codex included, and a pair that names nothing usable falls back to the agent settings and says why', async () => {
+  const cases: [Config['models'], [string, string | null, string], RegExp | null][] = [
+    [{ slots: { review: ['gpt-6.1-sol', 'gpt-6.1-terra'] } }, ['codex', 'gpt-6.1-sol', 'slot'], null],
+    [{ slots: { review: ['ghost', 'gpt-6.1-terra'] } }, ['claude', 'haiku', 'fallback'], /^The review slot names ghost, which is not in the model registry, so a start does not use it\.$/],
   ]
-  for (const [models, notice] of cases) {
-    const h = await setup({ agent: { runner: 'codex', claudeModel: 'haiku' }, ...(models === undefined ? {} : { models }) })
+  for (const [models, [command, model, choice], notice] of cases) {
+    const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models })
     try {
       const answer = await start(h, 113, { kind: 'tandem' })
       const run = await started(h, answer)
-      assert.deepEqual([run.command, run.model, run.role.role, run.role.choice], ['claude', 'haiku', 'primary', 'fallback'], String(notice))
+      assert.deepEqual([run.command, run.model, run.role.role, run.role.slot, run.role.choice], [command, model, 'reviewer', 1, choice], String(notice))
       if (notice === null) assert.equal(run.role.notice, null)
       else assert.match(run.role.notice ?? '', notice)
-      // the pair's secondary agrees with what the launcher runs, or is unset, so it carries no notice
-      assert.deepEqual((await rolesOf(h, answer)).file[1], { ...launcherSecondary, notice: null })
+      const { file } = await rolesOf(h, answer)
+      assert.deepEqual(file.slice(1).map((role) => [role.role, role.slot, role.runner, role.model]), [['reviewer', 2, 'codex', 'gpt-6.1-terra'], ['consolidator', null, 'claude', 'sonnet']], String(notice))
     } finally {
       await h.cleanup()
     }
   }
 })
 
-test('a model picked on a tandem\'s confirmation is a per-run override of its primary, which must be a Claude model; an explicit pick of the slot\'s own model is recorded as from the slot, as intended, since the run did use the slot\'s model', async () => {
+test('a model picked on a tandem\'s confirmation is a per-run override of its first reviewer, on any runner; an explicit pick of the slot\'s own model is recorded as from the slot, as intended, since the run did use the slot\'s model', async () => {
   const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-terra'] } } })
   try {
     const picked = await started(h, await start(h, 113, { kind: 'tandem', runner: 'claude', model: 'sonnet' }))
@@ -346,20 +361,18 @@ test('a model picked on a tandem\'s confirmation is a per-run override of its pr
     // intended: the owner picked the slot's own model, so the run used the slot's model and records it as from the slot, not as a per-run override
     const same = await started(h, await start(h, 106, { kind: 'tandem', runner: 'claude', model: 'opus' }))
     assert.deepEqual([same.model, same.role.choice], ['opus', 'slot'])
+    const codex = await started(h, await start(h, 101, { kind: 'tandem', runner: 'codex', model: 'gpt-6.1-sol' }))
+    assert.deepEqual([codex.runner, codex.command, codex.model, codex.role.runner, codex.role.choice], ['claude', 'codex', 'gpt-6.1-sol', 'codex', 'override'])
     const before = h.launch.children.length
-    for (const body of [{ runner: 'claude', model: 'gpt-6.1-sol' }, { runner: 'codex', model: 'gpt-6.1-sol' }, { model: 'kimi-code' }, { runner: 'agy', model: 'gemini-4-neon-medium' }, { runner: 'claude', model: 'gemini-4-neon-medium' }]) {
+    // a model of another runner and an id the registry lacks never start
+    for (const body of [{ runner: 'claude', model: 'gpt-6.1-sol' }, { runner: 'claude', model: 'ghost' }, { runner: 'claude', model: 'gemini-4-neon-medium' }]) {
       const refused = await start(h, 116, { kind: 'tandem', ...body })
       assert.equal(refused.status, 400, JSON.stringify(body))
     }
     assert.equal(h.launch.children.length, before)
-    // the confirmation offers every registry model, and disables each a tandem primary cannot run on, with the reason
+    // the confirmation offers every registry model, and disables only a Hermes model while Hermes is unavailable
     const picks = (await optionOf(h, 116, 'tandem'))?.choice?.picks ?? []
-    assert.deepEqual(picks.map((pick) => [pick.id, pick.disabled]), [
-      ['sonnet', null], ['opus', null],
-      ['gpt-6.1-terra', 'a review in tandem runs its primary on Claude only'], ['gpt-6.1-sol', 'a review in tandem runs its primary on Claude only'],
-      ['deepseek-flash', 'a review in tandem runs its primary on Claude only'], ['kimi-code', 'a review in tandem runs its primary on Claude only'], ['qwen-coder-flash', 'a review in tandem runs its primary on Claude only'],
-      ['gemini-4-neon-medium', 'a review in tandem runs its primary on Claude only'], ['gemini-4-carbon-medium', 'a review in tandem runs its primary on Claude only'], ['gemini-4-hydrogen-medium', 'a review in tandem runs its primary on Claude only'],
-    ])
+    assert.deepEqual(picks.filter((pick) => pick.disabled !== null).map((pick) => [pick.runner, pick.disabled]), [['hermes', 'Hermes is unavailable'], ['hermes', 'Hermes is unavailable'], ['hermes', 'Hermes is unavailable']])
     assert.equal(picks.find((pick) => pick.id === 'sonnet')?.text, 'Sonnet (Claude Code), a per-run override')
     assert.equal(picks.find((pick) => pick.id === 'opus')?.text, 'Opus (Claude Code), from the review slot')
   } finally {
@@ -367,7 +380,68 @@ test('a model picked on a tandem\'s confirmation is a per-run override of its pr
   }
 })
 
-test('a single-runner start offers every registry model as a per-run override, disables a Hermes model while Hermes is unavailable, and refuses one sent anyway; with Hermes available a picked Hermes model starts a review-only hermes run', async () => {
+test('a secondary reviewer picked on a tandem\'s confirmation runs the second reviewer on that registry entry, on any runner, and is recorded with where it came from; a start that picks none keeps the review pair\'s secondary and records no source for it', async () => {
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-sol'] } } })
+  try {
+    // an agy secondary, picked alongside a Codex primary
+    const answer = await start(h, 113, { kind: 'tandem', runner: 'codex', model: 'gpt-6.1-terra', secondary: { runner: 'agy', model: 'gemini-4-neon-medium' } })
+    const { row, file } = await rolesOf(h, answer)
+    for (const roles of [row.map(({ outcome: _, ...role }) => role), file]) {
+      assert.deepEqual(roles.slice(0, 2), [
+        { role: 'reviewer', id: 'gpt-6.1-terra', runner: 'codex', provider: 'openai', model: 'gpt-6.1-terra', fallback: false, slot: 1, attempt: 1, choice: 'override', notice: null },
+        { role: 'reviewer', id: 'gemini-4-neon-medium', runner: 'agy', provider: 'google', model: 'gemini-4-neon-medium', fallback: false, slot: 2, attempt: 1, choice: 'override', notice: null },
+      ])
+    }
+    const plan = conductorCall((h.launch.children.at(-1) as FakeChild).request)?.plan
+    assert.deepEqual(plan?.reviewers.map((reviewer) => [reviewer.first.runner, reviewer.first.id]), [['codex', 'gpt-6.1-terra'], ['agy', 'gemini-4-neon-medium']])
+    // a pick of the slot's own secondary is recorded as from the slot
+    const same = await rolesOf(h, await start(h, 106, { kind: 'tandem', secondary: { runner: 'codex', model: 'gpt-6.1-sol' } }))
+    assert.deepEqual(same.file[1], { ...secondReviewer, choice: 'slot', notice: null })
+    // no pick: the review pair's secondary, with no source recorded, exactly as before
+    const plain = await rolesOf(h, await start(h, 101, { kind: 'tandem' }))
+    assert.deepEqual(plain.file[1], secondReviewer)
+    // the same model for both reviewers is the owner's to pick on a start by hand, and starts
+    const twice = await rolesOf(h, await start(h, 116, { kind: 'tandem', secondary: { runner: 'claude', model: 'opus' } }))
+    assert.deepEqual(twice.file.slice(0, 2).map((role) => [role.slot, role.id]), [[1, 'opus'], [2, 'opus']])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('the start route refuses a secondary reviewer that is not a registry entry of the runner named with it, one of the wrong shape, one on a start that is not a review in tandem, and one sent with a Retry, and starts nothing', async () => {
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-sol'] } } })
+  try {
+    const before = h.launch.children.length
+    const cases: [Record<string, unknown>, number, RegExp][] = [
+      // not in the registry, another runner's entry, and a Hermes model while Hermes is unavailable
+      [{ kind: 'tandem', secondary: { runner: 'codex', model: 'ghost' } }, 400, /secondary reviewer must be a registry entry of the runner named with it; ghost is not in the model registry/],
+      [{ kind: 'tandem', secondary: { runner: 'claude', model: 'gpt-6.1-terra' } }, 400, /gpt-6\.1-terra runs on codex, not claude/],
+      [{ kind: 'tandem', secondary: { runner: 'hermes', model: 'kimi-code' } }, 400, /Hermes is unavailable/],
+      // the wrong shape
+      [{ kind: 'tandem', secondary: 'gpt-6.1-terra' }, 400, /^secondary must be/],
+      [{ kind: 'tandem', secondary: { runner: 'codex' } }, 400, /^secondary must be/],
+      [{ kind: 'tandem', secondary: { runner: 'gemini', model: 'gpt-6.1-terra' } }, 400, /^secondary must be/],
+      [{ kind: 'tandem', secondary: { runner: 'codex', model: 'gpt-6.1-terra', extra: true } }, 400, /^secondary must be/],
+      // on another kind of start, and with a Retry, which keeps the reviewers of the run it retries
+      [{ kind: 'default', secondary: { runner: 'codex', model: 'gpt-6.1-terra' } }, 400, /secondary is taken only by a review in tandem/],
+      [{ kind: 'tandem', retryOf: 1, secondary: { runner: 'codex', model: 'gpt-6.1-terra' } }, 400, /secondary is not taken by a Retry/],
+    ]
+    for (const [body, status, message] of cases) {
+      const refused = await start(h, 113, body)
+      assert.equal(refused.status, status, JSON.stringify(body))
+      assert.match(String(refused.body.error), message, JSON.stringify(body))
+    }
+    // a Dependabot PR's first start is its plain review, which takes no secondary either
+    const dependabot = await start(h, 114, { secondary: { runner: 'codex', model: 'gpt-6.1-terra' } })
+    assert.equal(dependabot.status, 422, String(dependabot.body.error))
+    assert.match(String(dependabot.body.error), /A secondary reviewer is picked only on a review in tandem/)
+    assert.equal(h.launch.children.length, before)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a single-runner start offers every registry model as a per-run override, disables a Hermes model while Hermes is unavailable, and refuses one sent anyway; with Hermes available a picked Hermes model starts a hermes run that posts as its flags say', async () => {
   const gone = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-terra'] } } })
   try {
     const picks = (await optionOf(gone, 113, 'default'))?.choice?.picks ?? []
@@ -384,13 +458,13 @@ test('a single-runner start offers every registry model as a per-run override, d
     assert.equal(refused.status, 400)
     assert.match(String(refused.body.error), /^Hermes is unavailable: the Hermes profile's \.env/)
     assert.equal(gone.launch.children.length, 1)
-    // an agy model needs no key, so it starts whether or not Hermes can: a review-only agy run on the entry's model, recorded with the entry's id and provider
+    // an agy model needs no key, so it starts whether or not Hermes can: an agy run on the entry's model, with the start's own flags, recorded with the entry's id and provider
     const agy = await started(gone, await start(gone, 106, { kind: 'default', runner: 'agy', model: 'gemini-4-hydrogen-medium' }))
     assert.deepEqual([agy.runner, agy.command, agy.model, agy.role.id, agy.role.runner, agy.role.provider, agy.role.choice], ['agy', 'agy', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-medium', 'agy', 'google', 'override'])
     assert.deepEqual([agy.file.id, agy.file.runner, agy.file.provider, agy.file.model], ['gemini-4-hydrogen-medium', 'agy', 'google', 'gemini-4-hydrogen-medium'])
-    assert.ok(agy.args.includes('--no-post'))
+    assert.equal(agy.args.includes('--no-post'), false)
     const child = gone.launch.children.at(-1) as FakeChild
-    assert.match(child.request.args[1] ?? '', /^\/review-pr 106 --no-post --emit-json=\//)
+    assert.match(child.request.args[1] ?? '', /^\/review-pr 106 --emit-json=\//)
     // an agy model named on another runner's start, and an agy start naming another runner's model, are refused before any run exists
     for (const body of [{ runner: 'codex', model: 'gemini-4-neon-medium' }, { runner: 'agy', model: 'opus' }, { runner: 'agy' }]) {
       const wrong = await start(gone, 116, { kind: 'default', ...body })
@@ -406,10 +480,10 @@ test('a single-runner start offers every registry model as a per-run override, d
     assert.ok(option?.choice?.picks.every((pick) => pick.disabled === null))
     // the slot is Claude's, so Hermes is no runner of its own here, but its command and post line are there for a picked Hermes model
     assert.deepEqual(option?.runners, ['claude', 'codex'])
-    assert.deepEqual([option?.choice?.byRunner.hermes?.text, option?.choice?.byRunner.hermes?.args, option?.choice?.byRunner.hermes?.posts.kind], [null, ['113', '--no-post'], 'nothing'])
+    assert.deepEqual([option?.choice?.byRunner.hermes?.text, option?.choice?.byRunner.hermes?.args, option?.choice?.byRunner.hermes?.posts.kind], [null, ['113'], 'review'])
     const run = await started(ready, await start(ready, 113, { kind: 'default', runner: 'hermes', model: 'deepseek-flash' }))
     assert.deepEqual([run.runner, run.command, run.model, run.role.id, run.role.choice], ['hermes', 'hermes', '~deepseek/deepseek-flash-latest', 'deepseek-flash', 'override'])
-    assert.ok(run.args.includes('--no-post'))
+    assert.equal(run.args.includes('--no-post'), false)
   } finally {
     await ready.cleanup()
   }
@@ -428,7 +502,7 @@ const sweepRole = async (h: Harness, answer: { status: number, body: Record<stri
   assert.equal(answer.status, 200, String(answer.body.error))
   const child = h.launch.children.at(-1) as FakeChild
   const file = JSON.parse(await readFile(join(h.home, '.local', 'state', 'pit-view', 'sweeps', String(answer.body.id), 'request.json'), 'utf8')) as { models: { roles: ModelRole[] } }
-  return { command: child.request.command, model: modelArg(child), role: file.models.roles[0] as ModelRole }
+  return { command: child.request.command, model: modelArg(child.request), role: file.models.roles[0] as ModelRole }
 }
 
 const stopSweep = async (h: Harness, id: unknown): Promise<void> => {
@@ -463,16 +537,16 @@ test('a sweep the owner starts reads the sweep slot, with a per-run override and
   } finally {
     await h.cleanup()
   }
-  // a sweep slot that names an agy model starts a review-only agy sweep on it, recorded as from the slot
+  // a sweep slot that names an agy model starts an agy sweep on it with the sweep's own flags, so its reviewers post, recorded as from the slot
   const gemini = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { sweep: 'gemini-4-carbon-medium' } } })
   try {
     const start = (await (await fetch(`${gemini.base}/api/view`)).json() as View).sweeps.start
     assert.equal(start.choice?.runner, 'agy')
     assert.equal(start.choice?.byRunner.agy?.text, 'gemini-4-carbon-medium (Antigravity), from the Dependabot sweep slot')
-    assert.equal(start.choice?.byRunner.agy?.posts.kind, 'nothing')
+    assert.equal(start.choice?.byRunner.agy?.posts.kind, 'review')
     const slot = await sweepRole(gemini, await startSweep(gemini, {}))
     assert.deepEqual([slot.command, slot.model, slot.role.id, slot.role.provider, slot.role.choice], ['agy', 'gemini-4-carbon-medium', 'gemini-4-carbon-medium', 'google', 'slot'])
-    assert.ok((gemini.launch.children.at(-1) as FakeChild).request.args[1]?.includes('--no-post'))
+    assert.equal((gemini.launch.children.at(-1) as FakeChild).request.args[1]?.includes('--no-post'), false)
   } finally {
     await gemini.cleanup()
   }
@@ -491,7 +565,9 @@ test('the sweep drawer\'s start offers a Hermes model while Hermes can run, as t
     await fetch(`${h.base}/api/models`)
     const start = (await (await fetch(`${h.base}/api/view`)).json() as View).sweeps.start
     assert.deepEqual(start.choice?.picks.filter((pick) => pick.runner === 'hermes').map((pick) => [pick.id, pick.disabled]), [['deepseek-flash', null], ['kimi-code', null], ['qwen-coder-flash', null]])
-    assert.equal(start.choice?.byRunner.hermes?.posts.kind, 'nothing')
+    // a Hermes sweep posts as any sweep does: its command takes no --no-post
+    assert.equal(start.choice?.byRunner.hermes?.posts.kind, 'review')
+    assert.equal(start.choice?.byRunner.hermes?.args.includes('--no-post'), false)
   } finally {
     await h.cleanup()
   }
@@ -501,7 +577,7 @@ test('GET /api/models also says what a tandem start and a sweep start would use'
   const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-terra'], sweep: 'gpt-6.1-sol' } } })
   try {
     const starts = (await (await fetch(`${h.base}/api/models`)).json() as { starts: Record<string, { text: string, source: string, notice: string | null }> }).starts
-    assert.deepEqual(starts.tandem, { text: 'Primary: Opus (Claude Code), from the review slot · Secondary: gpt-6.1-terra (Codex), the tandem launcher\'s default', source: 'slot', notice: null })
+    assert.deepEqual(starts.tandem, { text: 'Primary: Opus (Claude Code), from the review slot · Secondary: gpt-6.1-terra (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot', source: 'slot', notice: null })
     assert.deepEqual(starts.sweep, { text: 'gpt-6.1-sol (Codex), from the Dependabot sweep slot', source: 'slot', notice: null })
   } finally {
     await h.cleanup()
@@ -511,9 +587,9 @@ test('GET /api/models also says what a tandem start and a sweep start would use'
 test('a start that comes to the launcher without a slot choice, as every start the scheduler makes does, keeps the agent settings and records one reviewer with no source, whatever the slots say', async () => {
   const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-sol'], sweep: 'opus' } } })
   try {
-    const run = await h.server.launcher.start({ repo: scenario.repo, number: 113, command: 'review-pr', args: ['113', '--tandem', '--no-post'], label: 'Tandem review', runner: 'claude' })
+    const run = await h.server.launcher.start({ repo: scenario.repo, number: 113, command: 'review-pr', args: ['113', '--no-post'], label: 'Review', runner: 'claude' })
     const child = h.launch.children.at(-1) as FakeChild
-    assert.deepEqual([child.request.command, modelArg(child)], ['claude', 'haiku'])
+    assert.deepEqual([child.request.command, modelArg(child.request)], ['claude', 'haiku'])
     const roles = (await requestModels(h, run.id)).roles
     assert.deepEqual(roles.map((role) => [role.role, role.model, role.choice]), [['reviewer', 'haiku', undefined]])
   } finally {
@@ -574,7 +650,7 @@ test('a Hermes slot start that waits in the review queue runs on the provider an
       h.launch.children[0]!.exit(1)
       await waitFor(() => h.launch.children.length >= 2)
       const child = h.launch.children[1] as FakeChild
-      assert.deepEqual([child.request.command, modelArg(child)], ['hermes', 'acme/loon-7'], label)
+      assert.deepEqual([child.request.command, modelArg(child.request)], ['hermes', 'acme/loon-7'], label)
       const id = Number(waiting.body.id)
       await waitFor(() => h.server.cache.getRun(id)?.models != null)
       const role = h.server.cache.getRun(id)?.models?.roles[0]
@@ -588,9 +664,151 @@ test('a Hermes slot start that waits in the review queue runs on the provider an
   }
 })
 
-test('the secondary a tandem records is the tandem launcher\'s default entry, as bin/tandem-secondary ships it', async () => {
-  const script = await readFile(join(import.meta.dirname, '..', '..', 'bin', 'tandem-secondary'), 'utf8')
-  const first = /^entries="\\\n([^|\n]+)\|([^|\n]+)\|([^|\n]*)\|/m.exec(script)
-  assert.ok(first !== null, 'the launcher lists its entries')
-  assert.deepEqual({ runner: first[2], model: first[3] }, tandemSecondaryModel)
+test('a start that names a runner that is not installed or not signed in is refused with the reason and starts nothing, for either reviewer; a start that names none is decided as before, and the offer disables those models', async () => {
+  const codexOut = 'Codex is not signed in: codex login status says "Not logged in"'
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'sonnet'] } } }, { runners: { codex: codexOut } })
+  try {
+    const before = h.launch.children.length
+    for (const body of [
+      { kind: 'tandem', secondary: { runner: 'codex', model: 'gpt-6.1-terra' } },
+      { kind: 'tandem', runner: 'codex', model: 'gpt-6.1-terra' },
+      { kind: 'tandem', runner: 'codex' },
+      { kind: 'default', runner: 'codex' },
+    ]) {
+      const refused = await start(h, 113, body)
+      assert.equal(refused.status, 409, JSON.stringify(body))
+      assert.equal(refused.body.error, `${codexOut}. Nothing was started`, JSON.stringify(body))
+    }
+    assert.equal(h.launch.children.length, before)
+    // the offer the page reads names the runner and disables its models
+    const option = await optionOf(h, 113, 'tandem')
+    assert.deepEqual(option?.choice?.unavailable, { codex: codexOut })
+    assert.equal(option?.choice?.secondary?.picks.find((pick) => pick.id === 'gpt-6.1-terra')?.disabled, codexOut)
+    // a start on Claude, with no pick, still starts
+    assert.equal((await start(h, 113, { kind: 'tandem', runner: 'claude' })).status, 200)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a tandem start that waits in the review queue runs its picked secondary reviewer on the runner and model it was confirmed with, after the owner edits or removes that registry entry while it waits', async () => {
+  const entry = { id: 'wren-custom', runner: 'codex', provider: 'openai', model: 'gpt-6.1-wren' }
+  const edits: [string, (stored: Config) => Config][] = [
+    ['edited', (stored) => ({ ...stored, models: { registry: [{ ...entry, model: 'gpt-6.1-finch' }], slots: { review: ['opus', 'gpt-6.1-sol'] } } })],
+    ['moved', (stored) => ({ ...stored, models: { registry: [{ ...entry, runner: 'claude', provider: 'anthropic', model: 'opus' }], slots: { review: ['opus', 'gpt-6.1-sol'] } } })],
+    ['removed', (stored) => ({ ...stored, models: { slots: { review: ['opus', 'gpt-6.1-sol'] } } })],
+  ]
+  for (const [label, edit] of edits) {
+    const h = await setup({ maxConcurrentReviews: 1, agent: { runner: 'claude', claudeModel: 'haiku' }, models: { registry: [entry], slots: { review: ['opus', 'gpt-6.1-sol'] } } })
+    try {
+      assert.equal((await start(h, 113, { kind: 'default', runner: 'claude' })).body.status, 'running', label)
+      const waiting = await start(h, 106, { kind: 'tandem', secondary: { runner: 'codex', model: 'wren-custom' } })
+      assert.equal(waiting.body.status, 'queued', label)
+      await saveConfig(h, edit)
+      h.launch.children[0]!.exit(1)
+      await waitFor(() => h.launch.children.length >= 2)
+      const plan = conductorCall((h.launch.children[1] as FakeChild).request)?.plan
+      const second = plan?.reviewers[1]?.first
+      assert.deepEqual([second?.runner, second?.id, second?.command, second === undefined ? null : modelArg(second)], ['codex', 'wren-custom', 'codex', 'gpt-6.1-wren'], label)
+      const id = Number(waiting.body.id)
+      const role = (await requestModels(h, id)).roles[1]
+      assert.deepEqual([role?.slot, role?.id, role?.runner, role?.provider, role?.model, role?.choice], [2, 'wren-custom', 'codex', 'openai', 'gpt-6.1-wren', 'override'], label)
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
+// the Claude-only rule is lifted for the conductor of a review in tandem alone (section 8 of DESIGN.md, Launching runs, Tandem): a Codex or a Hermes first reviewer is accepted when Settings saves the pair, is what the tandem start's confirmation offers, and is what the conductor's plan launches, while a Fix session stays Claude only
+test('a Codex primary and a Hermes primary are each accepted for a review in tandem at the save, in the confirmation, and at the launch, and a Fix session is still Claude only', async () => {
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' } }, { hermesKey: true })
+  try {
+    for (const [primary, runner] of [['gpt-6.1-terra', 'codex'], ['kimi-code', 'hermes']] as const) {
+      // the save: both the manual review pair and the Human auto-review pair may lead with it
+      await saveConfig(h, (stored) => {
+        const models = (stored.models ?? {}) as { slots?: Record<string, unknown> }
+        return { ...stored, models: { ...models, slots: { ...models.slots, review: [primary, 'sonnet'], autoReviewHuman: [primary, 'sonnet'] } } } as Config
+      })
+      await h.server.poller.idle()
+      // the confirmation: the tandem start offers the primary's runner, with nothing disabled for it
+      const tandem = (await rowOf(h, 113))?.agent?.starts.find((option) => option.kind === 'tandem') as StartOption | undefined
+      assert.ok(tandem, runner)
+      assert.equal(tandem.unavailable, null, runner)
+      assert.equal(tandem.choice?.runner, runner, runner)
+      assert.ok(tandem.runners.includes(runner), `${runner}: ${tandem.runners.join(', ')}`)
+      assert.equal(tandem.choice?.picks.find((pick) => pick.id === primary)?.disabled, null, runner)
+      const row = await rowOf(h, 113)
+      const preview = startConfirmModel(row!, row!.agent as unknown as AgentCell, 'tandem', runner)
+      assert.equal(preview?.runner, runner, runner)
+      assert.ok(preview?.runners.some((offered) => offered.name === runner), runner)
+      // the launch: the run row is the consolidator's, and the conductor's first reviewer is on the primary's runner and model
+      const answer = await start(h, 113, { kind: 'tandem' })
+      assert.equal(answer.status, 200, String(answer.body.error))
+      const child = h.launch.children.at(-1) as FakeChild
+      const first = conductorCall(child.request)?.plan.reviewers[0]?.first
+      assert.deepEqual([first?.runner, first?.id, answer.body.runner], [runner, primary, 'claude'], runner)
+      child.exit(0)
+      await waitFor(() => h.server.cache.getRun(Number(answer.body.id))?.status !== 'running')
+    }
+    // a Fix session is not lifted: Codex and Hermes are refused for it
+    for (const runner of ['codex', 'hermes']) {
+      const fix = await start(h, 104, { kind: 'fix', runner })
+      assert.equal(fix.status, 400, runner)
+      assert.match(String(fix.body.error), /Fix session runs with Claude only/, runner)
+    }
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a non-tandem re-review that resumes an earlier session checks the resumed session\'s runner availability rather than the confirmation\'s selected runner', async () => {
+  const codexOut = 'Codex is not signed in: codex login status says "Not logged in"'
+  const claudeOut = 'Claude Code is not signed in: claude auth status reports no login'
+  // earlier Claude review session exists on #113; Codex is unavailable, Claude is available
+  const h = await setup({ agent: { runner: 'codex', claudeModel: 'haiku' }, models: { slots: { review: ['gpt-6.1-terra', 'opus'] } } }, { runners: { codex: codexOut } })
+  try {
+    h.server.cache.createRun({
+      repo: scenario.repo, number: 113, command: 'review-pr', args: ['113'], runner: 'claude', label: 'Review', cwd: '~/agents/worktrees/run-1',
+      status: 'done', origin: 'manual', pid: null, pidStartedAt: null, startedAt: '2026-10-26T10:00:00Z', lastStepAt: null, step: null, stepState: null,
+      finishedAt: '2026-10-26T10:01:00Z', sessionId: 'sess-resume-1', result: { schema: 'pit-crew/review-result@1', verdict: 'clean', reviewed: { kind: 'commit', sha: 'a'.repeat(40) }, report: '~/agents/output/PR-113.md', posted: null, notPostedReason: null } as unknown as Run['result'], note: null, costUsd: null, resume: 'cd ~/agents/worktrees/run-1 && claude --resume sess-resume-1', posting: false,
+    }, (id) => `~/runs/${id}`)
+    // freshSession: true would start fresh on Codex, so Codex being unavailable refuses it
+    const fresh = await start(h, 113, { kind: 'default', runner: 'codex', freshSession: true })
+    assert.equal(fresh.status, 409)
+    assert.match(String(fresh.body.error), /Codex is not signed in/)
+    // without freshSession, the start resumes the earlier Claude session, so Codex being unavailable does not block it
+    const resumed = await start(h, 113, { kind: 'default', runner: 'codex' })
+    assert.equal(resumed.status, 200, String(resumed.body.error))
+    const child = h.launch.children.at(-1) as FakeChild
+    child.exit(0)
+    await waitFor(() => h.server.cache.getRun(Number(resumed.body.id))?.status !== 'running')
+  } finally {
+    await h.cleanup()
+  }
+  // when the earlier session's own runner (Claude) is unavailable, resuming is refused with 409
+  const h2 = await setup({ agent: { runner: 'codex', claudeModel: 'haiku' }, models: { slots: { review: ['gpt-6.1-terra', 'opus'] } } }, { runners: { claude: claudeOut } })
+  try {
+    h2.server.cache.createRun({
+      repo: scenario.repo, number: 113, command: 'review-pr', args: ['113'], runner: 'claude', label: 'Review', cwd: '~/agents/worktrees/run-2',
+      status: 'done', origin: 'manual', pid: null, pidStartedAt: null, startedAt: '2026-10-26T10:00:00Z', lastStepAt: null, step: null, stepState: null,
+      finishedAt: '2026-10-26T10:01:00Z', sessionId: 'sess-resume-2', result: { schema: 'pit-crew/review-result@1', verdict: 'clean', reviewed: { kind: 'commit', sha: 'a'.repeat(40) }, report: '~/agents/output/PR-113.md', posted: null, notPostedReason: null } as unknown as Run['result'], note: null, costUsd: null, resume: 'cd ~/agents/worktrees/run-2 && claude --resume sess-resume-2', posting: false,
+    }, (id) => `~/runs/${id}`)
+    const blocked = await start(h2, 113, { kind: 'default', runner: 'codex' })
+    assert.equal(blocked.status, 409)
+    assert.match(String(blocked.body.error), /Claude Code is not signed in/)
+  } finally {
+    await h2.cleanup()
+  }
+})
+
+test('a tandem start using the configured secondary refuses to launch when that secondary runner is unavailable', async () => {
+  const codexOut = 'Codex is not signed in: codex login status says "Not logged in"'
+  const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' }, models: { slots: { review: ['opus', 'gpt-6.1-sol'] } } }, { runners: { codex: codexOut } })
+  try {
+    const refused = await start(h, 113, { kind: 'tandem', runner: 'claude' })
+    assert.equal(refused.status, 409)
+    assert.match(String(refused.body.error), /Codex is not signed in/)
+  } finally {
+    await h.cleanup()
+  }
 })

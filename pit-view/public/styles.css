@@ -43,6 +43,8 @@
   --person-fallback: light-dark(#4A4E55, #5B5F66);
   --placeholder: light-dark(#ECECE8, #2B2D31);
   --shadow: light-dark(#17181A29, #00000099);
+  /* behind a modal dialog: the page dimmed */
+  --scrim: light-dark(#17181A59, #00000099);
 
   --font-ui: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -218,6 +220,42 @@ button {
 }
 
 .instance-badge[hidden] {
+  display: none;
+}
+
+/* the repository's link and the version label just right of it, one unit that wraps together and
+   follows the name's length. It is never wider than the header: a long name shrinks and ends in an
+   ellipsis, while the label keeps its full width beside it */
+.repo-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.repo-group .repo {
+  min-width: 0;
+}
+
+#repo-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* the release this server is running, from the top entry of the release log: just right of the
+   repository's name (after the title and instance badge on Settings), a size under it and in the
+   secondary text color, so it reads as a note on the name rather than a control */
+.version-label {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.version-label[hidden] {
   display: none;
 }
 
@@ -628,6 +666,12 @@ button {
   margin: 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+.auto-today {
+  margin: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .auto-state.auto-warn {
@@ -1325,6 +1369,52 @@ button {
 .group-sub {
   color: var(--muted);
   font-size: 12px;
+}
+
+/* a stack's header row: lighter than a group's, on the surface, with its members set in beneath it by a rule down their left edge */
+.stack-head th {
+  padding: 6px 16px;
+  font-weight: 400;
+}
+
+.stack-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.stack-bar .disclosure {
+  gap: 6px;
+  font-size: 13px;
+}
+
+.stack-label {
+  font-weight: 600;
+}
+
+.stack-count,
+.stack-next {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.stack-top {
+  display: inline-flex;
+  gap: 4px;
+  min-width: 0;
+  max-width: 48ch;
+}
+
+.stack-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prs tr.stack-member td:first-child {
+  box-shadow: inset 3px 0 0 var(--line-control);
 }
 
 .tone-text-blue {
@@ -2085,6 +2175,13 @@ button.agent:hover {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 16px;
+}
+
+/* a review in tandem's reviewer picker: its runner select and its model select side by side, wrapping at narrow widths */
+.confirm-reviewer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
 
 /* a checkbox or radio beside its label text, top-aligned so it sits beside the first line when the text wraps */
@@ -3105,6 +3202,101 @@ button.agent:hover {
   .tiles {
     grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
   }
+}
+
+/* release notes page: one card per release, newest first, the running one marked */
+
+.release-notes {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 24px 32px 48px;
+}
+
+.releases {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.releases[hidden] {
+  display: none;
+}
+
+.release-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  scroll-margin-top: calc(var(--header-height, 56px) + 16px);
+}
+
+.release-running {
+  border-color: var(--blue-fg);
+}
+
+.release-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.release-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.release-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--blue-bg);
+  color: var(--blue-fg);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.release-empty {
+  margin: 0;
+}
+
+.release-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.release-task-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.release-task-id {
+  flex: none;
+  font-size: 12px;
+}
+
+.release-task-title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.release-task-date {
+  flex: none;
+  white-space: nowrap;
+}
+
+.release-task-summary {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
 }
 
 /* settings page */
@@ -4642,4 +4834,135 @@ details.disclose > .plain-fieldset {
   .pane-reset {
     margin-left: 0;
   }
+}
+
+/* the usage strip at the bottom of every page (section 19 of DESIGN.md) */
+.usage-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 24px 16px 16px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.usage-block {
+  display: grid;
+  grid-template-columns: 76px auto;
+  align-items: start;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.usage-provider {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.usage-bars {
+  display: grid;
+  gap: 3px;
+}
+
+.usage-bar {
+  display: grid;
+  grid-template-columns: 26px 160px auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.usage-track {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--gray-bg);
+  overflow: visible;
+}
+
+.usage-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 4px;
+  background: var(--green-fg);
+}
+
+.usage-track[data-tone="amber"] .usage-fill {
+  background: var(--amber-fg);
+}
+
+.usage-track[data-tone="red"] .usage-fill {
+  background: var(--red-fg);
+}
+
+.usage-tick {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ink);
+}
+
+.usage-text {
+  white-space: nowrap;
+}
+
+.usage-note {
+  font-style: italic;
+}
+
+/* the drawer's P3 findings (section 8 of DESIGN.md, Resolve P3s): the numbered findings, and the prompt dialog over the page */
+.drawer-p3-findings {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}
+
+.drawer-p3-findings li + li {
+  margin-top: 2px;
+}
+
+.p3-dialog {
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 8px 24px var(--shadow);
+}
+
+.p3-dialog::backdrop {
+  background: var(--scrim);
+}
+
+.p3-dialog-title {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+
+.p3-prompt-text {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 8px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line-control);
+  border-radius: 6px;
+  background: var(--ground);
+  color: var(--ink);
+  font: 400 12px var(--font-mono);
+  resize: vertical;
+}
+
+.p3-prompt-text:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.p3-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

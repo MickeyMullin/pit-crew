@@ -29,6 +29,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@500;600&amp;display=swap">
 <link rel="stylesheet" href="/styles.css">
 <script type="module" src="/settings.ts"></script>
+<script type="module" src="/usagestrip.ts"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the settings</a>
@@ -40,6 +41,7 @@
   </a>
   <h1 class="page-title">Settings</h1>
   <span id="instance" class="instance-badge mono" title="A separate instance, with its own port, config and cache" hidden></span>
+  <a id="version" class="version-label" href="/release-notes.html" hidden></a>
   <div class="spacer"></div>
   <span id="config-path" class="config-path mono" title="The settings file this page reads and writes"></span>
   <button id="theme" type="button" class="icon-button theme-toggle" aria-label="Theme: System. Switch to light" title="Theme: System. Switch to light">
@@ -345,7 +347,7 @@
                 <tbody id="models-slots"></tbody>
               </table>
             </div>
-            <p id="models-hint" class="hint">An unset or unusable slot leaves a start on the fallbacks, under How a model is chosen; every other start takes no model from a slot. <button id="models-more-btn" type="button" class="more-btn" aria-expanded="false" aria-controls="models-more">More</button><span id="models-more" class="more-text" hidden>A review, re-review, or self-review, single-runner or in tandem, takes the review pair's primary; a stack review takes the stack slot, and a sweep you start the sweep slot. An auto-review start reads only the auto-review of people pair, which must have a primary on Claude and two different models, or the run is refused.</span></p>
+            <p id="models-hint" class="hint">An unset or unusable slot leaves a start on the fallbacks, under How a model is chosen; every other start takes no model from a slot. <button id="models-more-btn" type="button" class="more-btn" aria-expanded="false" aria-controls="models-more">More</button><span id="models-more" class="more-text" hidden>A review, re-review, or self-review takes the review pair's primary, or in tandem both, with the consolidator slot merging; a stack review takes the stack slot, and a sweep you start the sweep slot. An auto-review start reads only the auto-review of people pair, which must name two different models, or the run is refused.</span></p>
           </div>
         </section>
         <section class="group" aria-label="Registry and how a model is chosen">
@@ -592,6 +594,10 @@
               <dd id="log-ref"></dd>
               <dt>Resume size limit</dt>
               <dd><span id="status-resume-limit" class="mono"></span> <span id="status-resume-limit-hint" class="hint">The largest session file a re-review resumes; a larger one starts fresh. Set in the config file.</span></dd>
+              <dt>Reviewer timeout</dt>
+              <dd><span id="status-reviewer-timeout" class="mono"></span> <span id="status-reviewer-timeout-hint" class="hint">How long each part of a review in tandem may run before its conductor ends it. Set in the config file.</span></dd>
+              <dt>Conductor wake</dt>
+              <dd><span id="status-conductor-wake" class="mono"></span> <span id="status-conductor-wake-hint" class="hint">How often a review in tandem's conductor looks at each part it runs. Set in the config file.</span></dd>
             </dl>
           </div>
         </section>
@@ -618,5 +624,6 @@
     </div>
   </form>
 </main>
+<footer id="usage-strip" class="usage-strip" aria-label="Usage meters" hidden></footer>
 </body>
 </html>

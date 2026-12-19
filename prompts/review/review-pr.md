@@ -16,6 +16,11 @@ Tandem mode:
 - **Ordering when flags combine.** When the invocation carries more than one of `--tandem`, `--emit-json`, and `--no-post`, read each named shared file in full before doing anything else, in any order, then apply each file's own opening step (the emit-json run-directory check, the flag removals) before resolving the target. Where a bullet below says to read its file "before doing anything else", that means before anything other than reading those files.
 - If the invocation contains `--tandem` (optionally `--tandem=<id>[,<id>...]` or `--tandem=manual`) or `--tandem-secondary` (optionally `--tandem-secondary@<sha>`), read `{{HOME}}/agents/prompts/review/tandem.md` in full before doing anything else, remove the flag, and resolve what remains under "Target" below. That file decides which of this prompt's sections run and which files you write; where the two differ, it wins. Without either flag, ignore it. With more than one of these flags, the ordering rule above applies.
 
+Conductor modes:
+
+- If the invocation contains `--reviewer=<dir>@<sha>` or `--consolidate=<run-dir>`, read `{{HOME}}/agents/prompts/review/conductor.md` in full before doing anything else, remove the flag, and resolve what remains under "Target" below. That file makes this run one part of a review Pit View conducts: a read-only reviewer of a pinned commit, or the consolidator of the reviewers' drafts. It says which of this prompt's sections run and which files you write; where it and this prompt differ, it wins. Without one of these flags, ignore it. With more than one of these flags, the ordering rule above applies.
+- Pit View writes these flags; a person never types them. They are separate from `--tandem` and `--tandem-secondary` above, and never combine with either.
+
 Machine-readable output:
 
 - If the invocation contains `--emit-json=<run-dir>`, read `{{HOME}}/agents/prompts/review/emit-json.md` in full before doing anything else, check the run directory as it says, remove the flag, and resolve what remains under "Target" below. That file says what to write to `<run-dir>` and when; it changes nothing this prompt allows or requires. Without the flag, ignore it. With more than one of these flags, the ordering rule above applies.

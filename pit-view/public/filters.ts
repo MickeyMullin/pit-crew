@@ -3,8 +3,9 @@
 // keys, Group by status, and the summary tiles as filter presets; no DOM here
 import type { ClosedRow, MineGroup, MineRow, OpenRow, OtherGroup, OtherRow } from '../src/derive.ts'
 import { plural } from './format.ts'
+import type { StackPlan } from './stacks.ts'
 import { attentionOrder, runInFlight } from './state.ts'
-import type { ShownGroup, TableKey } from './tables.ts'
+import type { ShownEntry, ShownGroup, ShownStack, TableKey } from './tables.ts'
 
 export type MineFilters = {
   query: string
@@ -280,25 +281,81 @@ export type ArrangeInput<R> = {
   openGroups: ReadonlySet<string>
   // attention order across groups, for the flat list; absent keeps the groups' own order
   attention?: (a: R, b: R) => number
+  // the table's stacks (stacks.ts), which group their members under one header; absent, as for Closed, every row stands alone
+  stacks?: StackPlan<R>
 }
 
-// collapsible groups open, without a toggle, while any filter is set
+// the stacks the matched rows form: a stack shows as one when at least two of its members pass the filters, its members by position, and its lead the most urgent of them (its own status group's urgency, ties to the bottom-most). groupOf names the source group each row is in
+const matchedStacks = <R>(input: ArrangeInput<R>, matched: readonly R[], groupOf: ReadonlyMap<R, SourceGroup<R>>): Map<string, ShownStack<R> & { group: SourceGroup<R> | undefined }> => {
+  const plan = input.stacks
+  const byKey = new Map<string, R[]>()
+  if (plan === undefined) return new Map()
+  for (const row of matched) {
+    const key = plan.keyOf(row)
+    if (key !== null) byKey.set(key, [...byKey.get(key) ?? [], row])
+  }
+  const stacks = new Map<string, ShownStack<R> & { group: SourceGroup<R> | undefined }>()
+  for (const [key, rows] of byKey) {
+    if (rows.length < 2) continue
+    const members = [...rows].sort((a, b) => plan.position(a) - plan.position(b))
+    const lead = members.reduce((best, row) => plan.urgency(row) < plan.urgency(best) ? row : best)
+    const group = groupOf.get(lead)
+    stacks.set(key, {
+      key,
+      members,
+      lead,
+      leadGroup: group?.label ?? '',
+      // stacks start collapsed, and open without a toggle while any filter or the page search is set
+      collapsible: !input.filtered,
+      open: input.filtered || input.openGroups.has(`${input.table}:${key}`),
+      group,
+    })
+  }
+  return stacks
+}
+
+// a group's rows in order, with each shown stack in the place of its first member that is in the stack's own group (the lead's), and the stack's other members taken out of wherever else they would be
+const entriesOf = <R>(rows: readonly R[], plan: StackPlan<R> | undefined, stacks: ReadonlyMap<string, ShownStack<R> & { group: SourceGroup<R> | undefined }>, groupOf: ReadonlyMap<R, SourceGroup<R>>): ShownEntry<R>[] => {
+  const placed = new Set<string>()
+  const entries: ShownEntry<R>[] = []
+  for (const row of rows) {
+    const key = plan?.keyOf(row) ?? null
+    const stack = key === null ? undefined : stacks.get(key)
+    if (stack === undefined) {
+      entries.push({ kind: 'row', row })
+    } else if (!placed.has(stack.key) && groupOf.get(row) === stack.group) {
+      placed.add(stack.key)
+      const { group: _group, ...shown } = stack
+      entries.push({ kind: 'stack', stack: shown })
+    }
+  }
+  return entries
+}
+
+// collapsible groups open, without a toggle, while any filter is set. A stack (stacks.ts) sits in the group of its most urgent member, where that member's group order places its first member there, under the sorted column's order as under attention order; inside it, its members go by position
 export const arrange = <R>(input: ArrangeInput<R>): Arrangement<R> => {
   const all = input.groups.flatMap((group) => group.rows)
+  const matchedRows = all.filter(input.match)
+  const groupOf = new Map<R, SourceGroup<R>>(input.groups.flatMap((group) => group.rows.map((row): [R, SourceGroup<R>] => [row, group])))
+  const stacks = matchedStacks(input, matchedRows, groupOf)
   const order = (rows: R[]): R[] => input.sortValue === null ? rows : [...rows].sort(comparator(input.sortValue, input.dir))
   const source: readonly SourceGroup<R>[] = input.grouped
     ? input.groups
     : [{ key: 'all', label: 'All', sub: '', collapsible: false, rows: input.attention === undefined ? all : [...all].sort(input.attention) }]
-  const groups = source.map((group): ShownGroup<R> => ({
-    key: group.key,
-    label: group.label,
-    sub: group.sub,
-    collapsible: group.collapsible && !input.filtered,
-    open: !group.collapsible || input.filtered || input.openGroups.has(`${input.table}:${group.key}`),
-    rows: order(group.rows.filter(input.match)),
-    ...(input.grouped ? {} : { plain: true }),
-  }))
-  return { groups, total: all.length, matched: all.filter(input.match).length }
+  const groups = source.map((group): ShownGroup<R> => {
+    const entries = entriesOf(order(group.rows.filter(input.match)), input.stacks, stacks, groupOf)
+    return {
+      key: group.key,
+      label: group.label,
+      sub: group.sub,
+      collapsible: group.collapsible && !input.filtered,
+      open: !group.collapsible || input.filtered || input.openGroups.has(`${input.table}:${group.key}`),
+      rows: entries.flatMap((entry) => entry.kind === 'row' ? [entry.row] : entry.stack.members),
+      entries,
+      ...(input.grouped ? {} : { plain: true }),
+    }
+  })
+  return { groups, total: all.length, matched: matchedRows.length }
 }
 
 // attention order for the flat open lists, as the server sorts within a group

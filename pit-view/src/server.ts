@@ -23,7 +23,10 @@ import type { Cache } from './cache.ts'
 import { createClients, keepsSchedule } from './clients.ts'
 import type { ClientState, Clients } from './clients.ts'
 import { readMissingCommands } from './commands.ts'
+import { readRunnerAvailability, runnersUnread, systemRunnerProbe } from './runners.ts'
+import type { RunnerAvailability } from './runners.ts'
 import { sessionFiles } from './sessionfiles.ts'
+import { startSessions } from './sessions.ts'
 import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
@@ -34,9 +37,9 @@ import { createDispatchClient, fileDispatchToken, followDispatch } from './dispa
 import type { Fetch, SocketFactory } from './dispatch.ts'
 import type { ClosedAnswer } from './derive.ts'
 import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
-import { chooseStartModel, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
-import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, SessionFile, Spawn, StartChoice, StartKind } from './launcher.ts'
-import { modelsSaveProblem, modelsView } from './models.ts'
+import { awaitsCheckedPost, childEnv, chooseStartModel, chooseTandemSecondary, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, resolveP3Request, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
+import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, SessionFile, Spawn, SecondaryChoice, StartChoice, StartKind } from './launcher.ts'
+import { modelsSaveProblem, modelsView, resolveModels } from './models.ts'
 import { hermesUnread, keyStatus, openRouterFileName, profileEnvPath, readHermesState, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
 import type { HermesState } from './openrouter.ts'
 import type { OpenRouterStatus } from './openrouter.ts'
@@ -48,18 +51,28 @@ import { createPoller, systemTimers } from './poller.ts'
 import type { Patch, Poller, Timers } from './poller.ts'
 import { listPrReports, readReport, ReportReadError } from './reports.ts'
 import { createReportSweeper, openReportStore } from './reportstore.ts'
-import type { IngestContext, ReportStore } from './reportstore.ts'
+import { readReleaseLog, readRunningRelease, releaseLogName } from './releaselog.ts'
+import type { IngestContext, ReportKind, ReportStore } from './reportstore.ts'
 import type { ReportReadErrorCode } from './reports.ts'
 import { clearCookie, createSignIn, githubEndpoints, loopbackNames, openLoopback, sessionCookieName, stateCookieName } from './signin.ts'
 import type { OAuthEndpoints } from './signin.ts'
 import { createSweepMemory, sweepRequest, sweepView } from './sweeps.ts'
 import type { SweepMemory } from './sweeps.ts'
+import { readCheckedCopy, systemTandemFs } from './tandem.ts'
 import { createTokenStore, tokensFileName } from './tokens.ts'
+import { createUsageMonitor, createUsageStore, systemUsageReaders, unavailableUsageView } from './usage.ts'
+import type { Provider, Reader, UsageMonitor } from './usage.ts'
+import { importInbox, inboxDir } from './inbox.ts'
+import { openIntake } from './intake.ts'
+import type { Intake } from './intake.ts'
+import { intakeHandlers } from './intakeroutes.ts'
+import { decisionHandlers, decisionSettingsOf, openRouterKeyReader, storeDecider } from './decisionlog.ts'
+import { haikuCheck } from './decisioncheck.ts'
+import { openWorkStore } from './workstore.ts'
+import type { WorkStore } from './workstore.ts'
 import type { Run, Session, Sweep } from './cache.ts'
 import { createWork, isStage, prFactOfClosed, prFactOfOpen, WorkError } from './work.ts'
 import type { Work, WorkFilters } from './work.ts'
-import { openWorkStore } from './workstore.ts'
-import type { WorkStore } from './workstore.ts'
 
 export const defaultPort = 4791
 // a named instance's port when PIT_VIEW_PORT is unset; any other name must set it
@@ -82,6 +95,8 @@ export type LaunchDeps = {
   newSessionId: () => string
   // the Claude commands not installed now (src/commands.ts), read at every call; none missing when left out. The real read checks ~/.claude/commands
   missingCommands?: () => MissingCommands
+  // which of Claude Code, Codex, and agy cannot run now and why: not installed, or not signed in (src/runners.ts). Every runner can run when left out, as in the tests' servers. The real read looks on the runs' PATH and asks claude auth status and codex login status
+  runners?: () => Promise<RunnerAvailability>
   // the lookup of an earlier run's session file, given the Hermes profile in effect (src/sessionfiles.ts); none is ever found when left out. The real one reads only names and sizes under ~/.claude, ~/.codex, and the profile's state.db
   sessionFiles?: (hermesProfile: () => string) => (runner: RunRunner, run: Pick<Run, 'id' | 'sessionId' | 'cwd'>) => Promise<SessionFile | null>
   pollMs?: number
@@ -136,10 +151,18 @@ export type ServerOptions = {
   autoReviewLog?: boolean
   // what GET /api names as the version; package.json's when absent
   version?: string
+  // the committed release log whose top entry the header's version label shows; main passes pit-view/release-log.json, and a server started without one shows no label
+  releaseLogPath?: string
   // routes a test adds after the real table, with their handlers, to show the bearer rules on a route no real entry has yet; never set outside tests
   extraRoutes?: readonly ExtraRoute[]
   // how work items reach Dispatch (section 13 of DESIGN.md): fetch for its HTTP API and a WebSocket for its /ws, null for no websocket. When left out, every call to Dispatch fails at once and nothing is followed, so a test never reaches a real one
   dispatch?: { fetch: Fetch, socket: SocketFactory | null }
+  // the usage meters' readers (section 19 of DESIGN.md); main sets the real four, and a server given none reads nothing, so no test runs agy or calls OpenRouter
+  usageReaders?: Partial<Record<Provider, Reader>>
+  // what the decision model's requests go through (section 18 of DESIGN.md); the global fetch when left out, which only a test replaces
+  decisionFetch?: typeof fetch
+  // the claude command the existing Haiku check of end-of-run, build sizing, and PR link decisions runs through (src/decisioncheck.ts); the real claude when left out, which only a test replaces
+  checkRunner?: Runner
 }
 
 // the fetch a server without Dispatch's gets: every call fails as an unreachable Dispatch does
@@ -165,8 +188,12 @@ export type PitServer = {
   reports: ReportStore
   // work items (section 13 of DESIGN.md); null when the work store could not be opened
   work: Work | null
+  // the intake over work.sqlite (section 16 of DESIGN.md); null when the work store could not be opened, which the server logs and its intake routes answer with 503
+  intake: Intake | null
   // the token this start injected into its pages
   token: string
+  // the usage meters (section 18 of DESIGN.md); null when the work store could not be opened
+  usage: UsageMonitor | null
   // closes the streams, fails a running cycle, stops watching runs (which keep going), stops
   // listening and closes the cache
   close: () => Promise<void>
@@ -276,6 +303,12 @@ export const injectToken = (html: string, token: string): string => injectMeta(h
 // a page served through the proxy names who signed in, so it can offer Sign out
 export const signedInMeta = 'pit-view-signed-in'
 
+// the release this start is running, the top entry of the committed release log, for the header's version label
+export const versionMeta = 'pit-view-version'
+
+// that release's key, so the label links to its own card on the release notes page (`#release-<key>`), the second entry of a day included
+export const releaseKeyMeta = 'pit-view-release'
+
 // the sign-in pages are the server's own: no script, no outside request, no token, and no referrer, since the callback's address holds GitHub's code
 const authPage = (res: ServerResponse, status: number, title: string, message: string, { cookies = [], refresh = false, signInLink = true }: { cookies?: string[], refresh?: boolean, signInLink?: boolean } = {}): void => {
   const html = [
@@ -322,12 +355,15 @@ const launchStatus: Readonly<Record<LaunchErrorCode, number>> = {
   fixRunner: 400,
   updateRunner: 400,
   hermesModel: 400,
+  runnerUnavailable: 409,
   agyModel: 400,
   modelRunner: 400,
   notRunning: 409,
   notRereadable: 409,
   rereadRefused: 422,
   tandemPair: 422,
+  tandemPin: 422,
+  notRetryable: 409,
   notJumpable: 422,
   commandMissing: 422,
 }
@@ -352,6 +388,9 @@ const reportStatus: Readonly<Record<ReportReadErrorCode, number>> = {
   notFound: 404,
   tooLarge: 413,
 }
+
+// the kinds GET /api/prs/{number}/reports/latest may be asked for; without one it answers a review or a self-review, never a fix report
+const latestKinds: readonly ReportKind[] = ['review', 'self', 'fix']
 
 const flag = (value: string | null, fallback: boolean): boolean => {
   if (value === null) return fallback
@@ -427,6 +466,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // the one table the server dispatches from (section 17 of DESIGN.md), checked before anything starts: a route that writes to GitHub and takes a token is refused here
   const table: CompiledRoute[] = compileRoutes([...routeTable, ...(options.extraRoutes ?? []).map((route) => route.entry)])
   const version = options.version ?? await packageVersion()
+  // read once a start: a deploy restarts the server, so a running server's release never changes; a log that cannot be read leaves the label off
+  const running = options.releaseLogPath === undefined ? { release: null, problem: null } : await readRunningRelease(options.releaseLogPath)
+  if (running.problem !== null) log(`version label off: ${options.releaseLogPath}: ${running.problem}`)
+  const release = running.release
   const token = options.token ?? randomBytes(32).toString('base64url')
   const keepaliveMs = options.keepaliveMs ?? 30_000
   const publicDir = resolve(options.publicDir)
@@ -444,6 +487,26 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     return hermesNow
   }
   await readHermes()
+  // whether Claude Code, Codex, and agy can run now (src/runners.ts): read at startup, at every start of a slot, at every read of the models, and again in the background once the copy the Agent cells read is older than a minute, so a runner installed or signed in later is offered again without a restart
+  let runnersNow: RunnerAvailability = runnersUnread
+  let runnersReadAt = Number.NEGATIVE_INFINITY
+  let runnersReading = false
+  const readRunners = async (): Promise<RunnerAvailability> => {
+    if (options.launch.runners === undefined) return runnersNow
+    runnersNow = await options.launch.runners()
+    runnersReadAt = clock.now()
+    return runnersNow
+  }
+  const runnersHeld = (): RunnerAvailability => {
+    if (options.launch.runners !== undefined && !runnersReading && clock.now() - runnersReadAt > 60_000) {
+      runnersReading = true
+      void readRunners().catch((error: unknown) => log(`runners: cannot read whether they can run: ${messageOf(error)}`)).finally(() => {
+        runnersReading = false
+      })
+    }
+    return runnersNow
+  }
+  await readRunners().catch((error: unknown) => log(`runners: cannot read whether they can run: ${messageOf(error)}`))
   // bearer tokens: tokens.json beside oauth.json, read through the same guarded open, and only when a request carries a bearer token
   const tokensPath = join(dirname(options.configPath), tokensFileName)
   const tokens = createTokenStore({ path: tokensPath, shown: tildePath(tokensPath, home), log })
@@ -469,21 +532,64 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     server.close()
     throw error
   }
-  // the work store (section 13 of DESIGN.md), beside the cache and never part of it; one that cannot be opened turns work items off with the reason, and the PR pages work as before
+  // the durable work store beside the cache (section 13 of DESIGN.md). A store that cannot be opened (a later version, or not a work store) is logged and left as it is; the PR page works without it, the intake's routes say it is not open, work items are unavailable, and the usage meters are off with that reason
   let workStore: WorkStore | null = null
   let workProblem: string | null = null
+  let intake: Intake | null = null
+  let usage: UsageMonitor | null = null
+  let usageOff = ''
   try {
     workStore = openWorkStore({ stateDir: options.stateDir })
+    intake = openIntake({ db: workStore.db, clock })
   } catch (error) {
-    workProblem = `the work store cannot be opened: ${messageOf(error)}`
-    log(`work: ${workProblem}`)
+    const reason = messageOf(error)
+    workProblem = `the work store cannot be opened: ${reason}`
+    usageOff = workProblem
+    log(`work store: cannot open it: ${reason}`)
+  }
+  // the session scanners (section 14 of DESIGN.md), on the work store beside the cache: a scan now and before a sessions read when the last is stale, local only, no GitHub call
+  const sessions = startSessions({
+    open: () => openWorkStore({ stateDir: options.stateDir }),
+    home,
+    clock,
+    log,
+    config: () => {
+      const { repo, cloneDir } = effective()
+      return { repo, cloneDir }
+    },
+    runs: () => cache.allRuns(),
+    prs: () => {
+      const view = cache.readView(effective().repo)
+      return { defaultBranch: view.defaultBranch, prs: [...view.open.map((row) => ({ number: row.number, headRef: row.pr.headRefName })), ...(view.closed?.result.prs ?? []).map((pr) => ({ number: pr.number, headRef: pr.headRefName }))] }
+    },
+  })
+  // the inbox folder, imported at server start and at the start of every refresh cycle; one pass at a time, and a failure is logged and stops nothing
+  let inboxPass: Promise<void> | null = null
+  const importInboxNow = async (): Promise<void> => {
+    const store = intake
+    if (store === null) return
+    inboxPass ??= importInbox({ dir: inboxDir(options.stateDir), intake: store, log }).then(() => undefined, (error: unknown) => {
+      log(`inbox: cannot read ${tildePath(inboxDir(options.stateDir), home)}: ${messageOf(error)}`)
+    }).finally(() => {
+      inboxPass = null
+    })
+    await inboxPass
   }
   // the log of what the scheduler decided, a table of its own in the cache file
   const autoLog = options.autoReviewLog === false ? null : openAutoReviewLog({ db: cache.db, clock })
   // what reached the notifier, a table of its own in the cache file too
   const notifications = openNotifications({ db: cache.db, clock, timers, log })
+  // the usage meters (section 18 of DESIGN.md), sharing the work store
+  if (workStore !== null) {
+    try {
+      usage = createUsageMonitor({ store: createUsageStore(workStore.db), readers: options.usageReaders ?? {}, clock, timers, log })
+    } catch (error) {
+      usageOff = `the work store cannot be opened: ${messageOf(error)}`
+      log(`usage: ${usageOff}`)
+    }
+  }
   // the stored reports, and their weekly sweep (section 10 of DESIGN.md, Report storage)
-  const reports = openReportStore({ db: cache.db, clock, home, log })
+  const reports = openReportStore({ db: cache.db, clock, home, currentRun: cache.getRun, log })
   const reportSweeper = createReportSweeper({ cache, clock, timeZone: options.timeZone, log })
   // what an ingest knows of a repository's PRs, read from the cache once per ingest: the open rows, the closed search with each PR's closing time, and a PR the cache still holds
   const reportContext = (repo: string): IngestContext => {
@@ -549,6 +655,20 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let queueing: (() => Queueing) | null = null
   // made below from the launchers; a run recovered before then is seen by its first sweep
   let schedulerRef: Scheduler | null = null
+  // Pit View's own post of a review in tandem's checked report (postChecked in src/actions.ts), set once the actions exist: a run that settles before then, in recovery, is posted from the first refresh after them
+  let postChecked: ((id: number) => Promise<unknown>) | null = null
+  // the runs whose settle is storing their report and then posting it: the cycle's retry leaves them to it, so their stored report exists before any post is recorded on it
+  const settling = new Set<number>()
+  // every run of the repository whose checked report still waits for that post, posted now, unawaited: the runs recovery settled, and any whose post never started because the server stopped first. Older runs are tried too, so one a newer run has superseded meanwhile is recorded as not posted rather than left waiting
+  const postWaitingChecked = (repo: string): void => {
+    const posting = postChecked
+    if (posting === null || effective().viewer === '') return
+    for (const runs of cache.runsByPr(repo).values()) {
+      for (const run of runs) {
+        if (!settling.has(run.id) && awaitsCheckedPost(run)) void posting(run.id).catch((error: unknown) => log(`PR #${run.number}: run ${run.id}'s checked report could not be posted: ${messageOf(error)}`))
+      }
+    }
+  }
   // what recovery changed before the scheduler existed, each run and sweep by its newest state: the scheduler logs their outcomes once it does, and does nothing else with them
   const recovered = new Map<string, { kind: 'run' | 'sweep', session: Session }>()
   // made below from the poller, whose finished cycles refresh it
@@ -559,6 +679,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     autoReview: () => schedulerRef?.view() ?? null,
     queueing: () => queueing?.() ?? { review: false, selfReview: false },
     hermes: () => hermesNow,
+    runners: runnersHeld,
     ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     notify: notifier.send,
     gh,
@@ -573,6 +694,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // the start of every refresh cycle, before its first GitHub call: the reports folder is imported (section 10 of DESIGN.md, Report storage); then, only when gh's config named no account, the viewer is asked for at the first cycle, never at startup
     beforeCycle: async () => {
       await importReports()
+      await importInboxNow()
       if (effective().viewer !== '') return
       ghLogin = await fetchViewerLogin(gh)
       poller.identityChanged()
@@ -580,6 +702,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // a finished cycle has read which PRs are open and which closed, so the stored reports' closing times follow it; only then does a weekly sweep that is due run, and only on the repository the cycle refreshed, so a PR that reopened is never swept on a stale closing time. This is the one place the sweep runs
     afterCycle: (finished, removed) => {
       syncReportStates(finished.repo, removed)
+      postWaitingChecked(finished.repo)
       reportSweeper.check(finished.repo)
       // Dispatch is read again and the linked PRs follow the cycle; a failure is recorded on the work items and never reaches the cycle
       void work?.refresh()
@@ -608,6 +731,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         }
       },
       runsFor: (repo, number) => cache.runsFor(repo, number),
+      runById: (id) => cache.getRun(id),
     })
   }
   const updates = createUpdateWatch((repo, number) => poller.refreshPrAfterWrite(repo, number), log)
@@ -617,6 +741,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const posts = createPostGuard(() => schedulerRef?.released())
   // Pit View's OpenRouter key: a file of its own beside config.json, never read into the config (section 8 of DESIGN.md, The OpenRouter key)
   const openRouterKeyFile = join(dirname(options.configPath), openRouterFileName)
+  // the decision model's gate (section 18 of DESIGN.md), as the settings stand at each call: the launchers ask it at a run's end, and POST /api/decisions/{point} asks it for a caller
+  const readKey = openRouterKeyReader(openRouterKeyFile)
+  const decider = storeDecider({ settings: () => decisionSettingsOf(effective()), keyFile: openRouterKeyFile, db: () => workStore?.db ?? null, fetch: options.decisionFetch ?? fetch, clock, log })
+  const decisionCheck = haikuCheck(options.checkRunner ?? commandRunner('claude'), readKey)
   const launcher = createLauncher({
     cache,
     posts,
@@ -633,6 +761,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     stateDir: options.stateDir,
     env: options.launch.env,
     openRouterKeyFile,
+    decide: decider,
+    decisionCheck,
     ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     ...(options.launch.sessionFiles === undefined ? {} : { sessionFile: options.launch.sessionFiles(() => effective().agent.hermesProfile ?? defaultHermesProfile) }),
     hermes: readHermes,
@@ -649,7 +779,14 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     },
     // a run's end, recovery's included: its result.json and the report it names become stored reports
     onSettled: async (run) => {
-      await reports.ingestRun(run, reportContext(run.repo))
+      settling.add(run.id)
+      try {
+        await reports.ingestRun(run, reportContext(run.repo))
+        // a review in tandem whose conductor handed its checked report on is posted by Pit View itself, now that its report is stored
+        if (postChecked !== null && effective().viewer !== '' && awaitsCheckedPost(run)) await postChecked(run.id)
+      } finally {
+        settling.delete(run.id)
+      }
     },
     line,
     log,
@@ -682,6 +819,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     stateDir: options.stateDir,
     env: options.launch.env,
     openRouterKeyFile,
+    decide: decider,
+    decisionCheck,
     ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     newSessionId: options.launch.newSessionId,
     onWatch: (sweep) => sweeps.set(sweep),
@@ -711,6 +850,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // at server start, before anything reads the stored reports: the folder is imported and the closing times follow the cache; local only, no GitHub call. No sweep runs here: the cached states may be stale, so a sweep the server was not running for waits for the first finished cycle
   await importReports()
+  await importInboxNow()
   try {
     syncReportStates(effective().repo, [])
   } catch (error) {
@@ -860,6 +1000,16 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (confirmed !== undefined && confirmed.toLowerCase() !== viewer.toLowerCase()) throw new HttpError(409, `the viewer is now ${viewer}, not ${confirmed}; the confirmation was for ${confirmed}, so nothing was started`)
   }
 
+  // the second reviewer a review in tandem's start picked, as its confirmation showed it: a runner and a registry id, and nothing else; null when the start sends none, which keeps the review pair's secondary. Whether the id is a registry entry of that runner is the launcher's check (chooseTandemSecondary)
+  const secondaryOf = (value: unknown): { runner: RunRunner, model: string } | null => {
+    if (value === undefined) return null
+    const shape = 'secondary must be { "runner": "claude" | "codex" | "hermes" | "agy", "model": "<a registry id of that runner>" }'
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new HttpError(400, shape)
+    const { runner, model, ...rest } = value as Record<string, unknown>
+    if (Object.keys(rest).length > 0 || !askableRunners.includes(runner as RunRunner) || typeof model !== 'string' || model === '') throw new HttpError(400, shape)
+    return { runner: runner as RunRunner, model }
+  }
+
   // the relevancy check's prompt a Fix session start hands over, as the confirmation showed it: the check's run and the text, and nothing else; null when the start sends none
   const fixPromptOf = (value: unknown): { runId: number, text: string } | null => {
     if (value === undefined) return null
@@ -873,29 +1023,35 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // a start from the drawer (section 8 of DESIGN.md): the row's default run, the same review in tandem, a review of its stack, or a relevancy check or a fix session on the viewer's own PR, with the configured runner or the one asked for
   const startRun = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
     const number = prNumber(raw)
-    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "standingInstructions": "the standing instructions the confirmation showed", "extraInstructions": "special instructions", "jump": true | false, "freshSession": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" } }'
+    const usage = 'send { "kind": "default" | "tandem" | "stack" | "relevancy" | "fix" | "fixCi", "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login", "checkComments": true | false, "standingInstructions": "the standing instructions the confirmation showed", "extraInstructions": "special instructions", "jump": true | false, "freshSession": true | false, "fixPrompt": { "runId": 12, "text": "the relevancy check\'s prompt" }, "retryOf": 12, "secondary": { "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner" } }'
     const length = Number(req.headers['content-length'] ?? 0)
     const body = length > 0 || req.headers['transfer-encoding'] !== undefined ? await readJson(req) : {}
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, usage)
-    const { runner: asked, model: askedModel, kind: askedKind, repo: confirmedRepo, viewer: confirmed, checkComments, standingInstructions: standingSent, extraInstructions: box, jump, freshSession, fixPrompt, ...rest } = body as Record<string, unknown>
+    const { runner: asked, model: askedModel, kind: askedKind, repo: confirmedRepo, viewer: confirmed, checkComments, standingInstructions: standingSent, extraInstructions: box, jump, freshSession, fixPrompt, retryOf, secondary: secondarySent, ...rest } = body as Record<string, unknown>
     if (Object.keys(rest).length > 0) throw new HttpError(400, `unknown field ${Object.keys(rest)[0]}; ${usage}`)
     // the page always names the repository its confirmation showed; a start that does not is from an older page and is refused rather than guessed at
     if (typeof confirmedRepo !== 'string') throw new HttpError(400, `repo is required and must be a string; ${usage}`)
     if (confirmed !== undefined && typeof confirmed !== 'string') throw new HttpError(400, 'viewer must be a string')
     if (asked !== undefined && !askableRunners.includes(asked as RunRunner)) throw new HttpError(400, 'runner must be claude, codex, hermes, or agy')
     if (askedModel !== undefined && typeof askedModel !== 'string') throw new HttpError(400, 'model must be a registry id, a string')
-    if (askedKind !== undefined && !startKinds.includes(askedKind as StartKind)) throw new HttpError(400, 'kind must be default, tandem, stack, relevancy, or fix')
+    if (askedKind !== undefined && !startKinds.includes(askedKind as StartKind)) throw new HttpError(400, 'kind must be default, tandem, stack, relevancy, fix, or fixCi')
     if (checkComments !== undefined && typeof checkComments !== 'boolean') throw new HttpError(400, 'checkComments must be true or false')
     if (jump !== undefined && typeof jump !== 'boolean') throw new HttpError(400, 'jump must be true or false')
+    // Retry on a degraded review in tandem's failed reviewer names the run it retries, and is a review in tandem
+    if (retryOf !== undefined && (!Number.isInteger(retryOf) || (retryOf as number) < 1)) throw new HttpError(400, 'retryOf must be the id of the degraded review in tandem to retry')
+    if (retryOf !== undefined && askedKind !== undefined && askedKind !== 'tandem') throw new HttpError(400, 'retryOf is taken only by a review in tandem')
     if (freshSession !== undefined && typeof freshSession !== 'boolean') throw new HttpError(400, 'freshSession must be true or false')
+    // the second reviewer a review in tandem's confirmation picked for this run; a Retry keeps the reviewers of the run it retries, so it takes none
+    const secondaryAsked = secondaryOf(secondarySent)
+    if (secondaryAsked !== null && askedKind !== undefined && askedKind !== 'tandem') throw new HttpError(400, 'secondary is taken only by a review in tandem')
+    if (secondaryAsked !== null && retryOf !== undefined) throw new HttpError(400, 'secondary is not taken by a Retry, which runs the missing reviewer on the model it first ran on')
     if (standingSent !== undefined && typeof standingSent !== 'string') throw new HttpError(400, 'standingInstructions must be a string')
     if (box !== undefined && typeof box !== 'string') throw new HttpError(400, 'extraInstructions must be a string')
     const boxProblem = box === undefined ? null : extraInstructionsProblem(box as string)
     if (boxProblem !== null) throw new HttpError(400, `extraInstructions ${boxProblem}`)
     const handed = fixPromptOf(fixPrompt)
-    // a tandem primary launches its secondary in the background, which only Claude can do
-    if (askedKind === 'tandem' && (asked === 'codex' || isRegistryRunner(asked))) throw new HttpError(400, 'Review in tandem runs with Claude only; send runner claude or leave it out')
     if (askedKind === 'fix' && (asked === 'codex' || isRegistryRunner(asked))) throw new HttpError(400, 'Fix session runs with Claude only; send runner claude or leave it out')
+    if (askedKind === 'fixCi' && (asked === 'codex' || isRegistryRunner(asked))) throw new HttpError(400, 'Fix CI runs with Claude only; send runner claude or leave it out')
     const config = effective()
     // the repository the viewer confirmed must still be the one in effect: a run posts or pushes on GitHub, and a PR number means another PR in another repository
     if (confirmedRepo !== config.repo) throw new HttpError(409, `the repository is now ${config.repo}, not ${confirmedRepo}; the confirmation was for ${confirmedRepo}, so nothing was started`)
@@ -907,9 +1063,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const stack = markedStack(row.pr)
     // a Fix session's offer reads the PR's runs, the latest finished self-review among them
     const runs = cache.runsFor(config.repo, number)
-    // a start that names no kind is the first one offered, the tandem review, except that a runner that cannot run a tandem takes the plain review
+    // a start that names no kind is the first one offered, the tandem review, on whatever runner it names
     const offered = startOptions(row.pr, config, stack, false, null, runs)
-    const kind = (askedKind ?? (asked === 'codex' || isRegistryRunner(asked) ? 'default' : offered[0]?.kind ?? 'default')) as StartKind
+    const kind = (askedKind ?? offered[0]?.kind ?? 'default') as StartKind
     const refusal = notOffered(kind, row.pr, config, stack, runs)
     if (refusal !== null) throw new HttpError(422, refusal)
     const option = offered.find((candidate) => candidate.kind === kind)
@@ -939,22 +1095,42 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const extra = current !== null
       ? { text: current.text, source: 'relevancy' as const }
       : option.extraInstructions === undefined ? null : reviewInstructions(standing, (box as string | undefined) ?? '')
-    // a start that reads a slot takes its model from a per-run override, the slot, or the fallback in the agent settings, decided now against the profile's .env as it is now; a review in tandem chooses its primary that way, on Claude, and records the secondary its primary will start. Every other start keeps the agent settings and names a model only for hermes, as before
+    // a start that reads a slot takes its model from a per-run override, the slot, or the fallback in the agent settings, decided now against the profile's .env as it is now; a review in tandem chooses its primary that way, on any runner, and its secondary from the pick its confirmation sent, or the review pair's secondary without one. Every other start keeps the agent settings and names a model only for hermes, as before
     const slot = slotOfStart(option.command)
     const tandem = isTandemRun(args)
     let choice: StartChoice | null = null
+    let secondary: SecondaryChoice | null = null
     if (slot !== null) {
       const hermes = await readHermes()
+      const available = await readRunners().catch(() => runnersNow)
+      // a non-tandem review-pr start without freshSession resumes its earlier session on that session's runner, so check that runner's availability rather than the confirmation's non-resumed runner
+      const resumed = !tandem && freshSession !== true
+        ? startOptions(row.pr, config, stack, false, null, runs, false, hermes).find((candidate) => candidate.kind === kind)?.resumable
+        : undefined
       try {
-        choice = chooseStartModel(config, slot, { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, hermes, tandem)
+        if (resumed !== undefined) {
+          const blocked = available[resumed.runner]
+          if (blocked !== undefined) throw new LaunchError('runnerUnavailable', `${blocked}. Nothing was started`)
+        }
+        choice = chooseStartModel(config, slot, { ...(asked === undefined ? {} : { runner: asked as RunRunner }), ...(askedModel === undefined ? {} : { model: askedModel as string }) }, hermes, resumed !== undefined ? undefined : available)
+        if (tandem) {
+          secondary = secondaryAsked === null ? tandemSecondaryOf(config) : chooseTandemSecondary(config, secondaryAsked, hermes, available)
+          if (secondaryAsked === null) {
+            const blocked = available[secondary.runner]
+            if (blocked !== undefined) throw new LaunchError('runnerUnavailable', `${blocked}. Nothing was started`)
+            if (secondary.runner === 'hermes' && !hermes.available) throw new LaunchError('hermesModel', `${hermes.reason ?? 'Hermes is unavailable'}. Nothing was started`)
+          }
+        }
       } catch (error) {
         launchFailure(error)
       }
     }
-    // a tandem or fix start without a runner is Claude's, whatever the configured default is
-    const runner = choice?.runner ?? asked as RunRunner | undefined ?? (kind === 'tandem' || kind === 'fix' ? 'claude' : undefined)
-    // a slot start names its hermes or agy model by registry id, as every hermes or agy start does, and passes a Claude or Codex model through its choice
-    const model = choice === null ? askedModel as string | undefined : isRegistryRunner(choice.runner) ? choice.id ?? undefined : undefined
+    if (secondaryAsked !== null && secondary === null) throw new HttpError(422, `A secondary reviewer is picked only on a review in tandem, and this start of #${number} is not one`)
+    // a fix or CI fix start without a runner is Claude's, whatever the configured default is. A review in tandem's row runs on its consolidator's runner, so its resume command opens the consolidator's session, and its choice carries the first reviewer's runner
+    const consolidator = tandem ? resolveModels(config.models).slots.consolidator : null
+    const runner = consolidator?.runner ?? choice?.runner ?? asked as RunRunner | undefined ?? (kind === 'fix' || kind === 'fixCi' ? 'claude' : undefined)
+    // a slot start names its hermes or agy model by registry id, as every hermes or agy start does, and passes a Claude or Codex model through its choice; a review in tandem names every model in its choice and its slots
+    const model = tandem ? undefined : choice === null ? askedModel as string | undefined : isRegistryRunner(choice.runner) ? choice.id ?? undefined : undefined
     try {
       const run = await launcher.start(withExtraInstructions({
         repo: config.repo,
@@ -964,7 +1140,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         label: option.label,
         ...(runner === undefined ? {} : { runner }),
         ...(model === undefined ? {} : { model }),
-        ...(choice === null ? {} : { choice: { source: choice.source, notice: choice.notice, id: choice.id, provider: choice.provider, model: choice.model, ...(tandem ? { secondary: tandemSecondaryOf(config) } : {}) } }),
+        ...(choice === null ? {} : { choice: { source: choice.source, notice: choice.notice, id: choice.id, provider: choice.provider, model: choice.model, ...(secondary === null ? {} : { secondary, runner: choice.runner }) } }),
+        // the commit every reviewer of a review in tandem pins: the PR's head as Pit View last fetched it
+        ...(tandem ? { head: row.pr.headRefOid } : {}),
+        ...(tandem && retryOf !== undefined ? { retryOf: retryOf as number } : {}),
         // the launcher reads its own answer again as it decides the start, so a jump whose start would no longer wait is the ordinary start, and one on a Fix session is refused
         ...(jump === true ? { jump: true } : {}),
         // the owner's choice to start fresh, which the launcher reads as it plans the session; a review-pr start without it resumes the PR's latest review session when it can
@@ -993,13 +1172,20 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     config: effective,
     refreshPr: (repo, number) => poller.refreshPrAfterWrite(repo, number),
     startUpdate: async (repo, number, headSha, action) => runView(await launcher.start(updateRequest(repo, number, headSha, action))),
+    startResolveP3: async (repo, number, headSha, base, branch, requests) => runView(await launcher.start(resolveP3Request(repo, number, headSha, base, branch, requests))),
     reportsFolder: () => expandHome(effective().reportsDir, home),
     tempFolder: tmpdir(),
+    tandemFacts: (run) => reports.runGateFacts(run),
+    checkedCopy: (run) => readCheckedCopy(systemTandemFs, resolve(expandHome(run.dir, home))),
     markPost: (id, posting) => launcher.markPost(id, posting),
-    recordPost: (id, posted) => {
-      const run = launcher.recordPost(id, posted)
+    recordPost: (id, posted, ci) => {
+      const run = launcher.recordPost(id, posted, ci)
       recordStoredPost(() => reports.recordRunPost(id, posted))
       return runView(run)
+    },
+    recordNotPosted: (id, reason, note, ci) => {
+      launcher.recordNotPosted(id, reason, note, ci)
+      recordStoredPost(() => reports.recordRunNotPosted(id, reason))
     },
     // the mark goes into memory too, unannounced as a run's is, so the sweep's next view shows a post that may have landed
     markSweepPost: (id, number, posting) => {
@@ -1015,6 +1201,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     },
     log,
   })
+  postChecked = (id) => actions.postChecked(id)
 
   // a direct action on the viewer's own PR (section 9 of DESIGN.md); answers once gh has finished, while the PR's refresh runs on and its row arrives as a patch
   const prAction = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
@@ -1034,6 +1221,42 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   const listReportsFor = async (res: ServerResponse, raw: string): Promise<void> => {
     json(res, 200, await listPrReports(reportsFolder(), prNumber(raw)))
+  }
+
+  // a PR's latest stored report, for an agent that fixes its findings (section 3 of DESIGN.md, HTTP API): the PR's files in the reports folder are imported first, the same import a refresh cycle makes, so a report written a moment ago is found; when that import fails or is not whole (a folder that cannot be listed, a file of the PR that cannot be read or is too large), the answer is the table's, and importProblem says why. Nothing else is written, and GitHub is never asked
+  const serveLatestReport = async (res: ServerResponse, url: URL, raw: string): Promise<void> => {
+    const number = prNumber(raw)
+    const asked = url.searchParams.getAll('kind')
+    if (asked.length > 1 || (asked.length === 1 && !latestKinds.includes(asked[0] as ReportKind))) throw new HttpError(400, 'kind must be review, self, or fix, given once')
+    const kinds: readonly ReportKind[] = asked.length === 1 ? [asked[0] as ReportKind] : ['review', 'self']
+    const { repo } = effective()
+    let importProblem: string | null = null
+    try {
+      const { problems } = await reports.importPr(reportContext(repo), number)
+      if (problems.length > 0) importProblem = problems.join('; ')
+    } catch (error) {
+      importProblem = messageOf(error)
+    }
+    if (importProblem !== null) log(`reports: the import of PR #${number}'s files from ${effective().reportsDir} was not whole: ${importProblem}`)
+    const report = reports.latest(repo, number, kinds)
+    if (report === null) throw new HttpError(404, `PR #${number} has no stored ${kinds.map((kind) => kind === 'self' ? 'self-review' : kind).join(' or ')} report${importProblem === null ? '' : `; the reports folder could not be imported first: ${importProblem}`}`)
+    const head = cache.readPr(repo, number)?.headOid ?? null
+    const reviewed = report.reviewedOid?.toLowerCase() ?? null
+    json(res, 200, {
+      id: report.id,
+      repo: report.repo,
+      prNumber: report.prNumber,
+      kind: report.kind,
+      verdict: report.verdict,
+      reviewedCommit: report.reviewedOid,
+      isCurrentHead: head === null || reviewed === null || reviewed === '' ? null : head.toLowerCase().startsWith(reviewed),
+      createdAt: report.createdAt,
+      posted: report.postedForm === null ? null : { form: report.postedForm, url: report.postedUrl, at: report.postedAt },
+      notPostedReason: report.notPostedReason,
+      findings: report.findings,
+      body: report.body,
+      importProblem,
+    })
   }
 
   // what the cache last held of one PR, for the read-only drawer on a Closed row: a read of the cache alone, which asks GitHub nothing. null when the cache holds nothing of it. The cached default branch lets the merge state read the PR's base as its open row did
@@ -1342,7 +1565,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     let body: Buffer | string
     if (extension === '.html') {
       // through the proxy a page is served only to a session, so the token reaches signed-in pages alone
-      const page = injectToken(await readFile(file, 'utf8'), token)
+      const tokened = injectToken(await readFile(file, 'utf8'), token)
+      const page = release === null ? tokened : injectMeta(injectMeta(tokened, versionMeta, release.version), releaseKeyMeta, String(release.key))
       body = signedIn === null ? page : injectMeta(page, signedInMeta, signedIn)
     } else if (extension === '.ts') {
       const hit = stripped.get(file)
@@ -1413,6 +1637,20 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     json(res, 200, found)
   }
 
+  // a session key as the path carries it, which may escape its colon; a malformed escape names no session
+  const decodedKey = (raw: string): string => {
+    try {
+      return decodeURIComponent(raw)
+    } catch {
+      return ''
+    }
+  }
+  // a sessions read, or 503 naming why the work store cannot answer
+  const sessionsAnswer = async <T>(read: () => Promise<T>): Promise<T> => {
+    if (sessions.problem !== null) throw new HttpError(503, sessions.problem)
+    return read()
+  }
+
   // every route's handler, registered by the id of its entry in the table (src/api.ts); the types make an entry without a handler, or a handler without an entry, an error
   const handlers: Record<RouteId, Handler> = {
     frontDoor: (_req, res) => json(res, 200, frontDoor(version)),
@@ -1425,8 +1663,16 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     prRefresh: (req, res, _url, match) => refreshPr(req, res, match[1] ?? ''),
     prAction: (req, res, _url, match) => prAction(req, res, match[1] ?? ''),
     runStart: (req, res, _url, match) => startRun(req, res, match[1] ?? ''),
-    runList: (_req, res, _url, match) => json(res, 200, cache.runsFor(effective().repo, prNumber(match[1] ?? '')).map(runView)),
+    // a review in tandem's run carries its consolidation record, so the drawer can show it
+    runList: async (_req, res, _url, match) => json(res, 200, await Promise.all(cache.runsFor(effective().repo, prNumber(match[1] ?? '')).map(async (run) => {
+      const record = await reports.runConsolidation(run)
+      return record === null ? runView(run) : { ...runView(run), consolidation: record }
+    }))),
     reportList: (_req, res, _url, match) => listReportsFor(res, match[1] ?? ''),
+    reportLatest: (_req, res, url, match) => serveLatestReport(res, url, match[1] ?? ''),
+    // the short path a person can type, the same handler, so nothing can differ between the two
+    reportLatestAlias: (_req, res, url, match) => serveLatestReport(res, url, match[1] ?? ''),
+    reportLatestShort: (_req, res, url, match) => serveLatestReport(res, url, match[1] ?? ''),
     prLast: (_req, res, _url, match) => serveLast(res, match[1] ?? ''),
     closed: (_req, res, url) => serveClosed(res, url),
     report: (_req, res, _url, match) => serveReport(res, match[1] ?? ''),
@@ -1447,14 +1693,31 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     notifications: (_req, res) => json(res, 200, { repo: effective().repo, days: notificationDays, lastId: notifications.lastId(), entries: notifications.list(effective().repo) }),
     runNow: (req, res) => runNow(req, res),
     // the effective model registry and slots, read-only, for the Settings page (section 1 of DESIGN.md, Configuration)
+    sessions: async (_req, res) => json(res, 200, await sessionsAnswer(() => sessions.list(effective().repo))),
+    session: async (_req, res, _url, match) => {
+      const found = await sessionsAnswer(() => sessions.get(effective().repo, decodedKey(match[1] ?? '')))
+      if (found === null) throw new HttpError(404, 'no such session')
+      json(res, 200, found)
+    },
     models: async (_req, res) => {
       const hermes = await readHermes()
+      await readRunners().catch(() => runnersNow)
       json(res, 200, { ...modelsView(effective().models), hermes, starts: slotStartsView(effective(), hermes) })
     },
     instance: async (_req, res) => json(res, 200, { name: options.instance ?? '', configPath: tildePath(options.configPath, home), pid: process.pid, loginAgent: { installed: await options.launch.fs.exists(loginAgentFile(home)) } }),
     openRouterKey: async (_req, res) => {
       await readHermes()
       json(res, 200, await keyView())
+    },
+    usage: (_req, res) => json(res, 200, usage?.view() ?? unavailableUsageView(usageOff, clock.now())),
+    // the release notes page's data: the committed log as it is on disk now, the release this start
+    // is running (marked on the page), and the board's address for the task links when the config
+    // carries one; a read, no token
+    releaseNotes: async (_req, res) => {
+      const { log: notes, problem } = options.releaseLogPath === undefined
+        ? { log: null, problem: 'this server was started without a release log' }
+        : await readReleaseLog(options.releaseLogPath)
+      json(res, 200, { running: running.release, dispatchUrl: effective().dispatchUrl ?? null, entries: notes?.entries ?? [], problem })
     },
     configRead: (_req, res) => json(res, 200, stored),
     configSave: (req, res) => putConfig(req, res),
@@ -1487,6 +1750,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     signIn: (req, res) => startSignIn(req, res),
     signInCallback: (req, res, url) => finishSignIn(req, res, url),
     signOut: (req, res) => signOut(req, res),
+    ...intakeHandlers({ intake: () => intake, readJson, json }),
+    ...decisionHandlers({ db: () => workStore?.db ?? null, settings: () => decisionSettingsOf(effective()), decider, check: decisionCheck, readKey, readJson, json }),
   }
   const extraHandlers = new Map((options.extraRoutes ?? []).map((route) => [route.entry.id, route.handle]))
   const handlerOf = (entry: RouteEntry): Handler => (handlers as Record<string, Handler>)[entry.id] ?? extraHandlers.get(entry.id) ?? (() => {
@@ -1589,11 +1854,11 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     await dispatchTo(req, res, url, matching, method, bearer, signedIn)
   }
 
-  // the entry of the request's method among those whose path matched, admitted and handled; 405 with the methods there are
+  // the entry of the request's method among those whose path matched, admitted and handled; 405 with the methods there are. A route of its own outside /api (GET /pr/{number}) is matched by the static fallback's pattern too, and is the one taken, whatever the table's order
   const dispatchTo = async (req: IncomingMessage, res: ServerResponse, url: URL, matching: readonly CompiledRoute[], method: string, bearer: string | null, signedIn: string | null): Promise<void> => {
-    const entry = matching.find((candidate) => candidate.method === method)
+    const entry = matching.find((candidate) => candidate.method === method && candidate.match !== 'fallback') ?? matching.find((candidate) => candidate.method === method)
     if (entry === undefined) {
-      res.setHeader('Allow', matching.map((candidate) => candidate.method).join(', '))
+      res.setHeader('Allow', [...new Set(matching.map((candidate) => candidate.method))].join(', '))
       throw new HttpError(405, 'method not allowed')
     }
     const actor = await admit(req, res, entry, bearer)
@@ -1627,12 +1892,16 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     })
     await engines
     await work?.close()
-    workStore?.close()
+    await sessions.close()
+    usage?.stop()
     notifications.close()
     cache.close()
+    // an inbox pass a cycle began finishes its file before the store closes under it
+    await inboxPass
+    workStore?.close()
   }
 
-  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, work, token, close }
+  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, work, intake, token, usage, close }
 }
 
 export type Runtime = { instance: string, port: number, configPath: string, cachePath: string, stateDir: string }
@@ -1674,6 +1943,7 @@ export const main = async (): Promise<void> => {
       cachePath: runtime.cachePath,
       stateDir: runtime.stateDir,
       publicDir: fileURLToPath(new URL('../public', import.meta.url)),
+      releaseLogPath: fileURLToPath(new URL(`../${releaseLogName}`, import.meta.url)),
       launch: {
         spawn: systemSpawn,
         fs: systemFs,
@@ -1684,6 +1954,8 @@ export const main = async (): Promise<void> => {
         env: process.env,
         newSessionId: randomUUID,
         missingCommands: () => readMissingCommands(home, isRegularFile),
+        // the same PATH and HOME a run is started with
+        runners: () => readRunnerAvailability(systemRunnerProbe(childEnv(process.env, home, 'review-pr'))),
         sessionFiles: (hermesProfile) => sessionFiles(home, hermesProfile),
       },
       deliver: systemDeliver(process.platform, systemExec),
@@ -1697,6 +1969,15 @@ export const main = async (): Promise<void> => {
           }
         },
       },
+      usageReaders: systemUsageReaders({
+        home,
+        stateDir: runtime.stateDir,
+        openRouterKeyFile: join(dirname(runtime.configPath), openRouterFileName),
+        shownKeyFile: tildePath(join(dirname(runtime.configPath), openRouterFileName), home),
+        agy: commandRunner('agy'),
+        fetch: (url, init) => fetch(url, init),
+        clock: { now: () => Date.now() },
+      }),
       log,
     })
   } catch (error) {
