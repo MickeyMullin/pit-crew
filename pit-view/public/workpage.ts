@@ -1,7 +1,7 @@
 // public/workpage.ts
 // the Work tab and a work item's page (work.html, served at /work and /work/<id>; section 13 of DESIGN.md, The pages). The address says which: /work lists the work items and the unlinked PRs, /work/<id> shows one item. The list is read at load, after every change made here, and every 30 seconds while the page is in view; an item's Dispatch task is read at load and after a change to its checklist. A PR on an item's page opens the PR page's own drawer, fed by GET /api/view, which is read at load and again every 10 seconds while the drawer is open
 import type { View } from '../src/poller.ts'
-import type { WorkItemDetail, WorkList } from '../src/work.ts'
+import type { WorkItemDetail, WorkList, WorkTask } from '../src/work.ts'
 import { byId, h } from './dom.ts'
 import { createDrawer } from './drawer.ts'
 import { closeOnOutsidePress, escapeApplies } from './drawerview.ts'
@@ -9,6 +9,7 @@ import { parseTimeFormat, setTimeFormat } from './format.ts'
 import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
 import { drawNav } from './nav.ts'
 import { createReportPanel } from './reportpanel.ts'
+import { createChecklistChanges } from './serial.ts'
 import { getJson, readToken } from './runapi.ts'
 import { findClosedRow, findOpenRow } from './state.ts'
 import { mountStickyHeader } from './sticky.ts'
@@ -40,7 +41,20 @@ let item: WorkItemDetail | null = null
 let itemError = ''
 let task: TaskState = { state: 'loading' }
 let attachError = ''
-const busyItems = new Set<number>()
+// checklist changes, one at a time (public/serial.ts); the item page reads its busy items from here
+const checklist = createChecklistChanges<WorkTask>({
+  send: async (itemId, checked) => {
+    if (route.kind !== 'item') return { ok: false, error: 'not a work item page' }
+    const answer = await checkItem(token, route.id, itemId, checked)
+    return answer.ok ? { ok: true, value: answer.value } : { ok: false, error: failText(answer) }
+  },
+  show: (value) => {
+    task = { state: 'ok', task: value }
+  },
+  fail: (error) => say(`The checklist could not be changed: ${error}`),
+  drawn: () => draw(),
+})
+const busyItems = checklist.busy
 let view: View | null = null
 
 const popover = createWorkPopover(document)
@@ -216,15 +230,7 @@ main.addEventListener('change', (event) => {
   }
   const itemId = Number((target as HTMLInputElement).dataset.checkItem)
   if (route.kind !== 'item' || !Number.isSafeInteger(itemId) || itemId < 1) return
-  const checked = (target as HTMLInputElement).checked
-  busyItems.add(itemId)
-  draw()
-  void checkItem(token, route.id, itemId, checked).then((answer) => {
-    busyItems.delete(itemId)
-    if (answer.ok) task = { state: 'ok', task: answer.value }
-    else say(`The checklist could not be changed: ${failText(answer)}`)
-    draw()
-  })
+  void checklist.change(itemId, (target as HTMLInputElement).checked)
 })
 
 main.addEventListener('input', (event) => {

@@ -26,6 +26,12 @@ export type WorkFormOptions = {
   // the PR is on a work item now: the panel closes and the page reads the list again
   done: (id: number, what: string) => void
   cancel: () => void
+  // the item an earlier Create made for this PR whose attach failed, so the form opens on retrying that attach
+  made?: number | null
+  // a Create made the item and the attach failed: the caller keeps the id for the next time the panel opens
+  onMade?: (id: number) => void
+  // a request is on its way (true) or has ended (false)
+  onBusy?: (on: boolean) => void
 }
 
 let formCount = 0
@@ -40,7 +46,7 @@ export const workForm = (options: WorkFormOptions): HTMLElement => {
   let mode = options.mode
   let busy = false
   // the work item Create made when attaching the PR to it then failed: a retry attaches to this one rather than making a second Dispatch task
-  let made: number | null = null
+  let made: number | null = options.made ?? null
 
   const fail = (text: string): void => {
     status.textContent = text
@@ -49,6 +55,7 @@ export const workForm = (options: WorkFormOptions): HTMLElement => {
 
   const setBusy = (on: boolean): void => {
     busy = on
+    options.onBusy?.(on)
     for (const control of root.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>('button, input, select')) control.disabled = on
   }
 
@@ -112,6 +119,7 @@ export const workForm = (options: WorkFormOptions): HTMLElement => {
         if (answer.ok) return options.done(answer.id, `Created work item #${answer.id} with #${pr.number}`)
         if (answer.made !== null) {
           made = answer.made
+          options.onMade?.(answer.made)
           draw()
         }
         fail(answer.error)
@@ -164,14 +172,17 @@ export const workForm = (options: WorkFormOptions): HTMLElement => {
   return root
 }
 
-// the panel itself: one at a time, placed under the control that opened it, closed by Cancel, Escape, a press outside it, or a success
-export type WorkPopover = { open: (anchor: HTMLElement, options: Omit<WorkFormOptions, 'cancel'>) => void, close: () => void, isOpen: () => boolean }
+// the panel itself: one at a time, placed under the control that opened it, closed by Cancel, Escape, a press outside it, or a success. While a request is on its way nothing closes it, so what the request ends with is always seen; and an item a Create made whose attach failed is kept by PR, so the panel opened again for that PR offers only the attach to it, never a second task
+export type WorkPopover = { open: (anchor: HTMLElement, options: Omit<WorkFormOptions, 'cancel' | 'made' | 'onMade' | 'onBusy'>) => void, close: () => void, isOpen: () => boolean, busy: () => boolean }
 
 export const createWorkPopover = (doc: Document): WorkPopover => {
   let panel: HTMLElement | null = null
   let opener: HTMLElement | null = null
-  const close = (): void => {
-    if (panel === null) return
+  let busy = false
+  const madeFor = new Map<number, number>()
+  const close = (force = false): void => {
+    if (panel === null || (busy && !force)) return
+    busy = false
     panel.remove()
     panel = null
     opener?.focus()
@@ -191,13 +202,25 @@ export const createWorkPopover = (doc: Document): WorkPopover => {
   })
   return {
     open: (anchor, options) => {
+      if (busy) return
       close()
       opener = anchor
-      panel = h('div', { class: 'work-popover', role: 'dialog', 'aria-label': `Work item for #${options.pr.number}` },
-        workForm({ ...options, cancel: close, done: (id, what) => {
-          close()
-          options.done(id, what)
-        } }))
+      const number = options.pr.number
+      panel = h('div', { class: 'work-popover', role: 'dialog', 'aria-label': `Work item for #${number}` },
+        workForm({
+          ...options,
+          made: madeFor.get(number) ?? null,
+          onMade: (id) => madeFor.set(number, id),
+          onBusy: (on) => {
+            busy = on
+          },
+          cancel: () => close(),
+          done: (id, what) => {
+            madeFor.delete(number)
+            close(true)
+            options.done(id, what)
+          },
+        }))
       const rect = anchor.getBoundingClientRect()
       const top = (rect.bottom ?? rect.top ?? 0) + (doc.defaultView?.scrollY ?? 0) + 4
       const left = Math.max(8, Math.min(rect.left + (doc.defaultView?.scrollX ?? 0), (doc.defaultView?.innerWidth ?? 1024) - 380))
@@ -206,7 +229,8 @@ export const createWorkPopover = (doc: Document): WorkPopover => {
       doc.body.append(panel)
       panel.querySelector<HTMLElement>('input, select')?.focus()
     },
-    close,
+    close: () => close(),
     isOpen: () => panel !== null,
+    busy: () => busy,
   }
 }

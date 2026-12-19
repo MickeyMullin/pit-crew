@@ -16,7 +16,8 @@ import { createPage } from '../public/page.ts'
 import { decorateRows, mountPrWork, rowMarks } from '../public/prwork.ts'
 import type { Settings, UiState } from '../public/render.ts'
 import { setTimeFormat } from '../public/format.ts'
-import { attachChoices, offeredTicket, workForm } from '../public/workform.ts'
+import { attachChoices, createWorkPopover, offeredTicket, workForm } from '../public/workform.ts'
+import { createChecklistChanges, createSerial } from '../public/serial.ts'
 import { filterItems, workItemPage, workListPage } from '../public/workview.ts'
 import { refreshReads, routeOf } from '../public/workroute.ts'
 import { installFakeBrowser, press, typeInto } from './fake-dom.ts'
@@ -386,4 +387,116 @@ test('the work page\'s timer reads an item\'s Dispatch task again with the item,
   assert.deepEqual(refreshReads(item, { periodic: true, checking: 1 }), ['list', 'item'])
   assert.deepEqual(refreshReads(item, { periodic: false, checking: 0 }), ['list', 'item'])
   assert.deepEqual(refreshReads({ kind: 'list' }, { periodic: true, checking: 0 }), ['list'])
+})
+
+test('the panel stays open while Create is on its way, whatever closes it, shows how the request ended, and opened again for that PR offers only the attach to the item already made', async () => {
+  let release: () => void = () => undefined
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const made = { ...detailOf(), id: 1400, prs: [], links: [], removedLinks: [] }
+  const asked: string[] = []
+  const linkAnswers = [500, 201]
+  const fetcher = (async (url: string, init: RequestInit = {}) => {
+    asked.push(`${init.method ?? 'GET'} ${url}`)
+    if (url === '/api/work') {
+      await held
+      return { ok: true, status: 201, json: async () => made }
+    }
+    const status = linkAnswers.shift() ?? 500
+    return { ok: status < 300, status, json: async () => status < 300 ? { id: 50 } : { error: 'the work store is busy' } }
+  }) as unknown as typeof fetch
+  const browser = installFakeBrowser(fetcher)
+  try {
+    const doc = browser.document
+    const popover = createWorkPopover(doc as unknown as Document)
+    const anchor = doc.createElement('button')
+    doc.body.appendChild(anchor)
+    const done: string[] = []
+    const open = (): void => popover.open(anchor as unknown as HTMLElement, { token: 'page-token', pr: { number: 109, title: 'Invented unlinked change', tickets: [] }, items: [itemOf()], mode: 'create', done: (_id, what) => done.push(what) })
+    open()
+    const panel = doc.querySelector('.work-popover')!
+    panel.querySelector('form')!.dispatch('submit')
+    assert.equal(popover.busy(), true)
+    // Escape, a press outside, and opening it again all leave it as it is while the request is on its way
+    doc.body.dispatch('keydown', { key: 'Escape' })
+    doc.body.dispatch('pointerdown')
+    open()
+    assert.equal(doc.querySelector('.work-popover'), panel)
+    assert.equal(panel.isConnected, true)
+    release()
+    await settle()
+    await settle()
+    // the attach failed: the panel, still on the page, says so and offers the retry
+    assert.match(panel.querySelector('[role="status"]')!.textContent, /Work item #1400 was made, but #109 could not be attached/)
+    assert.equal(popover.busy(), false)
+    // now it closes; opened again for the same PR it is the retry, so no second task is made
+    doc.body.dispatch('keydown', { key: 'Escape' })
+    assert.equal(doc.querySelector('.work-popover'), null)
+    open()
+    const again = doc.querySelector('.work-popover')!
+    assert.equal(again.querySelector('form')!.getAttribute('data-form'), 'retry')
+    again.querySelector('form')!.dispatch('submit')
+    await settle()
+    assert.deepEqual(asked, ['POST /api/work', 'POST /api/work/1400/links', 'POST /api/work/1400/links'])
+    assert.deepEqual(done, ['Created work item #1400 with #109'])
+    assert.equal(doc.querySelector('.work-popover'), null)
+  } finally {
+    browser.restore()
+  }
+})
+
+test('checklist changes are sent one at a time in the order made, and the task shown is the newest answer once none is on its way, so an earlier answer never undoes a later change', async () => {
+  const releases: (() => void)[] = []
+  const sent: string[] = []
+  const shown: string[] = []
+  const failed: string[] = []
+  let draws = 0
+  const changes = createChecklistChanges<string>({
+    send: (itemId, checked) => {
+      sent.push(`${itemId}:${checked}`)
+      return new Promise((resolve) => releases.push(() => resolve(itemId === 73 ? { ok: false, error: 'refused' } : { ok: true, value: `after ${itemId}` })))
+    },
+    show: (value) => shown.push(value),
+    fail: (error) => failed.push(error),
+    drawn: () => {
+      draws += 1
+    },
+  })
+  const first = changes.change(71, false)
+  const second = changes.change(72, true)
+  const third = changes.change(73, true)
+  await settle()
+  // only the first is on its way; the others wait their turn, all three busy
+  assert.deepEqual(sent, ['71:false'])
+  assert.deepEqual([...changes.busy], [71, 72, 73])
+  releases[0]!()
+  await first
+  assert.deepEqual(sent, ['71:false', '72:true'])
+  // the first answer is held while later changes are on their way
+  assert.deepEqual(shown, [])
+  releases[1]!()
+  await second
+  releases[2]!()
+  await third
+  assert.deepEqual(sent, ['71:false', '72:true', '73:true'])
+  // the third was refused: said, and the newest answer that worked is shown, once
+  assert.deepEqual(failed, ['refused'])
+  assert.deepEqual(shown, ['after 72'])
+  assert.deepEqual([...changes.busy], [])
+  assert.ok(draws >= 6)
+  // a run that throws does not stop the next
+  const serial = createSerial()
+  const order: string[] = []
+  const a = serial(async () => {
+    order.push('a')
+    throw new Error('a failed')
+  })
+  const b = serial(async () => {
+    order.push('b')
+    return 'b'
+  })
+  await assert.rejects(a)
+  assert.equal(await b, 'b')
+  assert.deepEqual(order, ['a', 'b'])
 })
