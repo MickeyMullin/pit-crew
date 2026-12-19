@@ -124,9 +124,9 @@ Cleanup:
 
 Handoff document:
 
-- **Every run that read the PR's head ends by writing the handoff document**, wherever it ends: after a push, already up to date, at a stop to ask, and at a failure after the head was read. Follow `{{HOME}}/agents/prompts/handoff/handoff-document.md`, with `Written by: update-pr`, and write it to `{{HOME}}/agents/output/HANDOFF-<number>.md` immediately before `result.json` (without `--emit-json`, immediately before the closing message). At a stop to ask, the question goes first under "Open questions", and nothing about the stop changes. A run that stopped before reading the head writes none. This file is the only one this command writes outside its worktree; it is not a report.
+- **Every run that read the PR's head ends by writing the handoff document**, wherever it ends: after a push, already up to date, at a stop to ask, and at a failure after the head was read. Follow `{{HOME}}/agents/prompts/handoff/handoff-document.md`, with `Written by: update-pr`. With `--emit-json=<run-dir>`, write it to `<run-dir>/HANDOFF-<number>.md`, this run's own file, immediately before `result.json`; without it, write it to `{{HOME}}/agents/output/HANDOFF-<number>.md` immediately before the closing message. At a stop to ask, the question goes first under "Open questions", and nothing about the stop changes. A run that stopped before reading the head writes none. Besides `--emit-json`'s own files, this file is the only one this command writes outside its worktree; it is not a report.
 - A session that continues after the owner answers a stop writes it again at its new end, replacing the first.
-- With `--emit-json`, `result.json`'s `handoff` names it as `~/agents/output/HANDOFF-<number>.md`, or is null when none was written.
+- With `--emit-json`, `result.json`'s `handoff` names it as `<run-dir>/HANDOFF-<number>.md`, or is null when none was written.
 
 Closing message:
 

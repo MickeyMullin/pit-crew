@@ -2,7 +2,7 @@ Machine-readable output: a review invoked with `--emit-json=<run-dir>` records i
 
 The flag:
 
-- `--emit-json=<run-dir>`, where `<run-dir>` is the absolute path of a directory that already exists. The caller creates it. You never create it, and you write nothing in it except `events.jsonl` and `result.json`.
+- `--emit-json=<run-dir>`, where `<run-dir>` is the absolute path of a directory that already exists. The caller creates it. You never create it, and you write nothing in it except `events.jsonl` and `result.json`, and, for `fix-pr` and `update-pr`, the handoff document `HANDOFF-<number>.md`.
 - **Check it before anything else, then remove it from the invocation before resolving the target.** `805 --emit-json=/path/to/run` names PR 805. If the value is missing or empty, is not an absolute path, or does not name an existing directory (`test -d <run-dir>`), that is bad usage: say what is wrong with it and stop, before resolving the target, writing nothing anywhere. Never substitute a directory of your own choosing, and never create the one named.
 - **It is never passed on to a tandem secondary**, whether launched or started by hand, and a secondary writes no JSON: its one file is its draft, as `tandem.md` says. Leave the flag out of every secondary invocation you launch or give the user to start. An invocation that carries both `--emit-json` and `--tandem-secondary` is bad usage: say so and stop. Under tandem mode the primary alone writes to `<run-dir>`, and the consolidation is the primary's `consolidate` step.
 - **A repeated invocation does not carry it.** When the calling prompt's "Re-reviews" section repeats the prior invocation on a terse request to go again, leave `--emit-json` out: that run directory belongs to the earlier run, whose result the caller has already read. Say in chat that it was not carried, as the calling prompt requires for any dropped flag. A run directory comes only from an invocation that names one.
@@ -124,7 +124,7 @@ The fix's response, `pit-crew/fix-result@1`:
   "newPr": null,
   "worktree": null,
   "report": "~/agents/output/FIX-101.md",
-  "handoff": "~/agents/output/HANDOFF-101.md",
+  "handoff": "/path/to/run/HANDOFF-101.md",
   "question": null,
   "error": null
 }
@@ -166,7 +166,7 @@ The fix's response, `pit-crew/fix-result@1`:
 - `newPr`: null without `--new-pr`. With it, `{ "branch": "<the new branch>", "base": "<the default branch its PR targets>", "opened": null | { "number": <the new PR's number>, "url": "<its URL>" } }`, from the moment the target is resolved: `opened` is set once `gh pr create` has opened the PR after the push landed (see `fix-pr.md`'s "New PR"), and null otherwise. A `"done"` run that pushed has opened it; a PR that could not be opened makes the run `"failed"`, with the push still in `pushed` and gh's error in `error`.
 - `worktree`: the throwaway worktree's path, with the home directory written as `~`, when the run left one behind: commits not pushed, or a removal that refused. Otherwise null.
 - `report`: `~/agents/output/FIX-<number>.md`, with the home directory written as `~`. Null when no report was written, as at a stop to ask before touching code.
-- `handoff`: `~/agents/output/HANDOFF-<number>.md`, with the home directory written as `~`, the handoff document the run wrote before `result.json` (see the prompt's "Handoff document" and `{{HOME}}/agents/prompts/handoff/handoff-document.md`); it is written at a stop to ask too. Null when none was written, as when the run stopped before reading the PR's head. Pit View stores the file against the head it was written at: `pushed.head` when the push landed, else `head.sha`.
+- `handoff`: `<run-dir>/HANDOFF-<number>.md`, the absolute path of the handoff document the run wrote in its own run directory before `result.json` (see the prompt's "Handoff document" and `{{HOME}}/agents/prompts/handoff/handoff-document.md`); it is written at a stop to ask too. Null when none was written, as when the run stopped before reading the PR's head. Pit View stores the file against the head it was written at, `pushed.head` when the push landed, else `head.sha`, and takes it only from this run's own `<run-dir>`, so another session's handoff of the same PR is never stored as this run's.
 - `question`, `error`: as in `review-result@1`; `error` also carries git's error for a refused push.
 
 The CI fix's response, `pit-crew/fix-ci-result@1`:
@@ -239,7 +239,7 @@ The update's response, `pit-crew/update-result@1`:
   "pushed": { "branch": "fix/example", "head": "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432", "forced": true },
   "notPushedReason": null,
   "worktree": null,
-  "handoff": "~/agents/output/HANDOFF-101.md",
+  "handoff": "/path/to/run/HANDOFF-101.md",
   "question": null,
   "error": null
 }

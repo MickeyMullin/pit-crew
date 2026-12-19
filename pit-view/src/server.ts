@@ -69,7 +69,7 @@ import { intakeHandlers } from './intakeroutes.ts'
 import { openHandoffStore, readPlainFile } from './handoffs.ts'
 import type { HandoffStore } from './handoffs.ts'
 import { handoffHandlers } from './handoffroutes.ts'
-import { createWriter } from './handoffwrite.ts'
+import { createWriter, sessionPresent } from './handoffwrite.ts'
 import { decisionHandlers, decisionSettingsOf, openRouterKeyReader, storeDecider } from './decisionlog.ts'
 import { haikuCheck } from './decisioncheck.ts'
 import { openWorkStore } from './workstore.ts'
@@ -792,7 +792,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       try {
         await reports.ingestRun(run, reportContext(run.repo))
         // a Fix or Update session's handoff, stored at the head it was written at; a failure is logged and settles the run all the same
-        await handoffs?.ingestRun(run, { reportsDir: effective().reportsDir }).catch((error: unknown) => log(`run ${run.id}: its handoff could not be stored: ${messageOf(error)}`))
+        await handoffs?.ingestRun(run).catch((error: unknown) => log(`run ${run.id}: its handoff could not be stored: ${messageOf(error)}`))
         // a review in tandem whose conductor handed its checked report on is posted by Pit View itself, now that its report is stored
         if (postChecked !== null && effective().viewer !== '' && awaitsCheckedPost(run)) await postChecked(run.id)
       } finally {
@@ -1798,8 +1798,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       },
       fork: () => {
         const config = effective()
-        return { cloneDir: config.cloneDir, claudeModel: config.agent.claudeModel, ...(config.agent.codexModel === undefined ? {} : { codexModel: config.agent.codexModel }) }
+        return { claudeModel: config.agent.claudeModel, ...(config.agent.codexModel === undefined ? {} : { codexModel: config.agent.codexModel }) }
       },
+      present: sessionPresent(home),
       nowMs: () => clock.now(),
       readJson,
       json,

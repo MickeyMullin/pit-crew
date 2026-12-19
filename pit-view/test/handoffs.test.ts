@@ -64,23 +64,26 @@ test('a handoff at the PR\'s head is current; one at an older head says so, nami
   assert.match(currencyOf(null, fixPushedHead).note ?? '', /not on record/)
 })
 
-// a store over a fresh work store, with an invented fix run of #101 whose handoff is in the reports folder
+// a store over a fresh work store, with an invented fix run of #101 whose handoff is in its own run folder
+const runHandoff = '~/.local/state/pit-view/runs/7/HANDOFF-101.md'
 const storeRig = async () => {
   const { dir: home, cleanup } = await tempDir()
   const stateDir = join(home, '.local', 'state', 'pit-view')
   const reportsDir = join(home, 'agents', 'output')
   await mkdir(reportsDir, { recursive: true })
+  const runDir = join(stateDir, 'runs', '7')
+  await mkdir(runDir, { recursive: true })
   const work = openWorkStore({ stateDir })
   const logs: string[] = []
   const store = openHandoffStore({ db: work.db, stateDir, home, clock, log: (line) => logs.push(line) })
   const run = (patch: Partial<Run> = {}): Run => ({
     id: 7, repo, number: 101, command: 'fix-pr', args: ['101'], label: 'Fix session', runner: 'claude', cwd: '~/dev/orbit', dir: '~/.local/state/pit-view/runs/7',
     sessionId: 'aaaa-1111', pid: null, pidStartedAt: null, startedAt, lastStepAt: null, step: null, stepState: null, steps: null, finishedAt: null, status: 'done',
-    result: parsed(fixResult({ handoff: '~/agents/output/HANDOFF-101.md' })), note: null, costUsd: null, resume: null, origin: 'manual', tick: null, reason: null,
+    result: parsed(fixResult({ handoff: runHandoff })), note: null, costUsd: null, resume: null, origin: 'manual', tick: null, reason: null,
     queuedAt: null, posting: false, worktree: null, jumped: false, resolvedByHand: false, firstNote: null, reportHash: null, postAttemptedAt: null, headOid: null,
     extraInstructions: null, models: null, sessionStart: null, ...patch,
   })
-  return { home, stateDir, reportsDir, work, store, run, logs, cleanup: async () => { work.close(); await cleanup() } }
+  return { home, stateDir, reportsDir, runDir, work, store, run, logs, cleanup: async () => { work.close(); await cleanup() } }
 }
 
 const document = '# Handoff: PR #101 Invented retries\n\nPR: #101 `fix/webhook-retry` @ `bbbbbbb` into `main`\n\n## What was asked\n\nBack off between retries.\n'
@@ -89,21 +92,21 @@ test('a fix run\'s end copies its handoff into Pit View\'s folder once, at the p
   const r = await storeRig()
   try {
     r.work.db.prepare('INSERT INTO links (dispatch_id, kind, ref, origin, created_at) VALUES (1001, \'pr\', ?, \'auto\', ?)').run(`${repo}#101`, startedAt)
-    await writeFile(join(r.reportsDir, 'HANDOFF-101.md'), document)
-    const stored = await r.store.ingestRun(r.run(), { reportsDir: '~/agents/output' })
+    await writeFile(join(r.runDir, 'HANDOFF-101.md'), document)
+    const stored = await r.store.ingestRun(r.run())
     assert.ok(stored !== null)
-    assert.deepEqual([stored.prNumber, stored.headSha, stored.kind, stored.sessionKey, stored.runId, stored.command, stored.dispatchId, stored.sourcePath], [101, fixPushedHead, 'session', 'claude:aaaa-1111', 7, 'fix-pr', 1001, '~/agents/output/HANDOFF-101.md'])
+    assert.deepEqual([stored.prNumber, stored.headSha, stored.kind, stored.sessionKey, stored.runId, stored.command, stored.dispatchId, stored.sourcePath], [101, fixPushedHead, 'session', 'claude:aaaa-1111', 7, 'fix-pr', 1001, runHandoff])
     assert.equal(stored.path, join(r.stateDir, 'handoffs', `${stored.sha256}.md`))
     assert.equal(await readFile(stored.path, 'utf8'), document)
     assert.equal((await stat(stored.path)).mode & 0o777, 0o600)
     assert.deepEqual(r.work.db.prepare('SELECT dispatch_id, kind, ref, origin FROM links WHERE kind = \'handoff\'').all().map((row) => ({ ...row })), [{ dispatch_id: 1001, kind: 'handoff', ref: String(stored.id), origin: 'launch' }])
     // a later run overwrites the file; the stored copy is the one the run wrote
-    await writeFile(join(r.reportsDir, 'HANDOFF-101.md'), 'later\n')
+    await writeFile(join(r.runDir, 'HANDOFF-101.md'), 'later\n')
     const read = await r.store.read(stored.id)
     assert.ok(read !== null && 'text' in read)
     assert.equal(read.text, document)
     // the same run's end again (recovery) stores nothing more
-    assert.equal(await r.store.ingestRun(r.run(), { reportsDir: '~/agents/output' }), null)
+    assert.equal(await r.store.ingestRun(r.run()), null)
     assert.equal(r.store.list(repo, 101).length, 1)
   } finally {
     await r.cleanup()
@@ -113,9 +116,9 @@ test('a fix run\'s end copies its handoff into Pit View\'s folder once, at the p
 test('an update run that pushed nothing stores its handoff at the head it read', async () => {
   const r = await storeRig()
   try {
-    await writeFile(join(r.reportsDir, 'HANDOFF-101.md'), document)
-    const result = parsed(updateResult({ pushed: null, notPushedReason: 'upToDate', method: null, methodReason: null, conflicts: [], checks: [], handoff: '~/agents/output/HANDOFF-101.md' }))
-    const stored = await r.store.ingestRun(r.run({ command: 'update-pr', result }), { reportsDir: '~/agents/output' })
+    await writeFile(join(r.runDir, 'HANDOFF-101.md'), document)
+    const result = parsed(updateResult({ pushed: null, notPushedReason: 'upToDate', method: null, methodReason: null, conflicts: [], checks: [], handoff: runHandoff }))
+    const stored = await r.store.ingestRun(r.run({ command: 'update-pr', result }))
     assert.deepEqual([stored?.headSha, stored?.command, stored?.dispatchId], [updateHead, 'update-pr', null])
   } finally {
     await r.cleanup()
@@ -125,32 +128,37 @@ test('an update run that pushed nothing stores its handoff at the head it read',
 test('a handoff is not stored when the run named none, the file is older than the run, is outside the reports folder, or is not there', async () => {
   const r = await storeRig()
   try {
-    assert.equal(await r.store.ingestRun(r.run({ result: parsed(fixResult()) }), { reportsDir: '~/agents/output' }), null)
-    assert.equal(await r.store.ingestRun(r.run({ id: 8 }), { reportsDir: '~/agents/output' }), null)
+    assert.equal(await r.store.ingestRun(r.run({ result: parsed(fixResult()) })), null)
+    assert.equal(await r.store.ingestRun(r.run({ id: 8 })), null)
     assert.match(r.logs.at(-1) ?? '', /cannot be read/)
-    const path = join(r.reportsDir, 'HANDOFF-101.md')
+    const path = join(r.runDir, 'HANDOFF-101.md')
     await writeFile(path, document)
     await utimes(path, new Date('2026-10-01T00:00:00Z'), new Date('2026-10-01T00:00:00Z'))
-    assert.equal(await r.store.ingestRun(r.run({ id: 9 }), { reportsDir: '~/agents/output' }), null)
+    assert.equal(await r.store.ingestRun(r.run({ id: 9 })), null)
     assert.match(r.logs.at(-1) ?? '', /before the run started/)
     await mkdir(join(r.home, 'elsewhere'), { recursive: true })
     await writeFile(join(r.home, 'elsewhere', 'HANDOFF-101.md'), document)
-    assert.equal(await r.store.ingestRun(r.run({ id: 10, result: parsed(fixResult({ handoff: '~/elsewhere/HANDOFF-101.md' })) }), { reportsDir: '~/agents/output' }), null)
-    assert.match(r.logs.at(-1) ?? '', /not HANDOFF-101\.md in ~\/agents\/output/)
+    assert.equal(await r.store.ingestRun(r.run({ id: 10, result: parsed(fixResult({ handoff: '~/elsewhere/HANDOFF-101.md' })) })), null)
+    assert.match(r.logs.at(-1) ?? '', /not HANDOFF-101\.md in its run folder ~\/\.local\/state\/pit-view\/runs\/7/)
     assert.deepEqual(r.store.list(repo, 101), [])
   } finally {
     await r.cleanup()
   }
 })
 
-test('a run\'s handoff is stored from ~/agents/output, where the prompts write it, when reportsDir is configured elsewhere', async () => {
+test('a run\'s handoff is taken only from its own run folder: another session\'s HANDOFF-<n>.md of the same PR, written while the run was going, is never stored as the run\'s', async () => {
   const r = await storeRig()
   try {
-    await writeFile(join(r.reportsDir, 'HANDOFF-101.md'), document)
-    const stored = await r.store.ingestRun(r.run(), { reportsDir: '~/reports' })
+    await writeFile(join(r.runDir, 'HANDOFF-101.md'), document)
+    // a Fix session started outside Pit View writes its own handoff of #101 after this run started
+    await writeFile(join(r.reportsDir, 'HANDOFF-101.md'), '# Handoff: PR #101 another session\n')
+    const stored = await r.store.ingestRun(r.run())
     assert.ok(stored !== null)
-    assert.equal(stored.sourcePath, '~/agents/output/HANDOFF-101.md')
+    assert.equal(stored.sourcePath, runHandoff)
     assert.equal(await readFile(stored.path, 'utf8'), document)
+    // a result naming the shared file is not stored, however fresh that file is
+    assert.equal(await r.store.ingestRun(r.run({ id: 11, result: parsed(fixResult({ handoff: '~/agents/output/HANDOFF-101.md' })) })), null)
+    assert.equal(r.store.list(repo, 101).length, 1)
   } finally {
     await r.cleanup()
   }
@@ -232,6 +240,10 @@ test('Write handoff forks the newest linked Claude or Codex session, waits while
   assert.deepEqual(chooseWrite([session({ provider: 'codex', key: 'codex:s-1' })], 101, now).mode, 'fork')
   assert.deepEqual(chooseWrite([session({ lastAt: new Date(now - writeBusyMs + 1000).toISOString() })], 101, now).mode, 'busy')
   assert.deepEqual(chooseWrite([], 101, now), { mode: 'generated', why: 'no session is linked to this PR' })
+  // a session whose directory is gone is passed over for an older one that is still there, and with none left, a pack
+  const gone = (candidate: SessionView): boolean => candidate.cwd !== '~/dev/gone'
+  assert.deepEqual(chooseWrite([session({ cwd: '~/dev/gone' }), older], 101, now, gone), { mode: 'fork', session: older })
+  assert.deepEqual(chooseWrite([session({ cwd: '~/dev/gone' })], 101, now, gone), { mode: 'generated', why: 'the directory each linked session ran in is gone' })
   assert.deepEqual(chooseWrite([session({ prNumbers: [102] })], 101, now), { mode: 'generated', why: 'no session is linked to this PR' })
   assert.deepEqual(chooseWrite([session({ provider: 'hermes', key: 'hermes:s-1' })], 101, now), { mode: 'generated', why: 'no linked session can be continued headless here' })
   assert.deepEqual(chooseWrite([session({ lastAt: new Date(now - writeMaxSessionAgeMs - 1000).toISOString() })], 101, now), { mode: 'generated', why: 'every linked session is more than 14 days old' })
@@ -284,7 +296,7 @@ test('a fork writes a file of its own, never a run\'s HANDOFF-<n>.md, and has it
         stored.push(input)
       },
     })
-    const request = { repo, number: 101, headSha: fixPushedHead, session: session(), cloneDir: '~/dev/orbit', claudeModel: 'sonnet' }
+    const request = { repo, number: 101, headSha: fixPushedHead, session: session(), claudeModel: 'sonnet' }
     const forkFile = join(reportsDir, `HANDOFF-101-write-${clock.now()}.md`)
     const started = await writer.fork(request)
     assert.deepEqual(started, { startedAt: '2026-10-26T14:30:00.000Z', sessionKey: 'claude:s-1', forkKey: 'claude:fork-1' })

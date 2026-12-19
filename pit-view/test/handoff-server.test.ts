@@ -79,8 +79,10 @@ const runOnce = async (r: Rig, command: 'fix-pr' | 'update-pr', result: Record<s
   const run = await r.server.launcher.start({ repo, number: 101, command, args: ['101'], label: command === 'fix-pr' ? 'Fix session' : 'Update branch' })
   const child = r.launch.children.at(-1)!
   if (command === 'fix-pr') await writeFile(join(r.reportsDir, 'FIX-101.md'), `PR: #101 \`fix/webhook-retry\` @ \`${head101.slice(0, 7)}\`\n`)
-  await writeFile(join(r.reportsDir, 'HANDOFF-101.md'), handoffText)
-  await child.result(result)
+  // the run writes its handoff in its own run folder, while another session of the PR writes the shared file, which is never taken for the run's
+  await writeFile(join(child.runDir, 'HANDOFF-101.md'), handoffText)
+  await writeFile(join(r.reportsDir, 'HANDOFF-101.md'), '# Handoff: PR #101 another session\n')
+  await child.result({ ...result, handoff: join(child.runDir, 'HANDOFF-101.md') })
   child.exit(0)
   const settled = await r.server.launcher.settled(run.id)
   assert.equal(settled.status, result.status, settled.note ?? '')
@@ -91,10 +93,10 @@ test('a Fix session\'s result names its handoff and it is stored at the head the
   try {
     await cycle(r)
     const fixText = '# Handoff: PR #101 Invented\n\nPR: #101 `fix/webhook-retry` @ `e37eacd` into `main`\n\n## What was asked\n\nInvented: back off.\n'
-    await runOnce(r, 'fix-pr', fixResult({ pushed: { branch: 'fix/webhook-retry', head: head101, commits: [{ sha: head101, subject: 'Invented: back off between retries' }] }, handoff: '~/agents/output/HANDOFF-101.md' }), fixText)
+    await runOnce(r, 'fix-pr', fixResult({ pushed: { branch: 'fix/webhook-retry', head: head101, commits: [{ sha: head101, subject: 'Invented: back off between retries' }] } }), fixText)
     await waitFor(() => r.server.handoffs?.list(repo, 101).length === 1)
     const updateText = '# Handoff: PR #101 Invented\n\nPR: #101 `fix/webhook-retry` @ `0123456` into `main`\n\n## Open questions\n\nInvented: which side of the conflict wins?\n'
-    await runOnce(r, 'update-pr', updateResult({ status: 'needsInput', question: 'Invented: which side wins?', head: { sha: older101 }, pushed: null, notPushedReason: 'awaitingAnswer', method: 'rebase', conflicts: [], checks: [], handoff: '~/agents/output/HANDOFF-101.md' }), updateText)
+    await runOnce(r, 'update-pr', updateResult({ status: 'needsInput', question: 'Invented: which side wins?', head: { sha: older101 }, pushed: null, notPushedReason: 'awaitingAnswer', method: 'rebase', conflicts: [], checks: [] }), updateText)
     await waitFor(() => r.server.handoffs?.list(repo, 101).length === 2)
 
     const answer = await list(r)

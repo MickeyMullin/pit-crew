@@ -27,13 +27,16 @@ export type WriteChoice =
 const forkable = (session: SessionView): boolean => session.provider === 'claude' || session.provider === 'codex'
 
 // which way Write handoff goes for a PR: its newest linked session that a headless fork can continue, unless that one is busy; otherwise a generated pack, with the reason it is one
-export const chooseWrite = (sessions: readonly SessionView[], number: number, nowMs: number): WriteChoice => {
+export const chooseWrite = (sessions: readonly SessionView[], number: number, nowMs: number, present: (session: SessionView) => boolean = () => true): WriteChoice => {
   const linked = sessions.filter((session) => session.prNumbers.includes(number))
     .sort((a, b) => Date.parse(b.lastAt ?? '') - Date.parse(a.lastAt ?? '') || 0)
   if (linked.length === 0) return { mode: 'generated', why: 'no session is linked to this PR' }
   const usable = linked.filter(forkable)
   if (usable.length === 0) return { mode: 'generated', why: 'no linked session can be continued headless here' }
-  const fresh = usable.filter((session) => session.lastAt !== null && nowMs - Date.parse(session.lastAt) <= writeMaxSessionAgeMs)
+  // a session whose directory is gone cannot be found by a fork, so it is passed over for one that can, or for a pack
+  const placed = usable.filter(present)
+  if (placed.length === 0) return { mode: 'generated', why: 'the directory each linked session ran in is gone' }
+  const fresh = placed.filter((session) => session.lastAt !== null && nowMs - Date.parse(session.lastAt) <= writeMaxSessionAgeMs)
   const newest = fresh[0]
   if (newest === undefined) return { mode: 'generated', why: `every linked session is more than ${writeMaxSessionAgeMs / (24 * 60 * 60_000)} days old` }
   if (nowMs - Date.parse(newest.lastAt ?? '') < writeBusyMs) return { mode: 'busy', session: newest }
@@ -94,7 +97,7 @@ export type WriteDeps = {
   store: (input: { repo: string, number: number, headSha: string | null, sessionKey: string, body: string, sourcePath: string }) => Promise<unknown>
 }
 
-export type ForkRequest = { repo: string, number: number, headSha: string | null, session: SessionView, cloneDir?: string | undefined, claudeModel: string, codexModel?: string }
+export type ForkRequest = { repo: string, number: number, headSha: string | null, session: SessionView, claudeModel: string, codexModel?: string }
 
 export type Writer = {
   // starts the fork, or throws when one is already writing for this PR
@@ -110,12 +113,14 @@ export class WriteRefusedError extends Error {}
 
 const prKey = (repo: string, number: number): string => `${repo}#${number}`
 
-// where the fork works: the session's own directory while it exists, else the clone; null with neither
-export const cwdOf = (session: SessionView, cloneDir: string | undefined, home: string): string | null => {
+// where the fork works: the session's own directory, and only while it exists, since a Claude session is found through the directory it ran in; null once it is gone, and such a session is not forked
+export const cwdOf = (session: SessionView, home: string): string | null => {
   const own = session.cwd === null ? null : expandHome(session.cwd, home)
-  if (own !== null && existsSync(own)) return own
-  return cloneDir === undefined ? null : expandHome(cloneDir, home)
+  return own !== null && existsSync(own) ? own : null
 }
+
+// whether a session can be forked where it ran: its directory is still there
+export const sessionPresent = (home: string) => (session: SessionView): boolean => cwdOf(session, home) !== null
 
 // the output folder as Codex must be told it: through its symbolic links
 const resolved = (path: string): string => {
@@ -134,8 +139,8 @@ export const createWriter = (deps: WriteDeps): Writer => {
   const fork = async (request: ForkRequest): Promise<{ startedAt: string, sessionKey: string, forkKey: string | null }> => {
     const key = prKey(request.repo, request.number)
     if (states.get(key)?.state === 'writing') throw new WriteBusyError(`a handoff for #${request.number} is already being written`)
-    const cwd = cwdOf(request.session, request.cloneDir, deps.home)
-    if (cwd === null) throw new WriteRefusedError(`the directory ${request.session.cwd ?? '(none)'} the session ran in is gone, and no clone is configured to fork it from`)
+    const cwd = cwdOf(request.session, deps.home)
+    if (cwd === null) throw new WriteRefusedError(`the directory ${request.session.cwd ?? '(none)'} the session ran in is gone, so it cannot be forked; ask again for a generated pack`)
     const startedAt = iso()
     const startMs = deps.clock.now()
     const sessionKey = request.session.key

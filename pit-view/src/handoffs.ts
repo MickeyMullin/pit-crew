@@ -174,8 +174,6 @@ const storeCopy = async (dir: string, body: string, sha: string): Promise<string
   return path
 }
 
-export type IngestContext = { reportsDir: string }
-
 export type NewHandoff = {
   repo: string
   number: number
@@ -191,7 +189,7 @@ export type NewHandoff = {
 
 export type HandoffStore = {
   // a Fix or Update run's end, recovery's included: the handoff its result names, copied and recorded once; null when it named none, or the file is not one it wrote
-  ingestRun: (run: Run, context: IngestContext) => Promise<HandoffRecord | null>
+  ingestRun: (run: Run) => Promise<HandoffRecord | null>
   // a handoff Pit View came by otherwise: a generated pack, or one Write handoff's session wrote
   add: (input: NewHandoff) => Promise<HandoffRecord>
   // a PR's handoffs, newest first
@@ -243,18 +241,17 @@ export const openHandoffStore = ({ db, stateDir, home, clock, log }: { db: Datab
     }
   }
 
-  const ingestRun = async (run: Run, context: IngestContext): Promise<HandoffRecord | null> => {
+  const ingestRun = async (run: Run): Promise<HandoffRecord | null> => {
     const result = run.result
     if (result === null || (result.schema !== 'pit-crew/fix-result@1' && result.schema !== 'pit-crew/update-result@1')) return null
     const named = result.handoff ?? null
     if (named === null || result.target === null) return null
     if (db.prepare('SELECT 1 AS found FROM handoffs WHERE run_id = ?').get(run.id) !== undefined) return null
-    // the folder the prompts write it to, and the configured reports folder when that is another
-    const folders = [resolve(home, 'agents', 'output'), resolve(expandHome(context.reportsDir, home))]
+    // only the PR's own file in this run's own folder, which no other session writes to, so another session's handoff of the same PR is never taken for this run's
+    const runDir = resolve(expandHome(run.dir, home))
     const path = resolve(expandHome(named, home))
-    // only the PR's own file, as the result check holds it to that name
-    if (!folders.includes(dirname(path)) || basename(path) !== handoffFileOf(result.target.pr)) {
-      log(`run ${run.id}: its handoff ${named} is not ${handoffFileOf(result.target.pr)} in ~/agents/output or ${context.reportsDir}; not stored`)
+    if (dirname(path) !== runDir || basename(path) !== handoffFileOf(result.target.pr)) {
+      log(`run ${run.id}: its handoff ${named} is not ${handoffFileOf(result.target.pr)} in its run folder ${run.dir}; not stored`)
       return null
     }
     const read = await readPlainFile(path)

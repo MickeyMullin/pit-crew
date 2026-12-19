@@ -2,7 +2,7 @@ Write a handoff document: a short, self-contained page that lets a session with 
 
 Where it goes:
 
-- Write it to `{{HOME}}/agents/output/HANDOFF-<number>.md`, `<number>` being the PR's number, replacing any file there, unless the request for it names another file: then write it to that file instead, and leave `HANDOFF-<number>.md` alone, since a Fix or Update session may be writing it. Write nothing else under the name you write to, and no other handoff file.
+- Write it to the file the calling prompt or the request names: `<run-dir>/HANDOFF-<number>.md` for a `fix-pr` or `update-pr` run with `--emit-json=<run-dir>`, the file a request for only the handoff names, and otherwise `{{HOME}}/agents/output/HANDOFF-<number>.md`, `<number>` being the PR's number. Replace any file there. Write nothing else under that name, and no other handoff file; never write another session's handoff file, since another session of the same PR may be writing it at the same time.
 - It is a local file only. Never commit it, never push it, and never post it or any part of it to GitHub. It changes nothing the calling prompt allows or requires.
 
 What it holds, in this order:

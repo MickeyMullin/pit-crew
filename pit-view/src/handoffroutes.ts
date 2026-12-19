@@ -24,7 +24,9 @@ export type HandoffRouteDeps = {
   // what the pack is assembled from, besides the store's own links
   pack: Omit<PackDeps, 'workItemOf' | 'db'> & { db: () => PackDeps['db'] | null }
   // what the fork needs from the config in effect
-  fork: () => { cloneDir?: string | undefined, claudeModel: string, codexModel?: string }
+  fork: () => { claudeModel: string, codexModel?: string }
+  // whether a session's directory is still there, so a fork can find it (sessionPresent in src/handoffwrite.ts)
+  present: (session: SessionView) => boolean
   nowMs: () => number
   readJson: (req: IncomingMessage) => Promise<unknown>
   json: (res: ServerResponse, status: number, body: unknown) => void
@@ -48,8 +50,8 @@ export type WriteOffer = { mode: 'fork' | 'busy' | 'generated', text: string, se
 
 const placeOf = (session: SessionView): string => session.entrypoint === 'claude-desktop' ? 'the desktop app' : session.origin === 'pitview' ? 'a Pit View run' : session.provider === 'codex' ? 'Codex' : 'a terminal'
 
-export const offerOf = (sessions: readonly SessionView[], number: number, nowMs: number): WriteOffer => {
-  const choice = chooseWrite(sessions, number, nowMs)
+export const offerOf = (sessions: readonly SessionView[], number: number, nowMs: number, present?: (session: SessionView) => boolean): WriteOffer => {
+  const choice = chooseWrite(sessions, number, nowMs, present)
   if (choice.mode === 'generated') return { mode: 'generated', text: `Assembles a generated pack, since ${choice.why}.`, sessionKey: null }
   const { session } = choice
   const started = session.firstAt === null ? '' : `, started ${session.firstAt.slice(0, 10)}`
@@ -102,7 +104,7 @@ export const handoffHandlers = (deps: HandoffRouteDeps): Record<HandoffRouteId, 
         head,
         handoffs: store.list(deps.repo(), number).map((record) => handoffView(record, head)),
         write: deps.writer.state(deps.repo(), number),
-        offer: offerOf(sessions, number, deps.nowMs()),
+        offer: offerOf(sessions, number, deps.nowMs(), deps.present),
         sessionsProblem: problem,
       })
     }),
@@ -122,7 +124,7 @@ export const handoffHandlers = (deps: HandoffRouteDeps): Record<HandoffRouteId, 
       }
       if (deps.writer.state(deps.repo(), number)?.state === 'writing') throw new HandoffError(409, `a handoff for #${number} is already being written`)
       const { sessions } = await sessionsOrNone()
-      const choice = chooseWrite(sessions, number, deps.nowMs())
+      const choice = chooseWrite(sessions, number, deps.nowMs(), deps.present)
       if (choice.mode === 'busy') throw new HandoffError(409, `${choice.session.key} wrote to its file in the last 2 minutes; Write handoff forks it once it settles`)
       if (choice.mode === 'generated') {
         const record = await generate(store, number, choice.why, who)
@@ -133,7 +135,12 @@ export const handoffHandlers = (deps: HandoffRouteDeps): Record<HandoffRouteId, 
         const started = await deps.writer.fork({ repo: deps.repo(), number, headSha: deps.prHead(number), session: choice.session, ...config })
         json(res, 202, { mode: 'fork', ...started })
       } catch (error) {
-        if (error instanceof WriteBusyError || error instanceof WriteRefusedError) throw new HandoffError(409, error.message)
+        if (error instanceof WriteBusyError) throw new HandoffError(409, error.message)
+        // the session's directory went away since it was chosen: a pack, as when it was gone before
+        if (error instanceof WriteRefusedError) {
+          const record = await generate(store, number, 'the directory the linked session ran in is gone', who)
+          return json(res, 201, { mode: 'generated', handoff: handoffView(record, deps.prHead(number)) })
+        }
         throw new HandoffError(500, `the fork could not start: ${error instanceof Error ? error.message : String(error)}`)
       }
     }),
