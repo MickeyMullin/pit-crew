@@ -196,7 +196,7 @@ test('in the real drawer, Start stays off and sends nothing while the secondary 
     const drawer = createDrawer({
       root: root as unknown as HTMLElement, token: 'token-1', nowMs: () => Date.parse('2026-10-28T15:00:00Z'),
       rowOf: (number) => number === 113 ? rowOf(cell) : undefined, repo: () => scenario.repo, viewer: () => scenario.viewer, say: () => undefined,
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
     })
     drawer.open(113, { key: 'agent:113', number: 113 }, 'tandem')
     await settle()
@@ -240,7 +240,7 @@ test('in the real drawer, the reviewer pickers replace the runner choice, and St
       repo: () => scenario.repo,
       viewer: () => scenario.viewer,
       say: () => undefined,
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
       sweepLink: () => null,
       openSweep: () => undefined,
     })

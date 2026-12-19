@@ -24,7 +24,7 @@ export type LogReading = {
   isOpen: (number: number) => boolean
 }
 
-// the id of a line's element in the panel, from the entry's own id: unique to the line, the same after every repaint, and never another line's, since the store never reuses an entry's id. The drawer's link back to the log points at it
+// the id of a line's element in the panel, from the entry's own id: unique to the line, the same after every repaint, and never another line's, since the store never reuses an entry's id. The drawers' back button to the log points at it
 export const entryAnchor = (id: number): string => `auto-log-entry-${id}`
 
 // key is unique to the line, so a run that has several lines (queued, started, finished) has a link on each that focus can tell apart; title and closed are what the drawer needs to open a PR that is no longer open; entryId and anchor name the line the link is on, so the drawer can lead back to it

@@ -73,7 +73,7 @@ const withPage = async (check: (page: Page) => Promise<void>, { agentColumn = tr
       if (!agentColumn) model.columns = model.columns.filter((column) => column.key !== 'agent')
       renderTable(element as unknown as HTMLTableElement, model)
     }
-    const reports = { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }
+    const reports = { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }
     const [drawerRoot, sweepRoot] = roots as [FakeElement, FakeElement]
     const drawer = createDrawer({
       root: drawerRoot as unknown as HTMLElement, token: 'token-1', nowMs: () => nowMs, rowOf: (number) => all.find((each) => each.number === number),

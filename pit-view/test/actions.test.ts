@@ -1,12 +1,13 @@
 // test/actions.test.ts
 import assert from 'node:assert/strict'
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { reportHash } from '../src/reports.ts'
-import { ghArgs, orList, parseAction, postReadDeadlineMs, postWriteDeadlineMs } from '../src/actions.ts'
+import { ghArgs, orList, parseAction, postFileDeadlineMs, postReadDeadlineMs, postWriteDeadlineMs, realPostFiles } from '../src/actions.ts'
+import type { PostDeadlines, PostFiles } from '../src/actions.ts'
 import { isPrimaryBase } from '../src/derive.ts'
 import { awaitsCheckedPost, LaunchError } from '../src/launcher.ts'
 import { builtInRegistry, namesInText } from '../src/models.ts'
@@ -166,7 +167,7 @@ const ghWorld = (behavior: Behavior = {}): FakeRunner => {
   })
 }
 
-const setup = async ({ config = {}, runner = ghWorld(), restarting, deadlines }: { config?: Partial<Config>, runner?: FakeRunner, restarting?: Harness, deadlines?: { readMs: number, writeMs: number } } = {}): Promise<Harness> => {
+const setup = async ({ config = {}, runner = ghWorld(), restarting, deadlines, files }: { config?: Partial<Config>, runner?: FakeRunner, restarting?: Harness, deadlines?: PostDeadlines, files?: PostFiles } = {}): Promise<Harness> => {
   const logs: string[] = []
   const { dir: home, cleanup: removeHome } = restarting === undefined ? await tempDir() : { dir: restarting.home, cleanup: restarting.removeHome }
   const configPath = join(home, '.config', 'pit-view', 'config.json')
@@ -189,6 +190,7 @@ const setup = async ({ config = {}, runner = ghWorld(), restarting, deadlines }:
     log: (line) => { logs.push(line) },
     pageSize: scenario.pageSize,
     ...(deadlines === undefined ? {} : { postDeadlines: deadlines }),
+    ...(files === undefined ? {} : { postFiles: files }),
   })
   const cleanup = async (): Promise<void> => {
     await server.close()
@@ -3632,6 +3634,201 @@ for (const kind of postKinds) {
       assert.equal(h.runner.calls.length, before.calls)
       assert.deepEqual(h.logs, before.logs, 'no "posted" line and no second failure')
       assert.equal(JSON.stringify(h.server.cache.getRun(id)), before.run, 'recordPost was not called')
+      assert.equal(h.server.posts.holds(scenario.repo, 106), false)
+    } finally {
+      await h.cleanup()
+    }
+  })
+}
+
+// the post's local file steps under their deadline (section 8, Launching runs, The post's deadlines): the report read, the private copy, and its removal each get fileMs, so a file system that never answers cannot hold the PR. The seam holds one step open on its next call, for good or until the test lets it go on, and otherwise does what the real file system does; nothing here sleeps
+
+type FileStep = keyof PostFiles
+
+// lets the steps' callbacks and any timers already due run, without waiting on the clock
+const settle = async (): Promise<void> => {
+  for (let turn = 0; turn < 5; turn += 1) await new Promise<void>((resolve) => setImmediate(resolve))
+}
+
+const fileSeam = (): { files: PostFiles, hold: (step: FileStep, late?: Promise<void>) => void, done: () => Promise<void>, removed: string[] } => {
+  let held: { step: FileStep, late: Promise<void> | undefined } | null = null
+  // every step the seam was asked for that can still finish, so a test can wait for the late work and whatever it led to
+  const pending = new Set<Promise<unknown>>()
+  const removed: string[] = []
+  const take = <T>(step: FileStep, real: () => Promise<T>): Promise<T> => {
+    const work = held?.step !== step ? real() : held.late === undefined ? never() : held.late.then(real)
+    if (held?.step === step) {
+      const forever = held.late === undefined
+      held = null
+      if (forever) return work
+    }
+    const tracked = work.catch(() => {})
+    pending.add(tracked)
+    void tracked.then(() => pending.delete(tracked))
+    return work
+  }
+  // waits until no step is left in flight, including a step that late work started
+  const done = async (): Promise<void> => {
+    while (pending.size > 0) {
+      await Promise.all(pending)
+      await settle()
+    }
+  }
+  return {
+    files: {
+      // the run wrote its report a moment ago, and the reader waits for a fresh file to settle (test/reports.test.ts);
+      // the report is dated a minute back first, so that wait never meets this harness's 100 ms deadline
+      readReport: (folder, name) => take('readReport', async () => {
+        const settled = (Date.now() - 60_000) / 1000
+        await utimes(join(folder, name), settled, settled)
+        return realPostFiles.readReport(folder, name)
+      }),
+      makeCopy: (temp, text) => take('makeCopy', () => realPostFiles.makeCopy(temp, text)),
+      removeCopy: (folder) => take('removeCopy', async () => {
+        await realPostFiles.removeCopy(folder)
+        removed.push(folder)
+      }),
+    },
+    hold: (step, late) => { held = { step, late } },
+    done,
+    removed,
+  }
+}
+
+const quickFileDeadlines: PostDeadlines = { ...quickDeadlines, fileMs: 100 }
+const fileHarness = async (behavior: Behavior, files: PostFiles): Promise<Harness> => setup({ config: withClone, runner: ghWorld(behavior), deadlines: quickFileDeadlines, files })
+
+// what a post leaves of the PR's mark and its record, to compare before and after late work
+const markOf = (h: Harness, id: number): string => JSON.stringify({ pr: h.server.cache.unresolvedPostMark(scenario.repo, 106), run: h.server.cache.getRun(id)?.postAttemptedAt ?? null, record: [...(h.server.cache.postRecords(scenario.repo).get(106)?.heads ?? [])] })
+
+const beforeGh: { step: FileStep, name: string, refused: RegExp }[] = [
+  { step: 'readReport', name: 'the report read', refused: /the saved report ~\/agents\/output\/PR-106\.md could not be read within 0 seconds; nothing was posted/ },
+  { step: 'makeCopy', name: 'the private copy', refused: /cannot make a private copy of ~\/agents\/output\/PR-106\.md within 0 seconds; nothing was posted/ },
+]
+
+test('the file steps\' deadline is named, at the value the design gives', () => {
+  assert.equal(postFileDeadlineMs, 30_000)
+})
+
+for (const kind of postKinds) {
+  for (const step of beforeGh) {
+    test(`${kind.name}: ${step.name} never finishing ends the post plainly after the deadline: no gh call, no mark, the hold released, and the report posts on the next try`, async () => {
+      const behavior: Behavior = { bodies: [] }
+      const seam = fileSeam()
+      const h = await fileHarness(behavior, seam.files)
+      try {
+        const { id, body } = await kind.prepare(h)
+        const calls = h.runner.calls.length
+        const marks = markOf(h, id)
+        seam.hold(step.step)
+        const answer = await postBounded(h, id, body)
+        assert.equal(answer.status, 422)
+        assert.match(String(answer.body.error), step.refused)
+        assert.doesNotMatch(String(answer.body.error), /may have/)
+        assert.equal(h.runner.calls.length, calls, 'gh was asked nothing')
+        assert.equal(markOf(h, id), marks, 'no mark: nothing was posted')
+        assert.equal(h.server.posts.holds(scenario.repo, 106), false)
+        if (kind.name === 'Post it') assert.equal((await rowOf(h, 106))?.agent?.postOffer?.runId, id)
+        // the same report posts on the next try, once
+        const again = await postBounded(h, id, body)
+        assert.equal(again.status, 200)
+        assert.equal(postsOf(h.runner).length, 1)
+        assert.match(behavior.bodies?.[0]?.text ?? '', /No actionable findings/)
+        // and the hold is clear: a review of the PR can start
+        assert.equal((await startDefault(h)).status, 200)
+      } finally {
+        await h.cleanup()
+      }
+    })
+
+    test(`${kind.name}: ${step.name} finishing after its deadline leads to no gh call, sets no mark, and says nothing more`, async () => {
+      const behavior: Behavior = { bodies: [] }
+      const seam = fileSeam()
+      const h = await fileHarness(behavior, seam.files)
+      try {
+        const { id, body } = await kind.prepare(h)
+        const calls = h.runner.calls.length
+        const marks = markOf(h, id)
+        let release: () => void = () => {}
+        seam.hold(step.step, new Promise<void>((resolve) => { release = resolve }))
+        const answer = await postBounded(h, id, body)
+        assert.equal(answer.status, 422)
+        const logs = [...h.logs]
+        release()
+        await seam.done()
+        assert.equal(h.runner.calls.length, calls, 'no gh call after the late step')
+        assert.equal(postsOf(h.runner).length, 0)
+        assert.equal(markOf(h, id), marks, 'the late step set no mark')
+        assert.deepEqual(h.logs, logs, 'no second message')
+        assert.equal(h.server.posts.holds(scenario.repo, 106), false)
+        // a private copy made late is removed once it exists, so nothing of it is left behind
+        if (step.step === 'makeCopy') assert.equal(seam.removed.length, 1)
+      } finally {
+        await h.cleanup()
+      }
+    })
+  }
+
+  test(`${kind.name}: the removal of the private copy never finishing releases the hold anyway, the post stands as posted, and the log names the copy left behind`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const seam = fileSeam()
+    const h = await fileHarness(behavior, seam.files)
+    try {
+      const { id, body } = await kind.prepare(h)
+      seam.hold('removeCopy')
+      const answer = await postBounded(h, id, body)
+      assert.equal(answer.status, 200)
+      assert.equal(postsOf(h.runner).length, 1)
+      const copy = behavior.bodies?.[0]?.path ?? ''
+      const left = h.logs.find((line) => line.includes('was not removed within 0 seconds'))
+      assert.ok(left?.includes(join(copy, '..')), 'the log names the folder left behind')
+      assert.equal(h.server.posts.holds(scenario.repo, 106), false)
+      assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null, 'the post is on record, not of unknown outcome')
+      assert.ok(h.server.cache.postRecords(scenario.repo).get(106)?.heads.size)
+      assert.equal((await startDefault(h)).status, 200)
+      await rm(join(copy, '..'), { recursive: true, force: true })
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: the removal of the private copy timing out after GitHub refused the write still releases the hold and takes off only the post's own mark`, async () => {
+    const behavior: Behavior = { bodies: [], writeError: 'HTTP 422: Unprocessable Entity' }
+    const seam = fileSeam()
+    const h = await fileHarness(behavior, seam.files)
+    try {
+      const { id, body } = await kind.prepare(h)
+      seam.hold('removeCopy')
+      const answer = await postBounded(h, id, body)
+      assert.equal(answer.status, 502)
+      assert.equal(postsOf(h.runner).length, 1)
+      assert.equal(h.server.posts.holds(scenario.repo, 106), false)
+      assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null, 'GitHub refused, so the mark is off')
+      assert.equal(h.server.cache.getRun(id)?.postAttemptedAt ?? null, null)
+      assert.ok(h.logs.some((line) => line.includes('was not removed within 0 seconds')))
+      await rm(join(behavior.bodies?.[0]?.path ?? '', '..'), { recursive: true, force: true })
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: the removal finishing after its deadline neither sets nor clears the mark, records nothing, and says nothing more`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const seam = fileSeam()
+    const h = await fileHarness(behavior, seam.files)
+    try {
+      const { id, body } = await kind.prepare(h)
+      let release: () => void = () => {}
+      seam.hold('removeCopy', new Promise<void>((resolve) => { release = resolve }))
+      assert.equal((await postBounded(h, id, body)).status, 200)
+      const before = { calls: h.runner.calls.length, logs: [...h.logs], run: JSON.stringify(h.server.cache.getRun(id)), marks: markOf(h, id) }
+      release()
+      await seam.done()
+      assert.equal(seam.removed.length, 1, 'the late removal did remove the copy')
+      assert.equal(h.runner.calls.length, before.calls)
+      assert.deepEqual(h.logs, before.logs)
+      assert.equal(JSON.stringify(h.server.cache.getRun(id)), before.run)
+      assert.equal(markOf(h, id), before.marks)
       assert.equal(h.server.posts.holds(scenario.repo, 106), false)
     } finally {
       await h.cleanup()

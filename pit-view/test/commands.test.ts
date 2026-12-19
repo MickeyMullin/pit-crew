@@ -161,7 +161,7 @@ const throughDrawer = async (row: OpenRow, run: (root: FakeElement, sent: { url:
     fake.document.body.appendChild(root)
     const drawer = createDrawer({
       root: root as unknown as HTMLElement, token: 't', nowMs: () => Date.now(), rowOf: (n) => n === row.number ? row : undefined, repo: () => scenario.repo, viewer: () => scenario.viewer,
-      say: () => undefined, reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
+      say: () => undefined, reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
     })
     drawer.open(row.number, { key: `agent:${row.number}`, number: row.number })
     for (let i = 0; i < 4; i += 1) await new Promise<void>((resolve) => setImmediate(resolve))

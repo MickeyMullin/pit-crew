@@ -84,7 +84,7 @@ const reviewDrawer = async (doc: ReturnType<typeof installFakeBrowser>['document
   doc.body.appendChild(root)
   const drawer = createDrawer({
     root: root as unknown as HTMLElement, token: 't', nowMs: () => Date.now(), rowOf: (n) => n === 113 ? row : undefined, repo: () => scenario.repo, viewer: () => scenario.viewer,
-    say: () => undefined, reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
+    say: () => undefined, reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
   })
   drawer.open(113, { key: 'agent:113', number: 113 })
   await settle()
@@ -135,7 +135,7 @@ const sweepDrawer = async (doc: ReturnType<typeof installFakeBrowser>['document'
   doc.body.appendChild(root)
   const drawer = createSweepDrawer({
     root: root as unknown as HTMLElement, token: 't', nowMs: () => Date.now(), sweeps: () => view, say: () => undefined,
-    reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+    reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
   })
   drawer.open(null, { ask: true })
   await settle()

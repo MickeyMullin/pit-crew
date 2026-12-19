@@ -159,6 +159,8 @@ export type FixResult = {
   newPr?: NewPr | null
   worktree: string | null
   report: string | null
+  // the handoff document the run wrote at its end (section 14 of DESIGN.md, Handoffs), ~/agents/output/HANDOFF-<n>.md; null when it wrote none. A result that lacks it is still read
+  handoff?: string | null
   question: string | null
   error: string | null
 }
@@ -232,6 +234,8 @@ export type UpdateResult = {
   pushed: UpdatePushed | null
   notPushedReason: NotUpdatedReason | null
   worktree: string | null
+  // the handoff document the run wrote at its end, as fix-result@1's; a result that lacks it is still read
+  handoff?: string | null
   question: string | null
   error: string | null
 }
@@ -400,6 +404,11 @@ const checkNewPr = (newPr: unknown): void => {
   'newPr must be null or { branch, base, opened: null or { number, url } } with an absolute http or https url')
 }
 
+// the handoff a fix or an update names is optional, so a result written before the field existed is still read
+const checkHandoff = (value: Record<string, unknown>): void => {
+  check(!('handoff' in value) || value.handoff === null || (typeof value.handoff === 'string' && value.handoff !== ''), 'handoff must be a path or null')
+}
+
 const checkFix = (value: Record<string, unknown>): void => {
   for (const field of fixFields) check(field in value, `${field} is missing`)
   check(value.command === 'fix-pr', 'command must be fix-pr')
@@ -424,6 +433,7 @@ const checkFix = (value: Record<string, unknown>): void => {
   check(value.pushed === null || value.notPushedReason === null, 'notPushedReason must be null when pushed')
   check(isStringOrNull(value.worktree), 'worktree must be a path or null')
   check(isStringOrNull(value.report), 'report must be a path or null')
+  checkHandoff(value)
 }
 
 const checkFixCiFailure = (failure: unknown, index: number): void => {
@@ -488,6 +498,7 @@ const checkUpdate = (value: Record<string, unknown>): void => {
   check(oneOfOrNull(value.notPushedReason, notUpdatedReasons), 'notPushedReason must be upToDate, awaitingAnswer, checksFailed, checksNotRun, pushFailed or null')
   check(value.pushed === null || value.notPushedReason === null, 'notPushedReason must be null when pushed')
   check(isStringOrNull(value.worktree), 'worktree must be a path or null')
+  checkHandoff(value)
 }
 
 const checkRelevancy = (value: Record<string, unknown>): void => {
@@ -545,6 +556,8 @@ export const relevancyMismatch = (result: RelevancyResult): string | null => {
 export const updateMismatch = (result: UpdateResult): string | null => {
   const target = result.target
   if (target !== null && target.branch === target.base) return `the PR's branch ${target.branch} is the primary branch it updates from`
+  const handoff = handoffMismatch(result)
+  if (handoff !== null) return handoff
   const pushed = result.pushed
   if (pushed !== null) {
     if (pushed.branch !== target?.branch) return `pushed.branch ${pushed.branch} is not the target branch ${target?.branch ?? '(none)'}`
@@ -561,6 +574,17 @@ const fixReportFile = (result: FixResult): string | null => result.target === nu
 
 const baseName = (path: string): string => path.split('/').at(-1) ?? ''
 
+// the file name a handoff must have: HANDOFF-<the PR's number>.md, so a run can never name another PR's handoff, or a report, as its own
+export const handoffFileOf = (pr: number): string => `HANDOFF-${pr}.md`
+
+// a handoff named by a result whose target cannot own it; null when it has none or the name fits
+const handoffMismatch = (result: FixResult | UpdateResult): string | null => {
+  const handoff = result.handoff ?? null
+  if (handoff === null) return null
+  const file = result.target === null ? null : handoffFileOf(result.target.pr)
+  return file !== null && baseName(handoff) === file ? null : `handoff ${handoff} is not ${file ?? 'HANDOFF-<n>.md'} for the run's target`
+}
+
 // a well-formed fix result whose fields contradict each other: the run fails, keeping the result
 // for the drawer. Null when they agree
 export const fixMismatch = (result: FixResult): string | null => {
@@ -568,6 +592,8 @@ export const fixMismatch = (result: FixResult): string | null => {
   if (result.report !== null && (file === null || baseName(result.report) !== file)) {
     return `report ${result.report} is not ${file ?? 'FIX-<n>.md'} for the run's target`
   }
+  const handoff = handoffMismatch(result)
+  if (handoff !== null) return handoff
   const newPr = result.newPr ?? null
   // a Resolve P3s session pushes its new branch, never the PR's own, and opens its PR only after that push lands
   if (newPr !== null) {
@@ -3421,6 +3447,9 @@ class Moving<V> extends Map<number, V> {
   }
 }
 
+// the result of reserving a target on the launcher's one-run-per-PR guard for work outside the runs table
+export type HoldResult = { ok: true, release: () => void } | { ok: false, reason: string }
+
 export type Launcher<T extends Session = Run> = {
   // identity, clone and one-per-PR checks, then the run directory, request.json and the spawn
   start: (request: StartRequest) => Promise<T>
@@ -3461,8 +3490,10 @@ export type Launcher<T extends Session = Run> = {
   annotate: (id: number, changes: Pick<RunChanges, 'worktree' | 'note'>) => T
   // records a resume command that names the clone in place of the worktree (section 10, Removal)
   resumeInClone: (id: number) => Promise<T>
-  // whether a start of this target would be refused as busy, a start in progress included
+  // whether a start of this target would be refused as busy, a start in progress or an external hold included
   busy: (target: { repo: string, number?: number }) => boolean
+  // reserves a target against the one-run-per-PR guard for work outside the runs table (such as Write handoff's fork); refuses when a run, a start in progress, or another hold already owns the target, and answers a single-use release otherwise
+  hold: (target: { repo: string, number?: number }, reason: string) => HoldResult
 }
 
 // what the scheduler records on a row it queues
@@ -3567,7 +3598,7 @@ export type SessionStore<T extends Session> = {
   inFlight: (request: { repo: string, number?: number }) => boolean
   // the auto-review row that is the only thing in flight for this target and still waits in the scheduler's queue, which a start by hand takes the place of; null when there is none, and always for a sweep
   replaceable: (request: { repo: string, number?: number }) => T | null
-  busyText: (request: StartRequest) => string
+  busyText: (request: { repo: string, number?: number }) => string
   // the schema result.json must carry, when the kind of launch fixes it
   schema: SweepResult['schema'] | null
   // whether the cap on concurrent reviews covers a launch of this command, so it stands in the line
@@ -3731,6 +3762,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   const launching = new Map<number, boolean>()
   // starts between their checks and their row
   const starting = new Set<string>()
+  // work outside the runs table (such as Write handoff's fork) holding a target under the one-run-per-PR guard, so neither starts concurrently with the other
+  const holds = new Map<string, { token: symbol, reason: string }>()
+  const heldReason = (target: { repo: string, number?: number }): string | null => holds.get(store.key(target))?.reason ?? null
   // why a run of this request may not be admitted now, or null: a post is in flight for its PR, or for a PR the stack run it asks for covers. Only runs are held; the post is the viewer's explicit write of a finished report, and a newer run would supersede that report between the last check and the write
   const postHeld = (request: StartRequest): string | null => {
     const posts = options.posts
@@ -4430,8 +4464,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
 
   const newRow = (request: StartRequest, config: Config, cwd: string, status: 'running' | 'queued', scheduled: ScheduledFields | null = null, jumped = false): T => {
-    // every new row is made here, so a start that passed its first test before a post began is refused where it would make its row
-    const held = postHeld(request)
+    // every new row is made here, so a start that passed its first test before a post or external hold began is refused where it would make its row
+    const held = postHeld(request) ?? heldReason(request)
     if (held !== null) throw new LaunchError('busy', held)
     const runner = request.runner ?? config.agent.runner
     const sessionId = runner === 'claude' ? options.newSessionId() : null
@@ -4932,7 +4966,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (starting.has(key) || (store.inFlight(request) && store.replaceable(request) === null)) {
       throw new LaunchError('busy', store.busyText(request))
     }
-    const held = postHeld(request)
+    const held = postHeld(request) ?? heldReason(request)
     if (held !== null) throw new LaunchError('busy', held)
     starting.add(key)
     // reviews and sweeps stand in the one line; a fix or update session waits for nothing
@@ -5382,8 +5416,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (queued === null || queued.status !== 'queued') return queued
     const key = store.key(request)
     if (starting.has(key)) return queued
-    // the row waits, unchanged, for a later pass: the post in flight is the viewer's, and settles by itself
-    if (postHeld(request) !== null) return queued
+    // the row waits, unchanged, for a later pass: the post or external hold in flight settles by itself
+    if (postHeld(request) !== null || heldReason(request) !== null) return queued
     starting.add(key)
     const turn = line.takeTurn()
     try {
@@ -5425,7 +5459,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const fresh = store.get(id)
       if (fresh === null || fresh.status !== 'queued') return fresh
       line.admit()
-      if (waited || line.waits('review', current) || unbound(request.repo, config.viewer, current) !== null || postHeld(request) !== null) return fresh
+      if (waited || line.waits('review', current) || unbound(request.repo, config.viewer, current) !== null || postHeld(request) !== null || heldReason(request) !== null) return fresh
       const attempt = line.reserve('review')
       line.opened(1)
       turn.decided()
@@ -5505,7 +5539,23 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return updated
   }
 
-  const busy = (target: { repo: string, number?: number }): boolean => starting.has(store.key(target)) || store.inFlight(target)
+  const busy = (target: { repo: string, number?: number }): boolean => starting.has(store.key(target)) || store.inFlight(target) || holds.has(store.key(target))
 
-  return { start, stop, reread, markPost, recordPost, recordNotPosted, markRowPost, recordRowPost, recover, drain: line.admit, check: checkAll, settled, queueing: line.queueing, flushed: line.flushed, close, queueScheduled, startScheduled, skipQueued, annotate, resumeInClone, busy }
+  const hold = (target: { repo: string, number?: number }, reason: string): HoldResult => {
+    const key = store.key(target)
+    const existing = holds.get(key)
+    if (existing !== undefined) return { ok: false, reason: existing.reason }
+    if (starting.has(key) || store.inFlight(target)) return { ok: false, reason: store.busyText(target) }
+    const token = Symbol(key)
+    holds.set(key, { token, reason })
+    return {
+      ok: true,
+      release: () => {
+        if (holds.get(key)?.token !== token) return
+        holds.delete(key)
+      },
+    }
+  }
+
+  return { start, stop, reread, markPost, recordPost, recordNotPosted, markRowPost, recordRowPost, recover, drain: line.admit, check: checkAll, settled, queueing: line.queueing, flushed: line.flushed, close, queueScheduled, startScheduled, skipQueued, annotate, resumeInClone, busy, hold }
 }

@@ -175,7 +175,7 @@ const withDrawer = async (item: Case, check: (page: DrawerPage) => Promise<void>
       repo: () => scenario.repo,
       viewer: () => scenario.viewer,
       say: () => undefined,
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
       sweepLink: () => null,
       openSweep: () => undefined,
     })
@@ -322,7 +322,7 @@ test('a start that would wait keeps Start immediately (jump queue) in the row, a
       repo: () => scenario.repo,
       viewer: () => scenario.viewer,
       say: () => undefined,
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
       sweepLink: () => null,
       openSweep: () => undefined,
     })
@@ -363,7 +363,7 @@ test('the sweep: the confirmation opens with Cancel then Start sweep first, left
       nowMs: () => Date.parse('2026-10-28T15:00:00Z'),
       sweeps: () => view,
       say: () => undefined,
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
     })
     drawer.open({ key: 'sweep-run' }, { ask: true })
     await settle()
@@ -435,7 +435,7 @@ test('a stop confirmation keeps its row at the bottom', async () => {
       repo: () => scenario.repo,
       viewer: () => scenario.viewer,
       say: () => undefined,
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
       sweepLink: () => null,
       openSweep: () => undefined,
     })
