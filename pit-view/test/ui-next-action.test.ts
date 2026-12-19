@@ -142,6 +142,9 @@ test('Mine row 11: a draft whose self-review of its head has findings offers the
   const findings = { ...ran({ status: 'done' }), state: 'done' as const, text: 'Changes requested', result: review(3) }
   const fix = fixStart({ remote: false, selfReview: { sha: head.slice(0, 7), findings: 3 }, relevancy: null })
   assert.deepEqual(pick(draft({ agent: cell({ ...findings, starts: mineStarts([fix]) }) })), { rule: 'M11', buttons: [['start', 'Fix requested changes'], ['report', 'Open report']] })
+  // even after a later non-review run becomes latest, M11 still offers Open report from the current self-review report on disk
+  const afterRelevancy = { ...ran({ command: 'relevancy-pr', args: ['101'], status: 'done' }), state: 'done' as const, text: 'Relevant', result: { kind: 'relevancy', verdict: 'relevant', reason: 'Still needed.' } as unknown as AgentCell['result'] }
+  assert.deepEqual(pick(draft({ agent: cell({ ...afterRelevancy, starts: mineStarts([fix]) }) })), { rule: 'M11', buttons: [['start', 'Fix requested changes'], ['report', 'Open report']] })
   // without the Fix session the server offers for a self-review's findings, nothing is put in its place, even when CI is failing
   assert.deepEqual(pick(draft({ issues: [chip('ciFailing')], agent: cell({ ...findings, starts: mineStarts([fixCiStart()]) }) })), { rule: 'M11', buttons: [] })
   // and when the Fix session is offered but unavailable, M11 still holds and does not substitute Fix CI
@@ -398,13 +401,21 @@ test('the section shows a waiting run\'s question above its buttons, and no ques
   assert.equal(drawerModel(input(approved())).nextQuestion, null)
 })
 
-test('in the real drawer, the Next Action section shows the waiting run\'s question above Copy resume command', async () => {
-  const waiting = cell({ ...ran({ status: 'needsInput' }), state: 'done', question: 'Post the request for changes?', resume: 'cd ~/dev/orbit && claude --resume 6f1c' })
-  await withDrawer(approved({ agent: waiting }), async (root) => {
-    const section = root.querySelector('[data-next-question]')
-    assert.equal(section?.textContent, 'Post the request for changes?')
+test('in the real drawer, the Next Action section shows the waiting run\'s question above Copy resume command, and a question-only patch updates the text without replacing the buttons', async () => {
+  const waiting = (question: string) => cell({ ...ran({ status: 'needsInput' }), state: 'done', question, resume: 'cd ~/dev/orbit && claude --resume 6f1c' })
+  await withDrawer(approved({ agent: waiting('Post the request for changes?') }), async (root, drawer, live, active) => {
+    const question = root.querySelector('[data-next-question]')
+    assert.equal(question?.textContent, 'Post the request for changes?')
     assert.equal(titles(root)[0], 'Next Action')
     assert.deepEqual(nextButtons(root).map((button) => button.textContent), ['Copy resume command', 'Re-read result'])
+    const copy = root.querySelector('[data-focus-key="next:copy-resume"]')!
+    copy.focus()
+    live.row = approved({ agent: waiting('Post as comment instead?') })
+    drawer.update()
+    await settle()
+    assert.equal(root.querySelector('[data-next-question]')?.textContent, 'Post as comment instead?')
+    assert.equal(root.querySelector('[data-focus-key="next:copy-resume"]'), copy, 'same button element across question-only patch')
+    assert.equal(active(), copy, 'focus stays on the button')
   })
 })
 
@@ -440,7 +451,7 @@ test('a patch that leaves the chosen actions as they were replaces no Next Actio
 test('the drawer draws the Next Action part first and sends each button to its original\'s handler', async () => {
   const source = await readFile(join(import.meta.dirname, '..', 'public', 'drawer.ts'), 'utf8')
   assert.match(source, /const next = nextPart\(model, number\)\n {4}if \(next !== null\) items\.push\(next\)\n {4}if \(model\.gone !== null\) items\.push\(goneNote\(model\.gone\)\)/)
-  assert.match(source, /sig: JSON\.stringify\(\[model\.next, model\.nextQuestion\]\)/)
+  assert.match(source, /sig: JSON\.stringify\(model\.next\)/)
   for (const call of ['askStart(action.start, undefined, key)', 'void askAction(action.action, key)', 'askStop(action.andOpen, key)', 'askReread(key)', 'else askPost(key)', 'return options.reports.open(action.name, key)', 'if (busy) return\n      if (action.kind === \'start\')']) {
     assert.ok(source.includes(call), call)
   }

@@ -956,12 +956,28 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     return button
   }
 
-  const nextPart = (model: DrawerModel, n: number): Part | null => model.next.length === 0 ? null : {
+  const nextPart = (model: DrawerModel, n: number): Keyed | null => model.next.length === 0 ? null : {
     key: 'next',
-    sig: JSON.stringify([model.next, model.nextQuestion]),
-    build: () => section('next', 'Next Action',
-      model.nextQuestion === null ? null : h('p', { class: 'drawer-question', 'data-next-question': '' }, model.nextQuestion),
-      h('div', { class: 'drawer-starts' }, model.next.map((action, index) => h('div', { class: 'drawer-start' }, nextButton(action, index === 0, n))))),
+    create: () => h('section', { class: 'drawer-section', 'aria-labelledby': 'drawer-next' }),
+    update: (element) => {
+      const parts: (Part | Keyed)[] = [
+        { key: 'next-heading', sig: 'Next Action', build: () => h('h3', { id: 'drawer-next', class: 'drawer-section-title' }, 'Next Action') },
+      ]
+      if (model.nextQuestion !== null) {
+        const question = model.nextQuestion
+        parts.push({
+          key: 'next-question',
+          create: () => h('p', { class: 'drawer-question', 'data-next-question': '' }),
+          update: (node) => setText(node, question),
+        })
+      }
+      parts.push({
+        key: 'next-buttons',
+        sig: JSON.stringify(model.next),
+        build: () => h('div', { class: 'drawer-starts' }, model.next.map((action, index) => h('div', { class: 'drawer-start' }, nextButton(action, index === 0, n)))),
+      })
+      sync(element, parts)
+    },
   }
 
   const startPart = (model: DrawerModel): Part => ({

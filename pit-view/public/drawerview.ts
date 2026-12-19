@@ -1545,7 +1545,10 @@ const mineNext = (row: MineRow, open: boolean): NextChoice => {
     // a self-review that read an earlier head than the PR's has moved past leaves the cell idle with its outcome kept
     const clean = cell?.text?.startsWith('Clean · mark ready?') === true
     if (clean) return { rule: 'M10', actions: pair(action('markReady'), cell?.state === 'idle' ? leadReview(cell) : null) }
-    if (draftFindings) return { rule: 'M11', actions: hasSelfReviewFindings ? pair(startNow(cell, 'fix'), cell?.result?.kind === 'review' ? reportOf(cell.result.report) : null) : [] }
+    if (draftFindings) {
+      const report = cell?.result?.kind === 'review' ? reportOf(cell.result.report) : row.selfReview.state === 'current' ? reportOf(row.selfReview.file) : null
+      return { rule: 'M11', actions: hasSelfReviewFindings ? pair(startNow(cell, 'fix'), report) : [] }
+    }
   } else {
     if (row.reviewers.length === 0) return { rule: 'M12', actions: pair(action('requestReview')) }
     if (row.stage === 'updatedNotRequested') return { rule: 'M13', actions: pair(action('requestReview'), leadReview(cell)) }

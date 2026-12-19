@@ -1102,7 +1102,7 @@ The viewer's own PRs (Mine rows), first match wins. The lead review start is the
 | M8 | Squash and merge offered (`showsMerge`, base the primary branch) | Squash and merge | none |
 | M9 | A draft with no self-review yet: no report, no review run, and no self-review with findings | The lead review start | none |
 | M10 | A draft whose latest run reads "Clean · mark ready?", with no Conflicts chip | Mark ready | The lead review start, once the head has moved past that run |
-| M11 | A draft with a finished self-review of its current head that has findings (the Fix session's `fix.selfReview`) | Fix requested changes, the same start as M6 | Open report, while the latest run is that review |
+| M11 | A draft with a finished self-review of its current head that has findings (the Fix session's `fix.selfReview`) | Fix requested changes, the same start as M6 | Open report, on the latest review's report or the current self-review report on disk |
 | M12 | Not a draft, with no reviewer requested or reviewing | Request review | none |
 | M13 | Updated since the change request, re-review not requested (stage `updatedNotRequested`) | Request review | The lead review start |
 | M14 | Waiting on a reviewer (stage `reReviewRequested` or `awaitingReview`) | none: the section is hidden | none |
