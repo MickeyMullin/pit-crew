@@ -1,11 +1,11 @@
 // test/handoffs.test.ts
 // handoffs (section 14 of DESIGN.md, Handoffs), piece by piece: the handoff a fix or update result names, its storage at the head it was written at, whether a handoff is at the PR's head now, the generated pack's contents, which way Write handoff goes, and the fork it starts. Every repository, task, session, and line here is invented
 import assert from 'node:assert/strict'
-import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Run } from '../src/cache.ts'
-import { currencyOf, handoffView, openHandoffStore, packMarkdown, runHandoffHead } from '../src/handoffs.ts'
+import { currencyOf, documentHead, handoffView, openHandoffStore, packMarkdown, runHandoffHead } from '../src/handoffs.ts'
 import type { PackInput } from '../src/handoffs.ts'
 import { chooseWrite, createWriter, forkInvocation, writeBusyMs, writeMaxSessionAgeMs } from '../src/handoffwrite.ts'
 import { fixMismatch, parseResult, updateMismatch } from '../src/launcher.ts'
@@ -143,6 +143,29 @@ test('a handoff is not stored when the run named none, the file is older than th
   }
 })
 
+test('a run\'s handoff is stored from ~/agents/output, where the prompts write it, when reportsDir is configured elsewhere', async () => {
+  const r = await storeRig()
+  try {
+    await writeFile(join(r.reportsDir, 'HANDOFF-101.md'), document)
+    const stored = await r.store.ingestRun(r.run(), { reportsDir: '~/reports' })
+    assert.ok(stored !== null)
+    assert.equal(stored.sourcePath, '~/agents/output/HANDOFF-101.md')
+    assert.equal(await readFile(stored.path, 'utf8'), document)
+  } finally {
+    await r.cleanup()
+  }
+})
+
+test('the head a document describes is read from its PR line: a short SHA the PR\'s head starts with is that head, an older one is kept as named, and none is null', () => {
+  const line = (sha: string): string => `# Handoff: PR #101 Invented retries\n\nPR: #101 \`fix/webhook-retry\` @ \`${sha}\` into \`main\`\n`
+  assert.equal(documentHead(line(fixHead), 101, fixPushedHead), fixHead)
+  assert.equal(documentHead(line(fixPushedHead.slice(0, 7)), 101, fixPushedHead), fixPushedHead)
+  assert.equal(documentHead(line(fixPushedHead.toUpperCase()), 101, fixPushedHead), fixPushedHead)
+  assert.equal(documentHead(line(fixHead.slice(0, 7)), 101, fixPushedHead), fixHead.slice(0, 7))
+  assert.equal(documentHead(line(fixHead), 102, fixPushedHead), null)
+  assert.equal(documentHead('# Handoff: PR #101\n\nNo head line.\n', 101, fixPushedHead), null)
+})
+
 test('a stored copy that changed on disk is not shown', async () => {
   const r = await storeRig()
   try {
@@ -215,18 +238,18 @@ test('Write handoff forks the newest linked Claude or Codex session, waits while
 })
 
 test('the fork\'s command line: Claude under a new session id with the message on stdin, Codex with its root and sandbox before fork', () => {
-  const claude = forkInvocation({ session: session(), cwd: '/home/invented/dev/orbit', home: '/home/invented', message: 'Write it.', claudeModel: 'sonnet', reportsDir: '/home/invented/agents/output', newSessionId: 'new-1' })
+  const claude = forkInvocation({ session: session(), cwd: '/home/invented/dev/orbit', home: '/home/invented', message: 'Write it.', claudeModel: 'sonnet', outputDir: '/home/invented/agents/output', newSessionId: 'new-1' })
   assert.deepEqual(claude, {
     command: 'claude',
     args: ['-p', '--resume', 's-1', '--fork-session', '--session-id', 'new-1', '--output-format', 'json', '--model', 'sonnet', '--permission-mode', 'auto', '--add-dir', '/home/invented/agents'],
     stdin: 'Write it.', cwd: '/home/invented/dev/orbit', forkKey: 'claude:new-1',
   })
-  const codex = forkInvocation({ session: session({ provider: 'codex', key: 'codex:s-1' }), cwd: '/home/invented/dev/orbit', home: '/home/invented', message: 'Write it.', claudeModel: 'sonnet', codexModel: 'gpt-invented', reportsDir: '/home/invented/agents/output', newSessionId: 'new-1' })
+  const codex = forkInvocation({ session: session({ provider: 'codex', key: 'codex:s-1' }), cwd: '/home/invented/dev/orbit', home: '/home/invented', message: 'Write it.', claudeModel: 'sonnet', codexModel: 'gpt-invented', outputDir: '/home/invented/agents/output', newSessionId: 'new-1' })
   assert.deepEqual(codex.args, ['exec', '--json', '-m', 'gpt-invented', '-C', '/home/invented/dev/orbit', '-s', 'workspace-write', '--add-dir', '/home/invented/agents/output', 'fork', 's-1', 'Write it.'])
   assert.equal(codex.stdin, null)
 })
 
-test('a fork that writes the document has it stored as the session\'s handoff; one that ends without writing it is a failure the drawer can show', async () => {
+test('a fork writes a file of its own, never a run\'s HANDOFF-<n>.md, and has it stored at the head it describes; one that ends without writing it is a failure the drawer can show', async () => {
   const { dir: home, cleanup } = await tempDir()
   try {
     await mkdir(join(home, 'dev', 'orbit'), { recursive: true })
@@ -261,28 +284,35 @@ test('a fork that writes the document has it stored as the session\'s handoff; o
         stored.push(input)
       },
     })
-    const request = { repo, number: 101, headSha: fixPushedHead, session: session(), cloneDir: '~/dev/orbit', reportsDir: '~/agents/output', claudeModel: 'sonnet' }
+    const request = { repo, number: 101, headSha: fixPushedHead, session: session(), cloneDir: '~/dev/orbit', claudeModel: 'sonnet' }
+    const forkFile = join(reportsDir, `HANDOFF-101-write-${clock.now()}.md`)
     const started = await writer.fork(request)
     assert.deepEqual(started, { startedAt: '2026-10-26T14:30:00.000Z', sessionKey: 'claude:s-1', forkKey: 'claude:fork-1' })
     assert.deepEqual(writer.state(repo, 101), { state: 'writing', startedAt: started.startedAt, sessionKey: 'claude:s-1' })
     await assert.rejects(writer.fork(request), /already being written/)
     assert.equal(spawned.length, 1)
     assert.equal(spawned[0]?.cwd, join(home, 'dev', 'orbit'))
-    assert.match(stdin.join(''), new RegExp(`Write it to ${join(reportsDir, 'HANDOFF-101.md').replace(/[/.]/g, '\\$&')}, replacing any file there\\.`))
+    assert.match(stdin.join(''), new RegExp(`Write it to ${forkFile.replace(/[/.]/g, '\\$&')}, the file this request names, and not to HANDOFF-101\\.md`))
+    assert.match(stdin.join(''), /name the full SHA of the last head of the PR's branch this session saw/)
     assert.match(stdin.join(''), new RegExp(`The PR's head is now ${fixPushedHead}`))
     assert.match(stdin.join(''), /make no GitHub write of any kind/)
-    await writeFile(join(reportsDir, 'HANDOFF-101.md'), document)
+    // a Fix session of the same PR writes its own document meanwhile; the fork's session last saw an older head than the one it was given
+    const runDocument = '# Handoff: PR #101 Invented retries\n\nWritten by: fix-pr\n'
+    await writeFile(join(reportsDir, 'HANDOFF-101.md'), runDocument)
+    const forkDocument = document.replace('`bbbbbbb`', `\`${fixHead}\``)
+    await writeFile(forkFile, forkDocument)
     ends[0]?.({ code: 0, signal: null, error: null })
     await writer.idle()
-    assert.deepEqual(stored, [{ repo, number: 101, headSha: fixPushedHead, sessionKey: 'claude:s-1', body: document, sourcePath: join(reportsDir, 'HANDOFF-101.md') }])
+    assert.deepEqual(stored, [{ repo, number: 101, headSha: fixHead, sessionKey: 'claude:s-1', body: forkDocument, sourcePath: forkFile }])
     assert.equal(writer.state(repo, 101), null)
-    // a second fork whose session ends without writing anything new: the old file is older than the fork, so nothing is stored
-    await utimes(join(reportsDir, 'HANDOFF-101.md'), new Date('2026-10-01T00:00:00Z'), new Date('2026-10-01T00:00:00Z'))
+    assert.equal(await readFile(join(reportsDir, 'HANDOFF-101.md'), 'utf8'), runDocument)
+    await assert.rejects(access(forkFile))
+    // a second fork whose session ends without writing anything: nothing is stored, and the run's file is not taken for it
     await writer.fork(request)
     ends[1]?.({ code: 1, signal: null, error: null })
     await writer.idle()
     assert.equal(stored.length, 1)
-    assert.deepEqual(writer.state(repo, 101), { state: 'failed', startedAt: started.startedAt, sessionKey: 'claude:s-1', error: 'the fork ended (exit 1) without writing HANDOFF-101.md' })
+    assert.deepEqual(writer.state(repo, 101), { state: 'failed', startedAt: started.startedAt, sessionKey: 'claude:s-1', error: `the fork ended (exit 1) without writing HANDOFF-101-write-${clock.now()}.md` })
   } finally {
     await cleanup()
   }

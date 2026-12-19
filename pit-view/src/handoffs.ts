@@ -100,6 +100,14 @@ export const handoffView = (record: HandoffRecord, prHead: string | null): Hando
   name: handoffName(record),
 })
 
+// the head a handoff document describes, from its PR line (prompts/handoff/handoff-document.md): the PR's head when that starts with the SHA named, so a short one matches, else the SHA as named; null when no PR line of this PR names one, which reads as a head not on record
+export const documentHead = (text: string, number: number, prHead: string | null): string | null => {
+  const line = text.split('\n').slice(0, 12).find((candidate) => candidate.startsWith(`PR: #${number} `))
+  const named = line?.match(/@ `?([0-9a-fA-F]{7,40})`?(?:\s|$)/)?.[1]?.toLowerCase() ?? null
+  if (named === null) return null
+  return prHead !== null && prHead.toLowerCase().startsWith(named) ? prHead : named
+}
+
 // the head a run's handoff was written at: the head it pushed, else the head it read
 export const runHandoffHead = (result: FixResult | UpdateResult): string | null => result.pushed?.head ?? result.head?.sha ?? null
 
@@ -241,11 +249,12 @@ export const openHandoffStore = ({ db, stateDir, home, clock, log }: { db: Datab
     const named = result.handoff ?? null
     if (named === null || result.target === null) return null
     if (db.prepare('SELECT 1 AS found FROM handoffs WHERE run_id = ?').get(run.id) !== undefined) return null
-    const reportsDir = resolve(expandHome(context.reportsDir, home))
+    // the folder the prompts write it to, and the configured reports folder when that is another
+    const folders = [resolve(home, 'agents', 'output'), resolve(expandHome(context.reportsDir, home))]
     const path = resolve(expandHome(named, home))
-    // only the PR's own file in the reports folder, as the result check holds it to that name
-    if (dirname(path) !== reportsDir || basename(path) !== handoffFileOf(result.target.pr)) {
-      log(`run ${run.id}: its handoff ${named} is not ${handoffFileOf(result.target.pr)} in ${context.reportsDir}; not stored`)
+    // only the PR's own file, as the result check holds it to that name
+    if (!folders.includes(dirname(path)) || basename(path) !== handoffFileOf(result.target.pr)) {
+      log(`run ${run.id}: its handoff ${named} is not ${handoffFileOf(result.target.pr)} in ~/agents/output or ${context.reportsDir}; not stored`)
       return null
     }
     const read = await readPlainFile(path)

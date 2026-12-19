@@ -1798,7 +1798,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       },
       fork: () => {
         const config = effective()
-        return { cloneDir: config.cloneDir, reportsDir: config.reportsDir, claudeModel: config.agent.claudeModel, ...(config.agent.codexModel === undefined ? {} : { codexModel: config.agent.codexModel }) }
+        return { cloneDir: config.cloneDir, claudeModel: config.agent.claudeModel, ...(config.agent.codexModel === undefined ? {} : { codexModel: config.agent.codexModel }) }
       },
       nowMs: () => clock.now(),
       readJson,

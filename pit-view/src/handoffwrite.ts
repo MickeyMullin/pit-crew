@@ -2,10 +2,11 @@
 // Write handoff on a PR (section 14 of DESIGN.md, Handoffs): the PR's newest linked Claude or Codex session is forked once, headless, and asked only for the handoff document, which is stored when the fork ends; with no session that can be asked, Pit View assembles a generated pack at once. A fork never writes the parent's session file (section 14, Resume and fork), so a session open in the desktop app or a terminal is left as it is
 import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, rm } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { expandHome } from './config.ts'
 import type { Clock } from './config.ts'
+import { documentHead } from './handoffs.ts'
 import { handoffFileOf } from './launcher.ts'
 import type { Exit, Kill, Spawn } from './launcher.ts'
 import type { Timers } from './poller.ts'
@@ -43,16 +44,17 @@ export const chooseWrite = (sessions: readonly SessionView[], number: number, no
 export const writeMessage = ({ repo, number, headSha, documentPath, prompt }: { repo: string, number: number, headSha: string | null, documentPath: string, prompt: string }): string => [
   `Write a handoff document for pull request #${number} of ${repo}, from what this session knows of the work.`,
   `Read ${prompt} first and follow it for what the document holds and how it is laid out.`,
-  headSha === null ? 'The PR\'s head is not known here; say in the document which commit you last saw.' : `The PR's head is now ${headSha}; write the document as of that head, and say so if this session last saw another.`,
-  `Write it to ${documentPath}, replacing any file there.`,
+  `Write it to ${documentPath}, the file this request names, and not to ${handoffFileOf(number)}, which a Fix or Update session may be writing.`,
+  headSha === null ? 'The PR\'s head is not known here.' : `The PR's head is now ${headSha}.`,
+  'On the document\'s PR line, name the full SHA of the last head of the PR\'s branch this session saw, even when it is older than the PR\'s head now; Pit View stores the document at that commit. Never name a commit this session did not see.',
   'Do only that: change no other file, make no commit, push nothing, and make no GitHub write of any kind. Then stop.',
 ].join('\n')
 
 export type ForkSpec = { command: string, args: string[], stdin: string | null, cwd: string, forkKey: string | null }
 
 // the fork's command line: Claude under a new session id of Pit View's choosing, the message on stdin; Codex with its working root and sandbox between exec and fork, and the reports folder writable
-export const forkInvocation = ({ session, cwd, home, message, claudeModel, codexModel, reportsDir, newSessionId }: {
-  session: SessionView, cwd: string, home: string, message: string, claudeModel: string, codexModel?: string, reportsDir: string, newSessionId: string,
+export const forkInvocation = ({ session, cwd, home, message, claudeModel, codexModel, outputDir, newSessionId }: {
+  session: SessionView, cwd: string, home: string, message: string, claudeModel: string, codexModel?: string, outputDir: string, newSessionId: string,
 }): ForkSpec => {
   if (session.provider === 'claude') {
     return {
@@ -65,7 +67,7 @@ export const forkInvocation = ({ session, cwd, home, message, claudeModel, codex
   }
   return {
     command: 'codex',
-    args: ['exec', '--json', ...(codexModel === undefined ? [] : ['-m', codexModel]), '-C', cwd, '-s', 'workspace-write', '--add-dir', reportsDir, 'fork', session.sessionId, message],
+    args: ['exec', '--json', ...(codexModel === undefined ? [] : ['-m', codexModel]), '-C', cwd, '-s', 'workspace-write', '--add-dir', outputDir, 'fork', session.sessionId, message],
     stdin: null,
     cwd,
     // Codex names the fork's id in its first event, which is not read here
@@ -92,7 +94,7 @@ export type WriteDeps = {
   store: (input: { repo: string, number: number, headSha: string | null, sessionKey: string, body: string, sourcePath: string }) => Promise<unknown>
 }
 
-export type ForkRequest = { repo: string, number: number, headSha: string | null, session: SessionView, cloneDir?: string | undefined, reportsDir: string, claudeModel: string, codexModel?: string }
+export type ForkRequest = { repo: string, number: number, headSha: string | null, session: SessionView, cloneDir?: string | undefined, claudeModel: string, codexModel?: string }
 
 export type Writer = {
   // starts the fork, or throws when one is already writing for this PR
@@ -115,7 +117,7 @@ export const cwdOf = (session: SessionView, cloneDir: string | undefined, home: 
   return cloneDir === undefined ? null : expandHome(cloneDir, home)
 }
 
-// the reports folder as Codex must be told it: through its symbolic links
+// the output folder as Codex must be told it: through its symbolic links
 const resolved = (path: string): string => {
   try {
     return realpathSync(path)
@@ -138,8 +140,9 @@ export const createWriter = (deps: WriteDeps): Writer => {
     const startMs = deps.clock.now()
     const sessionKey = request.session.key
     states.set(key, { state: 'writing', startedAt, sessionKey })
-    const reportsDir = expandHome(request.reportsDir, deps.home)
-    const documentPath = join(reportsDir, handoffFileOf(request.number))
+    // a file of its own, never HANDOFF-<n>.md, which a Fix or Update session of the same PR may be writing at the same time; removed once read
+    const outputDir = join(deps.home, 'agents', 'output')
+    const documentPath = join(outputDir, `HANDOFF-${request.number}-write-${startMs}.md`)
     const message = writeMessage({ repo: request.repo, number: request.number, headSha: request.headSha, documentPath, prompt: join(deps.home, 'agents', 'prompts', 'handoff', 'handoff-document.md') })
     const spec = forkInvocation({
       session: request.session,
@@ -148,7 +151,7 @@ export const createWriter = (deps: WriteDeps): Writer => {
       message,
       claudeModel: request.claudeModel,
       ...(request.codexModel === undefined ? {} : { codexModel: request.codexModel }),
-      reportsDir: resolved(reportsDir),
+      outputDir: resolved(outputDir),
       newSessionId: (deps.newSessionId ?? randomUUID)(),
     })
     const fail = (error: string): void => {
@@ -159,6 +162,7 @@ export const createWriter = (deps: WriteDeps): Writer => {
     try {
       const dir = join(deps.stateDir, 'handoffs', 'writes')
       await mkdir(dir, { recursive: true, mode: 0o700 })
+      await mkdir(outputDir, { recursive: true })
       const stem = join(dir, `${startedAt.replace(/[:.]/g, '-')}-${request.number}`)
       const child = deps.spawn({ command: spec.command, args: spec.args, cwd: spec.cwd, env: deps.env, stdoutPath: `${stem}.out`, stderrPath: `${stem}.err`, stdin: spec.stdin === null ? 'ignore' : 'pipe' })
       if (spec.stdin !== null) {
@@ -174,12 +178,13 @@ export const createWriter = (deps: WriteDeps): Writer => {
       throw error
     }
     const done = exited.then(async (exit) => {
-      const read = await deps.readDocument(documentPath)
+      const read = await deps.readDocument(documentPath).finally(() => rm(documentPath, { force: true }))
       if (read === null || read.mtimeMs < startMs - 1000) {
-        fail(exit.error ?? `the fork ended (${exit.code === null ? `signal ${exit.signal ?? 'unknown'}` : `exit ${exit.code}`}) without writing ${handoffFileOf(request.number)}`)
+        fail(exit.error ?? `the fork ended (${exit.code === null ? `signal ${exit.signal ?? 'unknown'}` : `exit ${exit.code}`}) without writing ${basename(documentPath)}`)
         return
       }
-      await deps.store({ repo: request.repo, number: request.number, headSha: request.headSha, sessionKey, body: read.text, sourcePath: documentPath })
+      // stored at the commit the document says it describes, which may be older than the head the fork was given
+      await deps.store({ repo: request.repo, number: request.number, headSha: documentHead(read.text, request.number, request.headSha), sessionKey, body: read.text, sourcePath: documentPath })
       states.delete(key)
       deps.log(`handoff for #${request.number}: written by a fork of ${sessionKey}${exit.code === 0 ? '' : ` (it ended with exit ${exit.code ?? exit.signal ?? 'unknown'})`}`)
     }).catch((error: unknown) => fail(`the handoff could not be stored: ${error instanceof Error ? error.message : String(error)}`))

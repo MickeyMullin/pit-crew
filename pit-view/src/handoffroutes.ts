@@ -24,7 +24,7 @@ export type HandoffRouteDeps = {
   // what the pack is assembled from, besides the store's own links
   pack: Omit<PackDeps, 'workItemOf' | 'db'> & { db: () => PackDeps['db'] | null }
   // what the fork needs from the config in effect
-  fork: () => { cloneDir?: string | undefined, reportsDir: string, claudeModel: string, codexModel?: string }
+  fork: () => { cloneDir?: string | undefined, claudeModel: string, codexModel?: string }
   nowMs: () => number
   readJson: (req: IncomingMessage) => Promise<unknown>
   json: (res: ServerResponse, status: number, body: unknown) => void
