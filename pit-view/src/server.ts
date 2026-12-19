@@ -389,6 +389,7 @@ const reportStatus: Readonly<Record<ReportReadErrorCode, number>> = {
   badName: 400,
   notFound: 404,
   tooLarge: 413,
+  changed: 409,
 }
 
 // the kinds GET /api/prs/{number}/reports/latest may be asked for; without one it answers a review or a self-review, never a fix report

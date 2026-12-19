@@ -1,9 +1,9 @@
 // test/reports.test.ts
 import assert from 'node:assert/strict'
-import { mkdir, symlink, utimes, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { branchReportName, isReportName, listPrReports, listReports, parseFixHead, parseReviewedCommit, parseVerdict, readHead, readReport, ReportReadError, scanReports } from '../src/reports.ts'
+import { branchReportName, isReportName, listPrReports, listReports, parseFixHead, parseReviewedCommit, parseVerdict, readHead, readReport, reportReadAttempts, ReportReadError, scanReports } from '../src/reports.ts'
 import { tempDir } from './helpers.ts'
 
 // invented report bodies in the review commands' format
@@ -215,6 +215,146 @@ test('a report over the size limit is refused, and one at the limit is read', as
     await write(dir, 'PR-102.md', 'x'.repeat(101))
     assert.equal((await readReport(dir, 'PR-101.md', 100)).raw.length, 100)
     await assert.rejects(readReport(dir, 'PR-102.md', 100), refused('tooLarge'))
+  } finally {
+    await cleanup()
+  }
+})
+
+// readReport's seams: every pause and every look before the bytes are read is recorded, and nothing sleeps
+const readSeams = (rewrite: (attempt: number) => Promise<void> = async () => {}, wait: (pause: number) => Promise<void> = async () => {}) => {
+  const pauses: number[] = []
+  const looks: number[] = []
+  return {
+    pauses,
+    looks,
+    seams: {
+      pause: async (ms: number) => {
+        pauses.push(ms)
+        await wait(pauses.length)
+      },
+      beforeBytes: async (attempt: number) => {
+        looks.push(attempt)
+        if (looks.length > 10) throw new Error('readReport did not stop reading')
+        await rewrite(attempt)
+      },
+    },
+  }
+}
+
+test('a stable report is read once, with no pause, exactly as it is on disk', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    await write(dir, 'PR-101.md', 'Reviewed commit: `x` @ `abc1234`\n\u00e9\t\n')
+    // 0.7 ms past the second: the modified time is rounded to the millisecond, as the reader always has
+    const at = fixedTime.getTime() / 1000 + 0.0007
+    await utimes(join(dir, 'PR-101.md'), at, at)
+    const { pauses, looks, seams } = readSeams()
+    assert.deepEqual(await readReport(dir, 'PR-101.md', undefined, seams), { name: 'PR-101.md', modifiedAt: '2026-10-26T12:00:00.001Z', raw: 'Reviewed commit: `x` @ `abc1234`\n\u00e9\t\n' })
+    assert.deepEqual(looks, [0])
+    assert.deepEqual(pauses, [])
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a report rewritten in place while it is read is read again, and only a whole one comes back', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'PR-101.md')
+    const whole = `${'B'.repeat(40)}${'C'.repeat(40)}`
+    await write(dir, 'PR-101.md', 'A'.repeat(100))
+    // the writer truncates the file and has written half the new report when the first read starts,
+    // and finishes it while the second is under way
+    const { pauses, looks, seams } = readSeams(async (attempt) => {
+      if (attempt === 0) await writeFile(path, 'B'.repeat(40))
+      if (attempt === 1) await appendFile(path, 'C'.repeat(40))
+    })
+    const read = await readReport(dir, 'PR-101.md', undefined, seams)
+    assert.equal(read.raw, whole)
+    assert.equal(read.modifiedAt, (await stat(path)).mtime.toISOString())
+    assert.deepEqual(looks, [0, 1, 2])
+    assert.deepEqual(pauses, [50, 50])
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a report rewritten at the same size is read again, so its text and its modified time agree', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'PR-101.md')
+    await write(dir, 'PR-101.md', 'A'.repeat(100))
+    const { looks, seams } = readSeams(async (attempt) => {
+      if (attempt === 0) await writeFile(path, 'D'.repeat(100))
+    })
+    const read = await readReport(dir, 'PR-101.md', undefined, seams)
+    assert.deepEqual(read, { name: 'PR-101.md', modifiedAt: (await stat(path)).mtime.toISOString(), raw: 'D'.repeat(100) })
+    assert.notEqual(read.modifiedAt, fixedTime.toISOString())
+    assert.deepEqual(looks, [0, 1])
+  } finally {
+    await cleanup()
+  }
+})
+
+test('an empty report is read again, since a writer that has truncated it has not written it yet', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'PR-101.md')
+    await write(dir, 'PR-101.md', '')
+    // the first read finds the file truncated and unchanged throughout; the writer writes it during the pause
+    const { pauses, looks, seams } = readSeams(undefined, async () => { await writeFile(path, 'whole report\n') })
+    assert.equal((await readReport(dir, 'PR-101.md', undefined, seams)).raw, 'whole report\n')
+    assert.deepEqual(looks, [0, 1])
+    assert.deepEqual(pauses, [50])
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a report that stays empty through every read is given back empty, as before', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    await write(dir, 'PR-101.md', '')
+    const { pauses, looks, seams } = readSeams()
+    assert.deepEqual(await readReport(dir, 'PR-101.md', undefined, seams), { name: 'PR-101.md', modifiedAt: '2026-10-26T12:00:00.000Z', raw: '' })
+    assert.deepEqual(looks, [0, 1, 2])
+    assert.deepEqual(pauses, [50, 50])
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a report emptied again between reads is refused as changed, not given back empty', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'PR-101.md')
+    await write(dir, 'PR-101.md', '')
+    // each read finds the file empty and unchanged, but a writer truncated it again between them
+    const { looks, seams } = readSeams(undefined, async (pause) => {
+      const at = fixedTime.getTime() / 1000 + pause
+      await writeFile(path, '')
+      await utimes(path, at, at)
+    })
+    await assert.rejects(readReport(dir, 'PR-101.md', undefined, seams), refused('changed'))
+    assert.deepEqual(looks, [0, 1, 2])
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a report that keeps changing while it is read is refused as changed after a bounded number of reads', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'PR-101.md')
+    await write(dir, 'PR-101.md', 'A'.repeat(100))
+    const { pauses, looks, seams } = readSeams(async (attempt) => {
+      await writeFile(path, 'E'.repeat(10 + attempt))
+    })
+    await assert.rejects(readReport(dir, 'PR-101.md', undefined, seams), (error: unknown) =>
+      refused('changed')(error) && /PR-101\.md changed while it was being read, 3 times in a row/.test((error as Error).message))
+    assert.equal(reportReadAttempts, 3)
+    assert.deepEqual(looks, [0, 1, 2])
+    assert.deepEqual(pauses, [50, 50])
   } finally {
     await cleanup()
   }

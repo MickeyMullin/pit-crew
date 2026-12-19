@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs'
 import { open, readdir, realpath, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 // what derive.ts needs to know about one PR's self-review report
 export type ReportInfo = {
@@ -211,7 +212,7 @@ export const reportNamePattern = /^PR-\d+[A-Za-z0-9._-]*\.md$/
 export const isReportName = (name: string): boolean => (reportNamePattern.test(name) || fixReportPattern.test(name) || fixCiReportPattern.test(name)) && !name.includes('..')
 export const maxReportBytes = 1024 * 1024
 
-export type ReportReadErrorCode = 'badName' | 'notFound' | 'tooLarge'
+export type ReportReadErrorCode = 'badName' | 'notFound' | 'tooLarge' | 'changed'
 
 export class ReportReadError extends Error {
   override name = 'ReportReadError'
@@ -224,11 +225,27 @@ export class ReportReadError extends Error {
 
 export type ReportFile = { name: string, modifiedAt: string, raw: string }
 
+// how many times one report is read before a file that keeps changing is refused, and the wait between reads
+export const reportReadAttempts = 3
+const reportRereadPauseMs = 50
+
+// what readReport waits with between reads, and a hook that runs after each read's first look at the
+// file and before its bytes are read; tests rewrite the file there, and the server passes neither
+export type ReportReadSeams = {
+  pause?: (ms: number) => Promise<unknown>
+  beforeBytes?: (attempt: number) => Promise<void>
+}
+
 const absent = (error: unknown): boolean => ['ENOENT', 'ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')
 
 // one report's text. The name must be a report's, and the file it resolves to (symlinks followed)
-// must be a regular file directly inside the folder reportsDir resolves to; anything else is not found
-export const readReport = async (dir: string, name: string, limit = maxReportBytes): Promise<ReportFile> => {
+// must be a regular file directly inside the folder reportsDir resolves to; anything else is not found.
+// A file rewritten in place while it is read (truncated, then written) could come back partial, so its
+// size and modified time are taken before and after the read: when either changed, or fewer bytes came
+// back than it held, it is read again after a pause, and after reportReadAttempts reads it is refused as changed.
+// An empty file is read again too, since a writer that has truncated it has not written it yet, and is
+// given back empty only when every read found it empty with the same modified time
+export const readReport = async (dir: string, name: string, limit = maxReportBytes, seams: ReportReadSeams = {}): Promise<ReportFile> => {
   if (!isReportName(name)) throw new ReportReadError('badName', 'a report is named like PR-101.md, FIX-101.md, or FIX-CI-101.md')
   let root: string
   let path: string
@@ -247,14 +264,34 @@ export const readReport = async (dir: string, name: string, limit = maxReportByt
     if (absent(error)) throw new ReportReadError('notFound', `no report named ${name}`)
     throw error
   }
+  const pause = seams.pause ?? sleep
+  let emptyAt: number | null = null
+  let steadyEmpty = true
   try {
-    // the size is read from the open file, so what is checked is what is read
-    const info = await handle.stat()
-    if (!info.isFile()) throw new ReportReadError('notFound', `no report named ${name}`)
-    if (info.size > limit) throw new ReportReadError('tooLarge', `${name} is larger than ${Math.floor(limit / 1024)} KB`)
-    const buffer = Buffer.alloc(info.size)
-    const { bytesRead } = await handle.read(buffer, 0, info.size, 0)
-    return { name, modifiedAt: info.mtime.toISOString(), raw: buffer.subarray(0, bytesRead).toString('utf8') }
+    for (let attempt = 0; attempt < reportReadAttempts; attempt += 1) {
+      if (attempt > 0) await pause(reportRereadPauseMs)
+      // the size is read from the open file, so what is checked is what is read
+      const before = await handle.stat()
+      if (!before.isFile()) throw new ReportReadError('notFound', `no report named ${name}`)
+      if (before.size > limit) throw new ReportReadError('tooLarge', `${name} is larger than ${Math.floor(limit / 1024)} KB`)
+      await seams.beforeBytes?.(attempt)
+      const size = before.size
+      const buffer = Buffer.alloc(size)
+      let filled = 0
+      while (filled < size) {
+        const { bytesRead } = await handle.read(buffer, filled, size - filled, filled)
+        if (bytesRead === 0) break
+        filled += bytesRead
+      }
+      const after = await handle.stat()
+      const unchanged = filled === size && after.size === before.size && after.mtimeMs === before.mtimeMs
+      emptyAt ??= before.mtimeMs
+      steadyEmpty &&= unchanged && size === 0 && before.mtimeMs === emptyAt
+      if (unchanged && (size > 0 || (steadyEmpty && attempt === reportReadAttempts - 1))) {
+        return { name, modifiedAt: before.mtime.toISOString(), raw: buffer.toString('utf8') }
+      }
+    }
+    throw new ReportReadError('changed', `${name} changed while it was being read, ${reportReadAttempts} times in a row; try again once whatever is writing it has finished`)
   } finally {
     await handle.close()
   }
