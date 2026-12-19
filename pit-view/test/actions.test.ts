@@ -5076,3 +5076,45 @@ for (const kind of postKinds) {
     }
   })
 }
+
+test('a refresh that finds a post on GitHub records it on the run and resolves the PR\'s mark in one transaction, so a failure on post_marks rolls both back and the next refresh settles them', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, 5000), commit: sha, id: 9020 }] })
+    h.server.cache.db.exec('CREATE TEMP TRIGGER block_resolve BEFORE UPDATE ON post_marks BEGIN SELECT RAISE(ABORT, \'disk I/O error\'); END')
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    await stillMarked(h, id, attempted, 'post_marks update failed')
+    h.server.cache.db.exec('DROP TRIGGER block_resolve')
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    const run = h.server.cache.getRun(id)!
+    assert.equal(run.markCleared?.by, 'found')
+    assert.equal(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted?.url, `https://github.com/${scenario.repo}/pull/106#pullrequestreview-9020`)
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+    assert.equal(h.server.cache.postRecords(scenario.repo).get(106)?.heads.has(sha), true)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('clearing a mark by hand or on a refresh that found no post clears both marks in one transaction, so a failure on post_marks leaves both marked', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    listOn106(behavior, { reviews: [] })
+    h.time.advance(unknownMarkSettleMs)
+    h.server.cache.db.exec('CREATE TEMP TRIGGER block_clear BEFORE DELETE ON post_marks BEGIN SELECT RAISE(ABORT, \'disk I/O error\'); END')
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    await stillMarked(h, id, attempted, 'post_marks delete failed on refresh')
+    const hand = await clearIt(h, id, clearBody())
+    assert.equal(hand.status, 500)
+    await stillMarked(h, id, attempted, 'post_marks delete failed on Clear mark')
+    h.server.cache.db.exec('DROP TRIGGER block_clear')
+    const ok = await clearIt(h, id, clearBody())
+    assert.equal(ok.status, 200)
+    assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'hand')
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+  } finally {
+    await h.cleanup()
+  }
+})

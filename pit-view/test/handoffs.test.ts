@@ -81,7 +81,7 @@ const storeRig = async () => {
     sessionId: 'aaaa-1111', pid: null, pidStartedAt: null, startedAt, lastStepAt: null, step: null, stepState: null, steps: null, finishedAt: null, status: 'done',
     result: parsed(fixResult({ handoff: runHandoff })), note: null, costUsd: null, resume: null, origin: 'manual', tick: null, reason: null,
     queuedAt: null, posting: false, worktree: null, jumped: false, resolvedByHand: false, firstNote: null, reportHash: null, postAttemptedAt: null, headOid: null,
-    extraInstructions: null, models: null, sessionStart: null, ...patch,
+    extraInstructions: null, models: null, sessionStart: null, postForm: null, postHead: null, markCleared: null, ...patch,
   })
   return { home, stateDir, reportsDir, runDir, work, store, run, logs, cleanup: async () => { work.close(); await cleanup() } }
 }

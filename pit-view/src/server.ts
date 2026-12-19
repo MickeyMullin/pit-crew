@@ -1225,8 +1225,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       recordStoredPost(() => reports.recordRunNotPosted(id, reason))
     },
     // a post a refresh found on GitHub is recorded on the stored report as a post from Pit View is
-    clearRunMark: (id, by, posted) => {
-      const run = launcher.clearMark(id, by, posted)
+    clearRunMark: (id, by, posted, heads) => {
+      const run = launcher.clearMark(id, by, posted, heads)
       if (posted !== undefined) recordStoredPost(() => reports.recordRunPost(id, posted))
       return runView(run)
     },

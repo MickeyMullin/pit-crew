@@ -2200,6 +2200,7 @@ export const markReading = (run: Run, pr: RawOpenPr, viewer: string, readStarted
   if (!unknownMark(run) || viewer === '' || run.number !== pr.number) return null
   const attempted = Date.parse(run.postAttemptedAt ?? '')
   if (Number.isNaN(attempted)) return null
+  if (pr.submittedReviews === undefined || pr.comments === undefined) return null
   const read = viewerPosts(pr, viewer)
   if (!read.reviewsComplete || !read.commentsComplete) return null
   // GitHub gives a post's time to the second, while the time the post was begun may carry milliseconds, so the comparison is made from the start of that second: a post made in the same second as the attempt is never read as made before it
@@ -3517,8 +3518,8 @@ export type Launcher<T extends Session = Run> = {
   reread: (id: number) => Promise<T>
   // marks a run as having begun its post, in the form it is posted as, or takes the mark off
   markPost: (id: number, posting: boolean, form?: PostForm, head?: string) => void
-  // takes a post of unknown outcome's mark off the run (section 8, Launching runs, Clearing the mark): by the owner's Clear mark, or by a refresh that found no post on GitHub once the settle time had passed; or, given the post a refresh found, records it as Post it records a post, leaving the mark as a recorded post leaves it. Either way the run keeps how and when, for the drawer's line about it
-  clearMark: (id: number, by: MarkCleared['by'], posted?: Posted) => T
+  // takes a post of unknown outcome's mark off the run and the PR in one transaction (section 8, Launching runs, Clearing the mark): by the owner's Clear mark, or by a refresh that found no post on GitHub once the settle time had passed; or, given the post a refresh found and the heads it is about, records it as Post it records a post and resolves the PR's mark together. Either way the run keeps how and when, for the drawer's line about it
+  clearMark: (id: number, by: MarkCleared['by'], posted?: Posted, heads?: readonly string[]) => T
   // records the post Post it, the post button, or Pit View's own post of a review in tandem's checked report made; a sweep has none. ci, when given, is the PR's CI as that post read it
   recordPost: (id: number, posted: Posted, ci?: CiReading) => T
   // records why Pit View's own post of a review in tandem's checked report posted nothing, with the note its post step shows
@@ -5372,12 +5373,21 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
   }
 
-  const clearMark = (id: number, by: MarkCleared['by'], posted?: Posted): T => {
+  const clearMark = (id: number, by: MarkCleared['by'], posted?: Posted, heads: readonly string[] = []): T => {
     const run = store.get(id)
     if (run === null) throw new LaunchError('unknownRun', `${noun} ${id} does not exist`)
     const at = now()
     const markCleared: MarkCleared = { by, at }
-    const updated = store.update(id, posted === undefined ? { postAttemptedAt: null, postForm: null, postHead: null, markCleared } : { ...postedChanges(run, posted, at), markCleared })
+    const updated = options.cache.atomically(() => {
+      const next = store.update(id, posted === undefined ? { postAttemptedAt: null, postForm: null, postHead: null, markCleared } : { ...postedChanges(run, posted, at), markCleared })
+      if (store.schema === null) {
+        const target = next as unknown as Run
+        const source = `run ${id}`
+        if (posted === undefined) options.cache.clearPostMark(target.repo, target.number, source)
+        else options.cache.resolvePostMark(target.repo, target.number, heads, source)
+      }
+      return next
+    })
     log(`${noun} ${id}: ${posted === undefined ? `mark of a post of unknown outcome cleared (${by === 'hand' ? 'by hand' : 'a refresh found no post on GitHub'})` : `a refresh found its post on GitHub (${posted.form}) and recorded it`}`)
     changed(updated)
     return updated

@@ -1779,3 +1779,33 @@ test('readPr answers one PR open or closed, for its repository only, and null on
   assert.equal(cache.readPr('octo-example/other', 106), null)
   assert.equal(cache.readPr(scenario.repo, 9_999), null)
 })
+
+test('opening a cache repairs an unresolved post_marks row whose run already recorded that post with its heads on record, while leaving another source and a post without a head on record unresolved', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'cache.sqlite')
+    const first = openCache({ path, clock: handClock().clock })
+    const landed = first.createRun(newRun(107, { status: 'done' }), (id) => `~/runs/${id}`)
+    first.updateRun(landed.id, { postAttemptedAt: '2026-10-26T14:06:00Z', result: reviewOf(107, shaX, { ...comment, head: shaY } as typeof comment) })
+    const other = first.createRun(newRun(108, { status: 'done' }), (id) => `~/runs/${id}`)
+    first.updateRun(other.id, { postAttemptedAt: '2026-10-26T14:07:00Z', result: reviewOf(108, shaX, { ...comment, head: shaY } as typeof comment) })
+    const unknown = first.createRun(newRun(109, { status: 'done' }), (id) => `~/runs/${id}`)
+    first.updateRun(unknown.id, { postAttemptedAt: '2026-10-26T14:08:00Z', result: reviewOf(109, shaX, comment) })
+    // simulate a stop that left the run's own post_marks row unresolved after the run's posted result was stored
+    first.db.prepare('INSERT OR REPLACE INTO post_marks (repo, number, attempted_at, source, resolved_at) VALUES (?, 107, ?, ?, NULL)').run(scenario.repo, '2026-10-26T14:06:00Z', `run ${landed.id}`)
+    first.db.prepare('INSERT OR REPLACE INTO post_marks (repo, number, attempted_at, source, resolved_at) VALUES (?, 108, ?, ?, NULL)').run(scenario.repo, '2026-10-26T14:07:00Z', 'sweep 9')
+    first.close()
+    const repaired = openCache({ path, clock: handClock().clock })
+    assert.equal(repaired.unresolvedPostMark(scenario.repo, 107), null, 'the run\'s own orphaned mark is resolved')
+    assert.equal(repaired.unresolvedPostMark(scenario.repo, 108), 'sweep 9', 'a mark from another source stays unresolved')
+    assert.equal(repaired.unresolvedPostMark(scenario.repo, 109), `run ${unknown.id}, head not on record`, 'a post without its landing head stays unresolved')
+    assert.deepEqual(headsOf(repaired)[107], [shaX, shaY].sort())
+    const rows = repaired.db.prepare('SELECT * FROM post_marks ORDER BY number').all()
+    repaired.close()
+    const again = openCache({ path, clock: handClock().clock })
+    assert.deepEqual(again.db.prepare('SELECT * FROM post_marks ORDER BY number').all(), rows, 'reopening is idempotent')
+    again.close()
+  } finally {
+    await cleanup()
+  }
+})

@@ -283,7 +283,9 @@ export type Cache = {
   resolvePostMark: (repo: string, number: number, heads?: readonly string[], source?: string) => void
   // what Pit View knows of the posts on each PR of a repo that has any (section 10 of DESIGN.md, Posting, One post per PR and head)
   postRecords: (repo: string) => Map<number, PostRecord>
-  // GitHub refused the post that source began, so nothing it wrote landed: only a mark that source began is taken off, and a mark another record made since, such as a post on record without its head, stays as it is
+  // runs work in one SQLite transaction, joining any already open
+  atomically: <T>(work: () => T) => T
+  // GitHub refused the post that source began, or its mark was cleared: only a mark that source began is taken off, and a mark another record made since, such as a post on record without its head, stays as it is
   clearPostMark: (repo: string, number: number, source: string) => void
   // the weekly sweep of the stored reports (section 10 of DESIGN.md, Report storage): one indexed query deletes every report of repo, drafts included, whose PR closed or merged reportRetentionDays or more before at, and the sweep is recorded as repo's; answers how many went. A report on an open PR has no closing time and is never touched, and neither is another repository's
   sweepReports: (at: number, repo: string) => number
@@ -715,10 +717,11 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     run('INSERT INTO post_marks (repo, number, attempted_at, source, resolved_at) VALUES ($repo, $number, $at, $source, NULL) ON CONFLICT (repo, number) DO UPDATE SET source = excluded.source, attempted_at = CASE WHEN post_marks.resolved_at IS NULL THEN post_marks.attempted_at ELSE excluded.attempted_at END, resolved_at = NULL', { repo, number, at, source })
   }
 
-  // what a run's or a sweep's record says it posted goes on record whenever its result is written, in the same transaction as the result, so it outlives the run or the sweep: a review or a sweep that posted itself, and a post from Pit View once it is recorded on the run or the row. Each head it is about goes on record, and a post whose head cannot be established marks its PR
+  // what a run's or a sweep's record says it posted goes on record whenever its result is written, in the same transaction as the result, so it outlives the run or the sweep: a review or a sweep that posted itself, and a post from Pit View once it is recorded on the run or the row. Each head it is about goes on record; a post whose head cannot be established marks its PR, and one whose heads are established resolves any unresolved mark that same source began
   const notePost = (repo: string, post: NamedPost, source: string, at: string): void => {
     for (const head of post.heads) notePosted(repo, post.number, head, source, at)
     if (!post.known) markHeadNotOnRecord(repo, post.number, headNotOnRecord(source), post.begunAt ?? at)
+    else run('UPDATE post_marks SET resolved_at = $at WHERE repo = $repo AND number = $number AND source = $source AND resolved_at IS NULL', { repo, number: post.number, source, at })
   }
   const notePostsOfRun = (found: Run): void => {
     for (const post of runPosts(found)) notePost(found.repo, post, `run ${found.id}`, found.finishedAt ?? now())
@@ -1323,7 +1326,7 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
   })
 
   // with a source, only the mark that source began is resolved: a mark another record made since, such as a post on record without its head, stays as it is
-  const resolvePostMark = (repo: string, number: number, heads: readonly string[] = [], source?: string): void => transaction(() => {
+  const resolvePostMark = (repo: string, number: number, heads: readonly string[] = [], source?: string): void => atomically(() => {
     const at = now()
     const mark = get('SELECT source FROM post_marks WHERE repo = $repo AND number = $number', { repo, number })
     for (const head of heads) {
@@ -1420,6 +1423,7 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     beginPostMark,
     resolvePostMark,
     postRecords,
+    atomically,
     clearPostMark,
     sweepReports,
     lastReportSweep,

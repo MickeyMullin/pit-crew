@@ -376,8 +376,8 @@ export type ActionsOptions = {
   checkedCopy: (run: Run) => Promise<CheckedCopy | null>
   // records on a run why Pit View's own post of its checked report posted nothing, with the note its post step shows
   recordNotPosted: (id: number, reason: NotPostedReason, note: string, ci?: CiReading) => void
-  // takes a post of unknown outcome's mark off a run, by the owner's Clear mark or by a refresh that found no post on GitHub, or records the post a refresh found there (section 8 of DESIGN.md, Launching runs, Clearing the mark); the PR's own mark is the caller's to clear or resolve
-  clearRunMark: (id: number, by: MarkCleared['by'], posted?: Posted) => RunView
+  // takes a post of unknown outcome's mark off a run and its PR in one transaction, by the owner's Clear mark or by a refresh that found no post on GitHub, or records the post a refresh found there and resolves the PR's mark at heads together (section 8 of DESIGN.md, Launching runs, Clearing the mark)
+  clearRunMark: (id: number, by: MarkCleared['by'], posted?: Posted, heads?: readonly string[]) => RunView
   log: (line: string) => void
 }
 
@@ -1050,7 +1050,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     return outcome
   }
 
-  // Clear mark (section 8 of DESIGN.md, Launching runs, Clearing the mark): the owner's own click, after a confirmation that names the PR and the form and says the report may already be on GitHub, on the one run it names. Refused when that run has no post of unknown outcome, when a newer run or a stack run has superseded it, while a post or an action on the PR is in flight, and when anything the confirmation showed has changed. The PR's own mark goes first, so a failure between the two writes leaves the run marked, which still withholds its report and keeps the button; only the mark this run's post began is deleted, and any other unresolved mark on the PR stays. Nothing is posted, and the offer rules decide afterward what the report is offered as
+  // Clear mark (section 8 of DESIGN.md, Launching runs, Clearing the mark): the owner's own click, after a confirmation that names the PR and the form and says the report may already be on GitHub, on the one run it names. Refused when that run has no post of unknown outcome, when a newer run or a stack run has superseded it, while a post or an action on the PR is in flight, and when anything the confirmation showed has changed. The run's mark and the PR's mark that this run's post began are cleared together in one transaction, so a failure leaves both marks as they were; any other unresolved mark on the PR stays. Nothing is posted, and the offer rules decide afterward what the report is offered as
   const clearMark = (id: number, body: unknown): ClearMarkResult => {
     const request = parseClearMark(body)
     const config = options.config()
@@ -1067,13 +1067,12 @@ export const createActions = (options: ActionsOptions): Actions => {
     const cover = stackRunCover(latest.values(), cache.readView(repo).open.map((entry) => entry.pr)).get(number)
     if (markRunOf(latest.get(number), cover, cache.runsByPr(repo).get(number))?.id !== id) throw new ActionError('notAllowed', `run ${id} has been superseded by a newer run of #${number}, so its mark is not cleared here; nothing was changed`)
     if (run.postForm !== request.form) throw new ActionError('stale', `the post of run ${id} was begun as ${run.postForm === null ? 'a form that was not recorded' : formWords[run.postForm]}, not ${request.form === null ? 'a form that was not recorded' : formWords[request.form]}; nothing was changed. Reload its confirmation to see the current state`)
-    cache.clearPostMark(repo, number, `run ${id}`)
     const view = options.clearRunMark(id, 'hand')
     log(`PR #${number}: the mark of run ${id}'s post of unknown outcome was cleared by hand`)
     return { number, runId: id, run: view }
   }
 
-  // the one place Pit View clears a mark without a click (section 8 of DESIGN.md, Launching runs, Clearing the mark): a refresh of a PR's line or of the page data has just read these PRs from GitHub, in a read that began at readStartedMs, and each run of theirs whose post from Pit View has an unknown outcome is judged by markReading against that read. A post found there is recorded on the run as a post from Pit View is, and the PR's mark that post began is resolved at the head the post went onto and the commit its report reviewed; none found, once the settle time has passed, clears both marks as Clear mark does. A PR with a post or an action in flight is left alone, and a failure is logged and changes nothing more
+  // the one place Pit View clears a mark without a click (section 8 of DESIGN.md, Launching runs, Clearing the mark): a refresh of a PR's line or of the page data has just read these PRs from GitHub, in a read that began at readStartedMs, and each run of theirs whose post from Pit View has an unknown outcome is judged by markReading against that read. A post found there is recorded on the run as a post from Pit View is, and the PR's mark that post began is resolved at the head the post went onto and the commit its report reviewed, together in one transaction; none found, once the settle time has passed, clears both marks together in one transaction as Clear mark does. A PR with a post or an action in flight is left alone, and a failure rolls both back, logs, and changes nothing more
   const settleMarks = (repo: string, prs: readonly RawOpenPr[], readStartedMs: number): void => {
     const config = options.config()
     if (config.repo !== repo || config.viewer === '') return
@@ -1092,12 +1091,11 @@ export const createActions = (options: ActionsOptions): Actions => {
         if (reading === null) continue
         try {
           if (reading.kind === 'found') {
-            options.clearRunMark(run.id, 'found', reading.posted)
             const reviewed = run.result?.schema === 'pit-crew/review-result@1' ? run.result.reviewed?.sha : undefined
-            cache.resolvePostMark(repo, pr.number, [reading.posted.head, reading.alsoAt, reviewed].filter((head): head is string => head !== undefined), `run ${run.id}`)
+            const heads = [reading.posted.head, reading.alsoAt, reviewed].filter((head): head is string => head !== undefined)
+            options.clearRunMark(run.id, 'found', reading.posted, heads)
             log(`PR #${pr.number}: a refresh found run ${run.id}'s post on GitHub (${reading.posted.form}) and recorded it`)
           } else {
-            cache.clearPostMark(repo, pr.number, `run ${run.id}`)
             options.clearRunMark(run.id, 'none')
             log(`PR #${pr.number}: a refresh found no post of run ${run.id}'s on GitHub, so the mark of its post of unknown outcome was cleared`)
           }
