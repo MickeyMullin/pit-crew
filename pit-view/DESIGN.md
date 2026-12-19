@@ -1096,11 +1096,15 @@ The viewer's own PRs (Mine rows), first match wins. The lead review start is the
 
 A Mine row that matches none of these shows no section. The run's own controls come first, since while a run is live it is the next thing to act on, and the state rows return when it ends. Resolve conflicts comes before Fix requested changes, and Update branch before Squash and merge, so the branch is put right before what depends on it. M14 comes before M15, so a PR waiting on a reviewer shows nothing even while its CI fails, and Fix CI is the next action of a PR that no earlier row matches, such as an approved one that CI holds back. A draft whose self-reviews all read an earlier head and did not come back clean matches none of M9 to M11.
 
-Other people's PRs (Others' rows), first match wins. They have no rows for a run: while a run of the PR is in flight its starts cannot run, so the section is hidden there, and the card's own buttons are unchanged.
+Other people's PRs (Others' rows), first match wins. A live run and a blocked post come first, as on Mine rows, in whatever group the PR is.
 
 | # | State | Next Action | Alternate |
 | --- | --- | --- | --- |
-| O1 | Your move, on a PR the viewer has never reviewed (the plain start reads Review) | Review in tandem | Review PR, the single review |
+| O0a | The latest run is queued | Remove from queue | none |
+| O0b | The latest run is running | Stop | Stop and open |
+| O0c | The latest run waits on an answer (`needsInput`) and has a resume command | Copy resume command | Re-read result |
+| O0d | The latest run is a review whose post a permission check blocked, while `agent.postOffer` is set | Post it | Open report, on that run's report |
+| O1 | Your move, on a PR the viewer has never reviewed (the plain start reads Review) | Review in tandem, or Review PR when the review in tandem cannot start | Review PR, the single review, after Review in tandem |
 | O2 | Your move, on a PR the viewer has reviewed before (the plain start reads Re-review: commits since that review, or a new request) | The lead review start, Re-review in tandem | none |
 | O3 | Part of a stack GitHub marks | Review stack | Review PR, the single review |
 | O4 | A Dependabot PR (the `bots` group, whose review is `review-dependabot`) | Review PR, its single review | none |

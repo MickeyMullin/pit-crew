@@ -1470,7 +1470,7 @@ export type NextAction =
   // opens the report panel on the latest run's report, as the Reports on disk list's Open does
   | { kind: 'report', text: string, name: string, openName: string }
 
-// rule names the table row that chose the actions (M1 to M16 for Mine, O1 to O5 for Others'), or null when no row's state holds; actions is empty for a row that offers nothing, and the section is then hidden
+// rule names the table row that chose the actions (M1 to M16 for Mine; O0a to O0d, a live run's controls and a blocked post, then O1 to O5 for Others'), or null when no row's state holds; actions is empty for a row that offers nothing, and the section is then hidden
 export type NextChoice = { rule: string | null, actions: NextAction[] }
 
 const noNext: NextChoice = { rule: null, actions: [] }
@@ -1496,6 +1496,20 @@ const reportOf = (path: string | null): NextAction | null => {
   return name === null ? null : { kind: 'report', text: 'Open report', name, openName: `Open report ${name}` }
 }
 
+// the rows both tables start with, first match wins: a live run's own controls, then a blocked post, named with the table's prefix (M1 to M4 for Mine, O0a to O0d for Others'); null when none holds
+const runNext = (row: OpenRow, open: boolean, names: readonly [string, string, string, string]): NextChoice | null => {
+  const cell = row.agent
+  if (cell === null) return null
+  const card = cardKind(cell)
+  if (card === 'queued') return { rule: names[0], actions: [{ kind: 'stop', andOpen: false, text: 'Remove from queue' }] }
+  if (card === 'running') return { rule: names[1], actions: [{ kind: 'stop', andOpen: false, text: 'Stop' }, { kind: 'stop', andOpen: true, text: 'Stop and open' }] }
+  const reread = rereadOffer(cell, open, row.number)
+  const waiting = card === 'waiting' ? chosen(names[2], copyResume(cell, row.number), reread === null || reread.disabled ? null : { kind: 'reread', text: reread.button }) : null
+  if (waiting !== null) return waiting
+  const post = card === 'result' ? postItOffer(cell, open, row.number) : null
+  return post === null || post.disabled ? null : chosen(names[3], { kind: 'post', text: post.button }, reportOf(blockedReport(cell.result)?.name ?? null))
+}
+
 // the Mine table, first match wins: the live run's own controls, then a blocked post, then the branch's problems before the review's, then the review states
 const mineNext = (row: MineRow, open: boolean): NextChoice => {
   const cell = row.agent
@@ -1505,17 +1519,8 @@ const mineNext = (row: MineRow, open: boolean): NextChoice => {
     return offer === undefined || offer.reason !== undefined ? null : { kind: 'action', action: kind, text: offer.text }
   }
   const has = (kind: IssueKind): boolean => row.issues.some((issue) => issue.kind === kind)
-  if (cell !== null) {
-    const card = cardKind(cell)
-    if (card === 'queued') return { rule: 'M1', actions: [{ kind: 'stop', andOpen: false, text: 'Remove from queue' }] }
-    if (card === 'running') return { rule: 'M2', actions: [{ kind: 'stop', andOpen: false, text: 'Stop' }, { kind: 'stop', andOpen: true, text: 'Stop and open' }] }
-    const reread = rereadOffer(cell, open, row.number)
-    const m3 = card === 'waiting' ? chosen('M3', copyResume(cell, row.number), reread === null || reread.disabled ? null : { kind: 'reread', text: reread.button }) : null
-    if (m3 !== null) return m3
-    const post = card === 'result' ? postItOffer(cell, open, row.number) : null
-    const m4 = post === null || post.disabled ? null : chosen('M4', { kind: 'post', text: post.button }, reportOf(blockedReport(cell.result)?.name ?? null))
-    if (m4 !== null) return m4
-  }
+  const run = runNext(row, open, ['M1', 'M2', 'M3', 'M4'])
+  if (run !== null) return run
   const m5 = has('conflicts') ? chosen('M5', action('resolveConflicts')) : null
   if (m5 !== null) return m5
   // Open session: the resume command of the Fix session that ran last, while it has one
@@ -1551,12 +1556,16 @@ const mineNext = (row: MineRow, open: boolean): NextChoice => {
   return noNext
 }
 
-// the Others' table, first match wins: the review starts the row already offers, and nothing on a PR that is not the viewer's move. The server's default start is labeled Re-review once the viewer has reviewed the PR, which in Your move means commits since that review or a new request
-const othersNext = (row: OtherRow): NextChoice => {
+// the Others' table, first match wins: a live run's own controls and a blocked post first, as on Mine rows, then the review starts the row already offers, and nothing on a PR that is not the viewer's move. The server's default start is labeled Re-review once the viewer has reviewed the PR, which in Your move means commits since that review or a new request
+const othersNext = (row: OtherRow, open: boolean): NextChoice => {
+  const run = runNext(row, open, ['O0a', 'O0b', 'O0c', 'O0d'])
+  if (run !== null) return run
   const cell = row.agent
   const single = cell === null ? undefined : optionOf(cell, 'default')
   if (row.group === 'yourMove') {
-    const o1 = single?.label === 'Review' ? chosen('O1', startNow(cell, 'tandem'), startNow(cell, 'default')) : null
+    // the review in tandem leads with the single review after it; when the tandem cannot start, the single review that can is offered alone
+    const tandem = startNow(cell, 'tandem')
+    const o1 = single?.label === 'Review' ? (tandem === null ? chosen('O1', startNow(cell, 'default')) : chosen('O1', tandem, startNow(cell, 'default'))) : null
     if (o1 !== null) return o1
     const o2 = single?.label === 'Re-review' ? chosen('O2', leadReview(cell)) : null
     if (o2 !== null) return o2
@@ -1583,7 +1592,7 @@ export const nextKey = (action: NextAction): string => {
 export const nextActions = (row: OpenRow, open: boolean): NextChoice => {
   if (!open) return noNext
   if (row.section === 'mine') return mineNext(row, open)
-  if (row.section === 'others') return othersNext(row)
+  if (row.section === 'others') return othersNext(row, open)
   return noNext
 }
 

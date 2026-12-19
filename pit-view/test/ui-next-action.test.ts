@@ -172,8 +172,30 @@ test('Mine row 16: an approved PR GitHub is still checking, with no Merge offere
 
 // ---- the Others' table ----
 
+test('Others\' rows start, as Mine rows do, with a live run\'s own controls and then a blocked post, ahead of the review starts', () => {
+  const refused = othersStarts(false).map((option) => ({ ...option, unavailable: busy }))
+  assert.deepEqual(pick(others({ agent: cell({ ...ran({ status: 'queued' }), state: 'queued', starts: refused }) })), { rule: 'O0a', buttons: [['stop', 'Remove from queue']] })
+  assert.deepEqual(pick(others({ agent: cell({ ...ran({ status: 'running' }), state: 'running', starts: refused }) })), { rule: 'O0b', buttons: [['stop', 'Stop'], ['stop', 'Stop and open']] })
+  const waiting = cell({ ...ran({ status: 'needsInput' }), state: 'done', question: 'Post it?', resume: 'cd ~/dev/orbit && claude --resume 6f1c', starts: othersStarts(false) })
+  assert.deepEqual(pick(others({ agent: waiting })), { rule: 'O0c', buttons: [['copyResume', 'Copy resume command'], ['reread', 'Re-read result']] })
+  const blocked = cell({
+    ...ran({ status: 'done' }), state: 'done', text: 'Review done · post not made', starts: othersStarts(false),
+    result: { ...review(2), notPostedReason: 'postBlocked', posted: null, report: '~/agents/output/PR-101.md' } as AgentCell['result'],
+    postOffer: { runId: 7, form: 'requestChanges', headSha: head, repo, viewer } as unknown as AgentCell['postOffer'],
+  })
+  assert.deepEqual(pick(others({ agent: blocked })), { rule: 'O0d', buttons: [['post', 'Post it'], ['report', 'Open report']] })
+  // a waiting-on-author PR, which offers nothing by its state, still shows its live run's controls
+  assert.deepEqual(pick(others({ group: 'waitingOnAuthor', flags: [], agent: cell({ ...ran({ status: 'running' }), state: 'running', starts: refused }) })).rule, 'O0b')
+})
+
 test('Others\' row O1: Your move on a PR the viewer never reviewed offers the review in tandem, then the single review', () => {
   assert.deepEqual(pick(others()), { rule: 'O1', buttons: [['start', 'Review in tandem'], ['start', 'Review PR']] })
+})
+
+test('Others\' row O1 offers the single review alone when the review in tandem cannot start', () => {
+  const noTandem = othersStarts(false).map((option) => option.kind === 'tandem' ? { ...option, unavailable: 'the secondary reviewer cannot run' } : option)
+  assert.deepEqual(pick(others({}, noTandem)), { rule: 'O1', buttons: [['start', 'Review PR']] })
+  assert.deepEqual(pick(others({}, othersStarts(false).filter((option) => option.kind !== 'tandem'))), { rule: 'O1', buttons: [['start', 'Review PR']] })
 })
 
 test('Others\' row O2: Your move on a PR the viewer reviewed before offers the re-review in tandem alone', () => {
