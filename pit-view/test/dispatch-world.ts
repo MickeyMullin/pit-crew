@@ -18,10 +18,9 @@ export type FakeTask = {
   readiness: { ready: boolean, blockers: { code: string, taskId: number | null, title: string | null, state: string | null, reason: string | null }[] }
   claimedBy: string | null
   updatedAt: string
-  notes: { text: string, actor: string }[]
+  notes: { text: string, actor: string, at?: string }[]
+  checklist: { id: number, text: string, position: number, checked: boolean, checkedAt: string | null, checkedBy: string | null }[]
   actor?: string
-  // sent only when a test gives one, as Dispatch sends a task's checklist
-  checklist?: { id: number, text: string, position: number, checked: boolean }[]
 }
 
 export type FakeCall = { method: string, path: string, body: unknown, authorization: string | null }
@@ -60,6 +59,7 @@ export const fakeDispatch = (): FakeDispatch => {
         claimedBy: null,
         updatedAt: '2026-10-26T12:00:00.000Z',
         notes: [],
+        checklist: [],
         ...patch,
       }
       tasks.set(task.id, task)
@@ -75,6 +75,21 @@ export const fakeDispatch = (): FakeDispatch => {
       if (`${parsed.protocol}//${parsed.host}` !== fakeDispatchUrl) return answer(404, { error: 'Not found' })
       const path = parsed.pathname
       const view = ({ notes: _notes, actor: _actor, ...task }: FakeTask): Omit<FakeTask, 'notes' | 'actor'> => task
+      // the event log Dispatch sends with one task: a created event, then each note in the order written
+      const events = (task: FakeTask): unknown[] => [
+        { id: task.id * 100, taskId: task.id, kind: 'created', detail: { origin: 'api' }, createdAt: '2026-10-20T09:00:00.000Z' },
+        ...task.notes.map((note, index) => ({ id: task.id * 100 + index + 1, taskId: task.id, kind: 'note', detail: { text: note.text, actor: note.actor }, createdAt: note.at ?? '2026-10-26T12:00:00.000Z' })),
+      ]
+      const checklistPath = /^\/api\/tasks\/(\d+)\/checklist\/(\d+)$/.exec(parsed.pathname)
+      if (checklistPath !== null && init.method === 'PATCH') {
+        const task = tasks.get(Number(checklistPath[1]))
+        const item = task?.checklist.find((entry) => entry.id === Number(checklistPath[2]))
+        if (task === undefined || item === undefined) return answer(404, { error: 'Checklist item not found' })
+        item.checked = body?.checked === true
+        item.checkedAt = item.checked ? '2026-10-26T12:30:00.000Z' : null
+        item.checkedBy = item.checked ? String(body?.actor) : null
+        return answer(200, item)
+      }
       if (init.method === 'GET' && path === '/api/tasks') {
         const status = parsed.searchParams.get('status') ?? 'open'
         const project = parsed.searchParams.get('project')
@@ -90,7 +105,7 @@ export const fakeDispatch = (): FakeDispatch => {
       const task = tasks.get(Number(one[1]))
       if (task === undefined) return answer(404, { error: 'Task not found' })
       const action = one[2] ?? ''
-      if (init.method === 'GET' && action === '') return answer(200, { ...view(task), events: [] })
+      if (init.method === 'GET' && action === '') return answer(200, { ...view(task), events: events(task) })
       if (init.method === 'POST' && action === '/notes') {
         task.notes.push({ text: String(body?.text), actor: String(body?.actor) })
         return answer(201, [])

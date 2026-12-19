@@ -505,6 +505,26 @@ export const refusedByGitHubText = (kind: GhErrorKind, stderr: string): boolean 
 // the same reading of an error a worker recorded in words, such as a review's own failed post, which has no kind of its own: the text is classified as gh's stderr is
 export const refusedByGitHubWords = (text: string): boolean => refusedByGitHubText(classify(text), text)
 
+// stops waiting for a promise after ms: rejects with the error timedOut makes and aborts the signal the work was given. The first outcome settles the result; whatever the work does afterward is dropped, and a rejection after the deadline is swallowed so it is never unhandled. The gh steps of a post use it, and so do the post's local file steps (src/actions.ts)
+export const withinDeadline = <T>(ms: number, timedOut: () => Error, start: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+  const controller = new AbortController()
+  const work = start(controller.signal)
+  work.catch(() => {})
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      controller.abort()
+      reject(timedOut())
+    }, ms)
+    work.then((value) => {
+      clearTimeout(timer)
+      resolve(value)
+    }, (error: unknown) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+  })
+}
+
 export type Gh = {
   // runs gh with the cached token, refreshing it once on a 401
   run: (args: string[]) => Promise<string>
@@ -527,25 +547,9 @@ export const createGh = (runner: Runner): Gh => {
     }
   }
 
-  // stops waiting for a promise after ms: rejects with GhTimeoutError and aborts the signal the work was given. The first outcome settles the result; whatever the work does afterward is dropped, and a rejection after the deadline is swallowed so it is never unhandled
-  const within = <T>(ms: number, phase: 'read' | 'write', what: string, start: (signal: AbortSignal) => Promise<T>): Promise<T> => {
-    const controller = new AbortController()
-    const work = start(controller.signal)
-    work.catch(() => {})
-    return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        controller.abort()
-        reject(new GhTimeoutError(phase, `${what} did not answer within ${Math.round(ms / 1000)} seconds`))
-      }, ms)
-      work.then((value) => {
-        clearTimeout(timer)
-        resolve(value)
-      }, (error: unknown) => {
-        clearTimeout(timer)
-        reject(error)
-      })
-    })
-  }
+  // a gh step under its deadline: a GhTimeoutError of its phase when it passes
+  const within = <T>(ms: number, phase: 'read' | 'write', what: string, start: (signal: AbortSignal) => Promise<T>): Promise<T> =>
+    withinDeadline(ms, () => new GhTimeoutError(phase, `${what} did not answer within ${Math.round(ms / 1000)} seconds`), start)
 
   // one gh call under a deadline, or none
   const bounded = (args: string[], options: RunOptions, limit: { ms: number, phase: 'read' | 'write' } | undefined): Promise<RunResult> =>

@@ -11,7 +11,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ActionError, createActions, createUpdateWatch } from './actions.ts'
-import type { ActionErrorCode } from './actions.ts'
+import type { ActionErrorCode, PostDeadlines, PostFiles } from './actions.ts'
 import { admitBearer, bearerNotTaken, bearerOf, catalogOf, compileRoutes, frontDoor, pageActor, routeTable } from './api.ts'
 import type { Actor, CompiledRoute, ExtraRoute, Handler, RouteEntry, RouteId } from './api.ts'
 import { createScheduler } from './autoreview.ts'
@@ -31,7 +31,7 @@ import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
 import { closedSearchLimited, commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError } from './github.ts'
-import type { RawClosedPr, Runner, WriteLimits } from './github.ts'
+import type { RawClosedPr, Runner } from './github.ts'
 import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
 import { createDispatchClient, fileDispatchToken, followDispatch } from './dispatch.ts'
 import type { Fetch, SocketFactory } from './dispatch.ts'
@@ -143,8 +143,10 @@ export type ServerOptions = {
   instance?: string
   keepaliveMs?: number
   pageSize?: number
-  // the post path's deadlines on gh, for tests to shorten; the named constants in actions.ts when absent
-  postDeadlines?: WriteLimits
+  // the post path's deadlines on gh and on its local file steps, for tests to shorten; the named constants in actions.ts when absent
+  postDeadlines?: PostDeadlines
+  // the post path's local file steps, for tests to hold one open; the real file system when absent
+  postFiles?: PostFiles
   // where sign-in through the proxy asks GitHub: github.com and api.github.com when absent, a fake in tests
   oauthEndpoints?: OAuthEndpoints
   // how sign-in writes a new signing key; a test replaces it to make the write fail
@@ -393,6 +395,7 @@ const reportStatus: Readonly<Record<ReportReadErrorCode, number>> = {
   badName: 400,
   notFound: 404,
   tooLarge: 413,
+  changed: 409,
 }
 
 // the kinds GET /api/prs/{number}/reports/latest may be asked for; without one it answers a review or a self-review, never a fix report
@@ -1197,6 +1200,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     posts,
     gh,
     ...(options.postDeadlines === undefined ? {} : { postDeadlines: options.postDeadlines }),
+    ...(options.postFiles === undefined ? {} : { postFiles: options.postFiles }),
     config: effective,
     refreshPr: (repo, number) => poller.refreshPrAfterWrite(repo, number),
     startUpdate: async (repo, number, headSha, action) => runView(await launcher.start(updateRequest(repo, number, headSha, action))),
@@ -1774,6 +1778,19 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       await noBody(req)
       await workAnswer(res, 200, () => requireWork().removeLink(id, linkId, actorName(actor)))
     },
+    workTask: (_req, res, _url, match) => {
+      const id = workId(match[1] ?? '')
+      return workAnswer(res, 200, () => requireWork().task(id))
+    },
+    workChecklist: async (req, res, _url, match, { actor }) => {
+      const id = workId(match[1] ?? '')
+      const item = workId(match[2] ?? '')
+      const body = await readJson(req)
+      await workAnswer(res, 200, () => requireWork().checkItem(id, item, body, actorName(actor)))
+    },
+    // the Work tab and a work item's page are one page, which reads what to show from its address
+    workPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/work.html', signedIn),
+    workItemPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/work.html', signedIn),
     static: (_req, res, url, _match, { signedIn }) => serveStatic(res, url.pathname, signedIn),
     signIn: (req, res) => startSignIn(req, res),
     signInCallback: (req, res, url) => finishSignIn(req, res, url),
@@ -1867,7 +1884,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // a request through the proxy with no good session: a page goes to sign-in, or says why there is none; anything else is 401
   const signedOut = async (res: ServerResponse, url: URL, method: string): Promise<void> => {
-    const page = method === 'GET' && !url.pathname.startsWith('/api/') && (url.pathname.endsWith('/') || url.pathname.endsWith('.html'))
+    const page = method === 'GET' && !url.pathname.startsWith('/api/') && (url.pathname.endsWith('/') || url.pathname.endsWith('.html') || table.some((entry) => (entry.id === 'workPage' || entry.id === 'workItemPage') && entry.pattern.test(url.pathname)))
     const now = await signIn.state()
     if (page && !now.open) return authPage(res, 503, 'Sign-in is not available', `Pit View is closed on this host until sign-in is set up: ${now.reason}.`, { signInLink: false })
     if (page) {

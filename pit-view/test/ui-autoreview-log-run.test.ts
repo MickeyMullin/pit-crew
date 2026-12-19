@@ -1,5 +1,5 @@
 // test/ui-autoreview-log-run.test.ts
-// a run link in the auto-review log opens that run's Agent drawer (section 10 of DESIGN.md, The log), and the drawer's link leads back to that line: the real panel, the real drawer, and the page's opener (public/autoreviewlogopen.ts) against the fake document in test/fake-dom.ts, with a PR that has two runs and a PR that is closed
+// a run link in the auto-review log opens that run's Agent drawer (section 10 of DESIGN.md, The log), and the drawer's back button leads back to that line: the real panel, the real drawer, and the page's opener (public/autoreviewlogopen.ts) against the fake document in test/fake-dom.ts, with a PR that has two runs and a PR that is closed
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { LogEntry } from '../src/autoreviewlog.ts'
@@ -266,12 +266,27 @@ test('the run the row\'s own card already shows is opened as it was, with no not
   }, { runs106: () => answer(500, { error: 'the cache is unreadable' }) })
 })
 
-// the link back to the log: a real link to the line's anchor
+// the back button to the log: a real link to the line's anchor, a `<` glyph in the drawer's head left of the heading, at the close button's size
 
 const backOf = (drawerRoot: FakeElement): FakeElement | null => drawerRoot.querySelector('a[data-focus-key="back-to-log"]')
+
+// the button sits first in the head, before the titles and the close button, styled as the close button is, named and titled for where it goes, and with no words on the page; the body holds no link back
+const assertBackButton = (root: FakeElement, back: FakeElement): void => {
+  const head = root.querySelector('.drawer-head')
+  assert.ok(head !== null)
+  assert.equal(head.children[0], back)
+  assert.equal(head.children[1]?.getAttribute('class'), 'drawer-titles')
+  assert.equal(head.children[2]?.getAttribute('class'), 'icon-button drawer-close')
+  assert.equal(back.getAttribute('class'), 'icon-button drawer-back')
+  assert.equal(back.getAttribute('aria-label'), 'Back to the auto-review log')
+  assert.equal(back.getAttribute('title'), 'Back to the auto-review log')
+  assert.equal(back.textContent, '')
+  assert.equal(back.querySelector('svg')?.getAttribute('aria-hidden'), 'true')
+  assert.equal(root.querySelector('.drawer-body')?.querySelector('[data-focus-key="back-to-log"]') ?? null, null)
+}
 const focusedKey = (page: Page): string | null => page.document.activeElement?.getAttribute('data-auto-log-key') ?? null
 
-test('a drawer opened from a log line shows a link back to that line, and following it closes the drawer and shows the log scrolled to the line with its run link focused', async () => {
+test('a drawer opened from a log line shows a back button to that line left of its heading, and following it closes the drawer and shows the log scrolled to the line with its run link focused', async () => {
   await withPages(async (page) => {
     const { panelRoot, drawerRoot, panel, drawer } = page
     panel.open()
@@ -281,7 +296,7 @@ test('a drawer opened from a log line shows a link back to that line, and follow
     const back = backOf(drawerRoot)
     assert.ok(back !== null)
     assert.equal(back.getAttribute('href'), '#auto-log-entry-12')
-    assert.equal(back.textContent, 'Back to the auto-review log')
+    assertBackButton(drawerRoot, back)
     back.dispatch('click')
     await settle()
     assert.equal(drawer.isOpen(), false)
@@ -294,7 +309,7 @@ test('a drawer opened from a log line shows a link back to that line, and follow
   })
 })
 
-test('the filters the log had when the run link was pressed are still set when the link back shows the log again, and the line is found under them', async () => {
+test('the filters the log had when the run link was pressed are still set when the back button shows the log again, and the line is found under them', async () => {
   await withPages(async (page) => {
     const { panelRoot, drawerRoot, panel } = page
     panel.open()
@@ -313,7 +328,7 @@ test('the filters the log had when the run link was pressed are still set when t
   })
 })
 
-test('a line that is gone by the time the link back shows the log leaves the log at the top, with nothing said and nothing focused on a line', async () => {
+test('a line that is gone by the time the back button shows the log leaves the log at the top, with nothing said and nothing focused on a line', async () => {
   let pruned = false
   await withPages(async (page) => {
     const { panelRoot, drawerRoot, panel } = page
@@ -358,7 +373,7 @@ test('a line that a filter hides when the log is shown again leaves the log at t
   }, { log: () => answer(200, { days: 14, entries: entries().map((entry) => finished && entry.id === 12 ? { ...entry, decision: 'finished' as const } : entry) }) })
 })
 
-test('a repaint of the log after the link back keeps the line\'s anchor, the focus on its run link, and the scroll where it was', async () => {
+test('a repaint of the log after the back button keeps the line\'s anchor, the focus on its run link, and the scroll where it was', async () => {
   await withPages(async (page) => {
     const { panelRoot, drawerRoot, panel } = page
     panel.open()
@@ -383,12 +398,14 @@ test('a repaint of the log after the link back keeps the line\'s anchor, the foc
   })
 })
 
-test('a drawer opened any other way shows no link back, and neither does one reopened on the same PR after the log\'s', async () => {
+test('a drawer opened any other way shows no back button and no gap for one, and neither does one reopened on the same PR after the log\'s', async () => {
   await withPages(async (page) => {
     const { panelRoot, drawerRoot, panel, drawer } = page
     drawer.open(106, { key: 'auto-review-button', number: 106 })
     await settle()
     assert.equal(backOf(drawerRoot) === null, true)
+    // the head holds only the titles and the close button
+    assert.deepEqual(drawerRoot.querySelector('.drawer-head')?.children.map((child) => child.getAttribute('class')), ['drawer-titles', 'icon-button drawer-close'])
     drawer.close()
     panel.open()
     await settle()
@@ -407,7 +424,7 @@ test('a drawer opened any other way shows no link back, and neither does one reo
   })
 })
 
-test('Escape and Close still close a drawer opened from the log and return focus to the header\'s Auto-review button, the link back being an extra way and not the only one', async () => {
+test('Escape and Close still close a drawer opened from the log and return focus to the header\'s Auto-review button, the back button being an extra way and not the only one', async () => {
   await withPages(async (page) => {
     const { panelRoot, drawerRoot, panel, drawer, header } = page
     panel.open()
@@ -429,7 +446,7 @@ test('Escape and Close still close a drawer opened from the log and return focus
   })
 })
 
-test('a log closed before the lines of a link back arrive does not land on that line the next time it opens', async () => {
+test('a log closed before the lines the back button asked for arrive does not land on that line the next time it opens', async () => {
   let reads = 0
   let release: (response: Response) => void = () => undefined
   const held = new Promise<Response>((resolve) => { release = resolve })
@@ -439,7 +456,7 @@ test('a log closed before the lines of a link back arrive does not land on that 
     await settle()
     press(linkOf(panelRoot, 41))
     await settle()
-    // the link back asks for the log again, whose lines are held back; the owner closes the log before they come
+    // the back button asks for the log again, whose lines are held back; the owner closes the log before they come
     backOf(drawerRoot)?.dispatch('click')
     await settle()
     panel.close()
@@ -452,7 +469,7 @@ test('a log closed before the lines of a link back arrive does not land on that 
   }, { log: () => (reads += 1) === 2 ? held : answer(200, { days: 14, entries: entries() }) })
 })
 
-test('a log that could not be read when the link back asked for it lands on the line once Try again has brought the lines', async () => {
+test('a log that could not be read when the back button asked for it lands on the line once Try again has brought the lines', async () => {
   let reads = 0
   await withPages(async (page) => {
     const { panelRoot, drawerRoot, panel } = page
@@ -472,11 +489,11 @@ test('a log that could not be read when the link back asked for it lands on the 
   }, { log: () => (reads += 1) === 2 ? answer(500, { error: 'the cache is unreadable' }) : answer(200, { days: 14, entries: entries() }) })
 })
 
-// the sweep drawer's link back: the same link, first in the body, for a sweep line's run link only
+// the sweep drawer's back button: the same button, left of its heading, for a sweep line's run link only
 
 const sweepBackOf = (sweepRoot: FakeElement): FakeElement | null => sweepRoot.querySelector('a[data-focus-key="back-to-log"]')
 
-test('a sweep drawer opened from a sweep line shows the link back first in its body, to that line, and following it closes the drawer and shows the log scrolled to the line with its run link focused', async () => {
+test('a sweep drawer opened from a sweep line shows the back button left of its heading, to that line, and following it closes the drawer and shows the log scrolled to the line with its run link focused', async () => {
   await withPages(async (page) => {
     const { panelRoot, sweepRoot, panel, sweepDrawer } = page
     panel.open()
@@ -489,11 +506,8 @@ test('a sweep drawer opened from a sweep line shows the link back first in its b
     assert.ok(back !== null)
     assert.equal(back.tag, 'a')
     assert.equal(back.getAttribute('href'), '#auto-log-entry-15')
-    assert.equal(back.textContent, 'Back to the auto-review log')
-    // first in the body, before the start section
-    const body = sweepRoot.querySelector('.drawer-body')
-    assert.ok(body !== null)
-    assert.equal(body.children[0]?.contains(back), true)
+    // in the head, left of the heading, and not in the body
+    assertBackButton(sweepRoot, back)
     back.dispatch('click')
     await settle()
     assert.equal(sweepDrawer.isOpen(), false)
@@ -506,12 +520,14 @@ test('a sweep drawer opened from a sweep line shows the link back first in its b
   })
 })
 
-test('a sweep drawer opened any other way shows no link back: the header\'s button, a start, the PR\'s broom link, and one reopened after the log\'s', async () => {
+test('a sweep drawer opened any other way shows no back button: the header\'s button, a start, the PR\'s broom link, and one reopened after the log\'s', async () => {
   await withPages(async (page) => {
     const { panelRoot, sweepRoot, panel, sweepDrawer } = page
     // the header's button, and the status that opens a sweep at a PR
     sweepDrawer.open({ key: 'sweep-status' })
     assert.equal(sweepBackOf(sweepRoot) === null, true)
+    // the head holds only the titles and the close button
+    assert.deepEqual(sweepRoot.querySelector('.drawer-head')?.children.map((child) => child.getAttribute('class')), ['drawer-titles', 'icon-button drawer-close'])
     sweepDrawer.close()
     sweepDrawer.open({ key: 'sweep-start' }, { ask: true })
     assert.equal(sweepBackOf(sweepRoot) === null, true)
@@ -530,7 +546,7 @@ test('a sweep drawer opened any other way shows no link back: the header\'s butt
   })
 })
 
-test('a sweep drawer closed after a trip from the log and opened again another way has no link back, and neither has one closed by the link itself', async () => {
+test('a sweep drawer closed after a trip from the log and opened again another way has no back button, and neither has one closed by the button itself', async () => {
   await withPages(async (page) => {
     const { panelRoot, sweepRoot, panel, sweepDrawer } = page
     panel.open()
@@ -550,7 +566,7 @@ test('a sweep drawer closed after a trip from the log and opened again another w
     await settle()
     const stale = sweepBackOf(sweepRoot)
     assert.equal(sweepDrawer.escape(), true)
-    // the closed drawer keeps nothing of the log's line: its link, were it pressed, leads nowhere and shows no log
+    // the closed drawer keeps nothing of the log's line: its back button, were it pressed, leads nowhere and shows no log
     assert.equal(panelRoot.hidden, true)
     stale?.dispatch('click')
     await settle()
@@ -561,7 +577,7 @@ test('a sweep drawer closed after a trip from the log and opened again another w
   })
 })
 
-test('Escape and Close still close a sweep drawer opened from the log and return focus to the header\'s Auto-review button, the link back being an extra way and not the only one', async () => {
+test('Escape and Close still close a sweep drawer opened from the log and return focus to the header\'s Auto-review button, the back button being an extra way and not the only one', async () => {
   await withPages(async (page) => {
     const { panelRoot, sweepRoot, panel, sweepDrawer, header } = page
     panel.open()
@@ -583,7 +599,7 @@ test('Escape and Close still close a sweep drawer opened from the log and return
   })
 })
 
-test('the sweep drawer\'s link back is reachable by keyboard: a real link with an address, not taken out of the tab order, and it survives the drawer\'s redraws as the same element', async () => {
+test('the sweep drawer\'s back button is reachable by keyboard: a real link with an address, not taken out of the tab order, and it survives the drawer\'s redraws as the same element', async () => {
   await withPages(async (page) => {
     const { panelRoot, sweepRoot, panel, sweepDrawer } = page
     panel.open()
@@ -598,7 +614,7 @@ test('the sweep drawer\'s link back is reachable by keyboard: a real link with a
     assert.equal(back.getAttribute('aria-hidden'), null)
     back.focus()
     assert.equal(page.document.activeElement, back)
-    // the page's patch redraws the drawer: the link stays, and keeps focus
+    // the page's patch redraws the drawer: the button stays, and keeps focus
     sweepDrawer.update()
     assert.equal(sweepBackOf(sweepRoot), back)
     assert.equal(page.document.activeElement, back)

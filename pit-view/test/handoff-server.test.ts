@@ -42,7 +42,7 @@ const start = async () => {
     title: 'Invented webhook retries',
     body: 'Invented task body: deliveries must back off and give up after five tries.',
     externalTicket: { system: 'jira', key: 'orb-251', url: null },
-    checklist: [{ id: 1, text: 'Invented: retries back off', position: 1, checked: false }],
+    checklist: [{ id: 1, text: 'Invented: retries back off', position: 1, checked: false, checkedAt: null, checkedBy: null }],
   })
   const base = fixtureRunner()
   const graphql: string[] = []

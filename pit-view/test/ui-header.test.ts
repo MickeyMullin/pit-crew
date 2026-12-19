@@ -437,7 +437,7 @@ test('the version label sits just right of the repository link, outside it, and 
   const html = await read('index.html')
   const label = '<a id="version" class="version-label" href="/release-notes.html" hidden></a>'
   // the link and the label are one group, so they wrap together; the label is not part of the repository's link
-  assert.match(html, new RegExp(`<div class="repo-group">\\n\\s*<a class="control repo" href="/settings\\.html#general/f-repo" title="Change the repository in Settings">\\n\\s*<span id="repo-name">…</span>\\n\\s*</a>\\n\\s*${label}\\n\\s*</div>\\n\\s*<div class="spacer"></div>`))
+  assert.match(html, new RegExp(`<div class="repo-group">\\n\\s*<a class="control repo" href="/settings\\.html#general/f-repo" title="Change the repository in Settings">\\n\\s*<span id="repo-name">…</span>\\n\\s*</a>\\n\\s*${label}\\n\\s*</div>\\n\\s*<nav id="site-nav" class="site-nav" aria-label="Pages" hidden></nav>\\n\\s*<div class="spacer"></div>`))
   const settings = await read('settings.html')
   assert.match(settings, new RegExp(`<h1 class="page-title">Settings</h1>\\n\\s*<span id="instance" class="instance-badge mono"[^>]*hidden></span>\\n\\s*${label}\\n\\s*<div class="spacer"></div>`))
   const notes = await read('release-notes.html')
