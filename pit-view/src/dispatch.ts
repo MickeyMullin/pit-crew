@@ -22,7 +22,17 @@ export type DispatchTask = {
   externalTicket: { system: string, key: string | null, url: string | null } | null
   readiness: { ready: boolean, blockers: DispatchBlocker[] }
   updatedAt: string | null
+  // the task's checklist in its own order, present only when Dispatch sent one (a single task's read does; a project's list may not)
+  checklist?: DispatchCheckItem[]
 }
+
+export type DispatchCheckItem = { text: string, checked: boolean }
+// one item of a task's checklist, in Dispatch's order
+export type ChecklistItem = { id: number, text: string, checked: boolean, checkedAt: string | null, checkedBy: string | null }
+// a note from the task's event log
+export type DispatchNote = { id: number, text: string, actor: string | null, at: string | null }
+// a task with what the work item page shows beside it: its checklist in order and its notes, newest first
+export type TaskDetail = { task: DispatchTask, checklist: ChecklistItem[], notes: DispatchNote[] }
 
 export type NewTask = { title: string, body?: string, project: string, externalTicket?: { system: string, key: string, url?: string }, actor: string }
 
@@ -51,6 +61,10 @@ export type DispatchClient = {
   listProject: (project: string) => Promise<DispatchTask[]>
   // one task; null when Dispatch has none by that id
   getTask: (id: number) => Promise<DispatchTask | null>
+  // one task with its checklist and notes; null when Dispatch has none by that id
+  readTask: (id: number) => Promise<TaskDetail | null>
+  // checks or unchecks one checklist item
+  checkItem: (id: number, itemId: number, checked: boolean, actor: string) => Promise<void>
   createTask: (task: NewTask) => Promise<DispatchTask>
   addNote: (id: number, text: string, actor: string) => Promise<void>
   // a claim held by someone else is a DispatchError of kind status, 409, whose message names the holder
@@ -121,7 +135,36 @@ export const parseTask = (value: unknown): DispatchTask | null => {
     externalTicket: ticket,
     readiness: { ready: readiness.ready === true, blockers },
     updatedAt: text(value.updatedAt),
+    ...Array.isArray(value.checklist) ? { checklist: checklistOf(value.checklist) } : {},
   }
+}
+
+// the items that carry text, by their position when they have one, else in the order sent
+const checklistOf = (items: unknown[]): DispatchCheckItem[] =>
+  items.filter(isRecord).map((item, index) => ({ text: text(item.text), checked: item.checked === true, position: whole(item.position) ?? index }))
+    .filter((item): item is { text: string, checked: boolean, position: number } => item.text !== null)
+    .sort((a, b) => a.position - b.position)
+    .map(({ text: line, checked }) => ({ text: line, checked }))
+
+// the checklist and notes of a task as Dispatch sends it with its event log; what is not one is left out
+export const parseDetail = (value: unknown): { checklist: ChecklistItem[], notes: DispatchNote[] } => {
+  const record = isRecord(value) ? value : {}
+  const items = Array.isArray(record.checklist) ? record.checklist.filter(isRecord) : []
+  const checklist = items
+    .map((item) => ({ id: whole(item.id), text: text(item.text), position: whole(item.position), checked: item.checked === true, checkedAt: text(item.checkedAt), checkedBy: text(item.checkedBy) }))
+    .filter((item): item is typeof item & { id: number, text: string } => item.id !== null && item.text !== null)
+    .map((item, index) => ({ ...item, order: item.position ?? index }))
+    .sort((a, b) => a.order - b.order)
+    .map(({ id, text: itemText, checked, checkedAt, checkedBy }) => ({ id, text: itemText, checked, checkedAt, checkedBy }))
+  const events = Array.isArray(record.events) ? record.events.filter(isRecord) : []
+  const notes = events
+    .filter((event) => event.kind === 'note' && isRecord(event.detail) && typeof event.detail.text === 'string')
+    .map((event) => {
+      const detail = event.detail as Record<string, unknown>
+      return { id: whole(event.id) ?? 0, text: detail.text as string, actor: text(detail.actor), at: text(event.createdAt) }
+    })
+    .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '') || b.id - a.id)
+  return { checklist, notes }
 }
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
@@ -175,6 +218,19 @@ export const createDispatchClient = ({ baseUrl, token, fetch, timeoutMs = dispat
       throw error
     }
   }
+  const readTask = async (id: number): Promise<TaskDetail | null> => {
+    let answer: unknown
+    try {
+      answer = await call('GET', `/api/tasks/${id}`)
+    } catch (error) {
+      if (error instanceof DispatchError && error.status === 404) return null
+      throw error
+    }
+    return { task: taskOf(answer, `task ${id}`), ...parseDetail(answer) }
+  }
+  const checkItem = async (id: number, itemId: number, checked: boolean, actor: string): Promise<void> => {
+    await call('PATCH', `/api/tasks/${id}/checklist/${itemId}`, { checked, actor })
+  }
   const createTask = async (task: NewTask): Promise<DispatchTask> => taskOf(await call('POST', '/api/tasks', {
     title: task.title,
     ...(task.body === undefined ? {} : { body: task.body }),
@@ -198,7 +254,7 @@ export const createDispatchClient = ({ baseUrl, token, fetch, timeoutMs = dispat
     if (!isRecord(answer) || typeof answer.ticket !== 'string') throw new DispatchError('answer', `Dispatch at ${base} answered the websocket ticket with something that is not one`)
     return answer.ticket
   }
-  return { baseUrl: base, listProject, getTask, createTask, addNote, claim, release, close, wsTicket }
+  return { baseUrl: base, listProject, getTask, readTask, checkItem, createTask, addNote, claim, release, close, wsTicket }
 }
 
 // the part of a WebSocket the follower uses; Node's global WebSocket fits it

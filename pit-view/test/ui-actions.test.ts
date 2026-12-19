@@ -35,6 +35,8 @@ const mine = (mergeState: string, patch: Record<string, unknown> = {}): OpenRow 
   headRef: 'fix/retry', baseRef: 'main', primaryBase: true, headOid: '755b78b', headSha: '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7',
   merge: { state: mergeState, label: mergeState },
   issues: [],
+  reviewers: [],
+  selfReview: { state: 'none' },
   agent: null,
   ...patch,
 } as unknown as OpenRow)

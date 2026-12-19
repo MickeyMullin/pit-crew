@@ -44,7 +44,7 @@ const cellOf = (models: RunnerModels): AgentCell => {
 const rowOf = (agent: AgentCell | null, patch: Record<string, unknown> = {}): OpenRow => ({
   number: 101, section: 'mine', url: 'https://example.test/owner/name/pull/101', title: 'fix(retry): back off between attempts',
   author: { login: 'vera-quill', alias: 'You' }, headRef: 'fix/retry', baseRef: 'main', primaryBase: true, headOid: '755b78b',
-  headSha: '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7', merge: { state: 'needsReview', label: 'Needs review' }, issues: [], agent, ...patch,
+  headSha: '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7', merge: { state: 'needsReview', label: 'Needs review' }, issues: [], reviewers: [], selfReview: { state: 'none' }, agent, ...patch,
 } as unknown as OpenRow)
 
 const input = (row: OpenRow, patch: Partial<DrawerInput> = {}): DrawerInput => ({ row, open: true, runs: { state: 'loading' }, reports: { state: 'loading' }, confirm: null, people, ...patch })

@@ -241,7 +241,7 @@ test('the session lifetime is one named constant of seven days', () => {
 test('a signed-out request through the proxy reaches nothing: a page redirects to sign-in, and an asset, every /api route, and the event stream are 401', async () => {
   const rig = await setup()
   try {
-    for (const path of ['/', '/index.html', '/settings.html']) {
+    for (const path of ['/', '/index.html', '/settings.html', '/work', '/work/1001']) {
       const answer = await proxied(rig, path)
       assert.equal(answer.status, 302, path)
       assert.equal(answer.headers.location, '/auth/sign-in', path)

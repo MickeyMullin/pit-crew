@@ -66,6 +66,10 @@ import { importInbox, inboxDir } from './inbox.ts'
 import { openIntake } from './intake.ts'
 import type { Intake } from './intake.ts'
 import { intakeHandlers } from './intakeroutes.ts'
+import { openHandoffStore, readPlainFile } from './handoffs.ts'
+import type { HandoffStore } from './handoffs.ts'
+import { handoffHandlers } from './handoffroutes.ts'
+import { createWriter, sessionPresent } from './handoffwrite.ts'
 import { decisionHandlers, decisionSettingsOf, openRouterKeyReader, storeDecider } from './decisionlog.ts'
 import { haikuCheck } from './decisioncheck.ts'
 import { openWorkStore } from './workstore.ts'
@@ -192,6 +196,8 @@ export type PitServer = {
   work: Work | null
   // the intake over work.sqlite (section 16 of DESIGN.md); null when the work store could not be opened, which the server logs and its intake routes answer with 503
   intake: Intake | null
+  // the handoffs over work.sqlite (section 14 of DESIGN.md, Handoffs); null when the work store could not be opened
+  handoffs: HandoffStore | null
   // the token this start injected into its pages
   token: string
   // the usage meters (section 18 of DESIGN.md); null when the work store could not be opened
@@ -389,6 +395,7 @@ const reportStatus: Readonly<Record<ReportReadErrorCode, number>> = {
   badName: 400,
   notFound: 404,
   tooLarge: 413,
+  changed: 409,
 }
 
 // the kinds GET /api/prs/{number}/reports/latest may be asked for; without one it answers a review or a self-review, never a fix report
@@ -538,11 +545,14 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let workStore: WorkStore | null = null
   let workProblem: string | null = null
   let intake: Intake | null = null
+  // the handoffs (section 14 of DESIGN.md, Handoffs), on the same store
+  let handoffs: HandoffStore | null = null
   let usage: UsageMonitor | null = null
   let usageOff = ''
   try {
     workStore = openWorkStore({ stateDir: options.stateDir })
     intake = openIntake({ db: workStore.db, clock })
+    handoffs = openHandoffStore({ db: workStore.db, stateDir: options.stateDir, home, clock, log })
   } catch (error) {
     const reason = messageOf(error)
     workProblem = `the work store cannot be opened: ${reason}`
@@ -788,6 +798,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       settling.add(run.id)
       try {
         await reports.ingestRun(run, reportContext(run.repo))
+        // a Fix or Update session's handoff, stored at the head it was written at; a failure is logged and settles the run all the same
+        await handoffs?.ingestRun(run).catch((error: unknown) => log(`run ${run.id}: its handoff could not be stored: ${messageOf(error)}`))
         // a review in tandem whose conductor handed its checked report on is posted by Pit View itself, now that its report is stored
         if (postChecked !== null && effective().viewer !== '' && awaitsCheckedPost(run)) await postChecked(run.id)
       } finally {
@@ -799,6 +811,24 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     pollMs: options.launch.pollMs,
     watchedPollMs: options.launch.watchedPollMs,
     stopGraceMs: options.launch.stopGraceMs,
+  })
+  // Write handoff's forks (src/handoffwrite.ts): spawned as a run's child is, with the same few variables, and the document they write stored as a session's handoff
+  const handoffWriter = createWriter({
+    spawn: options.launch.spawn,
+    kill: options.launch.kill,
+    timers,
+    clock,
+    home,
+    stateDir: options.stateDir,
+    env: childEnv(options.launch.env, home, 'write-handoff'),
+    log,
+    newSessionId: options.launch.newSessionId,
+    hold: (repo, number, reason) => launcher.hold({ repo, number }, reason),
+    readDocument: (path) => readPlainFile(path),
+    store: async (input) => {
+      if (handoffs === null) throw new Error('the work store is not open')
+      return handoffs.add({ ...input, kind: 'session', command: 'write-handoff', actor: 'page' })
+    },
   })
   // the answer the rows are derived from carries the count in flight too, which the jump's confirmation names
   queueing = () => ({ ...launcher.queueing(), running: line.inFlight().length })
@@ -1773,11 +1803,51 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       await noBody(req)
       await workAnswer(res, 200, () => requireWork().removeLink(id, linkId, actorName(actor)))
     },
+    workTask: (_req, res, _url, match) => {
+      const id = workId(match[1] ?? '')
+      return workAnswer(res, 200, () => requireWork().task(id))
+    },
+    workChecklist: async (req, res, _url, match, { actor }) => {
+      const id = workId(match[1] ?? '')
+      const item = workId(match[2] ?? '')
+      const body = await readJson(req)
+      await workAnswer(res, 200, () => requireWork().checkItem(id, item, body, actorName(actor)))
+    },
+    // the Work tab and a work item's page are one page, which reads what to show from its address
+    workPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/work.html', signedIn),
+    workItemPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/work.html', signedIn),
     static: (_req, res, url, _match, { signedIn }) => serveStatic(res, url.pathname, signedIn),
     signIn: (req, res) => startSignIn(req, res),
     signInCallback: (req, res, url) => finishSignIn(req, res, url),
     signOut: (req, res) => signOut(req, res),
     ...intakeHandlers({ intake: () => intake, readJson, json }),
+    ...handoffHandlers({
+      store: () => handoffs,
+      writer: handoffWriter,
+      runBusy: (repo, number) => launcher.busy({ repo, number }),
+      repo: () => effective().repo,
+      prHead: (number) => poller.openRows().find((row) => row.number === number)?.headSha ?? cache.readPr(effective().repo, number)?.pr.headRefOid ?? null,
+      sessions: async () => (await sessions.list(effective().repo)).sessions,
+      pack: {
+        db: () => workStore?.db ?? null,
+        gh,
+        task: async (id) => {
+          const settings = effective().work
+          if (settings === undefined) throw new Error('no Dispatch is configured')
+          return createDispatchClient({ baseUrl: settings.dispatchUrl, token: dispatchToken, fetch: (options.dispatch ?? { fetch: noDispatch }).fetch }).getTask(id)
+        },
+        latestReport: (repo, number, kind) => reports.latest(repo, number, [kind]),
+        clock,
+      },
+      fork: () => {
+        const config = effective()
+        return { claudeModel: config.agent.claudeModel, ...(config.agent.codexModel === undefined ? {} : { codexModel: config.agent.codexModel }) }
+      },
+      present: sessionPresent(home),
+      nowMs: () => clock.now(),
+      readJson,
+      json,
+    }),
     ...decisionHandlers({ db: () => workStore?.db ?? null, settings: () => decisionSettingsOf(effective()), decider, check: decisionCheck, readKey, readJson, json }),
   }
   const extraHandlers = new Map((options.extraRoutes ?? []).map((route) => [route.entry.id, route.handle]))
@@ -1840,7 +1910,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // a request through the proxy with no good session: a page goes to sign-in, or says why there is none; anything else is 401
   const signedOut = async (res: ServerResponse, url: URL, method: string): Promise<void> => {
-    const page = method === 'GET' && !url.pathname.startsWith('/api/') && (url.pathname.endsWith('/') || url.pathname.endsWith('.html'))
+    const page = method === 'GET' && !url.pathname.startsWith('/api/') && (url.pathname.endsWith('/') || url.pathname.endsWith('.html') || table.some((entry) => (entry.id === 'workPage' || entry.id === 'workItemPage') && entry.pattern.test(url.pathname)))
     const now = await signIn.state()
     if (page && !now.open) return authPage(res, 503, 'Sign-in is not available', `Pit View is closed on this host until sign-in is set up: ${now.reason}.`, { signInLink: false })
     if (page) {
@@ -1928,7 +1998,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     workStore?.close()
   }
 
-  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, work, intake, token, usage, close }
+  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, work, intake, handoffs, token, usage, close }
 }
 
 export type Runtime = { instance: string, port: number, configPath: string, cachePath: string, stateDir: string }

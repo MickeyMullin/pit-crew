@@ -4,7 +4,7 @@
 // reports on disk, and reads the live row from the page's feed on every draw, so a patch updates
 // it in place. drawerview.ts says what every part reads; this file makes the elements, keeps the
 // confirmation's state, and moves focus
-// Opened from a line of the auto-review log it shows the run that line names, or a note in the card's place while that run is loading, could not be read, or is no longer listed, and a link back to the line (DESIGN.md section 8, Drawer; the sweep drawer's is the same link)
+// Opened from a line of the auto-review log it shows the run that line names, or a note in the card's place while that run is loading, could not be read, or is no longer listed, and a back button to the line left of its heading (DESIGN.md section 8, Drawer; the sweep drawer's is the same button, drawerback.ts)
 import type { ClosedRow, LastReadings, OpenRow } from '../src/derive.ts'
 import type { ReportListing } from '../src/reports.ts'
 import { actionBound, actionDoneText, actionOffers, actionRefusalText, actionRequest, closeAsk, p3Ask } from './actionsview.ts'
@@ -13,16 +13,19 @@ import { clearMarkRequest, postAllowOf, postRequest, refusalText, rereadRequest,
 import type { AgentCell, FixPromptAsk, PostForm, RunView, StartKind } from './agent.ts'
 import { copyText, tickTimers, timerLine } from './agentcell.ts'
 import { copyPromptButton } from './copyreport.ts'
+import { drawerBackButton } from './drawerback.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import {
   runnerBlocked, secondaryBlocked, askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, primaryRunnerPick, refetchKeys, secondaryPick, settledSecondary, settledStart,
-  rereadBound, resumeReadyText, returnSelector,
+  nextKey, rereadBound, resumeReadyText, returnSelector,
 } from './drawerview.ts'
 import type { PostAllow } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
-import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, LastState, Loadable, ModelsLine, Opener, RecordView, RelevancyModel, ReviewerPicker, RetryOffer, StartConfirmModel, StopModel, StoredAskModel, StoredButtonsModel } from './drawerview.ts'
+import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, LastState, Loadable, ModelsLine, NextAction, Opener, RecordView, RelevancyModel, ReviewerPicker, RetryOffer, StartConfirmModel, StopModel, StoredAskModel, StoredButtonsModel } from './drawerview.ts'
 import { formatSince } from './format.ts'
+import { handoffRows, writeAnswerText, writeHandoffRequest, writeModel } from './handoffview.ts'
+import type { HandoffList } from './handoffview.ts'
 import type { ReportPanel } from './reportpanel.ts'
 import { createP3Dialog } from './promptdialog.ts'
 import { getJson, sendRun } from './runapi.ts'
@@ -55,7 +58,7 @@ export type DrawerOptions = {
 export type Drawer = {
   // ask, when given, opens that start's confirmation at once (the banner's Fix session), if the
   // PR offers it and it can run now; otherwise the drawer opens as usual and says why. 'merge' (the Agent cell's Merge button) asks the Squash and merge confirmation the same way, when the row offers it
-  // show, when given, opens the card of that run, whether or not it is the PR's newest, and opens a PR that is no longer open on it, under the title given (the auto-review log's run links). With back, the drawer shows a link to that anchor in the log, which closes the drawer and calls go; a drawer opened any other way has none
+  // show, when given, opens the card of that run, whether or not it is the PR's newest, and opens a PR that is no longer open on it, under the title given (the auto-review log's run links). With back, the drawer shows a back button left of its heading, a link to that anchor in the log, which closes the drawer and calls go; a drawer opened any other way has none
   open: (number: number, opener: Opener, ask?: StartKind | 'merge', show?: { runId: number, title: string | null, back?: { anchor: string, go: () => void } }) => void
   close: () => void
   // after every draw: take the live row, refetch what changed, bring the elements up to date
@@ -106,9 +109,15 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   let runs: Loadable<RunView> = { state: 'loading' }
   // the run the auto-review log asked to see, or null for the PR's newest
   let shown: number | null = null
-  // the log line this drawer was opened from, when it was: where its link back leads and what it does
+  // the log line this drawer was opened from, when it was: where its back button leads and what it does
   let back: { anchor: string, go: () => void } | null = null
   let reports: Loadable<ReportListing> = { state: 'loading' }
+  // the PR's handoffs and what Write handoff would do (section 14 of DESIGN.md, Handoffs); read with the reports, and again every 5 seconds while a fork writes one
+  let handoffs: { state: 'loading' } | { state: 'error', message: string } | { state: 'ready', list: HandoffList } = { state: 'loading' }
+  let handoffsRequest = 0
+  let handoffPoll: ReturnType<typeof setTimeout> | undefined
+  let handoffBusy = false
+  let handoffNote = ''
   // the Closed row the read-only form shows, kept after the row leaves the Closed ranges, and what the cache last held of that PR
   let closed: ClosedRow | null = null
   let held: LastState = { state: 'loading' }
@@ -152,11 +161,17 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const closeButton = h('button', { type: 'button', class: 'icon-button drawer-close', 'aria-label': 'Close agent drawer', title: 'Close agent drawer' },
     svg([['path', { d: 'M6 6l12 12' }], ['path', { d: 'M18 6L6 18' }]], { size: 14, stroke: '2.4' }))
   const body = h('div', { class: 'drawer-body' })
-  root.replaceChildren(
-    h('div', { class: 'drawer-head' },
-      h('div', { class: 'drawer-titles' }, heading, titleLine, authorLine, refsLine),
-      closeButton),
-    body)
+  const head = h('div', { class: 'drawer-head' },
+    h('div', { class: 'drawer-titles' }, heading, titleLine, authorLine, refsLine),
+    closeButton)
+  root.replaceChildren(head, body)
+  // the back button left of the heading, shown only while the drawer was opened from a log line: it closes the drawer and shows the log there
+  const backButton = drawerBackButton(head, () => {
+    const target = back
+    if (target === null) return
+    close()
+    target.go()
+  })
 
   const byKey = (key: string): HTMLElement | null => root.querySelector<HTMLElement>(focusKeySelector(key))
 
@@ -578,14 +593,14 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     }
   }
 
-  // fixPrompt is the relevancy check's prompt, when its own button asked for the Fix session; focus goes back to that button
-  const askStart = (kind: StartKind, fixPrompt?: FixPromptAsk): void => {
+  // fixPrompt is the relevancy check's prompt, when its own button asked for the Fix session; focus goes back to that button. from is the focus key of the button that asked when it is not the start's own, as a Next Action button's is, so Cancel returns focus there
+  const askStart = (kind: StartKind, fixPrompt?: FixPromptAsk, from?: string): void => {
     const cell = latest()
     if (cell === null) return
     const option = optionOf(cell, kind)
     if (option === undefined || option.unavailable !== null || options.rowOf(number ?? 0) === undefined) return
     confirm = { type: 'start', kind, runner: defaultRunner(option, cell.action.runner), ...(fixPrompt === undefined ? {} : { fixPrompt }) }
-    confirmFrom = fixPrompt === undefined ? `start:${kind}` : 'relevancy-fix'
+    confirmFrom = from ?? (fixPrompt === undefined ? `start:${kind}` : 'relevancy-fix')
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
@@ -594,7 +609,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   }
 
   // a direct action: one click opens the confirmation, naming the PR and the action; nothing is sent until its own button is clicked. A review request first reads the people it chooses from
-  const askAction = async (action: ActionKind): Promise<void> => {
+  const askAction = async (action: ActionKind, from?: string): Promise<void> => {
     const n = number
     if (n === null || options.rowOf(n) === undefined) return
     actionNote = ''
@@ -621,7 +636,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       if (ask === null) return
       confirm = ask
     } else confirm = { type: 'action', action, repo: options.repo(), viewer: options.viewer(), reviewer: '', headSha: row.headSha, baseRef: row.baseRef, ...(action === 'requestReview' ? { draft: row.merge.state === 'draft' } : {}) }
-    confirmFrom = `action:${action}`
+    confirmFrom = from ?? `action:${action}`
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
@@ -631,6 +646,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (busy || confirm?.type !== 'action' || number === null) return
     const asked = confirm
     const n = number
+    const from = confirmFrom
     // the reviewer shown is the one sent: a stale choice falls back to the first listed
     const ask = current()?.actionAsk
     const sent = { ...asked, reviewer: asked.action === 'requestReview' ? ask?.reviewer ?? '' : '' }
@@ -649,7 +665,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       actionNote = actionDoneText(n, sent, people ?? [])
       options.say(actionNote)
       render()
-      focusKey(`action:${asked.action}`)
+      focusKey(from ?? `action:${asked.action}`)
       return
     }
     error = actionRefusalText(answer.status, answer.error)
@@ -657,33 +673,33 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     byKey('confirm-go')?.focus({ preventScroll: true })
   }
 
-  const askStop = (andOpen: boolean): void => {
+  const askStop = (andOpen: boolean, from?: string): void => {
     const runId = latest()?.runId
     if (runId === null || runId === undefined) return
     confirm = { type: 'stop', andOpen, runId }
-    confirmFrom = andOpen ? 'stop-open' : 'stop'
+    confirmFrom = from ?? (andOpen ? 'stop-open' : 'stop')
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
   }
 
-  const askReread = (): void => {
+  const askReread = (from?: string): void => {
     const cell = latest()
     const who = cell?.starts[0]
     if (cell === null || cell.runId === null || who === undefined || last === null) return
     confirm = { type: 'reread', runId: cell.runId, repo: who.repo, viewer: who.viewer, headSha: last.headSha, baseRef: last.baseRef }
-    confirmFrom = 'reread'
+    confirmFrom = from ?? 'reread'
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
   }
 
   // one click opens the confirmation; nothing is sent until its own button is clicked, and what it shows now is what the request is bound to
-  const askPost = (): void => {
+  const askPost = (from?: string): void => {
     const offer = latest()?.postOffer
     if (offer == null) return
     confirm = { type: 'post', runId: offer.runId, repo: offer.repo, viewer: offer.viewer, headSha: offer.headSha, form: offer.form }
-    confirmFrom = 'post-it'
+    confirmFrom = from ?? 'post-it'
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
@@ -936,8 +952,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   // ---- the parts ----
 
-  const copyButton = (name: string, command: string, n: number): HTMLButtonElement => {
-    const button = h('button', { type: 'button', class: 'button button-small', 'aria-label': name, title: name, 'data-focus-key': 'copy-resume' }, 'Copy resume command')
+  const copyButton = (name: string, command: string, n: number, key = 'copy-resume', className = 'button button-small'): HTMLButtonElement => {
+    const button = h('button', { type: 'button', class: className, 'aria-label': name, title: name, 'data-focus-key': key }, 'Copy resume command')
     button.addEventListener('click', () => {
       void copyText(command).then((copied) => {
         if (copied) {
@@ -961,6 +977,50 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       h('p', { class: 'drawer-label' }, 'Resume the session'),
       h('code', { class: 'confirm-command mono drawer-command', tabindex: '0' }, resume),
       copyButton(copyName, resume, n))
+  }
+
+  // the Next Action section (section 8 of DESIGN.md, Drawer, Next Action): copies of buttons the drawer has elsewhere, each calling the same handler as its original, so it opens the same confirmation in the same place, and Cancel brings focus back here. It is rebuilt only when the chosen actions change, so a patch that leaves them as they were never replaces a button under the pointer or the keyboard
+  const nextButton = (action: NextAction, lead: boolean, n: number): HTMLButtonElement => {
+    const className = action.kind === 'stop' ? 'button button-danger-outline' : lead ? 'button button-primary' : 'button'
+    const key = `next:${nextKey(action)}`
+    if (action.kind === 'copyResume') return copyButton(action.name, action.command, n, key, className)
+    const label = action.kind === 'report' ? { 'aria-label': action.openName, title: action.openName } : {}
+    const button = h('button', { type: 'button', class: className, 'data-focus-key': key, ...label }, action.text)
+    button.addEventListener('click', () => {
+      if (action.kind === 'report') return options.reports.open(action.name, key)
+      // a request on its way keeps the confirmation it was sent from
+      if (busy) return
+      if (action.kind === 'start') askStart(action.start, undefined, key)
+      else if (action.kind === 'action') void askAction(action.action, key)
+      else if (action.kind === 'stop') askStop(action.andOpen, key)
+      else if (action.kind === 'reread') askReread(key)
+      else askPost(key)
+    })
+    return button
+  }
+
+  const nextPart = (model: DrawerModel, n: number): Keyed | null => model.next.length === 0 ? null : {
+    key: 'next',
+    create: () => h('section', { class: 'drawer-section', 'aria-labelledby': 'drawer-next' }),
+    update: (element) => {
+      const parts: (Part | Keyed)[] = [
+        { key: 'next-heading', sig: 'Next Action', build: () => h('h3', { id: 'drawer-next', class: 'drawer-section-title' }, 'Next Action') },
+      ]
+      if (model.nextQuestion !== null) {
+        const question = model.nextQuestion
+        parts.push({
+          key: 'next-question',
+          create: () => h('p', { class: 'drawer-question', 'data-next-question': '' }),
+          update: (node) => setText(node, question),
+        })
+      }
+      parts.push({
+        key: 'next-buttons',
+        sig: JSON.stringify(model.next),
+        build: () => h('div', { class: 'drawer-starts' }, model.next.map((action, index) => h('div', { class: 'drawer-start' }, nextButton(action, index === 0, n)))),
+      })
+      sync(element, parts)
+    },
   }
 
   const startPart = (model: DrawerModel): Part => ({
@@ -1056,23 +1116,6 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     key: 'asked',
     sig: JSON.stringify(asked),
     build: () => h('p', { class: 'drawer-gone', role: asked.state === 'error' ? 'alert' : 'status' }, asked.text),
-  })
-
-  // the link back to the log's line this drawer was opened from: a real link to the line's anchor, which closes the drawer and shows the log there
-  const backPart = (anchor: string): Part => ({
-    key: 'back-to-log',
-    sig: anchor,
-    build: () => {
-      const link = h('a', { class: 'button button-small', href: `#${anchor}`, 'data-focus-key': 'back-to-log' }, 'Back to the auto-review log')
-      link.addEventListener('click', (event) => {
-        event.preventDefault()
-        const target = back
-        if (target === null) return
-        close()
-        target.go()
-      })
-      return h('div', {}, link)
-    },
   })
 
   // the running card is one element for the whole run; its parts rebuild only when what they
@@ -1461,6 +1504,43 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         }))),
   })
 
+  // the PR's handoffs, each opening in the report panel with its note when it was written at an older head, and Write handoff on an open PR
+  const handoffsPart = (writable: boolean): Part => {
+    const list = handoffs.state === 'ready' ? handoffs.list : null
+    const rows = list === null ? [] : handoffRows(list)
+    const write = writeModel(list)
+    return {
+      key: 'handoffs',
+      sig: JSON.stringify([handoffs.state, handoffs.state === 'error' ? handoffs.message : null, rows, write, writable, handoffBusy, handoffNote]),
+      build: () => {
+        const button = h('button', { type: 'button', class: 'button button-small', 'data-focus-key': 'handoff-write', title: write.text }, handoffBusy ? 'Starting…' : write.label)
+        button.disabled = write.disabled || handoffBusy
+        button.addEventListener('click', () => void writeHandoff())
+        return section('handoffs', 'Handoffs',
+          listState('handoffs', handoffs.state, handoffs.state === 'error' ? handoffs.message : null, () => void loadHandoffs()),
+          writable && list !== null ? h('div', { class: 'drawer-handoff-write' }, button, h('p', { class: 'muted' }, write.text)) : null,
+          write.failure === null ? null : h('p', { class: 'drawer-notice', role: 'alert' }, write.failure),
+          handoffNote === '' ? null : h('p', { class: 'drawer-note', role: 'status' }, handoffNote),
+          list !== null && rows.length === 0 ? h('p', { class: 'muted' }, 'No handoff is stored for this PR.') : null,
+          rows.length === 0 ? null : h('ul', { class: 'drawer-list' },
+            rows.map((row) => {
+              const key = `handoff:${row.id}`
+              const open = h('button', { type: 'button', class: 'button button-small', 'aria-label': row.openName, title: row.openName, 'data-focus-key': key }, 'Open')
+              open.addEventListener('click', () => options.reports.openHandoff(row.id, row.name, key))
+              const older = row.older === null ? null : tag(row.older.text, row.older.tone)
+              if (older !== null) older.setAttribute('title', row.older!.title)
+              return h('li', { class: 'drawer-item', 'data-handoff': String(row.id) },
+                h('span', { class: 'drawer-item-main' },
+                  h('span', { class: 'drawer-item-name' }, row.name),
+                  tag(row.kind.text, row.kind.tone),
+                  older,
+                  open),
+                h('span', { class: 'drawer-item-meta' }, ageSpan(row.createdAt, '', options.nowMs()), row.facts === '' ? '' : ` · ${row.facts}`))
+            })))
+      },
+    }
+  }
+
   // ---- the read-only form on a Closed row ----
 
   const closedPart = (shut: ClosedModel): Part => ({
@@ -1492,7 +1572,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const current = (): DrawerModel | null => {
     if (number === null || last === null) return null
     const cell = latest()
-    return drawerModel({ row: cell === last.agent ? last : { ...last, agent: cell }, open: options.rowOf(number) !== undefined, runs, reports, confirm, people: people ?? [], asked: askedRun(shownCell(), runs, shown, number), closed: closed === null ? null : { row: closed, last: held, nowMs: options.nowMs() } })
+    return drawerModel({ row: cell === last.agent ? last : { ...last, agent: cell }, open: options.rowOf(number) !== undefined, runs, reports, confirm, people: people ?? [], asked: askedRun(shownCell(), runs, shown, number), closed: closed === null ? null : { row: closed, last: held, nowMs: options.nowMs() }, olderRun: cell !== shownCell() })
   }
 
   const render = (): void => {
@@ -1505,6 +1585,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const scroll = body.scrollTop
     // a patch may rebuild the confirmation while the box is being typed in, which must not move the caret
     const caret = active instanceof HTMLTextAreaElement && root.contains(active) ? [active.selectionStart, active.selectionEnd] as const : null
+    // after focus is noted, so focus on a back button that goes moves to the heading, as for any part that goes
+    backButton.show(back?.anchor ?? null)
 
     setText(headingLink, `#${model.header.number}`)
     const href = safeHref(model.header.url)
@@ -1515,7 +1597,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     setText(refsLine, model.header.refs)
 
     const items: (Part | Keyed)[] = []
-    if (back !== null) items.push(backPart(back.anchor))
+    const next = nextPart(model, number)
+    if (next !== null) items.push(next)
     if (model.gone !== null) items.push(goneNote(model.gone))
     if (model.closed === null) items.push(startPart(model))
     else items.push(closedPart(model.closed))
@@ -1532,7 +1615,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (sweepLink !== null) items.push(sweepPart(sweepLink))
     if (model.autoRuns.length > 0) items.push(autoRunsPart(model))
     if (model.closed?.empty != null) items.push(emptyPart(model.closed.empty))
-    else items.push(...model.closed === null ? [runsPart(model), reportsPart(model)] : [reportsPart(model), runsPart(model)])
+    else items.push(...model.closed === null ? [runsPart(model), reportsPart(model), handoffsPart(model.gone === null)] : [reportsPart(model), runsPart(model), handoffsPart(false)])
     sync(body, items)
 
     refreshAges(root, options.nowMs())
@@ -1582,9 +1665,40 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     }
   }
 
+  const loadHandoffs = async (): Promise<void> => {
+    const n = number
+    if (n === null) return
+    handoffsRequest += 1
+    const mine = handoffsRequest
+    clearTimeout(handoffPoll)
+    const answer = await getJson<HandoffList>(`/api/prs/${n}/handoffs`)
+    if (mine !== handoffsRequest || n !== number) return
+    handoffs = answer.ok && answer.value !== null && Array.isArray(answer.value.handoffs) && typeof answer.value.offer === 'object' && answer.value.offer !== null
+      ? { state: 'ready', list: answer.value }
+      : { state: 'error', message: loadErrorText('handoffs', answer.status, answer.ok ? null : answer.error) }
+    if (handoffs.state === 'ready' && handoffs.list.write?.state === 'writing') handoffPoll = setTimeout(() => void loadHandoffs(), 5_000)
+    render()
+  }
+
+  const writeHandoff = async (): Promise<void> => {
+    const n = number
+    if (n === null || handoffBusy) return
+    handoffBusy = true
+    handoffNote = ''
+    render()
+    const request = writeHandoffRequest(n, options.token)
+    const answer = await sendRun(request)
+    handoffBusy = false
+    if (n !== number) return
+    handoffNote = writeAnswerText(answer.status, answer.ok ? null : answer.error)
+    options.say(handoffNote)
+    await loadHandoffs()
+  }
+
   const loadReports = async (): Promise<void> => {
     const n = number
     if (n === null) return
+    void loadHandoffs()
     reportsRequest += 1
     const mine = reportsRequest
     const answer = await getJson<ReportListing[]>(`/api/prs/${n}/reports`)
@@ -1725,6 +1839,11 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       goneRunning = false
       runsRequest += 1
       reportsRequest += 1
+      handoffs = { state: 'loading' }
+      handoffsRequest += 1
+      clearTimeout(handoffPoll)
+      handoffBusy = false
+      handoffNote = ''
       closed = null
       lastRequest += 1
       if (shut !== undefined) showClosed(shut)
@@ -1749,12 +1868,15 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const n = number
     if (n === null) return
     p3Dialog.close()
+    clearTimeout(handoffPoll)
+    handoffsRequest += 1
     number = null
     last = null
     closed = null
     lastRequest += 1
     shown = null
     back = null
+    backButton.show(null)
     confirm = null
     busy = false
     actionNote = ''

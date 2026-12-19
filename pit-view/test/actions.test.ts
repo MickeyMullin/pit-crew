@@ -1,6 +1,6 @@
 // test/actions.test.ts
 import assert from 'node:assert/strict'
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -3676,7 +3676,13 @@ const fileSeam = (): { files: PostFiles, hold: (step: FileStep, late?: Promise<v
   }
   return {
     files: {
-      readReport: (folder, name) => take('readReport', () => realPostFiles.readReport(folder, name)),
+      // the run wrote its report a moment ago, and the reader waits for a fresh file to settle (test/reports.test.ts);
+      // the report is dated a minute back first, so that wait never meets this harness's 100 ms deadline
+      readReport: (folder, name) => take('readReport', async () => {
+        const settled = (Date.now() - 60_000) / 1000
+        await utimes(join(folder, name), settled, settled)
+        return realPostFiles.readReport(folder, name)
+      }),
       makeCopy: (temp, text) => take('makeCopy', () => realPostFiles.makeCopy(temp, text)),
       removeCopy: (folder) => take('removeCopy', async () => {
         await realPostFiles.removeCopy(folder)
