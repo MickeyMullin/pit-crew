@@ -1,0 +1,185 @@
+// public/workform.ts
+// Create work item and Attach for one PR (section 13 of DESIGN.md, The pages): a small panel opened from a PR row on the PR page or from the Work tab's Unlinked PRs, with the two forms behind a switch. Create makes the Dispatch task with the title and ticket shown, both editable, then attaches the PR; Attach links the PR to a work item chosen from the list. Nothing is sent before its button is pressed
+import type { WorkItemView } from '../src/work.ts'
+import { h } from './dom.ts'
+import { attachPr, createFromPr, failText } from './workapi.ts'
+
+export type PrChoice = { number: number, title: string, tickets: readonly string[] }
+export type FormMode = 'create' | 'attach'
+
+// the ticket a new work item is offered: the PR's one key, when it has exactly one and no work item carries it already (that item would have the PR, or two would, which is why it is unlinked)
+export const offeredTicket = (pr: PrChoice, items: readonly Pick<WorkItemView, 'ticketKey'>[]): string => {
+  const keys = pr.tickets.map((key) => key.toUpperCase()).filter((key) => key !== 'NO-TICKET')
+  if (keys.length !== 1) return ''
+  const [key] = keys as [string]
+  return items.some((item) => item.ticketKey === key) ? '' : key
+}
+
+// the items a PR may be attached to: every one that is not done, in the list's order
+export const attachChoices = <T extends Pick<WorkItemView, 'status'>>(items: readonly T[]): T[] => items.filter((item) => item.status !== 'done')
+
+export type WorkFormOptions = {
+  token: string
+  pr: PrChoice
+  items: readonly WorkItemView[]
+  mode: FormMode
+  // the PR is on a work item now: the panel closes and the page reads the list again
+  done: (id: number, what: string) => void
+  cancel: () => void
+}
+
+let formCount = 0
+
+// the panel's contents: the switch, the form of the mode chosen, and a status line for a refusal
+export const workForm = (options: WorkFormOptions): HTMLElement => {
+  const { pr, items, token } = options
+  formCount += 1
+  const idOf = (name: string): string => `work-form-${formCount}-${name}`
+  const root = h('div', { class: 'work-form', 'data-pr': pr.number })
+  const status = h('p', { class: 'work-form-status', role: 'status' })
+  let mode = options.mode
+  let busy = false
+
+  const fail = (text: string): void => {
+    status.textContent = text
+    status.dataset.tone = 'red'
+  }
+
+  const setBusy = (on: boolean): void => {
+    busy = on
+    for (const control of root.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>('button, input, select')) control.disabled = on
+  }
+
+  const switcher = (): HTMLElement => h('div', { class: 'segmented work-form-switch', role: 'group', 'aria-label': 'Create or attach' },
+    ...(['create', 'attach'] as const).map((key) => {
+      const button = h('button', { type: 'button', class: 'segment', 'aria-pressed': key === mode ? 'true' : 'false', 'data-mode': key }, key === 'create' ? 'Create work item' : 'Attach to one')
+      button.addEventListener('click', () => {
+        if (busy || mode === key) return
+        mode = key
+        draw()
+      })
+      return button
+    }))
+
+  const actions = (label: string): HTMLElement => {
+    const cancel = h('button', { type: 'button', class: 'button button-small', 'data-work-cancel': '' }, 'Cancel')
+    cancel.addEventListener('click', () => options.cancel())
+    return h('div', { class: 'work-form-actions' }, h('button', { type: 'submit', class: 'button button-small button-primary' }, label), cancel)
+  }
+
+  const createForm = (): HTMLFormElement => {
+    const title = h('input', { id: idOf('title'), class: 'input', type: 'text', maxlength: 300, autocomplete: 'off', required: true })
+    title.value = pr.title
+    const ticket = h('input', { id: idOf('ticket'), class: 'input mono', type: 'text', maxlength: 40, autocomplete: 'off', placeholder: 'none', spellcheck: 'false' })
+    ticket.value = offeredTicket(pr, items)
+    const form = h('form', { class: 'work-form-body', 'data-form': 'create', novalidate: true },
+      h('label', { class: 'work-form-label', for: idOf('title') }, 'Title'), title,
+      h('label', { class: 'work-form-label', for: idOf('ticket') }, 'Ticket key'), ticket,
+      h('p', { class: 'hint' }, `Makes a task in the Dispatch project and attaches #${pr.number} to it.`),
+      actions('Create work item'))
+    form.addEventListener('submit', (event) => {
+      event.preventDefault()
+      if (busy) return
+      if (title.value.trim() === '') return fail('A work item needs a title.')
+      setBusy(true)
+      status.textContent = 'Creating…'
+      delete status.dataset.tone
+      void createFromPr(token, pr.number, { title: title.value, ticketKey: ticket.value }).then((answer) => {
+        setBusy(false)
+        if (answer.ok) options.done(answer.id, `Created work item #${answer.id} with #${pr.number}`)
+        else fail(answer.error)
+      })
+    })
+    return form
+  }
+
+  const attachForm = (): HTMLFormElement => {
+    const choices = attachChoices(items)
+    if (choices.length === 0) {
+      const form = h('form', { class: 'work-form-body', 'data-form': 'attach' }, h('p', { class: 'hint' }, 'No open work item to attach to: create one instead.'), actions('Attach'))
+      form.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled = true
+      form.addEventListener('submit', (event) => event.preventDefault())
+      return form
+    }
+    const select = h('select', { id: idOf('item'), class: 'input' },
+      ...choices.map((item) => h('option', { value: item.id }, `#${item.id} ${item.title}${item.ticketKey === null ? '' : ` (${item.ticketKey})`}`)))
+    select.value = String(choices[0]!.id)
+    const form = h('form', { class: 'work-form-body', 'data-form': 'attach', novalidate: true },
+      h('label', { class: 'work-form-label', for: idOf('item') }, 'Work item'), select,
+      actions('Attach'))
+    form.addEventListener('submit', (event) => {
+      event.preventDefault()
+      if (busy) return
+      const id = Number(select.value)
+      if (!Number.isSafeInteger(id) || id < 1) return fail('Choose a work item.')
+      setBusy(true)
+      status.textContent = 'Attaching…'
+      delete status.dataset.tone
+      void attachPr(token, id, pr.number).then((answer) => {
+        setBusy(false)
+        if (answer.ok) options.done(id, `Attached #${pr.number} to work item #${id}`)
+        else fail(failText(answer))
+      })
+    })
+    return form
+  }
+
+  const draw = (): void => {
+    status.textContent = ''
+    delete status.dataset.tone
+    root.replaceChildren(
+      h('p', { class: 'work-form-pr' }, h('span', { class: 'mono' }, `#${pr.number}`), ' ', pr.title),
+      switcher(),
+      mode === 'create' ? createForm() : attachForm(),
+      status)
+  }
+  draw()
+  return root
+}
+
+// the panel itself: one at a time, placed under the control that opened it, closed by Cancel, Escape, a press outside it, or a success
+export type WorkPopover = { open: (anchor: HTMLElement, options: Omit<WorkFormOptions, 'cancel'>) => void, close: () => void, isOpen: () => boolean }
+
+export const createWorkPopover = (doc: Document): WorkPopover => {
+  let panel: HTMLElement | null = null
+  let opener: HTMLElement | null = null
+  const close = (): void => {
+    if (panel === null) return
+    panel.remove()
+    panel = null
+    opener?.focus()
+    opener = null
+  }
+  doc.addEventListener('keydown', (event) => {
+    if (panel !== null && event.key === 'Escape') {
+      event.preventDefault()
+      close()
+    }
+  })
+  doc.addEventListener('pointerdown', (event) => {
+    if (panel === null) return
+    const target = event.target as Node | null
+    if (target !== null && (panel.contains(target) || opener?.contains(target) === true)) return
+    close()
+  })
+  return {
+    open: (anchor, options) => {
+      close()
+      opener = anchor
+      panel = h('div', { class: 'work-popover', role: 'dialog', 'aria-label': `Work item for #${options.pr.number}` },
+        workForm({ ...options, cancel: close, done: (id, what) => {
+          close()
+          options.done(id, what)
+        } }))
+      const rect = anchor.getBoundingClientRect()
+      const top = (rect.bottom ?? rect.top ?? 0) + (doc.defaultView?.scrollY ?? 0) + 4
+      const left = Math.max(8, Math.min(rect.left + (doc.defaultView?.scrollX ?? 0), (doc.defaultView?.innerWidth ?? 1024) - 380))
+      panel.style.setProperty('top', `${top}px`)
+      panel.style.setProperty('left', `${left}px`)
+      doc.body.append(panel)
+      panel.querySelector<HTMLElement>('input, select')?.focus()
+    },
+    close,
+    isOpen: () => panel !== null,
+  }
+}
