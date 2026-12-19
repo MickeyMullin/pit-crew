@@ -31,7 +31,7 @@ import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
 import { closedSearchLimited, commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError } from './github.ts'
-import type { RawClosedPr, Runner } from './github.ts'
+import type { RawClosedPr, RawOpenPr, Runner } from './github.ts'
 import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
 import { createDispatchClient, fileDispatchToken, followDispatch } from './dispatch.ts'
 import type { Fetch, SocketFactory } from './dispatch.ts'
@@ -659,6 +659,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let schedulerRef: Scheduler | null = null
   // Pit View's own post of a review in tandem's checked report (postChecked in src/actions.ts), set once the actions exist: a run that settles before then, in recovery, is posted from the first refresh after them
   let postChecked: ((id: number) => Promise<unknown>) | null = null
+  // the marks of posts of unknown outcome a refresh settles (settleMarks in src/actions.ts), set once the actions exist
+  let settleMarks: ((repo: string, prs: readonly RawOpenPr[]) => void) | null = null
   // the runs whose settle is storing their report and then posting it: the cycle's retry leaves them to it, so their stored report exists before any post is recorded on it
   const settling = new Set<number>()
   // every run of the repository whose checked report still waits for that post, posted now, unawaited: the runs recovery settled, and any whose post never started because the server stopped first. Older runs are tried too, so one a newer run has superseded meanwhile is recorded as not posted rather than left waiting
@@ -709,6 +711,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       // Dispatch is read again and the linked PRs follow the cycle; a failure is recorded on the work items and never reaches the cycle
       void work?.refresh()
     },
+    // a refresh of a PR's line or of the page data has read the PRs from GitHub: the posts of unknown outcome it can see the answer to are settled (section 8 of DESIGN.md, Launching runs, Clearing the mark)
+    afterRead: (repo, prs) => settleMarks?.(repo, prs),
   })
 
   // an Update session's PR is read again once the session settles, and its row arrives as a patch
@@ -1180,7 +1184,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     tempFolder: tmpdir(),
     tandemFacts: (run) => reports.runGateFacts(run),
     checkedCopy: (run) => readCheckedCopy(systemTandemFs, resolve(expandHome(run.dir, home))),
-    markPost: (id, posting) => launcher.markPost(id, posting),
+    markPost: (id, posting, form) => launcher.markPost(id, posting, form),
     recordPost: (id, posted, ci) => {
       const run = launcher.recordPost(id, posted, ci)
       recordStoredPost(() => reports.recordRunPost(id, posted))
@@ -1190,6 +1194,13 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       launcher.recordNotPosted(id, reason, note, ci)
       recordStoredPost(() => reports.recordRunNotPosted(id, reason))
     },
+    // a post a refresh found on GitHub is recorded on the stored report as a post from Pit View is
+    clearRunMark: (id, by, posted) => {
+      const run = launcher.clearMark(id, by, posted)
+      if (posted !== undefined) recordStoredPost(() => reports.recordRunPost(id, posted))
+      return runView(run)
+    },
+    now: () => clock.now(),
     // the mark goes into memory too, unannounced as a run's is, so the sweep's next view shows a post that may have landed
     markSweepPost: (id, number, posting) => {
       sweepLauncher.markRowPost(id, number, posting)
@@ -1205,6 +1216,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     log,
   })
   postChecked = (id) => actions.postChecked(id)
+  settleMarks = (repo, prs) => actions.settleMarks(repo, prs)
 
   // a direct action on the viewer's own PR (section 9 of DESIGN.md); answers once gh has finished, while the PR's refresh runs on and its row arrives as a patch
   const prAction = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
@@ -1415,6 +1427,18 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     } catch (error) {
       if (!(error instanceof ActionError)) throw error
       json(res, actionStatus[error.code], { error: error.message, ...(error.errorKind === null ? {} : { errorKind: error.errorKind }), ...(error.detail ?? {}) })
+    }
+  }
+
+  // Clear mark (section 8 of DESIGN.md, Launching runs, Clearing the mark): no GitHub write, but it makes a report postable again, so it takes a direct action's Origin and token, and what its confirmation showed comes back whole
+  const clearRunMark = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
+    if (!/^[1-9]\d{0,9}$/.test(raw)) throw new HttpError(400, 'the run id must be a positive integer')
+    const body = await readJson(req)
+    try {
+      json(res, 200, actions.clearMark(Number(raw), body))
+    } catch (error) {
+      if (!(error instanceof ActionError)) throw error
+      json(res, actionStatus[error.code], { error: error.message })
     }
   }
 
@@ -1682,6 +1706,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     runStop: (req, res, _url, match) => stopRun(req, res, match[1] ?? ''),
     runReread: (req, res, _url, match) => rereadRun(req, res, match[1] ?? ''),
     runPost: (req, res, _url, match) => postRun(req, res, match[1] ?? ''),
+    runClearMark: (req, res, _url, match) => clearRunMark(req, res, match[1] ?? ''),
     sweepStart: (req, res) => startSweep(req, res),
     sweepList: (_req, res) => json(res, 200, sweeps.list(effective().repo)),
     sweepStop: (req, res, _url, match) => stopSweep(req, res, match[1] ?? ''),

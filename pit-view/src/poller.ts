@@ -178,6 +178,8 @@ export type PollerOptions = {
   beforeCycle?: () => Promise<void>
   // runs once a cycle has finished without error, with what it removed from the open list; a throw is logged and changes nothing about the cycle
   afterCycle?: (cycle: Cycle, removed: readonly number[]) => void
+  // runs once a refresh has read PRs from GitHub and written them to the cache, before the patch that shows them: a one-PR refresh with the PR it read open, and a cycle that finished without error with every open PR of its repository. Pit View settles the marks of posts of unknown outcome here (section 8 of DESIGN.md, Launching runs, Clearing the mark); a throw is logged and changes nothing about the refresh
+  afterRead?: (repo: string, prs: readonly RawOpenPr[]) => void
   pageSize?: number
   // the active trigger's floor: no cycle when the last one started this recently
   activeFloorMs?: number
@@ -596,6 +598,7 @@ export const createPoller = (options: PollerOptions): Poller => {
 
     if (stopped) return
     const finished = cache.finishCycle(cycle.id, failure, failureKind)
+    if (failure === null) read(repo, () => cache.readView(repo).open.map((row) => row.pr))
     log(`cycle ${cycle.id} (${cycle.trigger}) ${failure === null ? `finished: ${finished.cycle.prsUpdated} PRs, ${finished.removed.length} removed` : `failed: ${failure}`}`)
     if (shown()) applyFinish(finished, sent, carried)
     if (failure === null) {
@@ -661,6 +664,16 @@ export const createPoller = (options: PollerOptions): Poller => {
   }
 
   // one PR on its own: a patch marking its row refreshing, the fetch, then one patch with that row, any other its change moved (based-on indications), and any another patch carried during the fetch, or its removal once closed; a failure stays on the row and never touches the cycles, so the board does not read offline. repo is the repository the caller meant (a write's), not whatever the configuration says now: while it is not the one in effect, the cache of that repository is still refreshed, but nothing of it reaches the board, the baseline, or a notification
+  // what a refresh read, handed on once it is in the cache (afterRead)
+  const read = (repo: string, prs: () => readonly RawOpenPr[]): void => {
+    if (options.afterRead === undefined) return
+    try {
+      options.afterRead(repo, prs())
+    } catch (error) {
+      log(`after reading ${repo}: ${messageOf(error)}`)
+    }
+  }
+
   const runPrRefresh = async (number: number, repo: string, carried: ReadonlySet<number>): Promise<PrRefreshResult> => {
     const settings = config()
     const key = prKey(repo, number)
@@ -681,6 +694,7 @@ export const createPoller = (options: PollerOptions): Poller => {
         if (found.state === 'OPEN') {
           if (shown()) await scanNew([found.pr], config(), true)
           cache.writePr(repo, found.pr, found.defaultBranch, ticket)
+          read(repo, () => [found.pr])
         } else {
           // the next cycle's closed search shows it in Closed
           cache.closePr(repo, number, ticket)

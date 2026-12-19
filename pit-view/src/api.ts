@@ -75,6 +75,7 @@ export const routeTable = [
   { id: 'sweepStart', method: 'POST', path: '/api/sweeps', match: 'exact', description: 'Start the Dependabot sweep, which may post reviews.', ...githubWrite, page: 'token' },
   { id: 'sweepList', method: 'GET', path: '/api/sweeps', match: 'exact', description: "The repository's recent sweeps, newest first.", ...read },
   { id: 'sweepStop', method: 'POST', path: '/api/sweeps/{id}/stop', match: 'parameters', description: 'Stop a running sweep, or take a queued one out of the queue.', ...localWrite, page: 'token' },
+  { id: 'runClearMark', method: 'POST', path: '/api/runs/{id}/clear-mark', match: 'parameters', description: "Clear mark: take the mark of a post of unknown outcome off a run the owner has checked on GitHub, so its report is offered again; nothing is posted.", ...localWrite, page: 'token+origin' },
   { id: 'sweepPost', method: 'POST', path: '/api/sweeps/{id}/post', match: 'parameters', description: "The post button on a sweep's PR card: post its stored report on GitHub.", ...githubWrite, page: 'token+origin' },
   { id: 'ticks', method: 'GET', path: '/api/auto-review/ticks', match: 'exact', description: "The auto-review scheduler's recent ticks.", ...read },
   { id: 'autoReviewLog', method: 'GET', path: '/api/auto-review/log', match: 'exact', description: 'The auto-review log, newest first.', ...read },

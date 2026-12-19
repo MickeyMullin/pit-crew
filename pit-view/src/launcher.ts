@@ -5,13 +5,13 @@ import { closeSync, constants, openSync, watch as watchDir } from 'node:fs'
 import { chmod, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Cache, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, SessionStart, Sweep, SweepChanges, SweepRowReport } from './cache.ts'
+import type { Cache, MarkCleared, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, SessionStart, Sweep, SweepChanges, SweepRowReport } from './cache.ts'
 import { defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, registryRunners, resumeLimitBytes, tildePath } from './config.ts'
 import type { AgentSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
 import { ciStateOf, failingChecksOf, hasStandingChangeRequest, isBotLogin, isMine, markedStack, markedStackMembers, viewerReview } from './derive.ts'
 import type { CiReading } from './derive.ts'
 import type { Stack } from './derive.ts'
-import { fetchViewerLogin, refusedByGitHubWords } from './github.ts'
+import { fetchViewerLogin, refusedByGitHubWords, viewerPosts } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
 import { runnersUnread } from './runners.ts'
 import type { RunnerAvailability } from './runners.ts'
@@ -1717,6 +1717,10 @@ export type AgentCell = {
   postOffer: PostOffer | null
   // the post button's offer for the stored report of an auto-review run that ran with --no-post, or that posted nothing because CI had not finished or the head moved; null for anything else (section 10, Posting)
   storedOffer: StoredOffer | null
+  // Clear mark's offer for the run whose post from Pit View ended with an unknown outcome, when that run is the one the drawer's offers are about (section 8, Launching runs, Clearing the mark); null for anything else
+  clearMark: ClearMarkOffer | null
+  // how the mark of the run on show was last cleared, by hand or by a refresh, for the drawer's one line about it; null while none was
+  markCleared: MarkCleared | null
   // set while the run on show is a stack review started from another PR: that PR's number, and the status of this PR's own latest run behind it, null with none. Null on the PR it started from, and on every other cell
   stackRun: { from: number, ownStatus: RunStatus | null } | null
 }
@@ -2136,6 +2140,52 @@ export const currentOffers = (pr: RawOpenPr, config: Config, ownRun: Run | undef
   }
 }
 
+// a post from Pit View that was begun on this run and is not on record: its outcome is unknown, so it may have landed (section 8, Launching runs, Blocked post, One post per PR and head)
+export const unknownMark = (run: Pick<Run, 'postAttemptedAt' | 'result'>): boolean =>
+  run.postAttemptedAt !== null && run.result?.schema === 'pit-crew/review-result@1' && run.result.posted === null
+
+// the run whose mark of unknown outcome Clear mark may clear (section 8, Launching runs, Clearing the mark): the run the drawer's offers are about, which is the PR's latest run unless a newer stack run covers it, or the earlier run whose stored report the latest has fallen back to, chosen as fallbackStoredOffer chooses it. Any other run is superseded, and its mark is not the owner's to clear from the drawer. Undefined when that run has no such mark
+export const markRunOf = (ownRun: Run | undefined, cover: Run | undefined, history: readonly Run[] = []): Run | undefined => {
+  const { run, covered } = cellRunOf(ownRun, cover)
+  if (run === undefined) return undefined
+  if (unknownMark(run)) return run
+  if (covered || ['queued', 'running', 'needsInput'].includes(run.status) || hasOwnResult(run)) return undefined
+  const earlier = history.find((entry) => entry.id < run.id && hasOwnResult(entry))
+  return earlier !== undefined && unknownMark(earlier) ? earlier : undefined
+}
+
+// what Clear mark's confirmation shows and its request carries back: the run, the form its post was begun as (null for a post begun before the form was recorded), when it was begun, and the repository and login in effect
+export type ClearMarkOffer = { runId: number, form: PostForm | null, attemptedAt: string, repo: string, viewer: string }
+
+export const clearMarkOffer = (config: Pick<Config, 'repo' | 'viewer'>, ownRun: Run | undefined, cover: Run | undefined, history: readonly Run[] = []): ClearMarkOffer | null => {
+  const run = markRunOf(ownRun, cover, history)
+  if (run === undefined || run.postAttemptedAt === null || run.repo !== config.repo) return null
+  return { runId: run.id, form: run.postForm, attemptedAt: run.postAttemptedAt, repo: config.repo, viewer: config.viewer }
+}
+
+// how long after a post from Pit View was begun a refresh must wait before it reads the absence of that post on GitHub as the post not having landed: a review GitHub has not listed yet would otherwise be missed and the report posted twice (section 8, Launching runs, Clearing the mark). A post that is found needs no wait
+export const unknownMarkSettleMs = 2 * 60_000
+
+// what a refresh's read of a PR says of a run's post of unknown outcome (section 8, Launching runs, Clearing the mark): found when the read is complete and shows a post by the viewer at or after the time the post was begun in the form it was begun as (a review whose state is that form, or for a comment a plain comment or a review that commented), which is then recorded as that post; none when the read is complete, shows no post by the viewer at or after that time, and the settle time has passed since then; null, which changes nothing, for anything else: no such mark, no viewer, a read paginated past what was read, the settle time not yet passed, or a post by the viewer since then that cannot be matched (a dismissed review, whose form GitHub no longer says, or any post when the form was not recorded)
+export type MarkReading = { kind: 'found', posted: Posted } | { kind: 'none' }
+
+export const markReading = (run: Run, pr: RawOpenPr, viewer: string, nowMs: number): MarkReading | null => {
+  if (!unknownMark(run) || viewer === '' || run.number !== pr.number) return null
+  const attempted = Date.parse(run.postAttemptedAt ?? '')
+  if (Number.isNaN(attempted)) return null
+  const read = viewerPosts(pr, viewer)
+  if (!read.reviewsComplete || !read.commentsComplete) return null
+  const since = read.posts.filter((post) => Date.parse(post.at) >= attempted)
+  const form = run.postForm
+  const match = form === null ? undefined : since.find((post) => post.form === form)
+  if (form !== null && match !== undefined) {
+    const head = match.commit !== null && isFullSha(match.commit) ? match.commit : undefined
+    return { kind: 'found', posted: { form, url: match.url ?? pr.url, ...(head === undefined ? {} : { head }) } }
+  }
+  if (since.length > 0) return null
+  return nowMs - attempted >= unknownMarkSettleMs ? { kind: 'none' } : null
+}
+
 export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: ReportInfo | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing, available: RunnerAvailability = runnersUnread): AgentCell => {
   const mine = isMine(pr, config)
   const plan = defaultRun(pr, config)
@@ -2150,7 +2200,7 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
     state: 'idle', label: plan.label, action, models: modelLabels(config.agent), starts: startOptions(pr, config, stack, ownInFlight, queueing, ownRun === undefined || history.some((entry) => entry.id === ownRun.id) ? history : [ownRun, ...history], queuedAuto, hermes, missing, available), lastReviewAt,
     runId: null, runner: null, command: null, args: null, status: null, startedAt: null, lastStepAt: null, step: null,
     steps: emptySteps(), tandem: false, commit: null,
-    finishedAt: null, text: null, result: null, question: null, note: null, jumped: false, resolvedByHand: false, firstNote: null, resume: null, costUsd: null, extraInstructions: null, recorded: null, sessionStart: null, origin: null, queuedAt: null, posted: null, postOffer: null, storedOffer: null, stackRun: null,
+    finishedAt: null, text: null, result: null, question: null, note: null, jumped: false, resolvedByHand: false, firstNote: null, resume: null, costUsd: null, extraInstructions: null, recorded: null, sessionStart: null, origin: null, queuedAt: null, posted: null, postOffer: null, storedOffer: null, clearMark: null, markCleared: null, stackRun: null,
     ...updateRefusalOf(missing),
   }
   const { run, covered } = cellRunOf(ownRun, cover)
@@ -2200,6 +2250,8 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
     posted: ended === null ? null : posted(withPostFate(run).result),
     postOffer: offers.postOffer,
     storedOffer: offers.storedOffer,
+    clearMark: clearMarkOffer(config, ownRun, cover, history),
+    markCleared: run.markCleared,
   }
 }
 
@@ -3428,8 +3480,10 @@ export type Launcher<T extends Session = Run> = {
   stop: (id: number) => T
   // the owner's re-read of a failed or waiting run's folder (section 8, Re-reading a result): the new result.json replaces the recorded outcome when it passes every guard, and a refusal changes nothing
   reread: (id: number) => Promise<T>
-  // marks a run as having begun its post, or takes the mark off
-  markPost: (id: number, posting: boolean) => void
+  // marks a run as having begun its post, in the form it is posted as, or takes the mark off
+  markPost: (id: number, posting: boolean, form?: PostForm) => void
+  // takes a post of unknown outcome's mark off the run (section 8, Launching runs, Clearing the mark): by the owner's Clear mark, or by a refresh that found no post on GitHub once the settle time had passed; or, given the post a refresh found, records it as Post it records a post, leaving the mark as a recorded post leaves it. Either way the run keeps how and when, for the drawer's line about it
+  clearMark: (id: number, by: MarkCleared['by'], posted?: Posted) => T
   // records the post Post it, the post button, or Pit View's own post of a review in tandem's checked report made; a sweep has none. ci, when given, is the PR's CI as that post read it
   recordPost: (id: number, posted: Posted, ci?: CiReading) => T
   // records why Pit View's own post of a review in tandem's checked report posted nothing, with the note its post step shows
@@ -5261,24 +5315,39 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
 
   // Post it's mark (section 8, Launching runs, Blocked post): on the record before gh runs, and off it only when GitHub refused the post. Nothing is announced: the row changes when the post is recorded or when the refresh after a failure arrives
-  const markPost = (id: number, posting: boolean): void => {
-    store.update(id, { postAttemptedAt: posting ? now() : null })
+  const markPost = (id: number, posting: boolean, form?: PostForm): void => {
+    store.update(id, posting ? { postAttemptedAt: now(), postForm: form ?? null, markCleared: null } : { postAttemptedAt: null, postForm: null })
+  }
+
+  // the changes that record a post on a run's result and its step bar
+  const postedChanges = (run: T, posted: Posted, at: string, ci?: CiReading): RunChanges => {
+    const result = run.result
+    if (store.schema !== null || result?.schema !== 'pit-crew/review-result@1') throw new LaunchError('notRunning', `${noun} ${run.id} has no review to record a post on`)
+    return {
+      result: { ...result, ...(ci === undefined ? {} : { ci }), posted, notPostedReason: null },
+      steps: foldSteps(stepsOf(run), [{ at, step: 'post', state: 'done', note: 'posted from Pit View' }]),
+      lastStepAt: at,
+      step: 'post',
+      stepState: 'done',
+    }
+  }
+
+  const clearMark = (id: number, by: MarkCleared['by'], posted?: Posted): T => {
+    const run = store.get(id)
+    if (run === null) throw new LaunchError('unknownRun', `${noun} ${id} does not exist`)
+    const at = now()
+    const markCleared: MarkCleared = { by, at }
+    const updated = store.update(id, posted === undefined ? { postAttemptedAt: null, postForm: null, markCleared } : { ...postedChanges(run, posted, at), markCleared })
+    log(`${noun} ${id}: ${posted === undefined ? `mark of a post of unknown outcome cleared (${by === 'hand' ? 'by hand' : 'a refresh found no post on GitHub'})` : `a refresh found its post on GitHub (${posted.form}) and recorded it`}`)
+    changed(updated)
+    return updated
   }
 
   // the post Post it made for a blocked run (section 8, Launching runs, Blocked post), or the one Pit View made of a review in tandem's checked report: the run now reads as posted, and its step bar with it. Its folder is left as the worker wrote it, and a done run is never read from it again
   const recordPost = (id: number, posted: Posted, ci?: CiReading): T => {
     const run = store.get(id)
     if (run === null) throw new LaunchError('unknownRun', `${noun} ${id} does not exist`)
-    const result = run.result
-    if (store.schema !== null || result?.schema !== 'pit-crew/review-result@1') throw new LaunchError('notRunning', `${noun} ${id} has no review to record a post on`)
-    const at = now()
-    const updated = store.update(id, {
-      result: { ...result, ...(ci === undefined ? {} : { ci }), posted, notPostedReason: null },
-      steps: foldSteps(stepsOf(run), [{ at, step: 'post', state: 'done', note: 'posted from Pit View' }]),
-      lastStepAt: at,
-      step: 'post',
-      stepState: 'done',
-    })
+    const updated = store.update(id, postedChanges(run, posted, now(), ci))
     log(`${noun} ${id}: post recorded (${posted.form})`)
     changed(updated)
     return updated
@@ -5507,5 +5576,5 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
 
   const busy = (target: { repo: string, number?: number }): boolean => starting.has(store.key(target)) || store.inFlight(target)
 
-  return { start, stop, reread, markPost, recordPost, recordNotPosted, markRowPost, recordRowPost, recover, drain: line.admit, check: checkAll, settled, queueing: line.queueing, flushed: line.flushed, close, queueScheduled, startScheduled, skipQueued, annotate, resumeInClone, busy }
+  return { start, stop, reread, markPost, clearMark, recordPost, recordNotPosted, markRowPost, recordRowPost, recover, drain: line.admit, check: checkAll, settled, queueing: line.queueing, flushed: line.flushed, close, queueScheduled, startScheduled, skipQueued, annotate, resumeInClone, busy }
 }

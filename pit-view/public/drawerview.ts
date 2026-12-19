@@ -10,7 +10,7 @@ import type { ReportListing } from '../src/reports.ts'
 import { actionConfirmModel, actionOffers, p3Model } from './actionsview.ts'
 import type { ActionConfirm, ActionConfirmModel, ActionOffer, P3Model, PersonChoice } from './actionsview.ts'
 import { commandLine, doneTone, runnerLabels, sentence, stepTitle } from './agent.ts'
-import type { AgentCell, AgentResult, DoneTone, FixPromptAsk, PostForm, SecondaryAsk, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer } from './agent.ts'
+import type { AgentCell, AgentResult, ClearMarkOffer, DoneTone, FixPromptAsk, PostForm, SecondaryAsk, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
 import type { ModelPick, StartChoices } from '../src/launcher.ts'
 import { formatCached, shortSha } from './format.ts'
@@ -29,6 +29,8 @@ export type Confirm =
   | { type: 'post', runId: number, repo: string, viewer: string, headSha: string, form: PostForm }
   // the post button's confirmation for a stored report: the form asked for, the commit the report reviewed, the head now, and the CI state it showed
   | { type: 'storedPost', runId: number, repo: string, viewer: string, headSha: string, reviewedSha: string, form: PostForm, ci: StoredOffer['ci'] }
+  // Clear mark's confirmation: the run whose post ended with an unknown outcome and the form it was begun as, null when that was not recorded
+  | { type: 'clearMark', runId: number, repo: string, viewer: string, form: PostForm | null }
   | ActionConfirm
 
 // the control that opened the drawer, named by its data-focus-key, so focus can go back to it
@@ -735,6 +737,47 @@ export const postAskModel = (row: Pick<OpenRow, 'number' | 'title'>, offer: NonN
   }
 }
 
+// Clear mark, on the latest-run card (section 8 of DESIGN.md, Launching runs, Clearing the mark): offered only for the run the server names, whose post from Pit View ended with an unknown outcome, and never clicked for the owner
+export type ClearMarkModel = { button: string, disabled: boolean, reason: string | null, runId: number }
+
+export const clearMarkOffer = (cell: AgentCell, open: boolean, number: number): ClearMarkModel | null => {
+  if (cell.clearMark == null) return null
+  return { button: 'Clear mark', disabled: !open, reason: open ? null : `Clearing is off: ${goneText(number)}.`, runId: cell.clearMark.runId }
+}
+
+// the confirmation: the PR, the run and the form its post was begun as, that the report may already be on GitHub, and what clearing does
+export type ClearMarkAskModel = {
+  heading: string
+  title: string
+  post: string
+  github: string
+  effect: string
+  bound: string
+  confirm: string
+  busy: string
+}
+
+export const clearMarkAskModel = (row: Pick<OpenRow, 'number' | 'title'>, offer: ClearMarkOffer): ClearMarkAskModel => {
+  const words = offer.form === null ? 'a form Pit View did not record' : postedWords[offer.form] ?? offer.form
+  return {
+    heading: `Clear the mark on #${row.number}?`,
+    title: row.title,
+    post: `Run ${offer.runId}'s post to #${row.number} as ${words}, which ended with an unknown outcome.`,
+    github: `The report may already be on GitHub: the post did not answer in time, or failed in a way that cannot tell whether it landed. Check #${row.number} on GitHub for ${offer.form === null ? 'a review or comment' : words} from @${offer.viewer} first, and leave the mark on if it is there.`,
+    effect: `Takes the mark off run ${offer.runId}, so its report is offered again by the usual rules and can be posted a second time. Nothing is posted now.`,
+    bound: `For #${row.number} in ${offer.repo}, as ${offer.viewer}.`,
+    confirm: 'Clear mark',
+    busy: 'Clearing…',
+  }
+}
+
+// the one line about a mark that was cleared, by hand or by a refresh that could see the answer on GitHub
+const markClearedWords: Readonly<Record<NonNullable<AgentCell['markCleared']>['by'], string>> = {
+  found: 'cleared: a refresh found the post on GitHub and recorded it',
+  none: 'cleared: a refresh found no post on GitHub',
+  hand: 'cleared by hand',
+}
+
 // the post button on an auto-review run that did not post (section 10, Posting): one button per form the server offers, in its order, attached to the run in the Auto-review list that the offer is about
 export const storedButtonText: Readonly<Record<PostForm, string>> = { approve: 'Approve', requestChanges: 'Request Changes', comment: 'Comment' }
 
@@ -895,6 +938,7 @@ const resultFacts = (cell: AgentCell): Fact[] => {
   // an auto-review whose own post GitHub refused posted nothing, and its report waits on the post button; any other ghFailed post may have landed
   else if (result.postRefused === true) facts.push({ label: 'Posted', value: refusedWords.fact, href: null })
   else if (result.notPostedReason !== null) facts.push({ label: 'Posted', value: notPostedWords[result.notPostedReason] ?? 'nothing', href: null })
+  if (cell.markCleared != null) facts.push({ label: 'Post mark', value: markClearedWords[cell.markCleared.by], href: null })
   if (result.report !== null) facts.push({ label: 'Report', value: result.report, href: null })
   return facts
 }
@@ -1498,6 +1542,9 @@ export type DrawerModel = {
   postAsk: PostAskModel | null
   // the post button's confirmation for a stored report, while asked
   storedAsk: StoredAskModel | null
+  // the latest-run card's Clear mark, and its confirmation while asked
+  clearMark: ClearMarkModel | null
+  clearMarkAsk: ClearMarkAskModel | null
   // false for a PR that left the open tables until its latest run has been read again: a
   // running card there may be stale, and Stop must not be offered on a guess
   stopsEnabled: boolean
@@ -1542,6 +1589,8 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
     postIt: act && cell !== null && card === 'result' ? postItOffer(cell, input.open, row.number) : null,
     postAsk: act && cell !== null && card === 'result' && confirm?.type === 'post' && input.open && cell.postOffer !== null ? postAskModel(row, cell.postOffer) : null,
     storedAsk: act && cell !== null && confirm?.type === 'storedPost' ? storedAskModel(row, cell, confirm, input.open) : null,
+    clearMark: act && cell !== null && card === 'result' ? clearMarkOffer(cell, input.open, row.number) : null,
+    clearMarkAsk: act && cell !== null && card === 'result' && confirm?.type === 'clearMark' && cell.clearMark != null && confirmHolds(confirm, cell, input.open) ? clearMarkAskModel(row, cell.clearMark) : null,
     stopsEnabled: act && (input.open || input.runs.state === 'ready'),
     waiting: cell !== null && card === 'waiting' ? waitingModel(cell, row.number, record) : null,
     result: cell !== null && card === 'result' ? { ...resultModel(cell, row.number, row.headOid, actionOffers(row, input.open), row.baseRef, record), retry: act && input.open ? retryOffer(cell, row.headOid) : null } : null,
@@ -1680,6 +1729,8 @@ export const cellFromRun = (cell: AgentCell, run: RunView): AgentCell => {
     // the server's offer is about one run, and a newer run on the list is not it
     postOffer: cell.runId === run.id ? cell.postOffer : null,
     storedOffer: cell.runId === run.id ? cell.storedOffer : null,
+    clearMark: cell.runId === run.id ? cell.clearMark : null,
+    markCleared: run.markCleared,
   }
 }
 
@@ -1724,6 +1775,11 @@ export const confirmHolds = (confirm: Confirm, cell: AgentCell | null, open: boo
     return open && offer !== null && offer.runId === confirm.runId && offer.form === confirm.form && offer.headSha === confirm.headSha && offer.repo === confirm.repo && offer.viewer === confirm.viewer
   }
   // a stored post is about what the confirmation showed: any change in the server's offer drops it, the CI state included
+  // a clear is about the run and the form the confirmation showed: any change in the server's offer drops it
+  if (confirm.type === 'clearMark') {
+    const offer = cell.clearMark
+    return open && offer != null && offer.runId === confirm.runId && offer.form === confirm.form && offer.repo === confirm.repo && offer.viewer === confirm.viewer
+  }
   if (confirm.type === 'storedPost') {
     const offer = cell.storedOffer
     return open && offer != null && offer.runId === confirm.runId && offer.forms.includes(confirm.form) && offer.headSha === confirm.headSha && offer.reviewedSha === confirm.reviewedSha && offer.repo === confirm.repo && offer.viewer === confirm.viewer && offer.ci === confirm.ci

@@ -9,10 +9,10 @@ import { test } from 'node:test'
 import type { OpenRow } from '../src/derive.ts'
 import type { NotPostedReason } from '../src/launcher.ts'
 import type { ReportListing } from '../src/reports.ts'
-import { postRequest, refusalText, rereadRequest, startRequest } from '../public/agent.ts'
+import { clearMarkRequest, postRequest, refusalText, rereadRequest, startRequest } from '../public/agent.ts'
 import type { AgentCell, RunView, StartOption, StepSlot } from '../public/agent.ts'
 import {
-  autoRunRows, cardKind, commentsCheckOn, specialInstructionsSent, standingInstructionsSent, commitModel, readyPointer, cellFromRun, confirmHolds, closeOnOutsidePress, drawerOpenerSelector, outsidePressCloses, rereadBound, rereadOffer, defaultRunner, drawerModel, escapeApplies, escapeTarget, focusKeySelector, latestCell, formatCost, headerModel, loadErrorText, newestNote, mayMoveFocus, noteText, optionOf, quoteAttr, refetchKeys,
+  autoRunRows, cardKind, clearMarkAskModel, clearMarkOffer, commentsCheckOn, specialInstructionsSent, standingInstructionsSent, commitModel, readyPointer, cellFromRun, confirmHolds, closeOnOutsidePress, drawerOpenerSelector, outsidePressCloses, rereadBound, rereadOffer, defaultRunner, drawerModel, escapeApplies, escapeTarget, focusKeySelector, latestCell, formatCost, headerModel, loadErrorText, newestNote, mayMoveFocus, noteText, optionOf, quoteAttr, refetchKeys,
   queuedStopModel, reportName, reportRows, resumeReadyText, returnSelector, runRows, runText, startConfirmModel, startsModel, stepModels, stepsName, stopModel, summaryOf,
 } from '../public/drawerview.ts'
 import type { DrawerInput, Loadable } from '../public/drawerview.ts'
@@ -54,7 +54,7 @@ const slots = (states: Partial<Record<StepSlot['step'], [StepSlot['state'], stri
   })
 
 const idle = (patch: Partial<AgentCell> = {}): AgentCell => ({
-  jumped: false,
+  jumped: false, clearMark: null, markCleared: null,
   state: 'idle',
   label: 'Re-review',
   action: { kind: 'reReview', label: 'Re-review', command: 'review-pr', args: ['101'], runner: 'claude' },
@@ -1555,4 +1555,30 @@ test('the drawer draws each line with its own label, never words that say where 
 test('a card rebuilt from the runs list keeps the text, for a PR that left the open tables', () => {
   const view = { id: 9, repo: 'octo-example/orbit', number: 101, command: 'review-pr', args: ['101', '--extra-instructions'], label: 'Review', runner: 'claude', status: 'done', steps: slots(), tandem: false, startedAt: ago(h), lastStepAt: null, step: null, stepState: null, finishedAt: ago(m), result: null, note: null, firstNote: null, resolvedByHand: false, resume: null, costUsd: null, extraInstructions: extraUsed } as unknown as RunView
   assert.deepEqual(cellFromRun(idle(), view).extraInstructions, extraUsed)
+})
+
+// Clear mark (section 8 of DESIGN.md, Launching runs, Clearing the mark): only what the server offers, a disabled button on a PR that left the open tables, and a confirmation that any change in the offer drops
+test('Clear mark is offered only as the server offers it, is off on a PR that is no longer open, and its confirmation lasts only while the offer is the one it showed', () => {
+  const offer = { runId: 7, form: 'requestChanges' as const, attemptedAt: ago(5 * m), repo: 'octo-example/orbit', viewer: 'viewer' }
+  const cell = finished({ clearMark: offer })
+  assert.equal(clearMarkOffer(finished(), true, 101), null)
+  assert.deepEqual(clearMarkOffer(cell, true, 101), { button: 'Clear mark', disabled: false, reason: null, runId: 7 })
+  assert.deepEqual(clearMarkOffer(cell, false, 101), { button: 'Clear mark', disabled: true, reason: 'Clearing is off: #101 is no longer open.', runId: 7 })
+  const ask = { type: 'clearMark' as const, runId: 7, repo: 'octo-example/orbit', viewer: 'viewer', form: 'requestChanges' as const }
+  assert.equal(confirmHolds(ask, cell, true), true)
+  assert.equal(confirmHolds(ask, cell, false), false, 'the PR closed')
+  assert.equal(confirmHolds(ask, finished(), true), false, 'the offer is gone')
+  assert.equal(confirmHolds(ask, finished({ clearMark: { ...offer, runId: 8 } }), true), false, 'another run')
+  assert.equal(confirmHolds({ ...ask, form: 'approve' }, cell, true), false, 'another form')
+  const model = clearMarkAskModel({ number: 101, title: 'Fix the thing' }, offer)
+  assert.equal(model.heading, 'Clear the mark on #101?')
+  assert.match(model.post, /^Run 7's post to #101 as a request for changes, which ended with an unknown outcome\.$/)
+  assert.match(model.github, /^The report may already be on GitHub/)
+  assert.match(model.github, /a request for changes from @viewer/)
+  assert.match(model.effect, /Nothing is posted now\./)
+  assert.equal(model.confirm, 'Clear mark')
+  // a post begun before the form was recorded says so rather than guessing
+  assert.match(clearMarkAskModel({ number: 101, title: 'Fix the thing' }, { ...offer, form: null }).post, /as a form Pit View did not record/)
+  assert.equal(clearMarkRequest(7, { repo: 'octo-example/orbit', viewer: 'viewer', number: 101, form: null }, 'tok').url, '/api/runs/7/clear-mark')
+  assert.equal(refusalText('clearMark', 403, null), 'Reload the page to clear marks: Pit View has restarted since this page loaded.')
 })

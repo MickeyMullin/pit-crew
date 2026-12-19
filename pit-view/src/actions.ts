@@ -1,7 +1,7 @@
 // src/actions.ts
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Cache, Run } from './cache.ts'
+import type { Cache, MarkCleared, Run } from './cache.ts'
 import { isHeadNotOnRecord } from './cache.ts'
 import type { Config } from './config.ts'
 import { ciRunning, ciStateOf, deriveIssues, deriveMerge, isBotLogin, isMine, isPrimaryBase, offersMerge, p3OfferFor } from './derive.ts'
@@ -9,7 +9,7 @@ import type { CiReading } from './derive.ts'
 import type { MergeAuthor } from '../public/mergeoffer.ts'
 import { GhError, GhTimeoutError, refusedByGitHubText, withinDeadline, WriteIdentityError } from './github.ts'
 import type { Gh, GhErrorKind, RawOpenPr, WriteLimits } from './github.ts'
-import { awaitsCheckedPost, currentOffers, isHttpUrl, isTandemRun, notPostedReasons, offersFix, postArgs, recommendedFormOf, relevancyCheckOf, stackRunCover } from './launcher.ts'
+import { awaitsCheckedPost, currentOffers, isHttpUrl, isTandemRun, markReading, markRunOf, notPostedReasons, offersFix, postArgs, recommendedFormOf, relevancyCheckOf, stackRunCover, unknownMark } from './launcher.ts'
 import type { NotPostedReason, Posted, PostForm, PostGuard, ReviewResult, RunView, SweepOffer, UpdateAction } from './launcher.ts'
 import { namesInText, resolveModels, scanRegistry } from './models.ts'
 import type { ModelRole } from './models.ts'
@@ -251,6 +251,22 @@ export const parsePost = (body: unknown): PostRequest => {
   return { repo, viewer, number, headSha: headSha.toLowerCase(), form, ...(typeof reviewedSha === 'string' ? { reviewedSha: reviewedSha.toLowerCase() } : {}), ...(override === undefined ? {} : { allow: override }) }
 }
 
+// Clear mark (section 8 of DESIGN.md, Launching runs, Clearing the mark): what its confirmation showed, which comes back whole, so a change in any of it refuses the clear
+export type ClearMarkRequest = { repo: string, viewer: string, number: number, form: PostForm | null }
+export type ClearMarkResult = { number: number, runId: number, run: RunView }
+
+const clearMarkUsage = 'send { "repo": "<owner/name shown>", "viewer": "<login shown>", "number": 106, "form": "approve" | "requestChanges" | "comment" | null } as the confirmation showed them, form being the form the post was begun as, null when it was not recorded'
+
+export const parseClearMark = (body: unknown): ClearMarkRequest => {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new ActionError('badRequest', clearMarkUsage)
+  const { repo, viewer, number, form, ...rest } = body as Record<string, unknown>
+  const extra = Object.keys(rest)[0]
+  if (extra !== undefined) throw new ActionError('badRequest', `unknown field ${extra}; ${clearMarkUsage}`)
+  if (typeof repo !== 'string' || repo === '' || typeof viewer !== 'string' || viewer === '' || typeof number !== 'number' || !Number.isInteger(number) || number < 1 ||
+    (form !== null && form !== 'approve' && form !== 'requestChanges' && form !== 'comment')) throw new ActionError('badRequest', clearMarkUsage)
+  return { repo, viewer, number, form }
+}
+
 const parseAllow = (value: unknown): PostAllow => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new ActionError('badRequest', postUsage)
   const { terms, reportHash, ...rest } = value as Record<string, unknown>
@@ -346,7 +362,7 @@ export type ActionsOptions = {
   // where a post's private copy of its report goes
   tempFolder: string
   // puts a run's mark on the record just before gh writes and takes it off when GitHub refused; a failure to put it there stops the post
-  markPost: (id: number, posting: boolean) => void
+  markPost: (id: number, posting: boolean, form?: PostForm) => void
   // records a post on its run, with the PR's CI as Pit View's own post read it; a failure here is logged, since the post has landed by then, and the mark keeps it from being made twice
   recordPost: (id: number, posted: Posted, ci?: CiReading) => RunView
   // the same two for a row of a sweep, by the sweep's id and the row's PR
@@ -360,6 +376,10 @@ export type ActionsOptions = {
   checkedCopy: (run: Run) => Promise<CheckedCopy | null>
   // records on a run why Pit View's own post of its checked report posted nothing, with the note its post step shows
   recordNotPosted: (id: number, reason: NotPostedReason, note: string, ci?: CiReading) => void
+  // takes a post of unknown outcome's mark off a run, by the owner's Clear mark or by a refresh that found no post on GitHub, or records the post a refresh found there (section 8 of DESIGN.md, Launching runs, Clearing the mark); the PR's own mark is the caller's to clear or resolve
+  clearRunMark: (id: number, by: MarkCleared['by'], posted?: Posted) => RunView
+  // the time now, in milliseconds, which the settle time is measured against; the system clock when absent
+  now?: () => number
   log: (line: string) => void
 }
 
@@ -370,6 +390,10 @@ export type Actions = {
   post: (id: number, body: unknown) => Promise<PostResult>
   // the post button on a sweep row: validates and posts the stored report a scheduled --no-post sweep wrote for one PR, by the same checks; throws ActionError on a refusal and answers once gh has finished
   postSweep: (id: number, body: unknown) => Promise<SweepPostResult>
+  // Clear mark: takes the mark of a post of unknown outcome off a run the owner has checked on GitHub, so its report is offered again by the offer rules; throws ActionError on a refusal and writes nothing to GitHub
+  clearMark: (id: number, body: unknown) => ClearMarkResult
+  // reads what a refresh just read of these PRs for the runs whose post from Pit View has an unknown outcome, and records the post it finds on GitHub, or clears the mark when it finds none once the settle time has passed; never throws
+  settleMarks: (repo: string, prs: readonly RawOpenPr[]) => void
   // Pit View's own post of a review in tandem's checked report, which no click starts: the conductor handed it on (awaitsCheckedPost), and this posts it through the same path, after the check before any post, once CI on the commit reviewed has finished and the head has not moved, and records how it went on the run. Never throws; null when the run has nothing waiting for this post, its post is already under way, or a failure outside the post left it for the next refresh to try again
   postChecked: (id: number) => Promise<CheckedPostOutcome | null>
 }
@@ -874,7 +898,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     return deliver({
       config, request, source: `run ${id}`, noun: 'run', models: run.models, tandem: isTandemRun(run.args) ? run : null, button: 'Post it', offer, reviewedAt, hash: run.reportHash,
       again: () => offeredBy(current()),
-      mark: (posting) => options.markPost(id, posting),
+      mark: (posting) => options.markPost(id, posting, form),
       record: (posted) => options.recordPost(id, posted),
     }).then(({ posted, recorded }) => ({ number, runId: id, posted, run: recorded }))
   }
@@ -998,7 +1022,7 @@ export const createActions = (options: ActionsOptions): Actions => {
             if (later !== null) throw new ActionError('stale', `${later}; nothing was posted`)
             return { offer, reviewedAt: commit }
           },
-          mark: (posting) => options.markPost(id, posting),
+          mark: (posting) => options.markPost(id, posting, form),
           record: (posted) => options.recordPost(id, posted, ci),
         })
         return { posted, reason: null, note: 'posted from Pit View' }
@@ -1028,8 +1052,69 @@ export const createActions = (options: ActionsOptions): Actions => {
     return outcome
   }
 
-  return { run, post, postSweep, postChecked }
+  // Clear mark (section 8 of DESIGN.md, Launching runs, Clearing the mark): the owner's own click, after a confirmation that names the PR and the form and says the report may already be on GitHub, on the one run it names. Refused when that run has no post of unknown outcome, when a newer run or a stack run has superseded it, while a post or an action on the PR is in flight, and when anything the confirmation showed has changed. The PR's own mark goes first, so a failure between the two writes leaves the run marked, which still withholds its report and keeps the button; only the mark this run's post began is deleted, and any other unresolved mark on the PR stays. Nothing is posted, and the offer rules decide afterward what the report is offered as
+  const clearMark = (id: number, body: unknown): ClearMarkResult => {
+    const request = parseClearMark(body)
+    const config = options.config()
+    const { repo, viewer } = config
+    const { number } = request
+    if (request.repo !== repo) throw new ActionError('stale', `the repository is now ${repo}, not ${request.repo}; the confirmation was for ${request.repo}, so nothing was changed`)
+    if (!sameLogin(request.viewer, viewer)) throw new ActionError('stale', `the viewer is now ${viewer || 'nobody'}, not ${request.viewer}; the confirmation was for ${request.viewer}, so nothing was changed`)
+    const run = cache.getRun(id)
+    if (run === null) throw new ActionError('unknownRun', `run ${id} does not exist`)
+    if (run.repo !== repo || run.number !== number) throw new ActionError('stale', `run ${id} is not a run of #${number} in ${repo}; the confirmation was for #${number}, so nothing was changed`)
+    if (inFlight.has(`${repo}#${number}`) || options.posts.holds(repo, number)) throw new ActionError('busy', `a post or an action on #${number} is in progress; nothing was changed`)
+    if (!unknownMark(run)) throw new ActionError('notAllowed', `run ${id} has no post of unknown outcome to clear; nothing was changed`)
+    const latest = cache.latestRuns(repo)
+    const cover = stackRunCover(latest.values(), cache.readView(repo).open.map((entry) => entry.pr)).get(number)
+    if (markRunOf(latest.get(number), cover, cache.runsByPr(repo).get(number))?.id !== id) throw new ActionError('notAllowed', `run ${id} has been superseded by a newer run of #${number}, so its mark is not cleared here; nothing was changed`)
+    if (run.postForm !== request.form) throw new ActionError('stale', `the post of run ${id} was begun as ${run.postForm === null ? 'a form that was not recorded' : formWords[run.postForm]}, not ${request.form === null ? 'a form that was not recorded' : formWords[request.form]}; nothing was changed. Reload its confirmation to see the current state`)
+    cache.clearPostMark(repo, number, `run ${id}`)
+    const view = options.clearRunMark(id, 'hand')
+    log(`PR #${number}: the mark of run ${id}'s post of unknown outcome was cleared by hand`)
+    return { number, runId: id, run: view }
+  }
+
+  // the one place Pit View clears a mark without a click (section 8 of DESIGN.md, Launching runs, Clearing the mark): a refresh of a PR's line or of the page data has just read these PRs from GitHub, and each run of theirs whose post from Pit View has an unknown outcome is judged by markReading against that read. A post found there is recorded on the run as a post from Pit View is, and the PR's mark that post began is resolved at the head the post went onto and the commit its report reviewed; none found, once the settle time has passed, clears both marks as Clear mark does. A PR with a post or an action in flight is left alone, and a failure is logged and changes nothing more
+  const clock = options.now ?? Date.now
+  const settleMarks = (repo: string, prs: readonly RawOpenPr[]): void => {
+    const config = options.config()
+    if (config.repo !== repo || config.viewer === '') return
+    let byPr: Map<number, Run[]>
+    try {
+      byPr = cache.runsByPr(repo)
+    } catch (error) {
+      log(`cannot read the runs to settle the marks of posts of unknown outcome: ${messageOf(error)}`)
+      return
+    }
+    const nowMs = clock()
+    for (const pr of prs) {
+      const marked = (byPr.get(pr.number) ?? []).filter(unknownMark)
+      if (marked.length === 0 || inFlight.has(`${repo}#${pr.number}`) || options.posts.holds(repo, pr.number)) continue
+      for (const run of marked) {
+        const reading = markReading(run, pr, config.viewer, nowMs)
+        if (reading === null) continue
+        try {
+          if (reading.kind === 'found') {
+            options.clearRunMark(run.id, 'found', reading.posted)
+            const reviewed = run.result?.schema === 'pit-crew/review-result@1' ? run.result.reviewed?.sha : undefined
+            cache.resolvePostMark(repo, pr.number, [reading.posted.head, reviewed].filter((head): head is string => head !== undefined), `run ${run.id}`)
+            log(`PR #${pr.number}: a refresh found run ${run.id}'s post on GitHub (${reading.posted.form}) and recorded it`)
+          } else {
+            cache.clearPostMark(repo, pr.number, `run ${run.id}`)
+            options.clearRunMark(run.id, 'none')
+            log(`PR #${pr.number}: a refresh found no post of run ${run.id}'s on GitHub, so the mark of its post of unknown outcome was cleared`)
+          }
+        } catch (error) {
+          log(`PR #${pr.number}: cannot settle the mark of run ${run.id}'s post of unknown outcome: ${messageOf(error)}`)
+        }
+      }
+    }
+  }
+
+  return { run, post, postSweep, postChecked, clearMark, settleMarks }
 }
+
 
 // the PR an Update session worked on is read again once the session has settled, however it ended, since it may have pushed; only a session this server watched, so a run that recovery settles at startup makes no GitHub call. Its updated row arrives as the refresh's patches
 export const createUpdateWatch = (refreshPr: (repo: string, number: number) => Promise<unknown>, log: (line: string) => void): {

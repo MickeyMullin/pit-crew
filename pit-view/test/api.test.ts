@@ -57,6 +57,7 @@ const audit: Record<string, boolean> = {
   runStop: false,
   runReread: false,
   runPost: true,
+  runClearMark: false,
   sweepStart: true,
   sweepStop: false,
   sweepPost: true,

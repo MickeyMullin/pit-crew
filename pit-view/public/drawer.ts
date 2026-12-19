@@ -9,7 +9,7 @@ import type { ClosedRow, LastReadings, OpenRow } from '../src/derive.ts'
 import type { ReportListing } from '../src/reports.ts'
 import { actionBound, actionDoneText, actionOffers, actionRefusalText, actionRequest, closeAsk, p3Ask } from './actionsview.ts'
 import type { ActionConfirmModel, ActionKind, P3Model, PersonChoice } from './actionsview.ts'
-import { postAllowOf, postRequest, refusalText, rereadRequest, retryRequest, startRequest, stopRequest } from './agent.ts'
+import { clearMarkRequest, postAllowOf, postRequest, refusalText, rereadRequest, retryRequest, startRequest, stopRequest } from './agent.ts'
 import type { AgentCell, FixPromptAsk, PostForm, RunView, StartKind } from './agent.ts'
 import { copyText, tickTimers, timerLine } from './agentcell.ts'
 import { copyPromptButton } from './copyreport.ts'
@@ -565,13 +565,15 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           : confirm?.type === 'reread' ? (model?.rereadAsk?.confirm ?? 'Re-read result')
             : confirm?.type === 'post' ? (model?.postAsk?.confirm ?? 'Post it')
               : confirm?.type === 'storedPost' ? (model?.storedAsk?.confirm ?? 'Post')
-                : (model?.confirm?.confirm ?? 'Start')
+                : confirm?.type === 'clearMark' ? (model?.clearMarkAsk?.confirm ?? 'Clear mark')
+                  : (model?.confirm?.confirm ?? 'Start')
       const busyText = confirm?.type === 'stop' ? (model?.stop?.busy ?? 'Stopping…')
         : confirm?.type === 'action' ? (model?.actionAsk?.busy ?? 'Working…')
           : confirm?.type === 'reread' ? (model?.rereadAsk?.busy ?? 'Reading…')
             : confirm?.type === 'post' ? (model?.postAsk?.busy ?? 'Posting…')
               : confirm?.type === 'storedPost' ? (model?.storedAsk?.busy ?? 'Posting…')
-                : (model?.confirm?.busy ?? 'Starting…')
+                : confirm?.type === 'clearMark' ? (model?.clearMarkAsk?.busy ?? 'Clearing…')
+                  : (model?.confirm?.busy ?? 'Starting…')
       setText(go, busy ? busyText : idleText)
     }
   }
@@ -682,6 +684,17 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (offer == null) return
     confirm = { type: 'post', runId: offer.runId, repo: offer.repo, viewer: offer.viewer, headSha: offer.headSha, form: offer.form }
     confirmFrom = 'post-it'
+    error = ''
+    render()
+    byKey('confirm-cancel')?.focus({ preventScroll: true })
+  }
+
+  // Clear mark: one click opens the confirmation, which names the PR and the form and says the report may already be on GitHub; nothing is cleared until its own button is clicked, and what it shows now is what the request is bound to
+  const askClearMark = (): void => {
+    const offer = latest()?.clearMark
+    if (offer == null) return
+    confirm = { type: 'clearMark', runId: offer.runId, repo: offer.repo, viewer: offer.viewer, form: offer.form }
+    confirmFrom = 'clear-mark'
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
@@ -861,6 +874,36 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     }
     error = refusalText('post', answer.status, answer.error)
     keepAllow(asked, answer)
+    paintConfirm()
+    byKey('confirm-go')?.focus({ preventScroll: true })
+  }
+
+  const doClearMark = async (): Promise<void> => {
+    if (busy || confirm?.type !== 'clearMark' || number === null) return
+    const asked = confirm
+    const n = number
+    busy = true
+    error = ''
+    paintConfirm()
+    const answer = await sendRun(clearMarkRequest(asked.runId, { repo: asked.repo, viewer: asked.viewer, number: n, form: asked.form }, options.token))
+    // a confirmation that is no longer the one this request was sent from is not touched by its answer
+    if (confirm === asked) busy = false
+    if (n !== number || confirm !== asked) {
+      if (answer.ok && n === number) void loadRuns()
+      return
+    }
+    if (answer.ok) {
+      confirm = null
+      confirmFrom = null
+      error = ''
+      options.say(`#${n}: mark cleared. The report is offered again if the offer rules allow it.`)
+      render()
+      // the row arrives as a patch and the card follows it; the heading holds focus meanwhile
+      focusKey(null)
+      void loadRuns()
+      return
+    }
+    error = refusalText('clearMark', answer.status, answer.error)
     paintConfirm()
     byKey('confirm-go')?.focus({ preventScroll: true })
   }
@@ -1174,6 +1217,24 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     return h('div', { class: 'drawer-run-actions' }, button, offer.reason === null ? null : h('p', { class: 'drawer-note' }, offer.reason))
   }
 
+  // the latest-run card's Clear mark: a button, or its confirmation once asked
+  const clearMarkBlock = (model: DrawerModel): HTMLElement | null => {
+    if (model.clearMarkAsk !== null) {
+      const ask = model.clearMarkAsk
+      return h('div', { class: 'confirm', role: 'group', 'aria-labelledby': 'drawer-confirm-heading' },
+        h('h4', { id: 'drawer-confirm-heading', class: 'confirm-heading' }, ask.heading),
+        h('p', { class: 'confirm-title' }, ask.title),
+        facts([['Post', ask.post], ['On GitHub', ask.github], ['Clearing', ask.effect], ['Bound to', ask.bound]]),
+        errorLine(),
+        confirmActions(ask.confirm, 'caution', () => void doClearMark()))
+    }
+    const offer = model.clearMark
+    if (offer === null) return null
+    const button = h('button', { type: 'button', class: 'button', disabled: offer.disabled, 'data-focus-key': 'clear-mark' }, offer.button)
+    button.addEventListener('click', () => askClearMark())
+    return h('div', { class: 'drawer-run-actions' }, button, offer.reason === null ? null : h('p', { class: 'drawer-note' }, offer.reason))
+  }
+
   const waitingCard = (model: DrawerModel, n: number): Part => ({
     key: 'waiting',
     sig: JSON.stringify([model.waiting, model.reread, model.rereadAsk]),
@@ -1216,7 +1277,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   const resultCard = (model: DrawerModel, n: number): Part => ({
     key: 'result',
-    sig: JSON.stringify([model.result === null ? null : { ...model.result, finishedAt: model.result.finishedAt !== null }, model.reread, model.rereadAsk, model.postIt, model.postAsk]),
+    sig: JSON.stringify([model.result === null ? null : { ...model.result, finishedAt: model.result.finishedAt !== null }, model.reread, model.rereadAsk, model.postIt, model.postAsk, model.clearMark, model.clearMarkAsk]),
     build: () => {
       const result = model.result
       if (result === null) return h('section')
@@ -1280,6 +1341,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         fix?.report == null ? null : reportButton(fix.report.name, fix.report.openName, 'Open report'),
         result.report === null ? null : reportButton(result.report.name, result.report.openName, 'Open report'),
         postBlock(model),
+        clearMarkBlock(model),
         resumeBlock(result.resume, result.copyName, n),
         rereadBlock(model))
     },
