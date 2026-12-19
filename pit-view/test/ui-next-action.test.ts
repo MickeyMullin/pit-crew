@@ -142,8 +142,10 @@ test('Mine row 11: a draft whose self-review of its head has findings offers the
   const findings = { ...ran({ status: 'done' }), state: 'done' as const, text: 'Changes requested', result: review(3) }
   const fix = fixStart({ remote: false, selfReview: { sha: head.slice(0, 7), findings: 3 }, relevancy: null })
   assert.deepEqual(pick(draft({ agent: cell({ ...findings, starts: mineStarts([fix]) }) })), { rule: 'M11', buttons: [['start', 'Fix requested changes'], ['report', 'Open report']] })
-  // without the Fix session the server offers for a self-review's findings, nothing is put in its place
-  assert.deepEqual(pick(draft({ agent: cell(findings) })), { rule: null, buttons: [] })
+  // without the Fix session the server offers for a self-review's findings, nothing is put in its place, even when CI is failing
+  assert.deepEqual(pick(draft({ issues: [chip('ciFailing')], agent: cell({ ...findings, starts: mineStarts([fixCiStart()]) }) })), { rule: 'M11', buttons: [] })
+  // and when the Fix session is offered but unavailable, M11 still holds and does not substitute Fix CI
+  assert.deepEqual(pick(draft({ issues: [chip('ciFailing')], agent: cell({ ...findings, starts: mineStarts([fixStart({ remote: false, selfReview: { sha: head.slice(0, 7), findings: 3 }, relevancy: null }, { unavailable: busy }), fixCiStart()]) }) })), { rule: 'M11', buttons: [] })
 })
 
 test('Mine row 12: a PR just marked ready, with no reviewer yet, offers Request review', () => {
@@ -163,7 +165,7 @@ test('Mine row 14: waiting on a reviewer offers nothing', () => {
 test('Mine row 15: CI failing with nothing above matched offers Fix CI, and nothing in its place without it', () => {
   const failing = { group: 'awaitingReview', stage: 'approved', merge: { state: 'blocked', label: 'Blocked' }, reviewers: [{ login: 'sam-tran', alias: 'Sam', state: 'approved' }], issues: [chip('ciFailing')] }
   assert.deepEqual(pick(mine({ ...failing, agent: cell({ starts: mineStarts([fixCiStart()]) }) })), { rule: 'M15', buttons: [['start', 'Fix CI']] })
-  assert.deepEqual(pick(mine(failing)), { rule: null, buttons: [] })
+  assert.deepEqual(pick(mine(failing)), { rule: 'M15', buttons: [] })
 })
 
 test('Mine row 16: an approved PR GitHub is still checking, with no Merge offered, offers nothing', () => {
@@ -222,19 +224,32 @@ test('Others\' row O5: ready to merge, waiting on author, and another bot\'s PR 
 // ---- what is never chosen, and when the section is hidden ----
 
 test('a start or an action the drawer shows disabled is never chosen, and nothing else is put in its place', () => {
-  // a run in flight: every start is refused by the server, so Your move offers nothing
-  const refused = othersStarts(false).map((option) => ({ ...option, unavailable: busy }))
-  assert.deepEqual(pick(others({}, refused)), { rule: 'O5', buttons: [] })
+  // a run in flight: every start is refused by the server, so Your move offers nothing and does not fall through to Review stack
+  const refused = othersStarts(false, [start('stack', 'Review stack', 'Review stack')]).map((option) => option.kind === 'stack' ? option : { ...option, unavailable: busy })
+  assert.deepEqual(pick(others({ stack: { position: 2, size: 3 } }, refused)), { rule: 'O1', buttons: [] })
   // the alternate is dropped alone when only it is refused
   const single = othersStarts(false).map((option) => option.kind === 'default' ? { ...option, unavailable: 'set cloneDir first' } : option)
   assert.deepEqual(pick(others({}, single)).buttons, [['start', 'Review in tandem']])
-  // Resolve conflicts shown disabled while Claude's update-pr command is not installed
-  const conflicting = mine({ issues: [chip('conflicts')], merge: { state: 'blocked', label: 'Blocked' }, agent: cell({ updateRefusal: 'install update-pr' }) })
-  assert.notEqual(pick(conflicting).rule, 'M5')
-  assert.ok(!pick(conflicting).buttons.some(([, text]) => text === 'Resolve conflicts'))
-  // a Fix session offered only for a relevancy check's prompt has no Start button, so it is not chosen either
+  // Resolve conflicts shown disabled while Claude's update-pr command is not installed: stops at M5 and does not fall through to Fix requested changes
+  const conflictingWithChanges = mine({
+    group: 'changesRequested', stage: 'changesRequested', merge: { state: 'blocked', label: 'Blocked' },
+    issues: [chip('changesRequested'), chip('conflicts')],
+    agent: cell({ updateRefusal: 'install update-pr', starts: mineStarts([fixStart({ remote: true, selfReview: null, relevancy: null })]) }),
+  })
+  assert.deepEqual(pick(conflictingWithChanges), { rule: 'M5', buttons: [] })
+  // stacked PR with conflicts (no Resolve conflicts offered): still stops at M5 and does not offer Fix requested changes
+  const stackedConflicts = mine({
+    group: 'changesRequested', stage: 'changesRequested', merge: { state: 'blocked', label: 'Blocked' }, primaryBase: false, baseRef: 'feat/lower',
+    issues: [chip('changesRequested'), chip('conflicts')],
+    agent: cell({ starts: mineStarts([fixStart({ remote: true, selfReview: null, relevancy: null })]) }),
+  })
+  assert.deepEqual(pick(stackedConflicts), { rule: 'M5', buttons: [] })
+  // Update branch shown disabled while approved and behind main: stops at M7 and does not fall through to Squash and merge
+  const behindBlocked = approved({ issues: [chip('behind')], agent: cell({ updateRefusal: 'install update-pr' }) })
+  assert.deepEqual(pick(behindBlocked), { rule: 'M7', buttons: [] })
+  // a Fix session offered only for a relevancy check's prompt has no Start button, so M6 offers nothing and does not fall through to Update branch or Fix CI
   const promptOnly = fixStart({ remote: false, selfReview: null, relevancy: { runId: 9 } })
-  assert.notEqual(pick(mine({ group: 'changesRequested', stage: 'changesRequested', merge: { state: 'blocked', label: 'Blocked' }, issues: [chip('changesRequested')], agent: cell({ starts: mineStarts([promptOnly]) }) })).rule, 'M6')
+  assert.deepEqual(pick(mine({ group: 'changesRequested', stage: 'changesRequested', merge: { state: 'blocked', label: 'Blocked' }, issues: [chip('changesRequested'), chip('behind'), chip('ciFailing')], agent: cell({ starts: mineStarts([promptOnly, fixCiStart()]) }) })), { rule: 'M6', buttons: [] })
 })
 
 const input = (row: OpenRow, patch: Partial<DrawerInput> = {}): DrawerInput => ({ row, open: true, runs: { state: 'loading' }, reports: { state: 'loading' }, confirm: null, ...patch })
@@ -283,7 +298,7 @@ const withDrawer = async (first: OpenRow, check: (root: FakeElement, drawer: Ret
       repo: () => repo,
       viewer: () => viewer,
       say: () => undefined,
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
       sweepLink: () => null,
       openSweep: () => undefined,
     })
@@ -424,7 +439,7 @@ test('a patch that leaves the chosen actions as they were replaces no Next Actio
 // the wiring in the source: each Next Action button calls the handler its original calls, and the section is drawn before every other part of the body
 test('the drawer draws the Next Action part first and sends each button to its original\'s handler', async () => {
   const source = await readFile(join(import.meta.dirname, '..', 'public', 'drawer.ts'), 'utf8')
-  assert.match(source, /const next = nextPart\(model, number\)\n {4}if \(next !== null\) items\.push\(next\)\n {4}if \(back !== null\) items\.push\(backPart/)
+  assert.match(source, /const next = nextPart\(model, number\)\n {4}if \(next !== null\) items\.push\(next\)\n {4}if \(model\.gone !== null\) items\.push\(goneNote\(model\.gone\)\)/)
   assert.match(source, /sig: JSON\.stringify\(\[model\.next, model\.nextQuestion\]\)/)
   for (const call of ['askStart(action.start, undefined, key)', 'void askAction(action.action, key)', 'askStop(action.andOpen, key)', 'askReread(key)', 'else askPost(key)', 'return options.reports.open(action.name, key)', 'if (busy) return\n      if (action.kind === \'start\')']) {
     assert.ok(source.includes(call), call)

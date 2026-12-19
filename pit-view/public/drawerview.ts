@@ -1488,9 +1488,9 @@ const startNow = (cell: AgentCell | null, kind: StartKind): NextAction | null =>
 // the review the Start section leads with: the review in tandem where it is offered, the plain one otherwise
 const leadReview = (cell: AgentCell | null): NextAction | null => startNow(cell, 'tandem') ?? startNow(cell, 'default')
 
-// a row that matches only while its first action is offered now; a row whose first action is not offered falls through to the next row. The alternate is kept only when it is offered too
-const chosen = (rule: string, first: NextAction | null, second: NextAction | null = null): NextChoice | null =>
-  first === null ? null : { rule, actions: second === null ? [first] : [first, second] }
+// a row's buttons when its state holds: the first action, then an optional alternate; empty when the first is not offered now, so nothing is put in a refused action's place
+const pair = (first: NextAction | null, second: NextAction | null = null): NextAction[] =>
+  first === null ? [] : second === null ? [first] : [first, second]
 
 const copyResume = (cell: AgentCell, number: number): NextAction | null =>
   cell.resume === null ? null : { kind: 'copyResume', text: 'Copy resume command', command: cell.resume, name: `Copy resume command for #${number}` }
@@ -1514,7 +1514,7 @@ const runNext = (row: OpenRow, open: boolean, names: readonly [string, string, s
     return { rule: names[2], actions, question: questionText(cell) }
   }
   const post = card === 'result' ? postItOffer(cell, open, row.number) : null
-  return post === null || post.disabled ? null : chosen(names[3], { kind: 'post', text: post.button }, reportOf(blockedReport(cell.result)?.name ?? null))
+  return post === null || post.disabled ? null : { rule: names[3], actions: pair({ kind: 'post', text: post.button }, reportOf(blockedReport(cell.result)?.name ?? null)) }
 }
 
 // the Mine table, first match wins: the live run's own controls, then a blocked post, then the branch's problems before the review's, then the review states
@@ -1528,37 +1528,30 @@ const mineNext = (row: MineRow, open: boolean): NextChoice => {
   const has = (kind: IssueKind): boolean => row.issues.some((issue) => issue.kind === kind)
   const run = runNext(row, open, ['M1', 'M2', 'M3', 'M4'])
   if (run !== null) return run
-  const m5 = has('conflicts') ? chosen('M5', action('resolveConflicts')) : null
-  if (m5 !== null) return m5
+  // branch problems precede downstream actions (Fix, Merge, and the rest), so an unavailable Resolve conflicts or Update branch hides the section rather than falling through
+  if (has('conflicts')) return { rule: 'M5', actions: pair(action('resolveConflicts')) }
   // Open session: the resume command of the Fix session that ran last, while it has one
   const fixSession = cell !== null && cell.command === 'fix-pr' ? copyResume(cell, row.number) : null
-  const m6 = row.stage === 'changesRequested' ? chosen('M6', startNow(cell, 'fix'), fixSession) : null
-  if (m6 !== null) return m6
-  const m7 = has('behind') && row.primaryBase ? chosen('M7', action('update')) : null
-  if (m7 !== null) return m7
-  const m8 = chosen('M8', action('merge'))
-  if (m8 !== null) return m8
+  if (row.stage === 'changesRequested') return { rule: 'M6', actions: pair(startNow(cell, 'fix'), fixSession) }
+  if (has('behind') && row.primaryBase) return { rule: 'M7', actions: pair(action('update')) }
+  const merge = action('merge')
+  if (merge !== null) return { rule: 'M8', actions: [merge] }
   if (row.merge.state === 'draft') {
     const fixOffer = cell === null ? undefined : optionOf(cell, 'fix')?.fix
-    const findings = fixOffer?.selfReview != null
-    const reviewed = row.selfReview.state !== 'none' || cell?.result?.kind === 'review' || findings
-    const m9 = reviewed ? null : chosen('M9', leadReview(cell))
-    if (m9 !== null) return m9
+    const hasSelfReviewFindings = fixOffer?.selfReview != null
+    const draftFindings = hasSelfReviewFindings || (cell?.state === 'done' && cell.command === 'review-pr' && cell.result?.kind === 'review' && cell.result.findings > 0)
+    const reviewed = row.selfReview.state !== 'none' || cell?.result?.kind === 'review' || draftFindings
+    if (!reviewed) return { rule: 'M9', actions: pair(leadReview(cell)) }
     // a self-review that read an earlier head than the PR's has moved past leaves the cell idle with its outcome kept
-    const clean = cell?.text?.startsWith('Clean · mark ready?') === true && !has('conflicts')
-    const m10 = clean ? chosen('M10', action('markReady'), cell?.state === 'idle' ? leadReview(cell) : null) : null
-    if (m10 !== null) return m10
-    const m11 = findings ? chosen('M11', startNow(cell, 'fix'), cell?.result?.kind === 'review' ? reportOf(cell.result.report) : null) : null
-    if (m11 !== null) return m11
+    const clean = cell?.text?.startsWith('Clean · mark ready?') === true
+    if (clean) return { rule: 'M10', actions: pair(action('markReady'), cell?.state === 'idle' ? leadReview(cell) : null) }
+    if (draftFindings) return { rule: 'M11', actions: hasSelfReviewFindings ? pair(startNow(cell, 'fix'), cell?.result?.kind === 'review' ? reportOf(cell.result.report) : null) : [] }
   } else {
-    const m12 = row.reviewers.length === 0 ? chosen('M12', action('requestReview')) : null
-    if (m12 !== null) return m12
-    const m13 = row.stage === 'updatedNotRequested' ? chosen('M13', action('requestReview'), leadReview(cell)) : null
-    if (m13 !== null) return m13
+    if (row.reviewers.length === 0) return { rule: 'M12', actions: pair(action('requestReview')) }
+    if (row.stage === 'updatedNotRequested') return { rule: 'M13', actions: pair(action('requestReview'), leadReview(cell)) }
     if (row.stage === 'reReviewRequested' || row.stage === 'awaitingReview') return { rule: 'M14', actions: [] }
   }
-  const m15 = has('ciFailing') ? chosen('M15', startNow(cell, 'fixCi')) : null
-  if (m15 !== null) return m15
+  if (has('ciFailing')) return { rule: 'M15', actions: pair(startNow(cell, 'fixCi')) }
   if (row.merge.state === 'checking') return { rule: 'M16', actions: [] }
   return noNext
 }
@@ -1572,15 +1565,11 @@ const othersNext = (row: OtherRow, open: boolean): NextChoice => {
   if (row.group === 'yourMove') {
     // the review in tandem leads with the single review after it; when the tandem cannot start, the single review that can is offered alone
     const tandem = startNow(cell, 'tandem')
-    const o1 = single?.label === 'Review' ? (tandem === null ? chosen('O1', startNow(cell, 'default')) : chosen('O1', tandem, startNow(cell, 'default'))) : null
-    if (o1 !== null) return o1
-    const o2 = single?.label === 'Re-review' ? chosen('O2', leadReview(cell)) : null
-    if (o2 !== null) return o2
+    if (single?.label === 'Review') return { rule: 'O1', actions: tandem === null ? pair(startNow(cell, 'default')) : pair(tandem, startNow(cell, 'default')) }
+    if (single?.label === 'Re-review') return { rule: 'O2', actions: pair(leadReview(cell)) }
   }
-  const o3 = row.stack != null ? chosen('O3', startNow(cell, 'stack'), startNow(cell, 'default')) : null
-  if (o3 !== null) return o3
-  const o4 = row.group === 'bots' && single?.command === 'review-dependabot' ? chosen('O4', startNow(cell, 'default')) : null
-  if (o4 !== null) return o4
+  if (row.stack != null) return { rule: 'O3', actions: pair(startNow(cell, 'stack'), startNow(cell, 'default')) }
+  if (row.group === 'bots' && single?.command === 'review-dependabot') return { rule: 'O4', actions: pair(startNow(cell, 'default')) }
   return { rule: 'O5', actions: [] }
 }
 
