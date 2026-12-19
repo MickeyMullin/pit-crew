@@ -4,7 +4,7 @@
 // reports on disk, and reads the live row from the page's feed on every draw, so a patch updates
 // it in place. drawerview.ts says what every part reads; this file makes the elements, keeps the
 // confirmation's state, and moves focus
-// Opened from a line of the auto-review log it shows the run that line names, or a note in the card's place while that run is loading, could not be read, or is no longer listed, and a link back to the line (DESIGN.md section 8, Drawer; the sweep drawer's is the same link)
+// Opened from a line of the auto-review log it shows the run that line names, or a note in the card's place while that run is loading, could not be read, or is no longer listed, and a back button to the line left of its heading (DESIGN.md section 8, Drawer; the sweep drawer's is the same button, drawerback.ts)
 import type { ClosedRow, LastReadings, OpenRow } from '../src/derive.ts'
 import type { ReportListing } from '../src/reports.ts'
 import { actionBound, actionDoneText, actionOffers, actionRefusalText, actionRequest, closeAsk, p3Ask } from './actionsview.ts'
@@ -13,6 +13,7 @@ import { postAllowOf, postRequest, refusalText, rereadRequest, retryRequest, sta
 import type { AgentCell, FixPromptAsk, PostForm, RunView, StartKind } from './agent.ts'
 import { copyText, tickTimers, timerLine } from './agentcell.ts'
 import { copyPromptButton } from './copyreport.ts'
+import { drawerBackButton } from './drawerback.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import {
@@ -55,7 +56,7 @@ export type DrawerOptions = {
 export type Drawer = {
   // ask, when given, opens that start's confirmation at once (the banner's Fix session), if the
   // PR offers it and it can run now; otherwise the drawer opens as usual and says why. 'merge' (the Agent cell's Merge button) asks the Squash and merge confirmation the same way, when the row offers it
-  // show, when given, opens the card of that run, whether or not it is the PR's newest, and opens a PR that is no longer open on it, under the title given (the auto-review log's run links). With back, the drawer shows a link to that anchor in the log, which closes the drawer and calls go; a drawer opened any other way has none
+  // show, when given, opens the card of that run, whether or not it is the PR's newest, and opens a PR that is no longer open on it, under the title given (the auto-review log's run links). With back, the drawer shows a back button left of its heading, a link to that anchor in the log, which closes the drawer and calls go; a drawer opened any other way has none
   open: (number: number, opener: Opener, ask?: StartKind | 'merge', show?: { runId: number, title: string | null, back?: { anchor: string, go: () => void } }) => void
   close: () => void
   // after every draw: take the live row, refetch what changed, bring the elements up to date
@@ -106,7 +107,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   let runs: Loadable<RunView> = { state: 'loading' }
   // the run the auto-review log asked to see, or null for the PR's newest
   let shown: number | null = null
-  // the log line this drawer was opened from, when it was: where its link back leads and what it does
+  // the log line this drawer was opened from, when it was: where its back button leads and what it does
   let back: { anchor: string, go: () => void } | null = null
   let reports: Loadable<ReportListing> = { state: 'loading' }
   // the Closed row the read-only form shows, kept after the row leaves the Closed ranges, and what the cache last held of that PR
@@ -152,11 +153,17 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const closeButton = h('button', { type: 'button', class: 'icon-button drawer-close', 'aria-label': 'Close agent drawer', title: 'Close agent drawer' },
     svg([['path', { d: 'M6 6l12 12' }], ['path', { d: 'M18 6L6 18' }]], { size: 14, stroke: '2.4' }))
   const body = h('div', { class: 'drawer-body' })
-  root.replaceChildren(
-    h('div', { class: 'drawer-head' },
-      h('div', { class: 'drawer-titles' }, heading, titleLine, authorLine, refsLine),
-      closeButton),
-    body)
+  const head = h('div', { class: 'drawer-head' },
+    h('div', { class: 'drawer-titles' }, heading, titleLine, authorLine, refsLine),
+    closeButton)
+  root.replaceChildren(head, body)
+  // the back button left of the heading, shown only while the drawer was opened from a log line: it closes the drawer and shows the log there
+  const backButton = drawerBackButton(head, () => {
+    const target = back
+    if (target === null) return
+    close()
+    target.go()
+  })
 
   const byKey = (key: string): HTMLElement | null => root.querySelector<HTMLElement>(focusKeySelector(key))
 
@@ -1015,23 +1022,6 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     build: () => h('p', { class: 'drawer-gone', role: asked.state === 'error' ? 'alert' : 'status' }, asked.text),
   })
 
-  // the link back to the log's line this drawer was opened from: a real link to the line's anchor, which closes the drawer and shows the log there
-  const backPart = (anchor: string): Part => ({
-    key: 'back-to-log',
-    sig: anchor,
-    build: () => {
-      const link = h('a', { class: 'button button-small', href: `#${anchor}`, 'data-focus-key': 'back-to-log' }, 'Back to the auto-review log')
-      link.addEventListener('click', (event) => {
-        event.preventDefault()
-        const target = back
-        if (target === null) return
-        close()
-        target.go()
-      })
-      return h('div', {}, link)
-    },
-  })
-
   // the running card is one element for the whole run; its parts rebuild only when what they
   // show changes, so Stop is never replaced under the pointer by a new step or a tick
   const runningCard = (model: DrawerModel, row: OpenRow): Keyed => ({
@@ -1443,6 +1433,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const scroll = body.scrollTop
     // a patch may rebuild the confirmation while the box is being typed in, which must not move the caret
     const caret = active instanceof HTMLTextAreaElement && root.contains(active) ? [active.selectionStart, active.selectionEnd] as const : null
+    // after focus is noted, so focus on a back button that goes moves to the heading, as for any part that goes
+    backButton.show(back?.anchor ?? null)
 
     setText(headingLink, `#${model.header.number}`)
     const href = safeHref(model.header.url)
@@ -1453,7 +1445,6 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     setText(refsLine, model.header.refs)
 
     const items: (Part | Keyed)[] = []
-    if (back !== null) items.push(backPart(back.anchor))
     if (model.gone !== null) items.push(goneNote(model.gone))
     if (model.closed === null) items.push(startPart(model))
     else items.push(closedPart(model.closed))
@@ -1693,6 +1684,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     lastRequest += 1
     shown = null
     back = null
+    backButton.show(null)
     confirm = null
     busy = false
     actionNote = ''
