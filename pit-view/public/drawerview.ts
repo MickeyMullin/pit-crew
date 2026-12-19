@@ -29,8 +29,8 @@ export type Confirm =
   | { type: 'post', runId: number, repo: string, viewer: string, headSha: string, form: PostForm }
   // the post button's confirmation for a stored report: the form asked for, the commit the report reviewed, the head now, and the CI state it showed
   | { type: 'storedPost', runId: number, repo: string, viewer: string, headSha: string, reviewedSha: string, form: PostForm, ci: StoredOffer['ci'] }
-  // Clear mark's confirmation: the run whose post ended with an unknown outcome and the form it was begun as, null when that was not recorded
-  | { type: 'clearMark', runId: number, repo: string, viewer: string, form: PostForm | null }
+  // Clear mark's confirmation: the run whose post ended with an unknown outcome, the form it was begun as (null when not recorded), and when that attempt began
+  | { type: 'clearMark', runId: number, repo: string, viewer: string, form: PostForm | null, attemptedAt: string }
   | ActionConfirm
 
 // the control that opened the drawer, named by its data-focus-key, so focus can go back to it
@@ -1921,10 +1921,10 @@ export const confirmHolds = (confirm: Confirm, cell: AgentCell | null, open: boo
     return open && offer !== null && offer.runId === confirm.runId && offer.form === confirm.form && offer.headSha === confirm.headSha && offer.repo === confirm.repo && offer.viewer === confirm.viewer
   }
   // a stored post is about what the confirmation showed: any change in the server's offer drops it, the CI state included
-  // a clear is about the run and the form the confirmation showed: any change in the server's offer drops it
+  // a clear is about the run, the form, and the attempt the confirmation showed: any change in the server's offer drops it
   if (confirm.type === 'clearMark') {
     const offer = cell.clearMark
-    return open && offer != null && offer.runId === confirm.runId && offer.form === confirm.form && offer.repo === confirm.repo && offer.viewer === confirm.viewer
+    return open && offer != null && offer.runId === confirm.runId && offer.form === confirm.form && offer.attemptedAt === confirm.attemptedAt && offer.repo === confirm.repo && offer.viewer === confirm.viewer
   }
   if (confirm.type === 'storedPost') {
     const offer = cell.storedOffer

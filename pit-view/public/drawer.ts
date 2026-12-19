@@ -709,7 +709,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const askClearMark = (): void => {
     const offer = latest()?.clearMark
     if (offer == null) return
-    confirm = { type: 'clearMark', runId: offer.runId, repo: offer.repo, viewer: offer.viewer, form: offer.form }
+    confirm = { type: 'clearMark', runId: offer.runId, repo: offer.repo, viewer: offer.viewer, form: offer.form, attemptedAt: offer.attemptedAt }
     confirmFrom = 'clear-mark'
     error = ''
     render()
@@ -901,7 +901,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     busy = true
     error = ''
     paintConfirm()
-    const answer = await sendRun(clearMarkRequest(asked.runId, { repo: asked.repo, viewer: asked.viewer, number: n, form: asked.form }, options.token))
+    const answer = await sendRun(clearMarkRequest(asked.runId, { repo: asked.repo, viewer: asked.viewer, number: n, form: asked.form, attemptedAt: asked.attemptedAt }, options.token))
     // a confirmation that is no longer the one this request was sent from is not touched by its answer
     if (confirm === asked) busy = false
     if (n !== number || confirm !== asked) {

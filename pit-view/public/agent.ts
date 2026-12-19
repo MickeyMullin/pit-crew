@@ -275,7 +275,7 @@ export const postRequest = (runId: number, ask: PostAsk, token: string): RunRequ
 })
 
 // what Clear mark's confirmation showed, which the request carries back whole: the server refuses with 409 and clears nothing when any of it differs from what is in effect now
-export type ClearMarkAsk = { repo: string, viewer: string, number: number, form: PostForm | null }
+export type ClearMarkAsk = { repo: string, viewer: string, number: number, form: PostForm | null, attemptedAt: string }
 
 export const clearMarkRequest = (runId: number, ask: ClearMarkAsk, token: string): RunRequest => ({
   url: `/api/runs/${runId}/clear-mark`,

@@ -252,19 +252,19 @@ export const parsePost = (body: unknown): PostRequest => {
 }
 
 // Clear mark (section 8 of DESIGN.md, Launching runs, Clearing the mark): what its confirmation showed, which comes back whole, so a change in any of it refuses the clear
-export type ClearMarkRequest = { repo: string, viewer: string, number: number, form: PostForm | null }
+export type ClearMarkRequest = { repo: string, viewer: string, number: number, form: PostForm | null, attemptedAt: string }
 export type ClearMarkResult = { number: number, runId: number, run: RunView }
 
-const clearMarkUsage = 'send { "repo": "<owner/name shown>", "viewer": "<login shown>", "number": 106, "form": "approve" | "requestChanges" | "comment" | null } as the confirmation showed them, form being the form the post was begun as, null when it was not recorded'
+const clearMarkUsage = 'send { "repo": "<owner/name shown>", "viewer": "<login shown>", "number": 106, "form": "approve" | "requestChanges" | "comment" | null, "attemptedAt": "<ISO timestamp shown>" } as the confirmation showed them, form being the form the post was begun as, null when it was not recorded'
 
 export const parseClearMark = (body: unknown): ClearMarkRequest => {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new ActionError('badRequest', clearMarkUsage)
-  const { repo, viewer, number, form, ...rest } = body as Record<string, unknown>
+  const { repo, viewer, number, form, attemptedAt, ...rest } = body as Record<string, unknown>
   const extra = Object.keys(rest)[0]
   if (extra !== undefined) throw new ActionError('badRequest', `unknown field ${extra}; ${clearMarkUsage}`)
   if (typeof repo !== 'string' || repo === '' || typeof viewer !== 'string' || viewer === '' || typeof number !== 'number' || !Number.isInteger(number) || number < 1 ||
-    (form !== null && form !== 'approve' && form !== 'requestChanges' && form !== 'comment')) throw new ActionError('badRequest', clearMarkUsage)
-  return { repo, viewer, number, form }
+    (form !== null && form !== 'approve' && form !== 'requestChanges' && form !== 'comment') || typeof attemptedAt !== 'string' || attemptedAt === '') throw new ActionError('badRequest', clearMarkUsage)
+  return { repo, viewer, number, form, attemptedAt }
 }
 
 const parseAllow = (value: unknown): PostAllow => {
@@ -1067,6 +1067,7 @@ export const createActions = (options: ActionsOptions): Actions => {
     const cover = stackRunCover(latest.values(), cache.readView(repo).open.map((entry) => entry.pr)).get(number)
     if (markRunOf(latest.get(number), cover, cache.runsByPr(repo).get(number))?.id !== id) throw new ActionError('notAllowed', `run ${id} has been superseded by a newer run of #${number}, so its mark is not cleared here; nothing was changed`)
     if (run.postForm !== request.form) throw new ActionError('stale', `the post of run ${id} was begun as ${run.postForm === null ? 'a form that was not recorded' : formWords[run.postForm]}, not ${request.form === null ? 'a form that was not recorded' : formWords[request.form]}; nothing was changed. Reload its confirmation to see the current state`)
+    if (run.postAttemptedAt !== request.attemptedAt) throw new ActionError('stale', `the mark on run ${id} is from a different post attempt than the confirmation showed; nothing was changed. Reload its confirmation to see the current state`)
     const view = options.clearRunMark(id, 'hand')
     log(`PR #${number}: the mark of run ${id}'s post of unknown outcome was cleared by hand`)
     return { number, runId: id, run: view }

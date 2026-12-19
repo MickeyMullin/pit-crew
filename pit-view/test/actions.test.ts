@@ -4703,7 +4703,7 @@ test('only a review in tandem that may post and that its conductor handed on awa
 
 // clearing the mark of a post of unknown outcome (section 8, Launching runs, Clearing the mark): the owner's own Clear mark, and a refresh of the PR's line or of the page data that can see the answer on GitHub. Each case starts from a post whose write timed out, through the real post path, and reads the PR through the real refresh path, with a fake gh
 
-const clearBody = (form: string | null = 'approve'): Record<string, unknown> => ({ repo: scenario.repo, viewer: scenario.viewer, number: 106, form })
+const clearBody = (attemptedAt: string, form: string | null = 'approve'): Record<string, unknown> => ({ repo: scenario.repo, viewer: scenario.viewer, number: 106, form, attemptedAt })
 
 const clearIt = async (h: Harness, id: number, body: unknown, headers: Record<string, string> = {}): Promise<{ status: number, body: Record<string, unknown> }> => {
   const response = await fetch(`${h.base}/api/runs/${id}/clear-mark`, {
@@ -4787,7 +4787,7 @@ for (const kind of postKinds) {
       const shown = drawerModel({ row, open: true, runs: { state: 'ready', items: runs }, reports: { state: 'ready', items: [] }, confirm: null })
       assert.equal(shown.clearMark?.button, 'Clear mark')
       assert.equal(shown.clearMark?.runId, id)
-      const asked = drawerModel({ row, open: true, runs: { state: 'ready', items: runs }, reports: { state: 'ready', items: [] }, confirm: { type: 'clearMark', runId: id, repo: scenario.repo, viewer: scenario.viewer, form: 'approve' } })
+      const asked = drawerModel({ row, open: true, runs: { state: 'ready', items: runs }, reports: { state: 'ready', items: [] }, confirm: { type: 'clearMark', runId: id, repo: scenario.repo, viewer: scenario.viewer, form: 'approve', attemptedAt: attempted } })
       const ask = asked.clearMarkAsk!
       assert.deepEqual(ask, clearMarkAskModel(row, row.agent!.clearMark!))
       assert.match(ask.heading, /#106/)
@@ -4795,11 +4795,11 @@ for (const kind of postKinds) {
       assert.match(ask.github, /may already be on GitHub/)
       assert.equal(ask.confirm, 'Clear mark')
       // the page's token and Origin are required, as for every direct action
-      assert.equal((await clearIt(h, id, clearBody(), { 'X-Pit-View-Token': '' })).status, 403)
-      assert.equal((await clearIt(h, id, clearBody(), { Origin: 'http://attacker.test' })).status, 403)
+      assert.equal((await clearIt(h, id, clearBody(attempted), { 'X-Pit-View-Token': '' })).status, 403)
+      assert.equal((await clearIt(h, id, clearBody(attempted), { Origin: 'http://attacker.test' })).status, 403)
       await stillMarked(h, id, attempted, 'a refused request')
       const calls = h.runner.calls.length
-      const answer = await clearIt(h, id, clearBody())
+      const answer = await clearIt(h, id, clearBody(attempted))
       assert.equal(answer.status, 200, JSON.stringify(answer.body))
       assert.equal(h.runner.calls.length, calls, 'clearing asks GitHub nothing')
       const run = h.server.cache.getRun(id)!
@@ -4811,7 +4811,7 @@ for (const kind of postKinds) {
       const after = (await rowOf(h, 106))!
       assert.match(JSON.stringify(drawerModel({ row: after, open: true, runs: { state: 'ready', items: await runsOf(h) }, reports: { state: 'ready', items: [] }, confirm: null })), /Post mark","value":"cleared by hand"/)
       // a second click finds no mark to clear
-      const again = await clearIt(h, id, clearBody())
+      const again = await clearIt(h, id, clearBody(attempted))
       assert.equal(again.status, 422)
       assert.match(String(again.body.error), /has no post of unknown outcome to clear; nothing was changed/)
       assert.equal(postsOf(h.runner).length, 1, 'nothing was posted')
@@ -4820,26 +4820,29 @@ for (const kind of postKinds) {
     }
   })
 
-  test(`${kind.name}: Clear mark is refused, changing nothing, when the run is superseded, when the confirmation showed another form or login, and for a run with no mark`, async () => {
+  test(`${kind.name}: Clear mark is refused, changing nothing, when the run is superseded, when the confirmation showed another form, attempt, or login, and for a run with no mark`, async () => {
     const behavior: Behavior = { bodies: [] }
     const { h, id, attempted } = await timedOutPost(kind, behavior)
     try {
-      const form = await clearIt(h, id, clearBody('comment'))
+      const form = await clearIt(h, id, clearBody(attempted, 'comment'))
       assert.equal(form.status, 409)
       assert.match(String(form.body.error), /was begun as an approval, not a comment; nothing was changed/)
-      const viewer = await clearIt(h, id, { ...clearBody(), viewer: 'someone-else' })
+      const staleAttempt = await clearIt(h, id, clearBody(later(attempted, -5000)))
+      assert.equal(staleAttempt.status, 409)
+      assert.match(String(staleAttempt.body.error), /different post attempt than the confirmation showed; nothing was changed/)
+      const viewer = await clearIt(h, id, { ...clearBody(attempted), viewer: 'someone-else' })
       assert.equal(viewer.status, 409)
-      await stillMarked(h, id, attempted, 'another form or login')
+      await stillMarked(h, id, attempted, 'another form, attempt, or login')
       // a newer run of the PR supersedes the marked one: Clear mark is not offered for it, and a click is refused
       const newer = await newerRun(h)
       assert.equal((await rowOf(h, 106))?.agent?.clearMark, null)
-      const superseded = await clearIt(h, id, clearBody())
+      const superseded = await clearIt(h, id, clearBody(attempted))
       assert.equal(superseded.status, 422)
       assert.match(String(superseded.body.error), /has been superseded by a newer run of #106, so its mark is not cleared here; nothing was changed/)
       assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, attempted)
       assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), `run ${id}`)
       // the newer run has no mark of its own
-      const unmarked = await clearIt(h, newer.id, clearBody())
+      const unmarked = await clearIt(h, newer.id, clearBody(attempted))
       assert.equal(unmarked.status, 422)
       assert.match(String(unmarked.body.error), /has no post of unknown outcome to clear/)
     } finally {
@@ -5106,11 +5109,11 @@ test('clearing a mark by hand or on a refresh that found no post clears both mar
     h.server.cache.db.exec('CREATE TEMP TRIGGER block_clear BEFORE DELETE ON post_marks BEGIN SELECT RAISE(ABORT, \'disk I/O error\'); END')
     assert.equal((await refreshLine(h)).outcome, 'open')
     await stillMarked(h, id, attempted, 'post_marks delete failed on refresh')
-    const hand = await clearIt(h, id, clearBody())
+    const hand = await clearIt(h, id, clearBody(attempted))
     assert.equal(hand.status, 500)
     await stillMarked(h, id, attempted, 'post_marks delete failed on Clear mark')
     h.server.cache.db.exec('DROP TRIGGER block_clear')
-    const ok = await clearIt(h, id, clearBody())
+    const ok = await clearIt(h, id, clearBody(attempted))
     assert.equal(ok.status, 200)
     assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'hand')
     assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
