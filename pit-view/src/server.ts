@@ -11,7 +11,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ActionError, createActions, createUpdateWatch } from './actions.ts'
-import type { ActionErrorCode } from './actions.ts'
+import type { ActionErrorCode, PostDeadlines, PostFiles } from './actions.ts'
 import { admitBearer, bearerNotTaken, bearerOf, catalogOf, compileRoutes, frontDoor, pageActor, routeTable } from './api.ts'
 import type { Actor, CompiledRoute, ExtraRoute, Handler, RouteEntry, RouteId } from './api.ts'
 import { createScheduler } from './autoreview.ts'
@@ -31,7 +31,7 @@ import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
 import { closedSearchLimited, commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError } from './github.ts'
-import type { RawClosedPr, Runner, WriteLimits } from './github.ts'
+import type { RawClosedPr, Runner } from './github.ts'
 import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
 import { createDispatchClient, fileDispatchToken, followDispatch } from './dispatch.ts'
 import type { Fetch, SocketFactory } from './dispatch.ts'
@@ -139,8 +139,10 @@ export type ServerOptions = {
   instance?: string
   keepaliveMs?: number
   pageSize?: number
-  // the post path's deadlines on gh, for tests to shorten; the named constants in actions.ts when absent
-  postDeadlines?: WriteLimits
+  // the post path's deadlines on gh and on its local file steps, for tests to shorten; the named constants in actions.ts when absent
+  postDeadlines?: PostDeadlines
+  // the post path's local file steps, for tests to hold one open; the real file system when absent
+  postFiles?: PostFiles
   // where sign-in through the proxy asks GitHub: github.com and api.github.com when absent, a fake in tests
   oauthEndpoints?: OAuthEndpoints
   // how sign-in writes a new signing key; a test replaces it to make the write fail
@@ -387,6 +389,7 @@ const reportStatus: Readonly<Record<ReportReadErrorCode, number>> = {
   badName: 400,
   notFound: 404,
   tooLarge: 413,
+  changed: 409,
 }
 
 // the kinds GET /api/prs/{number}/reports/latest may be asked for; without one it answers a review or a self-review, never a fix report
@@ -1169,6 +1172,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     posts,
     gh,
     ...(options.postDeadlines === undefined ? {} : { postDeadlines: options.postDeadlines }),
+    ...(options.postFiles === undefined ? {} : { postFiles: options.postFiles }),
     config: effective,
     refreshPr: (repo, number) => poller.refreshPrAfterWrite(repo, number),
     startUpdate: async (repo, number, headSha, action) => runView(await launcher.start(updateRequest(repo, number, headSha, action))),

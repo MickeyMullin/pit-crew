@@ -2424,9 +2424,15 @@ button.agent:hover {
   overflow-wrap: anywhere;
 }
 
+.drawer-back,
 .drawer-close,
 .report-close {
   flex: none;
+}
+
+/* the back button left of a drawer's heading, at the close button's size: the titles take the room between it and the close button, so the heading sits beside it */
+.drawer-back + .drawer-titles {
+  flex: 1 1 auto;
 }
 
 .drawer-body,
