@@ -123,7 +123,7 @@ test('Update branch and Resolve conflicts stay on the row, disabled with the rea
   const row = (agent: OpenRow['agent']): OpenRow => ({
     number: 101, section: 'mine', url: 'https://example.test/owner/name/pull/101', title: 'Invented title', author: { login: scenario.viewer, alias: 'You' },
     headRef: 'fix/retry', baseRef: 'main', primaryBase: true, headOid: '755b78b', headSha: '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7',
-    merge: { state: 'blocked', label: 'blocked' }, issues: [{ kind: 'conflicts' }], agent,
+    merge: { state: 'blocked', label: 'blocked' }, issues: [{ kind: 'conflicts' }], reviewers: [], selfReview: { state: 'none' }, agent,
   } as unknown as OpenRow)
   const reason = 'The Claude command /update-pr is not installed: ~/.claude/commands/update-pr.md is missing. Install it with scripts/deploy-reviews.sh --install in pit-crew.'
   const offers = actionOffers(row(refused), true).filter((offer) => offer.action === 'update' || offer.action === 'resolveConflicts')
@@ -161,7 +161,7 @@ const throughDrawer = async (row: OpenRow, run: (root: FakeElement, sent: { url:
     fake.document.body.appendChild(root)
     const drawer = createDrawer({
       root: root as unknown as HTMLElement, token: 't', nowMs: () => Date.now(), rowOf: (n) => n === row.number ? row : undefined, repo: () => scenario.repo, viewer: () => scenario.viewer,
-      say: () => undefined, reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
+      say: () => undefined, reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
     })
     drawer.open(row.number, { key: `agent:${row.number}`, number: row.number })
     for (let i = 0; i < 4; i += 1) await new Promise<void>((resolve) => setImmediate(resolve))
@@ -203,7 +203,7 @@ test('in the real drawer, Update branch and Resolve conflicts are disabled with 
   const rowWith = (agent: OpenRow['agent']): OpenRow => ({
     number: 101, url: 'https://example.test/pull/101', title: 'Invented title', author: { login: scenario.viewer, alias: 'You' }, section: 'mine', group: 'changes',
     headRef: 'fix/retry', baseRef: 'main', primaryBase: true, headOid: '755b78b', headSha: '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7',
-    merge: { state: 'blocked', label: 'blocked' }, issues: [{ kind: 'conflicts' }], agent,
+    merge: { state: 'blocked', label: 'blocked' }, issues: [{ kind: 'conflicts' }], reviewers: [], selfReview: { state: 'none' }, agent,
   } as unknown as OpenRow)
   const reason = 'The Claude command /update-pr is not installed: ~/.claude/commands/update-pr.md is missing. Install it with scripts/deploy-reviews.sh --install in pit-crew.'
   await throughDrawer(rowWith(agentCell(prOf(101), config, undefined, undefined, null, null, undefined, [], undefined, undefined, missing('update-pr'))), async (root) => {

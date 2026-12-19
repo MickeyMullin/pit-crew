@@ -738,7 +738,7 @@ test('a version 27 cache gains runs.session_start in place: its runs stay, an ol
   }
 })
 
-test('a version 30 cache gains runs.key_warnings and sweeps.key_warnings in place: its runs and sweeps stay and read as carrying none, a warning list is stored and read back, an empty list is stored as none, and a value of an unknown shape reads as none', async () => {
+test('a version 32 cache gains runs.key_warnings and sweeps.key_warnings in place: its runs and sweeps stay and read as carrying none, a warning list is stored and read back, an empty list is stored as none, and a value of an unknown shape reads as none', async () => {
   const { dir, cleanup } = await tempDir()
   try {
     const path = join(dir, 'cache.sqlite')
@@ -749,7 +749,7 @@ test('a version 30 cache gains runs.key_warnings and sweeps.key_warnings in plac
     const old = new DatabaseSync(path)
     old.exec('ALTER TABLE runs DROP COLUMN key_warnings')
     old.exec('ALTER TABLE sweeps DROP COLUMN key_warnings')
-    old.exec('UPDATE meta SET value = \'30\' WHERE key = \'schemaVersion\'')
+    old.exec('UPDATE meta SET value = \'32\' WHERE key = \'schemaVersion\'')
     old.close()
     const cache = openCache({ path, clock: handClock().clock })
     assert.deepEqual(cache.getRun(created.id)?.keyWarnings, [])
@@ -1371,7 +1371,7 @@ test('a cache from version 13 gains the ticks table and the auto-review columns 
     for (const column of ['origin', 'tick', 'reason', 'queued_at', 'posting', 'worktree']) old.exec(`ALTER TABLE sweeps DROP COLUMN ${column}`)
     old.exec('UPDATE meta SET value = \'13\' WHERE key = \'schemaVersion\'')
     old.close()
-    assert.equal(schemaVersion, 31)
+    assert.equal(schemaVersion, 33)
     assert.equal(githubTablesVersion, 30)
     const cache = openCache({ path, clock: handClock().clock })
     // version 27 changed what the GitHub tables hold, so a cache from version 13 refetches its PRs
@@ -1436,7 +1436,7 @@ test('a version 17 cache gains sweeps.row_reports and sweeps.post_attempts in pl
     old.exec('UPDATE meta SET value = \'17\' WHERE key = \'schemaVersion\'')
     old.close()
     const cache = openCache({ path, clock: handClock().clock })
-    assert.equal(schemaVersion, 31)
+    assert.equal(schemaVersion, 33)
     assert.equal(cache.getSweep(created.id)?.status, 'done')
     assert.equal(cache.getSweep(created.id)?.rowReports, null)
     assert.deepEqual(cache.getSweep(created.id)?.postAttempts, {})
@@ -1469,7 +1469,7 @@ test('a version 18 cache gains the post_marks table in place, keeping its sweeps
     old.exec('UPDATE meta SET value = \'18\' WHERE key = \'schemaVersion\'')
     old.close()
     const cache = openCache({ path, clock: handClock().clock })
-    assert.equal(schemaVersion, 31)
+    assert.equal(schemaVersion, 33)
     assert.equal(cache.getSweep(created.id)?.status, 'done')
     assert.equal(cache.readView(scenario.repo).open.length, 0, 'the cached PRs are refetched, since version 27 changed what a row holds')
     assert.deepEqual([...cache.unresolvedPostMarks(scenario.repo)], [])
@@ -1676,7 +1676,7 @@ for (const from of [18, 19]) {
       old.exec(`UPDATE meta SET value = '${from}' WHERE key = 'schemaVersion'`)
       old.close()
       const cache = openCache({ path, clock: handClock().clock })
-      assert.equal(schemaVersion, 31)
+      assert.equal(schemaVersion, 33)
       // #107's and #113's posts were made from Pit View, and nothing before version 20 recorded the head they went onto, so each marks its PR too, beside the reviewed head on record
       assert.deepEqual([...cache.unresolvedPostMarks(scenario.repo)].sort(), [106, 107, 113, 114])
       assert.deepEqual(cache.postRecords(scenario.repo), new Map([
@@ -1812,4 +1812,34 @@ test('readPr answers one PR open or closed, for its repository only, and null on
   assert.deepEqual([shut?.state, shut?.pr, shut?.lastSeenAt], ['closed', open?.pr, open?.lastSeenAt])
   assert.equal(cache.readPr('octo-example/other', 106), null)
   assert.equal(cache.readPr(scenario.repo, 9_999), null)
+})
+
+test('opening a cache repairs an unresolved post_marks row whose run already recorded that post with its heads on record, while leaving another source and a post without a head on record unresolved', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'cache.sqlite')
+    const first = openCache({ path, clock: handClock().clock })
+    const landed = first.createRun(newRun(107, { status: 'done' }), (id) => `~/runs/${id}`)
+    first.updateRun(landed.id, { postAttemptedAt: '2026-10-26T14:06:00Z', result: reviewOf(107, shaX, { ...comment, head: shaY } as typeof comment) })
+    const other = first.createRun(newRun(108, { status: 'done' }), (id) => `~/runs/${id}`)
+    first.updateRun(other.id, { postAttemptedAt: '2026-10-26T14:07:00Z', result: reviewOf(108, shaX, { ...comment, head: shaY } as typeof comment) })
+    const unknown = first.createRun(newRun(109, { status: 'done' }), (id) => `~/runs/${id}`)
+    first.updateRun(unknown.id, { postAttemptedAt: '2026-10-26T14:08:00Z', result: reviewOf(109, shaX, comment) })
+    // simulate a stop that left the run's own post_marks row unresolved after the run's posted result was stored
+    first.db.prepare('INSERT OR REPLACE INTO post_marks (repo, number, attempted_at, source, resolved_at) VALUES (?, 107, ?, ?, NULL)').run(scenario.repo, '2026-10-26T14:06:00Z', `run ${landed.id}`)
+    first.db.prepare('INSERT OR REPLACE INTO post_marks (repo, number, attempted_at, source, resolved_at) VALUES (?, 108, ?, ?, NULL)').run(scenario.repo, '2026-10-26T14:07:00Z', 'sweep 9')
+    first.close()
+    const repaired = openCache({ path, clock: handClock().clock })
+    assert.equal(repaired.unresolvedPostMark(scenario.repo, 107), null, 'the run\'s own orphaned mark is resolved')
+    assert.equal(repaired.unresolvedPostMark(scenario.repo, 108), 'sweep 9', 'a mark from another source stays unresolved')
+    assert.equal(repaired.unresolvedPostMark(scenario.repo, 109), `run ${unknown.id}, head not on record`, 'a post without its landing head stays unresolved')
+    assert.deepEqual(headsOf(repaired)[107], [shaX, shaY].sort())
+    const rows = repaired.db.prepare('SELECT * FROM post_marks ORDER BY number').all()
+    repaired.close()
+    const again = openCache({ path, clock: handClock().clock })
+    assert.deepEqual(again.db.prepare('SELECT * FROM post_marks ORDER BY number').all(), rows, 'reopening is idempotent')
+    again.close()
+  } finally {
+    await cleanup()
+  }
 })

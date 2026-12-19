@@ -5,13 +5,13 @@ import { closeSync, constants, openSync, watch as watchDir } from 'node:fs'
 import { chmod, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Cache, KeyWarning, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, SessionStart, Sweep, SweepChanges, SweepRowReport } from './cache.ts'
+import type { Cache, KeyWarning, MarkCleared, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, SessionStart, Sweep, SweepChanges, SweepRowReport } from './cache.ts'
 import { defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, registryRunners, resumeLimitBytes, tildePath } from './config.ts'
 import type { AgentSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
 import { ciStateOf, failingChecksOf, hasStandingChangeRequest, isBotLogin, isMine, markedStack, markedStackMembers, viewerReview } from './derive.ts'
 import type { CiReading } from './derive.ts'
 import type { Stack } from './derive.ts'
-import { fetchViewerLogin, refusedByGitHubWords } from './github.ts'
+import { fetchViewerLogin, refusedByGitHubWords, viewerPosts } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
 import { runnersUnread } from './runners.ts'
 import type { RunnerAvailability } from './runners.ts'
@@ -161,6 +161,8 @@ export type FixResult = {
   newPr?: NewPr | null
   worktree: string | null
   report: string | null
+  // the handoff document the run wrote at its end (section 14 of DESIGN.md, Handoffs), ~/agents/output/HANDOFF-<n>.md; null when it wrote none. A result that lacks it is still read
+  handoff?: string | null
   question: string | null
   error: string | null
 }
@@ -234,6 +236,8 @@ export type UpdateResult = {
   pushed: UpdatePushed | null
   notPushedReason: NotUpdatedReason | null
   worktree: string | null
+  // the handoff document the run wrote at its end, as fix-result@1's; a result that lacks it is still read
+  handoff?: string | null
   question: string | null
   error: string | null
 }
@@ -402,6 +406,11 @@ const checkNewPr = (newPr: unknown): void => {
   'newPr must be null or { branch, base, opened: null or { number, url } } with an absolute http or https url')
 }
 
+// the handoff a fix or an update names is optional, so a result written before the field existed is still read
+const checkHandoff = (value: Record<string, unknown>): void => {
+  check(!('handoff' in value) || value.handoff === null || (typeof value.handoff === 'string' && value.handoff !== ''), 'handoff must be a path or null')
+}
+
 const checkFix = (value: Record<string, unknown>): void => {
   for (const field of fixFields) check(field in value, `${field} is missing`)
   check(value.command === 'fix-pr', 'command must be fix-pr')
@@ -426,6 +435,7 @@ const checkFix = (value: Record<string, unknown>): void => {
   check(value.pushed === null || value.notPushedReason === null, 'notPushedReason must be null when pushed')
   check(isStringOrNull(value.worktree), 'worktree must be a path or null')
   check(isStringOrNull(value.report), 'report must be a path or null')
+  checkHandoff(value)
 }
 
 const checkFixCiFailure = (failure: unknown, index: number): void => {
@@ -490,6 +500,7 @@ const checkUpdate = (value: Record<string, unknown>): void => {
   check(oneOfOrNull(value.notPushedReason, notUpdatedReasons), 'notPushedReason must be upToDate, awaitingAnswer, checksFailed, checksNotRun, pushFailed or null')
   check(value.pushed === null || value.notPushedReason === null, 'notPushedReason must be null when pushed')
   check(isStringOrNull(value.worktree), 'worktree must be a path or null')
+  checkHandoff(value)
 }
 
 const checkRelevancy = (value: Record<string, unknown>): void => {
@@ -547,6 +558,8 @@ export const relevancyMismatch = (result: RelevancyResult): string | null => {
 export const updateMismatch = (result: UpdateResult): string | null => {
   const target = result.target
   if (target !== null && target.branch === target.base) return `the PR's branch ${target.branch} is the primary branch it updates from`
+  const handoff = handoffMismatch(result)
+  if (handoff !== null) return handoff
   const pushed = result.pushed
   if (pushed !== null) {
     if (pushed.branch !== target?.branch) return `pushed.branch ${pushed.branch} is not the target branch ${target?.branch ?? '(none)'}`
@@ -563,6 +576,17 @@ const fixReportFile = (result: FixResult): string | null => result.target === nu
 
 const baseName = (path: string): string => path.split('/').at(-1) ?? ''
 
+// the file name a handoff must have: HANDOFF-<the PR's number>.md, so a run can never name another PR's handoff, or a report, as its own
+export const handoffFileOf = (pr: number): string => `HANDOFF-${pr}.md`
+
+// a handoff named by a result whose target cannot own it; null when it has none or the name fits
+const handoffMismatch = (result: FixResult | UpdateResult): string | null => {
+  const handoff = result.handoff ?? null
+  if (handoff === null) return null
+  const file = result.target === null ? null : handoffFileOf(result.target.pr)
+  return file !== null && baseName(handoff) === file ? null : `handoff ${handoff} is not ${file ?? 'HANDOFF-<n>.md'} for the run's target`
+}
+
 // a well-formed fix result whose fields contradict each other: the run fails, keeping the result
 // for the drawer. Null when they agree
 export const fixMismatch = (result: FixResult): string | null => {
@@ -570,6 +594,8 @@ export const fixMismatch = (result: FixResult): string | null => {
   if (result.report !== null && (file === null || baseName(result.report) !== file)) {
     return `report ${result.report} is not ${file ?? 'FIX-<n>.md'} for the run's target`
   }
+  const handoff = handoffMismatch(result)
+  if (handoff !== null) return handoff
   const newPr = result.newPr ?? null
   // a Resolve P3s session pushes its new branch, never the PR's own, and opens its PR only after that push lands
   if (newPr !== null) {
@@ -1731,6 +1757,10 @@ export type AgentCell = {
   postOffer: PostOffer | null
   // the post button's offer for the stored report of an auto-review run that ran with --no-post, or that posted nothing because CI had not finished or the head moved; null for anything else (section 10, Posting)
   storedOffer: StoredOffer | null
+  // Clear mark's offer for the run whose post from Pit View ended with an unknown outcome, when that run is the one the drawer's offers are about (section 8, Launching runs, Clearing the mark); null for anything else
+  clearMark: ClearMarkOffer | null
+  // how the mark of the run on show was last cleared, by hand or by a refresh, for the drawer's one line about it; null while none was
+  markCleared: MarkCleared | null
   // set while the run on show is a stack review started from another PR: that PR's number, and the status of this PR's own latest run behind it, null with none. Null on the PR it started from, and on every other cell
   stackRun: { from: number, ownStatus: RunStatus | null } | null
 }
@@ -2150,6 +2180,64 @@ export const currentOffers = (pr: RawOpenPr, config: Config, ownRun: Run | undef
   }
 }
 
+// a post from Pit View that was begun on this run and is not on record: its outcome is unknown, so it may have landed (section 8, Launching runs, Blocked post, One post per PR and head)
+export const unknownMark = (run: Pick<Run, 'postAttemptedAt' | 'result'>): boolean =>
+  run.postAttemptedAt !== null && run.result?.schema === 'pit-crew/review-result@1' && run.result.posted === null
+
+// the run whose mark of unknown outcome Clear mark may clear (section 8, Launching runs, Clearing the mark): the run the drawer's offers are about, which is the PR's latest run unless a newer stack run covers it, or the earlier run whose stored report the latest has fallen back to, chosen as fallbackStoredOffer chooses it. Any other run is superseded, and its mark is not the owner's to clear from the drawer. Undefined when that run has no such mark
+export const markRunOf = (ownRun: Run | undefined, cover: Run | undefined, history: readonly Run[] = []): Run | undefined => {
+  const { run, covered } = cellRunOf(ownRun, cover)
+  if (run === undefined) return undefined
+  if (unknownMark(run)) return run
+  if (covered || ['queued', 'running', 'needsInput'].includes(run.status) || hasOwnResult(run)) return undefined
+  const earlier = history.find((entry) => entry.id < run.id && hasOwnResult(entry))
+  return earlier !== undefined && unknownMark(earlier) ? earlier : undefined
+}
+
+// what Clear mark's confirmation shows and its request carries back: the run, the form its post was begun as (null for a post begun before the form was recorded), when it was begun, and the repository and login in effect
+export type ClearMarkOffer = { runId: number, form: PostForm | null, attemptedAt: string, repo: string, viewer: string }
+
+export const clearMarkOffer = (config: Pick<Config, 'repo' | 'viewer'>, ownRun: Run | undefined, cover: Run | undefined, history: readonly Run[] = []): ClearMarkOffer | null => {
+  const run = markRunOf(ownRun, cover, history)
+  if (run === undefined || run.postAttemptedAt === null || run.repo !== config.repo) return null
+  return { runId: run.id, form: run.postForm, attemptedAt: run.postAttemptedAt, repo: config.repo, viewer: config.viewer }
+}
+
+// how long after a post from Pit View was begun a refresh must wait before it reads the absence of that post on GitHub as the post not having landed: a review GitHub has not listed yet would otherwise be missed and the report posted twice (section 8, Launching runs, Clearing the mark). A post that is found needs no wait
+export const unknownMarkSettleMs = 2 * 60_000
+
+// what a refresh's read of a PR says of a run's post of unknown outcome (section 8, Launching runs, Clearing the mark): found when the read is complete and shows a post by the viewer at or after the time the post was begun in the form it was begun as (a review whose state is that form, or for a comment a plain comment or a review that commented), which is then recorded as that post; none when the read is complete, shows no post by the viewer at or after that time, and the read began once the settle time had passed since then (readStartedMs is when the read of GitHub began, never when its answer was handled, so a slow read that began earlier cannot pass for a later one); null, which changes nothing, for anything else: no such mark, no viewer, a read paginated past what was read, the settle time not yet passed, or a post by the viewer since then that cannot be matched (a dismissed review, whose form GitHub no longer says, or any post when the form was not recorded)
+// alsoAt is the commit a found review is on when it is not the head recorded with the post, which goes on record beside it
+export type MarkReading = { kind: 'found', posted: Posted & { head: string }, alsoAt?: string } | { kind: 'none' }
+
+export const markReading = (run: Run, pr: RawOpenPr, viewer: string, readStartedMs: number): MarkReading | null => {
+  if (!unknownMark(run) || viewer === '' || run.number !== pr.number) return null
+  const attempted = Date.parse(run.postAttemptedAt ?? '')
+  if (Number.isNaN(attempted)) return null
+  if (pr.submittedReviews === undefined || pr.comments === undefined) return null
+  const read = viewerPosts(pr, viewer)
+  if (!read.reviewsComplete || !read.commentsComplete) return null
+  // GitHub gives a post's time to the second, while the time the post was begun may carry milliseconds, so the comparison is made from the start of that second: a post made in the same second as the attempt is never read as made before it
+  const attemptedSecond = Math.floor(attempted / 1000) * 1000
+  const since = read.posts.filter((post) => Date.parse(post.at) >= attemptedSecond)
+  const form = run.postForm
+  const match = form === null ? undefined : since.find((post) => post.form === form)
+  if (form !== null && match !== undefined) {
+    // recorded as a post from Pit View records it: at the head the server read just before the write, which is what that post is on record at. A comment's commit is the one its report names, never the head it went onto, so it is not taken for one; a review's commit is where GitHub put it, so it goes on record beside that head, and stands in for it on a review begun before post_head was recorded. A comment begun before that head was recorded cannot be recorded this way, and stays as it is
+    const head = run.postHead !== null && isFullSha(run.postHead)
+      ? run.postHead
+      : match.kind === 'review' && match.commit !== null && isFullSha(match.commit)
+        ? match.commit
+        : null
+    if (head === null) return null
+    const reviewAt = match.kind === 'review' && match.commit !== null && isFullSha(match.commit) && match.commit !== head.toLowerCase() ? match.commit : undefined
+    return { kind: 'found', posted: { form, url: match.url ?? pr.url, head: head.toLowerCase() }, ...(reviewAt === undefined ? {} : { alsoAt: reviewAt }) }
+  }
+  // a post whose form cannot be told from the one begun (a dismissed review, whose original state GitHub no longer says, or any post when the form was not recorded) stays conservative and changes nothing; a post of another definite form is not the post begun
+  if (since.some((post) => form === null || post.form === 'dismissed')) return null
+  return readStartedMs - attempted >= unknownMarkSettleMs ? { kind: 'none' } : null
+}
+
 export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: ReportInfo | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing, available: RunnerAvailability = runnersUnread): AgentCell => {
   const mine = isMine(pr, config)
   const plan = defaultRun(pr, config)
@@ -2164,7 +2252,7 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
     state: 'idle', label: plan.label, action, models: modelLabels(config.agent), starts: startOptions(pr, config, stack, ownInFlight, queueing, ownRun === undefined || history.some((entry) => entry.id === ownRun.id) ? history : [ownRun, ...history], queuedAuto, hermes, missing, available), lastReviewAt,
     runId: null, runner: null, command: null, args: null, status: null, startedAt: null, lastStepAt: null, step: null,
     steps: emptySteps(), tandem: false, commit: null,
-    finishedAt: null, text: null, result: null, question: null, note: null, jumped: false, resolvedByHand: false, firstNote: null, resume: null, costUsd: null, extraInstructions: null, recorded: null, sessionStart: null, origin: null, queuedAt: null, posted: null, postOffer: null, storedOffer: null, stackRun: null,
+    finishedAt: null, text: null, result: null, question: null, note: null, jumped: false, resolvedByHand: false, firstNote: null, resume: null, costUsd: null, extraInstructions: null, recorded: null, sessionStart: null, origin: null, queuedAt: null, posted: null, postOffer: null, storedOffer: null, clearMark: null, markCleared: null, stackRun: null,
     ...updateRefusalOf(missing),
   }
   const { run, covered } = cellRunOf(ownRun, cover)
@@ -2215,6 +2303,8 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
     posted: ended === null ? null : posted(withPostFate(run).result),
     postOffer: offers.postOffer,
     storedOffer: offers.storedOffer,
+    clearMark: clearMarkOffer(config, ownRun, cover, history),
+    markCleared: run.markCleared,
   }
 }
 
@@ -3391,6 +3481,9 @@ class Moving<V> extends Map<number, V> {
   }
 }
 
+// the result of reserving a target on the launcher's one-run-per-PR guard for work outside the runs table
+export type HoldResult = { ok: true, release: () => void } | { ok: false, reason: string }
+
 export type Launcher<T extends Session = Run> = {
   // identity, clone and one-per-PR checks, then the run directory, request.json and the spawn
   start: (request: StartRequest) => Promise<T>
@@ -3398,8 +3491,10 @@ export type Launcher<T extends Session = Run> = {
   stop: (id: number) => T
   // the owner's re-read of a failed or waiting run's folder (section 8, Re-reading a result): the new result.json replaces the recorded outcome when it passes every guard, and a refusal changes nothing
   reread: (id: number) => Promise<T>
-  // marks a run as having begun its post, or takes the mark off
-  markPost: (id: number, posting: boolean) => void
+  // marks a run as having begun its post, in the form it is posted as, or takes the mark off
+  markPost: (id: number, posting: boolean, form?: PostForm, head?: string) => void
+  // takes a post of unknown outcome's mark off the run and the PR in one transaction (section 8, Launching runs, Clearing the mark): by the owner's Clear mark, or by a refresh that found no post on GitHub once the settle time had passed; or, given the post a refresh found and the heads it is about, records it as Post it records a post and resolves the PR's mark together. Either way the run keeps how and when, for the drawer's line about it
+  clearMark: (id: number, by: MarkCleared['by'], posted?: Posted, heads?: readonly string[]) => T
   // records the post Post it, the post button, or Pit View's own post of a review in tandem's checked report made; a sweep has none. ci, when given, is the PR's CI as that post read it
   recordPost: (id: number, posted: Posted, ci?: CiReading) => T
   // records why Pit View's own post of a review in tandem's checked report posted nothing, with the note its post step shows
@@ -3431,8 +3526,10 @@ export type Launcher<T extends Session = Run> = {
   annotate: (id: number, changes: Pick<RunChanges, 'worktree' | 'note'>) => T
   // records a resume command that names the clone in place of the worktree (section 10, Removal)
   resumeInClone: (id: number) => Promise<T>
-  // whether a start of this target would be refused as busy, a start in progress included
+  // whether a start of this target would be refused as busy, a start in progress or an external hold included
   busy: (target: { repo: string, number?: number }) => boolean
+  // reserves a target against the one-run-per-PR guard for work outside the runs table (such as Write handoff's fork); refuses when a run, a start in progress, or another hold already owns the target, and answers a single-use release otherwise
+  hold: (target: { repo: string, number?: number }, reason: string) => HoldResult
 }
 
 // what the scheduler records on a row it queues
@@ -3541,7 +3638,7 @@ export type SessionStore<T extends Session> = {
   inFlight: (request: { repo: string, number?: number }) => boolean
   // the auto-review row that is the only thing in flight for this target and still waits in the scheduler's queue, which a start by hand takes the place of; null when there is none, and always for a sweep
   replaceable: (request: { repo: string, number?: number }) => T | null
-  busyText: (request: StartRequest) => string
+  busyText: (request: { repo: string, number?: number }) => string
   // the schema result.json must carry, when the kind of launch fixes it
   schema: SweepResult['schema'] | null
   // whether the cap on concurrent reviews covers a launch of this command, so it stands in the line
@@ -3718,6 +3815,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   const launching = new Map<number, boolean>()
   // starts between their checks and their row
   const starting = new Set<string>()
+  // work outside the runs table (such as Write handoff's fork) holding a target under the one-run-per-PR guard, so neither starts concurrently with the other
+  const holds = new Map<string, { token: symbol, reason: string }>()
+  const heldReason = (target: { repo: string, number?: number }): string | null => holds.get(store.key(target))?.reason ?? null
   // why a run of this request may not be admitted now, or null: a post is in flight for its PR, or for a PR the stack run it asks for covers. Only runs are held; the post is the viewer's explicit write of a finished report, and a newer run would supersede that report between the last check and the write
   const postHeld = (request: StartRequest): string | null => {
     const posts = options.posts
@@ -4478,8 +4578,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
 
   const newRow = (request: StartRequest, config: Config, cwd: string, status: 'running' | 'queued', scheduled: ScheduledFields | null = null, jumped = false): T => {
-    // every new row is made here, so a start that passed its first test before a post began is refused where it would make its row
-    const held = postHeld(request)
+    // every new row is made here, so a start that passed its first test before a post or external hold began is refused where it would make its row
+    const held = postHeld(request) ?? heldReason(request)
     if (held !== null) throw new LaunchError('busy', held)
     const runner = request.runner ?? config.agent.runner
     const sessionId = runner === 'claude' ? options.newSessionId() : null
@@ -4996,7 +5096,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (starting.has(key) || (store.inFlight(request) && store.replaceable(request) === null)) {
       throw new LaunchError('busy', store.busyText(request))
     }
-    const held = postHeld(request)
+    const held = postHeld(request) ?? heldReason(request)
     if (held !== null) throw new LaunchError('busy', held)
     starting.add(key)
     // reviews and sweeps stand in the one line; a fix or update session waits for nothing
@@ -5325,24 +5425,48 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
 
   // Post it's mark (section 8, Launching runs, Blocked post): on the record before gh runs, and off it only when GitHub refused the post. Nothing is announced: the row changes when the post is recorded or when the refresh after a failure arrives
-  const markPost = (id: number, posting: boolean): void => {
-    store.update(id, { postAttemptedAt: posting ? now() : null })
+  const markPost = (id: number, posting: boolean, form?: PostForm, head?: string): void => {
+    store.update(id, posting ? { postAttemptedAt: now(), postForm: form ?? null, postHead: head ?? null, markCleared: null } : { postAttemptedAt: null, postForm: null, postHead: null })
+  }
+
+  // the changes that record a post on a run's result and its step bar
+  const postedChanges = (run: T, posted: Posted, at: string, ci?: CiReading): RunChanges => {
+    const result = run.result
+    if (store.schema !== null || result?.schema !== 'pit-crew/review-result@1') throw new LaunchError('notRunning', `${noun} ${run.id} has no review to record a post on`)
+    return {
+      result: { ...result, ...(ci === undefined ? {} : { ci }), posted, notPostedReason: null },
+      steps: foldSteps(stepsOf(run), [{ at, step: 'post', state: 'done', note: 'posted from Pit View' }]),
+      lastStepAt: at,
+      step: 'post',
+      stepState: 'done',
+    }
+  }
+
+  const clearMark = (id: number, by: MarkCleared['by'], posted?: Posted, heads: readonly string[] = []): T => {
+    const run = store.get(id)
+    if (run === null) throw new LaunchError('unknownRun', `${noun} ${id} does not exist`)
+    const at = now()
+    const markCleared: MarkCleared = { by, at }
+    const updated = options.cache.atomically(() => {
+      const next = store.update(id, posted === undefined ? { postAttemptedAt: null, postForm: null, postHead: null, markCleared } : { ...postedChanges(run, posted, at), markCleared })
+      if (store.schema === null) {
+        const target = next as unknown as Run
+        const source = `run ${id}`
+        if (posted === undefined) options.cache.clearPostMark(target.repo, target.number, source)
+        else options.cache.resolvePostMark(target.repo, target.number, heads, source)
+      }
+      return next
+    })
+    log(`${noun} ${id}: ${posted === undefined ? `mark of a post of unknown outcome cleared (${by === 'hand' ? 'by hand' : 'a refresh found no post on GitHub'})` : `a refresh found its post on GitHub (${posted.form}) and recorded it`}`)
+    changed(updated)
+    return updated
   }
 
   // the post Post it made for a blocked run (section 8, Launching runs, Blocked post), or the one Pit View made of a review in tandem's checked report: the run now reads as posted, and its step bar with it. Its folder is left as the worker wrote it, and a done run is never read from it again
   const recordPost = (id: number, posted: Posted, ci?: CiReading): T => {
     const run = store.get(id)
     if (run === null) throw new LaunchError('unknownRun', `${noun} ${id} does not exist`)
-    const result = run.result
-    if (store.schema !== null || result?.schema !== 'pit-crew/review-result@1') throw new LaunchError('notRunning', `${noun} ${id} has no review to record a post on`)
-    const at = now()
-    const updated = store.update(id, {
-      result: { ...result, ...(ci === undefined ? {} : { ci }), posted, notPostedReason: null },
-      steps: foldSteps(stepsOf(run), [{ at, step: 'post', state: 'done', note: 'posted from Pit View' }]),
-      lastStepAt: at,
-      step: 'post',
-      stepState: 'done',
-    })
+    const updated = store.update(id, postedChanges(run, posted, now(), ci))
     log(`${noun} ${id}: post recorded (${posted.form})`)
     changed(updated)
     return updated
@@ -5446,8 +5570,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (queued === null || queued.status !== 'queued') return queued
     const key = store.key(request)
     if (starting.has(key)) return queued
-    // the row waits, unchanged, for a later pass: the post in flight is the viewer's, and settles by itself
-    if (postHeld(request) !== null) return queued
+    // the row waits, unchanged, for a later pass: the post or external hold in flight settles by itself
+    if (postHeld(request) !== null || heldReason(request) !== null) return queued
     starting.add(key)
     const turn = line.takeTurn()
     try {
@@ -5489,7 +5613,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const fresh = store.get(id)
       if (fresh === null || fresh.status !== 'queued') return fresh
       line.admit()
-      if (waited || line.waits('review', current) || unbound(request.repo, config.viewer, current) !== null || postHeld(request) !== null) return fresh
+      if (waited || line.waits('review', current) || unbound(request.repo, config.viewer, current) !== null || postHeld(request) !== null || heldReason(request) !== null) return fresh
       const attempt = line.reserve('review')
       line.opened(1)
       turn.decided()
@@ -5569,7 +5693,23 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return updated
   }
 
-  const busy = (target: { repo: string, number?: number }): boolean => starting.has(store.key(target)) || store.inFlight(target)
+  const busy = (target: { repo: string, number?: number }): boolean => starting.has(store.key(target)) || store.inFlight(target) || holds.has(store.key(target))
 
-  return { start, stop, reread, markPost, recordPost, recordNotPosted, markRowPost, recordRowPost, recover, drain: line.admit, check: checkAll, settled, queueing: line.queueing, flushed: line.flushed, close, queueScheduled, startScheduled, skipQueued, annotate, resumeInClone, busy }
+  const hold = (target: { repo: string, number?: number }, reason: string): HoldResult => {
+    const key = store.key(target)
+    const existing = holds.get(key)
+    if (existing !== undefined) return { ok: false, reason: existing.reason }
+    if (starting.has(key) || store.inFlight(target)) return { ok: false, reason: store.busyText(target) }
+    const token = Symbol(key)
+    holds.set(key, { token, reason })
+    return {
+      ok: true,
+      release: () => {
+        if (holds.get(key)?.token !== token) return
+        holds.delete(key)
+      },
+    }
+  }
+
+  return { start, stop, reread, markPost, clearMark, recordPost, recordNotPosted, markRowPost, recordRowPost, recover, drain: line.admit, check: checkAll, settled, queueing: line.queueing, flushed: line.flushed, close, queueScheduled, startScheduled, skipQueued, annotate, resumeInClone, busy, hold }
 }

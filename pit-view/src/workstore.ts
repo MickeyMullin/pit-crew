@@ -38,6 +38,19 @@ export const migrationList: readonly Migration[] = [
   },
   // version 6 (work items, section 13 of DESIGN.md): what a linked PR last was, which outlives the cache's closed window so a merged PR still reads as merged, who made each link, and the Dispatch project and address each work item was read from
   { from: 5, to: 6, sql: 'CREATE TABLE pr_states (repo TEXT NOT NULL, number INTEGER NOT NULL, title TEXT, url TEXT, head_ref TEXT, state TEXT, seen_at TEXT, PRIMARY KEY (repo, number)); ALTER TABLE links ADD COLUMN actor TEXT; ALTER TABLE work_items ADD COLUMN project TEXT; ALTER TABLE work_items ADD COLUMN dispatch_url TEXT' },
+  // version 7 (handoffs, section 14 of DESIGN.md, Handoffs): the run a handoff came from, so a run's end stores it once, the command that wrote it, the file it was copied from, who asked for a written or generated one, and the PR's handoffs read newest first
+  {
+    from: 6,
+    to: 7,
+    sql: [
+      'ALTER TABLE handoffs ADD COLUMN run_id INTEGER',
+      'ALTER TABLE handoffs ADD COLUMN command TEXT',
+      'ALTER TABLE handoffs ADD COLUMN source_path TEXT',
+      'ALTER TABLE handoffs ADD COLUMN actor TEXT',
+      'CREATE UNIQUE INDEX handoffs_run ON handoffs (run_id)',
+      'CREATE INDEX handoffs_pr ON handoffs (repo, pr_number, id)',
+    ].join('; '),
+  },
 ]
 
 export const schemaVersion = 1 + migrationList.length

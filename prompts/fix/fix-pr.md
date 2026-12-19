@@ -284,8 +284,15 @@ git worktree remove {{HOME}}/agents/worktrees/<repo>-fix-<number>-<timestamp>
 
 - If that refuses because the worktree holds changes, do **not** pass `--force`. Say the worktree was left in place, give its path, and say what is in it. The commits are pushed before this point, so a refusal here means something unexpected is on disk, and deleting it would destroy the only copy.
 - **Never remove a worktree that holds commits that were not pushed**: at a stop under "Pushing", or after a refused push. Removing a clean detached worktree succeeds, and leaves those commits reachable from nothing. Name it in the report and in chat instead. If the owner later answers to discard the commits, remove it then, still without `--force`.
-- With `--emit-json`, write `<run-dir>/result.json` after this cleanup, as the run's last act, under the `pit-crew/fix-result@1` schema in `emit-json.md`. Your closing chat message may follow it; nothing else may.
+- With `--emit-json`, write `<run-dir>/result.json` after this cleanup and after the handoff document below, as the run's last act, under the `pit-crew/fix-result@1` schema in `emit-json.md`. Your closing chat message may follow it; nothing else may.
 - There is no automatic re-review. This command never reviews its own fixes and never starts a review; the checks are its verification. A review of the result is a separate `review-pr` run, if the owner wants one.
+
+Handoff document:
+
+- **Every run that read the PR's head ends by writing the handoff document**, wherever it ends: after a push, with nothing to fix, at a stop to ask, and at a failure after the head was read. Follow `{{HOME}}/agents/prompts/handoff/handoff-document.md`, with `Written by: fix-pr`. With `--emit-json=<run-dir>`, write it to `<run-dir>/HANDOFF-<number>.md`, this run's own file, immediately before `result.json`; without it, write it to `{{HOME}}/agents/output/HANDOFF-<number>.md` immediately before the closing message. At a stop to ask, the question goes first under "Open questions", and nothing about the stop changes: no worktree, commit, or push is made to write it. A run that stopped before reading the head writes none.
+- A session that continues after the owner answers a stop writes it again at its new end, replacing the first.
+- With `--emit-json`, `result.json`'s `handoff` names it as `<run-dir>/HANDOFF-<number>.md`, or is null when none was written.
+- It is not the ready-to-paste prompt below: a stop that offers a separate session gives both.
 
 Handing off:
 

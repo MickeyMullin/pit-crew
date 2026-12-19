@@ -31,7 +31,7 @@ import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
 import { closedSearchLimited, commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError } from './github.ts'
-import type { RawClosedPr, Runner } from './github.ts'
+import type { RawClosedPr, RawOpenPr, Runner } from './github.ts'
 import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
 import { createDispatchClient, fileDispatchToken, followDispatch } from './dispatch.ts'
 import type { Fetch, SocketFactory } from './dispatch.ts'
@@ -68,6 +68,10 @@ import { importInbox, inboxDir } from './inbox.ts'
 import { openIntake } from './intake.ts'
 import type { Intake } from './intake.ts'
 import { intakeHandlers } from './intakeroutes.ts'
+import { openHandoffStore, readPlainFile } from './handoffs.ts'
+import type { HandoffStore } from './handoffs.ts'
+import { handoffHandlers } from './handoffroutes.ts'
+import { createWriter, sessionPresent } from './handoffwrite.ts'
 import { decisionHandlers, decisionSettingsOf, openRouterKeyReader, storeDecider } from './decisionlog.ts'
 import { haikuCheck } from './decisioncheck.ts'
 import { openWorkStore } from './workstore.ts'
@@ -196,6 +200,8 @@ export type PitServer = {
   work: Work | null
   // the intake over work.sqlite (section 16 of DESIGN.md); null when the work store could not be opened, which the server logs and its intake routes answer with 503
   intake: Intake | null
+  // the handoffs over work.sqlite (section 14 of DESIGN.md, Handoffs); null when the work store could not be opened
+  handoffs: HandoffStore | null
   // the token this start injected into its pages
   token: string
   // the usage meters (section 18 of DESIGN.md); null when the work store could not be opened
@@ -393,6 +399,7 @@ const reportStatus: Readonly<Record<ReportReadErrorCode, number>> = {
   badName: 400,
   notFound: 404,
   tooLarge: 413,
+  changed: 409,
 }
 
 // the kinds GET /api/prs/{number}/reports/latest may be asked for; without one it answers a review or a self-review, never a fix report
@@ -542,11 +549,14 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let workStore: WorkStore | null = null
   let workProblem: string | null = null
   let intake: Intake | null = null
+  // the handoffs (section 14 of DESIGN.md, Handoffs), on the same store
+  let handoffs: HandoffStore | null = null
   let usage: UsageMonitor | null = null
   let usageOff = ''
   try {
     workStore = openWorkStore({ stateDir: options.stateDir })
     intake = openIntake({ db: workStore.db, clock })
+    handoffs = openHandoffStore({ db: workStore.db, stateDir: options.stateDir, home, clock, log })
   } catch (error) {
     const reason = messageOf(error)
     workProblem = `the work store cannot be opened: ${reason}`
@@ -663,6 +673,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let schedulerRef: Scheduler | null = null
   // Pit View's own post of a review in tandem's checked report (postChecked in src/actions.ts), set once the actions exist: a run that settles before then, in recovery, is posted from the first refresh after them
   let postChecked: ((id: number) => Promise<unknown>) | null = null
+  // the marks of posts of unknown outcome a refresh settles (settleMarks in src/actions.ts), set once the actions exist
+  let settleMarks: ((repo: string, prs: readonly RawOpenPr[], readStartedMs: number) => void) | null = null
   // the runs whose settle is storing their report and then posting it: the cycle's retry leaves them to it, so their stored report exists before any post is recorded on it
   const settling = new Set<number>()
   // every run of the repository whose checked report still waits for that post, posted now, unawaited: the runs recovery settled, and any whose post never started because the server stopped first. Older runs are tried too, so one a newer run has superseded meanwhile is recorded as not posted rather than left waiting
@@ -713,6 +725,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       // Dispatch is read again and the linked PRs follow the cycle; a failure is recorded on the work items and never reaches the cycle
       void work?.refresh()
     },
+    // a refresh of a PR's line or of the page data has read the PRs from GitHub: the posts of unknown outcome it can see the answer to are settled (section 8 of DESIGN.md, Launching runs, Clearing the mark)
+    afterRead: (repo, prs, readStartedMs) => settleMarks?.(repo, prs, readStartedMs),
   })
 
   // an Update session's PR is read again once the session settles, and its row arrives as a patch
@@ -789,6 +803,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       settling.add(run.id)
       try {
         await reports.ingestRun(run, reportContext(run.repo))
+        // a Fix or Update session's handoff, stored at the head it was written at; a failure is logged and settles the run all the same
+        await handoffs?.ingestRun(run).catch((error: unknown) => log(`run ${run.id}: its handoff could not be stored: ${messageOf(error)}`))
         // a review in tandem whose conductor handed its checked report on is posted by Pit View itself, now that its report is stored
         if (postChecked !== null && effective().viewer !== '' && awaitsCheckedPost(run)) await postChecked(run.id)
       } finally {
@@ -800,6 +816,24 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     pollMs: options.launch.pollMs,
     watchedPollMs: options.launch.watchedPollMs,
     stopGraceMs: options.launch.stopGraceMs,
+  })
+  // Write handoff's forks (src/handoffwrite.ts): spawned as a run's child is, with the same few variables, and the document they write stored as a session's handoff
+  const handoffWriter = createWriter({
+    spawn: options.launch.spawn,
+    kill: options.launch.kill,
+    timers,
+    clock,
+    home,
+    stateDir: options.stateDir,
+    env: childEnv(options.launch.env, home, 'write-handoff'),
+    log,
+    newSessionId: options.launch.newSessionId,
+    hold: (repo, number, reason) => launcher.hold({ repo, number }, reason),
+    readDocument: (path) => readPlainFile(path),
+    store: async (input) => {
+      if (handoffs === null) throw new Error('the work store is not open')
+      return handoffs.add({ ...input, kind: 'session', command: 'write-handoff', actor: 'page' })
+    },
   })
   // the answer the rows are derived from carries the count in flight too, which the jump's confirmation names
   queueing = () => ({ ...launcher.queueing(), running: line.inFlight().length })
@@ -1186,7 +1220,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     tempFolder: tmpdir(),
     tandemFacts: (run) => reports.runGateFacts(run),
     checkedCopy: (run) => readCheckedCopy(systemTandemFs, resolve(expandHome(run.dir, home))),
-    markPost: (id, posting) => launcher.markPost(id, posting),
+    markPost: (id, posting, form, head) => launcher.markPost(id, posting, form, head),
     recordPost: (id, posted, ci) => {
       const run = launcher.recordPost(id, posted, ci)
       recordStoredPost(() => reports.recordRunPost(id, posted))
@@ -1195,6 +1229,12 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     recordNotPosted: (id, reason, note, ci) => {
       launcher.recordNotPosted(id, reason, note, ci)
       recordStoredPost(() => reports.recordRunNotPosted(id, reason))
+    },
+    // a post a refresh found on GitHub is recorded on the stored report as a post from Pit View is
+    clearRunMark: (id, by, posted, heads) => {
+      const run = launcher.clearMark(id, by, posted, heads)
+      if (posted !== undefined) recordStoredPost(() => reports.recordRunPost(id, posted))
+      return runView(run)
     },
     // the mark goes into memory too, unannounced as a run's is, so the sweep's next view shows a post that may have landed
     markSweepPost: (id, number, posting) => {
@@ -1211,6 +1251,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     log,
   })
   postChecked = (id) => actions.postChecked(id)
+  settleMarks = (repo, prs, readStartedMs) => actions.settleMarks(repo, prs, readStartedMs)
 
   // a direct action on the viewer's own PR (section 9 of DESIGN.md); answers once gh has finished, while the PR's refresh runs on and its row arrives as a patch
   const prAction = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
@@ -1421,6 +1462,18 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     } catch (error) {
       if (!(error instanceof ActionError)) throw error
       json(res, actionStatus[error.code], { error: error.message, ...(error.errorKind === null ? {} : { errorKind: error.errorKind }), ...(error.detail ?? {}) })
+    }
+  }
+
+  // Clear mark (section 8 of DESIGN.md, Launching runs, Clearing the mark): no GitHub write, but it makes a report postable again, so it takes a direct action's Origin and token, and what its confirmation showed comes back whole
+  const clearRunMark = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
+    if (!/^[1-9]\d{0,9}$/.test(raw)) throw new HttpError(400, 'the run id must be a positive integer')
+    const body = await readJson(req)
+    try {
+      json(res, 200, actions.clearMark(Number(raw), body))
+    } catch (error) {
+      if (!(error instanceof ActionError)) throw error
+      json(res, actionStatus[error.code], { error: error.message })
     }
   }
 
@@ -1688,6 +1741,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     runStop: (req, res, _url, match) => stopRun(req, res, match[1] ?? ''),
     runReread: (req, res, _url, match) => rereadRun(req, res, match[1] ?? ''),
     runPost: (req, res, _url, match) => postRun(req, res, match[1] ?? ''),
+    runClearMark: (req, res, _url, match) => clearRunMark(req, res, match[1] ?? ''),
     sweepStart: (req, res) => startSweep(req, res),
     sweepList: (_req, res) => json(res, 200, sweeps.list(effective().repo)),
     sweepStop: (req, res, _url, match) => stopSweep(req, res, match[1] ?? ''),
@@ -1755,11 +1809,51 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       await noBody(req)
       await workAnswer(res, 200, () => requireWork().removeLink(id, linkId, actorName(actor)))
     },
+    workTask: (_req, res, _url, match) => {
+      const id = workId(match[1] ?? '')
+      return workAnswer(res, 200, () => requireWork().task(id))
+    },
+    workChecklist: async (req, res, _url, match, { actor }) => {
+      const id = workId(match[1] ?? '')
+      const item = workId(match[2] ?? '')
+      const body = await readJson(req)
+      await workAnswer(res, 200, () => requireWork().checkItem(id, item, body, actorName(actor)))
+    },
+    // the Work tab and a work item's page are one page, which reads what to show from its address
+    workPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/work.html', signedIn),
+    workItemPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/work.html', signedIn),
     static: (_req, res, url, _match, { signedIn }) => serveStatic(res, url.pathname, signedIn),
     signIn: (req, res) => startSignIn(req, res),
     signInCallback: (req, res, url) => finishSignIn(req, res, url),
     signOut: (req, res) => signOut(req, res),
     ...intakeHandlers({ intake: () => intake, readJson, json }),
+    ...handoffHandlers({
+      store: () => handoffs,
+      writer: handoffWriter,
+      runBusy: (repo, number) => launcher.busy({ repo, number }),
+      repo: () => effective().repo,
+      prHead: (number) => poller.openRows().find((row) => row.number === number)?.headSha ?? cache.readPr(effective().repo, number)?.pr.headRefOid ?? null,
+      sessions: async () => (await sessions.list(effective().repo)).sessions,
+      pack: {
+        db: () => workStore?.db ?? null,
+        gh,
+        task: async (id) => {
+          const settings = effective().work
+          if (settings === undefined) throw new Error('no Dispatch is configured')
+          return createDispatchClient({ baseUrl: settings.dispatchUrl, token: dispatchToken, fetch: (options.dispatch ?? { fetch: noDispatch }).fetch }).getTask(id)
+        },
+        latestReport: (repo, number, kind) => reports.latest(repo, number, [kind]),
+        clock,
+      },
+      fork: () => {
+        const config = effective()
+        return { claudeModel: config.agent.claudeModel, ...(config.agent.codexModel === undefined ? {} : { codexModel: config.agent.codexModel }) }
+      },
+      present: sessionPresent(home),
+      nowMs: () => clock.now(),
+      readJson,
+      json,
+    }),
     ...decisionHandlers({ db: () => workStore?.db ?? null, settings: () => decisionSettingsOf(effective()), decider, check: decisionCheck, readKey, readJson, json }),
   }
   const extraHandlers = new Map((options.extraRoutes ?? []).map((route) => [route.entry.id, route.handle]))
@@ -1822,7 +1916,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // a request through the proxy with no good session: a page goes to sign-in, or says why there is none; anything else is 401
   const signedOut = async (res: ServerResponse, url: URL, method: string): Promise<void> => {
-    const page = method === 'GET' && !url.pathname.startsWith('/api/') && (url.pathname.endsWith('/') || url.pathname.endsWith('.html'))
+    const page = method === 'GET' && !url.pathname.startsWith('/api/') && (url.pathname.endsWith('/') || url.pathname.endsWith('.html') || table.some((entry) => (entry.id === 'workPage' || entry.id === 'workItemPage') && entry.pattern.test(url.pathname)))
     const now = await signIn.state()
     if (page && !now.open) return authPage(res, 503, 'Sign-in is not available', `Pit View is closed on this host until sign-in is set up: ${now.reason}.`, { signInLink: false })
     if (page) {
@@ -1910,7 +2004,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     workStore?.close()
   }
 
-  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, work, intake, token, usage, close }
+  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, work, intake, handoffs, token, usage, close }
 }
 
 export type Runtime = { instance: string, port: number, configPath: string, cachePath: string, stateDir: string }

@@ -517,7 +517,7 @@ test('the drawer\'s Fix CI finished block shows the failing checks, what was fix
     const drawer = createDrawer({
       root: root as unknown as HTMLElement, token: 'token-1', nowMs: () => Date.parse('2026-10-28T15:00:00Z'),
       rowOf: (number) => number === 101 ? row : undefined, repo: () => 'octo-example/orbit', viewer: () => 'vera-quill', say: () => undefined,
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
     })
     drawer.open(101, { key: 'agent:101', number: 101 }, 'default')
     for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setImmediate(resolve))

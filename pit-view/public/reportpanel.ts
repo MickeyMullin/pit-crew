@@ -10,7 +10,11 @@ import { getJson } from './runapi.ts'
 import { modeButtons, reportDocument, reportError, reportSandbox, reportSub, themeSources } from './reportview.ts'
 import type { ReportMode, ReportTheme } from './reportview.ts'
 
-export type ReportData = { name: string, modifiedAt: string, html: string, raw: string }
+// a handoff (GET /api/handoffs/<id>) is shown the same way, with its note when it was written at an older head than the PR's now
+export type ReportData = { name: string, modifiedAt: string, html: string, raw: string, note?: string | null }
+
+// what the panel shows: a report by its file name, or a handoff by its id
+type Source = { kind: 'report', name: string } | { kind: 'handoff', id: number }
 
 type Load = { state: 'idle' } | { state: 'loading' } | { state: 'error', message: string } | { state: 'ready', report: ReportData }
 
@@ -25,6 +29,8 @@ export type ReportPanelOptions = {
 
 export type ReportPanel = {
   open: (name: string, returnKey: string | null) => void
+  // a stored handoff, rendered as a report is (section 14 of DESIGN.md, Handoffs)
+  openHandoff: (id: number, title: string, returnKey: string | null) => void
   close: () => void
   isOpen: () => boolean
   // ages move with the clock
@@ -54,6 +60,7 @@ export const createReportPanel = (options: ReportPanelOptions): ReportPanel => {
   // kept in memory only: a reload starts on Rendered
   let mode: ReportMode = 'rendered'
   let name: string | null = null
+  let source: Source | null = null
   let returnKey: string | null = null
   let load: Load = { state: 'idle' }
   let request = 0
@@ -108,20 +115,23 @@ export const createReportPanel = (options: ReportPanelOptions): ReportPanel => {
     if (load.state === 'error') {
       const retry = h('button', { type: 'button', class: 'button button-small' }, 'Try again')
       const wanted = name
-      retry.addEventListener('click', () => open(wanted, returnKey))
+      const from = source
+      retry.addEventListener('click', () => from === null ? undefined : show(from, wanted, returnKey))
       body.replaceChildren(h('div', { class: 'report-state' }, h('p', { class: 'report-error', role: 'alert' }, load.message), retry))
       return
     }
     if (load.state !== 'ready') return
     const report = load.report
+    // a handoff written at an older head says so above the document, in either view
+    const note = report.note == null || report.note === '' ? null : h('p', { class: 'drawer-notice report-note', role: 'note', 'data-handoff-older': '' }, report.note)
     if (mode === 'raw') {
       const pre = h('pre', { class: 'report-raw mono', tabindex: '0', 'aria-label': `${report.name}, raw Markdown` })
       pre.textContent = report.raw
-      body.replaceChildren(pre)
+      body.replaceChildren(...note === null ? [] : [note], pre)
       return
     }
     // no scripts and no same-origin access: only popups, so a link opens in a new tab
-    body.replaceChildren(h('iframe', {
+    body.replaceChildren(...note === null ? [] : [note], h('iframe', {
       class: 'report-frame',
       sandbox: reportSandbox,
       title: `${report.name}, rendered`,
@@ -135,17 +145,21 @@ export const createReportPanel = (options: ReportPanelOptions): ReportPanel => {
   const paintHead = (): void => {
     setText(heading, name ?? '')
     setText(sub, load.state === 'ready' ? reportSub(load.report.modifiedAt, age) : '')
-    const wanted = load.state === 'ready' ? load.report.name : null
+    // Copy report reads the report again through its own route, so a handoff has none
+    const wanted = load.state === 'ready' && source?.kind === 'report' ? load.report.name : null
     if (wanted === copyFor) return
     copyFor = wanted
     copySlot.replaceChildren(...(wanted === null ? [] : [copyReportButton(wanted, 'copy-panel-report', options.say, () => load.state === 'ready' ? load.report.raw : null)]))
   }
 
-  const open = (wanted: string, back: string | null): void => {
+  const open = (wanted: string, back: string | null): void => show({ kind: 'report', name: wanted }, wanted, back)
+
+  const show = (from: Source, wanted: string, back: string | null): void => {
     request += 1
     const mine = request
     const wasOpen = !root.hidden
     name = wanted
+    source = from
     returnKey = back
     load = { state: 'loading' }
     root.hidden = false
@@ -157,11 +171,12 @@ export const createReportPanel = (options: ReportPanelOptions): ReportPanel => {
     // first is said, since nothing else about the panel changes
     heading.focus({ preventScroll: true })
     if (wasOpen) options.say(`${wanted} opened in the report panel`)
-    void getJson<{ name: string, modifiedAt: string, html: string, raw: string }>(`/api/reports/${encodeURIComponent(wanted)}`).then((answer) => {
+    const url = from.kind === 'report' ? `/api/reports/${encodeURIComponent(from.name)}` : `/api/handoffs/${from.id}`
+    void getJson<ReportData>(url).then((answer) => {
       if (mine !== request || name === null) return
       load = answer.ok && answer.value !== null
         ? { state: 'ready', report: answer.value }
-        : { state: 'error', message: reportError(wanted, answer.status, answer.ok ? null : answer.error) }
+        : { state: 'error', message: from.kind === 'handoff' && answer.status === 404 ? `${wanted} is not stored in Pit View.` : reportError(wanted, answer.status, answer.ok ? null : answer.error) }
       paintHead()
       paintBody()
     })
@@ -172,6 +187,7 @@ export const createReportPanel = (options: ReportPanelOptions): ReportPanel => {
     request += 1
     const back = returnKey
     name = null
+    source = null
     returnKey = null
     load = { state: 'idle' }
     root.hidden = true
@@ -210,6 +226,7 @@ export const createReportPanel = (options: ReportPanelOptions): ReportPanel => {
 
   return {
     open,
+    openHandoff: (id, title, back) => show({ kind: 'handoff', id }, title, back),
     close: shut,
     isOpen: () => !root.hidden,
     refresh: () => {

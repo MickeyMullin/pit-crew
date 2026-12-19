@@ -1,6 +1,6 @@
 // test/actions.test.ts
 import assert from 'node:assert/strict'
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -9,13 +9,13 @@ import { reportHash } from '../src/reports.ts'
 import { ghArgs, orList, parseAction, postFileDeadlineMs, postReadDeadlineMs, postWriteDeadlineMs, realPostFiles } from '../src/actions.ts'
 import type { PostDeadlines, PostFiles } from '../src/actions.ts'
 import { isPrimaryBase } from '../src/derive.ts'
-import { awaitsCheckedPost, LaunchError } from '../src/launcher.ts'
+import { awaitsCheckedPost, LaunchError, unknownMarkSettleMs } from '../src/launcher.ts'
 import { builtInRegistry, namesInText } from '../src/models.ts'
 import * as tandem from '../src/tandem.ts'
 import type { ConsolidationRecord } from '../src/tandem.ts'
 import { doneTone } from '../public/agent.ts'
 import type { RunView } from '../public/agent.ts'
-import { autoRunRows, drawerModel } from '../public/drawerview.ts'
+import { autoRunRows, clearMarkAskModel, drawerModel } from '../public/drawerview.ts'
 import { defaultAutoReview } from '../src/autoreview.ts'
 import type { Config } from '../src/config.ts'
 import type { OpenRow } from '../src/derive.ts'
@@ -25,11 +25,11 @@ import { startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { failed, fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, ok, singlePr, tempDir, updateResult } from './helpers.ts'
-import type { Call, FakeLaunch, FakeRunner } from './helpers.ts'
+import type { Call, FakeLaunch, FakeRunner, FakeTime } from './helpers.ts'
 
 // every GitHub write below goes to a fake gh; nothing here can reach a real PR
 
-type Harness = { server: PitServer, runner: FakeRunner, launch: FakeLaunch, base: string, home: string, logs: string[], removeHome: () => Promise<void>, cleanup: () => Promise<void> }
+type Harness = { server: PitServer, runner: FakeRunner, launch: FakeLaunch, base: string, home: string, logs: string[], time: FakeTime, removeHome: () => Promise<void>, cleanup: () => Promise<void> }
 
 const people = [
   { login: 'alex-mendez', alias: 'Alex', initials: 'AM', color: '#0F766E', avatar: 'github' },
@@ -196,7 +196,7 @@ const setup = async ({ config = {}, runner = ghWorld(), restarting, deadlines, f
     await server.close()
     await removeHome()
   }
-  return { server, runner, launch, base: server.url, home, logs, removeHome, cleanup }
+  return { server, runner, launch, base: server.url, home, logs, time, removeHome, cleanup }
 }
 
 const filled = async (h: Harness): Promise<void> => {
@@ -3768,7 +3768,13 @@ const fileSeam = (): { files: PostFiles, hold: (step: FileStep, late?: Promise<v
   }
   return {
     files: {
-      readReport: (folder, name) => take('readReport', () => realPostFiles.readReport(folder, name)),
+      // the run wrote its report a moment ago, and the reader waits for a fresh file to settle (test/reports.test.ts);
+      // the report is dated a minute back first, so that wait never meets this harness's 100 ms deadline
+      readReport: (folder, name) => take('readReport', async () => {
+        const settled = (Date.now() - 60_000) / 1000
+        await utimes(join(folder, name), settled, settled)
+        return realPostFiles.readReport(folder, name)
+      }),
       makeCopy: (temp, text) => take('makeCopy', () => realPostFiles.makeCopy(temp, text)),
       removeCopy: (folder) => take('removeCopy', async () => {
         await realPostFiles.removeCopy(folder)
@@ -4785,4 +4791,519 @@ test('only a review in tandem that may post and that its conductor handed on awa
   not({ result: { ...base.result!, notPostedReason: 'reportRefused' } }, 'a reason on record')
   not({ result: { ...base.result!, posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/106', head: sha } } }, 'a post on record')
   not({ steps: [{ step: 'post', state: 'started', at: null, note: null }] }, 'a post step the conductor did not hand on')
+})
+
+// clearing the mark of a post of unknown outcome (section 8, Launching runs, Clearing the mark): the owner's own Clear mark, and a refresh of the PR's line or of the page data that can see the answer on GitHub. Each case starts from a post whose write timed out, through the real post path, and reads the PR through the real refresh path, with a fake gh
+
+const clearBody = (attemptedAt: string, form: string | null = 'approve'): Record<string, unknown> => ({ repo: scenario.repo, viewer: scenario.viewer, number: 106, form, attemptedAt })
+
+const clearIt = async (h: Harness, id: number, body: unknown, headers: Record<string, string> = {}): Promise<{ status: number, body: Record<string, unknown> }> => {
+  const response = await fetch(`${h.base}/api/runs/${id}/clear-mark`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: h.base, 'X-Pit-View-Token': h.server.token, ...headers },
+    body: JSON.stringify(body),
+  })
+  return { status: response.status, body: await response.json() as Record<string, unknown> }
+}
+
+// a refresh of #106's line, as the row's refresh button asks for it
+const refreshLine = async (h: Harness): Promise<Record<string, unknown>> => await (await fetch(`${h.base}/api/prs/106/refresh`, { method: 'POST' })).json() as Record<string, unknown>
+
+// a refresh of the page data: one whole cycle
+const refreshPage = async (h: Harness): Promise<void> => {
+  assert.equal((await fetch(`${h.base}/api/refresh`, { method: 'POST' })).status, 200)
+  await h.server.poller.idle()
+}
+
+// a post of #106 whose write timed out, so its outcome is unknown, and the refresh that timeout started has finished; attempted is when the post was begun
+// offsetMs moves the clock on before the post, so the time it was begun can fall inside a second
+const timedOutPost = async (kind: PostKind, behavior: Behavior, offsetMs = 0): Promise<{ h: Harness, id: number, sha: string, attempted: string }> => {
+  const h = await deadlineHarness(behavior)
+  const { id, sha, body } = await kind.prepare(h)
+  h.time.advance(offsetMs)
+  hangAt(h, behavior, writeHang.matches)
+  assert.equal((await postBounded(h, id, body)).status, 502)
+  await h.server.poller.refreshPrAfterWrite(scenario.repo, 106)
+  const attempted = h.server.cache.getRun(id)?.postAttemptedAt
+  assert.ok(typeof attempted === 'string', 'the post left its mark')
+  return { h, id, sha, attempted }
+}
+
+const later = (at: string, ms: number): string => new Date(Date.parse(at) + ms).toISOString()
+
+// the viewer's posts GitHub lists on #106, put on the PR in every read of it (the one-PR refresh and the open list alike); total is what GitHub says it has, which is more than it sent when the list was paginated past what was read
+type Listed = { reviews?: { state: string, at: string, commit: string, id: number }[], comments?: { at: string, id: number, reviewed?: string }[], reviewTotal?: number, commentTotal?: number }
+const listOn106 = (behavior: Behavior, listed: Listed): void => {
+  behavior.edit = (node) => {
+    if (node.number !== 106) return
+    const reviews = listed.reviews ?? []
+    const comments = listed.comments ?? []
+    node.submittedReviews = { totalCount: listed.reviewTotal ?? reviews.length, nodes: reviews.map((review) => ({ databaseId: review.id, author: { __typename: 'User', login: scenario.viewer }, state: review.state, submittedAt: review.at, commit: { oid: review.commit }, body: 'No actionable findings.' })) }
+    node.comments = { totalCount: listed.commentTotal ?? comments.length, nodes: comments.map((comment) => ({ databaseId: comment.id, author: { __typename: 'User', login: scenario.viewer }, createdAt: comment.at, url: `https://github.com/${scenario.repo}/pull/106#issuecomment-${comment.id}`, body: `Reviewed commit: \`fix/x\` @ \`${comment.reviewed ?? 'abc1234'}\`\n\nNo actionable findings.` })) }
+  }
+}
+
+// nothing about the run's post or the PR's mark has changed since the timeout
+const stillMarked = async (h: Harness, id: number, attempted: string, why: string): Promise<void> => {
+  const run = h.server.cache.getRun(id)!
+  assert.equal(run.postAttemptedAt, attempted, `${why}: the run keeps its mark`)
+  assert.equal(run.markCleared, null, `${why}: nothing was cleared`)
+  assert.equal(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted, null, `${why}: nothing was recorded as posted`)
+  assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), `run ${id}`, `${why}: the PR keeps its mark`)
+  const agent = (await rowOf(h, 106))?.agent
+  assert.equal(agent?.clearMark?.runId, id, `${why}: Clear mark is still offered`)
+  assert.equal(agent?.postOffer, null, why)
+  assert.equal(agent?.storedOffer, null, why)
+}
+
+// the report is offered again, by the offer rules as they were before the post
+const offeredAgain = async (h: Harness, kind: PostKind, id: number): Promise<void> => {
+  const agent = (await rowOf(h, 106))?.agent
+  if (kind.name === 'Post it') assert.equal(agent?.postOffer?.runId, id)
+  else assert.equal(agent?.storedOffer?.runId, id)
+  assert.equal(agent?.clearMark, null)
+}
+
+test('the settle time is one named constant, and it is longer than the write deadline', () => {
+  assert.ok(unknownMarkSettleMs > postWriteDeadlineMs)
+})
+
+for (const kind of postKinds) {
+  test(`${kind.name}: Clear mark is offered for a post of unknown outcome, names the PR and the form and says the report may be on GitHub, and clears both marks so the report is offered again, with no gh call`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, attempted } = await timedOutPost(kind, behavior)
+    try {
+      const row = (await rowOf(h, 106))!
+      assert.deepEqual(row.agent?.clearMark, { runId: id, form: 'approve', attemptedAt: attempted, repo: scenario.repo, viewer: scenario.viewer })
+      const runs = await runsOf(h)
+      const shown = drawerModel({ row, open: true, runs: { state: 'ready', items: runs }, reports: { state: 'ready', items: [] }, confirm: null })
+      assert.equal(shown.clearMark?.button, 'Clear mark')
+      assert.equal(shown.clearMark?.runId, id)
+      const asked = drawerModel({ row, open: true, runs: { state: 'ready', items: runs }, reports: { state: 'ready', items: [] }, confirm: { type: 'clearMark', runId: id, repo: scenario.repo, viewer: scenario.viewer, form: 'approve', attemptedAt: attempted } })
+      const ask = asked.clearMarkAsk!
+      assert.deepEqual(ask, clearMarkAskModel(row, row.agent!.clearMark!))
+      assert.match(ask.heading, /#106/)
+      assert.match(ask.post, /#106 as an approval/)
+      assert.match(ask.github, /may already be on GitHub/)
+      assert.equal(ask.confirm, 'Clear mark')
+      // the page's token and Origin are required, as for every direct action
+      assert.equal((await clearIt(h, id, clearBody(attempted), { 'X-Pit-View-Token': '' })).status, 403)
+      assert.equal((await clearIt(h, id, clearBody(attempted), { Origin: 'http://attacker.test' })).status, 403)
+      await stillMarked(h, id, attempted, 'a refused request')
+      const calls = h.runner.calls.length
+      const answer = await clearIt(h, id, clearBody(attempted))
+      assert.equal(answer.status, 200, JSON.stringify(answer.body))
+      assert.equal(h.runner.calls.length, calls, 'clearing asks GitHub nothing')
+      const run = h.server.cache.getRun(id)!
+      assert.equal(run.postAttemptedAt, null)
+      assert.equal(run.postForm, null)
+      assert.deepEqual(run.markCleared, { by: 'hand', at: run.markCleared?.at })
+      assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+      await offeredAgain(h, kind, id)
+      const after = (await rowOf(h, 106))!
+      assert.match(JSON.stringify(drawerModel({ row: after, open: true, runs: { state: 'ready', items: await runsOf(h) }, reports: { state: 'ready', items: [] }, confirm: null })), /Post mark","value":"cleared by hand"/)
+      // a second click finds no mark to clear
+      const again = await clearIt(h, id, clearBody(attempted))
+      assert.equal(again.status, 422)
+      assert.match(String(again.body.error), /has no post of unknown outcome to clear; nothing was changed/)
+      assert.equal(postsOf(h.runner).length, 1, 'nothing was posted')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: Clear mark is refused, changing nothing, when the run is superseded, when the confirmation showed another form, attempt, or login, and for a run with no mark`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, attempted } = await timedOutPost(kind, behavior)
+    try {
+      const form = await clearIt(h, id, clearBody(attempted, 'comment'))
+      assert.equal(form.status, 409)
+      assert.match(String(form.body.error), /was begun as an approval, not a comment; nothing was changed/)
+      const staleAttempt = await clearIt(h, id, clearBody(later(attempted, -5000)))
+      assert.equal(staleAttempt.status, 409)
+      assert.match(String(staleAttempt.body.error), /different post attempt than the confirmation showed; nothing was changed/)
+      const viewer = await clearIt(h, id, { ...clearBody(attempted), viewer: 'someone-else' })
+      assert.equal(viewer.status, 409)
+      await stillMarked(h, id, attempted, 'another form, attempt, or login')
+      // a newer run of the PR supersedes the marked one: Clear mark is not offered for it, and a click is refused
+      const newer = await newerRun(h)
+      assert.equal((await rowOf(h, 106))?.agent?.clearMark, null)
+      const superseded = await clearIt(h, id, clearBody(attempted))
+      assert.equal(superseded.status, 422)
+      assert.match(String(superseded.body.error), /has been superseded by a newer run of #106, so its mark is not cleared here; nothing was changed/)
+      assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, attempted)
+      assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), `run ${id}`)
+      // the newer run has no mark of its own
+      const unmarked = await clearIt(h, newer.id, clearBody(attempted))
+      assert.equal(unmarked.status, 422)
+      assert.match(String(unmarked.body.error), /has no post of unknown outcome to clear/)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: a refresh of the PR's line that finds the post on GitHub, at or after the time it was begun and in the form it was begun as, records it as posted and clears the mark`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, sha, attempted } = await timedOutPost(kind, behavior)
+    try {
+      // an approval of the viewer's from before the post was begun is not the post
+      listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, -1000), commit: sha, id: 9000 }] })
+      assert.equal((await refreshLine(h)).outcome, 'open')
+      await stillMarked(h, id, attempted, 'an approval from before the post began')
+      listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, -1000), commit: sha, id: 9000 }, { state: 'APPROVED', at: attempted, commit: sha, id: 9001 }] })
+      assert.equal((await refreshLine(h)).outcome, 'open')
+      const run = h.server.cache.getRun(id)!
+      assert.deepEqual(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted, { form: 'approve', url: `https://github.com/${scenario.repo}/pull/106#pullrequestreview-9001`, head: sha })
+      assert.equal(run.markCleared?.by, 'found')
+      assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+      assert.equal(h.server.cache.postRecords(scenario.repo).get(106)?.heads.has(sha), true, 'the post is on record at its head')
+      const row = (await rowOf(h, 106))!
+      assert.equal(row.agent?.posted, true)
+      assert.equal(row.agent?.clearMark, null)
+      assert.equal(row.agent?.postOffer, null)
+      assert.equal(row.agent?.storedOffer, null)
+      assert.match(JSON.stringify(drawerModel({ row, open: true, runs: { state: 'ready', items: await runsOf(h) }, reports: { state: 'ready', items: [] }, confirm: null })), /Post mark","value":"cleared: a refresh found the post on GitHub and recorded it/)
+      assert.equal(postsOf(h.runner).length, 1, 'nothing was posted again')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: a refresh of the PR's line that finds no post clears the mark only once the settle time has passed`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, attempted } = await timedOutPost(kind, behavior)
+    try {
+      // GitHub lists no post of the viewer's since the post was begun
+      listOn106(behavior, { reviews: [] })
+      h.time.advance(unknownMarkSettleMs - 1)
+      assert.equal((await refreshLine(h)).outcome, 'open')
+      await stillMarked(h, id, attempted, 'the settle time has not passed')
+      h.time.advance(1)
+      await stillMarked(h, id, attempted, 'no refresh yet')
+      assert.equal((await refreshLine(h)).outcome, 'open')
+      const run = h.server.cache.getRun(id)!
+      assert.equal(run.postAttemptedAt, null)
+      assert.equal(run.markCleared?.by, 'none')
+      assert.equal(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted, null)
+      assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+      await offeredAgain(h, kind, id)
+      const row = (await rowOf(h, 106))!
+      assert.match(JSON.stringify(drawerModel({ row, open: true, runs: { state: 'ready', items: await runsOf(h) }, reports: { state: 'ready', items: [] }, confirm: null })), /Post mark","value":"cleared: a refresh found no post on GitHub"/)
+      assert.equal(postsOf(h.runner).length, 1, 'nothing was posted again')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: a refresh whose read fails, or is paginated past what it read, changes nothing, even once the settle time has passed and even when it shows the post`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, sha, attempted } = await timedOutPost(kind, behavior)
+    try {
+      h.time.advance(unknownMarkSettleMs)
+      // the read of the PR's line fails
+      behavior.single = async () => { throw new Error('connection reset by peer') }
+      assert.equal((await refreshLine(h)).outcome, 'failed')
+      await stillMarked(h, id, attempted, 'a failed read')
+      delete behavior.single
+      // more reviews than were read, the post among those read and not
+      for (const listed of [{ reviews: [], reviewTotal: 51 }, { reviews: [{ state: 'APPROVED', at: attempted, commit: sha, id: 9001 }], reviewTotal: 51 }, { comments: [], commentTotal: 51 }] satisfies Listed[]) {
+        listOn106(behavior, listed)
+        assert.equal((await refreshLine(h)).outcome, 'open')
+        await stillMarked(h, id, attempted, `paginated: ${JSON.stringify(listed)}`)
+      }
+      // a page data refresh that fails partway, here at the closed search, reads nothing either
+      listOn106(behavior, { reviews: [] })
+      behavior.onCall = async (args) => {
+        if (args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes('query ClosedPullRequests')) throw new Error('connection reset by peer')
+      }
+      await refreshPage(h)
+      await stillMarked(h, id, attempted, 'a cycle that failed')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: a refresh of the page data settles the mark as a refresh of the line does`, async () => {
+    for (const found of [true, false]) {
+      const behavior: Behavior = { bodies: [] }
+      const { h, id, sha, attempted } = await timedOutPost(kind, behavior)
+      try {
+        listOn106(behavior, found ? { reviews: [{ state: 'APPROVED', at: later(attempted, 20_000), commit: sha, id: 9002 }] } : { reviews: [] })
+        if (!found) {
+          await refreshPage(h)
+          await stillMarked(h, id, attempted, 'a page refresh before the settle time')
+          h.time.advance(unknownMarkSettleMs)
+        }
+        await refreshPage(h)
+        const run = h.server.cache.getRun(id)!
+        assert.equal(run.markCleared?.by, found ? 'found' : 'none')
+        assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+        if (found) assert.equal(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted?.url, `https://github.com/${scenario.repo}/pull/106#pullrequestreview-9002`)
+        else await offeredAgain(h, kind, id)
+      } finally {
+        await h.cleanup()
+      }
+    }
+  })
+}
+
+test('a comment begun from Pit View on a head that moved since its review is found as the viewer\'s plain comment and recorded at the head read before the write, never at the commit its report names, and a review of another form is not it', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const h = await deadlineHarness(behavior)
+  try {
+    // the report reviewed otherSha; the PR's head has moved on to sha, which the post goes onto
+    const { id, sha } = await storedRun(h, { reviewed: otherSha })
+    hangAt(h, behavior, writeHang.matches)
+    assert.equal((await postBounded(h, id, storedBody(106, sha, otherSha, 'comment'))).status, 502)
+    await h.server.poller.refreshPrAfterWrite(scenario.repo, 106)
+    const attempted = h.server.cache.getRun(id)!.postAttemptedAt!
+    assert.equal(h.server.cache.getRun(id)?.postForm, 'comment')
+    assert.equal(h.server.cache.getRun(id)?.postHead, sha, 'the head read just before the write is kept with the mark')
+    assert.equal((await rowOf(h, 106))?.agent?.clearMark?.form, 'comment')
+    // before the settle time, an approval is never mistaken for the comment that was begun
+    listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, 5000), commit: sha, id: 9003 }] })
+    await refreshLine(h)
+    assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, attempted, 'an approval is not matched as a comment')
+    // the comment names, in full, the commit its report reviewed, which is not where it went
+    listOn106(behavior, { comments: [{ at: later(attempted, 5000), id: 77, reviewed: otherSha }] })
+    await refreshLine(h)
+    const run = h.server.cache.getRun(id)!
+    assert.deepEqual(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted, { form: 'comment', url: `https://github.com/${scenario.repo}/pull/106#issuecomment-77`, head: sha })
+    assert.equal(run.markCleared?.by, 'found')
+    assert.equal(run.postAttemptedAt, attempted)
+    // on record at the head it went onto and at the commit its report reviewed, as a post that answered in time is, and the PR's mark is resolved
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+    const heads = h.server.cache.postRecords(scenario.repo).get(106)?.heads
+    assert.equal(heads?.has(sha), true)
+    assert.equal(heads?.has(otherSha), true)
+    const agent = (await rowOf(h, 106))?.agent
+    assert.equal(agent?.clearMark, null)
+    assert.equal(agent?.storedOffer, null)
+    assert.equal(agent?.postOffer, null)
+    // and a click on the actual head is refused before any gh call
+    const calls = h.runner.calls.length
+    const again = await postIt(h, id, storedBody(106, sha, otherSha, 'comment'))
+    assert.equal(again.status, 422)
+    assert.equal(h.runner.calls.length, calls)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+// holds the next gh call that matches until the returned release is called, so a test can move the clock while that read of GitHub is in flight
+const holdNext = (behavior: Behavior, matches: (args: string[]) => boolean): { reached: () => boolean, release: () => void } => {
+  let armed = true
+  let reached = false
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  behavior.onCall = async (args) => {
+    if (!armed || !matches(args)) return
+    armed = false
+    reached = true
+    await gate
+  }
+  return { reached: () => reached, release: () => release() }
+}
+const isQuery = (name: string) => (args: string[]): boolean => args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes(`query ${name}`)
+
+for (const kind of postKinds) {
+  test(`${kind.name}: a refresh of the PR's line whose read began before the settle time had passed clears nothing, however late its answer is handled`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, attempted } = await timedOutPost(kind, behavior)
+    try {
+      listOn106(behavior, { reviews: [] })
+      // the read begins a second before the settle time has passed, and answers after it
+      h.time.advance(unknownMarkSettleMs - 1000)
+      const line = holdNext(behavior, isQuery('SinglePullRequest'))
+      const pending = refreshLine(h)
+      await until(line.reached)
+      h.time.advance(5000)
+      line.release()
+      assert.equal((await pending).outcome, 'open')
+      await stillMarked(h, id, attempted, 'a line read that began before the settle time')
+      // the next read of the line begins after it, and clears
+      assert.equal((await refreshLine(h)).outcome, 'open')
+      assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'none')
+      await offeredAgain(h, kind, id)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: a page refresh whose read began before the settle time had passed clears nothing, even when its pages answer after it`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, attempted } = await timedOutPost(kind, behavior)
+    try {
+      listOn106(behavior, { reviews: [] })
+      h.time.advance(unknownMarkSettleMs - 1000)
+      const page = holdNext(behavior, isQuery('OpenPullRequests'))
+      assert.equal((await fetch(`${h.base}/api/refresh`, { method: 'POST' })).status, 200)
+      await until(page.reached)
+      h.time.advance(5000)
+      page.release()
+      await h.server.poller.idle()
+      await stillMarked(h, id, attempted, 'a page read that began before the settle time')
+      // the next page refresh begins after it, and clears
+      await refreshPage(h)
+      assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'none')
+      await offeredAgain(h, kind, id)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: a post whose attempt time carries milliseconds is found in a review GitHub timed to the same second, and a review a second earlier is not it`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, sha, attempted } = await timedOutPost(kind, behavior, 750)
+    try {
+      assert.match(attempted, /\.750Z$/, 'the attempt time falls inside a second')
+      const second = `${attempted.slice(0, 19)}Z`
+      listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(second, -1000), commit: sha, id: 9010 }] })
+      await refreshLine(h)
+      await stillMarked(h, id, attempted, 'a review the second before')
+      listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(second, -1000), commit: sha, id: 9010 }, { state: 'APPROVED', at: second, commit: sha, id: 9011 }] })
+      await refreshLine(h)
+      const run = h.server.cache.getRun(id)!
+      assert.equal(run.markCleared?.by, 'found')
+      assert.equal(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted?.url, `https://github.com/${scenario.repo}/pull/106#pullrequestreview-9011`)
+    } finally {
+      await h.cleanup()
+    }
+  })
+}
+
+test('a refresh that finds a post on GitHub records it on the run and resolves the PR\'s mark in one transaction, so a failure on post_marks rolls both back and the next refresh settles them', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, 5000), commit: sha, id: 9020 }] })
+    h.server.cache.db.exec('CREATE TEMP TRIGGER block_resolve BEFORE UPDATE ON post_marks BEGIN SELECT RAISE(ABORT, \'disk I/O error\'); END')
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    await stillMarked(h, id, attempted, 'post_marks update failed')
+    h.server.cache.db.exec('DROP TRIGGER block_resolve')
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    const run = h.server.cache.getRun(id)!
+    assert.equal(run.markCleared?.by, 'found')
+    assert.equal(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted?.url, `https://github.com/${scenario.repo}/pull/106#pullrequestreview-9020`)
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+    assert.equal(h.server.cache.postRecords(scenario.repo).get(106)?.heads.has(sha), true)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('clearing a mark by hand or on a refresh that found no post clears both marks in one transaction, so a failure on post_marks leaves both marked', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    listOn106(behavior, { reviews: [] })
+    h.time.advance(unknownMarkSettleMs)
+    h.server.cache.db.exec('CREATE TEMP TRIGGER block_clear BEFORE DELETE ON post_marks BEGIN SELECT RAISE(ABORT, \'disk I/O error\'); END')
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    await stillMarked(h, id, attempted, 'post_marks delete failed on refresh')
+    const hand = await clearIt(h, id, clearBody(attempted))
+    assert.equal(hand.status, 500)
+    await stillMarked(h, id, attempted, 'post_marks delete failed on Clear mark')
+    h.server.cache.db.exec('DROP TRIGGER block_clear')
+    const ok = await clearIt(h, id, clearBody(attempted))
+    assert.equal(ok.status, 200)
+    assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'hand')
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('after the settle time, a viewer post of another definite form clears a mark as none, while a dismissed review or an unrecorded form keeps it', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    h.time.advance(unknownMarkSettleMs)
+    // a dismissed review's original form is unknown to GitHub, so it stays conservative
+    listOn106(behavior, { reviews: [{ state: 'DISMISSED', at: later(attempted, 5000), commit: sha, id: 9030 }] })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    await stillMarked(h, id, attempted, 'a dismissed review stays conservative')
+    // an unrecorded form cannot tell whether any post since the attempt was the post
+    h.server.cache.updateRun(id, { postForm: null })
+    listOn106(behavior, { comments: [{ at: later(attempted, 5000), id: 78 }] })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, attempted, 'an unrecorded form with a post since then keeps the mark')
+    // once the attempted form is known (approve), a plain comment is definitely not an approval, so the mark clears as none
+    h.server.cache.updateRun(id, { postForm: 'approve' })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null)
+    assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'none')
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+    await offeredAgain(h, postKinds[0]!, id)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a review begun before post_head was recorded is still recorded on GitHub\'s review commit when a refresh finds it', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    h.server.cache.updateRun(id, { postHead: null })
+    listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, 5000), commit: sha, id: 9031 }] })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    const run = h.server.cache.getRun(id)!
+    assert.equal(run.markCleared?.by, 'found')
+    assert.deepEqual(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted, { form: 'approve', url: `https://github.com/${scenario.repo}/pull/106#pullrequestreview-9031`, head: sha })
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+    assert.equal(h.server.cache.postRecords(scenario.repo).get(106)?.heads.has(sha), true)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a stale single-PR refresh rejected by the cache never clears a mark that a newer cycle kept or recorded', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    h.time.advance(unknownMarkSettleMs)
+    // a single-PR refresh starts when GitHub does not list the review yet and is held open
+    listOn106(behavior, { reviews: [] })
+    const held = holdNext(behavior, isQuery('SinglePullRequest'))
+    const stale = refreshLine(h)
+    await until(held.reached)
+    // a newer page refresh begins after the single-PR refresh, finds the review, and wins the cache
+    listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, 5000), commit: sha, id: 9032 }] })
+    await refreshPage(h)
+    assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'found')
+    // simulate a second unknown mark whose stale response arrives after a newer write rejected it: reset to marked while keeping cache sequence ahead
+    const staleRun = h.server.cache.getRun(id)!
+    const resetResult = staleRun.result?.schema === 'pit-crew/review-result@1' ? { ...staleRun.result, posted: null } : staleRun.result
+    h.server.cache.updateRun(id, { postAttemptedAt: attempted, postForm: 'approve', postHead: sha, markCleared: null, result: resetResult })
+    h.server.cache.beginPostMark(scenario.repo, 106, `run ${id}`)
+    // release the stale single-PR read (empty reviews): writePr rejects it because the cycle's floor is newer, so settleMarks must not run on it
+    held.release()
+    assert.equal((await stale).outcome, 'open')
+    await stillMarked(h, id, attempted, 'stale single-PR refresh rejected by cache')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a cycle that is superseded mid-flight by a newer single-PR refresh never clears that PR\'s mark with its older page copy', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    h.time.advance(unknownMarkSettleMs)
+    // the cycle starts when GitHub lists no review yet, writes its open page, then pauses on ClosedPullRequests
+    listOn106(behavior, { reviews: [] })
+    const closedHold = holdNext(behavior, isQuery('ClosedPullRequests'))
+    assert.equal((await fetch(`${h.base}/api/refresh`, { method: 'POST' })).status, 200)
+    await until(closedHold.reached)
+    // while the cycle is paused, a newer single-PR refresh reads GitHub showing a dismissed review (leaves mark intact) and overwrites #106 in the cache
+    listOn106(behavior, { reviews: [{ state: 'DISMISSED', at: later(attempted, 5000), commit: sha, id: 9033 }] })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    await stillMarked(h, id, attempted, 'newer single-PR refresh saw dismissed review')
+    // now the older cycle finishes: its page copy of #106 had no reviews, but #106 was overwritten by the newer single-PR refresh, so the cycle must not settle #106 from its older copy
+    closedHold.release()
+    await h.server.poller.idle()
+    await stillMarked(h, id, attempted, 'older cycle finishing after newer single-PR refresh')
+  } finally {
+    await h.cleanup()
+  }
 })

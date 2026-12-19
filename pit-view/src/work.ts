@@ -5,7 +5,7 @@ import type { RunStatus } from './cache.ts'
 import type { Clock, Config, WorkSettings } from './config.ts'
 import type { ClosedRow, OpenRow } from './derive.ts'
 import { DispatchError } from './dispatch.ts'
-import type { DispatchBlocker, DispatchClient, DispatchStatus, DispatchTask, Follower } from './dispatch.ts'
+import type { ChecklistItem, DispatchBlocker, DispatchClient, DispatchNote, DispatchStatus, DispatchTask, Follower } from './dispatch.ts'
 
 // the stage table, in the order its rules are tried: the first that matches wins
 export const stages = ['done', 'verify', 'needsYou', 'agentsWorking', 'waitingOnReview', 'building', 'blocked', 'ready', 'planned'] as const
@@ -245,7 +245,11 @@ export type DispatchState = {
   lastSuccessAt: string | null
 }
 
-export type UnlinkedPr = { number: number, title: string, url: string, reason: string | null }
+// tickets: the keys Pit View derives for the PR, which the page offers as a new work item's ticket
+export type UnlinkedPr = { number: number, title: string, url: string, tickets: string[], reason: string | null }
+
+// the work item page's Goal and Activity, read from Dispatch when asked rather than kept: the task's address on the Dispatch board, its body, its checklist in order, and its notes, newest first
+export type WorkTask = { id: number, url: string, title: string, body: string, checklist: ChecklistItem[], notes: DispatchNote[], readAt: string }
 
 export type WorkList = { dispatch: DispatchState, note: string | null, items: WorkItemView[], unlinked: UnlinkedPr[] }
 
@@ -290,6 +294,10 @@ export type Work = {
   create: (input: unknown, actor: string) => Promise<WorkItemDetail>
   addLink: (id: number, input: unknown, actor: string) => { link: LinkView, created: boolean }
   removeLink: (id: number, linkId: number, actor: string) => LinkView
+  // the item's Dispatch task as Dispatch has it now, with its checklist and notes
+  task: (id: number) => Promise<WorkTask>
+  // checks or unchecks one item of the task's checklist in Dispatch, then reads the task again
+  checkItem: (id: number, itemId: number, input: unknown, actor: string) => Promise<WorkTask>
   status: () => DispatchState
   // the work settings may have changed: the follower starts over for the new ones, a read begun under the old ones is dropped, and nothing is read until the next refresh
   configChanged: () => void
@@ -620,7 +628,7 @@ export const createWork = (deps: WorkDeps): Work => {
     }
     const open = state.state === 'off' ? [] : deps.prs().open
     const plan = planLinks({ repo: repo(), items: stored.map((item) => ({ id: item.dispatchId, ticketKey: item.ticketKey })), prs: open, links: all })
-    const unlinked = open.filter((pr) => plan.unlinked.has(pr.number)).map((pr) => ({ number: pr.number, title: pr.title, url: pr.url, reason: plan.unlinked.get(pr.number) ?? null }))
+    const unlinked = open.filter((pr) => plan.unlinked.has(pr.number)).map((pr) => ({ number: pr.number, title: pr.title, url: pr.url, tickets: pr.tickets, reason: plan.unlinked.get(pr.number) ?? null }))
     return { dispatch: status(), note: noteOf(stored.length), items: views, unlinked }
   }
 
@@ -765,6 +773,43 @@ export const createWork = (deps: WorkDeps): Work => {
     return linkView(linkOf(db.prepare('SELECT * FROM links WHERE id = ?').get(linkId) as Record<string, unknown>))
   }
 
+  // a Dispatch refusal or failure as the routes answer it: Dispatch's 404 as 404, anything else as 502
+  const fromDispatch = (error: unknown): never => {
+    if (error instanceof DispatchError) throw new WorkError(error.status === 404 ? 404 : 502, error.message)
+    throw error
+  }
+
+  // the task's page on the Dispatch board: the board's own address when the config names one, else the address work items read
+  const taskUrl = (id: number, base: string): string => `${(deps.config().dispatchUrl ?? base).replace(/\/+$/, '')}/tasks/${id}`
+
+  const task = async (id: number): Promise<WorkTask> => {
+    requireItem(id)
+    if (client === null || settings === undefined) throw new WorkError(409, offMessage)
+    const base = settings.dispatchUrl
+    let detail: Awaited<ReturnType<DispatchClient['readTask']>>
+    try {
+      detail = await client.readTask(id)
+    } catch (error) {
+      return fromDispatch(error)
+    }
+    if (detail === null) throw new WorkError(404, `Dispatch has no task ${id}`)
+    return { id, url: taskUrl(id, base), title: detail.task.title, body: detail.task.body, checklist: detail.checklist, notes: detail.notes, readAt: iso() }
+  }
+
+  const checkItem = async (id: number, itemId: number, input: unknown, actor: string): Promise<WorkTask> => {
+    requireItem(id)
+    if (client === null || settings === undefined) throw new WorkError(409, offMessage)
+    if (typeof input !== 'object' || input === null || Array.isArray(input) || Object.keys(input).some((key) => key !== 'checked') || typeof (input as { checked?: unknown }).checked !== 'boolean') {
+      throw new WorkError(400, 'send { "checked": true } or { "checked": false }')
+    }
+    try {
+      await client.checkItem(id, itemId, (input as { checked: boolean }).checked, actor)
+    } catch (error) {
+      return fromDispatch(error)
+    }
+    return task(id)
+  }
+
   const configChanged = (): void => {
     const next = deps.config().work
     if (sameSettings(settings, next)) return
@@ -785,6 +830,8 @@ export const createWork = (deps: WorkDeps): Work => {
     create,
     addLink,
     removeLink,
+    task,
+    checkItem,
     status,
     configChanged,
     close: async () => {

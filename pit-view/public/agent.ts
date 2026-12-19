@@ -3,12 +3,12 @@
 // the per-start token, how a refusal reads, and what changes are announced; pure, with every
 // clock reading passed in. The drawer's own words are in drawerview.ts
 import type { RunnerName, RunRunner } from '../src/config.ts'
-import type { AgentCell, AgentResult, PostForm, RunnerModels, RunView, StartKind, StartOption, StepSlot, StoredOffer, SweepOffer } from '../src/launcher.ts'
+import type { AgentCell, AgentResult, ClearMarkOffer, PostForm, RunnerModels, RunView, StartKind, StartOption, StepSlot, StoredOffer, SweepOffer } from '../src/launcher.ts'
 import type { OpenRow } from '../src/derive.ts'
 import { mergeAuthorOfRow, mergeOfferedTo } from './mergeoffer.ts'
 import { formatDuration, formatSince } from './format.ts'
 
-export type { AgentCell, AgentResult, PostForm, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer, SweepOffer }
+export type { AgentCell, AgentResult, ClearMarkOffer, PostForm, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer, SweepOffer }
 
 export const runnerNames: readonly RunnerName[] = ['claude', 'codex']
 
@@ -274,6 +274,18 @@ export const postRequest = (runId: number, ask: PostAsk, token: string): RunRequ
   },
 })
 
+// what Clear mark's confirmation showed, which the request carries back whole: the server refuses with 409 and clears nothing when any of it differs from what is in effect now
+export type ClearMarkAsk = { repo: string, viewer: string, number: number, form: PostForm | null, attemptedAt: string }
+
+export const clearMarkRequest = (runId: number, ask: ClearMarkAsk, token: string): RunRequest => ({
+  url: `/api/runs/${runId}/clear-mark`,
+  init: {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', [tokenHeader]: token },
+    body: JSON.stringify(ask),
+  },
+})
+
 // a server message as a sentence: a capital and a full stop, but never a capital on a name such
 // as gh or cloneDir
 export const sentence = (text: string): string => {
@@ -286,8 +298,8 @@ export const sentence = (text: string): string => {
 
 // a refusal in the owner's words: the server's own message, except for the token, where the fix
 // is a reload; status 0 means Pit View did not answer at all
-export const refusalText = (kind: 'start' | 'stop' | 'reread' | 'post', status: number, error: string | null): string => {
-  if (status === 403) return `Reload the page to ${kind === 'post' ? 'post reports' : `${kind === 'reread' ? 're-read' : kind} runs`}: Pit View has restarted since this page loaded.`
+export const refusalText = (kind: 'start' | 'stop' | 'reread' | 'post' | 'clearMark', status: number, error: string | null): string => {
+  if (status === 403) return `Reload the page to ${kind === 'post' ? 'post reports' : kind === 'clearMark' ? 'clear marks' : `${kind === 'reread' ? 're-read' : kind} runs`}: Pit View has restarted since this page loaded.`
   if (status === 0) return 'Pit View did not answer. Check that it is running, then try again.'
   return sentence(error ?? '') || `Pit View refused with status ${status}.`
 }

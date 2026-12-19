@@ -2424,9 +2424,15 @@ button.agent:hover {
   overflow-wrap: anywhere;
 }
 
+.drawer-back,
 .drawer-close,
 .report-close {
   flex: none;
+}
+
+/* the back button left of a drawer's heading, at the close button's size: the titles take the room between it and the close button, so the heading sits beside it */
+.drawer-back + .drawer-titles {
+  flex: 1 1 auto;
 }
 
 .drawer-body,
@@ -2724,6 +2730,23 @@ button.agent:hover {
   background: var(--amber-bg);
   color: var(--ink);
   overflow-wrap: anywhere;
+}
+
+/* the Handoffs section's Write handoff, with what a click does beside it, and a handoff's older-head note above the document in the report panel */
+.drawer-handoff-write {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.drawer-handoff-write > p {
+  margin: 0;
+  flex: 1 1 200px;
+}
+
+.report-note {
+  margin: 0 0 8px;
 }
 
 .drawer-result > .button {
@@ -4965,4 +4988,336 @@ details.disclose > .plain-fieldset {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* work items (section 13 of DESIGN.md, The pages): the header's nav row, the Work tab, a work item's page, the work item tag on a PR row, and the Create work item and Attach panel */
+
+.site-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.site-nav[hidden] {
+  display: none;
+}
+
+.site-nav-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.site-nav-tab:hover {
+  color: var(--ink);
+  background: var(--gray-bg);
+}
+
+.site-nav-current {
+  color: var(--ink);
+  background: var(--gray-bg);
+  font-weight: 600;
+}
+
+.site-nav-count {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+a.brand {
+  color: var(--ink);
+}
+
+.work-page {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 24px 32px 48px;
+}
+
+.work-page-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.work-note,
+.work-problem {
+  margin: 12px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--amber-edge);
+  border-radius: 6px;
+  background: var(--amber-bg);
+  color: var(--amber-fg);
+}
+
+.work-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0 12px;
+}
+
+.work-filters .input {
+  width: auto;
+  min-width: 200px;
+}
+
+.work-heading {
+  margin: 28px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.work-empty {
+  margin: 8px 0;
+}
+
+.work-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.work-table th {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.work-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-row);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.work-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.work-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.work-actions .button + .button {
+  margin-left: 6px;
+}
+
+.work-pr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.work-crumbs {
+  margin: 0 0 8px;
+  color: var(--muted);
+}
+
+.work-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+}
+
+.work-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+  gap: 16px;
+}
+
+.work-column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.work-panel {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.work-panel > p {
+  margin: 0 0 8px;
+}
+
+.work-panel-title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.work-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.work-checklist,
+.work-links,
+.work-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.work-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.work-check input {
+  margin-top: 3px;
+}
+
+.work-edit {
+  margin: 12px 0 0;
+}
+
+.work-notes {
+  gap: 14px;
+}
+
+.work-note-head {
+  margin-bottom: 2px;
+  font-size: 12px;
+}
+
+.work-pr-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--blue-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.work-pr-open:hover {
+  color: var(--link-hover);
+  text-decoration: underline;
+}
+
+.work-attach {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.work-attach .input {
+  width: 120px;
+}
+
+.work-form-label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.work-form-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.work-form-status[data-tone='red'] {
+  color: var(--red-fg);
+}
+
+.work-form-status:empty {
+  display: none;
+}
+
+.work-tag {
+  flex-shrink: 0;
+}
+
+/* the button for a PR on no work item: quiet until its row is pointed at or holds focus, so a list of others' PRs is not a column of buttons */
+.work-add {
+  height: auto;
+  padding: 2px 6px;
+  border: 1px dashed var(--line-dashed);
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font: 600 11px var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0;
+}
+
+tr:hover .work-add,
+tr:focus-within .work-add,
+.work-add:focus-visible {
+  opacity: 1;
+}
+
+.work-add:hover {
+  color: var(--ink);
+  border-color: var(--line-control);
+}
+
+.work-popover {
+  position: absolute;
+  z-index: 22;
+  width: min(372px, calc(100vw - 16px));
+  padding: 12px 14px;
+  border: 1px solid var(--line-control);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px -8px var(--shadow);
+}
+
+.work-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.work-form-pr {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.work-form-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.work-form-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+@media (max-width: 860px) {
+  .work-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .work-page {
+    padding: 16px;
+  }
 }
