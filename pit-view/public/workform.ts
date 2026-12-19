@@ -39,6 +39,8 @@ export const workForm = (options: WorkFormOptions): HTMLElement => {
   const status = h('p', { class: 'work-form-status', role: 'status' })
   let mode = options.mode
   let busy = false
+  // the work item Create made when attaching the PR to it then failed: a retry attaches to this one rather than making a second Dispatch task
+  let made: number | null = null
 
   const fail = (text: string): void => {
     status.textContent = text
@@ -67,7 +69,28 @@ export const workForm = (options: WorkFormOptions): HTMLElement => {
     return h('div', { class: 'work-form-actions' }, h('button', { type: 'submit', class: 'button button-small button-primary' }, label), cancel)
   }
 
+  // after a create whose attach failed: the item stands, and the button only attaches the PR to it
+  const retryForm = (id: number): HTMLFormElement => {
+    const form = h('form', { class: 'work-form-body', 'data-form': 'retry', novalidate: true },
+      h('p', { class: 'hint' }, `Work item #${id} was made, but #${pr.number} is not attached to it yet.`),
+      actions(`Attach to #${id}`))
+    form.addEventListener('submit', (event) => {
+      event.preventDefault()
+      if (busy) return
+      setBusy(true)
+      status.textContent = 'Attaching…'
+      delete status.dataset.tone
+      void attachPr(token, id, pr.number).then((answer) => {
+        setBusy(false)
+        if (answer.ok) options.done(id, `Created work item #${id} with #${pr.number}`)
+        else fail(`#${pr.number} could not be attached to work item #${id}: ${failText(answer)}`)
+      })
+    })
+    return form
+  }
+
   const createForm = (): HTMLFormElement => {
+    if (made !== null) return retryForm(made)
     const title = h('input', { id: idOf('title'), class: 'input', type: 'text', maxlength: 300, autocomplete: 'off', required: true })
     title.value = pr.title
     const ticket = h('input', { id: idOf('ticket'), class: 'input mono', type: 'text', maxlength: 40, autocomplete: 'off', placeholder: 'none', spellcheck: 'false' })
@@ -86,8 +109,12 @@ export const workForm = (options: WorkFormOptions): HTMLElement => {
       delete status.dataset.tone
       void createFromPr(token, pr.number, { title: title.value, ticketKey: ticket.value }).then((answer) => {
         setBusy(false)
-        if (answer.ok) options.done(answer.id, `Created work item #${answer.id} with #${pr.number}`)
-        else fail(answer.error)
+        if (answer.ok) return options.done(answer.id, `Created work item #${answer.id} with #${pr.number}`)
+        if (answer.made !== null) {
+          made = answer.made
+          draw()
+        }
+        fail(answer.error)
       })
     })
     return form

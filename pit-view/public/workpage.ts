@@ -18,16 +18,7 @@ import { createWorkPopover } from './workform.ts'
 import type { FormMode } from './workform.ts'
 import { workItemPage, workListPage } from './workview.ts'
 import type { TaskState, WorkFilter } from './workview.ts'
-
-// what the address names: the list, one item, or nothing this page shows
-export type WorkRoute = { kind: 'list' } | { kind: 'item', id: number } | { kind: 'unknown' }
-
-export const routeOf = (pathname: string): WorkRoute => {
-  const path = pathname.replace(/\/+$/, '')
-  if (path === '/work' || path === '/work.html') return { kind: 'list' }
-  const match = /^\/work\/(\d{1,9})$/.exec(path)
-  return match === null || Number(match[1]) < 1 ? { kind: 'unknown' } : { kind: 'item', id: Number(match[1]) }
-}
+import { refreshReads, routeOf } from './workroute.ts'
 
 const listPollMs = 30_000
 const viewPollMs = 10_000
@@ -116,9 +107,14 @@ const loadTask = async (id: number): Promise<void> => {
   task = answer.ok ? { state: 'ok', task: answer.value } : { state: 'failed', error: failText(answer) }
 }
 
-const reload = async (): Promise<void> => {
-  if (route.kind === 'item') await Promise.all([loadList(), loadItem(route.id)])
-  else await loadList()
+// periodic: the timer's reload, which reads the item's Dispatch task again too (refreshReads)
+const reload = async (periodic = false): Promise<void> => {
+  const reads = refreshReads(route, { periodic, checking: busyItems.size })
+  await Promise.all([
+    reads.includes('list') ? loadList() : Promise.resolve(),
+    route.kind === 'item' && reads.includes('item') ? loadItem(route.id) : Promise.resolve(),
+    route.kind === 'item' && reads.includes('task') ? loadTask(route.id) : Promise.resolve(),
+  ])
   draw()
 }
 
@@ -286,7 +282,7 @@ setInterval(() => {
   // a list being searched or an item's page being typed in keeps what is on it
   const active = document.activeElement
   if (active instanceof HTMLInputElement && main.contains(active)) return
-  void reload()
+  void reload(true)
 }, listPollMs)
 setInterval(() => {
   if (document.visibilityState !== 'hidden' && drawer.isOpen()) void loadView()

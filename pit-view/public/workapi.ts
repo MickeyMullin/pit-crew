@@ -35,13 +35,13 @@ export const checkItem = (token: string, id: number, itemId: number, checked: bo
 
 export type NewItemFields = { title: string, ticketKey: string }
 
-// Create work item from a PR: the Dispatch task is made with the title and ticket given, and the PR is then attached by hand unless the new item's ticket already linked it. Answers the new item's id, or why it failed; a task made whose attach failed says both
-export const createFromPr = async (token: string, number: number, fields: NewItemFields): Promise<{ ok: true, id: number } | { ok: false, error: string }> => {
+// Create work item from a PR: the Dispatch task is made with the title and ticket given, and the PR is then attached by hand unless the new item's ticket already linked it. Answers the new item's id, or why it failed; a task made whose attach failed says both and answers the new item's id as made, so a retry attaches to it rather than making a second task
+export const createFromPr = async (token: string, number: number, fields: NewItemFields): Promise<{ ok: true, id: number } | { ok: false, error: string, made: number | null }> => {
   const ticketKey = fields.ticketKey.trim()
   const made = await send<WorkItemDetail>(token, 'POST', workRoute, { title: fields.title.trim(), ...(ticketKey === '' ? {} : { ticketKey }) })
-  if (!made.ok) return { ok: false, error: failText(made) }
+  if (!made.ok) return { ok: false, error: failText(made), made: null }
   const item = made.value
   if (item.prs.some((pr) => pr.number === number)) return { ok: true, id: item.id }
   const linked = await attachPr(token, item.id, number)
-  return linked.ok ? { ok: true, id: item.id } : { ok: false, error: `Work item #${item.id} was made, but #${number} could not be attached to it: ${failText(linked)}` }
+  return linked.ok ? { ok: true, id: item.id } : { ok: false, error: `Work item #${item.id} was made, but #${number} could not be attached to it: ${failText(linked)}`, made: item.id }
 }

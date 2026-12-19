@@ -18,6 +18,7 @@ import type { Settings, UiState } from '../public/render.ts'
 import { setTimeFormat } from '../public/format.ts'
 import { attachChoices, offeredTicket, workForm } from '../public/workform.ts'
 import { filterItems, workItemPage, workListPage } from '../public/workview.ts'
+import { refreshReads, routeOf } from '../public/workroute.ts'
 import { installFakeBrowser, press, typeInto } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
 import { scenario } from './fixtures/scenario.ts'
@@ -343,4 +344,46 @@ test('Attach links the PR to the work item chosen, and a refusal stays in the pa
   } finally {
     browser.restore()
   }
+})
+
+test('when creating made the work item but attaching the PR failed, pressing the button again retries the attach to that item and never makes a second task', async () => {
+  const made = { ...detailOf(), id: 1400, prs: [], links: [], removedLinks: [] }
+  const answers: Record<string, { status: number, body: unknown }> = { 'POST /api/work': { status: 201, body: made }, 'POST /api/work/1400/links': { status: 500, body: { error: 'the work store is busy' } } }
+  const { asked, browser } = formWorld(answers)
+  try {
+    const done: string[] = []
+    const form = workForm({ token: 'page-token', pr: { number: 109, title: 'Invented unlinked change', tickets: [] }, items: [itemOf()], mode: 'create', done: (_id, what) => done.push(what), cancel: () => undefined }) as unknown as FakeElement
+    browser.document.body.appendChild(form)
+    form.querySelector('form')!.dispatch('submit')
+    await settle()
+    await settle()
+    assert.match(form.querySelector('[role="status"]')!.textContent, /Work item #1400 was made, but #109 could not be attached to it: the work store is busy/)
+    // the panel now offers only the attach to the item made
+    const retry = form.querySelector('form')!
+    assert.equal(retry.getAttribute('data-form'), 'retry')
+    assert.equal(retry.querySelector('button[type="submit"]')!.textContent, 'Attach to #1400')
+    assert.equal(retry.querySelectorAll('input').length, 0)
+    // it fails again, and stays on the retry; then it succeeds
+    retry.dispatch('submit')
+    await settle()
+    assert.match(form.querySelector('[role="status"]')!.textContent, /#109 could not be attached to work item #1400/)
+    answers['POST /api/work/1400/links'] = { status: 201, body: { id: 50 } }
+    form.querySelector('form')!.dispatch('submit')
+    await settle()
+    assert.deepEqual(asked.map((call) => `${call.method} ${call.url}`), ['POST /api/work', 'POST /api/work/1400/links', 'POST /api/work/1400/links', 'POST /api/work/1400/links'])
+    assert.deepEqual(done, ['Created work item #1400 with #109'])
+  } finally {
+    browser.restore()
+  }
+})
+
+test('the work page\'s timer reads an item\'s Dispatch task again with the item, unless a checklist change is on its way; a reload after a change made on the page reads the list and the item', () => {
+  assert.deepEqual(routeOf('/work'), { kind: 'list' })
+  assert.deepEqual(routeOf('/work/1301/'), { kind: 'item', id: 1301 })
+  assert.deepEqual(routeOf('/work/abc'), { kind: 'unknown' })
+  const item = routeOf('/work/1301')
+  assert.deepEqual(refreshReads(item, { periodic: true, checking: 0 }), ['list', 'item', 'task'])
+  assert.deepEqual(refreshReads(item, { periodic: true, checking: 1 }), ['list', 'item'])
+  assert.deepEqual(refreshReads(item, { periodic: false, checking: 0 }), ['list', 'item'])
+  assert.deepEqual(refreshReads({ kind: 'list' }, { periodic: true, checking: 0 }), ['list'])
 })
