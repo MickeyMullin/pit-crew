@@ -225,14 +225,18 @@ export class ReportReadError extends Error {
 
 export type ReportFile = { name: string, modifiedAt: string, raw: string }
 
-// how many times one report is read before a file that keeps changing is refused, and the wait between reads
-export const reportReadAttempts = 3
+// how many times one report is read before a file that will not hold still is refused, the wait after a
+// read that saw a change, and how long a file must go unmodified before one unchanged read is trusted
+export const reportReadAttempts = 4
 const reportRereadPauseMs = 50
+export const reportSettledMs = 500
 
-// what readReport waits with between reads, and a hook that runs after each read's first look at the
-// file and before its bytes are read; tests rewrite the file there, and the server passes neither
+// what readReport waits with between reads, the clock it judges a file's age by, and a hook that runs
+// after each read's first look at the file and before its bytes are read; tests rewrite the file there,
+// and the server passes none of them
 export type ReportReadSeams = {
   pause?: (ms: number) => Promise<unknown>
+  now?: () => number
   beforeBytes?: (attempt: number) => Promise<void>
 }
 
@@ -240,11 +244,12 @@ const absent = (error: unknown): boolean => ['ENOENT', 'ENOTDIR', 'ELOOP'].inclu
 
 // one report's text. The name must be a report's, and the file it resolves to (symlinks followed)
 // must be a regular file directly inside the folder reportsDir resolves to; anything else is not found.
-// A file rewritten in place while it is read (truncated, then written) could come back partial, so its
-// size and modified time are taken before and after the read: when either changed, or fewer bytes came
-// back than it held, it is read again after a pause, and after reportReadAttempts reads it is refused as changed.
-// An empty file is read again too, since a writer that has truncated it has not written it yet, and is
-// given back empty only when every read found it empty with the same modified time
+// A file rewritten in place (truncated, then written) could come back partial, so a read is kept only
+// when the file's size and modified time were the same before and after it, every byte it held came
+// back, and either the file had gone reportSettledMs unmodified or an earlier unchanged read found the
+// same size and modified time; a writer that has written part of a report and paused is caught by the
+// second read. A read that saw a change is retried after a short pause, a fresh one after the file has had
+// time to settle, and after reportReadAttempts reads the file is refused as changed
 export const readReport = async (dir: string, name: string, limit = maxReportBytes, seams: ReportReadSeams = {}): Promise<ReportFile> => {
   if (!isReportName(name)) throw new ReportReadError('badName', 'a report is named like PR-101.md, FIX-101.md, or FIX-CI-101.md')
   let root: string
@@ -265,11 +270,12 @@ export const readReport = async (dir: string, name: string, limit = maxReportByt
     throw error
   }
   const pause = seams.pause ?? sleep
-  let emptyAt: number | null = null
-  let steadyEmpty = true
+  const now = seams.now ?? Date.now
+  let wait = 0
+  let previous: { size: number, mtimeMs: number } | null = null
   try {
     for (let attempt = 0; attempt < reportReadAttempts; attempt += 1) {
-      if (attempt > 0) await pause(reportRereadPauseMs)
+      if (attempt > 0) await pause(wait)
       // the size is read from the open file, so what is checked is what is read
       const before = await handle.stat()
       if (!before.isFile()) throw new ReportReadError('notFound', `no report named ${name}`)
@@ -284,14 +290,21 @@ export const readReport = async (dir: string, name: string, limit = maxReportByt
         filled += bytesRead
       }
       const after = await handle.stat()
-      const unchanged = filled === size && after.size === before.size && after.mtimeMs === before.mtimeMs
-      emptyAt ??= before.mtimeMs
-      steadyEmpty &&= unchanged && size === 0 && before.mtimeMs === emptyAt
-      if (unchanged && (size > 0 || (steadyEmpty && attempt === reportReadAttempts - 1))) {
+      if (filled !== size || after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
+        wait = reportRereadPauseMs
+        continue
+      }
+      const quiet = now() - before.mtimeMs
+      const confirmed = previous !== null && previous.size === size && previous.mtimeMs === before.mtimeMs
+      if (quiet >= reportSettledMs || confirmed) {
         return { name, modifiedAt: before.mtime.toISOString(), raw: buffer.toString('utf8') }
       }
+      // fresh: read again once it has gone unmodified for the settled time, and never wait longer than
+      // that, so a modified time in the future costs one wait and not an endless one
+      wait = Math.min(reportSettledMs, Math.max(reportRereadPauseMs, Math.ceil(reportSettledMs - quiet)))
+      previous = { size, mtimeMs: before.mtimeMs }
     }
-    throw new ReportReadError('changed', `${name} changed while it was being read, ${reportReadAttempts} times in a row; try again once whatever is writing it has finished`)
+    throw new ReportReadError('changed', `${name} kept changing while it was being read (${reportReadAttempts} reads); try again once whatever is writing it has finished`)
   } finally {
     await handle.close()
   }
