@@ -110,3 +110,20 @@ test('an event shorter than the shown length is shown whole with its keys replac
   assert.equal(shownEvent('z'.repeat(shownEventLength + 5), keys), `${'z'.repeat(shownEventLength)}…`)
   assert.equal(shownEvent(null, keys), null)
 })
+
+test('a key that begins with another known key is replaced whole, whichever order the keys come in and however either is written, so none of the longer key is left', () => {
+  const short = 'sk-or-v1-INVENTEDprefix0123'
+  const long = `${short}456789abcdefTAIL`
+  for (const order of [[short, long], [long, short]]) {
+    for (const pick of [(_: number, options: string[]) => options[0]!, (_: number, options: string[]) => options[1]!, (at: number, options: string[]) => options[at % options.length]!]) {
+      const text = `a ${writtenWith(long, pick)} and ${writtenWith(short, pick)} b`
+      assert.equal(replaceKeys(text, order), 'a [key] and [key] b', `order ${order.map((one) => one.length).join(',')}`)
+      assert.equal(withoutKeys(text, order), 'a [key] and [key] b')
+      assert.deepEqual(withoutKeysDeep({ [text]: text }, order), { 'a [key] and [key] b': 'a [key] and [key] b' })
+      assert.equal(shownEvent(text, order), 'a [key] and [key] b')
+      assert.ok(!replaceKeys(text, order).includes('TAIL'))
+    }
+    // cut inside the longer key past the end of the shorter one: the whole run that begins the longer key goes
+    assert.equal(withoutKeyStart(`kept ${long.slice(0, short.length + 4)}`, order), 'kept ')
+  }
+})

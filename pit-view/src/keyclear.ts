@@ -19,19 +19,8 @@ const unitPattern = (unit: number): string => {
 
 const textPattern = (text: string): string => Array.from({ length: text.length }, (_, at) => unitPattern(text.charCodeAt(at))).join('')
 
-// compiled once per key, and per length of a key's start, for as long as the process runs; a pattern is a key's shape, never written anywhere
-const wholeCache = new Map<string, RegExp>()
-const startCache = new Map<string, RegExp[]>()
-
-const wholePattern = (secret: string): RegExp => {
-  let found = wholeCache.get(secret)
-  if (found === undefined) {
-    found = new RegExp(textPattern(secret), 'g')
-    wholeCache.set(secret, found)
-  }
-  found.lastIndex = 0
-  return found
-}
+// a pattern is compiled for the one call that needs it and kept nowhere, so no key outlives the clearing that used it in a cache of this module
+const wholePattern = (secret: string): RegExp => new RegExp(textPattern(secret), 'g')
 
 // the start of an escape of one code unit, cut before it was whole: the backslash, then u and the first of its hex digits, in either case
 const partialUnit = (unit: number): string => {
@@ -41,21 +30,12 @@ const partialUnit = (unit: number): string => {
 
 // the first length characters of a key at the very end of a text, possibly followed by an escape of its next character that was cut before it was whole; with length 0, that cut escape alone
 const startPattern = (secret: string, length: number): RegExp => {
-  let list = startCache.get(secret)
-  if (list === undefined) {
-    list = []
-    startCache.set(secret, list)
-  }
-  let found = list[length]
-  if (found === undefined) {
-    const cut = partialUnit(secret.charCodeAt(length))
-    found = new RegExp(length === 0 ? `${cut}$` : `${textPattern(secret.slice(0, length))}(?:${cut})?$`)
-    list[length] = found
-  }
-  return found
+  const cut = partialUnit(secret.charCodeAt(length))
+  return new RegExp(length === 0 ? `${cut}$` : `${textPattern(secret.slice(0, length))}(?:${cut})?$`)
 }
 
-const usable = (secrets: readonly string[]): string[] => [...new Set(secrets.filter((secret) => secret !== ''))]
+// the distinct non-empty keys, longest first, so a key that begins with another is replaced whole before the shorter one could take its start and leave the rest of it
+const usable = (secrets: readonly string[]): string[] => [...new Set(secrets.filter((secret) => secret !== ''))].sort((a, b) => b.length - a.length)
 
 // whether a text holds any known key whole, written as itself or with JSON escapes
 export const holdsKey = (text: string, secrets: readonly string[]): boolean => usable(secrets).some((secret) => wholePattern(secret).test(text))
