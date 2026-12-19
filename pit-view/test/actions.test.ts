@@ -4718,9 +4718,11 @@ const refreshPage = async (h: Harness): Promise<void> => {
 }
 
 // a post of #106 whose write timed out, so its outcome is unknown, and the refresh that timeout started has finished; attempted is when the post was begun
-const timedOutPost = async (kind: PostKind, behavior: Behavior): Promise<{ h: Harness, id: number, sha: string, attempted: string }> => {
+// offsetMs moves the clock on before the post, so the time it was begun can fall inside a second
+const timedOutPost = async (kind: PostKind, behavior: Behavior, offsetMs = 0): Promise<{ h: Harness, id: number, sha: string, attempted: string }> => {
   const h = await deadlineHarness(behavior)
   const { id, sha, body } = await kind.prepare(h)
+  h.time.advance(offsetMs)
   hangAt(h, behavior, writeHang.matches)
   assert.equal((await postBounded(h, id, body)).status, 502)
   await h.server.poller.refreshPrAfterWrite(scenario.repo, 106)
@@ -4973,3 +4975,85 @@ test('a comment begun from Pit View is found as the viewer\'s plain comment, and
     await h.cleanup()
   }
 })
+
+// holds the next gh call that matches until the returned release is called, so a test can move the clock while that read of GitHub is in flight
+const holdNext = (behavior: Behavior, matches: (args: string[]) => boolean): { reached: () => boolean, release: () => void } => {
+  let armed = true
+  let reached = false
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  behavior.onCall = async (args) => {
+    if (!armed || !matches(args)) return
+    armed = false
+    reached = true
+    await gate
+  }
+  return { reached: () => reached, release: () => release() }
+}
+const isQuery = (name: string) => (args: string[]): boolean => args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes(`query ${name}`)
+
+for (const kind of postKinds) {
+  test(`${kind.name}: a refresh of the PR's line whose read began before the settle time had passed clears nothing, however late its answer is handled`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, attempted } = await timedOutPost(kind, behavior)
+    try {
+      listOn106(behavior, { reviews: [] })
+      // the read begins a second before the settle time has passed, and answers after it
+      h.time.advance(unknownMarkSettleMs - 1000)
+      const line = holdNext(behavior, isQuery('SinglePullRequest'))
+      const pending = refreshLine(h)
+      await until(line.reached)
+      h.time.advance(5000)
+      line.release()
+      assert.equal((await pending).outcome, 'open')
+      await stillMarked(h, id, attempted, 'a line read that began before the settle time')
+      // the next read of the line begins after it, and clears
+      assert.equal((await refreshLine(h)).outcome, 'open')
+      assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'none')
+      await offeredAgain(h, kind, id)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: a page refresh whose read began before the settle time had passed clears nothing, even when its pages answer after it`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, attempted } = await timedOutPost(kind, behavior)
+    try {
+      listOn106(behavior, { reviews: [] })
+      h.time.advance(unknownMarkSettleMs - 1000)
+      const page = holdNext(behavior, isQuery('OpenPullRequests'))
+      assert.equal((await fetch(`${h.base}/api/refresh`, { method: 'POST' })).status, 200)
+      await until(page.reached)
+      h.time.advance(5000)
+      page.release()
+      await h.server.poller.idle()
+      await stillMarked(h, id, attempted, 'a page read that began before the settle time')
+      // the next page refresh begins after it, and clears
+      await refreshPage(h)
+      assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'none')
+      await offeredAgain(h, kind, id)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: a post whose attempt time carries milliseconds is found in a review GitHub timed to the same second, and a review a second earlier is not it`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, sha, attempted } = await timedOutPost(kind, behavior, 750)
+    try {
+      assert.match(attempted, /\.750Z$/, 'the attempt time falls inside a second')
+      const second = `${attempted.slice(0, 19)}Z`
+      listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(second, -1000), commit: sha, id: 9010 }] })
+      await refreshLine(h)
+      await stillMarked(h, id, attempted, 'a review the second before')
+      listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(second, -1000), commit: sha, id: 9010 }, { state: 'APPROVED', at: second, commit: sha, id: 9011 }] })
+      await refreshLine(h)
+      const run = h.server.cache.getRun(id)!
+      assert.equal(run.markCleared?.by, 'found')
+      assert.equal(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted?.url, `https://github.com/${scenario.repo}/pull/106#pullrequestreview-9011`)
+    } finally {
+      await h.cleanup()
+    }
+  })
+}

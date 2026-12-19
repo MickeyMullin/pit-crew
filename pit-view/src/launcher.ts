@@ -2166,16 +2166,18 @@ export const clearMarkOffer = (config: Pick<Config, 'repo' | 'viewer'>, ownRun: 
 // how long after a post from Pit View was begun a refresh must wait before it reads the absence of that post on GitHub as the post not having landed: a review GitHub has not listed yet would otherwise be missed and the report posted twice (section 8, Launching runs, Clearing the mark). A post that is found needs no wait
 export const unknownMarkSettleMs = 2 * 60_000
 
-// what a refresh's read of a PR says of a run's post of unknown outcome (section 8, Launching runs, Clearing the mark): found when the read is complete and shows a post by the viewer at or after the time the post was begun in the form it was begun as (a review whose state is that form, or for a comment a plain comment or a review that commented), which is then recorded as that post; none when the read is complete, shows no post by the viewer at or after that time, and the settle time has passed since then; null, which changes nothing, for anything else: no such mark, no viewer, a read paginated past what was read, the settle time not yet passed, or a post by the viewer since then that cannot be matched (a dismissed review, whose form GitHub no longer says, or any post when the form was not recorded)
+// what a refresh's read of a PR says of a run's post of unknown outcome (section 8, Launching runs, Clearing the mark): found when the read is complete and shows a post by the viewer at or after the time the post was begun in the form it was begun as (a review whose state is that form, or for a comment a plain comment or a review that commented), which is then recorded as that post; none when the read is complete, shows no post by the viewer at or after that time, and the read began once the settle time had passed since then (readStartedMs is when the read of GitHub began, never when its answer was handled, so a slow read that began earlier cannot pass for a later one); null, which changes nothing, for anything else: no such mark, no viewer, a read paginated past what was read, the settle time not yet passed, or a post by the viewer since then that cannot be matched (a dismissed review, whose form GitHub no longer says, or any post when the form was not recorded)
 export type MarkReading = { kind: 'found', posted: Posted } | { kind: 'none' }
 
-export const markReading = (run: Run, pr: RawOpenPr, viewer: string, nowMs: number): MarkReading | null => {
+export const markReading = (run: Run, pr: RawOpenPr, viewer: string, readStartedMs: number): MarkReading | null => {
   if (!unknownMark(run) || viewer === '' || run.number !== pr.number) return null
   const attempted = Date.parse(run.postAttemptedAt ?? '')
   if (Number.isNaN(attempted)) return null
   const read = viewerPosts(pr, viewer)
   if (!read.reviewsComplete || !read.commentsComplete) return null
-  const since = read.posts.filter((post) => Date.parse(post.at) >= attempted)
+  // GitHub gives a post's time to the second, while the time the post was begun may carry milliseconds, so the comparison is made from the start of that second: a post made in the same second as the attempt is never read as made before it
+  const attemptedSecond = Math.floor(attempted / 1000) * 1000
+  const since = read.posts.filter((post) => Date.parse(post.at) >= attemptedSecond)
   const form = run.postForm
   const match = form === null ? undefined : since.find((post) => post.form === form)
   if (form !== null && match !== undefined) {
@@ -2183,7 +2185,7 @@ export const markReading = (run: Run, pr: RawOpenPr, viewer: string, nowMs: numb
     return { kind: 'found', posted: { form, url: match.url ?? pr.url, ...(head === undefined ? {} : { head }) } }
   }
   if (since.length > 0) return null
-  return nowMs - attempted >= unknownMarkSettleMs ? { kind: 'none' } : null
+  return readStartedMs - attempted >= unknownMarkSettleMs ? { kind: 'none' } : null
 }
 
 export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: ReportInfo | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing, available: RunnerAvailability = runnersUnread): AgentCell => {

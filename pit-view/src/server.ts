@@ -660,7 +660,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // Pit View's own post of a review in tandem's checked report (postChecked in src/actions.ts), set once the actions exist: a run that settles before then, in recovery, is posted from the first refresh after them
   let postChecked: ((id: number) => Promise<unknown>) | null = null
   // the marks of posts of unknown outcome a refresh settles (settleMarks in src/actions.ts), set once the actions exist
-  let settleMarks: ((repo: string, prs: readonly RawOpenPr[]) => void) | null = null
+  let settleMarks: ((repo: string, prs: readonly RawOpenPr[], readStartedMs: number) => void) | null = null
   // the runs whose settle is storing their report and then posting it: the cycle's retry leaves them to it, so their stored report exists before any post is recorded on it
   const settling = new Set<number>()
   // every run of the repository whose checked report still waits for that post, posted now, unawaited: the runs recovery settled, and any whose post never started because the server stopped first. Older runs are tried too, so one a newer run has superseded meanwhile is recorded as not posted rather than left waiting
@@ -712,7 +712,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       void work?.refresh()
     },
     // a refresh of a PR's line or of the page data has read the PRs from GitHub: the posts of unknown outcome it can see the answer to are settled (section 8 of DESIGN.md, Launching runs, Clearing the mark)
-    afterRead: (repo, prs) => settleMarks?.(repo, prs),
+    afterRead: (repo, prs, readStartedMs) => settleMarks?.(repo, prs, readStartedMs),
   })
 
   // an Update session's PR is read again once the session settles, and its row arrives as a patch
@@ -1200,7 +1200,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       if (posted !== undefined) recordStoredPost(() => reports.recordRunPost(id, posted))
       return runView(run)
     },
-    now: () => clock.now(),
     // the mark goes into memory too, unannounced as a run's is, so the sweep's next view shows a post that may have landed
     markSweepPost: (id, number, posting) => {
       sweepLauncher.markRowPost(id, number, posting)
@@ -1216,7 +1215,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     log,
   })
   postChecked = (id) => actions.postChecked(id)
-  settleMarks = (repo, prs) => actions.settleMarks(repo, prs)
+  settleMarks = (repo, prs, readStartedMs) => actions.settleMarks(repo, prs, readStartedMs)
 
   // a direct action on the viewer's own PR (section 9 of DESIGN.md); answers once gh has finished, while the PR's refresh runs on and its row arrives as a patch
   const prAction = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {

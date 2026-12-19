@@ -378,8 +378,6 @@ export type ActionsOptions = {
   recordNotPosted: (id: number, reason: NotPostedReason, note: string, ci?: CiReading) => void
   // takes a post of unknown outcome's mark off a run, by the owner's Clear mark or by a refresh that found no post on GitHub, or records the post a refresh found there (section 8 of DESIGN.md, Launching runs, Clearing the mark); the PR's own mark is the caller's to clear or resolve
   clearRunMark: (id: number, by: MarkCleared['by'], posted?: Posted) => RunView
-  // the time now, in milliseconds, which the settle time is measured against; the system clock when absent
-  now?: () => number
   log: (line: string) => void
 }
 
@@ -392,8 +390,8 @@ export type Actions = {
   postSweep: (id: number, body: unknown) => Promise<SweepPostResult>
   // Clear mark: takes the mark of a post of unknown outcome off a run the owner has checked on GitHub, so its report is offered again by the offer rules; throws ActionError on a refusal and writes nothing to GitHub
   clearMark: (id: number, body: unknown) => ClearMarkResult
-  // reads what a refresh just read of these PRs for the runs whose post from Pit View has an unknown outcome, and records the post it finds on GitHub, or clears the mark when it finds none once the settle time has passed; never throws
-  settleMarks: (repo: string, prs: readonly RawOpenPr[]) => void
+  // reads what a refresh just read of these PRs, in a read of GitHub that began at readStartedMs, for the runs whose post from Pit View has an unknown outcome, and records the post it finds on GitHub, or clears the mark when it finds none and the read began once the settle time had passed; never throws
+  settleMarks: (repo: string, prs: readonly RawOpenPr[], readStartedMs: number) => void
   // Pit View's own post of a review in tandem's checked report, which no click starts: the conductor handed it on (awaitsCheckedPost), and this posts it through the same path, after the check before any post, once CI on the commit reviewed has finished and the head has not moved, and records how it went on the run. Never throws; null when the run has nothing waiting for this post, its post is already under way, or a failure outside the post left it for the next refresh to try again
   postChecked: (id: number) => Promise<CheckedPostOutcome | null>
 }
@@ -1075,9 +1073,8 @@ export const createActions = (options: ActionsOptions): Actions => {
     return { number, runId: id, run: view }
   }
 
-  // the one place Pit View clears a mark without a click (section 8 of DESIGN.md, Launching runs, Clearing the mark): a refresh of a PR's line or of the page data has just read these PRs from GitHub, and each run of theirs whose post from Pit View has an unknown outcome is judged by markReading against that read. A post found there is recorded on the run as a post from Pit View is, and the PR's mark that post began is resolved at the head the post went onto and the commit its report reviewed; none found, once the settle time has passed, clears both marks as Clear mark does. A PR with a post or an action in flight is left alone, and a failure is logged and changes nothing more
-  const clock = options.now ?? Date.now
-  const settleMarks = (repo: string, prs: readonly RawOpenPr[]): void => {
+  // the one place Pit View clears a mark without a click (section 8 of DESIGN.md, Launching runs, Clearing the mark): a refresh of a PR's line or of the page data has just read these PRs from GitHub, in a read that began at readStartedMs, and each run of theirs whose post from Pit View has an unknown outcome is judged by markReading against that read. A post found there is recorded on the run as a post from Pit View is, and the PR's mark that post began is resolved at the head the post went onto and the commit its report reviewed; none found, once the settle time has passed, clears both marks as Clear mark does. A PR with a post or an action in flight is left alone, and a failure is logged and changes nothing more
+  const settleMarks = (repo: string, prs: readonly RawOpenPr[], readStartedMs: number): void => {
     const config = options.config()
     if (config.repo !== repo || config.viewer === '') return
     let byPr: Map<number, Run[]>
@@ -1087,12 +1084,11 @@ export const createActions = (options: ActionsOptions): Actions => {
       log(`cannot read the runs to settle the marks of posts of unknown outcome: ${messageOf(error)}`)
       return
     }
-    const nowMs = clock()
     for (const pr of prs) {
       const marked = (byPr.get(pr.number) ?? []).filter(unknownMark)
       if (marked.length === 0 || inFlight.has(`${repo}#${pr.number}`) || options.posts.holds(repo, pr.number)) continue
       for (const run of marked) {
-        const reading = markReading(run, pr, config.viewer, nowMs)
+        const reading = markReading(run, pr, config.viewer, readStartedMs)
         if (reading === null) continue
         try {
           if (reading.kind === 'found') {
