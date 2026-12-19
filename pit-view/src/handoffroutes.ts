@@ -16,6 +16,8 @@ export type HandoffRouteDeps = {
   // the store over the open work store, or null when it could not be opened
   store: () => HandoffStore | null
   writer: Writer
+  // whether a launcher run for the PR is already starting, queued, or running, so Write handoff waits rather than running alongside it
+  runBusy: (repo: string, number: number) => boolean
   repo: () => string
   // the PR's head as the cache holds it now, or null when the cache does not hold the PR
   prHead: (number: number) => string | null
@@ -82,29 +84,32 @@ export const handoffHandlers = (deps: HandoffRouteDeps): Record<HandoffRouteId, 
     }
   }
 
-  const generate = async (store: HandoffStore, number: number, why: string, actor: string) => {
+  const generate = async (store: HandoffStore, repo: string, number: number, why: string, actor: string) => {
     const db = deps.pack.db()
     if (db === null) throw new HandoffError(503, "the work store is not open; the server's log says why")
     let assembled
     try {
-      assembled = await assemblePack({ ...deps.pack, db, workItemOf: store.workItemOf }, deps.repo(), number, why)
+      assembled = await assemblePack({ ...deps.pack, db, workItemOf: store.workItemOf }, repo, number, why)
     } catch (error) {
       throw new HandoffError(502, `the pack could not be assembled: ${error instanceof Error ? error.message : String(error)}`)
     }
-    return store.add({ repo: deps.repo(), number, headSha: assembled.headSha, sessionKey: null, kind: 'generated', body: assembled.markdown, command: 'generate', actor })
+    return store.add({ repo, number, headSha: assembled.headSha, sessionKey: null, kind: 'generated', body: assembled.markdown, command: 'generate', actor })
   }
 
   return {
     handoffList: guarded(async (store, _req, res, match) => {
       const number = positive(match[1] ?? '', 'PR number')
+      const repo = deps.repo()
       const head = deps.prHead(number)
       const { sessions, problem } = await sessionsOrNone()
+      const write = deps.writer.state(repo, number)
+      const busy = write?.state !== 'writing' && deps.runBusy(repo, number)
       json(res, 200, {
         number,
         head,
-        handoffs: store.list(deps.repo(), number).map((record) => handoffView(record, head)),
-        write: deps.writer.state(deps.repo(), number),
-        offer: offerOf(sessions, number, deps.nowMs(), deps.present),
+        handoffs: store.list(repo, number).map((record) => handoffView(record, head)),
+        write,
+        offer: busy ? { mode: 'busy', text: `Waits: a run for #${number} is already in flight.`, sessionKey: null } : offerOf(sessions, number, deps.nowMs(), deps.present),
         sessionsProblem: problem,
       })
     }),
@@ -118,27 +123,32 @@ export const handoffHandlers = (deps: HandoffRouteDeps): Record<HandoffRouteId, 
       if (extra !== undefined) throw new HandoffError(400, `${extra} is not a field of a handoff request`)
       if ('generated' in fields && typeof fields.generated !== 'boolean') throw new HandoffError(400, 'generated must be true or false')
       const who = actorName(actor)
+      const repo = deps.repo()
       if (fields.generated === true) {
-        const record = await generate(store, number, 'asked for by hand', who)
+        const record = await generate(store, repo, number, 'asked for by hand', who)
         return json(res, 201, { mode: 'generated', handoff: handoffView(record, deps.prHead(number)) })
       }
-      if (deps.writer.state(deps.repo(), number)?.state === 'writing') throw new HandoffError(409, `a handoff for #${number} is already being written`)
+      if (deps.writer.state(repo, number)?.state === 'writing') throw new HandoffError(409, `a handoff for #${number} is already being written`)
+      if (deps.runBusy(repo, number)) throw new HandoffError(409, `a run for #${number} is already in flight`)
       const { sessions } = await sessionsOrNone()
+      // a run or another handoff write may have started while the sessions were scanned
+      if (deps.writer.state(repo, number)?.state === 'writing') throw new HandoffError(409, `a handoff for #${number} is already being written`)
+      if (deps.runBusy(repo, number)) throw new HandoffError(409, `a run for #${number} is already in flight`)
       const choice = chooseWrite(sessions, number, deps.nowMs(), deps.present)
       if (choice.mode === 'busy') throw new HandoffError(409, `${choice.session.key} wrote to its file in the last 2 minutes; Write handoff forks it once it settles`)
       if (choice.mode === 'generated') {
-        const record = await generate(store, number, choice.why, who)
+        const record = await generate(store, repo, number, choice.why, who)
         return json(res, 201, { mode: 'generated', handoff: handoffView(record, deps.prHead(number)) })
       }
       const config = deps.fork()
       try {
-        const started = await deps.writer.fork({ repo: deps.repo(), number, headSha: deps.prHead(number), session: choice.session, ...config })
+        const started = await deps.writer.fork({ repo, number, headSha: deps.prHead(number), session: choice.session, ...config })
         json(res, 202, { mode: 'fork', ...started })
       } catch (error) {
         if (error instanceof WriteBusyError) throw new HandoffError(409, error.message)
         // the session's directory went away since it was chosen: a pack, as when it was gone before
         if (error instanceof WriteRefusedError) {
-          const record = await generate(store, number, 'the directory the linked session ran in is gone', who)
+          const record = await generate(store, repo, number, 'the directory the linked session ran in is gone', who)
           return json(res, 201, { mode: 'generated', handoff: handoffView(record, deps.prHead(number)) })
         }
         throw new HandoffError(500, `the fork could not start: ${error instanceof Error ? error.message : String(error)}`)

@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import type { Run } from '../src/cache.ts'
 import { currencyOf, documentHead, handoffView, openHandoffStore, packMarkdown, runHandoffHead } from '../src/handoffs.ts'
 import type { PackInput } from '../src/handoffs.ts'
-import { chooseWrite, createWriter, forkInvocation, writeBusyMs, writeMaxSessionAgeMs } from '../src/handoffwrite.ts'
+import { chooseWrite, createWriter, forkInvocation, WriteBusyError, WriteRefusedError, writeBusyMs, writeMaxSessionAgeMs } from '../src/handoffwrite.ts'
 import { fixMismatch, parseResult, updateMismatch } from '../src/launcher.ts'
 import type { Exit, FixResult, SpawnRequest, UpdateResult } from '../src/launcher.ts'
 import type { SessionView } from '../src/sessions.ts'
@@ -325,6 +325,66 @@ test('a fork writes a file of its own, never a run\'s HANDOFF-<n>.md, and has it
     await writer.idle()
     assert.equal(stored.length, 1)
     assert.deepEqual(writer.state(repo, 101), { state: 'failed', startedAt: started.startedAt, sessionKey: 'claude:s-1', error: `the fork ended (exit 1) without writing HANDOFF-101-write-${clock.now()}.md` })
+  } finally {
+    await cleanup()
+  }
+})
+
+test('createWriter refuses to fork when its per-PR hold is refused, and releases the hold when a fork ends, refuses a missing directory, or fails to spawn', async () => {
+  const { dir: home, cleanup } = await tempDir()
+  try {
+    await mkdir(join(home, 'dev', 'orbit'), { recursive: true })
+    let held = false
+    let refuseReason: string | null = 'a run for #101 is already in flight'
+    let failSpawn = false
+    const ends: ((exit: Exit) => void)[] = []
+    let spawns = 0
+    const writer = createWriter({
+      spawn: () => {
+        if (failSpawn) throw new Error('spawn boom')
+        spawns += 1
+        return { pid: 9002, stdin: { write: () => {}, end: () => {} }, exited: new Promise<Exit>((resolve) => { ends.push(resolve) }) }
+      },
+      kill: () => {},
+      timers: { set: () => 1, clear: () => {} },
+      clock,
+      home,
+      stateDir: join(home, 'state'),
+      env: { HOME: home },
+      log: () => {},
+      newSessionId: () => 'fork-hold-1',
+      hold: (_repo, _number, _reason) => {
+        if (refuseReason !== null) return { ok: false, reason: refuseReason }
+        if (held) return { ok: false, reason: 'already held' }
+        held = true
+        return { ok: true, release: () => { held = false } }
+      },
+      readDocument: async () => null,
+      store: async () => {},
+    })
+    const request = { repo, number: 101, headSha: fixPushedHead, session: session(), claudeModel: 'sonnet' }
+    await assert.rejects(writer.fork(request), (error: unknown) => error instanceof WriteBusyError && /a run for #101 is already in flight/.test(error.message))
+    assert.equal(spawns, 0)
+    assert.equal(held, false)
+
+    // a missing session directory releases the hold it just took
+    refuseReason = null
+    await assert.rejects(writer.fork({ ...request, session: session({ cwd: '~/dev/missing' }) }), WriteRefusedError)
+    assert.equal(held, false)
+
+    // a spawn failure releases the hold
+    failSpawn = true
+    await assert.rejects(writer.fork(request), /spawn boom/)
+    assert.equal(held, false)
+
+    // a started fork holds the PR until it settles
+    failSpawn = false
+    await writer.fork(request)
+    assert.equal(held, true)
+    assert.equal(spawns, 1)
+    ends[0]?.({ code: 1, signal: null, error: null })
+    await writer.idle()
+    assert.equal(held, false)
   } finally {
     await cleanup()
   }

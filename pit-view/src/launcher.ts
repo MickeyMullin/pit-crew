@@ -3447,6 +3447,9 @@ class Moving<V> extends Map<number, V> {
   }
 }
 
+// the result of reserving a target on the launcher's one-run-per-PR guard for work outside the runs table
+export type HoldResult = { ok: true, release: () => void } | { ok: false, reason: string }
+
 export type Launcher<T extends Session = Run> = {
   // identity, clone and one-per-PR checks, then the run directory, request.json and the spawn
   start: (request: StartRequest) => Promise<T>
@@ -3487,8 +3490,10 @@ export type Launcher<T extends Session = Run> = {
   annotate: (id: number, changes: Pick<RunChanges, 'worktree' | 'note'>) => T
   // records a resume command that names the clone in place of the worktree (section 10, Removal)
   resumeInClone: (id: number) => Promise<T>
-  // whether a start of this target would be refused as busy, a start in progress included
+  // whether a start of this target would be refused as busy, a start in progress or an external hold included
   busy: (target: { repo: string, number?: number }) => boolean
+  // reserves a target against the one-run-per-PR guard for work outside the runs table (such as Write handoff's fork); refuses when a run, a start in progress, or another hold already owns the target, and answers a single-use release otherwise
+  hold: (target: { repo: string, number?: number }, reason: string) => HoldResult
 }
 
 // what the scheduler records on a row it queues
@@ -3593,7 +3598,7 @@ export type SessionStore<T extends Session> = {
   inFlight: (request: { repo: string, number?: number }) => boolean
   // the auto-review row that is the only thing in flight for this target and still waits in the scheduler's queue, which a start by hand takes the place of; null when there is none, and always for a sweep
   replaceable: (request: { repo: string, number?: number }) => T | null
-  busyText: (request: StartRequest) => string
+  busyText: (request: { repo: string, number?: number }) => string
   // the schema result.json must carry, when the kind of launch fixes it
   schema: SweepResult['schema'] | null
   // whether the cap on concurrent reviews covers a launch of this command, so it stands in the line
@@ -3757,6 +3762,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   const launching = new Map<number, boolean>()
   // starts between their checks and their row
   const starting = new Set<string>()
+  // work outside the runs table (such as Write handoff's fork) holding a target under the one-run-per-PR guard, so neither starts concurrently with the other
+  const holds = new Map<string, { token: symbol, reason: string }>()
+  const heldReason = (target: { repo: string, number?: number }): string | null => holds.get(store.key(target))?.reason ?? null
   // why a run of this request may not be admitted now, or null: a post is in flight for its PR, or for a PR the stack run it asks for covers. Only runs are held; the post is the viewer's explicit write of a finished report, and a newer run would supersede that report between the last check and the write
   const postHeld = (request: StartRequest): string | null => {
     const posts = options.posts
@@ -4456,8 +4464,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
 
   const newRow = (request: StartRequest, config: Config, cwd: string, status: 'running' | 'queued', scheduled: ScheduledFields | null = null, jumped = false): T => {
-    // every new row is made here, so a start that passed its first test before a post began is refused where it would make its row
-    const held = postHeld(request)
+    // every new row is made here, so a start that passed its first test before a post or external hold began is refused where it would make its row
+    const held = postHeld(request) ?? heldReason(request)
     if (held !== null) throw new LaunchError('busy', held)
     const runner = request.runner ?? config.agent.runner
     const sessionId = runner === 'claude' ? options.newSessionId() : null
@@ -4958,7 +4966,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (starting.has(key) || (store.inFlight(request) && store.replaceable(request) === null)) {
       throw new LaunchError('busy', store.busyText(request))
     }
-    const held = postHeld(request)
+    const held = postHeld(request) ?? heldReason(request)
     if (held !== null) throw new LaunchError('busy', held)
     starting.add(key)
     // reviews and sweeps stand in the one line; a fix or update session waits for nothing
@@ -5408,8 +5416,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (queued === null || queued.status !== 'queued') return queued
     const key = store.key(request)
     if (starting.has(key)) return queued
-    // the row waits, unchanged, for a later pass: the post in flight is the viewer's, and settles by itself
-    if (postHeld(request) !== null) return queued
+    // the row waits, unchanged, for a later pass: the post or external hold in flight settles by itself
+    if (postHeld(request) !== null || heldReason(request) !== null) return queued
     starting.add(key)
     const turn = line.takeTurn()
     try {
@@ -5451,7 +5459,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const fresh = store.get(id)
       if (fresh === null || fresh.status !== 'queued') return fresh
       line.admit()
-      if (waited || line.waits('review', current) || unbound(request.repo, config.viewer, current) !== null || postHeld(request) !== null) return fresh
+      if (waited || line.waits('review', current) || unbound(request.repo, config.viewer, current) !== null || postHeld(request) !== null || heldReason(request) !== null) return fresh
       const attempt = line.reserve('review')
       line.opened(1)
       turn.decided()
@@ -5531,7 +5539,23 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return updated
   }
 
-  const busy = (target: { repo: string, number?: number }): boolean => starting.has(store.key(target)) || store.inFlight(target)
+  const busy = (target: { repo: string, number?: number }): boolean => starting.has(store.key(target)) || store.inFlight(target) || holds.has(store.key(target))
 
-  return { start, stop, reread, markPost, recordPost, recordNotPosted, markRowPost, recordRowPost, recover, drain: line.admit, check: checkAll, settled, queueing: line.queueing, flushed: line.flushed, close, queueScheduled, startScheduled, skipQueued, annotate, resumeInClone, busy }
+  const hold = (target: { repo: string, number?: number }, reason: string): HoldResult => {
+    const key = store.key(target)
+    const existing = holds.get(key)
+    if (existing !== undefined) return { ok: false, reason: existing.reason }
+    if (starting.has(key) || store.inFlight(target)) return { ok: false, reason: store.busyText(target) }
+    const token = Symbol(key)
+    holds.set(key, { token, reason })
+    return {
+      ok: true,
+      release: () => {
+        if (holds.get(key)?.token !== token) return
+        holds.delete(key)
+      },
+    }
+  }
+
+  return { start, stop, reread, markPost, recordPost, recordNotPosted, markRowPost, recordRowPost, recover, drain: line.admit, check: checkAll, settled, queueing: line.queueing, flushed: line.flushed, close, queueScheduled, startScheduled, skipQueued, annotate, resumeInClone, busy, hold }
 }

@@ -8,7 +8,7 @@ import { expandHome } from './config.ts'
 import type { Clock } from './config.ts'
 import { documentHead } from './handoffs.ts'
 import { handoffFileOf } from './launcher.ts'
-import type { Exit, Kill, Spawn } from './launcher.ts'
+import type { Exit, HoldResult, Kill, Spawn } from './launcher.ts'
 import type { Timers } from './poller.ts'
 import type { SessionView } from './sessions.ts'
 
@@ -91,6 +91,8 @@ export type WriteDeps = {
   env: Record<string, string>
   log: (line: string) => void
   newSessionId?: () => string
+  // reserves the PR on the launcher's per-PR concurrency guard for the life of the fork, so a fork never starts concurrently with an active or queued run and no run starts while the fork writes
+  hold?: (repo: string, number: number, reason: string) => HoldResult
   // the file the fork must write, mtime included, read when it ends
   readDocument: (path: string) => Promise<{ text: string, mtimeMs: number } | null>
   // the document as written, stored at the head given; throws when it cannot be
@@ -139,8 +141,13 @@ export const createWriter = (deps: WriteDeps): Writer => {
   const fork = async (request: ForkRequest): Promise<{ startedAt: string, sessionKey: string, forkKey: string | null }> => {
     const key = prKey(request.repo, request.number)
     if (states.get(key)?.state === 'writing') throw new WriteBusyError(`a handoff for #${request.number} is already being written`)
+    const held = deps.hold?.(request.repo, request.number, `a handoff for #${request.number} is already being written`) ?? { ok: true as const, release: () => {} }
+    if (!held.ok) throw new WriteBusyError(held.reason)
     const cwd = cwdOf(request.session, deps.home)
-    if (cwd === null) throw new WriteRefusedError(`the directory ${request.session.cwd ?? '(none)'} the session ran in is gone, so it cannot be forked; ask again for a generated pack`)
+    if (cwd === null) {
+      held.release()
+      throw new WriteRefusedError(`the directory ${request.session.cwd ?? '(none)'} the session ran in is gone, so it cannot be forked; ask again for a generated pack`)
+    }
     const startedAt = iso()
     const startMs = deps.clock.now()
     const sessionKey = request.session.key
@@ -148,23 +155,24 @@ export const createWriter = (deps: WriteDeps): Writer => {
     // a file of its own, never HANDOFF-<n>.md, which a Fix or Update session of the same PR may be writing at the same time; removed once read
     const outputDir = join(deps.home, 'agents', 'output')
     const documentPath = join(outputDir, `HANDOFF-${request.number}-write-${startMs}.md`)
-    const message = writeMessage({ repo: request.repo, number: request.number, headSha: request.headSha, documentPath, prompt: join(deps.home, 'agents', 'prompts', 'handoff', 'handoff-document.md') })
-    const spec = forkInvocation({
-      session: request.session,
-      cwd,
-      home: deps.home,
-      message,
-      claudeModel: request.claudeModel,
-      ...(request.codexModel === undefined ? {} : { codexModel: request.codexModel }),
-      outputDir: resolved(outputDir),
-      newSessionId: (deps.newSessionId ?? randomUUID)(),
-    })
     const fail = (error: string): void => {
       states.set(key, { state: 'failed', startedAt, sessionKey, error })
       deps.log(`handoff for #${request.number}: ${error}`)
     }
+    let spec: ForkSpec
     let exited: Promise<Exit>
     try {
+      const message = writeMessage({ repo: request.repo, number: request.number, headSha: request.headSha, documentPath, prompt: join(deps.home, 'agents', 'prompts', 'handoff', 'handoff-document.md') })
+      spec = forkInvocation({
+        session: request.session,
+        cwd,
+        home: deps.home,
+        message,
+        claudeModel: request.claudeModel,
+        ...(request.codexModel === undefined ? {} : { codexModel: request.codexModel }),
+        outputDir: resolved(outputDir),
+        newSessionId: (deps.newSessionId ?? randomUUID)(),
+      })
       const dir = join(deps.stateDir, 'handoffs', 'writes')
       await mkdir(dir, { recursive: true, mode: 0o700 })
       await mkdir(outputDir, { recursive: true })
@@ -180,6 +188,7 @@ export const createWriter = (deps: WriteDeps): Writer => {
       exited = child.exited.finally(() => deps.timers.clear(timer))
     } catch (error) {
       fail(`the fork could not start: ${error instanceof Error ? error.message : String(error)}`)
+      held.release()
       throw error
     }
     const done = exited.then(async (exit) => {
@@ -193,6 +202,7 @@ export const createWriter = (deps: WriteDeps): Writer => {
       states.delete(key)
       deps.log(`handoff for #${request.number}: written by a fork of ${sessionKey}${exit.code === 0 ? '' : ` (it ended with exit ${exit.code ?? exit.signal ?? 'unknown'})`}`)
     }).catch((error: unknown) => fail(`the handoff could not be stored: ${error instanceof Error ? error.message : String(error)}`))
+      .finally(() => held.release())
     running.add(done)
     void done.finally(() => running.delete(done))
     return { startedAt, sessionKey, forkKey: spec.forkKey }

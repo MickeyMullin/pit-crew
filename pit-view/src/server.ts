@@ -819,6 +819,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     env: childEnv(options.launch.env, home, 'write-handoff'),
     log,
     newSessionId: options.launch.newSessionId,
+    hold: (repo, number, reason) => launcher.hold({ repo, number }, reason),
     readDocument: (path) => readPlainFile(path),
     store: async (input) => {
       if (handoffs === null) throw new Error('the work store is not open')
@@ -1799,6 +1800,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     ...handoffHandlers({
       store: () => handoffs,
       writer: handoffWriter,
+      runBusy: (repo, number) => launcher.busy({ repo, number }),
       repo: () => effective().repo,
       prHead: (number) => poller.openRows().find((row) => row.number === number)?.headSha ?? cache.readPr(effective().repo, number)?.pr.headRefOid ?? null,
       sessions: async () => (await sessions.list(effective().repo)).sessions,
