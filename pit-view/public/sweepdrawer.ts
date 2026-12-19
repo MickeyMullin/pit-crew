@@ -504,6 +504,11 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
           build: () => h('p', { class: 'drawer-run-note' }, h('span', { class: 'drawer-label' }, `${note.label}: `), note.note),
         })
       }
+      model.keyWarnings.forEach((warning, index) => parts.push({
+        key: `key-warning-${index}`,
+        sig: warning,
+        build: () => h('p', { class: 'drawer-notice', 'data-key-warning': '' }, h('span', { class: 'drawer-label' }, 'Key warning: '), warning),
+      }))
       parts.push({
         key: 'actions',
         sig: JSON.stringify([confirm?.type === 'stop' ? 'confirm' : settling ? 'settling' : 'button', sweep.id]),
@@ -631,6 +636,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
           h('span', { class: 'drawer-meta' }, ` · ${model.runnerLabel}`),
           model.cost === null ? null : h('span', { class: 'drawer-meta' }, ` · ${model.cost}`)),
         model.note === null ? null : h('p', { class: 'drawer-note' }, model.note),
+        model.keyWarnings.map((warning) => h('p', { class: 'drawer-notice', 'data-key-warning': '' }, h('span', { class: 'drawer-label' }, 'Key warning: '), warning)),
         model.empty ? h('p', { class: 'muted', role: 'status' }, 'Nothing to sweep: no open Dependabot PRs were found, so nothing was reviewed or posted.') : null,
         model.counts === null ? null : h('dl', { class: 'sweep-counts' },
           model.counts.map((count) => h('div', { class: 'sweep-count', 'data-count': count.key },

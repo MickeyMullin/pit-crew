@@ -503,3 +503,22 @@ test('the list of sweeps, the announcement, and the tone read a queued sweep as 
   assert.equal(failed.text, 'Failed · server restarted')
   assert.deepEqual(sweepCards(failed), ['result'])
 })
+
+// the OpenRouter key warnings of a hermes sweep (section 8 of DESIGN.md, The OpenRouter key; Drawer, Key warning lines): the key-mismatch warning on the running sweep and on the finished one, once, beside the failure note that replaced it, and the stale-copy warning on the finished one; a sweep with none shows none
+test('a hermes sweep\'s key warnings show on its running and its finished model, each once as a sentence, and a sweep with none shows none', () => {
+  const mismatch = { kind: 'keyMismatch' as const, text: 'warning: the OpenRouter key in ~/.config/pit-view/openrouter.json (1a2b3c4d) differs from the one in ~/.hermes/profiles/pitview/.env (5e6f7a8b); Hermes reads the second, so update whichever is stale' }
+  const stale = { kind: 'staleCopy' as const, text: 'warning: the OpenRouter key in ~/.hermes/profiles/pitview/.env changed while it ran, from 5e6f7a8b to 9c0d1e2f; the copy this sweep started with is stale' }
+  const mismatchLine = 'The OpenRouter key in ~/.config/pit-view/openrouter.json (1a2b3c4d) differs from the one in ~/.hermes/profiles/pitview/.env (5e6f7a8b); Hermes reads the second, so update whichever is stale.'
+  const staleLine = 'The OpenRouter key in ~/.hermes/profiles/pitview/.env changed while it ran, from 5e6f7a8b to 9c0d1e2f; the copy this sweep started with is stale.'
+  const running = sweepView(record({ runner: 'hermes', note: mismatch.text, keyWarnings: [mismatch] }))
+  assert.deepEqual(sweepRunningModel(running).keyWarnings, [mismatchLine])
+  const done = settledLoose(emptySweepResult(), { runner: 'hermes', note: mismatch.text, keyWarnings: [mismatch, stale] })
+  const model = sweepResultModel(done)
+  assert.deepEqual(model.keyWarnings, [mismatchLine, staleLine])
+  assert.equal(model.note, null, 'a note that is a warning\'s own text shows once, as the warning')
+  const failed = settledLoose(emptySweepResult(), { runner: 'hermes', status: 'failed', note: 'noResult', keyWarnings: [mismatch] })
+  assert.deepEqual(sweepResultModel(failed).keyWarnings, [mismatchLine])
+  assert.notEqual(sweepResultModel(failed).note, null)
+  assert.deepEqual(sweepRunningModel(sweepView(record())).keyWarnings, [])
+  assert.deepEqual(sweepResultModel(settledLoose(emptySweepResult())).keyWarnings, [])
+})

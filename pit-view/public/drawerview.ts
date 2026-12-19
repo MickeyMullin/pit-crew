@@ -610,7 +610,14 @@ export type RunningModel = {
   steps: StepModel[]
   stepsName: string
   note: { label: string, note: string } | null
+  // the run's warnings about Pit View's OpenRouter key, each a sentence; none for a run that has none
+  keyWarnings: string[]
 }
+
+// a warning about the OpenRouter key as the drawer words it: the recorded text as a sentence, without its "warning: " prefix, which the drawer's own label says
+export const keyWarningText = (text: string): string => sentence(text.replace(/^warning:\s*/i, ''))
+
+export const keyWarningLines = (warnings: readonly { text: string }[] | undefined): string[] => (warnings ?? []).map((warning) => keyWarningText(warning.text))
 
 export const runningModel = (row: Pick<OpenRow, 'headOid'>, cell: AgentCell): RunningModel => {
   const steps = stepModels(cell.steps, cell.command)
@@ -623,6 +630,7 @@ export const runningModel = (row: Pick<OpenRow, 'headOid'>, cell: AgentCell): Ru
     steps,
     stepsName: stepsName(steps),
     note: newestNote(cell.steps, cell.command),
+    keyWarnings: keyWarningLines(cell.keyWarnings),
     extra: extraLines(cell.extraInstructions),
     models: modelsLine(cell.recorded),
     jumped: jumpedLine(cell.jumped),
@@ -1046,6 +1054,8 @@ export type ResultModel = {
   // the commit the run read, from its record; null when the record has none
   commit: CommitModel | null
   note: string | null
+  // the run's warnings about Pit View's OpenRouter key, each a sentence; a warning the note already is shows here alone
+  keyWarnings: string[]
   cost: string | null
   resume: string | null
   copyName: string
@@ -1150,7 +1160,8 @@ export const resultModel = (cell: AgentCell, number: number, headOid: string, of
   finishedAt: cell.finishedAt,
   commit: commitModel(cell.commit, cell.starts[0]?.repo, headOid, cell.command),
   // a run finished by hand keeps the note of its first failure, which byHand tells instead
-  note: cell.resolvedByHand && cell.status !== 'failed' ? null : noteText(cell.note),
+  note: cell.resolvedByHand && cell.status !== 'failed' ? null : (cell.keyWarnings ?? []).some((warning) => warning.text === cell.note) ? null : noteText(cell.note),
+  keyWarnings: keyWarningLines(cell.keyWarnings),
   cost: formatCost(cell.costUsd),
   resume: cell.resume,
   copyName: `Copy resume command for #${number}`,

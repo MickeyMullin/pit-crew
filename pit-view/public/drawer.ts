@@ -1072,6 +1072,12 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           build: () => h('p', { class: 'drawer-run-note' }, h('span', { class: 'drawer-label' }, `${note.label}: `), note.note),
         })
       }
+      // a hermes run whose two copies of the OpenRouter key differed at its launch says so while it runs
+      running.keyWarnings.forEach((warning, index) => parts.push({
+        key: `key-warning-${index}`,
+        sig: warning,
+        build: () => h('p', { class: 'drawer-notice', 'data-key-warning': '' }, h('span', { class: 'drawer-label' }, 'Key warning: '), warning),
+      }))
       parts.push(...jumpedParts(running.jumped), ...extraParts(running.extra), ...modelsParts(running.models), ...sessionParts(running.session))
       parts.push({
         key: 'actions',
@@ -1256,6 +1262,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           h('span', { class: 'drawer-meta' }, ` · ${result.runnerLabel}`),
           result.cost === null ? null : h('span', { class: 'drawer-meta' }, ` · ${result.cost}`)),
         result.note === null ? null : h('p', { class: 'drawer-note' }, result.note),
+        result.keyWarnings.map((warning) => h('p', { class: 'drawer-notice', 'data-key-warning': '' }, h('span', { class: 'drawer-label' }, 'Key warning: '), warning)),
         jumpedDetail(result.jumped),
         extraDetail(result.extra),
         modelsDetail(result.models),

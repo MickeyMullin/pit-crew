@@ -5,7 +5,7 @@ import { closeSync, constants, openSync, watch as watchDir } from 'node:fs'
 import { chmod, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Cache, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, SessionStart, Sweep, SweepChanges, SweepRowReport } from './cache.ts'
+import type { Cache, KeyWarning, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, SessionStart, Sweep, SweepChanges, SweepRowReport } from './cache.ts'
 import { defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, registryRunners, resumeLimitBytes, tildePath } from './config.ts'
 import type { AgentSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
 import { ciStateOf, failingChecksOf, hasStandingChangeRequest, isBotLogin, isMine, markedStack, markedStackMembers, viewerReview } from './derive.ts'
@@ -19,7 +19,9 @@ import { builtInRegistry, modelRunners, projectModels, resolveModels, roleFor, s
 import type { ModelEntry, ModelRole, ModelSource, RecordedRole, RequestModels, RunModels } from './models.ts'
 import { commandRefusal, noneMissing } from './commands.ts'
 import type { MissingCommands } from './commands.ts'
-import { hermesUnread, keyStatus, profileEnvPath, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
+import { heldEventMargin, holdsKey, replaceKeys, shownEvent, shownEventLength, withoutKeys, withoutKeysDeep } from './keyclear.ts'
+import type { HeldKeys, KeyHolder } from './keyholder.ts'
+import { hermesUnread, keyPrefix, keyStatus, profileEnvPath, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
 import type { HermesState, KeyRead } from './openrouter.ts'
 import type { Timers } from './poller.ts'
 import { parseVerdict, prReportName, reportHash } from './reports.ts'
@@ -991,17 +993,23 @@ export const shellPath = (path: string): string => {
 
 export type RunnerEntry = {
   invocation: (spec: LaunchSpec) => Invocation
+  // the session id one stream event names, by this runner's own rule alone, or null for any other event: the first event that names one gives the run its session, and no event of another runner's shape ever does
+  sessionOf: (event: Record<string, unknown>) => string | null
   // the command that resumes the session from its working directory (written with ~)
   resume: (cwd: string, sessionId: string, spec: LaunchSpec, home: string) => string
 }
 
 export const runners: Readonly<Record<RunRunner, RunnerEntry>> = {
+  // Pit View chooses a Claude session's id before the start, so no event names it
   claude: {
     invocation: claudeInvocation,
+    sessionOf: () => null,
     resume: (cwd, sessionId) => `cd ${shellPath(cwd)} && claude --resume ${shellWord(sessionId)}`,
   },
+  // Codex names its thread in its first event, thread.started
   codex: {
     invocation: codexInvocation,
+    sessionOf: (event) => event.type === 'thread.started' && typeof event.thread_id === 'string' && event.thread_id !== '' ? event.thread_id : null,
     // a resumed Codex session keeps neither its model nor its sandbox, so both come along
     resume: (cwd, sessionId, spec, home) =>
       `cd ${shellPath(cwd)} && codex resume ${shellWord(sessionId)} ${[...codexModelArgs(spec), ...codexSandboxArgs(spec)].map((arg) => arg.startsWith('/') ? shellPath(tildePath(arg, home)) : shellWord(arg)).join(' ')}`,
@@ -1009,11 +1017,15 @@ export const runners: Readonly<Record<RunRunner, RunnerEntry>> = {
   // a resumed Hermes session keeps its own model, and the profile is the one place its sessions live
   hermes: {
     invocation: hermesInvocation,
+    // Hermes names its session in its last event, the result, which carries an exit code; its system init event carries an empty id, which names nothing
+    sessionOf: (event) => event.type === 'result' && typeof event.exit_code === 'number' && typeof event.session_id === 'string' && event.session_id !== '' ? event.session_id : null,
     resume: (cwd, sessionId, spec) => `cd ${shellPath(cwd)} && hermes -p ${shellWord(spec.hermesProfile ?? defaultHermesProfile)} chat --resume ${shellWord(sessionId)}`,
   },
   // agy resumes a conversation by id from any folder, but keeps neither its model nor its added folders, so both come along
   agy: {
     invocation: agyInvocation,
+    // agy names its events with event rather than type, and its first, init, carries the conversation id
+    sessionOf: (event) => event.event === 'init' && typeof event.conversation_id === 'string' && event.conversation_id !== '' ? event.conversation_id : null,
     resume: (cwd, sessionId, spec, home) =>
       `cd ${shellPath(cwd)} && agy --conversation ${shellWord(sessionId)} ${[...spec.agyModel === undefined ? [] : ['--model', spec.agyModel], ...agyDirArgs(spec)].map((arg) => arg.startsWith('/') ? shellPath(tildePath(arg, home)) : shellWord(arg)).join(' ')}`,
   },
@@ -1686,6 +1698,8 @@ export type AgentCell = {
   steps: StepSlot[]
   // whether the latest run was a tandem review
   tandem: boolean
+  // the warnings about Pit View's OpenRouter key the latest run carries (a hermes run's key mismatch at its launch, and a copy that changed while it ran), which the drawer shows on its running card and its finished block; none when left out
+  keyWarnings?: KeyWarning[]
   // the commit the latest run's record says it read, as the run wrote it: a review's reviewed commit, a fix's or an update's head; null with no run or no commit recorded
   commit: string | null
   finishedAt: string | null
@@ -2181,6 +2195,7 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
     step: run.step === null ? null : { name: run.step, state: run.stepState ?? 'started' },
     steps: stepsOf(run),
     tandem: isTandemRun(run.args),
+    keyWarnings: run.keyWarnings ?? [],
     commit: recordedCommit(run),
     finishedAt: run.finishedAt,
     text: covered && ended !== null ? `${from} · ${ended}` : ended,
@@ -2311,49 +2326,6 @@ const deniedPostOf = (denial: unknown): number | null => {
   return words === null ? null : postedPr(words)
 }
 
-// the last stream event is kept already cut to its first 300 characters, so a key may be cut in it and no longer match: whole keys are replaced, and a run of 4 or more characters at the cut that begins a key is dropped
-const clippedEvent = (event: string | null, secrets: string[]): string => {
-  if (event === null) return 'none'
-  const cut = event.endsWith('…')
-  let text = cut ? event.slice(0, -1) : event
-  for (const secret of secrets) text = text.split(secret).join('[key]')
-  if (cut) {
-    for (const secret of secrets) {
-      for (let length = Math.min(secret.length - 1, text.length); length >= 4; length--) {
-        if (text.endsWith(secret.slice(0, length))) {
-          text = text.slice(0, -length)
-          break
-        }
-      }
-    }
-  }
-  return cut ? `${text}…` : text
-}
-
-// a text with every whole key in it replaced by [key], and a run of 4 or more characters at its very end that begins a key dropped, as a log cut short in the middle of a key holds; with atEnd false only the whole keys are replaced, for text that is cut into whole lines
-const withoutKeys = (text: string, secrets: readonly string[], atEnd = true): string => {
-  let kept = secrets.reduce((found, secret) => found.split(secret).join('[key]'), text)
-  if (!atEnd) return kept
-  for (const secret of secrets) {
-    for (let length = Math.min(secret.length - 1, kept.length); length >= 4; length--) {
-      if (kept.endsWith(secret.slice(0, length))) {
-        kept = kept.slice(0, -length)
-        break
-      }
-    }
-  }
-  return kept
-}
-
-// every string in a parsed value, and every object name, with each whole key replaced by [key]; a key is matched whole within one string, so a key cut across two fields is not one
-const withoutKeysDeep = (value: unknown, secrets: readonly string[]): unknown => {
-  const out = (text: string): string => secrets.reduce((kept, secret) => kept.split(secret).join('[key]'), text)
-  if (typeof value === 'string') return out(value)
-  if (Array.isArray(value)) return value.map((item) => withoutKeysDeep(item, secrets))
-  if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([name, item]) => [out(name), withoutKeysDeep(item, secrets)]))
-  return value
-}
-
 const clearedResult = (parsed: Parsed<RunResultJson>, secrets: readonly string[]): Parsed<RunResultJson> => {
   if (secrets.length === 0) return parsed
   return parsed.ok ? { ok: true, value: withoutKeysDeep(parsed.value, secrets) as RunResultJson } : { ok: false, error: withoutKeysDeep(parsed.error, secrets) as string }
@@ -2380,16 +2352,14 @@ export const foldStream = (state: StreamState, line: string, runner?: string): {
     return { state, closeStdin: false }
   }
   if (!isObject(event)) return { state, closeStdin: false }
-  const next: StreamState = { ...state, lastEvent: clip(line) }
+  const next: StreamState = { ...state, lastEvent: clip(line, shownEventLength + heldEventMargin) }
   const kind = event.type
   if (kind === 'background_tasks_changed' || (kind === 'system' && event.subtype === 'background_tasks_changed')) {
     next.outstanding = outstandingTasks(event)
   }
-  if (kind === 'thread.started' && typeof event.thread_id === 'string' && next.sessionId === null) next.sessionId = event.thread_id
-  // agy names its events with event rather than type, and its first, init, carries the conversation id; its result event is not Claude's, and its denied_actions are never read, so an agy run is judged by its files alone
-  if (event.event === 'init' && typeof event.conversation_id === 'string' && event.conversation_id !== '' && next.sessionId === null) next.sessionId = event.conversation_id
-  // Hermes's last event names its session; its init event carries an empty id, which names nothing. Only a result with an exit code is Hermes's: Claude's session id is chosen by Pit View before the start
-  if (kind === 'result' && typeof event.exit_code === 'number' && typeof event.session_id === 'string' && event.session_id !== '' && next.sessionId === null) next.sessionId = event.session_id
+  // each runner's session id comes from its own defined event alone (sessionOf in its entry of the runners table), the first that names one, so a Codex thread.started line in a hermes stream, or a hermes result in a Codex one, names no session. An agy run's result event is not Claude's, and its denied_actions are never read, so an agy run is judged by its files alone
+  const named = runner !== undefined && runner in runners ? runners[runner as RunRunner].sessionOf(event) : null
+  if (named !== null && next.sessionId === null) next.sessionId = named
   if (kind !== 'result') return { state: next, closeStdin: false }
   if (typeof event.total_cost_usd === 'number') next.costUsd = event.total_cost_usd
   // Hermes reports no permission denials, so whatever its result event lists under that name is not one
@@ -3534,6 +3504,8 @@ export type LauncherOptions<T extends Session = Run> = {
   log?: (line: string) => void
   // the file Pit View's OpenRouter key is in (section 8 of DESIGN.md, The OpenRouter key); only read, to warn when it differs from the profile's copy and to take the key out of a stderr tail
   openRouterKeyFile?: string
+  // where a hermes run's launch keys are held across a restart of the server (src/keyholder.ts); left out, nothing outlives the server, and a run found again after a restart is cleared with the keys its files hold then
+  keyHolder?: KeyHolder
   // the decision model's gate as the settings stand now (section 18 of DESIGN.md), asked at the end of every run that ended with a result; undefined, or left out, while no decision model is set, and the run is judged exactly as before
   decide?: () => Decider | undefined
   // the Haiku check for the end-of-run decision point (src/decisioncheck.ts); answers nothing when left out
@@ -3727,7 +3699,13 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   // the warning a live hermes run started with, kept until it settles so a run that ends without a note of its own still carries it
   const warnings = new Map<number, string>()
   // the keys a live hermes run was started with, read once at its launch and held in memory only (never on a row, in a file, or in a log) so that its end clears the keys of the profile it started under, whatever the setting says by then
-  const heldKeys = new Map<number, string[]>()
+  const heldKeys = new Map<number, HeldKeys>()
+  // the runs found again after a restart whose launch keys were already asked of their holder, so it is asked once
+  const askedHolder = new Set<number>()
+  // a run's holder is named by its store and id, which the socket's path hashes with the state folder
+  const holderName = (id: number): string => `${store.folder}-${id}`
+  // each hold still being handed over, so a release made before its holder answers waits for it rather than finding no one
+  const holding = new Map<number, Promise<void>>()
   const launching = new Map<number, boolean>()
   // starts between their checks and their row
   const starting = new Set<string>()
@@ -3929,7 +3907,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const cost = ownCostOf(entry.stream.costUsd, 'sessionStart' in run ? run.sessionStart as SessionStart | null : null)
       if (cost !== run.costUsd) changes.costUsd = cost
       // a hermes child may name a key as its session; such an id is dropped, so the run has none, as one killed before its last event has none
-      if (entry.row.runner === 'hermes' && entry.stream.sessionId !== null && withoutKeys(entry.stream.sessionId, await hermesSecrets(entry.id), false) !== entry.stream.sessionId) entry.stream = { ...entry.stream, sessionId: null }
+      if (entry.row.runner === 'hermes' && entry.stream.sessionId !== null && holdsKey(entry.stream.sessionId, await hermesSecrets(entry.id))) entry.stream = { ...entry.stream, sessionId: null }
       if (run.sessionId === null && entry.stream.sessionId !== null) {
         changes.sessionId = entry.stream.sessionId
         entry.spec ??= await specFor(entry.models === null ? run : { ...run, models: entry.models }, entry.dir)
@@ -4035,11 +4013,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     end(run, { status: 'failed', finishedAt: now(), note }, 'failed in the queue')
   }
 
-  // whether a path is a regular file inside the folder the report route serves: its resolved real path lies under the real reports folder, and the file is not itself a symbolic link. Any other path is no report the route can serve, so the clearing never reads or rewrites it
+  // whether a path is a regular file inside the configured reports folder (reportsDir), the one the report route serves and Post it and the post button read and hash: its resolved real path lies under the folder's real path, and the file is not itself a symbolic link. Any other path is no report the route can serve, so the clearing never reads or rewrites it
   const inReports = async (path: string): Promise<boolean> => {
     try {
       const named = resolve(path)
-      const folder = await fs.realpath(join(home, 'agents', 'output'))
+      const folder = await fs.realpath(expandHome(options.config().reportsDir.replace(/\/$/, ''), home))
       const real = await fs.realpath(named)
       if (real !== join(await fs.realpath(resolve(named, '..')), basename(named))) return false
       if (!real.startsWith(folder + sep)) return false
@@ -4152,7 +4130,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     // a hermes child may write a key into any field of a valid result, so the result is cleared of every whole key, in the text and then in every string of what was parsed, before anything judges, stores, shows, or logs it
     // the path the child wrote, before any key in it is replaced: held for the guarded clearing of the report alone
     const written = text === null ? null : rawReportPath(text)
-    let parsed = text === null ? null : clearedResult(parseResult(secrets.reduce((kept, secret) => kept.split(secret).join('[key]'), text)), secrets)
+    let parsed = text === null ? null : clearedResult(parseResult(replaceKeys(text, secrets)), secrets)
     // a launch of one kind takes only its own kind of result: a review's result in a sweep's folder is no result
     if (parsed?.ok === true && store.schema !== null && parsed.value.schema !== store.schema) {
       parsed = { ok: false, error: `result.json: expected ${store.schema}, found ${parsed.value.schema}` }
@@ -4226,9 +4204,23 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (entry.stdinOpen && entry.child?.stdin != null) entry.child.stdin.end()
     entry.stdinOpen = false
     // the process has ended, so the run ends here even when the database refuses the write: whoever awaits it is woken and its slot is freed
-    const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: judgement.note ?? warnings.get(entry.id) ?? null, ...finished, ...resume, ...(conducted === null ? {} : { models: conducted }), finishedAt: now() }, `settled as ${judgement.status}`)
+    // the launch warning stays on a run that ends without a note of its own, from memory or, after a restart, from its row; a copy that changed while it ran adds a stale-copy warning to its row
+    const recorded = (started as Partial<Session> | null)?.keyWarnings ?? []
+    const stale = entry.row.runner === 'hermes' ? await staleCopyOf(entry.id) : null
+    const keyWarnings = stale === null ? {} : { keyWarnings: [...recorded.filter((one) => one.kind !== 'staleCopy'), stale] }
+    const launchNote = warnings.get(entry.id) ?? recorded.find((one) => one.kind === 'keyMismatch')?.text ?? null
+    const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: judgement.note ?? launchNote, ...finished, ...resume, ...keyWarnings, ...(conducted === null ? {} : { models: conducted }), finishedAt: now() }, `settled as ${judgement.status}`)
     warnings.delete(entry.id)
     heldKeys.delete(entry.id)
+    askedHolder.delete(entry.id)
+    // the holder of its launch keys forgets them now, and a holder that does not answer ends by itself after its grace
+    if ((entry.row.runner === 'hermes' || (started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args))) && options.keyHolder !== undefined) {
+      const holder = options.keyHolder
+      const name = holderName(entry.id)
+      const handed = holding.get(entry.id) ?? Promise.resolve()
+      holding.delete(entry.id)
+      void tracked(handed.then(() => holder.release(name)).catch(() => undefined))
+    }
     log(`${noun} ${run.id} (${run.command} ${run.args.join(' ')}) ${run.status}${run.note === null ? '' : `: ${run.note}`}`)
     // a review or a sweep that ended, however it ended, frees its slot for the next in line
     if (entry.slot !== null) line.admit()
@@ -4249,17 +4241,44 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   // every key a hermes run's end clears: those read at its launch, and those in the two files now when they are readable
   const hermesSecrets = async (id: number): Promise<string[]> => {
     const { file, env } = await readKeys()
-    return [...new Set([...heldKeys.get(id) ?? [], ...[file, env].flatMap((read) => 'key' in read ? [read.key] : [])])]
+    const launch = await launchKeysOf(id)
+    return [...new Set([launch?.file ?? null, launch?.env ?? null, ...[file, env].map((read) => 'key' in read ? read.key : null)].filter((key) => key !== null))]
   }
 
-  // a hermes run that ended with no valid result keeps the tail of what it printed on stderr in its note, since Hermes says there why it stopped. Every key, when known, is taken out of it first
+  // the keys a hermes run was launched with: held in memory since its launch, or, for a run found again after a restart, asked once of the holder its launch left them with; null when neither has them
+  const launchKeysOf = async (id: number): Promise<HeldKeys | null> => {
+    const held = heldKeys.get(id)
+    if (held !== undefined) return held
+    if (options.keyHolder === undefined || askedHolder.has(id)) return null
+    askedHolder.add(id)
+    const fetched = await options.keyHolder.fetch(holderName(id)).catch(() => null)
+    if (fetched !== null) heldKeys.set(id, fetched)
+    return fetched
+  }
+
+  // the stale-copy warning: a copy of the key whose file holds, when the run settles, another key than it held at the launch, or none, so the copy the run started with is stale. Only a launch whose keys are known is compared, and a file that cannot be read now is left out, since it shows no change. Names the files and the first 8 hex characters of each key's hash, never a key
+  const staleCopyOf = async (id: number): Promise<KeyWarning | null> => {
+    const launch = await launchKeysOf(id)
+    if (launch === null) return null
+    const read = await readKeys()
+    const prefix = (key: string | null): string => key === null ? 'none' : keyPrefix(key)
+    const changes = (['file', 'env'] as const).flatMap((side) => {
+      const now = read[side]
+      if ('problem' in now) return []
+      const key = 'key' in now ? now.key : null
+      return key === launch[side] ? [] : [`the OpenRouter key in ${read.shown[side]} changed while it ran, from ${prefix(launch[side])} to ${prefix(key)}`]
+    })
+    return changes.length === 0 ? null : { kind: 'staleCopy', text: `warning: ${changes.join(', and ')}; the copy this ${noun} started with is stale` }
+  }
+
+  // the last stream event as a failure note shows it, cut to its first 300 characters after every known key is taken out of it; a hermes run that ended with no valid result also keeps the tail of what it printed on stderr, since Hermes says there why it stopped, with every key taken out of the whole text first and any start of a key at its very end dropped
   const hermesTail = async (entry: Live, parsed: Parsed<RunResultJson> | null, secrets: readonly string[]): Promise<string | null> => {
-    if (entry.row.runner !== 'hermes' || parsed?.ok === true) return entry.stream.lastEvent
+    const event = shownEvent(entry.stream.lastEvent, secrets)
+    if (entry.row.runner !== 'hermes' || parsed?.ok === true) return event
     const stderr = await fs.readFrom(join(entry.dir, 'stderr.log'), 0).catch(() => Buffer.alloc(0))
-    const out = (text: string): string => secrets.reduce((kept, secret) => kept.split(secret).join('[key]'), text)
     // the whole stderr text is redacted before it is cut, so a cut never leaves part of a key that no longer matches it
-    const tail = out(stderr.toString('utf8').trim().replace(/\s*\n\s*/g, ' | ')).slice(-hermesTailLength)
-    return `${clippedEvent(entry.stream.lastEvent, [...secrets])}${tail === '' ? '' : `; stderr: ${tail}`}`
+    const tail = withoutKeys(stderr.toString('utf8'), secrets).trim().replace(/\s*\n\s*/g, ' | ').slice(-hermesTailLength)
+    return `${event ?? 'none'}${tail === '' ? '' : `; stderr: ${tail}`}`
   }
 
   // the child writes its output straight into stderr.log and stream.jsonl, so a key it printed is in them as it was printed. When the run settles each is rewritten in place with every key replaced by [key] (a whole text, so a key split across two writes is found); a file that cannot be rewritten is replaced by a one-line notice, and one that cannot even be written is removed, so no key stays on disk
@@ -4274,7 +4293,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
 
   // error text from the filesystem names the path it failed on, and the child may have put a key in that name, so every message written about a child's file has each known key replaced by [key] first
-  const keyless = (text: string, secrets: readonly string[]): string => secrets.reduce((kept, secret) => secret === '' ? kept : kept.split(secret).join('[key]'), text)
+  const keyless = (text: string, secrets: readonly string[]): string => replaceKeys(text, secrets)
 
   // a path the child may have made a link, or a link to a file outside, taken out of the way: the entry itself is removed, which never touches what it leads to, and a notice is made in its place as a new file. Each step that fails is logged once and not tried again
   const replaceEntry = async (path: string, name: string, id: number, secrets: readonly string[]): Promise<void> => {
@@ -4650,7 +4669,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     // a warning for the run when its two copies of the key differ; the run starts either way
     let warning: string | null = null
     // the keys read for a hermes launch, kept for the run's end
-    let launchKeys: string[] = []
+    let launchKeys: HeldKeys = { file: null, env: null }
+    // whether a review in tandem's plan runs any role on hermes
+    let tandemHermes = false
     try {
       await fs.mkdir(dir)
       await probeRunDir(dir, fs).catch((reason: unknown) => {
@@ -4675,7 +4696,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         const entry = request.choice !== undefined && request.choice.model !== null ? { provider: request.choice.provider, model: request.choice.model } : hermesEntry(config, request.model)
         spec = { ...spec, hermes: { provider: entry.provider, model: entry.model } }
         const read = await readKeys()
-        launchKeys = [read.file, read.env].flatMap((one) => 'key' in one ? [one.key] : [])
+        launchKeys = { file: 'key' in read.file ? read.file.key : null, env: 'key' in read.env ? read.env.key : null }
         const status = keyStatus(read.file, read.env)
         if (status.sync === 'differs' && status.prefixes !== null) {
           warning = `warning: the OpenRouter key in ${read.shown.file} (${status.prefixes.keyFile}) differs from the one in ${read.shown.env} (${status.prefixes.profileEnv}); Hermes reads the second, so update whichever is stale`
@@ -4699,6 +4720,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         invocation = invocationOf(spec)
         stdin = invocation.stdin
         const planned = tandem ? tandemLaunch(run, request, spec, extra, options.config(), degradedRetry) : null
+        tandemHermes = planned !== null && [...planned.models.roles.map((role) => role.runner), ...planned.plan.reviewers.flatMap((reviewer) => reviewer.fallback === null ? [] : [reviewer.fallback.runner])].includes('hermes')
         // the models the command line above was built from, read from the same spec, so the record cannot disagree with the run; a review in tandem's are its plan's
         models = planned !== null ? planned.models : {
           roles: [
@@ -4729,6 +4751,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         if (planned !== null) await fs.writeFile(join(dir, 'plan.json'), `${JSON.stringify(planned.plan, null, 2)}\n`)
         await fs.writeFile(join(dir, 'request.json'), `${JSON.stringify({ ...record, pid: null, pidStartedAt: null }, null, 2)}\n`)
       } while (fileTextOf(textNow()) !== fileTextOf(extra))
+      // a review in tandem with a hermes reviewer, fallback, or consolidator clears their files with the keys read now as well, as a hermes run does
+      if (tandemHermes) {
+        const read = await readKeys()
+        launchKeys = { file: 'key' in read.file ? read.file.key : null, env: 'key' in read.env ? read.env.key : null }
+      }
       // the spawn gate, with nothing awaited between this reading and the spawn: a server that closed during the awaits above gets no process, so nothing is watched, polled, or read for this run after the close
       if (closed) throw closedError()
       // a stop asked of a fresh retry before its spawn, during the failed resume's launch or this one's awaits, ends it here with no process, recorded stopped as a launch the cap sends back is; the slot is released where the launch ends, as for that one
@@ -4816,7 +4843,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       return run
     }
     if (warning !== null) warnings.set(run.id, warning)
-    if (launchKeys.length > 0) heldKeys.set(run.id, launchKeys)
+    const holdsLaunchKeys = launchKeys.file !== null || launchKeys.env !== null
+    if (holdsLaunchKeys) heldKeys.set(run.id, launchKeys)
     // from here the process exists: nothing is awaited and nothing may throw until it is watched, so it is never left running unwatched, uncounted, or out of Stop's reach
     const pid = child.pid
     // the pid goes to request.json first and then to the row, each write on its own, so one refused write never leaves a restart without it; the file's write is begun here and awaited only after the watch
@@ -4830,7 +4858,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
     let pidInRow = true
     try {
-      run = store.update(run.id, { pid, ...(resume === null ? {} : { resume }), ...(warning === null ? {} : { note: warning }) })
+      run = store.update(run.id, { pid, ...(resume === null ? {} : { resume }), ...(warning === null ? {} : { note: warning, keyWarnings: [{ kind: 'keyMismatch', text: warning }] }) })
     } catch (error) {
       // the row keeps no pid, but the watch below has it, so Stop still signals the process and its end still settles it; the write is made again with the start time
       pidInRow = false
@@ -4838,6 +4866,12 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       run = { ...run, pid, resume } as T
     }
     const entry = watchRun(run, dir, child, stdin !== null && child.stdin !== null, spec, admitted?.slot ?? null, models)
+    // the launch keys go to a holder of their own, in memory only, so a server that finds the run again after a restart clears its files with them too
+    if (holdsLaunchKeys && options.keyHolder !== undefined) {
+      const hold = options.keyHolder.hold(holderName(run.id), launchKeys, pid).catch(() => undefined)
+      holding.set(run.id, hold)
+      void tracked(hold)
+    }
     // the watched run holds its slot from here, so the attempt's is released at once and the slot never counts twice
     if (admitted !== null) line.release(admitted.attempt)
     const stopAsked = launching.get(run.id) === true

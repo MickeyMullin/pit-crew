@@ -68,6 +68,10 @@ process.stdin.on('end', () => {
 `
 
 const fakeCodex = `${common}
+// a codex-mode file in the home holding 'resultfirst' makes it print a hermes-style result, with a session id of its own, ahead of thread.started
+if (fs.existsSync(path.join(process.env.HOME, 'codex-mode')) && fs.readFileSync(path.join(process.env.HOME, 'codex-mode'), 'utf8').trim() === 'resultfirst') {
+  out({ type: 'result', exit_code: 0, session_id: 'h-not-a-codex-session', text: 'done' })
+}
 out({ type: 'thread.started', thread_id: 'th-fake-1' })
 out({ type: 'turn.started' })
 review(process.argv[process.argv.length - 1])
@@ -329,6 +333,23 @@ test('a fix or update session is recorded as a session, not a reviewer', { timeo
     const run = await h.launcher.start({ repo: scenario.repo, number: 104, command: 'update-pr', args: ['104', `--head=${'a'.repeat(40)}`], label: 'Update branch', runner: 'claude' })
     await h.launcher.settled(run.id)
     assert.equal((await recordedModels(h, run.id)).file.roles[0].role, 'session')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+// the session id rule (section 8 of DESIGN.md): each runner takes its session id from its own defined event, so a Codex stream's comes from thread.started alone, whatever another runner's event ahead of it says
+test('a Codex run takes its session id from thread.started alone: a hermes-style result with a session id ahead of it names no session', { timeout: 20_000 }, async () => {
+  const h = await setup({ agent: { runner: 'codex', claudeModel: 'sonnet', codexModel: 'gpt-6.1-terra' } })
+  try {
+    await writeFile(join(h.home, 'codex-mode'), 'resultfirst\n')
+    const run = await h.launcher.start(request)
+    const final = await h.launcher.settled(run.id)
+    const dir = join(h.home, '.local', 'state', 'pit-view', 'runs', String(run.id))
+    assert.match(await readFile(join(dir, 'stream.jsonl'), 'utf8'), /h-not-a-codex-session/)
+    assert.deepEqual([final.status, final.sessionId], ['done', 'th-fake-1'])
+    assert.match(final.resume ?? '', /^cd ~\/dev\/orbit && codex resume th-fake-1 /)
+    assert.ok(!JSON.stringify(final).includes('h-not-a-codex-session'))
   } finally {
     await h.cleanup()
   }

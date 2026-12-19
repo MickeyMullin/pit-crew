@@ -40,6 +40,8 @@ import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
 import { awaitsCheckedPost, childEnv, chooseStartModel, chooseTandemSecondary, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, relevancyPromptOf, resolveP3Request, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
 import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, SessionFile, Spawn, SecondaryChoice, StartChoice, StartKind } from './launcher.ts'
 import { modelsSaveProblem, modelsView, resolveModels } from './models.ts'
+import { createKeyHolder } from './keyholder.ts'
+import type { KeyHolder } from './keyholder.ts'
 import { hermesUnread, keyStatus, openRouterFileName, profileEnvPath, readHermesState, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
 import type { HermesState } from './openrouter.ts'
 import type { OpenRouterStatus } from './openrouter.ts'
@@ -99,6 +101,8 @@ export type LaunchDeps = {
   runners?: () => Promise<RunnerAvailability>
   // the lookup of an earlier run's session file, given the Hermes profile in effect (src/sessionfiles.ts); none is ever found when left out. The real one reads only names and sizes under ~/.claude, ~/.codex, and the profile's state.db
   sessionFiles?: (hermesProfile: () => string) => (runner: RunRunner, run: Pick<Run, 'id' | 'sessionId' | 'cwd'>) => Promise<SessionFile | null>
+  // where a hermes run's launch keys are held across a restart (src/keyholder.ts); none outlives the server when left out, as in the tests' servers. The real one hands them to a holder process of their own
+  keyHolder?: KeyHolder
   pollMs?: number
   watchedPollMs?: number
   stopGraceMs?: number
@@ -763,6 +767,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     stateDir: options.stateDir,
     env: options.launch.env,
     openRouterKeyFile,
+    ...(options.launch.keyHolder === undefined ? {} : { keyHolder: options.launch.keyHolder }),
     decide: decider,
     decisionCheck,
     ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
@@ -821,6 +826,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     stateDir: options.stateDir,
     env: options.launch.env,
     openRouterKeyFile,
+    ...(options.launch.keyHolder === undefined ? {} : { keyHolder: options.launch.keyHolder }),
     decide: decider,
     decisionCheck,
     ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
@@ -1960,6 +1966,7 @@ export const main = async (): Promise<void> => {
         // the same PATH and HOME a run is started with
         runners: () => readRunnerAvailability(systemRunnerProbe(childEnv(process.env, home, 'review-pr'))),
         sessionFiles: (hermesProfile) => sessionFiles(home, hermesProfile),
+        keyHolder: createKeyHolder({ stateDir: runtime.stateDir, log }),
       },
       deliver: systemDeliver(process.platform, systemExec),
       dispatch: {

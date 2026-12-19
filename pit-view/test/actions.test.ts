@@ -1876,6 +1876,98 @@ test('Post it posts the saved report once with the worker\'s gh command, after t
   }
 })
 
+// a manually started hermes review (section 8 of DESIGN.md, Launching runs, The hermes runner): its report is cleared of every known key when it settles, and Post it then offers and posts that same file at that same path, judged by the hash of the cleared text
+const hermesKey = 'sk-or-v1-PLANTEDpostitpostitpostitpostit5c3d1e'
+const plantHermesKeys = async (h: Harness): Promise<void> => {
+  for (const [path, text] of [[join(h.home, '.config', 'pit-view', 'openrouter.json'), `${JSON.stringify({ apiKey: hermesKey })}\n`], [join(h.home, '.hermes', 'profiles', 'pitview', '.env'), `OPENROUTER_API_KEY=${hermesKey}\n`]] as const) {
+    await mkdir(join(path, '..'), { recursive: true })
+    await writeFile(path, text, { mode: 0o600 })
+  }
+}
+
+// a hermes review of a PR started by hand, which wrote the report and the result given; the fake child's run folder is the one its query file is in
+const hermesRun = async (h: Harness, number: number, result: Record<string, unknown>, report: string, folder = 'agents/output'): Promise<{ id: number, sha: string, args: string[] }> => {
+  await filled(h)
+  const { sha } = await listed(number)
+  await mkdir(join(h.home, folder), { recursive: true })
+  const start = await fetch(`${h.base}/api/prs/${number}/runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: h.base, 'X-Pit-View-Token': h.server.token },
+    body: JSON.stringify({ kind: 'default', runner: 'hermes', model: 'kimi-code', repo: scenario.repo, viewer: scenario.viewer }),
+  })
+  assert.equal(start.status, 200, JSON.stringify(await start.clone().json()))
+  const id = (await start.json() as { id: number }).id
+  const child = h.launch.children.at(-1)!
+  assert.equal(child.request.command, 'hermes')
+  const queryFile = child.request.args[child.request.args.indexOf('--query-file') + 1] ?? ''
+  child.runDir = join(queryFile, '..')
+  await writeFile(join(h.home, folder, `PR-${number}.md`), report)
+  await child.result({
+    schema: 'pit-crew/review-result@1', command: 'review-pr', status: 'done', target: { repo: scenario.repo, pr: number }, reviewed: { kind: 'commit', sha },
+    verdict: 'clean', recommendation: null, findings: [], ci: 'green', fixAttempts: 0, posted: null, report: `~/${folder}/PR-${number}.md`, question: null, error: null, ...result,
+  })
+  child.exit(0)
+  await untilAsync(async () => (await rowOf(h, number))?.agent?.status !== 'running')
+  const run = h.server.cache.getRun(id)
+  return { id, sha, args: run?.args ?? [] }
+}
+
+for (const folder of ['agents/output', 'reviews/saved']) {
+test(`a manually started hermes review whose own post was blocked is posted through Post it: the report it names is cleared of the key, its hash is that of the cleared file at the one path Post it offers, and the cleared text is what is posted (reports in ~/${folder})`, async () => {
+  const behavior: Behavior = { bodies: [] }
+  const h = await setup({ config: { ...withClone, reportsDir: `~/${folder}` }, runner: ghWorld(behavior) })
+  try {
+    await plantHermesKeys(h)
+    const { sha: head } = await listed(106)
+    const { id, sha, args } = await hermesRun(h, 106, { notPostedReason: 'postBlocked' }, reportAt(head, `No actionable findings. The token was ${hermesKey}.`), folder)
+    // asked to post, so started without --no-post, as a Claude or Codex start would be
+    assert.ok(!args.includes('--no-post'), args.join(' '))
+    const run = h.server.cache.getRun(id)!
+    assert.equal(run.runner, 'hermes')
+    assert.equal(run.status, 'done', run.note ?? '')
+    const file = join(h.home, folder, 'PR-106.md')
+    const cleared = await readFile(file, 'utf8')
+    assert.ok(!cleared.includes(hermesKey), 'the report holds no key')
+    assert.match(cleared, /The token was \[key\]\./)
+    assert.equal(run.reportHash, reportHash(cleared), 'the hash is that of the cleared report')
+    const agent = (await rowOf(h, 106))?.agent
+    assert.equal(agent?.text, 'Clean · post not made')
+    assert.equal(agent?.postOffer?.runId, id)
+    assert.equal(agent?.postOffer?.reportPath, `~/${folder}/PR-106.md`)
+    assert.equal(run.result?.schema === 'pit-crew/review-result@1' && run.result.report, agent?.postOffer?.reportPath, 'the stored report path is the one Post it offers')
+    const answer = await postIt(h, id, postBody(sha))
+    assert.equal(answer.status, 200, JSON.stringify(answer.body))
+    assert.equal(postsOf(h.runner).length, 1)
+    assert.equal(behavior.bodies?.[0]?.text, cleared, 'the cleared report is what was posted')
+    assert.ok(!JSON.stringify([behavior.bodies, h.logs, await rowOf(h, 106)]).includes(hermesKey))
+    assert.equal((await rowOf(h, 106))?.agent?.text, 'Approved')
+  } finally {
+    await h.cleanup()
+  }
+})
+}
+
+test('a hermes review started with --no-post (the viewer\'s own PR) is cleared and hashed the same way but offers no Post it, as a Claude or Codex review with --no-post offers none', async () => {
+  const h = await setup({ config: withClone, runner: ghWorld() })
+  try {
+    await plantHermesKeys(h)
+    const { sha: head } = await listed(104)
+    const { id, args } = await hermesRun(h, 104, { notPostedReason: 'noPost' }, reportAt(head, `No actionable findings. The token was ${hermesKey}.`))
+    assert.ok(args.includes('--no-post'), args.join(' '))
+    const run = h.server.cache.getRun(id)!
+    assert.equal(run.status, 'done', run.note ?? '')
+    const cleared = await readFile(join(h.home, 'agents', 'output', 'PR-104.md'), 'utf8')
+    assert.ok(!cleared.includes(hermesKey))
+    assert.equal(run.reportHash, reportHash(cleared))
+    const agent = (await rowOf(h, 104))?.agent
+    assert.equal(agent?.postOffer, null)
+    assert.equal(agent?.storedOffer, null)
+    assert.deepEqual(postsOf(h.runner), [])
+  } finally {
+    await h.cleanup()
+  }
+})
+
 test('the form follows the findings and CI, and a comment keeps the URL gh printed', async () => {
   const requestChanges = await blockedHarness()
   try {

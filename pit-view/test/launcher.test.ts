@@ -681,7 +681,9 @@ test('stdin closes once a result arrives while no background task is outstanding
   assert.equal(state.costUsd, 0.9)
   assert.equal(foldStream(state, 'not json').closeStdin, false)
   // Codex names its session in its first event
-  assert.equal(foldStream(emptyStream(), '{"type":"thread.started","thread_id":"th-1"}').state.sessionId, 'th-1')
+  assert.equal(foldStream(emptyStream(), '{"type":"thread.started","thread_id":"th-1"}', 'codex').state.sessionId, 'th-1')
+  // the event names a session for Codex alone, whose own rule it is
+  for (const runner of ['claude', 'hermes', 'agy', undefined]) assert.equal(foldStream(emptyStream(), '{"type":"thread.started","thread_id":"th-1"}', runner).state.sessionId, null, String(runner))
 })
 
 test('ps output parses, and a stop kills every descendant\'s process group with the runner\'s last', () => {

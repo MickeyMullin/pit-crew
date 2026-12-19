@@ -4,7 +4,7 @@ import type { SweepRow, SweepStart, SweepView, SweepsView } from '../src/sweeps.
 import { runnerLabels, sentence, tokenHeader } from './agent.ts'
 import type { DoneTone, PostAllow, PostForm, RunRequest, SweepOffer } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
-import { ciWords, noteText, formatCost, newestNote, pickChoices, pickModel, postedWords, reportName, stepModels, stepsName, storedButtonText } from './drawerview.ts'
+import { ciWords, keyWarningLines, noteText, formatCost, newestNote, pickChoices, pickModel, postedWords, reportName, stepModels, stepsName, storedButtonText } from './drawerview.ts'
 import type { PickChoice, StepModel } from './drawerview.ts'
 import { formatClock, formatDay, formatDuration, formatSince, shortSha } from './format.ts'
 
@@ -259,6 +259,8 @@ export type SweepResultModel = {
   runnerLabel: string
   cost: string | null
   note: string | null
+  // the sweep's warnings about Pit View's OpenRouter key, each a sentence; a warning the note already is shows here alone
+  keyWarnings: string[]
   // a sweep with nothing to sweep: done, every count zero, no rows, and no summary
   empty: boolean
   // null when the result has none (no result or a failed or waiting sweep that stopped before it had them): no counts are shown, never zeros
@@ -280,7 +282,8 @@ export const sweepResultModel = (sweep: SweepView): SweepResultModel => {
     finishedAt: sweep.finishedAt,
     runnerLabel: runnerLabels[sweep.runner],
     cost: formatCost(sweep.costUsd),
-    note: noteText(sweep.note),
+    note: (sweep.keyWarnings ?? []).some((warning) => warning.text === sweep.note) ? null : noteText(sweep.note),
+    keyWarnings: keyWarningLines(sweep.keyWarnings),
     empty: sweep.status === 'done' && (counts?.swept ?? 0) === 0 && (result?.rows.length ?? 0) === 0,
     counts: counts === null ? null : countLabels.map(([key, label]) => ({ key, label, value: counts[key] })),
     question: sweep.question,
@@ -290,11 +293,11 @@ export const sweepResultModel = (sweep: SweepView): SweepResultModel => {
   }
 }
 
-export type SweepRunningModel = { runnerLabel: string, steps: StepModel[], stepsName: string, note: { label: string, note: string } | null }
+export type SweepRunningModel = { runnerLabel: string, steps: StepModel[], stepsName: string, note: { label: string, note: string } | null, keyWarnings: string[] }
 
 export const sweepRunningModel = (sweep: SweepView): SweepRunningModel => {
   const steps = stepModels(sweep.steps, sweep.command)
-  return { runnerLabel: runnerLabels[sweep.runner], steps, stepsName: stepsName(steps), note: newestNote(sweep.steps, sweep.command) }
+  return { runnerLabel: runnerLabels[sweep.runner], steps, stepsName: stepsName(steps), note: newestNote(sweep.steps, sweep.command), keyWarnings: keyWarningLines(sweep.keyWarnings) }
 }
 
 // a sweep waiting for a slot under the cap: what waits and why, with no steps or timer, since nothing runs yet

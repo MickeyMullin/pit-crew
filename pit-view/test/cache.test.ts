@@ -738,6 +738,40 @@ test('a version 27 cache gains runs.session_start in place: its runs stay, an ol
   }
 })
 
+test('a version 30 cache gains runs.key_warnings and sweeps.key_warnings in place: its runs and sweeps stay and read as carrying none, a warning list is stored and read back, an empty list is stored as none, and a value of an unknown shape reads as none', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'cache.sqlite')
+    const first = openCache({ path, clock: handClock().clock })
+    const created = first.createRun(newRun(106), (id) => `~/runs/${id}`)
+    const sweep = first.createSweep(newSweep(), (id) => `~/sweeps/${id}`)
+    first.close()
+    const old = new DatabaseSync(path)
+    old.exec('ALTER TABLE runs DROP COLUMN key_warnings')
+    old.exec('ALTER TABLE sweeps DROP COLUMN key_warnings')
+    old.exec('UPDATE meta SET value = \'30\' WHERE key = \'schemaVersion\'')
+    old.close()
+    const cache = openCache({ path, clock: handClock().clock })
+    assert.deepEqual(cache.getRun(created.id)?.keyWarnings, [])
+    assert.deepEqual(cache.getSweep(sweep.id)?.keyWarnings, [])
+    const warnings = [{ kind: 'keyMismatch' as const, text: 'warning: the copies differ' }, { kind: 'staleCopy' as const, text: 'warning: a copy changed' }]
+    assert.deepEqual(cache.updateRun(created.id, { keyWarnings: warnings }).keyWarnings, warnings)
+    assert.deepEqual(cache.updateSweep(sweep.id, { keyWarnings: warnings.slice(1) }).keyWarnings, warnings.slice(1))
+    assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, String(schemaVersion))
+    cache.close()
+    const again = openCache({ path, clock: handClock().clock })
+    assert.deepEqual(again.getRun(created.id)?.keyWarnings, warnings)
+    assert.deepEqual(again.getSweep(sweep.id)?.keyWarnings, warnings.slice(1))
+    again.updateRun(created.id, { keyWarnings: [] })
+    assert.equal(again.db.prepare('SELECT key_warnings FROM runs WHERE id = ?').get(created.id)?.key_warnings, null)
+    again.db.prepare('UPDATE sweeps SET key_warnings = ? WHERE id = ?').run(JSON.stringify([{ kind: 'other', text: 'x' }, { kind: 'staleCopy' }, 'text']), sweep.id)
+    assert.deepEqual(again.getSweep(sweep.id)?.keyWarnings, [])
+    again.close()
+  } finally {
+    await cleanup()
+  }
+})
+
 const newSweep = (patch: Partial<NewSweep> = {}): NewSweep => ({
   repo: scenario.repo, command: 'review-dependabot-sweep', args: [scenario.repo, '--parallel', '1'], label: 'Dependabot sweep', runner: 'claude', cwd: '~/dev/orbit',
   sessionId: null, pid: null, pidStartedAt: null, startedAt: '2026-10-26T14:00:00Z', lastStepAt: null, step: null, stepState: null,
@@ -1337,7 +1371,7 @@ test('a cache from version 13 gains the ticks table and the auto-review columns 
     for (const column of ['origin', 'tick', 'reason', 'queued_at', 'posting', 'worktree']) old.exec(`ALTER TABLE sweeps DROP COLUMN ${column}`)
     old.exec('UPDATE meta SET value = \'13\' WHERE key = \'schemaVersion\'')
     old.close()
-    assert.equal(schemaVersion, 30)
+    assert.equal(schemaVersion, 31)
     assert.equal(githubTablesVersion, 30)
     const cache = openCache({ path, clock: handClock().clock })
     // version 27 changed what the GitHub tables hold, so a cache from version 13 refetches its PRs
@@ -1402,7 +1436,7 @@ test('a version 17 cache gains sweeps.row_reports and sweeps.post_attempts in pl
     old.exec('UPDATE meta SET value = \'17\' WHERE key = \'schemaVersion\'')
     old.close()
     const cache = openCache({ path, clock: handClock().clock })
-    assert.equal(schemaVersion, 30)
+    assert.equal(schemaVersion, 31)
     assert.equal(cache.getSweep(created.id)?.status, 'done')
     assert.equal(cache.getSweep(created.id)?.rowReports, null)
     assert.deepEqual(cache.getSweep(created.id)?.postAttempts, {})
@@ -1435,7 +1469,7 @@ test('a version 18 cache gains the post_marks table in place, keeping its sweeps
     old.exec('UPDATE meta SET value = \'18\' WHERE key = \'schemaVersion\'')
     old.close()
     const cache = openCache({ path, clock: handClock().clock })
-    assert.equal(schemaVersion, 30)
+    assert.equal(schemaVersion, 31)
     assert.equal(cache.getSweep(created.id)?.status, 'done')
     assert.equal(cache.readView(scenario.repo).open.length, 0, 'the cached PRs are refetched, since version 27 changed what a row holds')
     assert.deepEqual([...cache.unresolvedPostMarks(scenario.repo)], [])
@@ -1642,7 +1676,7 @@ for (const from of [18, 19]) {
       old.exec(`UPDATE meta SET value = '${from}' WHERE key = 'schemaVersion'`)
       old.close()
       const cache = openCache({ path, clock: handClock().clock })
-      assert.equal(schemaVersion, 30)
+      assert.equal(schemaVersion, 31)
       // #107's and #113's posts were made from Pit View, and nothing before version 20 recorded the head they went onto, so each marks its PR too, beside the reviewed head on record
       assert.deepEqual([...cache.unresolvedPostMarks(scenario.repo)].sort(), [106, 107, 113, 114])
       assert.deepEqual(cache.postRecords(scenario.repo), new Map([
