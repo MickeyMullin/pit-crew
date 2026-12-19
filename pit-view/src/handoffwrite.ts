@@ -18,6 +18,8 @@ export const writeMaxSessionAgeMs = 14 * 24 * 60 * 60_000
 export const writeBusyMs = 2 * 60_000
 // how long a fork has to write the document before it is stopped
 export const writeTimeoutMs = 10 * 60_000
+// grace period after SIGTERM before escalating to SIGKILL on the fork's process group
+export const writeStopGraceMs = 10_000
 
 export type WriteChoice =
   | { mode: 'fork', session: SessionView }
@@ -183,11 +185,33 @@ export const createWriter = (deps: WriteDeps): Writer => {
         child.stdin?.write(spec.stdin)
         child.stdin?.end()
       }
+      let settled = false
+      let killTimer: unknown = null
+      const signalGroup = (signal: NodeJS.Signals): void => {
+        if (settled || child.pid === null || child.ended?.() === true) return
+        try {
+          deps.kill(-child.pid, signal)
+        } catch (error) {
+          deps.log(`handoff for #${request.number}: cannot send ${signal} to process group ${child.pid}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
       const timer = deps.timers.set(() => {
+        if (settled || child.ended?.() === true) return
         timedOut = true
-        if (child.pid !== null) deps.kill(child.pid, 'SIGTERM')
+        signalGroup('SIGTERM')
+        killTimer = deps.timers.set(() => {
+          killTimer = null
+          signalGroup('SIGKILL')
+        }, writeStopGraceMs)
       }, writeTimeoutMs)
-      exited = child.exited.finally(() => deps.timers.clear(timer))
+      exited = child.exited.finally(() => {
+        settled = true
+        deps.timers.clear(timer)
+        if (killTimer !== null) {
+          deps.timers.clear(killTimer)
+          killTimer = null
+        }
+      })
     } catch (error) {
       fail(`the fork could not start: ${error instanceof Error ? error.message : String(error)}`)
       held.release()

@@ -390,7 +390,7 @@ test('createWriter refuses to fork when its per-PR hold is refused, and releases
   }
 })
 
-test('a fork stopped by the timeout fails and stores nothing even if a partial document was written, removing the file and releasing its hold', async () => {
+test('a fork stopped by the timeout signals its process group, escalates to SIGKILL after grace, fails without storing partial output, removes the file, and releases its hold only once stopped', async () => {
   const { dir: home, cleanup } = await tempDir()
   try {
     await mkdir(join(home, 'dev', 'orbit'), { recursive: true })
@@ -400,11 +400,20 @@ test('a fork stopped by the timeout fails and stores nothing even if a partial d
     const kills: [number, NodeJS.Signals | 0][] = []
     const stored: unknown[] = []
     const ends: ((exit: Exit) => void)[] = []
-    const scheduled: (() => void)[] = []
+    const scheduled: { fn: () => void, ms: number, cleared: boolean }[] = []
     const writer = createWriter({
       spawn: () => ({ pid: 9003, stdin: { write: () => {}, end: () => {} }, exited: new Promise<Exit>((resolve) => { ends.push(resolve) }) }),
       kill: (pid, signal) => kills.push([pid, signal]),
-      timers: { set: (fn) => { scheduled.push(fn); return scheduled.length }, clear: () => {} },
+      timers: {
+        set: (fn, ms) => {
+          const entry = { fn, ms, cleared: false }
+          scheduled.push(entry)
+          return entry
+        },
+        clear: (handle) => {
+          (handle as { cleared: boolean }).cleared = true
+        },
+      },
       clock,
       home,
       stateDir: join(home, 'state'),
@@ -424,9 +433,14 @@ test('a fork stopped by the timeout fails and stores nothing even if a partial d
     assert.equal(held, true)
     // partial document written before the timeout kills the fork
     await writeFile(forkFile, '# Handoff: PR #101 partial\n')
-    scheduled[0]?.()
-    assert.deepEqual(kills, [[9003, 'SIGTERM']])
-    ends[0]?.({ code: null, signal: 'SIGTERM', error: null })
+    scheduled[0]?.fn()
+    assert.deepEqual(kills, [[-9003, 'SIGTERM']])
+    // while the child ignores SIGTERM, the hold remains and a grace timer is armed for SIGKILL
+    assert.equal(held, true)
+    assert.equal(scheduled.length, 2)
+    scheduled[1]?.fn()
+    assert.deepEqual(kills, [[-9003, 'SIGTERM'], [-9003, 'SIGKILL']])
+    ends[0]?.({ code: null, signal: 'SIGKILL', error: null })
     await writer.idle()
     assert.equal(held, false)
     assert.deepEqual(stored, [])
