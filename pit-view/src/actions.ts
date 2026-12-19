@@ -7,7 +7,7 @@ import type { Config } from './config.ts'
 import { ciRunning, ciStateOf, deriveIssues, deriveMerge, isBotLogin, isMine, isPrimaryBase, offersMerge, p3OfferFor } from './derive.ts'
 import type { CiReading } from './derive.ts'
 import type { MergeAuthor } from '../public/mergeoffer.ts'
-import { GhError, GhTimeoutError, refusedByGitHubText, WriteIdentityError } from './github.ts'
+import { GhError, GhTimeoutError, refusedByGitHubText, withinDeadline, WriteIdentityError } from './github.ts'
 import type { Gh, GhErrorKind, RawOpenPr, WriteLimits } from './github.ts'
 import { awaitsCheckedPost, currentOffers, isHttpUrl, isTandemRun, notPostedReasons, offersFix, postArgs, recommendedFormOf, relevancyCheckOf, stackRunCover } from './launcher.ts'
 import type { NotPostedReason, Posted, PostForm, PostGuard, ReviewResult, RunView, SweepOffer, UpdateAction } from './launcher.ts'
@@ -297,6 +297,23 @@ const refusedByGitHub = (error: unknown): boolean => error instanceof GhError &&
 // how long the post path waits for gh: a read (the token, the account lookup, a read before the write) and the write itself. Applied to the post only; every other gh call keeps the runner's own behavior
 export const postReadDeadlineMs = 30_000
 export const postWriteDeadlineMs = 60_000
+// how long the post waits for each of its local file steps while it holds the PR: the read of the report, the creation of its private copy, and the removal of that copy
+export const postFileDeadlineMs = 30_000
+
+// the post's deadlines: the gh ones, and fileMs for its local file steps (postFileDeadlineMs when absent)
+export type PostDeadlines = WriteLimits & { fileMs?: number }
+
+// the local file steps of a post, which tests replace to hold one open: the read of the saved report's text, the private copy made from it, and the removal of that copy's folder
+export type PostFiles = {
+  readReport: (folder: string, name: string) => Promise<string>
+  makeCopy: (tempFolder: string, text: string) => Promise<{ folder: string, path: string }>
+  removeCopy: (folder: string) => Promise<void>
+}
+
+// a local file step that did not finish within its deadline and was abandoned
+class FileTimeoutError extends Error {
+  override name = 'FileTimeoutError'
+}
 
 const readTimedOutMessage = 'GitHub did not answer in time; nothing was posted'
 
@@ -313,7 +330,9 @@ export type ActionsOptions = {
   cache: Cache
   gh: Gh
   // the post's deadlines, for tests to shorten; the named constants when absent
-  postDeadlines?: WriteLimits
+  postDeadlines?: PostDeadlines
+  // the post's local file steps, for tests to hold open; the real file system when absent
+  postFiles?: PostFiles
   // the config in effect, read afresh at every action
   config: () => Config
   // starts the targeted refresh of one PR, in the repository the write used, that is certain to start after the write (the poller's refreshPrAfterWrite); not awaited
@@ -371,8 +390,20 @@ const privateCopy = async (tempFolder: string, text: string): Promise<{ folder: 
   return { folder, path }
 }
 
+export const realPostFiles: PostFiles = {
+  readReport: async (folder, name) => (await readReport(folder, name)).raw,
+  makeCopy: privateCopy,
+  removeCopy: (folder) => rm(folder, { recursive: true, force: true }),
+}
+
 export const createActions = (options: ActionsOptions): Actions => {
   const { cache, gh, log } = options
+  const files = options.postFiles ?? realPostFiles
+  const fileMs = options.postDeadlines?.fileMs ?? postFileDeadlineMs
+  const seconds = Math.round(fileMs / 1000)
+  // one local file step of a post under its deadline: it rejects with FileTimeoutError when the deadline passes, and whatever the step does afterward is dropped, so a late answer can reach no gh call and no mark
+  const fileStep = <T>(what: string, start: () => Promise<T>): Promise<T> =>
+    withinDeadline(fileMs, () => new FileTimeoutError(`${what} did not finish within ${seconds} seconds`), start)
   // one action per PR in flight, so a double click writes once
   const inFlight = new Set<string>()
 
@@ -616,8 +647,12 @@ export const createActions = (options: ActionsOptions): Actions => {
       const folder = options.reportsFolder()
       let report: string
       try {
-        report = posting.read === undefined ? (await readReport(folder, offer.report)).raw : await posting.read()
+        report = await fileStep(`the read of ${offer.reportPath}`, posting.read === undefined ? () => files.readReport(folder, offer.report) : posting.read)
       } catch (error) {
+        if (error instanceof FileTimeoutError) {
+          log(`PR #${number}: the post of ${source} was refused: ${error.message}`)
+          throw new ActionError('notAllowed', `${posting.read === undefined ? 'the saved report' : 'the checked copy of'} ${offer.reportPath} could not be read within ${seconds} seconds; nothing was posted`)
+        }
         if (error instanceof ReportReadError) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} cannot be posted (${error.message}); nothing was posted`)
         if (posting.read !== undefined) throw new ActionError('notAllowed', `the checked copy of ${offer.reportPath} cannot be read (${messageOf(error)}); nothing was posted`, null, { notPosted: 'reportRefused' })
         throw error
@@ -694,7 +729,14 @@ export const createActions = (options: ActionsOptions): Actions => {
         marked = true
       }
       // gh reads a private copy of what was checked, so nothing that happens to the report from here on reaches GitHub
-      const copy = await privateCopy(options.tempFolder, report).catch((error: unknown) => {
+      const making = files.makeCopy(options.tempFolder, report)
+      const copy = await fileStep(`the private copy of ${offer.reportPath}`, () => making).catch((error: unknown) => {
+        if (error instanceof FileTimeoutError) {
+          // the abandoned copy may still be made: once it is, its folder is removed, and nothing else follows from it
+          making.then((late) => files.removeCopy(late.folder)).catch(() => {})
+          log(`PR #${number}: the post of ${source} was refused: ${error.message}`)
+          throw new ActionError('notAllowed', `cannot make a private copy of ${offer.reportPath} within ${seconds} seconds; nothing was posted`)
+        }
         throw new ActionError('notAllowed', `cannot make a private copy of ${offer.reportPath} (${messageOf(error)}); nothing was posted`)
       })
       let printed: string
@@ -736,7 +778,10 @@ export const createActions = (options: ActionsOptions): Actions => {
         refresh(repo, number)
         throw new ActionError('ghFailed', messageOf(error), kind)
       } finally {
-        await rm(copy.folder, { recursive: true, force: true }).catch((error: unknown) => log(`PR #${number}: cannot remove the private copy of its report: ${messageOf(error)}`))
+        // a removal that does not finish in time is abandoned, so the hold is not kept for it: the copy is left where it is, named in the log, for the system's cleanup of its temporary folder
+        await fileStep('the removal', () => files.removeCopy(copy.folder)).catch((error: unknown) => log(error instanceof FileTimeoutError
+          ? `PR #${number}: the private copy of its report was not removed within ${seconds} seconds and is left at ${copy.folder}`
+          : `PR #${number}: cannot remove the private copy of its report: ${messageOf(error)}`))
       }
       // gh pr comment prints the comment's URL; gh pr review prints none, so the post links to the PR, as the prompts' own fallback does
       const url = printed.trim().split('\n').at(-1) ?? ''
