@@ -500,3 +500,93 @@ test('checklist changes are sent one at a time in the order made, and the task s
   assert.equal(await b, 'b')
   assert.deepEqual(order, ['a', 'b'])
 })
+
+test('a task read started before a checklist change and finishing after it never replaces the newer task, nor does a read started during a change or superseded by a newer read', async () => {
+  let current = 'initial'
+  let sendRelease: () => void = () => undefined
+  let sendAnswer: { ok: true, value: string } | { ok: false, error: string } = { ok: true, value: 'after check 72' }
+  const failed: string[] = []
+  const changes = createChecklistChanges<string>({
+    send: () => new Promise((resolve) => {
+      sendRelease = () => resolve(sendAnswer)
+    }),
+    show: (value) => {
+      current = value
+    },
+    fail: (error) => failed.push(error),
+    drawn: () => undefined,
+  })
+  // 1. a read starts before a checklist change and resolves after the change finishes: stale answer is ignored
+  let releaseStaleRead: () => void = () => undefined
+  const staleRead = changes.read(
+    () => new Promise<string>((resolve) => {
+      releaseStaleRead = () => resolve('stale before check 72')
+    }),
+    (value) => {
+      current = value
+    },
+  )
+  const check = changes.change(72, true)
+  await settle()
+  // a read attempted while a checklist change is on its way does not even start
+  let duringCalled = false
+  assert.equal(await changes.read(async () => {
+    duringCalled = true
+    return 'during change'
+  }, (value) => {
+    current = value
+  }), false)
+  assert.equal(duringCalled, false)
+  // the checklist change finishes and shows the newer task
+  sendRelease()
+  await check
+  assert.equal(current, 'after check 72')
+  // now the earlier read finishes: it must not overwrite the completed change
+  releaseStaleRead()
+  assert.equal(await staleRead, false)
+  assert.equal(current, 'after check 72')
+  // 2. a read started before a checklist change that finishes while the change is still in flight is also ignored
+  let releaseInFlightRead: () => void = () => undefined
+  const inFlightRead = changes.read(
+    () => new Promise<string>((resolve) => {
+      releaseInFlightRead = () => resolve('stale during failed change')
+    }),
+    (value) => {
+      current = value
+    },
+  )
+  sendAnswer = { ok: false, error: 'refused' }
+  const failedCheck = changes.change(71, false)
+  await settle()
+  releaseInFlightRead()
+  assert.equal(await inFlightRead, false)
+  sendRelease()
+  await failedCheck
+  assert.equal(current, 'after check 72')
+  assert.deepEqual(failed, ['refused'])
+  // 3. overlapping reads: an older read finishing after a newer read is ignored
+  let releaseOlder: () => void = () => undefined
+  let releaseNewer: () => void = () => undefined
+  const olderRead = changes.read(
+    () => new Promise<string>((resolve) => {
+      releaseOlder = () => resolve('older read')
+    }),
+    (value) => {
+      current = value
+    },
+  )
+  const newerRead = changes.read(
+    () => new Promise<string>((resolve) => {
+      releaseNewer = () => resolve('newer read')
+    }),
+    (value) => {
+      current = value
+    },
+  )
+  releaseNewer()
+  assert.equal(await newerRead, true)
+  assert.equal(current, 'newer read')
+  releaseOlder()
+  assert.equal(await olderRead, false)
+  assert.equal(current, 'newer read')
+})

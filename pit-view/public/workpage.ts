@@ -117,8 +117,12 @@ const loadItem = async (id: number): Promise<void> => {
 }
 
 const loadTask = async (id: number): Promise<void> => {
-  const answer = await readWorkTask(id)
-  task = answer.ok ? { state: 'ok', task: answer.value } : { state: 'failed', error: failText(answer) }
+  await checklist.read(
+    () => readWorkTask(id),
+    (answer) => {
+      task = answer.ok ? { state: 'ok', task: answer.value } : { state: 'failed', error: failText(answer) }
+    },
+  )
 }
 
 // periodic: the timer's reload, which reads the item's Dispatch task again too (refreshReads)

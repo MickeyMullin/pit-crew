@@ -11,8 +11,12 @@ export const createSerial = (): Serial => {
   }
 }
 
-// the checklist changes of one page: sent one at a time through a Serial, each item busy until its own answer; the answer shown replaces the task only once no change is on its way, and is the newest that worked, so an earlier answer never shows a later change undone
-export type ChecklistChanges = { busy: ReadonlySet<number>, change: (itemId: number, checked: boolean) => Promise<void> }
+// the checklist changes of one page: sent one at a time through a Serial, each item busy until its own answer; the answer shown replaces the task only once no change is on its way, and is the newest that worked, so an earlier answer never shows a later change undone. Task reads go through read(), sharing a generation with change(), so a read started before or during a checklist change, or superseded by a newer read, never replaces a newer task when its stale answer arrives
+export type ChecklistChanges = {
+  busy: ReadonlySet<number>
+  change: (itemId: number, checked: boolean) => Promise<void>
+  read: <R>(load: () => Promise<R>, apply: (answer: R) => void) => Promise<boolean>
+}
 
 export const createChecklistChanges = <T>({ send, show, fail, drawn }: {
   send: (itemId: number, checked: boolean) => Promise<{ ok: true, value: T } | { ok: false, error: string }>
@@ -25,7 +29,9 @@ export const createChecklistChanges = <T>({ send, show, fail, drawn }: {
   const queue = createSerial()
   const busy = new Set<number>()
   let newest: T | null = null
+  let generation = 0
   const change = async (itemId: number, checked: boolean): Promise<void> => {
+    generation += 1
     busy.add(itemId)
     drawn()
     const answer = await queue(() => send(itemId, checked))
@@ -33,10 +39,20 @@ export const createChecklistChanges = <T>({ send, show, fail, drawn }: {
     if (answer.ok) newest = answer.value
     else fail(answer.error)
     if (busy.size === 0 && newest !== null) {
+      generation += 1
       show(newest)
       newest = null
     }
     drawn()
   }
-  return { busy, change }
+  const read = async <R>(load: () => Promise<R>, apply: (answer: R) => void): Promise<boolean> => {
+    if (busy.size > 0) return false
+    generation += 1
+    const started = generation
+    const answer = await load()
+    if (started !== generation || busy.size > 0) return false
+    apply(answer)
+    return true
+  }
+  return { busy, change, read }
 }
