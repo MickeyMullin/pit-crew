@@ -54,7 +54,7 @@ The one rule covers it too. No real home path may be committed under `pit-view/`
 | Set up a fresh machine | Follow README.md's "Setting up a machine": `scripts/deploy-reviews.sh --install` renders, installs, and links `~/agents/prompts` and `~/agents/bin` |
 | `--install` exited 1 over an `~/agents` link | Show the user what it printed and let them run the fix. Never move, delete, or repoint an existing link, file, or directory there yourself: it may be another checkout's render or someone's only copy of their work |
 | Change `scripts/deploy-reviews.sh` | Edit it, then run `scripts/test-deploy-reviews.sh` and `shellcheck scripts/deploy-reviews.sh` |
-| Change Pit View | Read `pit-view/DESIGN.md` first, edit in `pit-view/`, then run `pnpm test` and `pnpm check` from `pit-view/`. Neither script is involved, and the `~/app` deployment is the owner's step (`pit-view/deploy/README.md`) |
+| Change Pit View | Read `pit-view/DESIGN.md` first, edit in `pit-view/`, run `pnpm test` and `pnpm check` from `pit-view/`, then merge, push, and deploy to `~/app` per `pit-view/deploy/README.md` once no runs or sweeps are queued or running (wait or pause rather than restarting over active runs). Neither root script is involved |
 | Commit work | Run `git diff -- prompts commands bin` and confirm no real path appears, then commit |
 
 ## Prohibitions
@@ -82,7 +82,7 @@ The one rule covers it too. No real home path may be committed under `pit-view/`
 - `git grep -I "$HOME" -- prompts commands bin scripts` returns nothing.
 - For a change to `scripts/deploy-reviews.sh`, also: `scripts/test-deploy-reviews.sh` passes.
 - For a change under `pit-view/`, also: `pnpm test` and `pnpm check` pass in `pit-view/`, and `grep -rI --exclude-dir=node_modules "$HOME" pit-view` returns nothing.
-- You showed the user the diff rather than committing silently.
+- Verified changes are committed, landed, and deployed per the table above rather than left uncommitted, with a concise summary of what changed and what ran in your closing note.
 
 ## Fix mode
 
