@@ -273,7 +273,7 @@ export type WorkDeps = {
   // the PRs of the repository in effect as the cache holds them now: open rows and the closed search's
   prs: () => { open: PrFact[], closed: PrFact[] }
   // Pit View's runs on one PR, newest first
-  runsFor: (repo: string, number: number) => readonly { status: RunStatus }[]
+  runsFor: (repo: string, number: number) => readonly { id?: number, status: RunStatus }[]
   // one Pit View run by its id, for deriving a linked session's question state
   runById?: (id: number) => { status: RunStatus } | null
 }
@@ -538,14 +538,20 @@ export const createWork = (deps: WorkDeps): Work => {
           .all(repo(), ...linkedSessionKeys)
           .map((row) => String(row.session_key)),
       )
-    // only active runs (running/queued) or the newest run of each linked PR govern the stage, so an older resolved needsInput run never leaves an item in Needs you
-    const relevantRuns = numbers.flatMap((number) => {
+    // only active runs (running/queued) or the newest run of each linked PR govern the stage, so an older resolved needsInput run (or a session tied to it) never leaves an item in Needs you
+    const relevantRuns: { id?: number, status: RunStatus }[] = []
+    const supersededRunIds = new Set<number>()
+    for (const number of numbers) {
       const history = deps.runsFor(repo(), number)
-      if (history.length === 0) return []
+      if (history.length === 0) continue
       const activeRuns = history.filter((run) => run.status === 'running' || run.status === 'queued')
-      if (activeRuns.length > 0) return activeRuns
-      return [history[0]!]
-    })
+      const kept = activeRuns.length > 0 ? activeRuns : [history[0]!]
+      const keptSet = new Set(kept)
+      relevantRuns.push(...kept)
+      for (const run of history) {
+        if (!keptSet.has(run) && typeof run.id === 'number') supersededRunIds.add(run.id)
+      }
+    }
     const stage = stageOf({
       status: item.status,
       ready: item.ready,
@@ -555,7 +561,7 @@ export const createWork = (deps: WorkDeps): Work => {
       sessions: sessions.map((row) => {
         const key = String(row.key)
         const runId = typeof row.run_id === 'number' ? row.run_id : null
-        const runNeedsInput = runId !== null && deps.runById?.(runId)?.status === 'needsInput'
+        const runNeedsInput = runId !== null && !supersededRunIds.has(runId) && deps.runById?.(runId)?.status === 'needsInput'
         return { lastAt: row.last_at === null ? null : String(row.last_at), question: sessionNeedsYou.has(key) || runNeedsInput }
       }),
       runs: relevantRuns,

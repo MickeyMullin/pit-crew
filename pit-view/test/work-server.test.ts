@@ -374,10 +374,10 @@ test('the work settings are saved with the config and refused when they are not 
   }
 })
 
-test('an old needsInput run superseded by a newer done run does not leave the work item in Needs you', async () => {
+test('an old needsInput run (even with a linked session) superseded by a newer done run does not leave the work item in Needs you', async () => {
   const world = fakeDispatch()
   const ids = seedWorld(world)
-  const { server, cleanup } = await start(world)
+  const { server, home, cleanup } = await start(world)
   try {
     await cycle(server)
     const base = {
@@ -385,7 +385,13 @@ test('an old needsInput run superseded by a newer done run does not leave the wo
       origin: 'manual' as const, pid: null, pidStartedAt: null, lastStepAt: null, step: null, stepState: null,
       sessionId: null, result: null, note: null, costUsd: null, resume: null, posting: false,
     }
-    server.cache.createRun({ ...base, status: 'needsInput', startedAt: '2026-10-26T10:00:00Z', finishedAt: '2026-10-26T10:01:00Z' }, (id) => `~/runs/${id}`)
+    const oldRun = server.cache.createRun({ ...base, status: 'needsInput', sessionId: 'sess-old', startedAt: '2026-10-26T10:00:00Z', finishedAt: '2026-10-26T10:01:00Z' }, (id) => `~/runs/${id}`)
+    const workDb = new (await import('node:sqlite')).DatabaseSync((await import('../src/workstore.ts')).workStoreFile((await import('../src/config.ts')).stateDir(home)))
+    try {
+      workDb.prepare(`INSERT INTO sessions (key, provider, session_id, origin, repo, pr_numbers, run_id, last_at) VALUES (?, 'claude', 'sess-old', 'pitview', ?, '[101]', ?, '2020-01-01T00:00:00.000Z')`).run('claude:sess-old', scenario.repo, oldRun.id)
+    } finally {
+      workDb.close()
+    }
     assert.equal(body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${ids.retry}`)).stage, 'needsYou')
     server.cache.createRun({ ...base, status: 'done', startedAt: '2026-10-26T10:05:00Z', finishedAt: '2026-10-26T10:06:00Z' }, (id) => `~/runs/${id}`)
     assert.notEqual(body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${ids.retry}`)).stage, 'needsYou')
