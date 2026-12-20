@@ -169,6 +169,10 @@ test('the Inbox lists the waiting lines, today\'s ranked ones first in rank orde
     const answer = await inbox(server)
     assert.deepEqual(answer.today?.lines.map((line) => [line.number, line.rank, line.why]), [[4, 1, 'invented: asked twice'], [1, 2, 'invented: oldest']])
     assert.deepEqual(answer.batches.map((batch) => [batch.id, batch.title, batch.lines.map((line) => line.number)]), [[2, 'Invented second', [3]], [1, 'Invented first', [2]]])
+    // a line a newer batch updates is listed under that batch, newest first
+    await post(server, { source: { kind: 'meeting', id: 'invented-a', title: 'Invented first, again' }, items: [{ key: 'a/2', text: 'Invented beta, restated' }] })
+    const moved = await inbox(server)
+    assert.deepEqual(moved.batches.map((batch) => [batch.id, batch.title, batch.lines.map((line) => [line.number, line.text])]), [[3, 'Invented first, again', [[2, 'Invented beta, restated']]], [2, 'Invented second', [[3, 'Invented gamma']]]])
     // Attach is the work item's link route
     assert.equal((await ask(server.port, 'POST', `/api/work/${target.id}/links`, page(server), JSON.stringify({ kind: 'register', ref: 3 }))).status, 201)
     // Dismiss records why and who
@@ -216,6 +220,19 @@ test('a renamed copy is offered as a merge into the older line; the merge gives 
     const third = await sheet('invented-sheet-3', [{ key: 'route-optimizer-for-dispatch-staff', text: 'Route optimizer for dispatch staff, phase two' }])
     assert.deepEqual(body<{ numbers: Record<string, number> }>(third).numbers, { 'route-optimizer-for-dispatch-staff': 1 })
     assert.equal(waiting(await inbox(server)).find((line) => line.number === 1)?.text, 'Route optimizer for dispatch staff, phase two')
+    // a sheet that goes back to the old name, or a source still sending it, updates line 1 too, and makes no new line
+    const reverted = await sheet('invented-sheet-4', [{ key: 'route-optimizer-for-dispatchers', text: 'Route optimizer for dispatchers' }])
+    assert.deepEqual([body<{ numbers: Record<string, number> }>(reverted).numbers, body<{ added: number[] }>(reverted).added], [{ 'route-optimizer-for-dispatchers': 1 }, []])
+    assert.equal(waiting(await inbox(server)).find((line) => line.number === 1)?.text, 'Route optimizer for dispatchers')
+    assert.equal(body<{ lines: RegisterLine[] }>(await ask(server.port, 'GET', '/api/register')).lines.length, 4)
+    // a second merge carries the keys the copy answered to: a fifth sheet renames line 1 again, and its merge keeps both earlier keys on line 1
+    await sheet('invented-sheet-5', [{ key: 'route-optimizer-for-dispatch-teams', text: 'Route optimizer for dispatch teams' }])
+    assert.equal(waiting(await inbox(server)).find((line) => line.number === 5)?.rename?.number, 1)
+    assert.equal((await ask(server.port, 'POST', '/api/register/5/merge', page(server), JSON.stringify({ into: 1 }))).status, 200)
+    for (const key of ['route-optimizer-for-dispatchers', 'route-optimizer-for-dispatch-staff', 'route-optimizer-for-dispatch-teams']) {
+      const again = await sheet(`invented-sheet-${key}`, [{ key, text: `Invented text for ${key}` }])
+      assert.deepEqual(body<{ numbers: Record<string, number> }>(again).numbers, { [key]: 1 }, key)
+    }
     // the merged copy stays dismissed
     assert.equal((await ask(server.port, 'PATCH', '/api/register/3', page(server), JSON.stringify({ dismissed: false }))).status, 409)
     assert.equal((await ask(server.port, 'POST', '/api/register/3/merge', page(server), JSON.stringify({ into: 2 }))).status, 409)

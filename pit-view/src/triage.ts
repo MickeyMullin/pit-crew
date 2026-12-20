@@ -28,7 +28,7 @@ export type InboxAnswer = {
   note: string | null
   // the ranked lines still waiting, in rank order, from the newest batch that sent a ranking; null when no batch has
   today: { batch: number, lines: InboxLine[] } | null
-  // every other waiting line, by the batch that brought it, newest batch first
+  // every other waiting line, under the newest batch that sent it, newest batch first
   batches: InboxBatch[]
   counts: { waiting: number, linked: number, dismissed: number }
 }
@@ -226,18 +226,20 @@ export const createTriage = ({ db, intake, work, clock, log }: TriageDeps): Tria
     const all = waiting.map(shown)
     const ranked = all.filter((line) => line.rank !== null).sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))
     const rest = all.filter((line) => line.rank === null)
-    const batchIds = [...new Set(rest.map((line) => line.firstBatch ?? 0))].sort((a, b) => b - a)
+    // a line is listed under the newest batch that sent it, so a line a later batch updated is news again
+    const batchOf = (line: InboxLine): number => line.lastBatch ?? line.firstBatch ?? 0
+    const batchIds = [...new Set(rest.map(batchOf))].sort((a, b) => b - a)
     const batchRows = new Map(batchIds.length === 0 ? [] : db.prepare(`SELECT id, source_kind, source_id, title, url, received_at FROM intake_batches WHERE id IN (${batchIds.map(() => '?').join(', ')})`).all(...batchIds).map((row) => [Number(row.id), row]))
     const batches = batchIds.map((id) => {
       const row = batchRows.get(id)
       return {
         id,
-        sourceKind: row === undefined ? rest.find((line) => (line.firstBatch ?? 0) === id)?.sourceKind ?? '' : String(row.source_kind),
+        sourceKind: row === undefined ? rest.find((line) => batchOf(line) === id)?.sourceKind ?? '' : String(row.source_kind),
         sourceId: row === undefined ? '' : String(row.source_id),
         title: row?.title === null || row?.title === undefined ? null : String(row.title),
         url: row?.url === null || row?.url === undefined ? null : String(row.url),
         receivedAt: row?.received_at === null || row?.received_at === undefined ? null : String(row.received_at),
-        lines: rest.filter((line) => (line.firstBatch ?? 0) === id),
+        lines: rest.filter((line) => batchOf(line) === id),
       }
     })
     const state = service === null ? null : service.status().state
@@ -313,8 +315,11 @@ export const createTriage = ({ db, intake, work, clock, log }: TriageDeps): Tria
       if (copy.mergedInto !== null) throw new IntakeError(`register line ${number} was already merged into line ${copy.mergedInto}`, 409)
       if (copy.dismissedAt !== null) throw new IntakeError(`register line ${number} is dismissed; take the dismissal back before merging it`, 409)
       if (older.mergedInto !== null) throw new IntakeError(`register line ${into} was merged into line ${older.mergedInto}; merge into that line instead`, 409)
-      // the older line takes the copy's key, so the next batch that sends it updates the older line, and the copy's fields where it has them
+      // the older line takes the copy's key, so the next batch that sends it updates the older line, and the copy's fields where it has them. Its own former key, and every key handed to the copy before, still name it, so a sheet that goes back to the old name, or a source that keeps sending it, updates the older line rather than making a second one
       db.prepare('UPDATE register SET ext_key = ? WHERE number = ?').run(`merged:${number}:${copy.key}`, number)
+      db.prepare('DELETE FROM register_keys WHERE source_kind = ? AND ext_key = ?').run(older.sourceKind, copy.key)
+      db.prepare('UPDATE register_keys SET number = ? WHERE number = ?').run(into, number)
+      db.prepare('INSERT OR REPLACE INTO register_keys (source_kind, ext_key, number, created_at) VALUES (?, ?, ?, ?)').run(older.sourceKind, older.key, into, iso())
       db.prepare(`UPDATE register SET ext_key = ?,
         text = COALESCE(c.text, register.text), owner = COALESCE(c.owner, register.owner), asked_by = COALESCE(c.asked_by, register.asked_by), due = COALESCE(c.due, register.due),
         status = COALESCE(c.status, register.status), verdict = COALESCE(c.verdict, register.verdict), evidence = COALESCE(c.evidence, register.evidence), source_url = COALESCE(c.source_url, register.source_url),

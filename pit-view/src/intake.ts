@@ -1,7 +1,7 @@
 // src/intake.ts
 // intake and the register (section 16 of DESIGN.md): a pit-view/intake@1 batch checked as plain data, its lines numbered for good in the work store, its ranking and ticket snapshot stored beside them, and the reads the API answers from. Nothing in a batch is run or obeyed: every string is stored as given and handed back as JSON
 import { createHash } from 'node:crypto'
-import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+import type { DatabaseSync, SQLInputValue, SQLOutputValue } from 'node:sqlite'
 import type { Clock } from './config.ts'
 
 export const intakeSchema = 'pit-view/intake@1'
@@ -312,7 +312,10 @@ const assignments = (item: IntakeItem): [string, SQLInputValue][] => {
 
 export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): Intake => {
   const byNumber = db.prepare('SELECT * FROM register WHERE number = ?')
-  const byKey = db.prepare('SELECT * FROM register WHERE source_kind = ? AND ext_key = ?')
+  const ownKey = db.prepare('SELECT * FROM register WHERE source_kind = ? AND ext_key = ?')
+  const formerKey = db.prepare('SELECT register.* FROM register_keys JOIN register ON register.number = register_keys.number WHERE register_keys.source_kind = ? AND register_keys.ext_key = ?')
+  // the line a key names for its source: the line holding it, else the line it was handed to by a merge (The Inbox and promotion), so a former key never makes a second line
+  const byKey = { get: (kind: string, key: string): Record<string, SQLOutputValue> | undefined => ownKey.get(kind, key) ?? formerKey.get(kind, key) }
   const repeatOf = db.prepare('SELECT id, result FROM intake_batches WHERE source_kind = ? AND source_id = ? AND payload_sha = ?')
 
   const updateLine = (number: number, item: IntakeItem, batch: number): void => {

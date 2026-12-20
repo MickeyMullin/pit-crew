@@ -68,6 +68,8 @@ const addedColumns: Record<string, string[]> = {
 // the tables a later version's migration added: version 3's decision log, version 4's usage readings, version 5's session files, and version 6's pr_states
 const addedTables: Record<string, string[]> = {
   decisions: ['id', 'at', 'point', 'subject', 'model', 'mode', 'model_answer', 'model_confidence', 'model_error', 'existing_answer', 'used', 'answer', 'agreed'],
+  // version 8's: the keys a register line answers to besides its own, after a merge
+  register_keys: ['source_kind', 'ext_key', 'number', 'created_at'],
   ...laterColumns,
 }
 const currentColumns: Record<string, string[]> = { ...Object.fromEntries(Object.entries(tableColumns).map(([table, columns]) => [table, [...columns, ...addedColumns[table] ?? []]])), ...addedTables }
