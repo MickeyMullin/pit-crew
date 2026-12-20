@@ -79,6 +79,8 @@ export type Form = {
   // work items (section 13 of DESIGN.md): Dispatch's base URL and the project's name as typed; both empty means work items are off
   workDispatchUrl: string
   workProject: string
+  // the Dispatch client code the tasks Pit View makes are filed under; empty means none
+  workClient: string
   // what the address / shows: the PR page or the Board
   homePage: HomePage
 }
@@ -152,6 +154,7 @@ export const toForm = (config: Config, makeId: MakeId): Form => ({
   ...autoForm(config.autoReview ?? autoDefaults),
   workDispatchUrl: config.work?.dispatchUrl ?? '',
   workProject: config.work?.project ?? '',
+  workClient: config.work?.client ?? '',
   homePage: config.homePage ?? 'prs',
 })
 
@@ -315,7 +318,8 @@ export const toConfig = (form: Form, base: Config): Config => {
   // both empty leaves work items off and the key out
   const dispatchUrl = form.workDispatchUrl.trim().replace(/\/+$/, '')
   const project = form.workProject.trim()
-  if (dispatchUrl !== '' || project !== '') config.work = { dispatchUrl, project }
+  const client = form.workClient.trim()
+  if (dispatchUrl !== '' || project !== '') config.work = { dispatchUrl, project, ...(client === '' ? {} : { client }) }
   if (base.dispatchUrl !== undefined) config.dispatchUrl = base.dispatchUrl
   // the PR page, the default, leaves the key out unless the file holds one
   if (form.homePage !== 'prs' || base.homePage !== undefined) config.homePage = form.homePage
@@ -435,10 +439,11 @@ export const workStatusText = (list: Pick<WorkList, 'dispatch' | 'items'>): stri
 }
 
 // both or neither: one alone is refused, and the address is checked as the server checks it
-const workErrors = (form: Pick<Form, 'workDispatchUrl' | 'workProject'>): FieldError[] => {
+const workErrors = (form: Pick<Form, 'workDispatchUrl' | 'workProject' | 'workClient'>): FieldError[] => {
   const url = form.workDispatchUrl.trim()
   const project = form.workProject.trim()
-  if (url === '' && project === '') return []
+  const client = form.workClient.trim()
+  if (url === '' && project === '') return client === '' ? [] : [{ field: 'workClient', message: 'A client code goes with a Dispatch address and project; clear it, or give both.' }]
   const errors: FieldError[] = []
   if (url === '') errors.push({ field: 'workDispatchUrl', message: 'Give Dispatch\'s address too, or clear the project to turn work items off.' })
   else {
@@ -447,6 +452,7 @@ const workErrors = (form: Pick<Form, 'workDispatchUrl' | 'workProject'>): FieldE
   }
   if (project === '') errors.push({ field: 'workProject', message: 'Name the Dispatch project too, or clear the address to turn work items off.' })
   else if ([...project].length > 200) errors.push({ field: 'workProject', message: 'Use at most 200 characters.' })
+  if ([...client].length > 200) errors.push({ field: 'workClient', message: 'Use at most 200 characters.' })
   return errors
 }
 
@@ -592,8 +598,8 @@ const capitalize = (text: string): string => text === '' ? text : `${text[0]!.to
 export const serverError = (message: string, form: Form): FieldError => {
   // a refusal of the registry, the fallback, or a slot (src/models.ts, modelsSaveProblem), placed on its control
   if (/^models[.\s]/.test(message)) return modelsServerError(message, form.models)
-  const work = /^work\.(dispatchUrl|project) (.+)$/.exec(message)
-  if (work !== null) return { field: work[1] === 'project' ? 'workProject' : 'workDispatchUrl', message: `${capitalize(work[2] ?? '')}.` }
+  const work = /^work\.(dispatchUrl|project|client) (.+)$/.exec(message)
+  if (work !== null) return { field: work[1] === 'project' ? 'workProject' : work[1] === 'client' ? 'workClient' : 'workDispatchUrl', message: `${capitalize(work[2] ?? '')}.` }
   const auto = /^autoReview\.((?:activeHours|post)\.\w+|\w+) (.+)$/.exec(message)
   if (auto !== null) {
     const field = autoFields[auto[1] ?? '']

@@ -244,7 +244,10 @@ export type WorkItemView = {
   // the owning session and its last line (src/sessionlines.ts), set by the server on GET /api/work and GET /api/work/{id} from the session scanners; null when no session is on the item, absent where the server does not set it
   session?: OwningSession | null
 }
-export type WorkItemDetail = WorkItemView & { removedLinks: LinkView[] }
+// a register line linked to the item, as the work item page's Sources shows it (section 16 of DESIGN.md, The Inbox and promotion)
+export type RegisterSource = { number: number, sourceKind: string, text: string | null, sourceUrl: string | null, status: string | null }
+// registerLines: the linked register lines that are still in the register, set on GET /api/work/{id} only
+export type WorkItemDetail = WorkItemView & { removedLinks: LinkView[], registerLines?: RegisterSource[] }
 
 export type DispatchState = {
   // off: work items are not configured; unread: not read since the server started; ok: the last read worked; failed: it did not
@@ -291,6 +294,8 @@ export type WorkDeps = {
   runsFor: (repo: string, number: number) => readonly { id?: number, status: RunStatus }[]
   // one Pit View run by its id, for deriving a linked session's question state
   runById?: (id: number) => { status: RunStatus } | null
+  // called once the PRs have followed a read of Dispatch, and after a work item is made: the Inbox attaches register lines by ticket key here (src/triage.ts)
+  afterSync?: () => void
 }
 
 export type NewWorkItem = { title: string, body?: string, ticketKey?: string, ticketSystem?: string }
@@ -312,6 +317,8 @@ export type Work = {
   // Verify on the Board: closes the Dispatch task of an item in Verify, with a note saying so and the owner's own words when given, then answers the item as it then is
   verify: (id: number, input: unknown, actor: string) => Promise<WorkItemDetail>
   status: () => DispatchState
+  // the work items of the settings in effect, with only what linking by ticket key needs; none while work items are off
+  ticketItems: () => { id: number, ticketKey: string | null, status: DispatchStatus }[]
   // the work settings may have changed: the follower starts over for the new ones, a read begun under the old ones is dropped, and nothing is read until the next refresh
   configChanged: () => void
   // stops following and resolves once a read in flight has ended, so nothing writes to the store after it closes
@@ -496,6 +503,7 @@ export const createWork = (deps: WorkDeps): Work => {
           // the settings changed, or work items were turned off, while it read: the PRs follow at the next read instead
           if (begun === generation && !closed && settings !== undefined) {
             syncPrs()
+            deps.afterSync?.()
             await closeByTicket()
           }
         } catch (error) {
@@ -667,7 +675,17 @@ export const createWork = (deps: WorkDeps): Work => {
   const item = (id: number): WorkItemDetail | null => {
     if (settings === undefined) throw new WorkError(409, offMessage)
     const row = itemRow(id)
-    return row === null ? null : viewOf(row, linksOf(id), prFacts())
+    if (row === null) return null
+    const view = viewOf(row, linksOf(id), prFacts())
+    const numbers = view.links.filter((link) => link.kind === 'register').map((link) => Number(link.ref)).filter((number) => Number.isSafeInteger(number))
+    const registerLines = numbers.length === 0 ? [] : db.prepare(`SELECT number, source_kind, text, source_url, status FROM register WHERE number IN (${numbers.map(() => '?').join(', ')}) ORDER BY number`).all(...numbers).map((line) => ({
+      number: Number(line.number),
+      sourceKind: String(line.source_kind),
+      text: line.text === null ? null : String(line.text),
+      sourceUrl: line.source_url === null ? null : String(line.source_url),
+      status: line.status === null ? null : String(line.status),
+    }))
+    return { ...view, registerLines }
   }
 
   const requireItem = (id: number): ItemRow => {
@@ -699,7 +717,9 @@ export const createWork = (deps: WorkDeps): Work => {
     const begun = generation
     let task: DispatchTask
     try {
-      task = await client.createTask({ title, ...(typeof body.body === 'string' && body.body.trim() !== '' ? { body: body.body } : {}), project: settings.project, ...(ticket === undefined ? {} : { externalTicket: ticket }), actor })
+      // the client code is read from the config at each call, so a change to it alone needs no restart of the follower
+      const clientCode = deps.config().work?.client
+      task = await client.createTask({ title, ...(typeof body.body === 'string' && body.body.trim() !== '' ? { body: body.body } : {}), project: settings.project, ...(clientCode === undefined ? {} : { client: clientCode }), ...(ticket === undefined ? {} : { externalTicket: ticket }), actor })
     } catch (error) {
       if (error instanceof DispatchError) throw new WorkError(error.status === 409 ? 409 : 502, error.message)
       throw error
@@ -711,6 +731,7 @@ export const createWork = (deps: WorkDeps): Work => {
       writeTask(task, scope, at)
       try {
         syncPrs()
+        deps.afterSync?.()
       } catch (error) {
         log(`work: ${messageOf(error)}`)
       }
@@ -773,6 +794,7 @@ export const createWork = (deps: WorkDeps): Work => {
     if (!linkKinds.includes(body.kind as LinkKind)) throw new WorkError(400, `kind must be one of ${linkKinds.join(', ')}`)
     const kind = body.kind as LinkKind
     const ref = refOf(kind, body.ref)
+    if (kind === 'register' && db.prepare('SELECT 1 FROM register WHERE number = ?').get(Number(ref)) === undefined) throw new WorkError(404, `register line ${ref} does not exist`)
     const at = iso()
     const result = transaction((): { link: LinkView, created: boolean } => {
       if (kind === 'pr') {
@@ -935,6 +957,7 @@ export const createWork = (deps: WorkDeps): Work => {
     checkItem,
     verify,
     status,
+    ticketItems: () => items().map((row) => ({ id: row.dispatchId, ticketKey: row.ticketKey, status: row.status })),
     configChanged,
     close: async () => {
       closed = true

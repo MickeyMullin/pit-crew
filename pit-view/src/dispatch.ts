@@ -34,7 +34,7 @@ export type DispatchNote = { id: number, text: string, actor: string | null, at:
 // a task with what the work item page shows beside it: its checklist in order and its notes, newest first
 export type TaskDetail = { task: DispatchTask, checklist: ChecklistItem[], notes: DispatchNote[] }
 
-export type NewTask = { title: string, body?: string, project: string, externalTicket?: { system: string, key: string, url?: string }, actor: string }
+export type NewTask = { title: string, body?: string, project: string, client?: string, externalTicket?: { system: string, key: string, url?: string }, actor: string }
 
 // why a call failed: Dispatch could not be reached (a refused connection, a timeout), it answered with an error status, or it answered something that is not what its API sends
 export type DispatchErrorKind = 'unreachable' | 'status' | 'answer'
@@ -235,6 +235,7 @@ export const createDispatchClient = ({ baseUrl, token, fetch, timeoutMs = dispat
     title: task.title,
     ...(task.body === undefined ? {} : { body: task.body }),
     project: task.project,
+    ...(task.client === undefined ? {} : { client: task.client }),
     ...(task.externalTicket === undefined ? {} : { externalTicket: task.externalTicket }),
     actor: task.actor,
     origin: 'api',

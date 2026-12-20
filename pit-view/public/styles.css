@@ -5460,3 +5460,65 @@ tr:focus-within .work-add,
   gap: 4px;
   min-width: 0;
 }
+
+/* the Inbox tab (section 16 of DESIGN.md, The Inbox and promotion) */
+.inbox-line {
+  margin: 8px 0;
+  padding: 12px 16px;
+}
+
+.inbox-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 12px;
+}
+
+.inbox-text {
+  margin: 8px 0 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.inbox-why,
+.inbox-detail {
+  margin: 4px 0;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.inbox-rename {
+  margin: 8px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--amber-edge);
+  border-radius: 6px;
+  background: var(--amber-bg);
+  color: var(--amber-fg);
+  overflow-wrap: anywhere;
+}
+
+.inbox-actions,
+.inbox-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.inbox-form {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-row);
+}
+
+.inbox-form .inbox-form-actions,
+.inbox-form .field-error,
+.inbox-form > p {
+  grid-column: 1 / -1;
+}

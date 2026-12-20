@@ -157,6 +157,18 @@ const linkList = (links: readonly LinkView[], label: (link: LinkView) => string,
   links.length === 0 ? h('p', { class: 'muted' }, empty) : h('ul', { class: 'work-links' }, links.map((link) => h('li', { 'data-link': link.id }, label(link), ' ', h('span', { class: 'muted' }, linkedHow(link)))))
 
 const sourceLabel = (link: LinkView): string => link.kind === 'register' ? `Register line ${link.ref}` : link.kind === 'ticket' ? `Ticket ${link.ref}` : `${link.kind} ${link.ref}`
+// the Sources panel: each linked register line with its source kind, its text, and its source link when it has an http or https one (section 16, The Inbox and promotion), then the tickets, as their refs
+const sourcesList = (item: WorkItemDetail, links: readonly LinkView[]): HTMLElement => {
+  if (links.length === 0) return h('p', { class: 'muted' }, 'No register line or ticket is linked.')
+  return h('ul', { class: 'work-links' }, links.map((link) => {
+    const line = link.kind === 'register' ? item.registerLines?.find((each) => String(each.number) === link.ref) : undefined
+    if (line === undefined) return h('li', { 'data-link': link.id }, sourceLabel(link), ' ', h('span', { class: 'muted' }, linkedHow(link)))
+    const href = safeHref(line.sourceUrl)
+    return h('li', { 'data-link': link.id, 'data-register-line': line.number },
+      h('div', {}, `Register line ${line.number}`, h('span', { class: 'muted' }, ` · ${line.sourceKind} · ${link.origin === 'auto' ? 'by its ticket key' : linkedHow(link)}`), href === null ? null : [' · ', h('a', { ...newTab, href }, 'Source')]),
+      line.text === null ? null : h('div', { class: 'work-body' }, line.text))
+  }))
+}
 const sessionLabel = (link: LinkView): string => link.kind === 'branch' ? `Branch ${link.ref}` : link.kind === 'handoff' ? `Handoff ${link.ref}` : `Session ${link.ref}`
 
 const noteLine = (note: DispatchNote, nowMs: number): HTMLElement =>
@@ -215,7 +227,7 @@ export const workItemPage = ({ item, task, repo, nowMs, attachError, busyItems, 
       h('div', { class: 'work-column' },
         goalPanel(task, busyItems),
         deliveryPanel(item, repo, attachError),
-        panel('sources', 'Sources', linkList(sources, sourceLabel, 'No register line or ticket is linked.'))),
+        panel('sources', 'Sources', sourcesList(item, sources))),
       h('div', { class: 'work-column' },
         sessionsPanel(item, sessions, nowMs),
         activityPanel(task, nowMs))),

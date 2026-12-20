@@ -166,7 +166,8 @@ export const homePages = ['prs', 'board'] as const
 export type HomePage = typeof homePages[number]
 
 // where work items come from: Dispatch's base URL, http or https with no credentials, query, or fragment, and the project's name as Dispatch stores it
-export type WorkSettings = { dispatchUrl: string, project: string }
+// client: the Dispatch client code every task Pit View makes in the project is filed under (Promote and Create work item); absent means none is sent
+export type WorkSettings = { dispatchUrl: string, project: string, client?: string }
 
 // the confidence a decision model's answer must reach to be used, and whether the model only shadows the existing check; each absent key means its default
 export type DecisionConfig = { confidence?: number, shadow?: boolean }
@@ -362,6 +363,8 @@ export const resumeLimitBytes = (config: Pick<Config, 'resumeSessionLimitMb'>): 
 
 // the longest project name the work key takes
 export const workProjectMax = 200
+// the longest client code the work key takes, Dispatch's own limit
+export const workClientMax = 200
 
 // why a Dispatch base URL is refused, finishing a sentence that names it, or null when it is fine. The page keeps the same rule in public/settings-form.ts, which a test keeps in step
 export const dispatchUrlProblem = (value: string): string | null => {
@@ -380,7 +383,7 @@ export const dispatchUrlProblem = (value: string): string | null => {
 // a present key carries both values; an empty pair is left out by the page, so it never reaches here
 const toWork = (value: unknown): WorkSettings => {
   if (!isObject(value)) return fail('config.work must be an object such as { "dispatchUrl": "http://127.0.0.1:4200", "project": "Example" }')
-  onlyKeys(value, ['dispatchUrl', 'project'], 'work')
+  onlyKeys(value, ['dispatchUrl', 'project', 'client'], 'work')
   const dispatchUrl = str(value, 'dispatchUrl', 'work').trim().replace(/\/+$/, '')
   const urlProblem = dispatchUrlProblem(dispatchUrl)
   if (urlProblem !== null) fail(`work.dispatchUrl ${urlProblem}`)
@@ -388,7 +391,11 @@ const toWork = (value: unknown): WorkSettings => {
   if (project === '') fail('work.project must name the Dispatch project whose tasks are work items')
   if ([...project].length > workProjectMax) fail(`work.project must be at most ${workProjectMax} characters`)
   if (/[\u0000-\u001f\u007f]/.test(project)) fail('work.project must be plain text, with no control characters')
-  return { dispatchUrl, project }
+  if (value.client === undefined) return { dispatchUrl, project }
+  const client = str(value, 'client', 'work').trim()
+  if ([...client].length > workClientMax) fail(`work.client must be at most ${workClientMax} characters`)
+  if (/[\u0000-\u001f\u007f]/.test(client)) fail('work.client must be plain text, with no control characters')
+  return client === '' ? { dispatchUrl, project } : { dispatchUrl, project, client }
 }
 
 // a reviewer may run from a minute to four hours, and the conductor wakes every 5 seconds to every 10 minutes

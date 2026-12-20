@@ -58,7 +58,7 @@ const withDir = async (run: (dir: string) => void | Promise<void>): Promise<void
 
 // the columns each version's migration added, after version 1's
 const addedColumns: Record<string, string[]> = {
-  register: ['group_name', 'detail', 'weeks', 'tickets', 'prs', 'dismissed_why', 'dismissed_by'],
+  register: ['group_name', 'detail', 'weeks', 'tickets', 'prs', 'dismissed_why', 'dismissed_by', 'merged_into'],
   intake_batches: ['result'],
   sessions: ['pr_links', 'pr_via', 'title_source'],
   work_items: ['project', 'dispatch_url'],
@@ -109,9 +109,9 @@ const addColumn: Migration = { from: 1, to: 2, sql: 'ALTER TABLE register ADD CO
 
 test('a new store is at the current version with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
   const store = openWorkStore({ stateDir: dir })
-  assert.equal(schemaVersion, 7)
+  assert.equal(schemaVersion, 8)
   assert.equal(store.path, join(dir, 'work.sqlite'))
-  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 7)
+  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 8)
   const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
   assert.deepEqual(names, Object.keys(currentColumns).sort())
   for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
@@ -123,12 +123,12 @@ test('a new store is at the current version with exactly the planned tables and 
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
 }))
 
-test('the intake, decision log, usage, session, work-item, and handoff migrations take a version 1 store to version 7: every row kept, the new columns empty, and a backup before each step', () => withDir((dir) => {
+test('the intake, decision log, usage, session, work-item, handoff, and Inbox migrations take a version 1 store to version 8: every row kept, the new columns empty, and a backup before each step', () => withDir((dir) => {
   seed(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 7)
+  assert.equal(userVersion(path), 8)
   assert.deepEqual(dump(path), before)
   assert.equal(userVersion(`${path}.pre-v1.bak`), 1)
   assert.equal(userVersion(`${path}.pre-v2.bak`), 2)
@@ -136,6 +136,7 @@ test('the intake, decision log, usage, session, work-item, and handoff migration
   assert.equal(userVersion(`${path}.pre-v4.bak`), 4)
   assert.equal(userVersion(`${path}.pre-v5.bak`), 5)
   assert.equal(userVersion(`${path}.pre-v6.bak`), 6)
+  assert.equal(userVersion(`${path}.pre-v7.bak`), 7)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM decisions').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM session_files').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM pr_states').get()?.n)), 0)

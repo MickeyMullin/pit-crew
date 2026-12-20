@@ -70,6 +70,9 @@ import { importInbox, inboxDir } from './inbox.ts'
 import { openIntake } from './intake.ts'
 import type { Intake } from './intake.ts'
 import { intakeHandlers } from './intakeroutes.ts'
+import { createTriage } from './triage.ts'
+import type { Triage } from './triage.ts'
+import { triageHandlers } from './triageroutes.ts'
 import { openHandoffStore, readPlainFile } from './handoffs.ts'
 import type { HandoffStore } from './handoffs.ts'
 import { handoffHandlers } from './handoffroutes.ts'
@@ -241,7 +244,7 @@ const json = (res: ServerResponse, status: number, body: unknown): void => {
 const maxBody = 1024 * 1024
 
 // the pages served at an address of their own rather than as a file: through the proxy without a session, each leads to sign-in as a file page does
-const pageRoutes: readonly string[] = ['workPage', 'workItemPage', 'boardPage', 'sessionsPage', 'prsPage', 'home']
+const pageRoutes: readonly string[] = ['workPage', 'workItemPage', 'boardPage', 'sessionsPage', 'inboxPage', 'prsPage', 'home']
 
 // JSON bodies only: the content type also makes a cross-origin write need a preflight, which fails
 const readJson = async (req: IncomingMessage): Promise<unknown> => {
@@ -591,7 +594,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const importInboxNow = async (): Promise<void> => {
     const store = intake
     if (store === null) return
-    inboxPass ??= importInbox({ dir: inboxDir(options.stateDir), intake: store, log }).then(() => undefined, (error: unknown) => {
+    inboxPass ??= importInbox({ dir: inboxDir(options.stateDir), intake: store, log }).then(() => {
+      attachLines()
+    }, (error: unknown) => {
       log(`inbox: cannot read ${tildePath(inboxDir(options.stateDir), home)}: ${messageOf(error)}`)
     }).finally(() => {
       inboxPass = null
@@ -698,6 +703,16 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const recovered = new Map<string, { kind: 'run' | 'sweep', session: Session }>()
   // made below from the poller, whose finished cycles refresh it
   let work: Work | null = null
+  // the Inbox over the register and the work items (section 16 of DESIGN.md, The Inbox and promotion), made with them below
+  let triage: Triage | null = null
+  // register lines attached to the work item their ticket key names: after a batch is imported, by either door, and once the work items have followed a read of Dispatch. A failure is logged and stops nothing
+  const attachLines = (): void => {
+    try {
+      triage?.attachByTicket()
+    } catch (error) {
+      log(`inbox: ${messageOf(error)}`)
+    }
+  }
   const poller = createPoller({
     cache,
     sweeps,
@@ -759,7 +774,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       },
       runsFor: (repo, number) => cache.runsFor(repo, number),
       runById: (id) => cache.getRun(id),
+      afterSync: attachLines,
     })
+    if (intake !== null) triage = createTriage({ db, intake, work: () => work, clock, log })
   }
   const updates = createUpdateWatch((repo, number) => poller.refreshPrAfterWrite(repo, number), log)
   // the one slot count and the one queue under the review cap, which reviews and sweeps share
@@ -1862,6 +1879,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // the Board, the PR page at its own address, and the home page, which is the PR page until the homePage setting names the Board (section 13 of DESIGN.md, The Board)
     boardPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/board.html', signedIn),
     sessionsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/sessions.html', signedIn),
+    inboxPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/inbox.html', signedIn),
     prsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/index.html', signedIn),
     home: (_req, res, _url, _match, { signedIn }) => serveStatic(res, effective().homePage === 'board' ? '/board.html' : '/index.html', signedIn),
     // the Work tab and a work item's page are one page, which reads what to show from its address
@@ -1871,7 +1889,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     signIn: (req, res) => startSignIn(req, res),
     signInCallback: (req, res, url) => finishSignIn(req, res, url),
     signOut: (req, res) => signOut(req, res),
-    ...intakeHandlers({ intake: () => intake, readJson, json }),
+    ...intakeHandlers({ intake: () => intake, readJson, json, afterImport: attachLines }),
+    ...triageHandlers({ triage: () => triage, readJson, json, actorName }),
     ...handoffHandlers({
       store: () => handoffs,
       writer: handoffWriter,

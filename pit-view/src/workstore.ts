@@ -51,6 +51,8 @@ export const migrationList: readonly Migration[] = [
       'CREATE INDEX handoffs_pr ON handoffs (repo, pr_number, id)',
     ].join('; '),
   },
+  // version 8 (the Inbox, section 16 of DESIGN.md, The Inbox and promotion): the line a register line was merged into, when the Inbox merged a renamed copy into the older line
+  { from: 7, to: 8, sql: 'ALTER TABLE register ADD COLUMN merged_into INTEGER' },
 ]
 
 export const schemaVersion = 1 + migrationList.length
