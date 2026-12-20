@@ -182,6 +182,14 @@ test('the home folder in a line is written as ~, and a longer name that starts w
   }
 })
 
+test('the home folder is written as ~ before a line is cut, so a long home folder never shows whole or cut inside it', () => {
+  const home = `/invented/${'h'.repeat(190)}`
+  assert.equal(lastLineOf(`Saved ${home}/report.md and ${home}.`, home), 'Saved ~/report.md and ~.')
+  const cut = lastLineOf(`${'w'.repeat(lineLimit)} ${home}/x`, home) ?? ''
+  assert.equal([...cut].length, lineLimit)
+  assert.ok(!cut.includes('/invented/'), 'no part of the home folder is left in a cut line')
+})
+
 test('where a session started, in words', () => {
   const at = (provider: 'claude' | 'codex' | 'hermes', entrypoint: string | null, origin: 'discovered' | 'pitview' = 'discovered') => startedInOf({ provider, entrypoint, origin })
   assert.deepEqual(

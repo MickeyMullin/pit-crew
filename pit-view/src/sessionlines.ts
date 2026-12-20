@@ -37,13 +37,29 @@ const plainLine = (line: string): string => line
   .replace(/\s+/g, ' ')
   .trim()
 
-// the last line of a message that has any words, as plain words, cut to lineLimit characters; null when no line has any
-export const lastLineOf = (message: string): string | null => {
+// the home folder in a line written as ~, as every path Pit View answers is
+export const tildeText = (text: string, home: string): string => {
+  if (home === '') return text
+  let out = ''
+  let rest = text
+  for (;;) {
+    const at = rest.indexOf(home)
+    if (at < 0) return out + rest
+    // the home folder itself or a path in it, never a longer name that starts with it; a period that ends a sentence ends the name
+    const next = rest[at + home.length] ?? ''
+    const longer = /[\w-]/.test(next) || (next === '.' && /\w/.test(rest[at + home.length + 1] ?? ''))
+    out += rest.slice(0, at) + (longer ? home : '~')
+    rest = rest.slice(at + home.length)
+  }
+}
+
+// the last line of a message that has any words, as plain words with the home folder written as ~, then cut to lineLimit characters, so a long path never keeps the home folder whole by being cut inside it; null when no line has any
+export const lastLineOf = (message: string, home = ''): string | null => {
   const lines = message.split(/\r?\n/).map(plainLine).filter((line) => line !== '')
   const last = lines.at(-1)
   if (last === undefined) return null
-  const chars = [...last]
-  return chars.length > lineLimit ? `${chars.slice(0, lineLimit - 1).join('')}…` : last
+  const chars = [...tildeText(last, home)]
+  return chars.length > lineLimit ? `${chars.slice(0, lineLimit - 1).join('')}…` : chars.join('')
 }
 
 // the words of a content list: each text part of the given kind, in order
@@ -109,7 +125,7 @@ const readHermesMessages = (path: string, sessionId: string, limit: number): { c
 export const systemLineIo: LineIo = { read: systemScanIo.read, hermes: readHermesMessages }
 
 // the last line of a Claude or Codex session file, read backward from its end: the last 256 KB first, then four times as far each time no message with a line is found, to at most 4 MB. A line cut by the start of a window, and a line still being written, are not read
-export const readLastLine = async (io: LineIo, provider: Provider, path: string, size: number): Promise<LastLine | null> => {
+export const readLastLine = async (io: LineIo, provider: Provider, path: string, size: number, home = ''): Promise<LastLine | null> => {
   let window = firstWindow
   for (;;) {
     const start = Math.max(0, size - window)
@@ -118,7 +134,7 @@ export const readLastLine = async (io: LineIo, provider: Provider, path: string,
     for (let index = lines.length - 1; index >= 0; index--) {
       const record = parse(lines[index] ?? '')
       const said = record === null ? null : messageOfRecord(provider, record)
-      const line = said === null ? null : lastLineOf(said.text)
+      const line = said === null ? null : lastLineOf(said.text, home)
       if (line !== null && said !== null) return { text: line, at: said.at }
     }
     if (start === 0 || window >= maxWindow) return null
@@ -139,21 +155,6 @@ class LineReadError extends Error {
   override name = 'LineReadError'
 }
 
-// the home folder in a line written as ~, as every path Pit View answers is
-const tildeText = (text: string, home: string): string => {
-  if (home === '') return text
-  let out = ''
-  let rest = text
-  for (;;) {
-    const at = rest.indexOf(home)
-    if (at < 0) return out + rest
-    // the home folder itself or a path in it, never a longer name that starts with it; a period that ends a sentence ends the name
-    const next = rest[at + home.length] ?? ''
-    const longer = /[\w-]/.test(next) || (next === '.' && /\w/.test(rest[at + home.length + 1] ?? ''))
-    out += rest.slice(0, at) + (longer ? home : '~')
-    rest = rest.slice(at + home.length)
-  }
-}
 
 // the last lines, each kept with what its file was when read (path, size, and the session's last activity), so an unchanged session is never read again and a session asked for twice at once is read once. A read that failed is dropped once it ends, so a passing failure does not stick
 export const createSessionLines = ({ home, io = systemLineIo }: { home: string, io?: LineIo }): SessionLines => {
@@ -163,12 +164,12 @@ export const createSessionLines = ({ home, io = systemLineIo }: { home: string, 
       const messages = io.hermes(path, session.sessionId, hermesLookback)
       if (messages === null) throw new LineReadError(`${path} cannot be read`)
       for (const message of messages) {
-        const line = lastLineOf(message.content)
+        const line = lastLineOf(message.content, home)
         if (line !== null) return { text: line, at: message.at }
       }
       return null
     }
-    return readLastLine(io, session.provider, path, session.file?.size ?? 0)
+    return readLastLine(io, session.provider, path, session.file?.size ?? 0, home)
   }
   return {
     lineOf: (session) => {
@@ -178,13 +179,10 @@ export const createSessionLines = ({ home, io = systemLineIo }: { home: string, 
       const found = kept.get(session.key)
       if (found !== undefined && found.signature === signature) return found.line
       const entry = { signature, line: Promise.resolve<LastLine | null>(null) }
-      entry.line = read(session, path).then(
-        (line) => line === null ? null : { ...line, text: tildeText(line.text, home) },
-        () => {
-          if (kept.get(session.key) === entry) kept.delete(session.key)
-          return null
-        },
-      )
+      entry.line = read(session, path).catch(() => {
+        if (kept.get(session.key) === entry) kept.delete(session.key)
+        return null
+      })
       kept.set(session.key, entry)
       return entry.line
     },
