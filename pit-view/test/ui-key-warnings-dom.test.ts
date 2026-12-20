@@ -72,7 +72,7 @@ const withDrawer = async (run: Run, check: (root: FakeElement) => Promise<void>)
       repo: () => scenario.repo,
       viewer: () => scenario.viewer,
       say: () => undefined,
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
       sweepLink: () => null,
       openSweep: () => undefined,
     })

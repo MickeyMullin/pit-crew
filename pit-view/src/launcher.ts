@@ -4309,11 +4309,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       log(`${noun} ${entry.id}: cannot write a resume command for the clone: ${messageOf(error)}`)
       return {}
     }) : {}
-    live.delete(entry.id)
-    if (entry.stdinOpen && entry.child?.stdin != null) entry.child.stdin.end()
-    entry.stdinOpen = false
-    // the process has ended, so the run ends here even when the database refuses the write: whoever awaits it is woken and its slot is freed
-    // the launch warning stays on a run that ends without a note of its own, from memory or, after a restart, from its row; a copy that changed while it ran adds a stale-copy warning to its row
+    // the launch warning stays on a run that ends without a note of its own, from memory or, after a restart, from its row; a copy that changed while it ran adds a stale-copy warning to its row. Read before live.delete so nothing awaits between leaving live and end() recording the settled status
     const recorded = (started as Partial<Session> | null)?.keyWarnings ?? []
     const stale = entry.row.runner === 'hermes' ? await staleCopyOf(entry.id) : null
     const keyWarnings = stale === null ? {} : { keyWarnings: [...recorded.filter((one) => one.kind !== 'staleCopy'), stale] }
@@ -4321,6 +4317,10 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const storedSession = (started as Partial<Session> | null)?.sessionId ?? null
     const keySession = entry.row.runner === 'hermes' && storedSession !== null && holdsKey(storedSession, secrets) ? { sessionId: null, resume: null } : {}
     const launchNote = warnings.get(entry.id) ?? recorded.find((one) => one.kind === 'keyMismatch')?.text ?? null
+    live.delete(entry.id)
+    if (entry.stdinOpen && entry.child?.stdin != null) entry.child.stdin.end()
+    entry.stdinOpen = false
+    // the process has ended, so the run ends here even when the database refuses the write: whoever awaits it is woken and its slot is freed
     const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: judgement.note ?? launchNote, ...finished, ...resume, ...keySession, ...keyWarnings, ...(conducted === null ? {} : { models: conducted }), finishedAt: now() }, `settled as ${judgement.status}`)
     warnings.delete(entry.id)
     heldKeys.delete(entry.id)
