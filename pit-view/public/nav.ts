@@ -8,13 +8,14 @@ export type TabKey = 'board' | 'work' | 'plans' | 'tickets' | 'sessions' | 'inbo
 export type Tab = { key: TabKey, label: string, path: string | null }
 
 export const navTabs: readonly Tab[] = [
-  { key: 'board', label: 'Board', path: null },
+  { key: 'board', label: 'Board', path: 'board' },
   { key: 'work', label: 'Work', path: 'work' },
   { key: 'plans', label: 'Plans', path: null },
   { key: 'tickets', label: 'Tickets', path: null },
   { key: 'sessions', label: 'Sessions', path: null },
   { key: 'inbox', label: 'Inbox', path: null },
-  { key: 'prs', label: 'PRs', path: '' },
+  // the PR page's own address, which shows it whatever the home page at / is
+  { key: 'prs', label: 'PRs', path: 'prs' },
 ]
 
 // the tabs drawn, with the count beside Work: its open items (not done)

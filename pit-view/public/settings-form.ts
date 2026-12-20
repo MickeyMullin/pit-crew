@@ -2,7 +2,7 @@
 // the Settings page's pure logic: config to form and back, the checks made before saving, the
 // server's refusals placed on their fields, people suggestions, and ticket samples
 import type { AutoReviewView } from '../src/autoreview.ts'
-import type { AutoReviewSettings, Config, Person, TicketSystem, WeekdayName } from '../src/config.ts'
+import type { AutoReviewSettings, Config, HomePage, Person, TicketSystem, WeekdayName } from '../src/config.ts'
 import type { BannerKind, NotificationKind } from '../src/notify.ts'
 import type { View } from '../src/poller.ts'
 import type { WorkList } from '../src/work.ts'
@@ -79,6 +79,8 @@ export type Form = {
   // work items (section 13 of DESIGN.md): Dispatch's base URL and the project's name as typed; both empty means work items are off
   workDispatchUrl: string
   workProject: string
+  // what the address / shows: the PR page or the Board
+  homePage: HomePage
 }
 
 // the autoReview defaults, a copy of defaultAutoReview in src/autoreview.ts, which a test keeps in step (the page cannot import that module's code)
@@ -150,6 +152,7 @@ export const toForm = (config: Config, makeId: MakeId): Form => ({
   ...autoForm(config.autoReview ?? autoDefaults),
   workDispatchUrl: config.work?.dispatchUrl ?? '',
   workProject: config.work?.project ?? '',
+  homePage: config.homePage ?? 'prs',
 })
 
 const autoForm = (auto: AutoReviewSettings): Pick<Form, 'autoEnabled' | 'autoInterval' | 'autoDays' | 'autoFrom' | 'autoTo' | 'autoOthers' | 'autoOwn' | 'autoDependabot' | 'autoConcurrency' | 'autoDailyLimit' | 'autoPostOthers' | 'autoPostDependabot'> => ({
@@ -314,6 +317,8 @@ export const toConfig = (form: Form, base: Config): Config => {
   const project = form.workProject.trim()
   if (dispatchUrl !== '' || project !== '') config.work = { dispatchUrl, project }
   if (base.dispatchUrl !== undefined) config.dispatchUrl = base.dispatchUrl
+  // the PR page, the default, leaves the key out unless the file holds one
+  if (form.homePage !== 'prs' || base.homePage !== undefined) config.homePage = form.homePage
   // and the decision model's confidence and shadow switch (section 18 of DESIGN.md)
   if (base.decision !== undefined) config.decision = { ...base.decision }
   return config
@@ -562,7 +567,7 @@ export const postingAsk = (kind: PostKind, login: string): PostingAsk => {
   }
 }
 
-const formFields = new Set(['repo', 'viewer', 'refreshSeconds', 'idleMinutes', 'todayStartsAt', 'bots', 'reportsDir', 'actionsWorkflows', 'density', 'timeFormat', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'notifyEnabled', 'cloneDir'])
+const formFields = new Set(['repo', 'viewer', 'refreshSeconds', 'idleMinutes', 'todayStartsAt', 'bots', 'reportsDir', 'actionsWorkflows', 'density', 'timeFormat', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'notifyEnabled', 'cloneDir', 'homePage'])
 
 // the server's autoReview paths and the fields they land on
 const autoFields: Readonly<Record<string, string>> = {
@@ -842,6 +847,11 @@ export const densityChoices: Choice<Config['density']>[] = [
 export const timeFormatChoices: Choice<Config['timeFormat']>[] = [
   { value: '12h', label: '12 hour, 2:45 PM (default)' },
   { value: '24h', label: '24 hour, 14:45' },
+]
+
+export const homePageChoices: Choice<HomePage>[] = [
+  { value: 'prs', label: 'PRs (default)' },
+  { value: 'board', label: 'Board' },
 ]
 
 export const avatarChoices: Choice<AvatarMode>[] = [

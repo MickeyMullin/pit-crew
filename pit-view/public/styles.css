@@ -5321,3 +5321,81 @@ tr:focus-within .work-add,
     padding: 16px;
   }
 }
+
+/* the Board (section 13 of DESIGN.md, The Board): a lane for each group of stages, one card per work item */
+.board-lane {
+  margin-bottom: 4px;
+}
+
+.board-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.board-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.board-card[data-lane='needsYou'] {
+  border-left: 3px solid var(--amber-fg);
+}
+
+.board-card[data-lane='verify'] {
+  border-left: 3px solid var(--purple-fg);
+}
+
+.board-why {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.board-card[data-lane='needsYou'] .board-why {
+  color: var(--amber-fg);
+}
+
+.board-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.board-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.board-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.board-verify {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.board-verify-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.board-done > summary {
+  cursor: pointer;
+}

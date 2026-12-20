@@ -64,7 +64,7 @@ export const routeHash = (pane: PaneName, target: string | null = null): string 
 const fieldPanes: Readonly<Record<string, PaneName>> = {
   repo: 'general', viewer: 'general', refreshSeconds: 'general', idleMinutes: 'general', todayStartsAt: 'general', density: 'general', timeFormat: 'general',
   bots: 'people',
-  actionsWorkflows: 'dashboard', workDispatchUrl: 'dashboard', workProject: 'dashboard',
+  actionsWorkflows: 'dashboard', workDispatchUrl: 'dashboard', workProject: 'dashboard', homePage: 'dashboard',
   showAgentColumn: 'reviews', cloneDir: 'reviews', reportsDir: 'reviews', maxConcurrentReviews: 'reviews', autoConcurrency: 'reviews', selfReviewOverCap: 'reviews', extraReviewInstructions: 'reviews',
 }
 

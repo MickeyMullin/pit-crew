@@ -155,10 +155,15 @@ export type Config = {
   resumeSessionLimitMb?: number
   // work items (section 13 of DESIGN.md): the Dispatch server and the one project whose tasks are this instance's work items; absent means work items are off
   work?: WorkSettings
+  // what the address / shows (section 13 of DESIGN.md, The Board): the PR page, or the Board. Absent means prs, so the PR page stays the home page until the owner changes it
+  homePage?: HomePage
   // the Dispatch board's address, with no trailing slash: the release notes page links each task
   // to its page there, and pnpm release:entry reads the board from it. Absent means no links
   dispatchUrl?: string
 }
+
+export const homePages = ['prs', 'board'] as const
+export type HomePage = typeof homePages[number]
 
 // where work items come from: Dispatch's base URL, http or https with no credentials, query, or fragment, and the project's name as Dispatch stores it
 export type WorkSettings = { dispatchUrl: string, project: string }
@@ -317,7 +322,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage',
 ] as const
 
 // the decision setting: an object of confidence, a number above 0 and at most 1, and shadow, true or false, either left out for its default
@@ -618,6 +623,7 @@ export const validateConfig = (input: unknown): Config => {
   if (input.autoReviewLogDays !== undefined) config.autoReviewLogDays = toLogDays(input.autoReviewLogDays)
   if (input.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = toResumeLimit(input.resumeSessionLimitMb)
   if (input.work !== undefined) config.work = toWork(input.work)
+  if (input.homePage !== undefined) config.homePage = oneOf(input, 'homePage', homePages, 'config')
   if (input.reviewerTimeoutMinutes !== undefined) config.reviewerTimeoutMinutes = wholeIn(input.reviewerTimeoutMinutes, reviewerTimeoutRange, `config.reviewerTimeoutMinutes must be a whole number of minutes from ${reviewerTimeoutRange.min} to ${reviewerTimeoutRange.max}`)
   if (input.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = wholeIn(input.conductorWakeSeconds, conductorWakeRange, `config.conductorWakeSeconds must be a whole number of seconds from ${conductorWakeRange.min} to ${conductorWakeRange.max}`)
   const dispatchUrl = input.dispatchUrl === undefined ? undefined : toDispatchUrl(input.dispatchUrl)

@@ -238,6 +238,9 @@ const json = (res: ServerResponse, status: number, body: unknown): void => {
 
 const maxBody = 1024 * 1024
 
+// the pages served at an address of their own rather than as a file: through the proxy without a session, each leads to sign-in as a file page does
+const pageRoutes: readonly string[] = ['workPage', 'workItemPage', 'boardPage', 'prsPage', 'home']
+
 // JSON bodies only: the content type also makes a cross-origin write need a preflight, which fails
 const readJson = async (req: IncomingMessage): Promise<unknown> => {
   if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'send the body as application/json')
@@ -1819,6 +1822,15 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       const body = await readJson(req)
       await workAnswer(res, 200, () => requireWork().checkItem(id, item, body, actorName(actor)))
     },
+    workVerify: async (req, res, _url, match, { actor }) => {
+      const id = workId(match[1] ?? '')
+      const body = await readJson(req)
+      await workAnswer(res, 200, () => requireWork().verify(id, body, actorName(actor)))
+    },
+    // the Board, the PR page at its own address, and the home page, which is the PR page until the homePage setting names the Board (section 13 of DESIGN.md, The Board)
+    boardPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/board.html', signedIn),
+    prsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/index.html', signedIn),
+    home: (_req, res, _url, _match, { signedIn }) => serveStatic(res, effective().homePage === 'board' ? '/board.html' : '/index.html', signedIn),
     // the Work tab and a work item's page are one page, which reads what to show from its address
     workPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/work.html', signedIn),
     workItemPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/work.html', signedIn),
@@ -1916,7 +1928,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   // a request through the proxy with no good session: a page goes to sign-in, or says why there is none; anything else is 401
   const signedOut = async (res: ServerResponse, url: URL, method: string): Promise<void> => {
-    const page = method === 'GET' && !url.pathname.startsWith('/api/') && (url.pathname.endsWith('/') || url.pathname.endsWith('.html') || table.some((entry) => (entry.id === 'workPage' || entry.id === 'workItemPage') && entry.pattern.test(url.pathname)))
+    const page = method === 'GET' && !url.pathname.startsWith('/api/') && (url.pathname.endsWith('/') || url.pathname.endsWith('.html') || table.some((entry) => pageRoutes.includes(entry.id) && entry.pattern.test(url.pathname)))
     const now = await signIn.state()
     if (page && !now.open) return authPage(res, 503, 'Sign-in is not available', `Pit View is closed on this host until sign-in is set up: ${now.reason}.`, { signInLink: false })
     if (page) {

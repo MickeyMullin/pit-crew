@@ -20,7 +20,7 @@ import { loadInstance, loginAgentText, showInstance, showSignOut, showVersion } 
 import {
   atPaneDefaults, autoCapError, avatarChoices, changeKind, configChannel, configPathText, dayNames, densityChoices, errorId, fieldId, inertPostKinds, inertPostNote, instructionsLine, intervalLegacyNote, intervalOptions, isDirty,
   kindChoices, needsRefresh, nowLine, nowUnsavedNote, postingAsLine, resetPane, scheduleSummary,
-  newPerson, newTicket, notifyChoices, openSuggestions, previewPerson, refreshChoices, sampleTextsFrom, serverError, sourceChoices, ticketSample, timeFormatChoices,
+  newPerson, newTicket, notifyChoices, openSuggestions, previewPerson, refreshChoices, sampleTextsFrom, serverError, sourceChoices, ticketSample, timeFormatChoices, homePageChoices,
   postAskIsStale, postSwitchesToTurnOff, postViewerNeededText, postingAsk, postingLoginOf, postingNeedsViewer, resumeLimitText, reviewerTimeoutText, conductorWakeText, toConfig, todayChoices, toForm, validateForm, wantsPostConfirm, weekdayChoices, workStatusText,
 } from './settings-form.ts'
 import type { AvatarMode, Choice, FieldError, FieldKey, Form, PersonForm, PostConfirmed, PostKind, ResetPane, SampleText, Suggestion, TicketForm, TicketKind } from './settings-form.ts'
@@ -521,6 +521,7 @@ const fillStatic = (): void => {
   options(byId<HTMLSelectElement>(fieldId('todayStartsAt')), todayChoices(browserTimeZone()), form.todayStartsAt)
   options(byId<HTMLSelectElement>(fieldId('density')), densityChoices, form.density)
   options(byId<HTMLSelectElement>(fieldId('timeFormat')), timeFormatChoices, form.timeFormat)
+  options(byId<HTMLSelectElement>(fieldId('homePage')), homePageChoices, form.homePage)
   byId<HTMLInputElement>(fieldId('showAgentColumn')).checked = form.showAgentColumn
   byId<HTMLInputElement>(fieldId('selfReviewOverCap')).checked = form.selfReviewOverCap
   byId<HTMLInputElement>(fieldId('notifyEnabled')).checked = form.notifyEnabled
@@ -721,6 +722,12 @@ const bindStatic = (): void => {
   timeFormat.addEventListener('change', () => {
     if (page === null) return
     page.form.timeFormat = parseTimeFormat(timeFormat.value)
+    changed()
+  })
+  const home = byId<HTMLSelectElement>(fieldId('homePage'))
+  home.addEventListener('change', () => {
+    if (page === null) return
+    page.form.homePage = home.value === 'board' ? 'board' : 'prs'
     changed()
   })
   const notify = byId<HTMLInputElement>(fieldId('notifyEnabled'))

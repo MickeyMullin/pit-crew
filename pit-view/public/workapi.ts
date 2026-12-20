@@ -33,6 +33,10 @@ export const detachLink = (token: string, id: number, linkId: number): Promise<A
 export const checkItem = (token: string, id: number, itemId: number, checked: boolean): Promise<Answer<WorkTask>> =>
   send<WorkTask>(token, 'PATCH', `${workItemRoute(id)}/checklist/${itemId}`, { checked })
 
+// Verify on the Board: closes the item's Dispatch task with a note, the owner's words added when given
+export const verifyItem = (token: string, id: number, note: string): Promise<Answer<WorkItemDetail>> =>
+  send<WorkItemDetail>(token, 'POST', `${workItemRoute(id)}/verify`, note.trim() === '' ? {} : { note: note.trim() })
+
 export type NewItemFields = { title: string, ticketKey: string }
 
 // Create work item from a PR: the Dispatch task is made with the title and ticket given, and the PR is then attached by hand unless the new item's ticket already linked it. Answers the new item's id, or why it failed; a task made whose attach failed says both and answers the new item's id as made, so a retry attaches to it rather than making a second task

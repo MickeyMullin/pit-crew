@@ -4,6 +4,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { RunStatus } from './cache.ts'
 import type { Clock, Config, WorkSettings } from './config.ts'
 import type { ClosedRow, OpenRow } from './derive.ts'
+import { explainStage, laneOfStage } from './board.ts'
+import type { CardAction, Lane } from './board.ts'
 import { DispatchError } from './dispatch.ts'
 import type { ChecklistItem, DispatchBlocker, DispatchClient, DispatchNote, DispatchStatus, DispatchTask, Follower } from './dispatch.ts'
 
@@ -228,6 +230,12 @@ export type WorkItemView = {
   blockers: DispatchBlocker[]
   stage: Stage
   stageLabel: string
+  // the Board (src/board.ts): the lane the stage is shown in, why the item is in its stage, and its card's one primary action
+  lane: Lane
+  reason: string
+  action: CardAction
+  // the ticket's status as the latest intake snapshot has it (the tickets table), or null when it has no ticket or none was sent
+  ticketStatus: string | null
   prs: WorkPr[]
   links: LinkView[]
   updatedAt: string | null
@@ -298,6 +306,8 @@ export type Work = {
   task: (id: number) => Promise<WorkTask>
   // checks or unchecks one item of the task's checklist in Dispatch, then reads the task again
   checkItem: (id: number, itemId: number, input: unknown, actor: string) => Promise<WorkTask>
+  // Verify on the Board: closes the Dispatch task of an item in Verify, with a note saying so and the owner's own words when given, then answers the item as it then is
+  verify: (id: number, input: unknown, actor: string) => Promise<WorkItemDetail>
   status: () => DispatchState
   // the work settings may have changed: the follower starts over for the new ones, a read begun under the old ones is dropped, and nothing is read until the next refresh
   configChanged: () => void
@@ -481,7 +491,10 @@ export const createWork = (deps: WorkDeps): Work => {
           if (wanted === null) await readAll()
           else await readSome(wanted)
           // the settings changed, or work items were turned off, while it read: the PRs follow at the next read instead
-          if (begun === generation && !closed && settings !== undefined) syncPrs()
+          if (begun === generation && !closed && settings !== undefined) {
+            syncPrs()
+            await closeByTicket()
+          }
         } catch (error) {
           log(`work: ${messageOf(error)}`)
         }
@@ -513,6 +526,13 @@ export const createWork = (deps: WorkDeps): Work => {
     return facts
   }
 
+  // the ticket's status as the latest intake snapshot sent it
+  const ticketStatusOf = (key: string | null): string | null => {
+    if (key === null) return null
+    const row = db.prepare('SELECT status FROM tickets WHERE key = ? COLLATE NOCASE').get(key)
+    return row === undefined || row.status === null ? null : String(row.status)
+  }
+
   const linkView = (link: LinkRow): LinkView => ({ id: link.id, kind: link.kind, ref: link.ref, origin: link.origin, actor: link.actor, createdAt: link.createdAt, removedAt: link.removedAt })
 
   const viewOf = (item: ItemRow, all: readonly LinkRow[], facts: ReturnType<typeof prFacts>): WorkItemDetail => {
@@ -538,7 +558,7 @@ export const createWork = (deps: WorkDeps): Work => {
       }
     })
     const linkedSessionKeys = sessions.map((row) => String(row.key))
-    const prAttention = numbers.length === 0 ? [] : db.prepare(`SELECT state FROM attention WHERE repo = ? AND pr_number IN (${numbers.map(() => '?').join(', ')})`).all(repo(), ...numbers)
+    const prAttention = numbers.length === 0 ? [] : db.prepare(`SELECT pr_number, kind, state FROM attention WHERE repo = ? AND pr_number IN (${numbers.map(() => '?').join(', ')}) ORDER BY id`).all(repo(), ...numbers)
     const sessionNeedsYou = linkedSessionKeys.length === 0
       ? new Set<string>()
       : new Set(
@@ -547,7 +567,7 @@ export const createWork = (deps: WorkDeps): Work => {
           .map((row) => String(row.session_key)),
       )
     // only active runs (running/queued) or the newest run of each linked PR govern the stage, so an older resolved needsInput run (or a session tied to it) never leaves an item in Needs you
-    const relevantRuns: { id?: number, status: RunStatus }[] = []
+    const relevantRuns: { id?: number, status: RunStatus, pr: number }[] = []
     const supersededRunIds = new Set<number>()
     for (const number of numbers) {
       const history = deps.runsFor(repo(), number)
@@ -555,17 +575,15 @@ export const createWork = (deps: WorkDeps): Work => {
       const activeRuns = history.filter((run) => run.status === 'running' || run.status === 'queued')
       const kept = activeRuns.length > 0 ? activeRuns : [history[0]!]
       const keptSet = new Set(kept)
-      relevantRuns.push(...kept)
+      relevantRuns.push(...kept.map((run) => ({ ...run, pr: number })))
       for (const run of history) {
         if (!keptSet.has(run) && typeof run.id === 'number') supersededRunIds.add(run.id)
       }
     }
-    const stage = stageOf({
-      status: item.status,
+    const known = {
       ready: item.ready,
-      blockers: item.blockers.length,
-      prs: prs.map((pr) => ({ state: pr.state, approvedMergeable: facts.get(pr.number)?.approvedMergeable ?? false })),
-      attention: prAttention.map((row) => ({ state: String(row.state) })),
+      prs: prs.map((pr) => ({ number: pr.number, state: pr.state, approvedMergeable: facts.get(pr.number)?.approvedMergeable ?? false })),
+      attention: prAttention.map((row) => ({ pr: Number(row.pr_number), kind: String(row.kind), state: String(row.state) })),
       sessions: sessions.map((row) => {
         const key = String(row.key)
         const runId = typeof row.run_id === 'number' ? row.run_id : null
@@ -576,6 +594,13 @@ export const createWork = (deps: WorkDeps): Work => {
       branches: active.filter((link) => link.kind === 'branch').length,
       links: active.length,
       now: clock.now(),
+    }
+    const stage = stageOf({ ...known, status: item.status, blockers: item.blockers.length })
+    const explained = explainStage(stage, {
+      ...known,
+      runs: relevantRuns.map((run) => ({ pr: run.pr, status: run.status })),
+      blockers: item.blockers.map((blocker) => blocker.reason ?? blocker.title ?? blocker.code),
+      linkKinds: active.map((link) => link.kind),
     })
     return {
       id: item.dispatchId,
@@ -588,6 +613,10 @@ export const createWork = (deps: WorkDeps): Work => {
       blockers: item.blockers,
       stage,
       stageLabel: stageLabels[stage],
+      lane: laneOfStage[stage],
+      reason: explained.reason,
+      action: explained.action,
+      ticketStatus: ticketStatusOf(item.ticketKey),
       prs,
       links: active.map(linkView),
       updatedAt: item.updatedAt,
@@ -686,6 +715,7 @@ export const createWork = (deps: WorkDeps): Work => {
       if (made !== null) return made
     }
     const stage = stageOf({ status: task.status, ready: task.readiness.ready, blockers: task.readiness.blockers.length, prs: [], attention: [], sessions: [], runs: [], branches: 0, links: 0, now: clock.now() })
+    const explained = explainStage(stage, { ready: task.readiness.ready, blockers: task.readiness.blockers.map((blocker) => blocker.reason ?? blocker.title ?? blocker.code), prs: [], attention: [], sessions: [], runs: [], branches: 0, links: 0, linkKinds: [], now: clock.now() })
     return {
       id: task.id,
       title: task.title,
@@ -697,6 +727,10 @@ export const createWork = (deps: WorkDeps): Work => {
       blockers: task.readiness.blockers,
       stage,
       stageLabel: stageLabels[stage],
+      lane: laneOfStage[stage],
+      reason: explained.reason,
+      action: explained.action,
+      ticketStatus: ticketStatusOf(ticketKeyOf(task)),
       prs: [],
       links: [],
       updatedAt: task.updatedAt,
@@ -810,6 +844,69 @@ export const createWork = (deps: WorkDeps): Work => {
     return task(id)
   }
 
+  const verifyNoteMax = 10_000
+  const mergedWords = (view: WorkItemView): string => `every linked PR is merged (${view.prs.map((pr) => `#${pr.number}`).join(', ')})`
+
+  // the task closed in Dispatch is written to the read copy at once, when the settings it was closed under are still in effect, so the item moves to Done without waiting for a cycle. The note goes first (Verify, whose refusal the owner sees and whose words must not be lost) or only once the close has worked (closing by ticket, which is tried again at every read, so a close refused after its note was written never writes the note twice); a note that fails after the close is logged
+  const closeTask = async (id: number, actor: string, note: string, noteFirst: boolean): Promise<void> => {
+    const scope = scopeNow()
+    if (client === null || scope === null) throw new WorkError(409, offMessage)
+    const begun = generation
+    let closedTask: DispatchTask
+    try {
+      closedTask = noteFirst ? await client.close(id, actor, note) : await client.close(id, actor)
+    } catch (error) {
+      return fromDispatch(error)
+    }
+    if (!noteFirst) {
+      try {
+        await client.addNote(id, note, actor)
+      } catch (error) {
+        log(`work: work item #${id} was closed, but its note could not be written: ${messageOf(error)}`)
+      }
+    }
+    if (!stillCurrent(begun, scope)) return
+    if (keepTask(closedTask, scope)) writeTask(closedTask, scope, iso())
+    else dropTask(id, scope)
+  }
+
+  const verify = async (id: number, input: unknown, actor: string): Promise<WorkItemDetail> => {
+    const row = requireItem(id)
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) throw new WorkError(400, 'send { "note"? }')
+    const body = input as Record<string, unknown>
+    const extra = Object.keys(body).find((key) => key !== 'note')
+    if (extra !== undefined) throw new WorkError(400, `${extra} is not a field of a verify`)
+    if (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > verifyNoteMax || !plainText(body.note))) throw new WorkError(400, `note must be plain text of at most ${verifyNoteMax.toLocaleString('en-US')} characters`)
+    const view = viewOf(row, linksOf(id), prFacts())
+    if (view.stage !== 'verify') throw new WorkError(409, `work item ${id} is in ${view.stageLabel}, not Verify; Verify closes a task once every linked PR is merged`)
+    const own = typeof body.note === 'string' ? body.note.trim() : ''
+    await closeTask(id, actor, `Verified in Pit View: ${mergedWords(view)}.${own === '' ? '' : `\n\n${own}`}`, true)
+    return item(id) ?? view
+  }
+
+  // the plan's other way to Done: an item in Verify whose ticket the latest intake snapshot has in the Done status category is closed with a note naming the ticket's status. A refusal is logged once per item and reason, and tried again at the next read
+  const closeFailures = new Map<number, string>()
+  const closeByTicket = async (): Promise<void> => {
+    for (const row of items()) {
+      if (closed || settings === undefined) return
+      if (row.status === 'done' || row.ticketKey === null) continue
+      const ticket = db.prepare('SELECT status, status_category FROM tickets WHERE key = ? COLLATE NOCASE').get(row.ticketKey)
+      if (ticket === undefined || String(ticket.status_category ?? '').trim().toLowerCase() !== 'done') continue
+      const view = viewOf(row, links(), prFacts())
+      if (view.stage !== 'verify') continue
+      const status = ticket.status === null ? 'Done' : String(ticket.status)
+      try {
+        await closeTask(row.dispatchId, 'pit-view', `Closed by Pit View: ${mergedWords(view)}, and ${row.ticketKey} is ${status} in Jira.`, false)
+        closeFailures.delete(row.dispatchId)
+        log(`work: closed work item #${row.dispatchId}: ${row.ticketKey} is ${status}`)
+      } catch (error) {
+        const message = messageOf(error)
+        if (closeFailures.get(row.dispatchId) !== message) log(`work: work item #${row.dispatchId} could not be closed: ${message}`)
+        closeFailures.set(row.dispatchId, message)
+      }
+    }
+  }
+
   const configChanged = (): void => {
     const next = deps.config().work
     if (sameSettings(settings, next)) return
@@ -832,6 +929,7 @@ export const createWork = (deps: WorkDeps): Work => {
     removeLink,
     task,
     checkItem,
+    verify,
     status,
     configChanged,
     close: async () => {
