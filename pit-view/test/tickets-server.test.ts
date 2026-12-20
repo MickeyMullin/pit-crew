@@ -1,7 +1,7 @@
 // test/tickets-server.test.ts
 // the Tickets tab on a started server (section 16 of DESIGN.md, The Tickets tab and The Jira reader): with no jira.json, GET /api/tickets runs on the intake snapshot and says how old it is, and nothing is sent to Jira; with jira.json, a refresh cycle reads Jira through GETs only and each of the three mismatches is flagged against an invented Dispatch and the fixture's PRs; a jira.json of the wrong mode is refused without its token showing anywhere; and /tickets is served as every page is. Every site, key, name, and token is invented
 import assert from 'node:assert/strict'
-import { chmod } from 'node:fs/promises'
+import { chmod, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { JiraFetch } from '../src/jira.ts'
@@ -9,6 +9,7 @@ import type { TicketsAnswer } from '../src/tickets.ts'
 import { ask, startPlain } from './api-world.ts'
 import type { Answer } from './api-world.ts'
 import { fakeDispatch, fakeDispatchUrl, fakeProject } from './dispatch-world.ts'
+import { failed, fakeRunner } from './helpers.ts'
 
 const work = { dispatchUrl: fakeDispatchUrl, project: fakeProject }
 const site = 'https://invented-site.atlassian.example'
@@ -137,6 +138,64 @@ test('/tickets is served as every page is, with this start\'s page token, and a 
     assert.match(answer.body, /<title>tickets fixture<\/title>/)
     assert.match(answer.body, new RegExp(`<meta name="pit-view-token" content="${server.token}">`))
     assert.equal((await ask(server.port, 'GET', '/tickets', { Authorization: 'Bearer pv_invented-not-a-token' })).status, 403)
+  } finally {
+    await cleanup()
+  }
+})
+
+const waitForJira = async (server: { jira: { state: () => { state: string } } | null }): Promise<void> => {
+  for (let tries = 0; tries < 400 && server.jira?.state().state !== 'ok'; tries += 1) await new Promise((resolve) => setTimeout(resolve, 5))
+}
+
+test('a refresh cycle reads Jira even when its GitHub reads fail', async () => {
+  const jira = fakeJira()
+  const runner = fakeRunner(() => failed('invented: gh is not signed in'))
+  const { server, cleanup } = await startPlain({ runner, files: { 'jira.json': jiraFile }, extra: { jira: { fetch: jira.fetch } } })
+  try {
+    await server.poller.idle()
+    await ask(server.port, 'POST', '/api/refresh')
+    await server.poller.idle()
+    // the cycle itself starts the read, and nothing here asks the reader
+    await waitForJira(server)
+    assert.ok(runner.calls.length > 0)
+    assert.equal(server.jira?.state().state, 'ok')
+    assert.ok(jira.calls.some((call) => new URL(call.url).pathname === '/rest/api/3/search/jql'))
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a ticket that came with no url links to Jira through the configured link template, and the snapshot keeps its age after Jira writes over every snapshot ticket', async () => {
+  const jira = fakeJira()
+  const tickets = [{ enabled: true, kind: 'jira', name: 'Jira', source: 'title-then-branch', pattern: '\\b[a-z]+-\\d+\\b', baseUrl: 'https://tickets.example.test/', linkTemplate: '{baseUrl}/browse/{key}' }]
+  const { server, configDir, cleanup } = await startPlain({ config: { tickets }, extra: { jira: { fetch: jira.fetch } } })
+  try {
+    // the snapshot alone, with the three tickets Jira will return: they carry no url, so the template addresses them
+    const three = JSON.parse(batch) as { tickets: { key: string }[] }
+    three.tickets = three.tickets.filter((ticket) => ticket.key !== 'ORB-901')
+    assert.equal((await ask(server.port, 'POST', '/api/intake/batches', page(server), JSON.stringify(three))).status, 201)
+    const fromSnapshot = body<TicketsAnswer>(await ask(server.port, 'GET', '/api/tickets'))
+    const snapshotAt = fromSnapshot.snapshotAt
+    assert.equal(typeof snapshotAt, 'string')
+    assert.deepEqual(fromSnapshot.tickets.map((ticket) => [ticket.key, ticket.url, ticket.link]), [
+      ['ORB-251', null, 'https://tickets.example.test/browse/ORB-251'],
+      ['ORB-280', null, 'https://tickets.example.test/browse/ORB-280'],
+      ['ORB-900', null, 'https://tickets.example.test/browse/ORB-900'],
+    ])
+    // Jira writes over the three snapshot tickets it returns; the snapshot's age stays as received
+    await writeFile(join(configDir, 'jira.json'), jiraFile, { mode: 0o600 })
+    await server.jira?.refresh()
+    const afterJira = body<TicketsAnswer>(await ask(server.port, 'GET', '/api/tickets'))
+    assert.equal(afterJira.jira.state, 'ok')
+    assert.ok(afterJira.tickets.every((ticket) => ticket.source === 'jira-api'))
+    assert.equal(afterJira.snapshotAt, snapshotAt)
+    // jira.json removed: back to the snapshot, still with its age and Jira's last read
+    await rm(join(configDir, 'jira.json'))
+    await server.jira?.refresh()
+    const removed = body<TicketsAnswer>(await ask(server.port, 'GET', '/api/tickets'))
+    assert.equal(removed.jira.state, 'off')
+    assert.equal(removed.snapshotAt, snapshotAt)
+    assert.equal(typeof removed.jiraReadAt, 'string')
   } finally {
     await cleanup()
   }

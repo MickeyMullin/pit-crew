@@ -12,10 +12,14 @@ import type { FakeElement } from './fake-dom.ts'
 const now = Date.parse('2026-12-16T12:00:00.000Z')
 const off: JiraState = { state: 'off', site: null, error: null, lastAttemptAt: '2026-12-16T11:59:00.000Z', lastSuccessAt: null, count: null, complete: null }
 
-const row = (key: string, over: Partial<TicketRow> = {}): TicketRow => ({
-  key, summary: `Invented ${key}`, status: 'In Progress', statusCategory: 'indeterminate', assignee: 'viewer', parent: null, url: `https://tickets.example.test/browse/${key}`, updated: '2026-12-16T09:00:00.000Z',
-  fetchedAt: '2026-12-16T09:00:00.000Z', source: 'meeting', mine: true, done: false, prs: [], workItems: [], flags: [], ...over,
-})
+// the link is the stored url unless a test gives its own, as the server's ticketLinkOf does for a ticket with a url
+const row = (key: string, over: Partial<TicketRow> = {}): TicketRow => {
+  const base = {
+    key, summary: `Invented ${key}`, status: 'In Progress', statusCategory: 'indeterminate', assignee: 'viewer', parent: null, url: `https://tickets.example.test/browse/${key}`, updated: '2026-12-16T09:00:00.000Z',
+    fetchedAt: '2026-12-16T09:00:00.000Z', source: 'meeting', mine: true, done: false, prs: [], workItems: [], flags: [], ...over,
+  }
+  return { ...base, link: over.link !== undefined ? over.link : base.url }
+}
 
 const answer: TicketsAnswer = {
   jira: off,
@@ -25,6 +29,7 @@ const answer: TicketsAnswer = {
   tickets: [
     row('ORB-1', { prs: [{ number: 101, title: 'Invented PR', url: 'https://github.com/octo-example/orbit/pull/101', state: 'merged' }], workItems: [{ id: 11, title: 'Invented item', stage: 'verify', stageLabel: 'Verify' }], flags: [{ kind: 'mergedNotDone', text: '#101 is merged, but the ticket is still In Progress.' }] }),
     row('ORB-2', { url: 'javascript:alert(1)', summary: '<b>Invented</b> markup' }),
+    row('ORB-4', { url: null, link: 'https://tickets.example.test/browse/ORB-4', flags: [{ kind: 'noWorkItem', text: 'Assigned to you, and no work item carries it.' }] }),
     row('ORB-3', { assignee: 'Pat Example', mine: false, status: 'Done', statusCategory: 'done', done: true, flags: [{ kind: 'doneButOpen', text: 'The ticket is Done, but #102 is still open.' }] }),
   ],
 }
@@ -51,7 +56,9 @@ test('Needs attention stands above the rest with each flag under its ticket; a t
     assert.deepEqual(groups.map((group) => group.getAttribute('data-group')), ['tickets-attention', 'tickets-rest'])
     const keys = (group: FakeElement): (string | null)[] => group.querySelectorAll('tr[data-ticket]').map((tr) => tr.getAttribute('data-ticket'))
     // the viewer's tickets: ORB-3 is someone else's
-    assert.deepEqual(keys(groups[0]!), ['ORB-1'])
+    assert.deepEqual(keys(groups[0]!), ['ORB-1', 'ORB-4'])
+    // a ticket that came with no url still links out, by the address the server gave it
+    assert.equal(groups[0]!.querySelectorAll('tr[data-ticket]')[1]!.querySelector('a')!.getAttribute('href'), 'https://tickets.example.test/browse/ORB-4')
     assert.deepEqual(keys(groups[1]!), ['ORB-2'])
     const flagged = groups[0]!.querySelector('tr[data-ticket]')!
     assert.deepEqual(flagged.querySelectorAll('[data-flag]').map((flag) => [flag.getAttribute('data-flag'), flag.textContent]), [['mergedNotDone', '#101 is merged, but the ticket is still In Progress.']])
@@ -72,13 +79,13 @@ test('Needs attention stands above the rest with each flag under its ticket; a t
 })
 
 test('Everyone\'s tickets shows the others\' too, and an empty tab says so', () => {
-  assert.deepEqual(shownTickets(answer.tickets, { everyone: true }).map((ticket) => ticket.key), ['ORB-1', 'ORB-2', 'ORB-3'])
+  assert.deepEqual(shownTickets(answer.tickets, { everyone: true }).map((ticket) => ticket.key), ['ORB-1', 'ORB-2', 'ORB-4', 'ORB-3'])
   const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
   try {
     const root = browser.document.createElement('main')
     root.append(...ticketsPage(answer, { everyone: true }, now) as unknown as FakeElement[])
     const groups = root.querySelectorAll('section[data-group]')
-    assert.deepEqual(groups[0]!.querySelectorAll('tr[data-ticket]').map((tr) => tr.getAttribute('data-ticket')), ['ORB-1', 'ORB-3'])
+    assert.deepEqual(groups[0]!.querySelectorAll('tr[data-ticket]').map((tr) => tr.getAttribute('data-ticket')), ['ORB-1', 'ORB-4', 'ORB-3'])
     const empty = browser.document.createElement('main')
     empty.append(...ticketsPage({ ...answer, tickets: [], workItems: 'unknown' }, { everyone: false }, now) as unknown as FakeElement[])
     assert.match(empty.textContent, /No ticket needs attention\./)

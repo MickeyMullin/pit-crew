@@ -727,6 +727,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     pageSize: options.pageSize,
     // the start of every refresh cycle, before its first GitHub call: the reports folder is imported (section 10 of DESIGN.md, Report storage); then, only when gh's config named no account, the viewer is asked for at the first cycle, never at startup
     beforeCycle: async () => {
+      // Jira is read at the start of every cycle, outside it and before any GitHub call, so a GitHub failure never stops a Jira read; a failure is recorded on the reader and never reaches the cycle
+      void jira?.refresh()
       await importReports()
       await importInboxNow()
       if (effective().viewer !== '') return
@@ -740,8 +742,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       reportSweeper.check(finished.repo)
       // Dispatch is read again and the linked PRs follow the cycle; a failure is recorded on the work items and never reaches the cycle
       void work?.refresh()
-      // Jira is read again when jira.json is there; a failure is recorded on the reader and never reaches the cycle
-      void jira?.refresh()
     },
     // a refresh of a PR's line or of the page data has read the PRs from GitHub: the posts of unknown outcome it can see the answer to are settled (section 8 of DESIGN.md, Launching runs, Clearing the mark)
     afterRead: (repo, prs, readStartedMs) => settleMarks?.(repo, prs, readStartedMs),
@@ -1899,6 +1899,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       prs: () => {
         const config = effective()
         return [...poller.openRows().map(prFactOfOpen), ...(cache.readView(config.repo).closed?.result.prs ?? []).map((pr) => prFactOfClosed(deriveClosedRow(pr, config)))]
+      },
+      links: () => {
+        const config = effective()
+        return { systems: config.tickets.filter((system) => system.enabled && system.kind === 'jira'), repo: config.repo }
       },
       json,
     }),

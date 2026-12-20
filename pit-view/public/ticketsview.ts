@@ -33,7 +33,7 @@ export const sourceLine = (answer: Pick<TicketsAnswer, 'jira' | 'snapshotAt' | '
 }
 
 const ticketLink = (ticket: TicketRow): HTMLElement => {
-  const href = safeHref(ticket.url)
+  const href = safeHref(ticket.link)
   return href === null
     ? h('span', { class: 'mono' }, ticket.key)
     : h('a', { ...newTab, class: 'mono', href, 'data-focus-key': `ticket:${ticket.key}`, title: `Open ${ticket.key} in Jira` }, ticket.key)

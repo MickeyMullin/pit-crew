@@ -14,6 +14,8 @@ export type TicketPr = { number: number, title: string | null, url: string | nul
 export type TicketWorkItem = { id: number, title: string, stage: Stage, stageLabel: string }
 
 export type TicketRow = StoredTicket & {
+  // the ticket's address in Jira: its stored url, else the Jira reader's site, else the configured Jira link template; null when none gives one
+  link: string | null
   // assigned to the viewer: the stored assignee is the viewer by one of their names, and the Jira reader has not seen it leave their tickets
   mine: boolean
   // the ticket's status category is done
@@ -36,6 +38,9 @@ export type TicketInputs = {
   viewer: readonly string[]
   // the Jira reader's last read that worked, or null
   jira: JiraReadRecord | null
+  // the enabled Jira ticket systems of the config, whose link template gives a ticket an address when it came with none (section 5, Tickets), and the repository their {repo} names
+  linkSystems?: readonly { baseUrl: string, linkTemplate: string }[]
+  repo?: string
 }
 
 // the names a stored assignee may give the viewer: viewer (the intake's word for the owner, section 16, The batch), and the Jira account's display name, email, and account id as the reader last read them
@@ -87,7 +92,33 @@ export const mismatchesOf = ({ ticket, done, mine, prs, workItems }: { ticket: P
 const prOrder = (a: TicketPr, b: TicketPr): number => a.number - b.number
 
 // every stored ticket with its PRs, work items, and flags, by key
-export const ticketRows = ({ tickets, items, prs, viewer, jira }: TicketInputs): TicketRow[] => {
+// an absolute http or https address, else null
+const webUrl = (value: string | null): string | null => {
+  if (value === null) return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null
+  } catch {
+    return null
+  }
+}
+
+// a ticket's address: the url it came with, else <site>/browse/<key> on the Jira reader's site, else the first configured Jira link template that fills (an empty baseUrl on a template that uses it fills none, as section 5 has it)
+export const ticketLinkOf = (key: string, stored: string | null, site: string | null, systems: readonly { baseUrl: string, linkTemplate: string }[], repo = ''): string | null => {
+  const own = webUrl(stored)
+  if (own !== null) return own
+  if (site !== null) return webUrl(`${site}/browse/${key}`)
+  for (const system of systems) {
+    const baseUrl = system.baseUrl.replace(/\/+$/, '')
+    if (system.linkTemplate === '' || (system.linkTemplate.includes('{baseUrl}') && baseUrl === '')) continue
+    const filled = system.linkTemplate.replace(/\{(baseUrl|key|repo|n)\}/g, (_, name: string) => name === 'baseUrl' ? baseUrl : name === 'key' ? key : name === 'repo' ? repo : /(\d+)$/.exec(key)?.[1] ?? '')
+    const url = webUrl(filled)
+    if (url !== null) return url
+  }
+  return null
+}
+
+export const ticketRows = ({ tickets, items, prs, viewer, jira, linkSystems = [], repo = '' }: TicketInputs): TicketRow[] => {
   const cache = new Map(prs.map((pr) => [pr.number, pr]))
   return tickets.map((ticket) => {
     const key = ticket.key.toUpperCase()
@@ -105,7 +136,7 @@ export const ticketRows = ({ tickets, items, prs, viewer, jira }: TicketInputs):
     const workItems = carriers === null ? null : carriers.map((item) => ({ id: item.id, title: item.title, stage: item.stage, stageLabel: item.stageLabel }))
     const done = isDone(ticket)
     const mine = isMine(ticket, viewer, jira)
-    return { ...ticket, mine, done, prs: ticketPrs, workItems: workItems ?? [], flags: mismatchesOf({ ticket, done, mine, prs: ticketPrs, workItems }) }
+    return { ...ticket, link: ticketLinkOf(ticket.key, ticket.url, jira?.site ?? null, linkSystems, repo), mine, done, prs: ticketPrs, workItems: workItems ?? [], flags: mismatchesOf({ ticket, done, mine, prs: ticketPrs, workItems }) }
   })
 }
 
@@ -122,8 +153,8 @@ export type TicketSource = {
 
 export type TicketsAnswer = TicketSource & { tickets: TicketRow[] }
 
-// the newest fetched_at among the tickets an intake batch sent
-export const snapshotAtOf = (tickets: readonly StoredTicket[]): string | null => tickets.reduce<string | null>((newest, ticket) => {
+// when the intake snapshot last arrived: the newest receipt time of a batch that carried tickets (batchesAt, from intake_batches), which a Jira read writing over a ticket's row does not change, or the newest fetched_at among the rows an intake batch still holds, whichever is later
+export const snapshotAtOf = (tickets: readonly StoredTicket[], batchesAt: string | null = null): string | null => tickets.reduce<string | null>((newest, ticket) => {
   if (ticket.source === jiraSource || ticket.fetchedAt === null) return newest
   return newest === null || ticket.fetchedAt > newest ? ticket.fetchedAt : newest
-}, null)
+}, batchesAt)

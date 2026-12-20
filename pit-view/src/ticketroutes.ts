@@ -18,13 +18,21 @@ export type TicketRouteDeps = {
   jira: () => JiraReader | null
   // the PRs of the repository in effect as the cache holds them now
   prs: () => readonly PrFact[]
+  // the enabled Jira ticket systems of the config in effect, whose link template addresses a ticket that came with no url, and its repository
+  links: () => { systems: readonly { baseUrl: string, linkTemplate: string }[], repo: string }
   json: (res: ServerResponse, status: number, body: unknown) => void
 }
 
 // the reader's state when there is no reader (the work store is not open)
 const noReader: JiraState = { state: 'off', site: null, error: null, lastAttemptAt: null, lastSuccessAt: null, count: null, complete: null }
 
-export const ticketsAnswer = ({ intake, db, work, jira, prs }: Omit<TicketRouteDeps, 'json'>): TicketsAnswer | null => {
+// the newest receipt time of an intake batch that carried tickets; its stored answer counts them
+export const batchesWithTicketsAt = (db: DatabaseSync): string | null => {
+  const row = db.prepare("SELECT MAX(received_at) AS at FROM intake_batches WHERE result IS NOT NULL AND json_valid(result) AND json_extract(result, '$.tickets') > 0").get()
+  return row?.at === null || row?.at === undefined ? null : String(row.at)
+}
+
+export const ticketsAnswer = ({ intake, db, work, jira, prs, links }: Omit<TicketRouteDeps, 'json'>): TicketsAnswer | null => {
   const store = intake()
   const database = db()
   if (store === null || database === null) return null
@@ -36,10 +44,10 @@ export const ticketsAnswer = ({ intake, db, work, jira, prs }: Omit<TicketRouteD
   const record = jiraRecord(database)
   return {
     jira: jira()?.state() ?? noReader,
-    snapshotAt: snapshotAtOf(tickets),
+    snapshotAt: snapshotAtOf(tickets, batchesWithTicketsAt(database)),
     jiraReadAt: record?.readAt ?? null,
     workItems: known ? 'known' : 'unknown',
-    tickets: ticketRows({ tickets, items, prs: prs(), viewer: viewerNames(record), jira: record }),
+    tickets: ticketRows({ tickets, items, prs: prs(), viewer: viewerNames(record), jira: record, linkSystems: links().systems, repo: links().repo }),
   }
 }
 

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { StoredTicket } from '../src/intake.ts'
 import type { JiraReadRecord } from '../src/jira.ts'
-import { isDone, isMine, mismatchesOf, snapshotAtOf, ticketRows, viewerNames } from '../src/tickets.ts'
+import { isDone, isMine, mismatchesOf, snapshotAtOf, ticketLinkOf, ticketRows, viewerNames } from '../src/tickets.ts'
 import type { TicketWorkInput } from '../src/tickets.ts'
 import type { PrFact } from '../src/work.ts'
 
@@ -109,4 +109,22 @@ test('done is the done status category, or with no category one of the usual don
   assert.equal(isDone({ status: 'In Review', statusCategory: null }), false)
   assert.equal(snapshotAtOf([ticket('A-1', { fetchedAt: '2026-12-15T09:00:00.000Z' }), ticket('A-2', { fetchedAt: '2026-12-16T09:00:00.000Z' }), ticket('A-3', { fetchedAt: '2026-12-17T09:00:00.000Z', source: 'jira-api' })]), '2026-12-16T09:00:00.000Z')
   assert.equal(snapshotAtOf([]), null)
+})
+
+test('a ticket links to its own url, else to the Jira reader\'s site, else through the first configured Jira template that fills; never to anything but http or https', () => {
+  const systems = [{ baseUrl: '', linkTemplate: '{baseUrl}/browse/{key}' }, { baseUrl: 'https://tickets.example.test/', linkTemplate: '{baseUrl}/browse/{key}' }]
+  assert.equal(ticketLinkOf('ORB-1', 'https://own.example.test/ORB-1', 'https://site.example.test', systems), 'https://own.example.test/ORB-1')
+  assert.equal(ticketLinkOf('ORB-1', null, 'https://site.example.test', systems), 'https://site.example.test/browse/ORB-1')
+  assert.equal(ticketLinkOf('ORB-1', null, null, systems), 'https://tickets.example.test/browse/ORB-1')
+  assert.equal(ticketLinkOf('ORB-1', 'javascript:alert(1)', null, systems), 'https://tickets.example.test/browse/ORB-1')
+  assert.equal(ticketLinkOf('ORB-1', null, null, [systems[0]!]), null)
+  assert.equal(ticketLinkOf('ORB-12', null, null, [{ baseUrl: '', linkTemplate: 'https://github.com/{repo}/issues/{n}' }], 'octo-example/orbit'), 'https://github.com/octo-example/orbit/issues/12')
+  // ticketRows gives each row its link
+  const rows = ticketRows({ ...world, tickets: [ticket('ORB-1', { url: null })], linkSystems: systems })
+  assert.equal(rows[0]?.link, 'https://tickets.example.test/browse/ORB-1')
+})
+
+test('the snapshot\'s age is the newest batch that carried tickets even when no snapshot row is left', () => {
+  assert.equal(snapshotAtOf([ticket('A-1', { source: 'jira-api', fetchedAt: '2026-12-17T09:00:00.000Z' })], '2026-12-15T09:00:00.000Z'), '2026-12-15T09:00:00.000Z')
+  assert.equal(snapshotAtOf([ticket('A-1', { fetchedAt: '2026-12-16T09:00:00.000Z' })], '2026-12-15T09:00:00.000Z'), '2026-12-16T09:00:00.000Z')
 })
