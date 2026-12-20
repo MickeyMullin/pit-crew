@@ -202,3 +202,43 @@ test('closing by ticket refused by Dispatch writes no note, and the next read th
     await cleanup()
   }
 })
+
+test('a close by ticket still writes its note to the Dispatch that closed the task when work items are turned off while the close is on its way', async () => {
+  const world = fakeDispatch()
+  const ids = seed(world)
+  // the status change waits until the test lets it through
+  let hold: Promise<void> | null = null
+  let release = (): void => {}
+  let reached = (): void => {}
+  const arrived = new Promise<void>((resolve) => {
+    reached = resolve
+  })
+  const fetch: FakeDispatch['fetch'] = async (url, init) => {
+    if (hold !== null && init.method === 'PATCH') {
+      reached()
+      await hold
+    }
+    return world.fetch(url, init)
+  }
+  const { server, cleanup, logs } = await startPlain({ config: { work }, files: { 'tokens.json': tokensFile }, extra: { dispatch: { fetch, socket: null } } })
+  try {
+    await cycle(server)
+    const snapshot = JSON.stringify({ schema: 'pit-view/intake@1', source: { kind: 'jira', id: 'snapshot' }, items: [], tickets: [{ key: 'ORB-280', summary: 'Invented summary', status: 'Done', statusCategory: 'done', assignee: 'viewer', parent: null, updated: '2026-12-16T10:00:00Z' }] })
+    assert.equal((await ask(server.port, 'POST', '/api/intake/batches', bearer(writeToken), snapshot)).status, 201)
+    hold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const refreshing = server.work?.refresh()
+    await arrived
+    const stored = body<Record<string, unknown>>(await ask(server.port, 'GET', '/api/config'))
+    const { work: _work, ...off } = stored
+    assert.equal((await ask(server.port, 'PUT', '/api/config', page(server), JSON.stringify(off))).status, 200)
+    release()
+    await refreshing
+    assert.equal(world.tasks.get(ids.merged)?.status, 'done')
+    assert.deepEqual(world.tasks.get(ids.merged)?.notes, [{ text: 'Closed by Pit View: every linked PR is merged (#99), and ORB-280 is Done in Jira.', actor: 'pit-view' }])
+    assert.equal(logs.some((line) => line.includes('its note could not be written')), false)
+  } finally {
+    await cleanup()
+  }
+})

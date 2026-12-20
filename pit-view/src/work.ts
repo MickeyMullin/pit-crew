@@ -847,20 +847,21 @@ export const createWork = (deps: WorkDeps): Work => {
   const verifyNoteMax = 10_000
   const mergedWords = (view: WorkItemView): string => `every linked PR is merged (${view.prs.map((pr) => `#${pr.number}`).join(', ')})`
 
-  // the task closed in Dispatch is written to the read copy at once, when the settings it was closed under are still in effect, so the item moves to Done without waiting for a cycle. The note goes first (Verify, whose refusal the owner sees and whose words must not be lost) or only once the close has worked (closing by ticket, which is tried again at every read, so a close refused after its note was written never writes the note twice); a note that fails after the close is logged
+  // the task closed in Dispatch is written to the read copy at once, when the settings it was closed under are still in effect, so the item moves to Done without waiting for a cycle. The note goes first (Verify, whose refusal the owner sees and whose words must not be lost) or only once the close has worked (closing by ticket, which is tried again at every read, so a close refused after its note was written never writes the note twice); a note that fails after the close is logged. The note is written through the client that closed the task, so settings changed while the close was on its way never send it to another Dispatch, or lose it when work items were turned off
   const closeTask = async (id: number, actor: string, note: string, noteFirst: boolean): Promise<void> => {
     const scope = scopeNow()
-    if (client === null || scope === null) throw new WorkError(409, offMessage)
+    const dispatch = client
+    if (dispatch === null || scope === null) throw new WorkError(409, offMessage)
     const begun = generation
     let closedTask: DispatchTask
     try {
-      closedTask = noteFirst ? await client.close(id, actor, note) : await client.close(id, actor)
+      closedTask = noteFirst ? await dispatch.close(id, actor, note) : await dispatch.close(id, actor)
     } catch (error) {
       return fromDispatch(error)
     }
     if (!noteFirst) {
       try {
-        await client.addNote(id, note, actor)
+        await dispatch.addNote(id, note, actor)
       } catch (error) {
         log(`work: work item #${id} was closed, but its note could not be written: ${messageOf(error)}`)
       }
