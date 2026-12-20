@@ -3982,9 +3982,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (eventsEnd >= 0) {
       entry.offsets.events += eventsEnd + 1
       // the newest line for a step is its current state; the newest line is the run's last step
-      // a hermes child may put a key into a step's note, so every whole key is taken out of each line before it is parsed and folded
+      // a hermes child may put a key into a step's note, so every whole key is taken out of each line before it is parsed and folded; ask the holder patiently so a recovered run whose holder is not listening yet never stores its launch key in a step note
       const eventsText = eventsBytes.subarray(0, eventsEnd).toString('utf8')
-      const events = (entry.row.runner === 'hermes' ? withoutKeys(eventsText, await hermesSecrets(entry.id), false) : eventsText).split('\n').map(parseStepEvent).filter((event) => event !== null)
+      const events = (entry.row.runner === 'hermes' ? withoutKeys(eventsText, await hermesSecrets(entry.id, true), false) : eventsText).split('\n').map(parseStepEvent).filter((event) => event !== null)
       const latest = events.at(-1)
       if (latest !== undefined) {
         Object.assign(changes, { lastStepAt: latest.at, step: latest.step, stepState: latest.state })
@@ -4313,15 +4313,20 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const recorded = (started as Partial<Session> | null)?.keyWarnings ?? []
     const stale = entry.row.runner === 'hermes' ? await staleCopyOf(entry.id) : null
     const keyWarnings = stale === null ? {} : { keyWarnings: [...recorded.filter((one) => one.kind !== 'staleCopy'), stale] }
-    // a session id stored before the launch keys were found, which holds one of the keys the settle clears with, is taken off with its resume line
+    // a session id or step note stored before the launch keys were found, which holds one of the keys the settle clears with, is cleared on the row when the run settles
     const storedSession = (started as Partial<Session> | null)?.sessionId ?? null
     const keySession = entry.row.runner === 'hermes' && storedSession !== null && holdsKey(storedSession, secrets) ? { sessionId: null, resume: null } : {}
+    const currentSteps = (started as Partial<Session> | null)?.steps ?? null
+    const clearedSteps = entry.row.runner === 'hermes' && currentSteps !== null && secrets.length > 0
+      ? currentSteps.map((slot) => slot.note === null ? slot : { ...slot, note: replaceKeys(slot.note, secrets) })
+      : null
+    const keySteps = clearedSteps !== null && JSON.stringify(clearedSteps) !== JSON.stringify(currentSteps) ? { steps: clearedSteps } : {}
     const launchNote = warnings.get(entry.id) ?? recorded.find((one) => one.kind === 'keyMismatch')?.text ?? null
     live.delete(entry.id)
     if (entry.stdinOpen && entry.child?.stdin != null) entry.child.stdin.end()
     entry.stdinOpen = false
     // the process has ended, so the run ends here even when the database refuses the write: whoever awaits it is woken and its slot is freed
-    const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: judgement.note ?? launchNote, ...finished, ...resume, ...keySession, ...keyWarnings, ...(conducted === null ? {} : { models: conducted }), finishedAt: now() }, `settled as ${judgement.status}`)
+    const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: judgement.note ?? launchNote, ...finished, ...resume, ...keySession, ...keySteps, ...keyWarnings, ...(conducted === null ? {} : { models: conducted }), finishedAt: now() }, `settled as ${judgement.status}`)
     warnings.delete(entry.id)
     heldKeys.delete(entry.id)
     askedHolder.delete(entry.id)
@@ -4973,8 +4978,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
     if (warning !== null) warnings.set(run.id, warning)
     const holdsLaunchKeys = launchKeys.file !== null || launchKeys.env !== null
-    if (holdsLaunchKeys) heldKeys.set(run.id, launchKeys)
-    else noHolder.add(run.id)
+    // remember the launch's copy state even when both files were absent, so staleCopyOf sees a key added while the run ran; a holder process is only started when at least one launch key exists
+    if (runner === 'hermes' || tandemHermes) heldKeys.set(run.id, launchKeys)
+    if (!holdsLaunchKeys) noHolder.add(run.id)
     // from here the process exists: nothing is awaited and nothing may throw until it is watched, so it is never left running unwatched, uncounted, or out of Stop's reach
     const pid = child.pid
     // the pid goes to request.json first and then to the row, each write on its own, so one refused write never leaves a restart without it; the file's write is begun here and awaited only after the watch
