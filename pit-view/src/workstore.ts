@@ -51,6 +51,8 @@ export const migrationList: readonly Migration[] = [
       'CREATE INDEX handoffs_pr ON handoffs (repo, pr_number, id)',
     ].join('; '),
   },
+  // version 8 (the Jira reader, section 16 of DESIGN.md): the reader's last read that worked, one row: the site, who the token belongs to, when, and whether it returned every ticket
+  { from: 7, to: 8, sql: 'CREATE TABLE jira_reader (id INTEGER PRIMARY KEY, site TEXT NOT NULL, account_id TEXT, display_name TEXT, email TEXT, read_at TEXT NOT NULL, complete INTEGER NOT NULL, count INTEGER NOT NULL)' },
 ]
 
 export const schemaVersion = 1 + migrationList.length

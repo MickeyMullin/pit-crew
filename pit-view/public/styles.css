@@ -5460,3 +5460,23 @@ tr:focus-within .work-add,
   gap: 4px;
   min-width: 0;
 }
+
+/* the Tickets tab (section 16 of DESIGN.md, The Tickets tab) */
+.tickets-source {
+  margin: 12px 0;
+}
+
+.ticket-main {
+  min-width: 16rem;
+}
+
+.ticket-flags {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ticket-flag {
+  color: var(--amber-fg);
+  font-size: 12px;
+}
