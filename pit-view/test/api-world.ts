@@ -23,6 +23,7 @@ export const startPlain = async ({ allowedHosts = [], runner = fixtureRunner(), 
   await writeFile(join(home, 'public', 'index.html'), '<!doctype html>\n<html><head><title>fixture</title></head><body></body></html>\n')
   await writeFile(join(home, 'public', 'work.html'), '<!doctype html>\n<html><head><title>work fixture</title></head><body></body></html>\n')
   await writeFile(join(home, 'public', 'board.html'), '<!doctype html>\n<html><head><title>board fixture</title></head><body></body></html>\n')
+  await writeFile(join(home, 'public', 'sessions.html'), '<!doctype html>\n<html><head><title>sessions fixture</title></head><body></body></html>\n')
   // files in the config folder, such as tokens.json, written before the server starts, with mode 0600
   for (const [name, text] of Object.entries(files)) await writeFile(join(configDir, name), text, { mode: 0o600 })
   const time = fakeTime()

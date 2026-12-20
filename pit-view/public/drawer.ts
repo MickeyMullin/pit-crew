@@ -30,6 +30,8 @@ import type { ReportPanel } from './reportpanel.ts'
 import { createP3Dialog } from './promptdialog.ts'
 import { getJson, sendRun } from './runapi.ts'
 import { safeHref } from './safeurl.ts'
+import { owningLine, sessionsOfPrRoute } from './sessionline.ts'
+import type { SessionListing } from '../src/sessionlines.ts'
 import { keepFocusClear, trackBarHeight } from './sticky.ts'
 import type { SweepLink } from './sweepview.ts'
 
@@ -118,6 +120,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   let handoffPoll: ReturnType<typeof setTimeout> | undefined
   let handoffBusy = false
   let handoffNote = ''
+  // the PR's owning session, the newest linked to it (section 14 of DESIGN.md, The Sessions tab and session lines); read with the reports
+  let owner: { state: 'loading' } | { state: 'ready', session: SessionListing | null } = { state: 'loading' }
+  let ownerRequest = 0
   // the Closed row the read-only form shows, kept after the row leaves the Closed ranges, and what the cache last held of that PR
   let closed: ClosedRow | null = null
   let held: LastState = { state: 'loading' }
@@ -1511,6 +1516,12 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         }))),
   })
 
+  // the owning session's last line and age, the newest session linked to the PR
+  const ownerPart = (session: SessionListing): Part => {
+    const line = owningLine(session, options.nowMs())
+    return { key: 'owner', sig: `${session.key}\n${line.getAttribute('title') ?? ''}\n${line.textContent ?? ''}`, build: () => section('owner', 'Session', owningLine(session, options.nowMs())) }
+  }
+
   // the PR's handoffs, each opening in the report panel with its note when it was written at an older head, and Write handoff on an open PR
   const handoffsPart = (writable: boolean): Part => {
     const list = handoffs.state === 'ready' ? handoffs.list : null
@@ -1607,6 +1618,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const next = nextPart(model, number)
     if (next !== null) items.push(next)
     if (model.gone !== null) items.push(goneNote(model.gone))
+    if (owner.state === 'ready' && owner.session !== null) items.push(ownerPart(owner.session))
     if (model.closed === null) items.push(startPart(model))
     else items.push(closedPart(model.closed))
     const actions = actionsPart(model)
@@ -1672,6 +1684,18 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     }
   }
 
+  const loadOwner = async (): Promise<void> => {
+    const n = number
+    if (n === null) return
+    ownerRequest += 1
+    const mine = ownerRequest
+    const answer = await getJson<{ sessions?: SessionListing[] }>(sessionsOfPrRoute(n))
+    if (mine !== ownerRequest || n !== number) return
+    // a failed read shows no line rather than a wrong one, and keeps a line already read
+    if (answer.ok && Array.isArray(answer.value?.sessions)) owner = { state: 'ready', session: answer.value.sessions[0] ?? null }
+    render()
+  }
+
   const loadHandoffs = async (): Promise<void> => {
     const n = number
     if (n === null) return
@@ -1706,6 +1730,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const n = number
     if (n === null) return
     void loadHandoffs()
+    void loadOwner()
     reportsRequest += 1
     const mine = reportsRequest
     const answer = await getJson<ReportListing[]>(`/api/prs/${n}/reports`)
@@ -1848,6 +1873,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       reportsRequest += 1
       handoffs = { state: 'loading' }
       handoffsRequest += 1
+      owner = { state: 'loading' }
+      ownerRequest += 1
       clearTimeout(handoffPoll)
       handoffBusy = false
       handoffNote = ''

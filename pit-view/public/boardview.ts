@@ -3,6 +3,7 @@
 import type { Lane } from '../src/board.ts'
 import type { WorkItemView, WorkList } from '../src/work.ts'
 import { h } from './dom.ts'
+import { sessionLine } from './sessionline.ts'
 import { prStateChip, stageChip, unlinkedSection } from './workview.ts'
 
 // the lanes in the order drawn, the same as lanes in src/board.ts, which a test keeps in step (the page cannot import that module's code)
@@ -47,8 +48,8 @@ const verifyPanel = (item: WorkItemView, form: VerifyForm): HTMLElement => {
       h('span', { class: 'work-form-status', role: 'status', 'data-tone': form.error === '' ? null : 'red' }, form.error)))
 }
 
-// one card: the reason it is in its lane, its title linking to its page, its ticket and PR chips, and its one action
-export const boardCard = (item: WorkItemView, verify: VerifyForm | null): HTMLElement =>
+// one card: the reason it is in its lane, its title linking to its page, its ticket and PR chips, its owning session's last line and age, and its one action
+export const boardCard = (item: WorkItemView, verify: VerifyForm | null, nowMs: number): HTMLElement =>
   h('article', { class: 'board-card', 'data-work': item.id, 'data-lane': item.lane, 'aria-labelledby': `board-card-${item.id}` },
     h('p', { class: 'board-why', 'data-reason': '' }, item.reason),
     h('h3', { class: 'board-title', id: `board-card-${item.id}` }, h('a', { href: `/work/${item.id}` }, h('span', { class: 'mono muted' }, `#${item.id}`), ' ', item.title)),
@@ -56,6 +57,7 @@ export const boardCard = (item: WorkItemView, verify: VerifyForm | null): HTMLEl
       stageChip(item.stage, item.stageLabel),
       item.ticketKey === null ? null : h('span', { class: 'chip chip-small tone-blue mono', 'data-ticket': item.ticketKey }, item.ticketStatus === null ? item.ticketKey : `${item.ticketKey} · ${item.ticketStatus}`),
       ...item.prs.map((pr) => h('span', { class: 'work-pr-chip', 'data-pr': pr.number }, h('span', { class: 'mono' }, `#${pr.number}`), ' ', prStateChip(pr.state)))),
+    item.session == null ? null : sessionLine(item.session, nowMs),
     verify !== null && verify.id === item.id && item.action.kind === 'verify'
       ? verifyPanel(item, verify)
       : h('div', { class: 'board-actions' }, actionButton(item)))
@@ -63,9 +65,9 @@ export const boardCard = (item: WorkItemView, verify: VerifyForm | null): HTMLEl
 // what the page keeps between draws: the Verify open on a card, and whether Done has been opened
 export type BoardState = { verify: VerifyForm | null, doneOpen: boolean }
 
-const laneSection = (lane: typeof boardLanes[number], items: readonly WorkItemView[], { verify, doneOpen }: BoardState): HTMLElement => {
+const laneSection = (lane: typeof boardLanes[number], items: readonly WorkItemView[], { verify, doneOpen }: BoardState, nowMs: number): HTMLElement => {
   const heading = [lane.label, ' ', h('span', { class: 'section-count' }, String(items.length))]
-  const body = items.length === 0 ? h('p', { class: 'work-empty muted' }, lane.empty) : h('div', { class: 'board-cards' }, items.map((item) => boardCard(item, verify)))
+  const body = items.length === 0 ? h('p', { class: 'work-empty muted' }, lane.empty) : h('div', { class: 'board-cards' }, items.map((item) => boardCard(item, verify, nowMs)))
   // Done is drawn collapsed: its heading opens it
   if (lane.key === 'done') {
     return h('section', { class: 'board-lane', 'data-lane': lane.key, 'aria-labelledby': 'board-lane-done' },
@@ -75,13 +77,13 @@ const laneSection = (lane: typeof boardLanes[number], items: readonly WorkItemVi
     h('h2', { class: 'work-heading', id: `board-lane-${lane.key}` }, ...heading), body)
 }
 
-// the Board: the note, a lane for each group of stages, and the unlinked PRs
-export const boardPage = (list: WorkList, state: BoardState): HTMLElement[] => {
+// the Board: the note, a lane for each group of stages, and the unlinked PRs; nowMs ages the session lines
+export const boardPage = (list: WorkList, state: BoardState, nowMs: number = Date.now()): HTMLElement[] => {
   const byLane = itemsByLane(list.items)
   const parts: (HTMLElement | null)[] = [
     h('h1', { class: 'work-page-title' }, 'Board'),
     list.note === null ? null : h('p', { class: 'work-note', role: 'status' }, list.note),
-    ...boardLanes.map((lane) => laneSection(lane, byLane.get(lane.key) ?? [], state)),
+    ...boardLanes.map((lane) => laneSection(lane, byLane.get(lane.key) ?? [], state, nowMs)),
     unlinkedSection(list.unlinked),
   ]
   return parts.filter((element): element is HTMLElement => element !== null)

@@ -17,8 +17,10 @@ import { mountThemeToggle } from './theme.ts'
 import { attachPr, checkItem, detachLink, failText, readWorkItem, readWorkList, readWorkTask } from './workapi.ts'
 import { createWorkPopover } from './workform.ts'
 import type { FormMode } from './workform.ts'
+import { copyFromClick, focusedKey, latestReads, refocus } from './sessionline.ts'
+import type { SessionsAnswer } from './sessionsview.ts'
 import { workItemPage, workListPage } from './workview.ts'
-import type { TaskState, WorkFilter } from './workview.ts'
+import type { ItemSessions, TaskState, WorkFilter } from './workview.ts'
 import { refreshReads, routeOf } from './workroute.ts'
 
 const listPollMs = 30_000
@@ -41,6 +43,9 @@ let item: WorkItemDetail | null = null
 let itemError = ''
 let task: TaskState = { state: 'loading' }
 let attachError = ''
+// the item's sessions (GET /api/sessions?work=<id>), read with the item; a read is shown only while no newer one has begun
+let itemSessions: ItemSessions = { state: 'loading' }
+const sessionReads = latestReads()
 // checklist changes, one at a time (public/serial.ts); the item page reads its busy items from here
 const checklist = createChecklistChanges<WorkTask>({
   send: async (itemId, checked) => {
@@ -92,7 +97,10 @@ const draw = (): void => {
     main.replaceChildren(h('p', { class: 'work-crumbs' }, h('a', { href: '/work' }, 'Work'), ` / Work item #${route.id}`), loadState(itemError === '' ? 'Loading the work item…' : itemError))
     return
   }
-  main.replaceChildren(...workItemPage({ item, task, repo: view?.repo ?? '', nowMs: Date.now(), attachError, busyItems }))
+  // a Copy button that had focus has it again after the redraw
+  const focused = focusedKey(main, document.activeElement)
+  main.replaceChildren(...workItemPage({ item, task, repo: view?.repo ?? '', nowMs: Date.now(), attachError, busyItems, sessions: itemSessions }))
+  refocus(main, focused)
 }
 
 const loadList = async (): Promise<void> => {
@@ -116,6 +124,15 @@ const loadItem = async (id: number): Promise<void> => {
   }
 }
 
+const loadSessions = async (id: number): Promise<void> => {
+  const latest = sessionReads.begin()
+  const answer = await getJson<SessionsAnswer>(`/api/sessions?work=${id}`)
+  if (!latest()) return
+  if (answer.ok && Array.isArray(answer.value?.sessions)) itemSessions = { state: 'ok', sessions: answer.value.sessions }
+  // a failed read after a good one keeps what was read
+  else if (itemSessions.state !== 'ok') itemSessions = { state: 'failed', error: answer.ok ? 'the answer was not a list of sessions' : failText(answer) }
+}
+
 const loadTask = async (id: number): Promise<void> => {
   await checklist.read(
     () => readWorkTask(id),
@@ -131,6 +148,7 @@ const reload = async (periodic = false): Promise<void> => {
   await Promise.all([
     reads.includes('list') ? loadList() : Promise.resolve(),
     route.kind === 'item' && reads.includes('item') ? loadItem(route.id) : Promise.resolve(),
+    route.kind === 'item' && reads.includes('item') ? loadSessions(route.id) : Promise.resolve(),
     route.kind === 'item' && reads.includes('task') ? loadTask(route.id) : Promise.resolve(),
   ])
   draw()
@@ -196,6 +214,7 @@ const openForm = (anchor: HTMLElement, number: number, mode: FormMode): void => 
 main.addEventListener('click', (event) => {
   const target = event.target instanceof Element ? event.target : null
   if (target === null) return
+  if (copyFromClick(target, say)) return
   const create = target.closest<HTMLElement>('[data-work-create]')
   if (create !== null) return openForm(create, Number(create.dataset.workCreate), 'create')
   const attach = target.closest<HTMLElement>('[data-work-attach]')

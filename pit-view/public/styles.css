@@ -5399,3 +5399,64 @@ tr:focus-within .work-add,
 .board-done > summary {
   cursor: pointer;
 }
+
+/* session lines and the Sessions tab (section 14 of DESIGN.md, The Sessions tab and session lines) */
+.session-line {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.session-provider {
+  color: var(--muted);
+  font-style: italic;
+  font-weight: 600;
+}
+
+.session-text {
+  overflow-wrap: anywhere;
+}
+
+.session-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.session-main {
+  min-width: 16em;
+}
+
+.session-resume {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-command {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.sessions-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.work-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.work-session {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}

@@ -209,8 +209,8 @@ for (const [range, number] of [['today', 100], ['yesterday', 97]] as const) {
       assert.deepEqual([drawer.number(), root.hidden, drawer.form()], [number, false, 'closed'])
       assert.match(root.textContent, new RegExp(`Agent for #${number}`))
       assert.match(root.textContent, new RegExp(`#${number} is closed, so this drawer is read-only\\.`))
-      // the handoffs are read too, to list them; the read-only form offers no Write handoff
-      assert.deepEqual([...asked].sort(), ['handoffs', 'last', 'reports', 'runs'].map((what) => `GET /api/prs/${number}/${what}`))
+      // the handoffs are read too, to list them, and the PR's sessions for its owning session's line; the read-only form offers no Write handoff
+      assert.deepEqual([...asked].sort(), [...['handoffs', 'last', 'reports', 'runs'].map((what) => `GET /api/prs/${number}/${what}`), `GET /api/sessions?pr=${number}`])
       // the latest run's card, the report and its Open, and the resume command's Copy; nothing that starts, posts, merges, or refreshes
       assert.deepEqual(buttons(root).filter((name) => !/^(Close agent drawer|Open |Copy resume)/.test(name)), [])
       assert.equal(root.querySelector('[data-start-kind]'), null)

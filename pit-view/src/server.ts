@@ -27,6 +27,8 @@ import { readRunnerAvailability, runnersUnread, systemRunnerProbe } from './runn
 import type { RunnerAvailability } from './runners.ts'
 import { sessionFiles } from './sessionfiles.ts'
 import { startSessions } from './sessions.ts'
+import { createSessionLines, filterSessions, listingOf, owningSessionOf, sessionFiltersOf, workItemOf } from './sessionlines.ts'
+import type { ItemLinks } from './sessionlines.ts'
 import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
@@ -78,7 +80,7 @@ import { openWorkStore } from './workstore.ts'
 import type { WorkStore } from './workstore.ts'
 import type { Run, Session, Sweep } from './cache.ts'
 import { createWork, isStage, prFactOfClosed, prFactOfOpen, WorkError } from './work.ts'
-import type { Work, WorkFilters } from './work.ts'
+import type { Work, WorkFilters, WorkItemView } from './work.ts'
 
 export const defaultPort = 4791
 // a named instance's port when PIT_VIEW_PORT is unset; any other name must set it
@@ -239,7 +241,7 @@ const json = (res: ServerResponse, status: number, body: unknown): void => {
 const maxBody = 1024 * 1024
 
 // the pages served at an address of their own rather than as a file: through the proxy without a session, each leads to sign-in as a file page does
-const pageRoutes: readonly string[] = ['workPage', 'workItemPage', 'boardPage', 'prsPage', 'home']
+const pageRoutes: readonly string[] = ['workPage', 'workItemPage', 'boardPage', 'sessionsPage', 'prsPage', 'home']
 
 // JSON bodies only: the content type also makes a cross-origin write need a preflight, which fails
 const readJson = async (req: IncomingMessage): Promise<unknown> => {
@@ -582,6 +584,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       return { defaultBranch: view.defaultBranch, prs: [...view.open.map((row) => ({ number: row.number, headRef: row.pr.headRefName })), ...(view.closed?.result.prs ?? []).map((pr) => ({ number: pr.number, headRef: pr.headRefName }))] }
     },
   })
+  // the last lines of the sessions, read from the end of each one's file when asked, and kept while it is unchanged (section 14 of DESIGN.md, The Sessions tab and session lines)
+  const sessionLines = createSessionLines({ home })
   // the inbox folder, imported at server start and at the start of every refresh cycle; one pass at a time, and a failure is logged and stops nothing
   let inboxPass: Promise<void> | null = null
   const importInboxNow = async (): Promise<void> => {
@@ -1678,7 +1682,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       throw error
     }
   }
-  const listWork = (res: ServerResponse, url: URL): void => {
+  const listWork = async (res: ServerResponse, url: URL): Promise<void> => {
     const stage = url.searchParams.get('stage')
     if (stage !== null && !isStage(stage)) throw new HttpError(400, `stage must be one of done, verify, needsYou, agentsWorking, waitingOnReview, building, blocked, ready, planned`)
     const filters: WorkFilters = {}
@@ -1687,13 +1691,19 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (ticket !== null) filters.ticket = ticket
     const q = url.searchParams.get('q')
     if (q !== null) filters.q = q
-    json(res, 200, requireWork().list(filters))
+    const known = requireWork()
+    const all = await sessionsNow()
+    const list = known.list(filters)
+    json(res, 200, { ...list, items: await withSessions(list.items, all) })
   }
-  const showWork = (res: ServerResponse, raw: string): void => {
+  const showWork = async (res: ServerResponse, raw: string): Promise<void> => {
     const id = workId(raw)
     let found: ReturnType<Work['item']>
     try {
-      found = requireWork().item(id)
+      const known = requireWork()
+      const all = await sessionsNow()
+      found = known.item(id)
+      if (found !== null) found = (await withSessions([found], all))[0] ?? found
     } catch (error) {
       if (error instanceof WorkError) return json(res, error.status, { error: error.message })
       throw error
@@ -1714,6 +1724,28 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const sessionsAnswer = async <T>(read: () => Promise<T>): Promise<T> => {
     if (sessions.problem !== null) throw new HttpError(503, sessions.problem)
     return read()
+  }
+  // the work items as the sessions are linked to them: none while work items are off or unavailable
+  const sessionItems = (): ItemLinks[] => {
+    if (work === null || work.status().state === 'off') return []
+    return work.list().items
+  }
+  // the repository's sessions after a scan when the last is stale, for the work routes' session lines; none when the work store cannot answer
+  const sessionsNow = async () => sessions.problem === null ? (await sessions.list(effective().repo)).sessions : []
+  // work items with their owning session and its last line (section 14 of DESIGN.md, The Sessions tab and session lines)
+  const withSessions = async <T extends WorkItemView>(items: readonly T[], all: Awaited<ReturnType<typeof sessionsNow>>): Promise<T[]> =>
+    Promise.all(items.map(async (item) => ({ ...item, session: await owningSessionOf(all, item, sessionLines) })))
+  const runResume = (runId: number): string | null => cache.getRun(runId)?.resume ?? null
+  // GET /api/sessions: the sessions, each with where it started, its resume command, its work item, and its last line, narrowed by the query's filters
+  const listSessions = async (res: ServerResponse, url: URL): Promise<void> => {
+    const filters = sessionFiltersOf(url.searchParams)
+    if ('error' in filters) throw new HttpError(400, filters.error)
+    const listed = await sessionsAnswer(() => sessions.list(effective().repo))
+    const items = sessionItems()
+    // the filters narrow before any last line is read, so a line is read only for a session answered
+    const shown = new Set(filterSessions(listed.sessions.map((session) => ({ ...session, startedIn: '', resume: null, workItem: workItemOf(session, items), lastLine: null })), filters, items, clock.now()).map((session) => session.key))
+    const listings = await Promise.all(listed.sessions.filter((session) => shown.has(session.key)).map((session) => listingOf(session, { items, lines: sessionLines, runResume })))
+    json(res, 200, { ...listed, sessions: listings })
   }
 
   // every route's handler, registered by the id of its entry in the table (src/api.ts); the types make an entry without a handler, or a handler without an entry, an error
@@ -1759,11 +1791,11 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     notifications: (_req, res) => json(res, 200, { repo: effective().repo, days: notificationDays, lastId: notifications.lastId(), entries: notifications.list(effective().repo) }),
     runNow: (req, res) => runNow(req, res),
     // the effective model registry and slots, read-only, for the Settings page (section 1 of DESIGN.md, Configuration)
-    sessions: async (_req, res) => json(res, 200, await sessionsAnswer(() => sessions.list(effective().repo))),
+    sessions: (_req, res, url) => listSessions(res, url),
     session: async (_req, res, _url, match) => {
       const found = await sessionsAnswer(() => sessions.get(effective().repo, decodedKey(match[1] ?? '')))
       if (found === null) throw new HttpError(404, 'no such session')
-      json(res, 200, found)
+      json(res, 200, await listingOf(found, { items: sessionItems(), lines: sessionLines, runResume }))
     },
     models: async (_req, res) => {
       const hermes = await readHermes()
@@ -1829,6 +1861,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     },
     // the Board, the PR page at its own address, and the home page, which is the PR page until the homePage setting names the Board (section 13 of DESIGN.md, The Board)
     boardPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/board.html', signedIn),
+    sessionsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/sessions.html', signedIn),
     prsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/index.html', signedIn),
     home: (_req, res, _url, _match, { signedIn }) => serveStatic(res, effective().homePage === 'board' ? '/board.html' : '/index.html', signedIn),
     // the Work tab and a work item's page are one page, which reads what to show from its address

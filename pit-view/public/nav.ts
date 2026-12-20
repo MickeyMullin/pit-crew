@@ -12,7 +12,7 @@ export const navTabs: readonly Tab[] = [
   { key: 'work', label: 'Work', path: 'work' },
   { key: 'plans', label: 'Plans', path: null },
   { key: 'tickets', label: 'Tickets', path: null },
-  { key: 'sessions', label: 'Sessions', path: null },
+  { key: 'sessions', label: 'Sessions', path: 'sessions' },
   { key: 'inbox', label: 'Inbox', path: null },
   // the PR page's own address, which shows it whatever the home page at / is
   { key: 'prs', label: 'PRs', path: 'prs' },

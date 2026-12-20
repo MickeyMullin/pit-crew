@@ -44,7 +44,7 @@ const draw = (): void => {
     main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Board'), h('p', { class: 'load-state', role: 'status' }, listError === '' ? 'Loading the work items…' : `The work items could not be read: ${listError}`))
     return
   }
-  main.replaceChildren(...boardPage(list, state))
+  main.replaceChildren(...boardPage(list, state, Date.now()))
 }
 
 const reload = async (): Promise<void> => {

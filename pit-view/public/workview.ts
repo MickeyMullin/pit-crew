@@ -6,6 +6,8 @@ import type { Tone } from './cells.ts'
 import { h, newTab } from './dom.ts'
 import { formatDayClock } from './format.ts'
 import { safeHref } from './safeurl.ts'
+import { lineAge, lineText, providerLabels, resumeCommand, sessionLine } from './sessionline.ts'
+import type { SessionListing } from '../src/sessionlines.ts'
 
 export const stageTones: Readonly<Record<Stage, Tone>> = {
   done: 'green',
@@ -169,13 +171,38 @@ const activityPanel = (task: TaskState, nowMs: number): HTMLElement => {
     task.task.notes.length === 0 ? h('p', { class: 'muted' }, 'No notes on the Dispatch task.') : h('ol', { class: 'work-notes', 'aria-label': 'Dispatch notes, newest first' }, task.task.notes.map((note) => noteLine(note, nowMs))))
 }
 
-export type ItemPageState = { item: WorkItemDetail, task: TaskState, repo: string, nowMs: number, attachError: string, busyItems: ReadonlySet<number> }
+// the item's sessions as GET /api/sessions?work=<id> answers them: reading, read, or why they could not be
+export type ItemSessions = { state: 'loading' } | { state: 'ok', sessions: SessionListing[] } | { state: 'failed', error: string }
+
+export type ItemPageState = { item: WorkItemDetail, task: TaskState, repo: string, nowMs: number, attachError: string, busyItems: ReadonlySet<number>, sessions?: ItemSessions }
+
+// one of the item's sessions: its provider, title, where it started, and age, its last line, and its resume command with Copy
+const sessionEntry = (session: SessionListing, nowMs: number): HTMLElement => {
+  const age = lineAge(null, session.lastAt, nowMs)
+  return h('li', { class: 'work-session', 'data-session': session.key },
+    h('div', {}, h('b', {}, providerLabels[session.provider]), ' ', session.title ?? h('span', { class: 'mono' }, session.sessionId), h('span', { class: 'muted' }, ` · ${session.startedIn}${age === null ? '' : ` · ${age}`}`)),
+    h('div', { class: 'session-text muted', 'data-session-line': session.key }, lineText(session.lastLine)),
+    session.resume === null ? null : resumeCommand(session.resume, `copy:${session.key}`))
+}
+
+// the Sessions panel: the owning session's line, the item's sessions with their resume commands, then the branches, the handoffs, and any linked session the scanners have not found, as their refs
+const sessionsPanel = (item: WorkItemDetail, sessions: ItemSessions | undefined, nowMs: number): HTMLElement => {
+  const listed = sessions?.state === 'ok' ? sessions.sessions : null
+  const refs = item.links.filter((link) => link.kind === 'branch' || link.kind === 'handoff' || (link.kind === 'session' && !(listed ?? []).some((session) => session.key === link.ref)))
+  return panel('sessions', 'Sessions',
+    item.session == null ? null : sessionLine(item.session, nowMs),
+    sessions === undefined ? null
+      : sessions.state === 'loading' ? h('p', { class: 'muted' }, 'Reading the sessions…')
+        : sessions.state === 'failed' ? h('p', { class: 'work-problem' }, `The sessions could not be read: ${sessions.error}`)
+          : sessions.sessions.length === 0 ? h('p', { class: 'muted' }, 'No session is on this item.')
+            : h('ul', { class: 'work-sessions' }, sessions.sessions.map((session) => sessionEntry(session, nowMs))),
+    refs.length === 0 && listed !== null ? null : linkList(refs, sessionLabel, 'No session, branch, or handoff is linked.'))
+}
 
 // one work item's page: the way back, the header, then Goal, Delivery, and Sources beside Sessions and Activity
-export const workItemPage = ({ item, task, repo, nowMs, attachError, busyItems }: ItemPageState): HTMLElement[] => {
+export const workItemPage = ({ item, task, repo, nowMs, attachError, busyItems, sessions }: ItemPageState): HTMLElement[] => {
   const href = task.state === 'ok' ? safeHref(task.task.url) : null
   const sources = item.links.filter((link) => link.kind === 'register' || link.kind === 'ticket')
-  const sessions = item.links.filter((link) => link.kind === 'session' || link.kind === 'branch' || link.kind === 'handoff')
   const parts: (HTMLElement | null)[] = [
     h('p', { class: 'work-crumbs' }, h('a', { href: '/work' }, 'Work'), ` / Work item #${item.id}`),
     h('div', { class: 'work-item-head' },
@@ -190,7 +217,7 @@ export const workItemPage = ({ item, task, repo, nowMs, attachError, busyItems }
         deliveryPanel(item, repo, attachError),
         panel('sources', 'Sources', linkList(sources, sourceLabel, 'No register line or ticket is linked.'))),
       h('div', { class: 'work-column' },
-        panel('sessions', 'Sessions', linkList(sessions, sessionLabel, 'No session, branch, or handoff is linked.')),
+        sessionsPanel(item, sessions, nowMs),
         activityPanel(task, nowMs))),
   ]
   return parts.filter((element): element is HTMLElement => element !== null)

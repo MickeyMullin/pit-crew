@@ -8,6 +8,7 @@ import { explainStage, laneOfStage } from './board.ts'
 import type { CardAction, Lane } from './board.ts'
 import { DispatchError } from './dispatch.ts'
 import type { ChecklistItem, DispatchBlocker, DispatchClient, DispatchNote, DispatchStatus, DispatchTask, Follower } from './dispatch.ts'
+import type { OwningSession } from './sessionlines.ts'
 
 // the stage table, in the order its rules are tried: the first that matches wins
 export const stages = ['done', 'verify', 'needsYou', 'agentsWorking', 'waitingOnReview', 'building', 'blocked', 'ready', 'planned'] as const
@@ -240,6 +241,8 @@ export type WorkItemView = {
   links: LinkView[]
   updatedAt: string | null
   fetchedAt: string | null
+  // the owning session and its last line (src/sessionlines.ts), set by the server on GET /api/work and GET /api/work/{id} from the session scanners; null when no session is on the item, absent where the server does not set it
+  session?: OwningSession | null
 }
 export type WorkItemDetail = WorkItemView & { removedLinks: LinkView[] }
 
