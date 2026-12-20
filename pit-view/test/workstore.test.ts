@@ -9,6 +9,7 @@ import { openCache, schemaVersion as cacheSchemaVersion } from '../src/cache.ts'
 import { cacheFile, stateDir } from '../src/config.ts'
 import { migrationList, openWorkStore, schemaVersion, workStoreFile, WorkStoreError } from '../src/workstore.ts'
 import type { Migration } from '../src/workstore.ts'
+import { openIntake } from '../src/intake.ts'
 import { tempDir } from './helpers.ts'
 
 const at = '2026-03-02T09:00:00.000Z'
@@ -68,7 +69,7 @@ const addedColumns: Record<string, string[]> = {
 // the tables a later version's migration added: version 3's decision log, version 4's usage readings, version 5's session files, and version 6's pr_states
 const addedTables: Record<string, string[]> = {
   decisions: ['id', 'at', 'point', 'subject', 'model', 'mode', 'model_answer', 'model_confidence', 'model_error', 'existing_answer', 'used', 'answer', 'agreed'],
-  // version 8's: the keys a register line answers to besides its own, after a merge
+  // version 9's: the keys a register line answers to besides its own, after a merge
   register_keys: ['source_kind', 'ext_key', 'number', 'created_at'],
   ...laterColumns,
 }
@@ -111,9 +112,9 @@ const addColumn: Migration = { from: 1, to: 2, sql: 'ALTER TABLE register ADD CO
 
 test('a new store is at the current version with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
   const store = openWorkStore({ stateDir: dir })
-  assert.equal(schemaVersion, 8)
+  assert.equal(schemaVersion, 9)
   assert.equal(store.path, join(dir, 'work.sqlite'))
-  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 8)
+  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 9)
   const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
   assert.deepEqual(names, Object.keys(currentColumns).sort())
   for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
@@ -125,12 +126,12 @@ test('a new store is at the current version with exactly the planned tables and 
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
 }))
 
-test('the intake, decision log, usage, session, work-item, handoff, and Inbox migrations take a version 1 store to version 8: every row kept, the new columns empty, and a backup before each step', () => withDir((dir) => {
+test('the intake, decision log, usage, session, work-item, handoff, and Inbox migrations take a version 1 store to version 9: every row kept, the new columns empty, and a backup before each step', () => withDir((dir) => {
   seed(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 8)
+  assert.equal(userVersion(path), 9)
   assert.deepEqual(dump(path), before)
   assert.equal(userVersion(`${path}.pre-v1.bak`), 1)
   assert.equal(userVersion(`${path}.pre-v2.bak`), 2)
@@ -139,6 +140,7 @@ test('the intake, decision log, usage, session, work-item, handoff, and Inbox mi
   assert.equal(userVersion(`${path}.pre-v5.bak`), 5)
   assert.equal(userVersion(`${path}.pre-v6.bak`), 6)
   assert.equal(userVersion(`${path}.pre-v7.bak`), 7)
+  assert.equal(userVersion(`${path}.pre-v8.bak`), 8)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM decisions').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM session_files').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM pr_states').get()?.n)), 0)
@@ -375,9 +377,9 @@ test('migrations that do not step one version at a time are refused', () => with
 test('a store from a later version is refused, naming both versions, and left as it is', () => withDir((dir) => {
   seed(dir)
   const path = workStoreFile(dir)
-  raw(path, (db) => db.exec('PRAGMA user_version = 9'))
+  raw(path, (db) => db.exec(`PRAGMA user_version = ${schemaVersion + 1}`))
   const before = workFiles(dir)
-  assert.throws(() => openWorkStore({ stateDir: dir }), (error: Error) => error instanceof WorkStoreError && /version 9\b/.test(error.message) && new RegExp(`version ${schemaVersion}\\b`).test(error.message))
+  assert.throws(() => openWorkStore({ stateDir: dir }), (error: Error) => error instanceof WorkStoreError && new RegExp(`version ${schemaVersion + 1}\\b`).test(error.message) && new RegExp(`version ${schemaVersion}\\b`).test(error.message))
   assert.deepEqual(workFiles(dir), before)
 }))
 
@@ -397,4 +399,20 @@ test('another database with tables and no version, such as a cache, is refused a
   const before = workFiles(dir)
   assert.throws(() => openWorkStore({ stateDir: dir }), WorkStoreError)
   assert.deepEqual(workFiles(dir), before)
+}))
+
+test('a store already at version 8, as the first Inbox build left it, gains register_keys at version 9 and keeps its merged lines', () => withDir((dir) => {
+  seed(dir)
+  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 7) }).close()
+  const path = workStoreFile(dir)
+  assert.equal(userVersion(path), 8)
+  raw(path, (db) => db.exec("UPDATE register SET merged_into = 1 WHERE number = (SELECT MIN(number) FROM register)"))
+  const store = openWorkStore({ stateDir: dir })
+  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 9)
+  assert.deepEqual(store.db.prepare('PRAGMA table_info(register_keys)').all().map((column) => String(column.name)), ['source_kind', 'ext_key', 'number', 'created_at'])
+  assert.equal(Number(store.db.prepare('SELECT COUNT(*) AS n FROM register WHERE merged_into = 1').get()?.n), 1)
+  // the intake's queries prepare against it
+  assert.doesNotThrow(() => openIntake({ db: store.db, clock: { now: () => 0 } }).importBatch({ schema: 'pit-view/intake@1', source: { kind: 'meeting', id: 'invented-upgrade' }, items: [{ key: 'invented-upgrade/1', text: 'Invented' }] }, 'page'))
+  store.close()
+  assert.equal(userVersion(`${path}.pre-v8.bak`), 8)
 }))

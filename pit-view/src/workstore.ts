@@ -51,8 +51,10 @@ export const migrationList: readonly Migration[] = [
       'CREATE INDEX handoffs_pr ON handoffs (repo, pr_number, id)',
     ].join('; '),
   },
-  // version 8 (the Inbox, section 16 of DESIGN.md, The Inbox and promotion): the line a register line was merged into, when the Inbox merged a renamed copy into the older line, and the keys a line answers to besides its own, so a batch that still sends the older line's former key updates that line rather than making a new one
-  { from: 7, to: 8, sql: 'ALTER TABLE register ADD COLUMN merged_into INTEGER; CREATE TABLE register_keys (source_kind TEXT NOT NULL, ext_key TEXT NOT NULL, number INTEGER NOT NULL, created_at TEXT, PRIMARY KEY (source_kind, ext_key)); CREATE INDEX register_keys_number ON register_keys (number)' },
+  // version 8 (the Inbox, section 16 of DESIGN.md, The Inbox and promotion): the line a register line was merged into, when the Inbox merged a renamed copy into the older line
+  { from: 7, to: 8, sql: 'ALTER TABLE register ADD COLUMN merged_into INTEGER' },
+  // version 9 (the Inbox, section 16 of DESIGN.md, The Inbox and promotion): the keys a line answers to besides its own after a merge, so a batch that still sends the older line's former key updates that line rather than making a new one
+  { from: 8, to: 9, sql: 'CREATE TABLE register_keys (source_kind TEXT NOT NULL, ext_key TEXT NOT NULL, number INTEGER NOT NULL, created_at TEXT, PRIMARY KEY (source_kind, ext_key)); CREATE INDEX register_keys_number ON register_keys (number)' },
 ]
 
 export const schemaVersion = 1 + migrationList.length
