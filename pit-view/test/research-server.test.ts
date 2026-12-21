@@ -164,7 +164,7 @@ test('a batch that would add a line or give another verdict is refused whole, a 
   }
 })
 
-test('the lines a run takes come from GET /api/research/lines, the unresearched first; a run stopped before its result still has the verdicts its batch.json held posted, and those lines go to the back', async () => {
+test('the lines a run takes come from GET /api/research/lines, the unresearched first; a run stopped before its result, or while writing it, still has the verdicts its batch.json held posted, and those lines go to the back', async () => {
   const { server, launch, cleanup } = await start()
   try {
     assert.equal((await ask(server.port, 'POST', '/api/intake/batches', page(server), JSON.stringify(meeting))).status, 201)
@@ -185,6 +185,17 @@ test('the lines a run takes come from GET /api/research/lines, the unresearched 
     assert.deepEqual(lines.filter((line) => line.verdict !== null).map((line) => [line.number, line.verdict]), [[2, verdicts[2]![0]], [3, verdicts[3]![0]]])
     // the lines just researched go to the back
     assert.deepEqual(await queue(), [4, 1, 3, 2])
+
+    // a run stopped while it wrote result.json, which is cut short, still has its batch posted
+    const second = body<ResearchRun>(await ask(server.port, 'POST', '/api/research/runs', page(server)))
+    const cut = launch.children[1]!
+    await writeFile(join(cut.runDir, 'batch.json'), JSON.stringify(researchBatch([1, 3])))
+    await cut.result(JSON.stringify(resultOf({ researched: 2 })).slice(0, 40))
+    cut.exit(null, 'SIGTERM')
+    const stopped = await server.research!.settled(second.id)
+    assert.deepEqual([stopped.status, stopped.verdicts], ['failed', 2])
+    assert.match(stopped.note ?? '', new RegExp(`^badResult: .*; the 2 verdicts its batch\\.json held were posted as batch ${String(stopped.batch)}$`))
+    assert.deepEqual((await register(server)).filter((line) => line.verdict !== null).map((line) => line.number), [1, 2, 3])
   } finally {
     await cleanup()
   }

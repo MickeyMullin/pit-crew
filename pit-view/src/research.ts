@@ -432,7 +432,7 @@ export const createResearch = (deps: ResearchDeps): Research => {
   const failed = (note: string, result: ResearchResult | null = null): ResearchEnd =>
     ({ status: 'failed', researched: result?.researched ?? null, left: result?.left ?? null, batch: null, verdicts: null, summary: result?.summary ?? null, note })
 
-  // a run that ended with no result.json: the batch.json it rewrites after each line holds the verdicts it finished, which are posted, under the same checks, while the run still reads as failed
+  // a run that ended with no result.json, or one that cannot be read: the batch.json it rewrites after each line holds the verdicts it finished, which are posted, under the same checks, while the run still reads as failed
   const partial = async (dir: string, why: string): Promise<ResearchEnd> => {
     const read = await deps.readOwn(join(dir, 'batch.json'))
     if (read.kind === 'absent') return failed(why)
@@ -453,7 +453,7 @@ export const createResearch = (deps: ResearchDeps): Research => {
         deps.log(`research: attaching lines after batch ${posted.batch}: ${messageOf(error)}`)
       }
       const verdicts = (body as { items: unknown[] }).items.length
-      return { status: 'failed', researched: verdicts, left: null, batch: posted.batch, verdicts, summary: null, note: `${why}; the ${verdicts} verdict${verdicts === 1 ? '' : 's'} its batch.json held were posted as batch ${posted.batch}` }
+      return { status: 'failed', researched: verdicts, left: null, batch: posted.batch, verdicts, summary: null, note: `${why}; the ${verdicts} verdict${verdicts === 1 ? '' : 's'} its batch.json held ${verdicts === 1 ? 'was' : 'were'} posted as batch ${posted.batch}` }
     } catch (error) {
       if (error instanceof IntakeError) return failed(`${why}; its batch.json was not posted: ${error.message}`)
       throw error
@@ -465,10 +465,11 @@ export const createResearch = (deps: ResearchDeps): Research => {
     const dir = expandHome(run.dir ?? '', deps.home)
     const how = exit === null ? 'it was found again after a restart' : exit.error !== null ? exit.error : exit.code === null ? `signal ${exit.signal ?? 'unknown'}` : `exit ${exit.code}`
     const read = await deps.readOwn(join(dir, 'result.json'))
-    if (read.kind === 'unsafe') return end(run.id, failed('badResult: result.json is not a plain file of its own'))
+    // a result that cannot be trusted or read, cut short by a stop or a crash while it was written, says nothing about the batch, which is checked on its own and posted when it passes, as when there is no result
+    if (read.kind === 'unsafe') return end(run.id, await partial(dir, 'badResult: result.json is not a plain file of its own'))
     if (read.kind === 'absent') return end(run.id, await partial(dir, timedOut ? `timedOut: it ran past ${Math.round(timeoutMs / minute)} minutes and was stopped, with no result.json` : `noResult: it ended (${how}) without writing result.json`))
     const parsed = parseResearchResult(read.text)
-    if (!parsed.ok) return end(run.id, failed(`badResult: ${parsed.error}`))
+    if (!parsed.ok) return end(run.id, await partial(dir, `badResult: ${parsed.error}`))
     const result = parsed.value
     if (result.status === 'failed') return end(run.id, failed(result.error ?? 'failed', result))
     if (result.batch === null) return end(run.id, { status: 'done', researched: result.researched, left: result.left, batch: null, verdicts: 0, summary: result.summary, note: null })
