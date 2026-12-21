@@ -156,17 +156,14 @@ const readTable = (csv: string, where: string, what: string): Table => {
   return { column, rows: rows.flatMap((cells, index) => index <= headerAt || blank(cells) ? [] : [{ at: index + 1, cells }]) }
 }
 
-// each row's key within its sheet, unique: a row keeps the slug of its text when no earlier row holds it, and a second row of the same text takes the next -2, -3, and so on that no row's own slug is, so a row named Foo 2 keeps foo-2 beside two rows named Foo
+// each row's key within its sheet, unique and stable: a row's key is the slug of its text, and the second and later rows of the same text add ~2, ~3, and so on in their order. A slug is only letters, digits, and hyphens, so a generated key can never be another row's own slug: adding a row named Foo 2 (foo-2) beside two rows named Foo leaves their keys foo and foo~2 as they were
 export const uniqueSlugs = (texts: readonly string[]): string[] => {
-  const slugs = texts.map(slugOf)
-  const own = new Set(slugs)
-  const taken = new Set<string>()
-  return slugs.map((slug) => {
-    let key = slug
-    // a generated key is never another row's own slug, so that row keeps it whatever its place
-    for (let n = 2; taken.has(key) || (key !== slug && own.has(key)); n += 1) key = `${slug}-${n}`
-    taken.add(key)
-    return key
+  const seen = new Map<string, number>()
+  return texts.map((text) => {
+    const slug = slugOf(text)
+    const count = (seen.get(slug) ?? 0) + 1
+    seen.set(slug, count)
+    return count === 1 ? slug : `${slug}~${count}`
   })
 }
 

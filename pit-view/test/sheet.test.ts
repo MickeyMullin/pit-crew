@@ -50,7 +50,7 @@ test('the batch carries the mapped fields of every row with text, in the sheet\'
     { key: 'invented-sow/invented-depot-labels-phase-2', text: 'Invented "depot" labels, phase 2', group: 'A', detail: 'Labels print, with the yard code', weeks: '2-3', status: 'In Progress', evidence: 'PLN-21 open; see https://github.com/example/orbit/pull/46', tickets: ['PLN-21'], prs: [46] },
     { key: 'invented-sow/invented-driver-handoff', text: 'Invented driver handoff', group: 'B', detail: 'Handoff note sent', weeks: '4', status: 'No ticket', evidence: 'Waiting on the vendor.\n\nNothing filed yet', tickets: [], prs: [] },
     // the same name twice is told apart by its order; every key leads with the sheet's source id, so two sheets never share a line
-    { key: 'invented-sow/invented-route-planner-2', text: 'Invented route planner', group: 'B', detail: 'The same name in the other track', weeks: '6', status: 'To Do', evidence: null, tickets: [], prs: [] },
+    { key: 'invented-sow/invented-route-planner~2', text: 'Invented route planner', group: 'B', detail: 'The same name in the other track', weeks: '6', status: 'To Do', evidence: null, tickets: [], prs: [] },
   ])
   // what the intake would store: the batch passes its own check
   assert.equal(parseBatch(JSON.parse(JSON.stringify(batch))).items.length, 4)
@@ -68,14 +68,17 @@ test('only the mapped columns are sent, a header is matched trimmed and in any c
   assert.throws(() => sheetBatch('\n,\n', settings), /no header row/)
 })
 
-test('every key is unique: a second row of one name takes the next suffix that is no other row\'s own slug, wherever that row stands', () => {
-  assert.deepEqual(uniqueSlugs(['Foo', 'Foo', 'Foo 2']), ['foo', 'foo-3', 'foo-2'])
-  assert.deepEqual(uniqueSlugs(['Foo 2', 'Foo', 'Foo', 'Foo']), ['foo-2', 'foo', 'foo-3', 'foo-4'])
-  assert.deepEqual(uniqueSlugs(['Foo', 'foo!', 'Foo-2', 'Foo 3', 'FOO']), ['foo', 'foo-4', 'foo-2', 'foo-3', 'foo-5'])
-  // the batch itself passes the intake's check for repeated keys
-  const { batch } = sheetBatch('Deliverable\nFoo\nFoo\nFoo 2\n', { sourceId: 'invented', columns: { text: 'Deliverable' } })
-  assert.deepEqual(batch.items.map((item) => item.key), ['invented/foo', 'invented/foo-3', 'invented/foo-2'])
-  assert.equal(parseBatch(JSON.parse(JSON.stringify(batch))).items.length, 3)
+test('every key is unique and stays put: a repeated name adds ~2, ~3 in order, which no row\'s own slug can be, so a new row never takes or shifts another\'s key', () => {
+  assert.deepEqual(uniqueSlugs(['Foo', 'Foo', 'Foo 2']), ['foo', 'foo~2', 'foo-2'])
+  assert.deepEqual(uniqueSlugs(['Foo 2', 'Foo', 'Foo', 'Foo']), ['foo-2', 'foo', 'foo~2', 'foo~3'])
+  assert.deepEqual(uniqueSlugs(['Foo', 'foo!', 'Foo~2', 'FOO']), ['foo', 'foo~2', 'foo-2', 'foo~3'])
+  // two rows named Foo, then the sheet gains a row named Foo 2: the second Foo keeps its key, and the new row has its own
+  const before = sheetBatch('Deliverable\nFoo\nFoo\n', { sourceId: 'invented', columns: { text: 'Deliverable' } }).batch.items.map((item) => item.key)
+  const after = sheetBatch('Deliverable\nFoo\nFoo\nFoo 2\n', { sourceId: 'invented', columns: { text: 'Deliverable' } }).batch
+  assert.deepEqual(before, ['invented/foo', 'invented/foo~2'])
+  assert.deepEqual(after.items.map((item) => item.key), ['invented/foo', 'invented/foo~2', 'invented/foo-2'])
+  // and the batch passes the intake's check for repeated keys
+  assert.equal(parseBatch(JSON.parse(JSON.stringify(after))).items.length, 3)
 })
 
 // the plan tab as a spreadsheet downloads it: a deliverable over two weeks, one written with other punctuation, one with no detail, and detail across lines
@@ -95,7 +98,7 @@ test('the plan tab\'s detail and full acceptance text become the detail of the s
   // both rows named Invented route planner take it, the second track's included
   const planned = 'Deliverable Detail\n• Load the stops\n• Order them by window\n\nAcceptance Criteria\n• Plans load in under a second\n\nDeliverable Detail\n• Tune the order'
   assert.equal(detail.get('invented-sow/invented-route-planner'), planned)
-  assert.equal(detail.get('invented-sow/invented-route-planner-2'), planned)
+  assert.equal(detail.get('invented-sow/invented-route-planner~2'), planned)
   // a name written with other punctuation or case is the same name: both slugs are invented-depot-labels-phase-2
   assert.equal(detail.get('invented-sow/invented-depot-labels-phase-2'), 'Deliverable Detail\n• Print labels\n\nAcceptance Criteria\n• Labels scan')
   // a plan row with no text in its detail columns gives nothing, so the row keeps its own

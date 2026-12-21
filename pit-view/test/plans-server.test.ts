@@ -73,7 +73,7 @@ test('a sheet posted by pnpm intake:sheet carries the mapped fields and the keys
       [1, 'invented-sow/invented-route-planner', 'Invented route planner', 'A', '1', ['PLN-11', 'PLN-12'], [45]],
       [2, 'invented-sow/invented-depot-labels-phase-2', 'Invented "depot" labels, phase 2', 'A', '2-3', ['PLN-21'], [46]],
       [3, 'invented-sow/invented-driver-handoff', 'Invented driver handoff', 'B', '4', [], []],
-      [4, 'invented-sow/invented-route-planner-2', 'Invented route planner', 'B', '6', [], []],
+      [4, 'invented-sow/invented-route-planner~2', 'Invented route planner', 'B', '6', [], []],
     ])
     assert.equal(lines[0]?.detail, 'Plans load in under a second;\nevery stop has a time window')
     assert.deepEqual([lines[2]?.status, lines[2]?.evidence], ['No ticket', 'Waiting on the vendor.\n\nNothing filed yet'])
@@ -185,11 +185,31 @@ test('two sheets that name the same deliverable are two documents: the second ne
     const lines = body<{ lines: RegisterLine[] }>(await ask(server.port, 'GET', '/api/register?source=sow')).lines
     assert.deepEqual(lines.filter((line) => line.text === 'Invented route planner').map((line) => [line.number, line.key, line.group, line.status]), [
       [1, 'invented-sow/invented-route-planner', 'A', 'Complete'],
-      [4, 'invented-sow/invented-route-planner-2', 'B', 'To Do'],
+      [4, 'invented-sow/invented-route-planner~2', 'B', 'To Do'],
       [5, 'invented-other-sow/invented-route-planner', 'C', 'Blocked by the vendor'],
     ])
     const docs = body<PlansAnswer>(await ask(server.port, 'GET', '/api/plans')).documents
     assert.deepEqual(docs.map((doc) => [doc.sourceId, doc.rows.map((row) => row.number)]), [['invented-other-sow', [5]], ['invented-sow', [1, 2, 3, 4]]])
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a row named Foo 2 added beside two rows named Foo becomes a new line, and the two Foo lines keep their numbers, content, and links', async () => {
+  const { server, cleanup } = await startPlain({ config: { sheet }, files: { 'tokens.json': tokensFile } })
+  try {
+    const settings = { sourceId: 'invented-sow', columns: { text: 'Deliverable', status: 'Status' } }
+    const send = async (csv: string): Promise<{ numbers: Record<string, number>, added: number[], updated: number[] }> => {
+      const answer = await ask(server.port, 'POST', '/api/intake/batches', { Authorization: `Bearer ${writeToken}` }, JSON.stringify(sheetBatch(csv, settings).batch))
+      assert.ok(answer.status === 201, answer.body)
+      return body(answer)
+    }
+    const first = await send('Deliverable,Status\nFoo,first\nFoo,second\n')
+    assert.deepEqual(first.numbers, { 'invented-sow/foo': 1, 'invented-sow/foo~2': 2 })
+    const second = await send('Deliverable,Status\nFoo,first\nFoo,second\nFoo 2,new\n')
+    assert.deepEqual([second.numbers, second.added, second.updated], [{ 'invented-sow/foo': 1, 'invented-sow/foo~2': 2, 'invented-sow/foo-2': 3 }, [3], [1, 2]])
+    const lines = body<{ lines: RegisterLine[] }>(await ask(server.port, 'GET', '/api/register?source=sow')).lines
+    assert.deepEqual(lines.map((line) => [line.number, line.text, line.status]), [[1, 'Foo', 'first'], [2, 'Foo', 'second'], [3, 'Foo 2', 'new']])
   } finally {
     await cleanup()
   }
