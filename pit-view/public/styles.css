@@ -5542,3 +5542,36 @@ tr:focus-within .work-add,
   color: var(--amber-fg);
   font-size: 12px;
 }
+
+/* the Plans tab (section 16 of DESIGN.md, The Plans tab) */
+.plans-doc-line {
+  margin: 0 0 8px;
+}
+
+.plans-groups {
+  margin: 0 0 12px;
+}
+
+.plans-text {
+  min-width: 16rem;
+}
+
+.plans-detail,
+.plans-stated-evidence {
+  margin-top: 4px;
+  font-size: 12px;
+  white-space: pre-line;
+}
+
+.plans-stated {
+  min-width: 12rem;
+}
+
+.plans-item + .plans-item,
+.plans-source + .plans-source {
+  margin-top: 4px;
+}
+
+.plans-row-uncovered > td:first-child {
+  box-shadow: inset 3px 0 0 var(--amber-edge);
+}

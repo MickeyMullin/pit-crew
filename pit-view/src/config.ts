@@ -157,6 +157,8 @@ export type Config = {
   work?: WorkSettings
   // what the address / shows (section 13 of DESIGN.md, The Board): the PR page, or the Board. Absent means prs, so the PR page stays the home page until the owner changes it
   homePage?: HomePage
+  // the statement of work's column mapping (section 16 of DESIGN.md, The statement of work), which pnpm intake:sheet reads and the Plans tab takes its own group from; absent means no sheet is set up
+  sheet?: SheetSettings
   // the Dispatch board's address, with no trailing slash: the release notes page links each task
   // to its page there, and pnpm release:entry reads the board from it. Absent means no links
   dispatchUrl?: string
@@ -168,6 +170,10 @@ export type HomePage = typeof homePages[number]
 // where work items come from: Dispatch's base URL, http or https with no credentials, query, or fragment, and the project's name as Dispatch stores it
 // client: the Dispatch client code every task Pit View makes in the project is filed under (Promote and Create work item); absent means none is sent
 export type WorkSettings = { dispatchUrl: string, project: string, client?: string }
+
+// which column of the statement of work's sheet holds what (section 16 of DESIGN.md, The statement of work): text is required; refs are the columns whose free text holds ticket keys and PR numbers. sourceId names the sheet as a source, so every import of it is one source document; ownGroup is the group the Plans tab opens on
+export type SheetColumns = { text: string, group?: string, detail?: string, weeks?: string, status?: string, evidence?: string, refs?: string[] }
+export type SheetSettings = { sourceId: string, title?: string, url?: string, columns: SheetColumns, ownGroup?: string, ticketPattern?: string }
 
 // the confidence a decision model's answer must reach to be used, and whether the model only shadows the existing check; each absent key means its default
 export type DecisionConfig = { confidence?: number, shadow?: boolean }
@@ -323,7 +329,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'sheet',
 ] as const
 
 // the decision setting: an object of confidence, a number above 0 and at most 1, and shadow, true or false, either left out for its default
@@ -396,6 +402,63 @@ const toWork = (value: unknown): WorkSettings => {
   if ([...client].length > workClientMax) fail(`work.client must be at most ${workClientMax} characters`)
   if (/[\u0000-\u001f\u007f]/.test(client)) fail('work.client must be plain text, with no control characters')
   return client === '' ? { dispatchUrl, project } : { dispatchUrl, project, client }
+}
+
+// a line of plain text of at most max characters, or the reason it is not
+const plainSetting = (value: unknown, where: string, max = 200): string => {
+  if (typeof value !== 'string') return fail(`${where} must be a string`)
+  const text = value.trim()
+  if (text === '') fail(`${where} must not be empty`)
+  if ([...text].length > max) fail(`${where} must be at most ${max} characters`)
+  if (/[\u0000-\u001f\u007f]/.test(text)) fail(`${where} must be plain text, with no control characters`)
+  return text
+}
+
+const sheetColumnKeys = ['text', 'group', 'detail', 'weeks', 'status', 'evidence', 'refs'] as const
+
+// the sheet key: the column mapping is checked here, and the columns against a file's header when pnpm intake:sheet reads one
+const toSheet = (value: unknown): SheetSettings => {
+  const where = 'config.sheet'
+  if (!isObject(value)) return fail(`${where} must be an object such as { "sourceId": "statement-of-work", "columns": { "text": "Deliverable" } }`)
+  onlyKeys(value, ['sourceId', 'title', 'url', 'columns', 'ownGroup', 'ticketPattern'], where)
+  if (!isObject(value.columns)) return fail(`${where}.columns must be an object naming the sheet's columns, with text at least`)
+  const raw = value.columns
+  onlyKeys(raw, sheetColumnKeys, `${where}.columns`)
+  const columns: SheetColumns = { text: plainSetting(raw.text, `${where}.columns.text`) }
+  for (const field of ['group', 'detail', 'weeks', 'status', 'evidence'] as const) {
+    if (raw[field] !== undefined) columns[field] = plainSetting(raw[field], `${where}.columns.${field}`)
+  }
+  if (raw.refs !== undefined) {
+    // one column or several
+    const refs = typeof raw.refs === 'string' ? [raw.refs] : Array.isArray(raw.refs) ? raw.refs : fail(`${where}.columns.refs must be a column name or a list of them`)
+    columns.refs = refs.map((name, index) => plainSetting(name, `${where}.columns.refs[${index}]`))
+  }
+  const sheet: SheetSettings = { sourceId: value.sourceId === undefined ? 'statement-of-work' : plainSetting(value.sourceId, `${where}.sourceId`), columns }
+  if (value.title !== undefined) sheet.title = plainSetting(value.title, `${where}.title`)
+  if (value.url !== undefined) {
+    const url = plainSetting(value.url, `${where}.url`, 2000)
+    let parsed: URL | null = null
+    try {
+      parsed = new URL(url)
+    } catch {
+      parsed = null
+    }
+    if (parsed === null || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) fail(`${where}.url must be an http or https address`)
+    sheet.url = url
+  }
+  if (value.ownGroup !== undefined) sheet.ownGroup = plainSetting(value.ownGroup, `${where}.ownGroup`)
+  if (value.ticketPattern !== undefined) {
+    const pattern = plainSetting(value.ticketPattern, `${where}.ticketPattern`, 500)
+    let matchesEmpty = false
+    try {
+      matchesEmpty = new RegExp(pattern, 'u').test('')
+    } catch (error) {
+      fail(`${where}.ticketPattern is not a regular expression: ${(error as Error).message}`)
+    }
+    if (matchesEmpty) fail(`${where}.ticketPattern must not match empty text`)
+    sheet.ticketPattern = pattern
+  }
+  return sheet
 }
 
 // a reviewer may run from a minute to four hours, and the conductor wakes every 5 seconds to every 10 minutes
@@ -631,6 +694,7 @@ export const validateConfig = (input: unknown): Config => {
   if (input.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = toResumeLimit(input.resumeSessionLimitMb)
   if (input.work !== undefined) config.work = toWork(input.work)
   if (input.homePage !== undefined) config.homePage = oneOf(input, 'homePage', homePages, 'config')
+  if (input.sheet !== undefined) config.sheet = toSheet(input.sheet)
   if (input.reviewerTimeoutMinutes !== undefined) config.reviewerTimeoutMinutes = wholeIn(input.reviewerTimeoutMinutes, reviewerTimeoutRange, `config.reviewerTimeoutMinutes must be a whole number of minutes from ${reviewerTimeoutRange.min} to ${reviewerTimeoutRange.max}`)
   if (input.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = wholeIn(input.conductorWakeSeconds, conductorWakeRange, `config.conductorWakeSeconds must be a whole number of seconds from ${conductorWakeRange.min} to ${conductorWakeRange.max}`)
   const dispatchUrl = input.dispatchUrl === undefined ? undefined : toDispatchUrl(input.dispatchUrl)

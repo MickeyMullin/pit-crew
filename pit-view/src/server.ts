@@ -76,6 +76,7 @@ import { triageHandlers } from './triageroutes.ts'
 import { createJiraReader, jiraFilePath, readJiraFile } from './jira.ts'
 import type { JiraFetch, JiraReader } from './jira.ts'
 import { ticketHandlers } from './ticketroutes.ts'
+import { planHandlers } from './planroutes.ts'
 import { openHandoffStore, readPlainFile } from './handoffs.ts'
 import type { HandoffStore } from './handoffs.ts'
 import { handoffHandlers } from './handoffroutes.ts'
@@ -1899,6 +1900,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     sessionsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/sessions.html', signedIn),
     inboxPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/inbox.html', signedIn),
     ticketsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/tickets.html', signedIn),
+    plansPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/plans.html', signedIn),
     prsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/index.html', signedIn),
     home: (_req, res, _url, _match, { signedIn }) => serveStatic(res, effective().homePage === 'board' ? '/board.html' : '/index.html', signedIn),
     // the Work tab and a work item's page are one page, which reads what to show from its address
@@ -1925,6 +1927,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       },
       json,
     }),
+    ...planHandlers({ intake: () => intake, db: () => workStore?.db ?? null, work: () => work, ownGroup: () => effective().sheet?.ownGroup ?? null, json }),
     ...handoffHandlers({
       store: () => handoffs,
       writer: handoffWriter,

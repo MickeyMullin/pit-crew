@@ -1,0 +1,111 @@
+// test/intake-sheet.test.ts
+// pnpm intake:sheet's own rules (section 16 of DESIGN.md, The statement of work): its usage, a config with no sheet key or a bad one, --dry-run printing the batch and sending nothing, a refusal shown in the server's words, a server out of reach, the post's address and token, and the sheet key checked on a read and carried over by a Settings save. Every path, key, and token is invented, and no server is started: the post is a fake
+import assert from 'node:assert/strict'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { ConfigError, defaultConfig, validateConfig } from '../src/config.ts'
+import type { Config } from '../src/config.ts'
+import { intakeSheet } from '../src/intake-sheet.ts'
+import type { SheetPost } from '../src/intake-sheet.ts'
+import { toConfig, toForm } from '../public/settings-form.ts'
+import { tempDir } from './helpers.ts'
+import { sheetCsv } from './sheet-world.ts'
+
+const sheet = { sourceId: 'invented-sow', columns: { text: 'Deliverable', group: 'Track', evidence: 'Evidence', refs: 'Evidence' }, ownGroup: 'A' }
+
+// a home with a dev instance's config.json, holding the sheet key when given, and the invented sheet beside it
+const homeWith = async (extra: Record<string, unknown>): Promise<{ home: string, file: string, cleanup: () => Promise<void> }> => {
+  const { dir: home, cleanup } = await tempDir()
+  await mkdir(join(home, '.config', 'pit-view-dev'), { recursive: true })
+  await writeFile(join(home, '.config', 'pit-view-dev', 'config.json'), JSON.stringify({ repo: 'octo-example/orbit', viewer: 'vera-quill', ...extra }))
+  const file = join(home, 'invented.csv')
+  await writeFile(file, sheetCsv)
+  return { home, file, cleanup }
+}
+
+const run = async (home: string, argv: string[], env: Record<string, string>, post: SheetPost): Promise<{ code: number, out: string, err: string }> => {
+  let out = ''
+  let err = ''
+  const code = await intakeSheet({ argv, home, env: { PIT_VIEW_INSTANCE: 'dev', ...env }, out: (text) => { out += text }, err: (text) => { err += text }, post })
+  return { code, out, err }
+}
+
+const noPost: SheetPost = () => Promise.reject(new Error('no request was expected'))
+
+test('bad usage and a config with no sheet key exit 2 and send nothing', async () => {
+  const { home, file, cleanup } = await homeWith({})
+  try {
+    assert.deepEqual(await run(home, [], {}, noPost), { code: 2, out: '', err: 'usage: pnpm intake:sheet <file.csv> [--dry-run]\n' })
+    assert.equal((await run(home, [file, '--force'], {}, noPost)).code, 2)
+    const missing = await run(home, [file], {}, noPost)
+    assert.equal(missing.code, 2)
+    assert.match(missing.err, /^intake-sheet: ~\/\.config\/pit-view-dev\/config\.json has no sheet key, which says which column holds what; add one such as\n {2}"sheet": \{ "sourceId"/)
+    assert.equal((await run(home, [join(home, 'absent.csv')], {}, noPost)).code, 2)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('--dry-run prints the batch and what was found, and sends nothing; a column the sheet lacks is named', async () => {
+  const { home, file, cleanup } = await homeWith({ sheet })
+  try {
+    const dry = await run(home, [file, '--dry-run'], { PIT_VIEW_TOKEN: 'pv_invented' }, noPost)
+    assert.equal(dry.code, 0, dry.err)
+    const batch = JSON.parse(dry.out) as { source: unknown, items: { key: string, tickets: string[], prs: number[] }[] }
+    assert.deepEqual(batch.source, { kind: 'sow', id: 'invented-sow' })
+    assert.deepEqual(batch.items.map((item) => [item.key, item.tickets, item.prs]), [['invented-route-planner', ['PLN-11', 'PLN-12'], [45]], ['invented-depot-labels-phase-2', ['PLN-21'], [46]], ['invented-driver-handoff', [], []], ['invented-route-planner-2', [], []]])
+    assert.equal(dry.err, 'intake-sheet: 4 rows read, 1 row with no text left out (row 6 of the file); 3 ticket keys found, 2 rows naming none; nothing was sent (--dry-run)\n')
+    await writeFile(file, 'Name,Track\nx,A\n')
+    const lacking = await run(home, [file], { PIT_VIEW_TOKEN: 'pv_invented' }, noPost)
+    assert.equal(lacking.code, 1)
+    assert.match(lacking.err, /sheet\.columns\.text names the column "Deliverable", which the header does not have; it has "Name", "Track"/)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('the batch is posted to the instance\'s own port with the token, and a refusal or a server out of reach exits 1 with why', async () => {
+  const { home, file, cleanup } = await homeWith({ sheet })
+  try {
+    const calls: { url: string, headers: Record<string, string>, body: string }[] = []
+    const refuse: SheetPost = async (url, init) => {
+      calls.push({ url, headers: init.headers, body: init.body })
+      return { status: 400, text: async () => JSON.stringify({ error: 'items[0] has a field this schema does not know: "x"' }) }
+    }
+    const refused = await run(home, [file], { PIT_VIEW_TOKEN: 'pv_invented-token' }, refuse)
+    assert.equal(refused.code, 1)
+    assert.equal(refused.err, 'intake-sheet: Pit View refused the batch (400): items[0] has a field this schema does not know: "x"\n')
+    // the dev instance's port, the write token as a bearer, and JSON
+    assert.deepEqual([calls[0]?.url, calls[0]?.headers], ['http://127.0.0.1:4792/api/intake/batches', { 'content-type': 'application/json', authorization: 'Bearer pv_invented-token' }])
+    assert.equal((JSON.parse(calls[0]?.body ?? '{}') as { items: unknown[] }).items.length, 4)
+    const down: SheetPost = () => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }))
+    const away = await run(home, [file], { PIT_VIEW_TOKEN: 'pv_invented-token', PIT_VIEW_PORT: '4999' }, down)
+    assert.equal(away.code, 1)
+    assert.equal(away.err, 'intake-sheet: cannot reach Pit View at http://127.0.0.1:4999/api/intake/batches (ECONNREFUSED); start it, or unset PIT_VIEW_TOKEN to write the batch into its inbox folder\n')
+  } finally {
+    await cleanup()
+  }
+})
+
+test('the sheet key is checked on a read: text is required, refs may be one column or several, the source id has a default, and a bad pattern or address is refused', () => {
+  const base = { ...defaultConfig(), repo: 'octo-example/orbit', viewer: 'vera-quill' }
+  assert.deepEqual(validateConfig({ ...base, sheet: { columns: { text: ' Deliverable ', refs: 'Evidence' } } }).sheet, { sourceId: 'statement-of-work', columns: { text: 'Deliverable', refs: ['Evidence'] } })
+  assert.deepEqual(validateConfig({ ...base, sheet: { ...sheet, columns: { ...sheet.columns, refs: ['Evidence', 'Status'] }, ticketPattern: 'PLN-\\d+', url: 'https://sheets.example.test/d/invented' } }).sheet?.columns.refs, ['Evidence', 'Status'])
+  const refused = (value: unknown, pattern: RegExp): void => assert.throws(() => validateConfig({ ...base, sheet: value }), (error: unknown) => error instanceof ConfigError && pattern.test(error.message))
+  refused({ columns: {} }, /config\.sheet\.columns\.text must be a string/)
+  refused({ columns: { text: 'Deliverable', owner: 'Owner' } }, /config\.sheet\.columns\.owner is not a known setting/)
+  refused({ columns: { text: 'Deliverable' }, ticketPattern: '([A-Z' }, /config\.sheet\.ticketPattern is not a regular expression/)
+  refused({ columns: { text: 'Deliverable' }, ticketPattern: 'x*' }, /must not match empty text/)
+  refused({ columns: { text: 'Deliverable' }, url: 'javascript:alert(1)' }, /config\.sheet\.url must be an http or https address/)
+  refused({ columns: { text: 'Deliverable' }, ownGroup: '' }, /config\.sheet\.ownGroup must not be empty/)
+})
+
+test('a Settings save carries the sheet key over, since the page does not edit it', () => {
+  let count = 0
+  const saved: Config = validateConfig({ ...defaultConfig(), repo: 'octo-example/orbit', viewer: 'vera-quill', sheet })
+  const back = toConfig(toForm(saved, () => `id-${count++}`), saved)
+  assert.deepEqual(back.sheet, saved.sheet)
+  const plain: Config = validateConfig({ ...defaultConfig(), repo: 'octo-example/orbit', viewer: 'vera-quill' })
+  assert.equal('sheet' in toConfig(toForm(plain, () => `id-${count++}`), plain), false)
+})

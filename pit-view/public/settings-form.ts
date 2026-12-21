@@ -260,7 +260,7 @@ export const defaultWakeSeconds = 30
 export const reviewerTimeoutText = (minutes: number | undefined): string => minutes === undefined ? `${defaultTimeoutMinutes} minutes (the default)` : `${minutes} minute${minutes === 1 ? '' : 's'}`
 export const conductorWakeText = (seconds: number | undefined): string => seconds === undefined ? `${defaultWakeSeconds} seconds (the default)` : `${seconds} seconds`
 
-// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, decision, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, and dispatchUrl) are carried over from the config it loaded
+// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, decision, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, dispatchUrl, and sheet) are carried over from the config it loaded
 export const toConfig = (form: Form, base: Config): Config => {
   const config: Config = {
     repo: form.repo.trim(),
@@ -325,6 +325,8 @@ export const toConfig = (form: Form, base: Config): Config => {
   if (form.homePage !== 'prs' || base.homePage !== undefined) config.homePage = form.homePage
   // and the decision model's confidence and shadow switch (section 18 of DESIGN.md)
   if (base.decision !== undefined) config.decision = { ...base.decision }
+  // and the statement of work's column mapping, which is edited in config.json (section 16 of DESIGN.md, The statement of work)
+  if (base.sheet !== undefined) config.sheet = base.sheet
   return config
 }
 

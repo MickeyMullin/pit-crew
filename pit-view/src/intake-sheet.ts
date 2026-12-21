@@ -1,0 +1,170 @@
+// src/intake-sheet.ts
+// pnpm intake:sheet <file.csv>: one tab of the statement of work, downloaded as CSV, made into a sow batch through the column mapping in config.json (the sheet key), and posted to the instance with the write token in PIT_VIEW_TOKEN, or, with no token, written into the instance's inbox folder for its next refresh cycle (section 16 of DESIGN.md, The statement of work). --dry-run prints the batch and sends nothing. The instance follows PIT_VIEW_INSTANCE and PIT_VIEW_PORT as the server's does
+import { randomBytes } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { ConfigError, readConfig, tildePath } from './config.ts'
+import { inboxDir } from './inbox.ts'
+import type { BatchResult } from './intake.ts'
+import { payloadShaOf } from './intake.ts'
+import { resolveRuntime } from './server.ts'
+import { SheetError, sheetBatch, slugOf } from './sheet.ts'
+
+const usage = 'usage: pnpm intake:sheet <file.csv> [--dry-run]'
+
+const example = '"sheet": { "sourceId": "statement-of-work", "title": "Statement of work", "columns": { "text": "Deliverable", "group": "Track", "detail": "Acceptance Criteria", "weeks": "Week(s)", "status": "Status", "evidence": "Evidence", "refs": ["Evidence"] }, "ownGroup": "A" }'
+
+// the largest file read: the batch it makes must fit the server's 1 MiB body and the inbox's 1 MiB file
+const maxCsv = 1024 * 1024
+
+export type SheetPost = (url: string, init: { method: 'POST', headers: Record<string, string>, body: string }) => Promise<{ status: number, text: () => Promise<string> }>
+
+const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`
+
+// the numbers in a short form: #3, #5 to #8, #12
+const numbersText = (numbers: readonly number[]): string => {
+  const sorted = [...numbers].sort((a, b) => a - b)
+  const runs: string[] = []
+  for (let at = 0; at < sorted.length;) {
+    let end = at
+    while (end + 1 < sorted.length && sorted[end + 1] === (sorted[end] as number) + 1) end += 1
+    runs.push(end - at >= 2 ? `#${sorted[at]} to #${sorted[end]}` : sorted.slice(at, end + 1).map((n) => `#${n}`).join(', '))
+    at = end + 1
+  }
+  return runs.join(', ')
+}
+
+// exit codes: 0 sent, written, or printed (a repeat included), 1 refused or failed, 2 bad usage or no usable mapping
+export const intakeSheet = async ({ argv, home, env, out, err, post, read = (path) => readFile(path, 'utf8'), random = (size) => randomBytes(size) }: {
+  argv: readonly string[]
+  home: string
+  env: Readonly<Record<string, string | undefined>>
+  out: (text: string) => void
+  err: (text: string) => void
+  post: SheetPost
+  read?: (path: string) => Promise<string>
+  random?: (size: number) => Buffer
+}): Promise<number> => {
+  const flags = argv.filter((arg) => arg.startsWith('--'))
+  const files = argv.filter((arg) => !arg.startsWith('--'))
+  if (files.length !== 1 || flags.some((flag) => flag !== '--dry-run')) {
+    err(`${usage}\n`)
+    return 2
+  }
+  const dryRun = flags.includes('--dry-run')
+  const file = files[0] as string
+  let runtime: ReturnType<typeof resolveRuntime>
+  try {
+    runtime = resolveRuntime({ ...env }, home)
+  } catch (error) {
+    err(`intake-sheet: ${(error as Error).message}\n`)
+    return 2
+  }
+  const shownConfig = tildePath(runtime.configPath, home)
+  let config: Awaited<ReturnType<typeof readConfig>>
+  try {
+    config = await readConfig(runtime.configPath)
+  } catch (error) {
+    err(`intake-sheet: ${error instanceof ConfigError ? error.message : `cannot read ${shownConfig}`}\n`)
+    return 2
+  }
+  if (config.sheet === undefined) {
+    err(`intake-sheet: ${shownConfig} has no sheet key, which says which column holds what; add one such as\n  ${example}\n`)
+    return 2
+  }
+  let csv: string
+  try {
+    csv = await read(file)
+  } catch (error) {
+    err(`intake-sheet: cannot read ${file}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}\n`)
+    return 1
+  }
+  if (csv.length > maxCsv) {
+    err(`intake-sheet: ${file} is larger than 1 MiB; download the one tab, not the whole workbook\n`)
+    return 1
+  }
+  let made: ReturnType<typeof sheetBatch>
+  try {
+    made = sheetBatch(csv, config.sheet)
+  } catch (error) {
+    if (!(error instanceof SheetError)) throw error
+    err(`intake-sheet: ${file}: ${error.message}\n`)
+    return 1
+  }
+  const { batch, rows, skipped } = made
+  const tickets = new Set(batch.items.flatMap((item) => item.tickets ?? []))
+  const withNone = batch.items.filter((item) => (item.tickets ?? []).length === 0).length
+  const summary = `${plural(batch.items.length, 'row')} read${skipped.length === 0 ? '' : `, ${plural(skipped.length, 'row')} with no text left out (row ${skipped.join(', ')} of the file)`}; ${plural(tickets.size, 'ticket key')} found${config.sheet.columns.refs === undefined ? ' (no refs column is mapped)' : `, ${plural(withNone, 'row')} naming none`}`
+  if (dryRun) {
+    out(`${JSON.stringify(batch, null, 2)}\n`)
+    err(`intake-sheet: ${summary}; nothing was sent (--dry-run)\n`)
+    return 0
+  }
+  if (batch.items.length === 0) {
+    err(`intake-sheet: ${file}: no row has text in the ${JSON.stringify(config.sheet.columns.text)} column, so there is nothing to send (${plural(rows, 'row')} below the header)\n`)
+    return 1
+  }
+  const body = JSON.stringify(batch)
+  const token = env.PIT_VIEW_TOKEN?.trim() ?? ''
+  if (token === '') {
+    // the inbox folder: written under a dot name and renamed into place, so the server never reads half a file; the name carries the batch's hash, so the same sheet twice is one file
+    const dir = inboxDir(runtime.stateDir)
+    const name = `sheet-${slugOf(batch.source.id).slice(0, 60)}-${payloadShaOf(batch).slice(0, 12)}.json`
+    const temp = join(dir, `.${name}.${random(6).toString('hex')}.tmp`)
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      await writeFile(temp, body, { mode: 0o600, flag: 'wx' })
+      await rename(temp, join(dir, name))
+    } catch (error) {
+      await rm(temp, { force: true })
+      err(`intake-sheet: cannot write into ${tildePath(dir, home)}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}\n`)
+      return 1
+    }
+    err(`intake-sheet: ${summary}\n`)
+    out(`wrote ${tildePath(join(dir, name), home)}; the server imports it at the start of its next refresh cycle (set PIT_VIEW_TOKEN to a write token from pnpm token:new to post it now)\n`)
+    return 0
+  }
+  const url = `http://127.0.0.1:${runtime.port}/api/intake/batches`
+  let answer: { status: number, text: string }
+  try {
+    const response = await post(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body })
+    answer = { status: response.status, text: await response.text() }
+  } catch (error) {
+    const cause = (error as { cause?: { code?: string } }).cause?.code
+    err(`intake-sheet: cannot reach Pit View at ${url}${cause === undefined ? '' : ` (${cause})`}; start it, or unset PIT_VIEW_TOKEN to write the batch into its inbox folder\n`)
+    return 1
+  }
+  let parsed: unknown = null
+  try {
+    parsed = JSON.parse(answer.text)
+  } catch {
+    parsed = null
+  }
+  if (answer.status !== 200 && answer.status !== 201) {
+    const reason = typeof parsed === 'object' && parsed !== null && typeof (parsed as { error?: unknown }).error === 'string' ? (parsed as { error: string }).error : answer.text.slice(0, 500)
+    err(`intake-sheet: Pit View refused the batch (${answer.status}): ${reason}\n`)
+    return 1
+  }
+  const result = parsed as BatchResult
+  err(`intake-sheet: ${summary}\n`)
+  if (result.repeat) {
+    out(`unchanged: the sheet is the same as batch ${result.batch}, so nothing was changed\n`)
+  } else {
+    out(`posted as batch ${result.batch}: ${result.added.length === 0 ? 'no new line' : `${plural(result.added.length, 'new line')} (${numbersText(result.added)})`}, ${plural(result.updated.length, 'line')} updated\n`)
+  }
+  return 0
+}
+
+export const main = async (): Promise<void> => {
+  process.exitCode = await intakeSheet({
+    argv: process.argv.slice(2),
+    home: homedir(),
+    env: process.env,
+    out: (text) => process.stdout.write(text),
+    err: (text) => process.stderr.write(text),
+    post: (url, init) => fetch(url, init),
+  })
+}
+
+if (import.meta.main) await main()

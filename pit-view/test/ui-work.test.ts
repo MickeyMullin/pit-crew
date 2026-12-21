@@ -71,12 +71,12 @@ const openPrPage = async (answer: (url: string) => { status: number, body: unkno
   return { browser, page, asked, said, view: (): View => page.view()!, close: () => { cache.close(); browser.restore() } }
 }
 
-test('the nav row lists the tabs in the plan\'s order and draws only those whose page has landed, Board, Work, Sessions, Inbox, and PRs, with the current one marked and the count of open items beside Work', () => {
+test('the nav row lists the tabs in the plan\'s order and draws every tab, each page having landed, with the current one marked and the count of open items beside Work', () => {
   assert.deepEqual(navTabs.map((tab) => tab.label), ['Board', 'Work', 'Plans', 'Tickets', 'Sessions', 'Inbox', 'PRs'])
   const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
   try {
     const links = navLinks('work', { work: 3 }) as unknown as FakeElement[]
-    assert.deepEqual(links.map((link) => [link.getAttribute('href'), link.textContent, link.getAttribute('aria-current')]), [['/board', 'Board', null], ['/work', 'Work3', 'page'], ['/tickets', 'Tickets', null], ['/sessions', 'Sessions', null], ['/inbox', 'Inbox', null], ['/prs', 'PRs', null]])
+    assert.deepEqual(links.map((link) => [link.getAttribute('href'), link.textContent, link.getAttribute('aria-current')]), [['/board', 'Board', null], ['/work', 'Work3', 'page'], ['/plans', 'Plans', null], ['/tickets', 'Tickets', null], ['/sessions', 'Sessions', null], ['/inbox', 'Inbox', null], ['/prs', 'PRs', null]])
     const nav = browser.document.createElement('nav')
     // off: hidden and empty; on: shown, Work counting the items not done
     drawNav(nav as unknown as HTMLElement, 'prs', offList())
@@ -85,10 +85,10 @@ test('the nav row lists the tabs in the plan\'s order and draws only those whose
     assert.equal(nav.hidden, true)
     drawNav(nav as unknown as HTMLElement, 'prs', listOf({ items: [itemOf(), itemOf({ id: 1302, status: 'done', stage: 'done', stageLabel: 'Done' })] }))
     assert.equal(nav.hidden, false)
-    assert.deepEqual(nav.children.map((link) => [link.textContent, link.getAttribute('aria-current')]), [['Board', null], ['Work1', null], ['Tickets', null], ['Sessions', null], ['Inbox', null], ['PRs', 'page']])
+    assert.deepEqual(nav.children.map((link) => [link.textContent, link.getAttribute('aria-current')]), [['Board', null], ['Work1', null], ['Plans', null], ['Tickets', null], ['Sessions', null], ['Inbox', null], ['PRs', 'page']])
     // the Work page always shows it, so the way back to PRs is there even with work items off
     drawNav(nav as unknown as HTMLElement, 'work', offList(), true)
-    assert.deepEqual(nav.children.map((link) => link.textContent), ['Board', 'Work', 'Tickets', 'Sessions', 'Inbox', 'PRs'])
+    assert.deepEqual(nav.children.map((link) => link.textContent), ['Board', 'Work', 'Plans', 'Tickets', 'Sessions', 'Inbox', 'PRs'])
   } finally {
     browser.restore()
   }
