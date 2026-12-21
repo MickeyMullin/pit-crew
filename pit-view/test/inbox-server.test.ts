@@ -291,3 +291,30 @@ test('a renamed copy is not merged while it or the older line is being promoted,
     await cleanup()
   }
 })
+
+test('a copy linked only to a work item of other settings waits in the Inbox, and the merge offered on it goes through', async () => {
+  const world = fakeDispatch()
+  const { server, cleanup } = await start(world)
+  try {
+    await cycle(server)
+    const sheet = (id: string, rows: { key: string, text: string }[]) => post(server, { source: { kind: 'sow', id }, items: rows })
+    await sheet('invented-sheet-1', [{ key: 'route-optimizer-for-dispatchers', text: 'Route optimizer for dispatchers' }])
+    await sheet('invented-sheet-2', [{ key: 'route-optimizer-for-dispatch-staff', text: 'Route optimizer for dispatch staff' }])
+    const promoted = await ask(server.port, 'POST', '/api/register/2/promote', page(server), '{}')
+    assert.equal(promoted.status, 201, promoted.body)
+    assert.equal((await ask(server.port, 'POST', '/api/register/2/merge', page(server), JSON.stringify({ into: 1 }))).status, 409)
+
+    // the settings move to another project: the copy's item is not one of theirs, so the copy waits again and is offered the merge
+    const stored = body<Record<string, unknown>>(await ask(server.port, 'GET', '/api/config'))
+    assert.equal((await ask(server.port, 'PUT', '/api/config', page(server), JSON.stringify({ ...stored, work: { dispatchUrl: fakeDispatchUrl, project: 'Other Invented Project' } }))).status, 200)
+    await server.work?.refresh()
+    const offered = waiting(await inbox(server)).find((line) => line.number === 2)
+    assert.equal(offered?.rename?.number, 1)
+    const merged = await ask(server.port, 'POST', '/api/register/2/merge', page(server), JSON.stringify({ into: 1 }))
+    assert.equal(merged.status, 200, merged.body)
+    assert.deepEqual([body<MergeResult>(merged).line.key, body<MergeResult>(merged).merged.mergedInto], ['route-optimizer-for-dispatch-staff', 1])
+    assert.equal(creates(world).length, 1)
+  } finally {
+    await cleanup()
+  }
+})

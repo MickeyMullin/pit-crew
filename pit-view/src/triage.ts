@@ -331,6 +331,7 @@ export const createTriage = ({ db, intake, work, clock, log }: TriageDeps): Tria
     for (const line of [number, into]) {
       if (inFlight.has(line)) throw new IntakeError(`register line ${line} is being promoted; merge once its task is made`, 409)
     }
+    const onItems = linkedItems()
     const result = transaction(db, (): MergeResult => {
       const copy = lineAt(number)
       const older = lineAt(into)
@@ -339,9 +340,9 @@ export const createTriage = ({ db, intake, work, clock, log }: TriageDeps): Tria
       if (copy.sourceKind !== older.sourceKind) throw new IntakeError(`register line ${number} is from ${copy.sourceKind} and line ${into} from ${older.sourceKind}; only lines of one source merge`, 409)
       if (copy.mergedInto !== null) throw new IntakeError(`register line ${number} was already merged into line ${copy.mergedInto}`, 409)
       if (copy.dismissedAt !== null) throw new IntakeError(`register line ${number} is dismissed; take the dismissal back before merging it`, 409)
-      // a copy on a work item keeps its link through the merge, so the older line would wait in the Inbox for a second task for the same work
-      const onItem = registerLinks().find((link) => link.ref === String(number) && link.removedAt === null)
-      if (onItem !== undefined) throw new IntakeError(`register line ${number} is on work item #${onItem.dispatchId}; only a line waiting in the Inbox merges as a renamed copy`, 409)
+      // a copy on a work item of the settings in effect keeps its link through the merge, so the older line would wait in the Inbox for a second task for the same work. A link to an item of other settings does not count, as in the Inbox, where such a line waits and is offered the merge
+      const onItem = onItems.get(number)?.[0]
+      if (onItem !== undefined) throw new IntakeError(`register line ${number} is on work item #${onItem}; only a line waiting in the Inbox merges as a renamed copy`, 409)
       if (older.mergedInto !== null) throw new IntakeError(`register line ${into} was merged into line ${older.mergedInto}; merge into that line instead`, 409)
       // the older line takes the copy's key, so the next batch that sends it updates the older line, and the copy's fields where it has them. Its own former key, and every key handed to the copy before, still name it, so a sheet that goes back to the old name, or a source that keeps sending it, updates the older line rather than making a second one
       db.prepare('UPDATE register SET ext_key = ? WHERE number = ?').run(`merged:${number}:${copy.key}`, number)
