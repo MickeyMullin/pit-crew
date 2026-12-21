@@ -13,14 +13,19 @@ import type { FakeRunner } from './helpers.ts'
 export const proxyHost = 'pit.example.test'
 
 // a server on an ephemeral port with a temp home, a page to serve, and, when asked, a proxied host and files in its config folder
-export const startPlain = async ({ allowedHosts = [], runner = fixtureRunner(), files = {}, extra = {} }: { allowedHosts?: string[], runner?: FakeRunner, files?: Record<string, string>, extra?: Partial<Parameters<typeof startServer>[0]> } = {}): Promise<{ server: PitServer, runner: FakeRunner, home: string, configDir: string, logs: string[], cleanup: () => Promise<void> }> => {
+export const startPlain = async ({ allowedHosts = [], runner = fixtureRunner(), files = {}, extra = {}, config = {} }: { allowedHosts?: string[], runner?: FakeRunner, files?: Record<string, string>, extra?: Partial<Parameters<typeof startServer>[0]>, config?: Record<string, unknown> } = {}): Promise<{ server: PitServer, runner: FakeRunner, home: string, configDir: string, logs: string[], cleanup: () => Promise<void> }> => {
   const { dir: home, cleanup: removeHome } = await tempDir()
   const configDir = join(home, '.config', 'pit-view')
   const configPath = join(configDir, 'config.json')
   await mkdir(configDir, { recursive: true })
-  await writeFile(configPath, JSON.stringify({ repo: scenario.repo, viewer: scenario.viewer, allowedHosts }))
+  await writeFile(configPath, JSON.stringify({ repo: scenario.repo, viewer: scenario.viewer, allowedHosts, ...config }))
   await mkdir(join(home, 'public'), { recursive: true })
   await writeFile(join(home, 'public', 'index.html'), '<!doctype html>\n<html><head><title>fixture</title></head><body></body></html>\n')
+  await writeFile(join(home, 'public', 'work.html'), '<!doctype html>\n<html><head><title>work fixture</title></head><body></body></html>\n')
+  await writeFile(join(home, 'public', 'board.html'), '<!doctype html>\n<html><head><title>board fixture</title></head><body></body></html>\n')
+  await writeFile(join(home, 'public', 'sessions.html'), '<!doctype html>\n<html><head><title>sessions fixture</title></head><body></body></html>\n')
+  await writeFile(join(home, 'public', 'inbox.html'), '<!doctype html>\n<html><head><title>inbox fixture</title></head><body></body></html>\n')
+  await writeFile(join(home, 'public', 'tickets.html'), '<!doctype html>\n<html><head><title>tickets fixture</title></head><body></body></html>\n')
   // files in the config folder, such as tokens.json, written before the server starts, with mode 0600
   for (const [name, text] of Object.entries(files)) await writeFile(join(configDir, name), text, { mode: 0o600 })
   const time = fakeTime()

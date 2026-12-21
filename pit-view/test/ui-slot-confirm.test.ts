@@ -70,17 +70,17 @@ test('with no slot set, the confirmation names the fallback in the agent setting
   assert.deepEqual(hermesGone?.runners.map((runner) => runner.name), ['claude', 'codex'])
 })
 
-test('a Hermes slot that can run opens the confirmation on Hermes, review only: its command carries --no-post and its post line says it posts nothing', async () => {
+test('a Hermes slot that can run opens the confirmation on Hermes with the review\'s own command and post line: no --no-post, and it posts as a review on any runner does', async () => {
   const cell = await cellOf(config({ models: { slots: { review: ['kimi-code', 'opus'] } } }), ready)
   const option = cell.starts.find((start) => start.kind === 'default')!
   assert.equal(defaultRunner(option, cell.action.runner), 'hermes')
   const ask = confirmOf(cell, 'default', 'hermes')
   assert.deepEqual(ask?.runners.map((runner) => [runner.name, runner.label]), [['claude', 'Claude Code'], ['codex', 'Codex'], ['hermes', 'Hermes']])
   assert.equal(ask?.model, 'kimi-code (Hermes), from the review slot')
-  assert.equal(ask?.command, '/review-pr 113 --no-post')
-  assert.equal(ask?.effectKind, 'nothing')
-  assert.match(ask?.effect ?? '', /^Posts nothing/)
-  // switching to Claude restores the review's own post line and command
+  assert.equal(ask?.command, '/review-pr 113')
+  assert.equal(ask?.effectKind, 'review')
+  assert.match(ask?.effect ?? '', /^Posts its report to the PR as @/)
+  // switching to Claude keeps the same post line and command
   const claude = confirmOf(cell, 'default', 'claude')
   assert.equal(claude?.command, '/review-pr 113')
   assert.equal(claude?.effectKind, 'review')
@@ -137,20 +137,20 @@ test('the confirmation\'s model picker lists every registry model, each disabled
   assert.equal('model' in body(), false)
 })
 
-test('a picked agy model runs review only: the confirmation shows Antigravity, its --no-post command, and its post line, and Start sends the model', async () => {
+test('a picked agy model runs as a review on any runner does: the confirmation shows Antigravity, the review\'s own command with no --no-post, and its post line, and Start sends the model', async () => {
   const cell = await cellOf(config({ models: { slots: { review: ['opus', 'gpt-6.1-terra'] } } }))
   const option = cell.starts.find((start) => start.kind === 'default')!
   assert.deepEqual(pickModel(option, 'claude', 'gemini-4-neon-medium'), { runner: 'agy', model: 'gemini-4-neon-medium' })
   const ask = confirmOf(cell, 'default', 'agy', 'gemini-4-neon-medium')
-  assert.deepEqual([ask?.runner, ask?.runnerLabel, ask?.model, ask?.command, ask?.effectKind], ['agy', 'Antigravity', 'gemini-4-neon-medium (Antigravity), a per-run override', '/review-pr 113 --no-post', 'nothing'])
+  assert.deepEqual([ask?.runner, ask?.runnerLabel, ask?.model, ask?.command, ask?.effectKind], ['agy', 'Antigravity', 'gemini-4-neon-medium (Antigravity), a per-run override', '/review-pr 113', 'review'])
   const body = JSON.parse(startRequest(113, 'default', 'agy', scenario.repo, scenario.viewer, 't', false, undefined, false, undefined, 'gemini-4-neon-medium').init.body ?? '{}') as Record<string, unknown>
   assert.deepEqual([body.runner, body.model], ['agy', 'gemini-4-neon-medium'])
 })
 
-test('with Hermes available a picked Hermes model runs review only: the confirmation shows Hermes, its --no-post command, and its post line', async () => {
+test('with Hermes available a picked Hermes model runs as a review on any runner does: the confirmation shows Hermes, the review\'s own command with no --no-post, and its post line', async () => {
   const cell = await cellOf(config({ models: { slots: { review: ['opus', 'gpt-6.1-terra'] } } }), ready)
   const ask = confirmOf(cell, 'default', 'hermes', 'kimi-code')
-  assert.deepEqual([ask?.runner, ask?.model, ask?.command, ask?.effectKind], ['hermes', 'kimi-code (Hermes), a per-run override', '/review-pr 113 --no-post', 'nothing'])
+  assert.deepEqual([ask?.runner, ask?.model, ask?.command, ask?.effectKind], ['hermes', 'kimi-code (Hermes), a per-run override', '/review-pr 113', 'review'])
   assert.deepEqual(ask?.runners.map((runner) => runner.name), ['claude', 'codex', 'hermes'])
   // with no pick, Hermes is no runner of its own for this slot
   assert.deepEqual(confirmOf(cell, 'default', 'claude')?.runners.map((runner) => runner.name), ['claude', 'codex'])
@@ -204,7 +204,7 @@ test('drawer.ts and sweepdrawer.ts draw the model picker as a select that keeps 
   const drawer = await publicFile('drawer.ts')
   assert.match(drawer, /h\('select', \{ id: 'drawer-model', class: 'confirm-select', 'data-focus-key': 'confirm-model'/)
   assert.match(drawer, /confirm = \{ \.\.\.rest, \.\.\.pickModel\(option, confirm\.runner, picker\.value\) \}/)
-  assert.match(drawer, /asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && option\.resumable !== undefined\)/)
+  assert.match(drawer, /asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && option\.resumable !== undefined, second\)/)
   assert.match(drawer, /ask\.secondaryNotice === null \? null : h\('p', \{ class: 'confirm-sources warn-text', 'data-confirm': 'secondary-notice' \}, ask\.secondaryNotice\)/)
   const sweep = await publicFile('sweepdrawer.ts')
   assert.match(sweep, /h\('select', \{ id: 'sweep-model', class: 'confirm-select', 'data-focus-key': 'sweep-model'/)
@@ -263,7 +263,7 @@ test('a model picked for this run that is no longer offered, or is now disabled,
   // the drawer sends the settled start, never the pick as it was kept
   const drawer = await publicFile('drawer.ts')
   assert.match(drawer, /const sent = settledStart\(option, cell\.action\.runner, asked\.runner, asked\.model\)/)
-  assert.match(drawer, /startRequest\(n, asked\.kind, sent\.runner, [^\n]*, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && option\.resumable !== undefined\)/)
+  assert.match(drawer, /startRequest\(n, asked\.kind, sent\.runner, [^\n]*, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && option\.resumable !== undefined, second\)/)
   // the sweep's start does the same
   const sweepBefore = sweepStartOf(config({ models: { registry: [...base, loon], slots } }), false, false, ready)
   assert.deepEqual(settledSweepStart(sweepBefore, 'codex', 'loon'), { runner: 'codex', model: 'loon' })

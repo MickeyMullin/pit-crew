@@ -7,13 +7,15 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { openCache, schemaVersion as cacheSchemaVersion } from '../src/cache.ts'
 import { cacheFile, stateDir } from '../src/config.ts'
-import { openWorkStore, schemaVersion, workStoreFile, WorkStoreError } from '../src/workstore.ts'
+import { migrationList, openWorkStore, schemaVersion, workStoreFile, WorkStoreError } from '../src/workstore.ts'
 import type { Migration } from '../src/workstore.ts'
+import { openIntake } from '../src/intake.ts'
 import { tempDir } from './helpers.ts'
 
 const at = '2026-03-02T09:00:00.000Z'
 const clock = { now: () => Date.parse(at) }
 
+// the tables as version 1 made them; later versions only add
 const tableColumns: Record<string, string[]> = {
   work_items: ['dispatch_id', 'repo', 'title', 'ticket_key', 'dispatch_status', 'kind', 'parent_id', 'ready', 'blockers', 'updated_at', 'fetched_at'],
   links: ['id', 'dispatch_id', 'kind', 'ref', 'origin', 'created_at', 'removed_at'],
@@ -26,11 +28,20 @@ const tableColumns: Record<string, string[]> = {
   tickets: ['key', 'summary', 'status', 'status_category', 'assignee', 'parent_key', 'url', 'updated', 'fetched_at', 'source'],
 }
 
+// the tables later versions add, with the version that adds each
+const laterColumns: Record<string, string[]> = {
+  usage_readings: ['id', 'provider', 'window', 'used_pct', 'resets_at', 'read_at', 'seen_at', 'source', 'used_usd', 'limit_usd'],
+  session_files: ['repo', 'path', 'provider', 'state', 'session_key', 'size', 'mtime', 'scan_offset', 'scanned_at', 'cwd'],
+  pr_states: ['repo', 'number', 'title', 'url', 'head_ref', 'state', 'seen_at'],
+  jira_reader: ['id', 'site', 'account_id', 'display_name', 'email', 'read_at', 'complete', 'count'],
+  research_runs: ['id', 'repo', 'origin', 'actor', 'runner', 'model', 'status', 'started_at', 'finished_at', 'dir', 'cwd', 'session_id', 'pid', 'pid_started_at', 'lines', 'researched', 'left_over', 'batch_id', 'verdicts', 'summary', 'note'],
+}
+
 // invented rows, two per table
 const invented = [
-  `INSERT INTO work_items VALUES (11, 'octo-example/orbit', 'Invented item one', 'ABC-1', 'open', 'task', NULL, 1, '[]', '${at}', '${at}'), (12, 'octo-example/orbit', 'Invented item two', NULL, 'open', 'task', 11, 0, '[11]', '${at}', '${at}')`,
-  `INSERT INTO links VALUES (1, 11, 'pr', '7', 'auto', '${at}', NULL), (2, 11, 'branch', 'feature/invented', 'manual', '${at}', '${at}')`,
-  `INSERT INTO sessions VALUES ('claude:aaaa', 'claude', 'aaaa', 'discovered', 'cli', '/invented/a', 'octo-example/orbit', 'feature/invented', 'Invented', '[7]', NULL, NULL, '${at}', '${at}', '/invented/a.jsonl', 10, '${at}', 10), ('claude:bbbb', 'claude', 'bbbb', 'pitview', 'cli', '/invented/b', 'octo-example/orbit', 'main', 'Invented', '[]', 'claude:aaaa', 3, '${at}', '${at}', '/invented/b.jsonl', 0, '${at}', 0)`,
+  `INSERT INTO work_items (dispatch_id, repo, title, ticket_key, dispatch_status, kind, parent_id, ready, blockers, updated_at, fetched_at) VALUES (11, 'octo-example/orbit', 'Invented item one', 'ABC-1', 'open', 'task', NULL, 1, '[]', '${at}', '${at}'), (12, 'octo-example/orbit', 'Invented item two', NULL, 'open', 'task', 11, 0, '[11]', '${at}', '${at}')`,
+  `INSERT INTO links (id, dispatch_id, kind, ref, origin, created_at, removed_at) VALUES (1, 11, 'pr', '7', 'auto', '${at}', NULL), (2, 11, 'branch', 'feature/invented', 'manual', '${at}', '${at}')`,
+  `INSERT INTO sessions (${tableColumns.sessions!.join(', ')}) VALUES ('claude:aaaa', 'claude', 'aaaa', 'discovered', 'cli', '/invented/a', 'octo-example/orbit', 'feature/invented', 'Invented', '[7]', NULL, NULL, '${at}', '${at}', '/invented/a.jsonl', 10, '${at}', 10), ('claude:bbbb', 'claude', 'bbbb', 'pitview', 'cli', '/invented/b', 'octo-example/orbit', 'main', 'Invented', '[]', 'claude:aaaa', 3, '${at}', '${at}', '/invented/b.jsonl', 0, '${at}', 0)`,
   `INSERT INTO handoffs VALUES (1, 'octo-example/orbit', 7, 11, 'abc123', 'claude:aaaa', 'session', '/invented/h.md', 'ffff', '${at}'), (2, 'octo-example/orbit', 8, 12, 'def456', 'claude:bbbb', 'generated', '/invented/i.md', 'eeee', '${at}')`,
   `INSERT INTO attention VALUES (1, 'octo-example/orbit', 7, 'ci', 'abc123', '', 'open', 0, 'resume', NULL, NULL, NULL, '${at}', '${at}'), (2, 'octo-example/orbit', 8, 'selfReview', 'def456', 'beef', 'fixed', 2, 'fork', 3, 'claude:aaaa', 'invented note', '${at}', '${at}')`,
   `INSERT INTO intake_batches VALUES (1, 'meeting', 'standup-1', 'Invented standup', 'https://example.com/1', '${at}', '${at}', '${at}', 'tester', 'aaaa', '{"items":[]}'), (2, 'sow', 'sow-1', 'Invented sheet', 'https://example.com/2', NULL, NULL, '${at}', 'tester', 'bbbb', '{}')`,
@@ -50,17 +61,29 @@ const withDir = async (run: (dir: string) => void | Promise<void>): Promise<void
 
 // the columns each version's migration added, after version 1's
 const addedColumns: Record<string, string[]> = {
-  register: ['group_name', 'detail', 'weeks', 'tickets', 'prs', 'dismissed_why', 'dismissed_by'],
+  register: ['group_name', 'detail', 'weeks', 'tickets', 'prs', 'dismissed_why', 'dismissed_by', 'merged_into'],
   intake_batches: ['result'],
+  sessions: ['pr_links', 'pr_via', 'title_source'],
+  work_items: ['project', 'dispatch_url'],
+  links: ['actor'],
+  handoffs: ['run_id', 'command', 'source_path', 'actor'],
 }
-const currentColumns: Record<string, string[]> = Object.fromEntries(Object.entries(tableColumns).map(([table, columns]) => [table, [...columns, ...addedColumns[table] ?? []]]))
+// the tables a later version's migration added: version 3's decision log, version 4's usage readings, version 5's session files, and version 6's pr_states
+const addedTables: Record<string, string[]> = {
+  decisions: ['id', 'at', 'point', 'subject', 'model', 'mode', 'model_answer', 'model_confidence', 'model_error', 'existing_answer', 'used', 'answer', 'agreed'],
+  // version 9's: the keys a register line answers to besides its own, after a merge
+  register_keys: ['source_kind', 'ext_key', 'number', 'created_at'],
+  ...laterColumns,
+}
+const currentColumns: Record<string, string[]> = { ...Object.fromEntries(Object.entries(tableColumns).map(([table, columns]) => [table, [...columns, ...addedColumns[table] ?? []]])), ...addedTables }
 
 // a version 1 store holding the invented rows, so the migration mechanism is shown from version 1 whatever the code's version
-const seed = (dir: string): void => {
-  const store = openWorkStore({ stateDir: dir, migrations: [] })
+const seed = (dir: string, migrations: readonly Migration[] = []): void => {
+  const store = openWorkStore({ stateDir: dir, migrations })
   for (const statement of invented) store.db.exec(statement)
   store.close()
 }
+const seedV1 = (dir: string): void => seed(dir, [])
 
 // the same rows in a store at the code's version, with no backup beside it
 const seedCurrent = (dir: string): void => {
@@ -89,30 +112,53 @@ const workFiles = (dir: string): string[] => readdirSync(dir).filter((name) => n
 
 const addColumn: Migration = { from: 1, to: 2, sql: 'ALTER TABLE register ADD COLUMN invented_extra TEXT; CREATE TABLE invented_new (id INTEGER PRIMARY KEY); CREATE INDEX invented_index ON register (status)' }
 
-test('a new store is version 2 with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
+test('a new store is at the current version with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
   const store = openWorkStore({ stateDir: dir })
-  assert.equal(schemaVersion, 2)
+  assert.equal(schemaVersion, 10)
   assert.equal(store.path, join(dir, 'work.sqlite'))
-  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 2)
+  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 10)
   const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
-  assert.deepEqual(names, Object.keys(tableColumns).sort())
+  assert.deepEqual(names, Object.keys(currentColumns).sort())
   for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
   assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'today_batch\'').get() !== undefined)
+  assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'decisions_point\'').get() !== undefined)
+  assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'handoffs_run\'').get() !== undefined)
+  assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'handoffs_pr\'').get() !== undefined)
+  assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'research_runs_repo\'').get() !== undefined)
   store.close()
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
 }))
 
-test('the intake migration takes a version 1 store to version 2: every row kept, the new columns empty, and a version 1 backup first', () => withDir((dir) => {
+test('the intake, decision log, usage, session, work-item, handoff, Inbox, and research migrations take a version 1 store to version 10: every row kept, the new columns empty, and a backup before each step', () => withDir((dir) => {
   seed(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 2)
+  assert.equal(userVersion(path), 10)
   assert.deepEqual(dump(path), before)
   assert.equal(userVersion(`${path}.pre-v1.bak`), 1)
+  assert.equal(userVersion(`${path}.pre-v2.bak`), 2)
+  assert.equal(userVersion(`${path}.pre-v3.bak`), 3)
+  assert.equal(userVersion(`${path}.pre-v4.bak`), 4)
+  assert.equal(userVersion(`${path}.pre-v5.bak`), 5)
+  assert.equal(userVersion(`${path}.pre-v6.bak`), 6)
+  assert.equal(userVersion(`${path}.pre-v7.bak`), 7)
+  assert.equal(userVersion(`${path}.pre-v8.bak`), 8)
+  assert.equal(userVersion(`${path}.pre-v9.bak`), 9)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM decisions').get()?.n)), 0)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM session_files').get()?.n)), 0)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM pr_states').get()?.n)), 0)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM jira_reader').get()?.n)), 0)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM register_keys').get()?.n)), 0)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM research_runs').get()?.n)), 0)
   for (const [table, columns] of Object.entries(addedColumns)) {
     for (const row of raw(path, (db) => db.prepare(`SELECT ${columns.join(', ')} FROM ${table}`).all())) assert.ok(Object.values(row).every((value) => value === null), table)
   }
+  assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(usage_readings)').all().map((column) => String(column.name))), laterColumns.usage_readings)
+  assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(session_files)').all().map((column) => String(column.name))), laterColumns.session_files)
+  assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(pr_states)').all().map((column) => String(column.name))), laterColumns.pr_states)
+  assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(jira_reader)').all().map((column) => String(column.name))), laterColumns.jira_reader)
+  assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(research_runs)').all().map((column) => String(column.name))), laterColumns.research_runs)
 }))
 
 test('the planned unique constraints refuse a second row', () => withDir((dir) => {
@@ -218,7 +264,7 @@ test('a cache rebuild while the work store is open leaves its file and WAL alone
 }))
 
 test('a migration keeps every row, moves the version, and writes a 0600 backup first', () => withDir((dir) => {
-  seed(dir)
+  seedV1(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   for (const table of Object.keys(tableColumns)) assert.equal(before[table]!.length, 2, table)
@@ -244,7 +290,7 @@ test('a migration keeps every row, moves the version, and writes a 0600 backup f
 }))
 
 test('additive SQL migrations run in order, each after its own backup', () => withDir((dir) => {
-  seed(dir)
+  seedV1(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   openWorkStore({ stateDir: dir, migrations: [addColumn, { from: 2, to: 3, sql: 'ALTER TABLE today ADD COLUMN invented_more TEXT' }] }).close()
@@ -261,7 +307,7 @@ test('a new file under later code gets every migration and no backup', () => wit
 }))
 
 test('a failed migration rolls back, and a retry never overwrites the earlier backup', () => withDir((dir) => {
-  seed(dir)
+  seedV1(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   const failing: Migration = { from: 1, to: 2, run: (db) => {
@@ -281,7 +327,7 @@ test('a failed migration rolls back, and a retry never overwrites the earlier ba
 }))
 
 test('a migration does not start when its backup cannot be written', () => withDir((dir) => {
-  seed(dir)
+  seedV1(dir)
   const path = workStoreFile(dir)
   let ran = false
   assert.throws(() => openWorkStore({
@@ -295,7 +341,7 @@ test('a migration does not start when its backup cannot be written', () => withD
 }))
 
 test('SQL that could drop, rewrite, or delete is refused before anything is touched', () => withDir((dir) => {
-  seed(dir)
+  seedV1(dir)
   const before = workFiles(dir)
   for (const sql of [
     'DROP TABLE register',
@@ -312,7 +358,7 @@ test('SQL that could drop, rewrite, or delete is refused before anything is touc
 }))
 
 test('a migration function that loses or changes anything is rolled back', () => withDir((dir) => {
-  seed(dir)
+  seedV1(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   const rewrite = 'CREATE TABLE copy AS SELECT * FROM register; DROP TABLE register; ALTER TABLE copy RENAME TO register'
@@ -332,7 +378,7 @@ test('a migration function that loses or changes anything is rolled back', () =>
 }))
 
 test('migrations that do not step one version at a time are refused', () => withDir((dir) => {
-  seed(dir)
+  seedV1(dir)
   assert.throws(() => openWorkStore({ stateDir: dir, migrations: [{ from: 1, to: 3, sql: 'CREATE TABLE invented_new (id INTEGER)' }] }), WorkStoreError)
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
 }))
@@ -340,9 +386,9 @@ test('migrations that do not step one version at a time are refused', () => with
 test('a store from a later version is refused, naming both versions, and left as it is', () => withDir((dir) => {
   seed(dir)
   const path = workStoreFile(dir)
-  raw(path, (db) => db.exec('PRAGMA user_version = 9'))
+  raw(path, (db) => db.exec(`PRAGMA user_version = ${schemaVersion + 1}`))
   const before = workFiles(dir)
-  assert.throws(() => openWorkStore({ stateDir: dir }), (error: Error) => error instanceof WorkStoreError && /version 9\b/.test(error.message) && new RegExp(`version ${schemaVersion}\\b`).test(error.message))
+  assert.throws(() => openWorkStore({ stateDir: dir }), (error: Error) => error instanceof WorkStoreError && new RegExp(`version ${schemaVersion + 1}\\b`).test(error.message) && new RegExp(`version ${schemaVersion}\\b`).test(error.message))
   assert.deepEqual(workFiles(dir), before)
 }))
 
@@ -363,3 +409,40 @@ test('another database with tables and no version, such as a cache, is refused a
   assert.throws(() => openWorkStore({ stateDir: dir }), WorkStoreError)
   assert.deepEqual(workFiles(dir), before)
 }))
+
+// the version 8 shapes a store can be found in: master's, with the Jira reader's table, and the two that builds of the Inbox made before it reached master
+const version8Shapes: Record<string, string> = {
+  'the Jira reader': 'CREATE TABLE jira_reader (id INTEGER PRIMARY KEY, site TEXT NOT NULL, account_id TEXT, display_name TEXT, email TEXT, read_at TEXT NOT NULL, complete INTEGER NOT NULL, count INTEGER NOT NULL)',
+  'an Inbox build with merged_into': 'ALTER TABLE register ADD COLUMN merged_into INTEGER',
+  'an Inbox build with merged_into and register_keys': 'ALTER TABLE register ADD COLUMN merged_into INTEGER; CREATE TABLE register_keys (source_kind TEXT NOT NULL, ext_key TEXT NOT NULL, number INTEGER NOT NULL, created_at TEXT, PRIMARY KEY (source_kind, ext_key)); CREATE INDEX register_keys_number ON register_keys (number)',
+}
+
+for (const [name, sql] of Object.entries(version8Shapes)) {
+  test(`a version 8 store made by ${name} moves to the current version with every planned table and column, keeps its rows, and opens the intake`, () => withDir((dir) => {
+    seed(dir)
+    openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 6) }).close()
+    const path = workStoreFile(dir)
+    raw(path, (db) => {
+      db.exec(`${sql}; PRAGMA user_version = 8`)
+      db.exec('INSERT INTO register (source_kind, ext_key, text, first_batch, last_batch) VALUES (\'meeting\', \'invented-a\', \'Invented line\', 1, 1)')
+      const tables = new Set(db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\'').all().map((row) => String(row.name)))
+      if (tables.has('jira_reader')) db.exec(`INSERT INTO jira_reader VALUES (1, 'https://invented.example', 'acct', 'Invented Person', NULL, '${at}', 1, 2)`)
+      if (tables.has('register_keys')) db.exec(`INSERT INTO register_keys VALUES ('meeting', 'invented-old', 1, '${at}')`)
+      if (sql.includes('merged_into')) db.exec('UPDATE register SET merged_into = 1')
+    })
+    const before = raw(path, (db) => JSON.stringify(['register', 'jira_reader', 'register_keys'].map((table) => db.prepare('SELECT name FROM sqlite_master WHERE name = ?').get(table) === undefined ? [] : db.prepare(`SELECT * FROM ${table}`).all())))
+    const store = openWorkStore({ stateDir: dir })
+    assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, schemaVersion)
+    const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
+    assert.deepEqual(names, Object.keys(currentColumns).sort())
+    for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
+    assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'register_keys_number\'').get())
+    const after = JSON.parse(JSON.stringify(['register', 'jira_reader', 'register_keys'].map((table) => store.db.prepare(`SELECT * FROM ${table}`).all()))) as Record<string, unknown>[][]
+    // rows that were there read the same, with merged_into empty where the column is new
+    const expected = (JSON.parse(before) as Record<string, unknown>[][]).map((rows, index) => index === 0 ? rows.map((row) => ({ ...row, merged_into: row.merged_into ?? null })) : rows)
+    assert.deepEqual(after, expected)
+    openIntake({ db: store.db, clock })
+    store.close()
+    assert.equal(userVersion(`${path}.pre-v8.bak`), 8)
+  }))
+}

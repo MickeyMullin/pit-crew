@@ -2153,6 +2153,28 @@ test('a scheduled Codex review that is not a tandem takes the clone\'s .git and 
   }
 })
 
+test('a scheduled tandem review on Claude gives its Codex child the clone\'s .git and the worktree\'s metadata folder as its roots', async () => {
+  const world = await setup({ auto: { others: true, own: false } })
+  try {
+    world.time.advance(15 * minute)
+    await world.server.scheduler.idle()
+    const started = running(world)[0]
+    assert.ok(started, 'the tandem started')
+    assert.equal(started.runner, 'claude')
+    const call = tandemOf(world.launch.children[0]!)
+    const codexReviewer = call.plan.reviewers.map((entry) => entry.first).find((launch) => launch.runner === 'codex')
+    assert.ok(codexReviewer, 'the tandem plan has a Codex reviewer')
+    const roots = codexReviewer.args.flatMap((arg, index) => codexReviewer.args[index - 1] === '--add-dir' ? [arg] : [])
+    const path = join(world.worktrees, `run-${started.id}`)
+    assert.ok(roots.includes(join(world.clone, '.git')))
+    assert.ok(roots.includes(join(world.clone, '.git', 'worktrees', `run-${started.id}`)))
+    assert.equal(roots.includes(join(path, '.git')), false)
+    assert.ok(world.git.state.calls.some((gitCall) => gitCall.args[1] === path && gitCall.args[2] === 'rev-parse' && gitCall.args[3] === '--absolute-git-dir'))
+  } finally {
+    await world.cleanup()
+  }
+})
+
 // the engine's other paths for a scheduled row
 
 test('a start the cap takes back at the last moment reads queued again in its own table, holds no worktree, and the owner\'s line never starts it', async () => {

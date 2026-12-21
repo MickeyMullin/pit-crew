@@ -1,17 +1,19 @@
 // src/intakeroutes.ts
-// the intake's routes (section 16 of DESIGN.md), registered in src/server.ts by their ids in the route table: a batch in, the batches, the register and one line's change, and the ticket snapshot. Every answer is JSON, so the text a batch carried goes back out as data
+// the intake's routes (section 16 of DESIGN.md), registered in src/server.ts by their ids in the route table: a batch in, the batches, and the register and one line's change; the tickets the batches bring are answered by src/ticketroutes.ts. Every answer is JSON, so the text a batch carried goes back out as data
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Actor, Handler } from './api.ts'
 import { IntakeError, sourceKinds } from './intake.ts'
 import type { Intake, RegisterFilter } from './intake.ts'
 
-export type IntakeRouteId = 'intakePost' | 'intakeList' | 'register' | 'registerPatch' | 'tickets'
+export type IntakeRouteId = 'intakePost' | 'intakeList' | 'register' | 'registerPatch'
 
 export type IntakeRouteDeps = {
   // the intake over the open work store, or null when the store could not be opened
   intake: () => Intake | null
   readJson: (req: IncomingMessage) => Promise<unknown>
   json: (res: ServerResponse, status: number, body: unknown) => void
+  // called after a batch that changed something is stored: the Inbox attaches its lines by ticket key
+  afterImport?: () => void
 }
 
 // the name a write is recorded under: the token's, or page for the page's own request
@@ -47,7 +49,7 @@ const filterOf = (url: URL): RegisterFilter => {
   return filter
 }
 
-export const intakeHandlers = ({ intake, readJson, json }: IntakeRouteDeps): Record<IntakeRouteId, Handler> => {
+export const intakeHandlers = ({ intake, readJson, json, afterImport }: IntakeRouteDeps): Record<IntakeRouteId, Handler> => {
   // the intake, or the answer that the work store is not open; an IntakeError is answered with its own status and message
   const withIntake = (run: (store: Intake, req: IncomingMessage, res: ServerResponse, url: URL, match: RegExpExecArray, actor: Actor) => Promise<void> | void): Handler => async (req, res, url, match, { actor }) => {
     const store = intake()
@@ -63,6 +65,7 @@ export const intakeHandlers = ({ intake, readJson, json }: IntakeRouteDeps): Rec
     intakePost: withIntake(async (store, req, res, _url, _match, actor) => {
       const body = await readJson(req)
       const result = store.importBatch(body, actorName(actor))
+      if (!result.repeat) afterImport?.()
       json(res, result.repeat ? 200 : 201, result)
     }),
     intakeList: withIntake((store, _req, res, url) => json(res, 200, { batches: store.listBatches(limitOf(url)) })),
@@ -72,6 +75,5 @@ export const intakeHandlers = ({ intake, readJson, json }: IntakeRouteDeps): Rec
       const body = await readJson(req)
       json(res, 200, store.patchLine(number, body, actorName(actor)))
     }),
-    tickets: withIntake((store, _req, res) => json(res, 200, { tickets: store.tickets() })),
   }
 }

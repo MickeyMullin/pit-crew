@@ -43,6 +43,8 @@
   --person-fallback: light-dark(#4A4E55, #5B5F66);
   --placeholder: light-dark(#ECECE8, #2B2D31);
   --shadow: light-dark(#17181A29, #00000099);
+  /* behind a modal dialog: the page dimmed */
+  --scrim: light-dark(#17181A59, #00000099);
 
   --font-ui: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -2175,6 +2177,13 @@ button.agent:hover {
   gap: 4px 16px;
 }
 
+/* a review in tandem's reviewer picker: its runner select and its model select side by side, wrapping at narrow widths */
+.confirm-reviewer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
 /* a checkbox or radio beside its label text, top-aligned so it sits beside the first line when the text wraps */
 .confirm-runner {
   display: inline-flex;
@@ -2415,9 +2424,15 @@ button.agent:hover {
   overflow-wrap: anywhere;
 }
 
+.drawer-back,
 .drawer-close,
 .report-close {
   flex: none;
+}
+
+/* the back button left of a drawer's heading, at the close button's size: the titles take the room between it and the close button, so the heading sits beside it */
+.drawer-back + .drawer-titles {
+  flex: 1 1 auto;
 }
 
 .drawer-body,
@@ -2715,6 +2730,23 @@ button.agent:hover {
   background: var(--amber-bg);
   color: var(--ink);
   overflow-wrap: anywhere;
+}
+
+/* the Handoffs section's Write handoff, with what a click does beside it, and a handoff's older-head note above the document in the report panel */
+.drawer-handoff-write {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.drawer-handoff-write > p {
+  margin: 0;
+  flex: 1 1 200px;
+}
+
+.report-note {
+  margin: 0 0 8px;
 }
 
 .drawer-result > .button {
@@ -4825,4 +4857,729 @@ details.disclose > .plain-fieldset {
   .pane-reset {
     margin-left: 0;
   }
+}
+
+/* the usage strip at the bottom of every page (section 19 of DESIGN.md) */
+.usage-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 24px 16px 16px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.usage-block {
+  display: grid;
+  grid-template-columns: 76px auto;
+  align-items: start;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.usage-provider {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.usage-bars {
+  display: grid;
+  gap: 3px;
+}
+
+.usage-bar {
+  display: grid;
+  grid-template-columns: 26px 160px auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.usage-track {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--gray-bg);
+  overflow: visible;
+}
+
+.usage-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 4px;
+  background: var(--green-fg);
+}
+
+.usage-track[data-tone="amber"] .usage-fill {
+  background: var(--amber-fg);
+}
+
+.usage-track[data-tone="red"] .usage-fill {
+  background: var(--red-fg);
+}
+
+.usage-tick {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ink);
+}
+
+.usage-text {
+  white-space: nowrap;
+}
+
+.usage-note {
+  font-style: italic;
+}
+
+/* the drawer's P3 findings (section 8 of DESIGN.md, Resolve P3s): the numbered findings, and the prompt dialog over the page */
+.drawer-p3-findings {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}
+
+.drawer-p3-findings li + li {
+  margin-top: 2px;
+}
+
+.p3-dialog {
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 8px 24px var(--shadow);
+}
+
+.p3-dialog::backdrop {
+  background: var(--scrim);
+}
+
+.p3-dialog-title {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+
+.p3-prompt-text {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 8px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line-control);
+  border-radius: 6px;
+  background: var(--ground);
+  color: var(--ink);
+  font: 400 12px var(--font-mono);
+  resize: vertical;
+}
+
+.p3-prompt-text:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.p3-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* work items (section 13 of DESIGN.md, The pages): the header's nav row, the Work tab, a work item's page, the work item tag on a PR row, and the Create work item and Attach panel */
+
+.site-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.site-nav[hidden] {
+  display: none;
+}
+
+.site-nav-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.site-nav-tab:hover {
+  color: var(--ink);
+  background: var(--gray-bg);
+}
+
+.site-nav-current {
+  color: var(--ink);
+  background: var(--gray-bg);
+  font-weight: 600;
+}
+
+.site-nav-count {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+a.brand {
+  color: var(--ink);
+}
+
+.work-page {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 24px 32px 48px;
+}
+
+.work-page-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.work-note,
+.work-problem {
+  margin: 12px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--amber-edge);
+  border-radius: 6px;
+  background: var(--amber-bg);
+  color: var(--amber-fg);
+}
+
+.work-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0 12px;
+}
+
+.work-filters .input {
+  width: auto;
+  min-width: 200px;
+}
+
+.work-heading {
+  margin: 28px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.work-empty {
+  margin: 8px 0;
+}
+
+.work-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.work-table th {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.work-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-row);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.work-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.work-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.work-actions .button + .button {
+  margin-left: 6px;
+}
+
+.work-pr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.work-crumbs {
+  margin: 0 0 8px;
+  color: var(--muted);
+}
+
+.work-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+}
+
+.work-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+  gap: 16px;
+}
+
+.work-column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.work-panel {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.work-panel > p {
+  margin: 0 0 8px;
+}
+
+.work-panel-title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.work-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.work-checklist,
+.work-links,
+.work-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.work-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.work-check input {
+  margin-top: 3px;
+}
+
+.work-edit {
+  margin: 12px 0 0;
+}
+
+.work-notes {
+  gap: 14px;
+}
+
+.work-note-head {
+  margin-bottom: 2px;
+  font-size: 12px;
+}
+
+.work-pr-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--blue-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.work-pr-open:hover {
+  color: var(--link-hover);
+  text-decoration: underline;
+}
+
+.work-attach {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.work-attach .input {
+  width: 120px;
+}
+
+.work-form-label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.work-form-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.work-form-status[data-tone='red'] {
+  color: var(--red-fg);
+}
+
+.work-form-status:empty {
+  display: none;
+}
+
+.work-tag {
+  flex-shrink: 0;
+}
+
+/* the button for a PR on no work item: quiet until its row is pointed at or holds focus, so a list of others' PRs is not a column of buttons */
+.work-add {
+  height: auto;
+  padding: 2px 6px;
+  border: 1px dashed var(--line-dashed);
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font: 600 11px var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0;
+}
+
+tr:hover .work-add,
+tr:focus-within .work-add,
+.work-add:focus-visible {
+  opacity: 1;
+}
+
+.work-add:hover {
+  color: var(--ink);
+  border-color: var(--line-control);
+}
+
+.work-popover {
+  position: absolute;
+  z-index: 22;
+  width: min(372px, calc(100vw - 16px));
+  padding: 12px 14px;
+  border: 1px solid var(--line-control);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px -8px var(--shadow);
+}
+
+.work-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.work-form-pr {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.work-form-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.work-form-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+@media (max-width: 860px) {
+  .work-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .work-page {
+    padding: 16px;
+  }
+}
+
+/* the Board (section 13 of DESIGN.md, The Board): a lane for each group of stages, one card per work item */
+.board-lane {
+  margin-bottom: 4px;
+}
+
+.board-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.board-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.board-card[data-lane='needsYou'] {
+  border-left: 3px solid var(--amber-fg);
+}
+
+.board-card[data-lane='verify'] {
+  border-left: 3px solid var(--purple-fg);
+}
+
+.board-why {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.board-card[data-lane='needsYou'] .board-why {
+  color: var(--amber-fg);
+}
+
+.board-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.board-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.board-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.board-verify {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.board-verify-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.board-done > summary {
+  cursor: pointer;
+}
+
+/* session lines and the Sessions tab (section 14 of DESIGN.md, The Sessions tab and session lines) */
+.session-line {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.session-provider {
+  color: var(--muted);
+  font-style: italic;
+  font-weight: 600;
+}
+
+.session-text {
+  overflow-wrap: anywhere;
+}
+
+.session-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.session-main {
+  min-width: 16em;
+}
+
+.session-resume {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-command {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.sessions-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.work-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.work-session {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* the Inbox tab (section 16 of DESIGN.md, The Inbox and promotion) */
+.inbox-line {
+  margin: 8px 0;
+  padding: 12px 16px;
+}
+
+.inbox-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 12px;
+}
+
+.inbox-text {
+  margin: 8px 0 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.inbox-why,
+.inbox-detail {
+  margin: 4px 0;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* a register line's research verdict and its evidence (section 16 of DESIGN.md, Research on register lines), on the Inbox and a work item's Sources */
+.verdict {
+  margin: 6px 0;
+}
+
+.verdict-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.verdict-evidence {
+  margin: 4px 0 0;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* the Inbox's Research panel */
+.research-panel {
+  margin: 12px 0;
+  padding: 12px 16px;
+}
+
+.research-panel p {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.research-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.research-head .work-heading {
+  margin: 0;
+}
+
+.inbox-rename {
+  margin: 8px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--amber-edge);
+  border-radius: 6px;
+  background: var(--amber-bg);
+  color: var(--amber-fg);
+  overflow-wrap: anywhere;
+}
+
+.inbox-actions,
+.inbox-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.inbox-form {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-row);
+}
+
+.inbox-form .inbox-form-actions,
+.inbox-form .field-error,
+.inbox-form > p {
+  grid-column: 1 / -1;
+}
+
+/* the Tickets tab (section 16 of DESIGN.md, The Tickets tab) */
+.tickets-source {
+  margin: 12px 0;
+}
+
+.ticket-main {
+  min-width: 16rem;
+}
+
+.ticket-flags {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ticket-flag {
+  color: var(--amber-fg);
+  font-size: 12px;
 }

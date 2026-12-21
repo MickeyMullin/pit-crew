@@ -17,10 +17,62 @@ export type WorkStoreOptions = {
 
 export class WorkStoreError extends Error {}
 
+// the Inbox's objects and the Jira reader's table, each added only where it is missing, so every version 8 store ends up with the same shape
+const inboxShape = (db: DatabaseSync): void => {
+  const registerColumns = db.prepare('SELECT name FROM pragma_table_info(\'register\')').all().map((row) => String(row.name))
+  if (!registerColumns.includes('merged_into')) db.exec('ALTER TABLE register ADD COLUMN merged_into INTEGER')
+  db.exec('CREATE TABLE IF NOT EXISTS register_keys (source_kind TEXT NOT NULL, ext_key TEXT NOT NULL, number INTEGER NOT NULL, created_at TEXT, PRIMARY KEY (source_kind, ext_key))')
+  db.exec('CREATE INDEX IF NOT EXISTS register_keys_number ON register_keys (number)')
+  db.exec('CREATE TABLE IF NOT EXISTS jira_reader (id INTEGER PRIMARY KEY, site TEXT NOT NULL, account_id TEXT, display_name TEXT, email TEXT, read_at TEXT NOT NULL, complete INTEGER NOT NULL, count INTEGER NOT NULL)')
+}
+
 // add one entry per version, in order; never edit or remove one that has shipped
-const migrationList: readonly Migration[] = [
-  // intake (section 16 of DESIGN.md): a line's optional group, acceptance text, weeks, ticket keys and PR numbers, and why and by whom it was dismissed; a batch's stored answer, so a repeat answers the same numbers; and the ranking read by batch
+export const migrationList: readonly Migration[] = [
+  // version 2: intake (section 16 of DESIGN.md): a line's optional group, acceptance text, weeks, ticket keys and PR numbers, and why and by whom it was dismissed; a batch's stored answer, so a repeat answers the same numbers; and the ranking read by batch
   { from: 1, to: 2, sql: 'ALTER TABLE register ADD COLUMN group_name TEXT; ALTER TABLE register ADD COLUMN detail TEXT; ALTER TABLE register ADD COLUMN weeks TEXT; ALTER TABLE register ADD COLUMN tickets TEXT; ALTER TABLE register ADD COLUMN prs TEXT; ALTER TABLE register ADD COLUMN dismissed_why TEXT; ALTER TABLE register ADD COLUMN dismissed_by TEXT; ALTER TABLE intake_batches ADD COLUMN result TEXT; CREATE INDEX today_batch ON today (batch_id)' },
+  // version 3: the decision log (section 18 of DESIGN.md): each question a decision point asked the decision model, with the existing check's answer beside it
+  { from: 2, to: 3, sql: 'CREATE TABLE decisions (id INTEGER PRIMARY KEY, at TEXT NOT NULL, point TEXT NOT NULL, subject TEXT, model TEXT, mode TEXT, model_answer TEXT, model_confidence REAL, model_error TEXT, existing_answer TEXT, used TEXT, answer TEXT, agreed INTEGER); CREATE INDEX decisions_point ON decisions (point, id)' },
+  // version 4: the usage meters' readings (section 19 of DESIGN.md), one row per change of a window's value
+  { from: 3, to: 4, sql: 'CREATE TABLE usage_readings (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, window TEXT NOT NULL, used_pct REAL NOT NULL, resets_at TEXT, read_at TEXT NOT NULL, seen_at TEXT NOT NULL, source TEXT, used_usd REAL, limit_usd REAL); CREATE INDEX usage_readings_window ON usage_readings (provider, window, id); CREATE INDEX usage_readings_seen ON usage_readings (seen_at)' },
+  // version 5: the session scanners (section 14 of DESIGN.md, The session scanners): the PR numbers a session's own records name and how its PRs were linked, where its title came from, and how far each session file has been read and where its session started, for every file looked at, kept or not
+  {
+    from: 4,
+    to: 5,
+    sql: [
+      'ALTER TABLE sessions ADD COLUMN pr_links TEXT',
+      'ALTER TABLE sessions ADD COLUMN pr_via TEXT',
+      'ALTER TABLE sessions ADD COLUMN title_source TEXT',
+      'CREATE TABLE session_files (repo TEXT NOT NULL, path TEXT NOT NULL, provider TEXT, state TEXT, session_key TEXT, size INTEGER, mtime TEXT, scan_offset INTEGER, scanned_at TEXT, cwd TEXT, PRIMARY KEY (repo, path))',
+    ].join('; '),
+  },
+  // version 6 (work items, section 13 of DESIGN.md): what a linked PR last was, which outlives the cache's closed window so a merged PR still reads as merged, who made each link, and the Dispatch project and address each work item was read from
+  { from: 5, to: 6, sql: 'CREATE TABLE pr_states (repo TEXT NOT NULL, number INTEGER NOT NULL, title TEXT, url TEXT, head_ref TEXT, state TEXT, seen_at TEXT, PRIMARY KEY (repo, number)); ALTER TABLE links ADD COLUMN actor TEXT; ALTER TABLE work_items ADD COLUMN project TEXT; ALTER TABLE work_items ADD COLUMN dispatch_url TEXT' },
+  // version 7 (handoffs, section 14 of DESIGN.md, Handoffs): the run a handoff came from, so a run's end stores it once, the command that wrote it, the file it was copied from, who asked for a written or generated one, and the PR's handoffs read newest first
+  {
+    from: 6,
+    to: 7,
+    sql: [
+      'ALTER TABLE handoffs ADD COLUMN run_id INTEGER',
+      'ALTER TABLE handoffs ADD COLUMN command TEXT',
+      'ALTER TABLE handoffs ADD COLUMN source_path TEXT',
+      'ALTER TABLE handoffs ADD COLUMN actor TEXT',
+      'CREATE UNIQUE INDEX handoffs_run ON handoffs (run_id)',
+      'CREATE INDEX handoffs_pr ON handoffs (repo, pr_number, id)',
+    ].join('; '),
+  },
+  // version 8 (the Jira reader, section 16 of DESIGN.md): the reader's last read that worked, one row: the site, who the token belongs to, when, and whether it returned every ticket
+  { from: 7, to: 8, sql: 'CREATE TABLE jira_reader (id INTEGER PRIMARY KEY, site TEXT NOT NULL, account_id TEXT, display_name TEXT, email TEXT, read_at TEXT NOT NULL, complete INTEGER NOT NULL, count INTEGER NOT NULL)' },
+  // version 9 (the Inbox, section 16 of DESIGN.md, The Inbox and promotion): the line a register line was merged into, and the keys a line answers to besides its own after a merge. Builds of the Inbox that never reached master made version 8 as register.merged_into, or as merged_into and register_keys, without jira_reader, so this adds whichever of the three a version 8 store lacks
+  { from: 8, to: 9, run: (db) => inboxShape(db) },
+  // version 10 (research on register lines, section 16 of DESIGN.md): each research run Pit View started, by schedule or by hand, what it was handed and found, and the batch it posted
+  {
+    from: 9,
+    to: 10,
+    sql: [
+      'CREATE TABLE research_runs (id INTEGER PRIMARY KEY, repo TEXT NOT NULL, origin TEXT NOT NULL, actor TEXT, runner TEXT NOT NULL, model TEXT, status TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, dir TEXT, cwd TEXT, session_id TEXT, pid INTEGER, pid_started_at TEXT, lines INTEGER, researched INTEGER, left_over INTEGER, batch_id INTEGER, verdicts INTEGER, summary TEXT, note TEXT)',
+      'CREATE INDEX research_runs_repo ON research_runs (repo, id)',
+    ].join('; '),
+  },
 ]
 
 export const schemaVersion = 1 + migrationList.length

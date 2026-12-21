@@ -32,10 +32,10 @@ Step 4: build the entries.
 
 Mark each entry in your own working notes as `anchored` (the record places it in that span), `extended` (real work moved into an unrecorded stretch), or `extrapolated` (the in-progress work projected forward). Show that column to the user in the report; it is not sent to Skuld.
 
-AI usage hours: the day's estimated AI usage on this client's work is converted to hours and added to the day's total on the company sheet. Skuld does not know the rate and never files these hours.
+AI usage hours: the day's estimated AI usage on this client's work is converted to hours and added to the day's total on the company sheet. Skuld keeps them apart from the clock entries as converted-time records, and this task only reads them: it never files them.
 
-- Dollars: the `usage` argument if given. Otherwise the estimated-usage-in-dollars figure Skuld records for the day, if its API returns one (read it alongside `GET /entries`; it is kept apart from the time entries). If neither exists, the day's usage is zero and nothing about it is said.
-- Hours: dollars divided by the rate (the `rate` argument, else `$70` per hour), rounded to the nearest quarter hour. Zero stays zero.
+- Dollars: the `usage` argument if given. Otherwise Skuld's converted-time record for the day and client: `GET /api/converted-time?from=<day>&to=<day>` returns records shaped `{ id, date, client, project, hours, note, createdAt }`, and the matching record's `hours` is the day's AI usage hours directly, so skip the dollars conversion below. Read it alongside `GET /entries`. If there is neither an argument nor a record, the day's usage is zero and nothing about it is said.
+- Hours: a Skuld converted-time record's `hours` as stored. For a `usage` argument, dollars divided by the rate (the `rate` argument, else `$70` per hour), rounded to the nearest quarter hour. Zero stays zero. The argument wins over a record, and the report says so.
 - These hours sit outside the work window. Never shorten, add, or move Skuld entries for them, never post them to Skuld, and never mention them in the consolidated note or tickets.
 
 Step 5: file the entries. Skip this step for `preview`, and also if `GET /api/health` fails: the API is reachable only from the LAN, so say it was unreachable, still write the output file, and stop.
@@ -53,6 +53,7 @@ The Skuld API, in full as far as this task needs. Base URL `https://skuld.home.v
 - `POST /api/entries`: required `date`, `startedAt`, `endedAt`, `client`; optional `note`, `ticket`, `project`. Returns the entry as stored, with rounded times.
 - `PUT /api/entries/:id`: partial update. `DELETE /api/entries/:id`: returns `{ "deleted": true }` or 404.
 - `GET /api/clients`, `GET /api/projects`, `GET /api/health`.
+- `GET /api/converted-time?from=YYYY-MM-DD&to=YYYY-MM-DD`: the days' AI usage hours as records, read only here.
 - Errors come back as `{ "error": "..." }` with 400 (end not after start, or unknown client), 404, or 409; a schema failure is a 422 with the framework's own payload.
 - Overlapping entries are accepted rather than rejected, which is why the existing-entries check comes first.
 
@@ -69,4 +70,4 @@ Output: print the report-day report as that prompt specifies, then the timesheet
 
 This row is a rendering for the sheet only. Never write it back into Skuld, and never edit or delete Skuld entries to match it. On a `preview` run, print it as well.
 
-End with a short list of things the user should check: the excluded work, any extended or extrapolated span that is large, and any ticket left blank. When AI usage hours were included, say where the dollars came from (the argument or Skuld) and the rate used.
+End with a short list of things the user should check: the excluded work, any extended or extrapolated span that is large, and any ticket left blank. When AI usage hours were included, say where the dollars came from (the argument or Skuld's converted-time record) and the rate used.

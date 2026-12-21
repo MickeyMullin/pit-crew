@@ -718,7 +718,7 @@ test('a version 27 cache gains runs.session_start in place: its runs stay, an ol
     old.exec('ALTER TABLE runs DROP COLUMN session_start')
     old.exec('UPDATE meta SET value = \'27\' WHERE key = \'schemaVersion\'')
     old.close()
-    assert.ok(githubTablesVersion <= 27)
+    assert.equal(githubTablesVersion, 30)
     const cache = openCache({ path, clock: handClock().clock })
     assert.equal(cache.getRun(created.id)?.sessionStart, null)
     const resumed = cache.createRun({ ...newRun(113), sessionStart: { mode: 'resumed', fromRun: created.id, fromSession: 'session-a', runner: 'codex', model: 'gpt-6.1-sol', baseCostUsd: null } }, (id) => `~/runs/${id}`)
@@ -732,6 +732,40 @@ test('a version 27 cache gains runs.session_start in place: its runs stay, an ol
     assert.deepEqual(again.getRun(resumed.id)?.sessionStart, { mode: 'resumed', fromRun: created.id, fromSession: 'session-a', runner: 'claude', model: 'opus', baseCostUsd: null })
     assert.deepEqual(again.getRun(fresh.id)?.sessionStart, { mode: 'fresh', reason: 'session file not found', fromRun: created.id })
     assert.equal(again.getRun(created.id)?.sessionStart, null)
+    again.close()
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a version 32 cache gains runs.key_warnings and sweeps.key_warnings in place: its runs and sweeps stay and read as carrying none, a warning list is stored and read back, an empty list is stored as none, and a value of an unknown shape reads as none', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'cache.sqlite')
+    const first = openCache({ path, clock: handClock().clock })
+    const created = first.createRun(newRun(106), (id) => `~/runs/${id}`)
+    const sweep = first.createSweep(newSweep(), (id) => `~/sweeps/${id}`)
+    first.close()
+    const old = new DatabaseSync(path)
+    old.exec('ALTER TABLE runs DROP COLUMN key_warnings')
+    old.exec('ALTER TABLE sweeps DROP COLUMN key_warnings')
+    old.exec('UPDATE meta SET value = \'32\' WHERE key = \'schemaVersion\'')
+    old.close()
+    const cache = openCache({ path, clock: handClock().clock })
+    assert.deepEqual(cache.getRun(created.id)?.keyWarnings, [])
+    assert.deepEqual(cache.getSweep(sweep.id)?.keyWarnings, [])
+    const warnings = [{ kind: 'keyMismatch' as const, text: 'warning: the copies differ' }, { kind: 'staleCopy' as const, text: 'warning: a copy changed' }]
+    assert.deepEqual(cache.updateRun(created.id, { keyWarnings: warnings }).keyWarnings, warnings)
+    assert.deepEqual(cache.updateSweep(sweep.id, { keyWarnings: warnings.slice(1) }).keyWarnings, warnings.slice(1))
+    assert.equal(cache.db.prepare('SELECT value FROM meta WHERE key = \'schemaVersion\'').get()?.value, String(schemaVersion))
+    cache.close()
+    const again = openCache({ path, clock: handClock().clock })
+    assert.deepEqual(again.getRun(created.id)?.keyWarnings, warnings)
+    assert.deepEqual(again.getSweep(sweep.id)?.keyWarnings, warnings.slice(1))
+    again.updateRun(created.id, { keyWarnings: [] })
+    assert.equal(again.db.prepare('SELECT key_warnings FROM runs WHERE id = ?').get(created.id)?.key_warnings, null)
+    again.db.prepare('UPDATE sweeps SET key_warnings = ? WHERE id = ?').run(JSON.stringify([{ kind: 'other', text: 'x' }, { kind: 'staleCopy' }, 'text']), sweep.id)
+    assert.deepEqual(again.getSweep(sweep.id)?.keyWarnings, [])
     again.close()
   } finally {
     await cleanup()
@@ -985,6 +1019,66 @@ test('a one-PR refresh that began after a cycle started keeps its row through th
   const finished = cache.finishCycle(cycle.id)
   assert.equal(finished.removed.includes(kept.number), false)
   assert.equal(cache.readView(scenario.repo).open.find((row) => row.number === kept.number)?.pr.title, 'refreshed mid-cycle')
+})
+
+test('the cache holds the start number of the running cycle only, across many cycles of every ending, and the running cycle\'s pages still yield to a newer refresh', async () => {
+  const { pages, closed } = await fetched()
+  const cache = frozenCache()
+  const kept = pages[0]!.prs[1]!
+  for (let round = 0; round < 30; round++) {
+    const cycle = cache.startCycle(scenario.repo, 'manual')
+    assert.equal(cache.cycleSequences(), 1)
+    // a refresh that began after this cycle started holds newer state than the cycle's page, so the page does not overwrite it: writeOpenPage still finds this cycle's number
+    const ticket = cache.beginRefresh()
+    cache.writePr(scenario.repo, { ...kept, title: `refreshed in round ${round}` }, null, ticket)
+    cache.writeOpenPage(cycle.id, pages[0]!)
+    assert.equal(cache.readPr(scenario.repo, kept.number)?.pr.title, `refreshed in round ${round}`)
+    const ending = round % 3
+    if (ending === 0) {
+      cache.writeOpenPage(cycle.id, pages[1]!)
+      cache.writeClosed(cycle.id, closed)
+      assert.equal(cache.finishCycle(cycle.id).cycle.state, 'finished')
+    } else if (ending === 1) {
+      assert.equal(cache.finishCycle(cycle.id, 'closed search failed').cycle.state, 'failed')
+    } else {
+      // never reached the last page
+      assert.equal(cache.finishCycle(cycle.id).cycle.state, 'finished')
+    }
+    assert.equal(cache.cycleSequences(), 0)
+  }
+  // a finish that throws leaves nothing behind either
+  assert.throws(() => cache.finishCycle(1))
+  assert.equal(cache.cycleSequences(), 0)
+})
+
+test('a cycle that ended without finishCycle leaves no start number behind once the next cycle starts', async () => {
+  const { pages } = await fetched()
+  const cache = frozenCache()
+  const abandoned = cache.startCycle(scenario.repo, 'manual')
+  cache.writeOpenPage(abandoned.id, pages[0]!)
+  // ended behind the cache's back, as closeInterrupted ends a cycle the last server left running
+  cache.db.prepare('UPDATE cycles SET finished_at = ?, ok = 0 WHERE id = ?').run(scenario.now, abandoned.id)
+  assert.equal(cache.runningCycle(), null)
+  const next = cache.startCycle(scenario.repo, 'manual')
+  assert.equal(cache.cycleSequences(), 1)
+  cache.finishCycle(next.id)
+  assert.equal(cache.cycleSequences(), 0)
+})
+
+test('a cache reopened over a cycle the last server left running holds no start number', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'state', 'cache.sqlite')
+    const first = openCache({ path, clock: handClock().clock })
+    first.startCycle(scenario.repo, 'manual')
+    first.close()
+    const second = openCache({ path, clock: handClock().clock })
+    assert.equal(second.runningCycle(), null)
+    assert.equal(second.cycleSequences(), 0)
+    second.close()
+  } finally {
+    await cleanup()
+  }
 })
 
 const otherRepo = 'octo-example/elsewhere'
@@ -1277,8 +1371,8 @@ test('a cache from version 13 gains the ticks table and the auto-review columns 
     for (const column of ['origin', 'tick', 'reason', 'queued_at', 'posting', 'worktree']) old.exec(`ALTER TABLE sweeps DROP COLUMN ${column}`)
     old.exec('UPDATE meta SET value = \'13\' WHERE key = \'schemaVersion\'')
     old.close()
-    assert.equal(schemaVersion, 29)
-    assert.equal(githubTablesVersion, 27)
+    assert.equal(schemaVersion, 33)
+    assert.equal(githubTablesVersion, 30)
     const cache = openCache({ path, clock: handClock().clock })
     // version 27 changed what the GitHub tables hold, so a cache from version 13 refetches its PRs
     assert.equal(count(cache, 'prs'), 0)
@@ -1342,7 +1436,7 @@ test('a version 17 cache gains sweeps.row_reports and sweeps.post_attempts in pl
     old.exec('UPDATE meta SET value = \'17\' WHERE key = \'schemaVersion\'')
     old.close()
     const cache = openCache({ path, clock: handClock().clock })
-    assert.equal(schemaVersion, 29)
+    assert.equal(schemaVersion, 33)
     assert.equal(cache.getSweep(created.id)?.status, 'done')
     assert.equal(cache.getSweep(created.id)?.rowReports, null)
     assert.deepEqual(cache.getSweep(created.id)?.postAttempts, {})
@@ -1375,7 +1469,7 @@ test('a version 18 cache gains the post_marks table in place, keeping its sweeps
     old.exec('UPDATE meta SET value = \'18\' WHERE key = \'schemaVersion\'')
     old.close()
     const cache = openCache({ path, clock: handClock().clock })
-    assert.equal(schemaVersion, 29)
+    assert.equal(schemaVersion, 33)
     assert.equal(cache.getSweep(created.id)?.status, 'done')
     assert.equal(cache.readView(scenario.repo).open.length, 0, 'the cached PRs are refetched, since version 27 changed what a row holds')
     assert.deepEqual([...cache.unresolvedPostMarks(scenario.repo)], [])
@@ -1582,7 +1676,7 @@ for (const from of [18, 19]) {
       old.exec(`UPDATE meta SET value = '${from}' WHERE key = 'schemaVersion'`)
       old.close()
       const cache = openCache({ path, clock: handClock().clock })
-      assert.equal(schemaVersion, 29)
+      assert.equal(schemaVersion, 33)
       // #107's and #113's posts were made from Pit View, and nothing before version 20 recorded the head they went onto, so each marks its PR too, beside the reviewed head on record
       assert.deepEqual([...cache.unresolvedPostMarks(scenario.repo)].sort(), [106, 107, 113, 114])
       assert.deepEqual(cache.postRecords(scenario.repo), new Map([
@@ -1718,4 +1812,34 @@ test('readPr answers one PR open or closed, for its repository only, and null on
   assert.deepEqual([shut?.state, shut?.pr, shut?.lastSeenAt], ['closed', open?.pr, open?.lastSeenAt])
   assert.equal(cache.readPr('octo-example/other', 106), null)
   assert.equal(cache.readPr(scenario.repo, 9_999), null)
+})
+
+test('opening a cache repairs an unresolved post_marks row whose run already recorded that post with its heads on record, while leaving another source and a post without a head on record unresolved', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const path = join(dir, 'cache.sqlite')
+    const first = openCache({ path, clock: handClock().clock })
+    const landed = first.createRun(newRun(107, { status: 'done' }), (id) => `~/runs/${id}`)
+    first.updateRun(landed.id, { postAttemptedAt: '2026-10-26T14:06:00Z', result: reviewOf(107, shaX, { ...comment, head: shaY } as typeof comment) })
+    const other = first.createRun(newRun(108, { status: 'done' }), (id) => `~/runs/${id}`)
+    first.updateRun(other.id, { postAttemptedAt: '2026-10-26T14:07:00Z', result: reviewOf(108, shaX, { ...comment, head: shaY } as typeof comment) })
+    const unknown = first.createRun(newRun(109, { status: 'done' }), (id) => `~/runs/${id}`)
+    first.updateRun(unknown.id, { postAttemptedAt: '2026-10-26T14:08:00Z', result: reviewOf(109, shaX, comment) })
+    // simulate a stop that left the run's own post_marks row unresolved after the run's posted result was stored
+    first.db.prepare('INSERT OR REPLACE INTO post_marks (repo, number, attempted_at, source, resolved_at) VALUES (?, 107, ?, ?, NULL)').run(scenario.repo, '2026-10-26T14:06:00Z', `run ${landed.id}`)
+    first.db.prepare('INSERT OR REPLACE INTO post_marks (repo, number, attempted_at, source, resolved_at) VALUES (?, 108, ?, ?, NULL)').run(scenario.repo, '2026-10-26T14:07:00Z', 'sweep 9')
+    first.close()
+    const repaired = openCache({ path, clock: handClock().clock })
+    assert.equal(repaired.unresolvedPostMark(scenario.repo, 107), null, 'the run\'s own orphaned mark is resolved')
+    assert.equal(repaired.unresolvedPostMark(scenario.repo, 108), 'sweep 9', 'a mark from another source stays unresolved')
+    assert.equal(repaired.unresolvedPostMark(scenario.repo, 109), `run ${unknown.id}, head not on record`, 'a post without its landing head stays unresolved')
+    assert.deepEqual(headsOf(repaired)[107], [shaX, shaY].sort())
+    const rows = repaired.db.prepare('SELECT * FROM post_marks ORDER BY number').all()
+    repaired.close()
+    const again = openCache({ path, clock: handClock().clock })
+    assert.deepEqual(again.db.prepare('SELECT * FROM post_marks ORDER BY number').all(), rows, 'reopening is idempotent')
+    again.close()
+  } finally {
+    await cleanup()
+  }
 })

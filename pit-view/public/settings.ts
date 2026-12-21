@@ -4,6 +4,7 @@
 import type { AutoReviewView } from '../src/autoreview.ts'
 import type { Config } from '../src/config.ts'
 import type { View } from '../src/poller.ts'
+import type { WorkList } from '../src/work.ts'
 import { defaultLogDays, logRetentionLine } from './autoreviewlogview.ts'
 import { avatar } from './cells.ts'
 import { addCustomRow, asReadLine, choicesNeedRedraw, editRow, fallbackChoices, fallbackLines, hermesLine, readOnlyChanged, readOnlyRows, removeRow, routeWarnings, runsOn, setFallback, setSlot, slotChoices, slotControls, slotNotes, slotOf, unsetLabel } from './models-form.ts'
@@ -19,8 +20,8 @@ import { loadInstance, loginAgentText, showInstance, showSignOut, showVersion } 
 import {
   atPaneDefaults, autoCapError, avatarChoices, changeKind, configChannel, configPathText, dayNames, densityChoices, errorId, fieldId, inertPostKinds, inertPostNote, instructionsLine, intervalLegacyNote, intervalOptions, isDirty,
   kindChoices, needsRefresh, nowLine, nowUnsavedNote, postingAsLine, resetPane, scheduleSummary,
-  newPerson, newTicket, notifyChoices, openSuggestions, previewPerson, refreshChoices, sampleTextsFrom, serverError, sourceChoices, ticketSample, timeFormatChoices,
-  postAskIsStale, postSwitchesToTurnOff, postViewerNeededText, postingAsk, postingLoginOf, postingNeedsViewer, resumeLimitText, reviewerTimeoutText, conductorWakeText, toConfig, todayChoices, toForm, validateForm, wantsPostConfirm, weekdayChoices,
+  newPerson, newTicket, notifyChoices, openSuggestions, previewPerson, refreshChoices, sampleTextsFrom, serverError, sourceChoices, ticketSample, timeFormatChoices, homePageChoices,
+  postAskIsStale, postSwitchesToTurnOff, postViewerNeededText, postingAsk, postingLoginOf, postingNeedsViewer, resumeLimitText, reviewerTimeoutText, conductorWakeText, toConfig, todayChoices, toForm, validateForm, wantsPostConfirm, weekdayChoices, workStatusText,
 } from './settings-form.ts'
 import type { AvatarMode, Choice, FieldError, FieldKey, Form, PersonForm, PostConfirmed, PostKind, ResetPane, SampleText, Suggestion, TicketForm, TicketKind } from './settings-form.ts'
 import { defaultPane, dirtyPanes, errorCounts, findSettings, opensFind, paneOfField, paneTitle, panes, parseRoute, routeHash, settingEntries } from './settings-nav.ts'
@@ -500,7 +501,7 @@ const removeTicket = (id: string): void => {
 
 // the fixed fields
 
-const staticText = ['repo', 'viewer', 'idleMinutes', 'bots', 'reportsDir', 'actionsWorkflows', 'maxConcurrentReviews', 'extraReviewInstructions', 'cloneDir', 'autoFrom', 'autoTo', 'autoConcurrency', 'autoDailyLimit'] as const
+const staticText = ['repo', 'viewer', 'idleMinutes', 'bots', 'reportsDir', 'actionsWorkflows', 'maxConcurrentReviews', 'extraReviewInstructions', 'cloneDir', 'autoFrom', 'autoTo', 'autoConcurrency', 'autoDailyLimit', 'workDispatchUrl', 'workProject', 'workClient'] as const
 
 // the auto-review switches that need no question, by form key
 const autoSwitches = ['autoEnabled', 'autoOthers', 'autoOwn', 'autoDependabot'] as const
@@ -520,6 +521,7 @@ const fillStatic = (): void => {
   options(byId<HTMLSelectElement>(fieldId('todayStartsAt')), todayChoices(browserTimeZone()), form.todayStartsAt)
   options(byId<HTMLSelectElement>(fieldId('density')), densityChoices, form.density)
   options(byId<HTMLSelectElement>(fieldId('timeFormat')), timeFormatChoices, form.timeFormat)
+  options(byId<HTMLSelectElement>(fieldId('homePage')), homePageChoices, form.homePage)
   byId<HTMLInputElement>(fieldId('showAgentColumn')).checked = form.showAgentColumn
   byId<HTMLInputElement>(fieldId('selfReviewOverCap')).checked = form.selfReviewOverCap
   byId<HTMLInputElement>(fieldId('notifyEnabled')).checked = form.notifyEnabled
@@ -720,6 +722,12 @@ const bindStatic = (): void => {
   timeFormat.addEventListener('change', () => {
     if (page === null) return
     page.form.timeFormat = parseTimeFormat(timeFormat.value)
+    changed()
+  })
+  const home = byId<HTMLSelectElement>(fieldId('homePage'))
+  home.addEventListener('change', () => {
+    if (page === null) return
+    page.form.homePage = home.value === 'board' ? 'board' : 'prs'
     changed()
   })
   const notify = byId<HTMLInputElement>(fieldId('notifyEnabled'))
@@ -1050,7 +1058,7 @@ const save = async (): Promise<void> => {
     } catch {
       // an open dashboard still gets the server's patch; only density and the agent column wait
     }
-    // a new repo or new people change what the suggestions and samples come from
+    // a new repo or new people change what the suggestions and samples come from, and new work settings what Dispatch says
     void loadExtras()
   } catch {
     setStatus('Could not reach Pit View; nothing was saved.', 'error')
@@ -1237,12 +1245,19 @@ const renderModels = (): void => {
   refreshAsRead()
 }
 
+// whether Dispatch could be read, under the Work items fields: what GET /api/work says, or nothing when it cannot be asked
+const showWorkStatus = async (): Promise<void> => {
+  const list = await getJson<WorkList>('/api/work').catch(() => null)
+  setText(byId('work-status'), list === null ? '' : workStatusText(list))
+}
+
 // the view (for sample keys) and the suggestions are extras: the form works without them
 const loadExtras = async (): Promise<void> => {
   const [view, suggestions, models] = await Promise.all([
     getJson<View>('/api/view').catch(() => null),
     getJson<Suggestion[]>('/api/people/suggestions').catch(() => []),
     getJson<ModelsRead>('/api/models').catch(() => null),
+    showWorkStatus(),
   ])
   if (page === null) return
   page.modelsView = models

@@ -85,19 +85,18 @@ test('a model that cannot run now is named with why, and is never spawned', () =
   assert.equal(plan.reviewers[0]?.fallbackUnavailable, 'Hermes is not installed')
 })
 
-test('the consolidator alone reads comments, and only its post phase may post; the run\'s instructions go to every child that reviews', () => {
+test('the consolidator alone reads comments, and no child posts: the plan has no post phase, since Pit View posts the checked report itself; the run\'s instructions go to every child that reviews', () => {
   const plan = tandemPlan(input({ checkComments: true, extraText: 'Standing instructions:\nCheck the retry paths.' }))
   assert.equal(plan.consolidator.dir, '/state/runs/42/consolidator')
   assert.match(plan.consolidator.stdin ?? '', /\/review-pr 101 --consolidate=\/state\/runs\/42 --no-post --check-comments --extra-instructions --emit-json=\/state\/runs\/42\/consolidator/)
   assert.match(plan.consolidator.args.join(' '), /--session-id session-consolidator/)
-  assert.match(plan.poster.stdin ?? '', /\/review-pr 101 --post-checked=\/state\/runs\/42 --emit-json=\/state\/runs\/42\/post/)
-  assert.doesNotMatch(plan.poster.stdin ?? '', /--extra-instructions|--check-comments/)
+  assert.equal('poster' in plan, false)
+  for (const launch of [plan.consolidator, ...plan.reviewers.flatMap((reviewer) => [reviewer.first, reviewer.fallback!])]) assert.doesNotMatch(launch.stdin ?? requestOf(launch.args), /--post-checked/)
   for (const reviewer of plan.reviewers) {
     assert.ok((reviewer.first.stdin ?? requestOf(reviewer.first.args)).includes('--no-post --extra-instructions --emit-json'))
     assert.ok(reviewer.first.files.some((file) => file.path === `${reviewer.first.dir}/extra-instructions.txt` && file.text === 'Standing instructions:\nCheck the retry paths.\n'))
   }
   assert.ok(plan.consolidator.files.some((file) => file.path === '/state/runs/42/consolidator/extra-instructions.txt'))
-  assert.deepEqual(plan.poster.files, [])
 })
 
 test('the status check is Claude on Haiku in plan mode, read only, answering in plain text', () => {

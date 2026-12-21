@@ -1,20 +1,21 @@
 // test/actions.test.ts
 import assert from 'node:assert/strict'
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { reportHash } from '../src/reports.ts'
-import { ghArgs, orList, parseAction, postReadDeadlineMs, postWriteDeadlineMs } from '../src/actions.ts'
+import { ghArgs, orList, parseAction, postFileDeadlineMs, postReadDeadlineMs, postWriteDeadlineMs, realPostFiles } from '../src/actions.ts'
+import type { PostDeadlines, PostFiles } from '../src/actions.ts'
 import { isPrimaryBase } from '../src/derive.ts'
-import { LaunchError } from '../src/launcher.ts'
+import { awaitsCheckedPost, LaunchError, unknownMarkSettleMs } from '../src/launcher.ts'
 import { builtInRegistry, namesInText } from '../src/models.ts'
 import * as tandem from '../src/tandem.ts'
 import type { ConsolidationRecord } from '../src/tandem.ts'
 import { doneTone } from '../public/agent.ts'
 import type { RunView } from '../public/agent.ts'
-import { autoRunRows, drawerModel } from '../public/drawerview.ts'
+import { autoRunRows, clearMarkAskModel, drawerModel } from '../public/drawerview.ts'
 import { defaultAutoReview } from '../src/autoreview.ts'
 import type { Config } from '../src/config.ts'
 import type { OpenRow } from '../src/derive.ts'
@@ -24,11 +25,11 @@ import { startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { failed, fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, ok, singlePr, tempDir, updateResult } from './helpers.ts'
-import type { Call, FakeLaunch, FakeRunner } from './helpers.ts'
+import type { Call, FakeLaunch, FakeRunner, FakeTime } from './helpers.ts'
 
 // every GitHub write below goes to a fake gh; nothing here can reach a real PR
 
-type Harness = { server: PitServer, runner: FakeRunner, launch: FakeLaunch, base: string, home: string, logs: string[], removeHome: () => Promise<void>, cleanup: () => Promise<void> }
+type Harness = { server: PitServer, runner: FakeRunner, launch: FakeLaunch, base: string, home: string, logs: string[], time: FakeTime, removeHome: () => Promise<void>, cleanup: () => Promise<void> }
 
 const people = [
   { login: 'alex-mendez', alias: 'Alex', initials: 'AM', color: '#0F766E', avatar: 'github' },
@@ -58,8 +59,14 @@ type Behavior = {
   drafts?: readonly number[]
   // the listed PRs whose first check run failed
   failing?: readonly number[]
+  // the listed PRs whose second check is still running, whatever the first concluded
+  checking?: readonly number[]
+  // what the live read of a commit's running checks prints, one name a line, whatever the cache shows: none by default
+  liveRunning?: string
   // called when a write has been accepted
   onWrite?: () => void
+  // changes each node of the open list as GitHub would send it, after the fields above
+  edit?: (node: Record<string, unknown> & { number: number }) => void
   // what the live read of one PR (just before a merge) says, over the fixture's own state
   live?: (number: number) => Record<string, unknown>
   // the lines the live read of a PR's reviews prints: login, commit, and state, tab separated
@@ -83,6 +90,8 @@ const singleCallsOf = (runner: FakeRunner): Call[] =>
 
 const isLiveRead = (args: string[]): boolean => args[0] === 'api' && /^repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(args[1] ?? '') && !args.includes('--method')
 const liveReadsOf = (runner: FakeRunner): Call[] => runner.calls.filter((call) => isLiveRead(call.args))
+const isLiveCiRead = (args: string[]): boolean => args[0] === 'api' && args.some((arg) => /^repos\/[^/]+\/[^/]+\/commits\/[0-9a-f]{40}\/(check-runs|status)\?per_page=100$/.test(arg))
+const liveCiReadsOf = (runner: FakeRunner): Call[] => runner.calls.filter((call) => isLiveCiRead(call.args))
 const isReviewsRead = (args: string[]): boolean => args[0] === 'api' && args.some((arg) => /^repos\/[^/]+\/[^/]+\/pulls\/\d+\/reviews$/.test(arg))
 
 // the head SHA and base the fixture world gives each listed PR
@@ -109,6 +118,7 @@ const ghWorld = (behavior: Behavior = {}): FakeRunner => {
       const { sha, base: ref } = await listed(number)
       return ok(JSON.stringify({ state: 'open', draft: false, merged: false, mergeable: true, mergeable_state: 'clean', base: { ref }, head: { sha }, ...behavior.live?.(number) }))
     }
+    if (isLiveCiRead(args)) return ok(args.some((arg) => arg.includes('/check-runs?')) ? behavior.liveRunning ?? '' : '')
     if (isReviewsRead(args)) {
       await behavior.onReviews?.()
       return ok(behavior.reviews ?? '')
@@ -130,7 +140,14 @@ const ghWorld = (behavior: Behavior = {}): FakeRunner => {
       return ok(JSON.stringify(await behavior.single(Number(field(args, 'number')))))
     }
     const answer = await base.runner(args)
-    if ((behavior.bases !== undefined || behavior.mergeable !== undefined || behavior.mergeStates !== undefined || behavior.decisions !== undefined || behavior.drafts !== undefined || behavior.failing !== undefined) && args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes('query OpenPullRequests')) {
+    // the one-PR refresh a refusal starts reads the PR with the same changes, as GitHub would answer it
+    if (behavior.edit !== undefined && args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes('query SinglePullRequest')) {
+      const parsed = JSON.parse(answer.stdout) as { data: { repository: { pullRequest: (Record<string, unknown> & { number: number }) | null } | null } }
+      const node = parsed.data.repository?.pullRequest
+      if (node != null) behavior.edit(node)
+      return ok(JSON.stringify(parsed))
+    }
+    if ((behavior.bases !== undefined || behavior.mergeable !== undefined || behavior.mergeStates !== undefined || behavior.decisions !== undefined || behavior.drafts !== undefined || behavior.failing !== undefined || behavior.checking !== undefined || behavior.edit !== undefined) && args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes('query OpenPullRequests')) {
       const parsed = JSON.parse(answer.stdout) as RawOpenResponse
       for (const node of parsed.data.repository?.pullRequests.nodes ?? []) {
         node.baseRefName = behavior.bases?.[node.number] ?? node.baseRefName
@@ -140,6 +157,9 @@ const ghWorld = (behavior: Behavior = {}): FakeRunner => {
         if (behavior.drafts?.includes(node.number) === true) node.isDraft = true
         const first = node.headCommit.nodes[0]?.commit.statusCheckRollup?.contexts.nodes[0] as { conclusion?: string } | undefined
         if (behavior.failing?.includes(node.number) === true && first !== undefined) first.conclusion = 'FAILURE'
+        behavior.edit?.(node as unknown as Record<string, unknown> & { number: number })
+        const contexts = node.headCommit.nodes[0]?.commit.statusCheckRollup?.contexts.nodes
+        if (behavior.checking?.includes(node.number) === true && contexts !== undefined) contexts.push({ __typename: 'CheckRun', name: 'slow-suite', status: 'IN_PROGRESS', conclusion: null } as unknown as (typeof contexts)[number])
       }
       return ok(JSON.stringify(parsed))
     }
@@ -147,7 +167,7 @@ const ghWorld = (behavior: Behavior = {}): FakeRunner => {
   })
 }
 
-const setup = async ({ config = {}, runner = ghWorld(), restarting, deadlines }: { config?: Partial<Config>, runner?: FakeRunner, restarting?: Harness, deadlines?: { readMs: number, writeMs: number } } = {}): Promise<Harness> => {
+const setup = async ({ config = {}, runner = ghWorld(), restarting, deadlines, files }: { config?: Partial<Config>, runner?: FakeRunner, restarting?: Harness, deadlines?: PostDeadlines, files?: PostFiles } = {}): Promise<Harness> => {
   const logs: string[] = []
   const { dir: home, cleanup: removeHome } = restarting === undefined ? await tempDir() : { dir: restarting.home, cleanup: restarting.removeHome }
   const configPath = join(home, '.config', 'pit-view', 'config.json')
@@ -170,12 +190,13 @@ const setup = async ({ config = {}, runner = ghWorld(), restarting, deadlines }:
     log: (line) => { logs.push(line) },
     pageSize: scenario.pageSize,
     ...(deadlines === undefined ? {} : { postDeadlines: deadlines }),
+    ...(files === undefined ? {} : { postFiles: files }),
   })
   const cleanup = async (): Promise<void> => {
     await server.close()
     await removeHome()
   }
-  return { server, runner, launch, base: server.url, home, logs, removeHome, cleanup }
+  return { server, runner, launch, base: server.url, home, logs, time, removeHome, cleanup }
 }
 
 const filled = async (h: Harness): Promise<void> => {
@@ -1437,7 +1458,7 @@ test('orList joins one, two, and three or more items as plain English', () => {
 })
 
 test('an unknown action names the allowed actions with a final "or"', () => {
-  assert.throws(() => parseAction({ action: 'comment', repo: 'o/r' }), /action must be one of merge, markReady, convertToDraft, requestReview, update, resolveConflicts, or close;/)
+  assert.throws(() => parseAction({ action: 'comment', repo: 'o/r' }), /action must be one of merge, markReady, convertToDraft, requestReview, update, resolveConflicts, close, or resolveP3;/)
 })
 
 // Update (section 9 of DESIGN.md, Direct actions): an agent session through the launcher, never a gh write of its own. The runner is the fake launch, so no git command runs and no branch is rebased or pushed
@@ -1855,10 +1876,102 @@ test('Post it posts the saved report once with the worker\'s gh command, after t
   }
 })
 
+// a manually started hermes review (section 8 of DESIGN.md, Launching runs, The hermes runner): its report is cleared of every known key when it settles, and Post it then offers and posts that same file at that same path, judged by the hash of the cleared text
+const hermesKey = 'sk-or-v1-PLANTEDpostitpostitpostitpostit5c3d1e'
+const plantHermesKeys = async (h: Harness): Promise<void> => {
+  for (const [path, text] of [[join(h.home, '.config', 'pit-view', 'openrouter.json'), `${JSON.stringify({ apiKey: hermesKey })}\n`], [join(h.home, '.hermes', 'profiles', 'pitview', '.env'), `OPENROUTER_API_KEY=${hermesKey}\n`]] as const) {
+    await mkdir(join(path, '..'), { recursive: true })
+    await writeFile(path, text, { mode: 0o600 })
+  }
+}
+
+// a hermes review of a PR started by hand, which wrote the report and the result given; the fake child's run folder is the one its query file is in
+const hermesRun = async (h: Harness, number: number, result: Record<string, unknown>, report: string, folder = 'agents/output'): Promise<{ id: number, sha: string, args: string[] }> => {
+  await filled(h)
+  const { sha } = await listed(number)
+  await mkdir(join(h.home, folder), { recursive: true })
+  const start = await fetch(`${h.base}/api/prs/${number}/runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: h.base, 'X-Pit-View-Token': h.server.token },
+    body: JSON.stringify({ kind: 'default', runner: 'hermes', model: 'kimi-code', repo: scenario.repo, viewer: scenario.viewer }),
+  })
+  assert.equal(start.status, 200, JSON.stringify(await start.clone().json()))
+  const id = (await start.json() as { id: number }).id
+  const child = h.launch.children.at(-1)!
+  assert.equal(child.request.command, 'hermes')
+  const queryFile = child.request.args[child.request.args.indexOf('--query-file') + 1] ?? ''
+  child.runDir = join(queryFile, '..')
+  await writeFile(join(h.home, folder, `PR-${number}.md`), report)
+  await child.result({
+    schema: 'pit-crew/review-result@1', command: 'review-pr', status: 'done', target: { repo: scenario.repo, pr: number }, reviewed: { kind: 'commit', sha },
+    verdict: 'clean', recommendation: null, findings: [], ci: 'green', fixAttempts: 0, posted: null, report: `~/${folder}/PR-${number}.md`, question: null, error: null, ...result,
+  })
+  child.exit(0)
+  await untilAsync(async () => (await rowOf(h, number))?.agent?.status !== 'running')
+  const run = h.server.cache.getRun(id)
+  return { id, sha, args: run?.args ?? [] }
+}
+
+for (const folder of ['agents/output', 'reviews/saved']) {
+test(`a manually started hermes review whose own post was blocked is posted through Post it: the report it names is cleared of the key, its hash is that of the cleared file at the one path Post it offers, and the cleared text is what is posted (reports in ~/${folder})`, async () => {
+  const behavior: Behavior = { bodies: [] }
+  const h = await setup({ config: { ...withClone, reportsDir: `~/${folder}` }, runner: ghWorld(behavior) })
+  try {
+    await plantHermesKeys(h)
+    const { sha: head } = await listed(106)
+    const { id, sha, args } = await hermesRun(h, 106, { notPostedReason: 'postBlocked' }, reportAt(head, `No actionable findings. The token was ${hermesKey}.`), folder)
+    // asked to post, so started without --no-post, as a Claude or Codex start would be
+    assert.ok(!args.includes('--no-post'), args.join(' '))
+    const run = h.server.cache.getRun(id)!
+    assert.equal(run.runner, 'hermes')
+    assert.equal(run.status, 'done', run.note ?? '')
+    const file = join(h.home, folder, 'PR-106.md')
+    const cleared = await readFile(file, 'utf8')
+    assert.ok(!cleared.includes(hermesKey), 'the report holds no key')
+    assert.match(cleared, /The token was \[key\]\./)
+    assert.equal(run.reportHash, reportHash(cleared), 'the hash is that of the cleared report')
+    const agent = (await rowOf(h, 106))?.agent
+    assert.equal(agent?.text, 'Clean · post not made')
+    assert.equal(agent?.postOffer?.runId, id)
+    assert.equal(agent?.postOffer?.reportPath, `~/${folder}/PR-106.md`)
+    assert.equal(run.result?.schema === 'pit-crew/review-result@1' && run.result.report, agent?.postOffer?.reportPath, 'the stored report path is the one Post it offers')
+    const answer = await postIt(h, id, postBody(sha))
+    assert.equal(answer.status, 200, JSON.stringify(answer.body))
+    assert.equal(postsOf(h.runner).length, 1)
+    assert.equal(behavior.bodies?.[0]?.text, cleared, 'the cleared report is what was posted')
+    assert.ok(!JSON.stringify([behavior.bodies, h.logs, await rowOf(h, 106)]).includes(hermesKey))
+    assert.equal((await rowOf(h, 106))?.agent?.text, 'Approved')
+  } finally {
+    await h.cleanup()
+  }
+})
+}
+
+test('a hermes review started with --no-post (the viewer\'s own PR) is cleared and hashed the same way but offers no Post it, as a Claude or Codex review with --no-post offers none', async () => {
+  const h = await setup({ config: withClone, runner: ghWorld() })
+  try {
+    await plantHermesKeys(h)
+    const { sha: head } = await listed(104)
+    const { id, args } = await hermesRun(h, 104, { notPostedReason: 'noPost' }, reportAt(head, `No actionable findings. The token was ${hermesKey}.`))
+    assert.ok(args.includes('--no-post'), args.join(' '))
+    const run = h.server.cache.getRun(id)!
+    assert.equal(run.status, 'done', run.note ?? '')
+    const cleared = await readFile(join(h.home, 'agents', 'output', 'PR-104.md'), 'utf8')
+    assert.ok(!cleared.includes(hermesKey))
+    assert.equal(run.reportHash, reportHash(cleared))
+    const agent = (await rowOf(h, 104))?.agent
+    assert.equal(agent?.postOffer, null)
+    assert.equal(agent?.storedOffer, null)
+    assert.deepEqual(postsOf(h.runner), [])
+  } finally {
+    await h.cleanup()
+  }
+})
+
 test('the form follows the findings and CI, and a comment keeps the URL gh printed', async () => {
   const requestChanges = await blockedHarness()
   try {
-    const { id, sha } = await blockedRun(requestChanges, { verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'], file: 'src/retry.ts', line: 12, body: 'The retry loop sleeps a fixed second.' }] })
+    const { id, sha } = await blockedRun(requestChanges, { verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'] }] })
     assert.equal((await rowOf(requestChanges, 106))?.agent?.text, 'Changes requested · post not made')
     const answer = await postIt(requestChanges, id, postBody(sha, 'requestChanges'))
     assert.equal(answer.status, 200)
@@ -1928,16 +2041,22 @@ test('a report that uses the terms for AI is refused', async () => {
 
 test('a report with a phrase that credits a tool or model is refused', async () => {
   await refusedPost('No actionable findings. This text was AI-generated.', 'ai-generated')
-  await refusedPost('No actionable findings. Written by a script.', 'written by')
-  await refusedPost('No actionable findings. An autonomous pass.', 'autonomous')
-  await refusedPost('No actionable findings. The assistant agreed.', 'assistant')
+  await refusedPost('No actionable findings. Bot-written notes.', 'bot-written')
+  await refusedPost('No actionable findings. Co-authored by a model.', 'co-authored')
+  await refusedPost('No actionable findings. Authored by an automated pass.', 'authored by an')
 })
 
-test('a report with a review-mode word is refused', async () => {
-  await refusedPost('No actionable findings. Tandem review agreed.', 'tandem')
-  await refusedPost('No actionable findings. A tandem pass agreed.', 'tandem')
-  await refusedPost('No actionable findings. The consolidator merged it.', 'consolidator')
-  await refusedPost('No actionable findings. This review is degraded.', 'degraded')
+test('ordinary review prose including degraded, tandem, consolidator, assistant, autonomous, written by, and generated by posts cleanly', async () => {
+  const h = await blockedHarness()
+  try {
+    const { sha } = await listed(106)
+    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. Several degraded paths were traced to their readers. The tandem queue and consolidator worker were generated by the migration script, written by hand for the autonomous assistant.'))
+    const answer = await postIt(h, id, postBody(sha))
+    assert.equal(answer.status, 200)
+    assert.equal(postsOf(h.runner).length, 1)
+  } finally {
+    await h.cleanup()
+  }
 })
 
 test('a report that hides a name in an entity, a Markdown marker, an invisible character, a link, or a width form is refused, and posts nothing', async () => {
@@ -1973,14 +2092,14 @@ test('the refusal reads as American English: terms past the third are joined wit
   const h = await blockedHarness()
   try {
     const { sha } = await listed(106)
-    const six = 'No actionable findings. The assistant agreed, an autonomous pass ran, an LLM helped, it was generated by a script and written by a person, and an AI looked.'
+    const six = 'No actionable findings. Claude agreed, Codex ran, an LLM helped, ChatGPT checked, Gemini reviewed, and OpenAI verified.'
     const { id } = await blockedRun(h, {}, reportAt(sha, six))
     const first = await postIt(h, id, postBody(sha))
     assert.equal(first.status, 422)
     assert.equal((first.body.hits as unknown[]).length, 6)
     assert.match(String(first.body.error), / and also "[^"]+", "[^"]+", and "[^"]+", and a posted report/)
     assert.doesNotMatch(String(first.body.error), /"[^"]+", "[^"]+", "[^"]+", and a posted report/)
-    const five = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. The assistant agreed, an autonomous pass ran, an LLM helped, it was generated by a script and written by a person.'))
+    const five = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. Claude agreed, Codex ran, an LLM helped, ChatGPT checked, and Gemini reviewed.'))
     const second = await postIt(h, five.id, postBody(sha))
     assert.equal((second.body.hits as unknown[]).length, 5)
     assert.match(String(second.body.error), / and also "[^"]+" and "[^"]+", and a posted report/)
@@ -1993,10 +2112,10 @@ test('a refused post carries the hit set and the report hash, and a second reque
   const h = await blockedHarness()
   try {
     const { sha } = await listed(106)
-    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. An autonomous pass, and the assistant agreed; an LLM too.'))
+    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. Claude checked, Codex agreed, and an LLM too.'))
     const first = await postIt(h, id, postBody(sha))
     assert.equal(first.status, 422)
-    assert.deepEqual((first.body.hits as { term: string }[]).map((hit) => hit.term), ['autonomous', 'assistant', 'llm'])
+    assert.deepEqual((first.body.hits as { term: string }[]).map((hit) => hit.term), ['claude', 'codex', 'llm'])
     for (const hit of first.body.hits as { term: string, context: string }[]) assert.ok(hit.context.length <= 62 && hit.context.toLowerCase().includes(hit.term.toLowerCase()), hit.term)
     assert.equal(first.body.reportHash, h.server.cache.getRun(id)?.reportHash)
     assert.match(String(first.body.error), /Post again/)
@@ -2031,9 +2150,9 @@ test('an override is refused unless it names exactly the hit set the scan finds 
   const h = await blockedHarness()
   try {
     const { sha } = await listed(106)
-    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. The assistant agreed, and an LLM too.'))
+    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. Codex agreed, and an LLM too.'))
     const shown = overrideOf((await postIt(h, id, postBody(sha))).body)
-    assert.deepEqual(shown.terms, ['assistant', 'llm'])
+    assert.deepEqual(shown.terms, ['codex', 'llm'])
     const refused = async (allow: unknown, label: string): Promise<void> => {
       const answer = await postIt(h, id, { ...postBody(sha), allow })
       assert.equal(answer.status, 422, label)
@@ -2041,13 +2160,13 @@ test('an override is refused unless it names exactly the hit set the scan finds 
       assert.deepEqual(postsOf(h.runner), [], label)
       assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null, label)
     }
-    await refused({ ...shown, terms: ['assistant'] }, 'a subset of the hits')
-    await refused({ ...shown, terms: ['assistant', 'llm', 'claude'] }, 'a superset of the hits')
+    await refused({ ...shown, terms: ['codex'] }, 'a subset of the hits')
+    await refused({ ...shown, terms: ['codex', 'llm', 'claude'] }, 'a superset of the hits')
     await refused({ ...shown, terms: ['claude'] }, 'another term')
     await refused({ ...shown, terms: [] }, 'no terms')
     await refused({ ...shown, reportHash: 'f'.repeat(64) }, 'another report hash')
     // the order does not matter, and a repeated term is the same hit set
-    assert.equal((await postIt(h, id, { ...postBody(sha), allow: { ...shown, terms: ['llm', 'assistant', 'llm'] } })).status, 200)
+    assert.equal((await postIt(h, id, { ...postBody(sha), allow: { ...shown, terms: ['llm', 'codex', 'llm'] } })).status, 200)
   } finally {
     await h.cleanup()
   }
@@ -2057,15 +2176,15 @@ test('a report edited after the refusal is refused again, whatever the override 
   const h = await blockedHarness()
   try {
     const { sha } = await listed(106)
-    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. The assistant agreed.'))
+    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. Codex agreed.'))
     const shown = overrideOf((await postIt(h, id, postBody(sha))).body)
-    const edited = reportAt(sha, 'No actionable findings. The assistant agreed, twice.')
+    const edited = reportAt(sha, 'No actionable findings. Codex agreed, twice.')
     await writeFile(join(h.home, 'agents', 'output', 'PR-106.md'), edited)
     // the run's own hash check already refuses an edited file, so this test first lets that check pass (the run is made to own the edited text) to prove the override's own hash comparison refuses a stale hash when the hit set has not changed
     h.server.cache.updateRun(id, { reportHash: reportHash(edited) })
     const answer = await postIt(h, id, { ...postBody(sha), allow: shown })
     assert.equal(answer.status, 422)
-    assert.deepEqual((answer.body.hits as { term: string }[]).map((hit) => hit.term).sort(), ['assistant'])
+    assert.deepEqual((answer.body.hits as { term: string }[]).map((hit) => hit.term).sort(), ['codex'])
     assert.equal(answer.body.reportHash, reportHash(edited))
     assert.deepEqual(postsOf(h.runner), [])
     assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null)
@@ -2078,7 +2197,7 @@ test('an override gets a report no further than the scan: the reviewed-commit ch
   const h = await blockedHarness()
   try {
     const { sha } = await listed(106)
-    const { id } = await blockedRun(h, {}, `# Review\n\nReviewed commit: \`fix/x\` @ \`${otherSha.slice(0, 7)}\`\n\nThe assistant agreed.\n`)
+    const { id } = await blockedRun(h, {}, `# Review\n\nReviewed commit: \`fix/x\` @ \`${otherSha.slice(0, 7)}\`\n\nCodex agreed.\n`)
     const shown = overrideOf((await postIt(h, id, postBody(sha))).body)
     const answer = await postIt(h, id, { ...postBody(sha), allow: shown })
     assert.equal(answer.status, 422)
@@ -2090,7 +2209,7 @@ test('an override gets a report no further than the scan: the reviewed-commit ch
   const reviewed = await blockedHarness({ reviews: `${scenario.viewer}\t${(await listed(106)).sha}\tAPPROVED` })
   try {
     const { sha } = await listed(106)
-    const { id } = await blockedRun(reviewed, {}, reportAt(sha, 'The assistant agreed.'))
+    const { id } = await blockedRun(reviewed, {}, reportAt(sha, 'Codex agreed.'))
     const shown = overrideOf((await postIt(reviewed, id, postBody(sha))).body)
     const answer = await postIt(reviewed, id, { ...postBody(sha), allow: shown })
     assert.equal(answer.status, 422)
@@ -2104,7 +2223,7 @@ test('the refusal names every term the override covers, with context for the fir
   const h = await blockedHarness()
   try {
     const { sha } = await listed(106)
-    const body = 'No actionable findings. An autonomous pass, and the assistant agreed; an LLM too, with Claude, a tandem pass, the consolidator, text written by hand, and AI generated notes.'
+    const body = 'No actionable findings. Claude agreed, Codex ran, an LLM helped, ChatGPT checked, Gemini reviewed, OpenAI verified, Anthropic logged, and AI generated notes.'
     const { id } = await blockedRun(h, {}, reportAt(sha, body))
     const first = await postIt(h, id, postBody(sha))
     assert.equal(first.status, 422)
@@ -2148,12 +2267,12 @@ test('an unattended post is not overridden: a request without an override refuse
   const h = await blockedHarness()
   try {
     const { sha } = await listed(106)
-    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. An autonomous pass.'))
+    const { id } = await blockedRun(h, {}, reportAt(sha, 'No actionable findings. Checked by Claude.'))
     assert.equal((await postIt(h, id, postBody(sha))).status, 422)
     assert.equal((await postIt(h, id, { ...postBody(sha), allow: null })).status, 400)
     assert.deepEqual(postsOf(h.runner), [])
     // a malformed override is a bad request and posts nothing
-    for (const allow of ['x', { terms: 'autonomous', reportHash: 'a'.repeat(64) }, { terms: ['autonomous'] }, { terms: ['autonomous'], reportHash: 'nope' }, { terms: [1], reportHash: 'a'.repeat(64) }, { terms: ['autonomous'], reportHash: 'a'.repeat(64), extra: 1 }]) {
+    for (const allow of ['x', { terms: 'claude', reportHash: 'a'.repeat(64) }, { terms: ['claude'] }, { terms: ['claude'], reportHash: 'nope' }, { terms: [1], reportHash: 'a'.repeat(64) }, { terms: ['claude'], reportHash: 'a'.repeat(64), extra: 1 }]) {
       assert.equal((await postIt(h, id, { ...postBody(sha), allow })).status, 400, JSON.stringify(allow))
     }
     assert.deepEqual(postsOf(h.runner), [])
@@ -2427,10 +2546,8 @@ test('a report another run replaced at the same head posts nothing, and the run\
   const h = await blockedHarness(behavior)
   try {
     const { sha } = await listed(106)
-    const { id } = await blockedRun(h, {}, reportText(sha, 'No actionable findings.'))
-    // the run finished with its report as Pit View rendered its findings into it
-    const own = await readFile(reportOf(h), 'utf8')
-    assert.match(own, /^## Findings\n\nNo actionable findings\.$/m)
+    const own = reportText(sha, 'No actionable findings.')
+    const { id } = await blockedRun(h, {}, own)
     await writeFile(reportOf(h), reportText(sha, '- **P1**\n\n**[P1] A later run found this**'))
     const refused = await postIt(h, id, postBody(sha))
     assert.equal(refused.status, 422)
@@ -2452,9 +2569,9 @@ test('a replacement after the report was checked never reaches GitHub: gh reads 
   const h = await blockedHarness(behavior)
   try {
     const { sha } = await listed(106)
+    const own = reportText(sha, 'No actionable findings.')
     const later = reportText(sha, '- **P1**\n\n**[P1] A later run found this**')
-    const { id } = await blockedRun(h, {}, reportText(sha, 'No actionable findings.'))
-    const own = await readFile(reportOf(h), 'utf8')
+    const { id } = await blockedRun(h, {}, own)
     behavior.onReviews = () => writeFile(reportOf(h), later)
     assert.equal((await postIt(h, id, postBody(sha))).status, 200)
     assert.equal(await readFile(reportOf(h), 'utf8'), later)
@@ -2718,7 +2835,7 @@ test('Comment posts through gh pr comment, and Request Changes posts for a repor
   }
   const changes = await blockedHarness()
   try {
-    const { id, sha } = await storedRun(changes, { result: { verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'], file: 'src/retry.ts', line: 12, body: 'The retry loop sleeps a fixed second.' }] } })
+    const { id, sha } = await storedRun(changes, { result: { verdict: 'changesRequested' } })
     assert.deepEqual((await rowOf(changes, 106))?.agent?.storedOffer?.forms, ['requestChanges', 'comment'])
     assert.equal((await postIt(changes, id, storedBody(106, sha, sha, 'requestChanges'))).status, 200)
     assert.deepEqual(postsOf(changes.runner)[0]?.args.slice(0, -1), ['pr', 'review', '106', '--repo', scenario.repo, '--request-changes', '--body-file'])
@@ -2730,7 +2847,7 @@ test('Comment posts through gh pr comment, and Request Changes posts for a repor
 test('a form the stored report does not offer posts nothing: Approve for a change request, and anything but Comment for a Dependabot hold', async () => {
   const h = await blockedHarness()
   try {
-    const { id, sha } = await storedRun(h, { result: { verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'], file: 'src/retry.ts', line: 12, body: 'The retry loop sleeps a fixed second.' }] } })
+    const { id, sha } = await storedRun(h, { result: { verdict: 'changesRequested' } })
     const refused = await postIt(h, id, storedBody(106, sha, sha, 'approve'))
     assert.equal(refused.status, 409)
     assert.deepEqual(postsOf(h.runner), [])
@@ -3616,6 +3733,201 @@ for (const kind of postKinds) {
   })
 }
 
+// the post's local file steps under their deadline (section 8, Launching runs, The post's deadlines): the report read, the private copy, and its removal each get fileMs, so a file system that never answers cannot hold the PR. The seam holds one step open on its next call, for good or until the test lets it go on, and otherwise does what the real file system does; nothing here sleeps
+
+type FileStep = keyof PostFiles
+
+// lets the steps' callbacks and any timers already due run, without waiting on the clock
+const settle = async (): Promise<void> => {
+  for (let turn = 0; turn < 5; turn += 1) await new Promise<void>((resolve) => setImmediate(resolve))
+}
+
+const fileSeam = (): { files: PostFiles, hold: (step: FileStep, late?: Promise<void>) => void, done: () => Promise<void>, removed: string[] } => {
+  let held: { step: FileStep, late: Promise<void> | undefined } | null = null
+  // every step the seam was asked for that can still finish, so a test can wait for the late work and whatever it led to
+  const pending = new Set<Promise<unknown>>()
+  const removed: string[] = []
+  const take = <T>(step: FileStep, real: () => Promise<T>): Promise<T> => {
+    const work = held?.step !== step ? real() : held.late === undefined ? never() : held.late.then(real)
+    if (held?.step === step) {
+      const forever = held.late === undefined
+      held = null
+      if (forever) return work
+    }
+    const tracked = work.catch(() => {})
+    pending.add(tracked)
+    void tracked.then(() => pending.delete(tracked))
+    return work
+  }
+  // waits until no step is left in flight, including a step that late work started
+  const done = async (): Promise<void> => {
+    while (pending.size > 0) {
+      await Promise.all(pending)
+      await settle()
+    }
+  }
+  return {
+    files: {
+      // the run wrote its report a moment ago, and the reader waits for a fresh file to settle (test/reports.test.ts);
+      // the report is dated a minute back first, so that wait never meets this harness's 100 ms deadline
+      readReport: (folder, name) => take('readReport', async () => {
+        const settled = (Date.now() - 60_000) / 1000
+        await utimes(join(folder, name), settled, settled)
+        return realPostFiles.readReport(folder, name)
+      }),
+      makeCopy: (temp, text) => take('makeCopy', () => realPostFiles.makeCopy(temp, text)),
+      removeCopy: (folder) => take('removeCopy', async () => {
+        await realPostFiles.removeCopy(folder)
+        removed.push(folder)
+      }),
+    },
+    hold: (step, late) => { held = { step, late } },
+    done,
+    removed,
+  }
+}
+
+const quickFileDeadlines: PostDeadlines = { ...quickDeadlines, fileMs: 100 }
+const fileHarness = async (behavior: Behavior, files: PostFiles): Promise<Harness> => setup({ config: withClone, runner: ghWorld(behavior), deadlines: quickFileDeadlines, files })
+
+// what a post leaves of the PR's mark and its record, to compare before and after late work
+const markOf = (h: Harness, id: number): string => JSON.stringify({ pr: h.server.cache.unresolvedPostMark(scenario.repo, 106), run: h.server.cache.getRun(id)?.postAttemptedAt ?? null, record: [...(h.server.cache.postRecords(scenario.repo).get(106)?.heads ?? [])] })
+
+const beforeGh: { step: FileStep, name: string, refused: RegExp }[] = [
+  { step: 'readReport', name: 'the report read', refused: /the saved report ~\/agents\/output\/PR-106\.md could not be read within 0 seconds; nothing was posted/ },
+  { step: 'makeCopy', name: 'the private copy', refused: /cannot make a private copy of ~\/agents\/output\/PR-106\.md within 0 seconds; nothing was posted/ },
+]
+
+test('the file steps\' deadline is named, at the value the design gives', () => {
+  assert.equal(postFileDeadlineMs, 30_000)
+})
+
+for (const kind of postKinds) {
+  for (const step of beforeGh) {
+    test(`${kind.name}: ${step.name} never finishing ends the post plainly after the deadline: no gh call, no mark, the hold released, and the report posts on the next try`, async () => {
+      const behavior: Behavior = { bodies: [] }
+      const seam = fileSeam()
+      const h = await fileHarness(behavior, seam.files)
+      try {
+        const { id, body } = await kind.prepare(h)
+        const calls = h.runner.calls.length
+        const marks = markOf(h, id)
+        seam.hold(step.step)
+        const answer = await postBounded(h, id, body)
+        assert.equal(answer.status, 422)
+        assert.match(String(answer.body.error), step.refused)
+        assert.doesNotMatch(String(answer.body.error), /may have/)
+        assert.equal(h.runner.calls.length, calls, 'gh was asked nothing')
+        assert.equal(markOf(h, id), marks, 'no mark: nothing was posted')
+        assert.equal(h.server.posts.holds(scenario.repo, 106), false)
+        if (kind.name === 'Post it') assert.equal((await rowOf(h, 106))?.agent?.postOffer?.runId, id)
+        // the same report posts on the next try, once
+        const again = await postBounded(h, id, body)
+        assert.equal(again.status, 200)
+        assert.equal(postsOf(h.runner).length, 1)
+        assert.match(behavior.bodies?.[0]?.text ?? '', /No actionable findings/)
+        // and the hold is clear: a review of the PR can start
+        assert.equal((await startDefault(h)).status, 200)
+      } finally {
+        await h.cleanup()
+      }
+    })
+
+    test(`${kind.name}: ${step.name} finishing after its deadline leads to no gh call, sets no mark, and says nothing more`, async () => {
+      const behavior: Behavior = { bodies: [] }
+      const seam = fileSeam()
+      const h = await fileHarness(behavior, seam.files)
+      try {
+        const { id, body } = await kind.prepare(h)
+        const calls = h.runner.calls.length
+        const marks = markOf(h, id)
+        let release: () => void = () => {}
+        seam.hold(step.step, new Promise<void>((resolve) => { release = resolve }))
+        const answer = await postBounded(h, id, body)
+        assert.equal(answer.status, 422)
+        const logs = [...h.logs]
+        release()
+        await seam.done()
+        assert.equal(h.runner.calls.length, calls, 'no gh call after the late step')
+        assert.equal(postsOf(h.runner).length, 0)
+        assert.equal(markOf(h, id), marks, 'the late step set no mark')
+        assert.deepEqual(h.logs, logs, 'no second message')
+        assert.equal(h.server.posts.holds(scenario.repo, 106), false)
+        // a private copy made late is removed once it exists, so nothing of it is left behind
+        if (step.step === 'makeCopy') assert.equal(seam.removed.length, 1)
+      } finally {
+        await h.cleanup()
+      }
+    })
+  }
+
+  test(`${kind.name}: the removal of the private copy never finishing releases the hold anyway, the post stands as posted, and the log names the copy left behind`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const seam = fileSeam()
+    const h = await fileHarness(behavior, seam.files)
+    try {
+      const { id, body } = await kind.prepare(h)
+      seam.hold('removeCopy')
+      const answer = await postBounded(h, id, body)
+      assert.equal(answer.status, 200)
+      assert.equal(postsOf(h.runner).length, 1)
+      const copy = behavior.bodies?.[0]?.path ?? ''
+      const left = h.logs.find((line) => line.includes('was not removed within 0 seconds'))
+      assert.ok(left?.includes(join(copy, '..')), 'the log names the folder left behind')
+      assert.equal(h.server.posts.holds(scenario.repo, 106), false)
+      assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null, 'the post is on record, not of unknown outcome')
+      assert.ok(h.server.cache.postRecords(scenario.repo).get(106)?.heads.size)
+      assert.equal((await startDefault(h)).status, 200)
+      await rm(join(copy, '..'), { recursive: true, force: true })
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: the removal of the private copy timing out after GitHub refused the write still releases the hold and takes off only the post's own mark`, async () => {
+    const behavior: Behavior = { bodies: [], writeError: 'HTTP 422: Unprocessable Entity' }
+    const seam = fileSeam()
+    const h = await fileHarness(behavior, seam.files)
+    try {
+      const { id, body } = await kind.prepare(h)
+      seam.hold('removeCopy')
+      const answer = await postBounded(h, id, body)
+      assert.equal(answer.status, 502)
+      assert.equal(postsOf(h.runner).length, 1)
+      assert.equal(h.server.posts.holds(scenario.repo, 106), false)
+      assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null, 'GitHub refused, so the mark is off')
+      assert.equal(h.server.cache.getRun(id)?.postAttemptedAt ?? null, null)
+      assert.ok(h.logs.some((line) => line.includes('was not removed within 0 seconds')))
+      await rm(join(behavior.bodies?.[0]?.path ?? '', '..'), { recursive: true, force: true })
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: the removal finishing after its deadline neither sets nor clears the mark, records nothing, and says nothing more`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const seam = fileSeam()
+    const h = await fileHarness(behavior, seam.files)
+    try {
+      const { id, body } = await kind.prepare(h)
+      let release: () => void = () => {}
+      seam.hold('removeCopy', new Promise<void>((resolve) => { release = resolve }))
+      assert.equal((await postBounded(h, id, body)).status, 200)
+      const before = { calls: h.runner.calls.length, logs: [...h.logs], run: JSON.stringify(h.server.cache.getRun(id)), marks: markOf(h, id) }
+      release()
+      await seam.done()
+      assert.equal(seam.removed.length, 1, 'the late removal did remove the copy')
+      assert.equal(h.runner.calls.length, before.calls)
+      assert.deepEqual(h.logs, before.logs)
+      assert.equal(JSON.stringify(h.server.cache.getRun(id)), before.run)
+      assert.equal(markOf(h, id), before.marks)
+      assert.equal(h.server.posts.holds(scenario.repo, 106), false)
+    } finally {
+      await h.cleanup()
+    }
+  })
+}
+
 // the fate of a post whose outcome is unknown (section 8, Launching runs, The post's deadlines): every view of the run says the post failed and may have landed, whichever reason the result carried, and a run with no mark still reads as not posted
 
 const runsOf = async (h: Harness): Promise<RunView[]> => await (await fetch(`${h.base}/api/prs/106/runs`)).json() as RunView[]
@@ -3672,6 +3984,154 @@ test('a stored report whose mark is set is not offered again and reads as a post
     assert.equal(agent.text, 'Clean · post failed')
   } finally {
     await h.cleanup()
+  }
+})
+
+// an auto-review whose own post GitHub refused (section 10, Posting, Which buttons show): ghFailed with no mark from Pit View, so its stored report gets the post button through the same path; with the mark on, the post's fate is unknown and nothing is offered
+
+const refusedResult = { verdict: 'changesRequested', notPostedReason: 'ghFailed', error: 'gh pr review --request-changes failed: GraphQL: Something went wrong while executing your query' }
+
+test('an auto-review whose own post GitHub refused offers its stored report, and the click posts it once: a second click and a restart post nothing', async () => {
+  const runner = ghWorld({ bodies: [] })
+  let h = await setup({ config: { ...withClone, autoReview: { ...defaultAutoReview(), post: { others: true, dependabot: false } } }, runner })
+  try {
+    const { id, sha } = await storedRun(h, { posting: true, result: refusedResult })
+    assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null)
+    const row = (await rowOf(h, 106))!
+    const agent = row.agent!
+    assert.equal(agent.text, 'Changes requested · post failed')
+    assert.equal(agent.postOffer, null)
+    assert.equal(agent.storedOffer?.runId, id)
+    assert.deepEqual(agent.storedOffer?.forms, ['requestChanges', 'comment'])
+    // the drawer says the post failed and the report was not posted, never that it may have landed or that posting is off
+    const runs = await runsOf(h)
+    assert.equal(autoRunRows(runs).find((entry) => entry.id === id)?.posted, 'Post failed: the report was not posted')
+    const model = JSON.stringify(drawerModel({ row, open: true, runs: { state: 'ready', items: runs }, reports: { state: 'ready', items: [] }, confirm: null }))
+    assert.match(model, /nothing: the post failed and the report was not posted/)
+    assert.doesNotMatch(model, /may have landed|set to not post|told not to post/)
+    // finishing posted nothing; only the click does
+    assert.deepEqual(postsOf(runner), [])
+    const answer = await postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))
+    assert.equal(answer.status, 200)
+    assert.equal(postsOf(runner).length, 1)
+    const after = (await rowOf(h, 106))!.agent!
+    assert.equal(after.text, 'Changes requested')
+    assert.equal(after.storedOffer, null)
+    assert.equal((await postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))).status, 422)
+    assert.equal((await postIt(h, id, storedBody(106, sha, sha, 'comment'))).status, 422)
+    h = await restart(h, runner)
+    assert.equal((await rowOf(h, 106))?.agent?.storedOffer, null)
+    assert.equal((await postIt(h, id, storedBody(106, sha, sha, 'comment'))).status, 422)
+    assert.equal(postsOf(runner).length, 1)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('two clicks on a refused post\'s report at once post it once', async () => {
+  let open: () => void = () => {}
+  const gate = new Promise<void>((resolve) => {
+    open = resolve
+  })
+  const h = await setup({ config: { ...withClone, autoReview: { ...defaultAutoReview(), post: { others: true, dependabot: false } } }, runner: ghWorld({ gate }) })
+  try {
+    const { id, sha } = await storedRun(h, { posting: true, result: refusedResult })
+    const first = postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))
+    await until(() => h.runner.calls.some((call) => call.args[0] === 'pr' && call.args[1] === 'review'))
+    // a second tab's click while the first waits on GitHub
+    const second = await postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))
+    assert.equal(second.status, 409)
+    open()
+    assert.equal((await first).status, 200)
+    assert.equal(postsOf(h.runner).length, 1)
+  } finally {
+    open()
+    await h.cleanup()
+  }
+})
+
+test('a refused post\'s report whose mark is on offers nothing, refuses the click with no gh call, and reads as a post that may have landed', async () => {
+  const h = await setup({ config: { ...withClone, autoReview: { ...defaultAutoReview(), post: { others: true, dependabot: false } } }, runner: ghWorld({ bodies: [] }) })
+  try {
+    const { id, sha } = await storedRun(h, { posting: true, result: refusedResult })
+    h.server.cache.updateRun(id, { postAttemptedAt: '2026-10-26T14:04:00Z' })
+    const row = (await rowOf(h, 106))!
+    const agent = row.agent!
+    assert.equal(agent.storedOffer, null)
+    assert.equal(agent.postOffer, null)
+    assert.equal(agent.text, 'Changes requested · post failed')
+    assert.equal(agent.result?.kind === 'review' && agent.result.postRefused, undefined)
+    const answer = await postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))
+    assert.equal(answer.status, 422)
+    assert.deepEqual(postsOf(h.runner), [])
+    const runs = await runsOf(h)
+    assert.equal(autoRunRows(runs).find((entry) => entry.id === id)?.posted, 'Post failed')
+    const model = JSON.stringify(drawerModel({ row, open: true, runs: { state: 'ready', items: runs }, reports: { state: 'ready', items: [] }, confirm: null }))
+    assert.match(model, /unknown: the post failed and may have landed/)
+    assert.doesNotMatch(model, /the report was not posted/)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('an auto-review whose own post failed with an unknown outcome (timeout, network error, 5xx, or no error) offers nothing, refuses the click with no gh call, and reads as a post that may have landed', async () => {
+  for (const error of [
+    'gh pr comment 106 failed: context deadline exceeded',
+    'gh pr review 106 --request-changes failed: request timed out',
+    'gh pr review failed: HTTP 502: Bad Gateway',
+    'gh pr review failed: GraphQL: HTTP 500: Internal Server Error',
+    'gh pr review failed: GraphQL: unexpected EOF',
+    'gh pr review failed: rate limit check failed: request timed out',
+    'the post did not go through',
+    null,
+  ]) {
+    const h = await setup({ config: { ...withClone, autoReview: { ...defaultAutoReview(), post: { others: true, dependabot: false } } }, runner: ghWorld({ bodies: [] }) })
+    try {
+      const { id, sha } = await storedRun(h, { posting: true, result: { ...refusedResult, error } })
+      assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null, String(error))
+      const row = (await rowOf(h, 106))!
+      const agent = row.agent!
+      assert.equal(agent.storedOffer, null, String(error))
+      assert.equal(agent.postOffer, null, String(error))
+      assert.equal(agent.text, 'Changes requested · post failed', String(error))
+      assert.equal(agent.result?.kind === 'review' && agent.result.postRefused, undefined, String(error))
+      const answer = await postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))
+      assert.equal(answer.status, 422, String(error))
+      assert.deepEqual(postsOf(h.runner), [], String(error))
+      const runs = await runsOf(h)
+      assert.equal(runs.find((entry) => entry.id === id)?.postRefused, undefined, String(error))
+      assert.equal(autoRunRows(runs).find((entry) => entry.id === id)?.posted, 'Post failed', String(error))
+      const model = JSON.stringify(drawerModel({ row, open: true, runs: { state: 'ready', items: runs }, reports: { state: 'ready', items: [] }, confirm: null }))
+      assert.match(model, /unknown: the post failed and may have landed/, String(error))
+      assert.doesNotMatch(model, /the report was not posted/, String(error))
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
+test('a refused post\'s report posted from Pit View keeps its button when GitHub refuses again, and loses it when the post may have landed', async () => {
+  const refused = await setup({ config: withClone, runner: ghWorld({ writeError: 'HTTP 403: Resource not accessible' }) })
+  try {
+    const { id, sha } = await storedRun(refused, { posting: true, result: refusedResult })
+    assert.equal((await postIt(refused, id, storedBody(106, sha, sha, 'requestChanges'))).status, 502)
+    assert.equal(refused.server.cache.getRun(id)?.postAttemptedAt, null)
+    assert.equal((await rowOf(refused, 106))?.agent?.storedOffer?.runId, id)
+  } finally {
+    await refused.cleanup()
+  }
+  const unknown = await setup({ config: withClone, runner: ghWorld({ writeError: 'connection reset by peer' }) })
+  try {
+    const { id, sha } = await storedRun(unknown, { posting: true, result: refusedResult })
+    assert.equal((await postIt(unknown, id, storedBody(106, sha, sha, 'requestChanges'))).status, 502)
+    assert.notEqual(unknown.server.cache.getRun(id)?.postAttemptedAt, null)
+    const agent = (await rowOf(unknown, 106))?.agent
+    assert.equal(agent?.storedOffer, null)
+    assert.equal(agent?.text, 'Changes requested · post failed')
+    assert.equal((await postIt(unknown, id, storedBody(106, sha, sha, 'requestChanges'))).status, 422)
+    assert.equal(postsOf(unknown.runner).length, 1)
+  } finally {
+    await unknown.cleanup()
   }
 })
 
@@ -3794,33 +4254,51 @@ test('the report fallen back to is refused when its file changed since the run, 
   }
 })
 
-// the one check before any post of a review in tandem (section 8 of DESIGN.md, Launching runs, Tandem): Post it and the post button run it on the text they post, and a report it refused is never offered. The record scan is read through the module, so this file still loads against a tandem.ts without it
-const recordInText = (tandem as { recordInText?: (report: string, record: ConsolidationRecord | null) => string | null }).recordInText ?? (() => assert.fail('recordInText is not exported'))
-test('a review in tandem whose report the check before any post refused is never offered Post it, and the server refuses the click, a second click included', async () => {
+// the check before any post of a review in tandem (section 8 of DESIGN.md, Launching runs, Tandem): degraded state and unaccepted records stay non-overridable, while reportRefused is offered by Post it and the post button, and term or structural hits use the second-click override
+const recordInText = (tandem as { recordInText?: (report: string, record?: ConsolidationRecord | null) => string | null }).recordInText ?? (() => assert.fail('recordInText is not exported'))
+test('a review in tandem whose automatic post ended reportRefused is offered Post it (and storedOffer when scheduled), and a second click overrides a vendor hit and posts', async () => {
   const h = await blockedHarness()
   try {
-    const { id, sha } = await tandemRun(h, { result: { notPostedReason: 'reportRefused' }, report: reportAt((await listed(106)).sha, 'No actionable findings. The tandem agreed.') })
+    const sha = (await listed(106)).sha
+    const report = reportAt(sha, 'No actionable findings. Compared against Claude docs.')
+    const { id } = await tandemRun(h, { result: { notPostedReason: 'reportRefused' }, report })
     const agent = (await rowOf(h, 106))?.agent
     assert.equal(agent?.status, 'done')
-    assert.equal(agent?.postOffer, null)
-    assert.equal(agent?.storedOffer, null)
-    const answer = await postIt(h, id, postBody(sha))
-    assert.equal(answer.status, 422)
-    assert.match(String(answer.body.error), /has no report waiting to be posted/)
-    const again = await postIt(h, id, { ...postBody(sha), allow: { terms: ['tandem'], reportHash: reportHash(reportAt(sha, 'No actionable findings. The tandem agreed.')) } })
-    assert.equal(again.status, 422)
+    assert.equal(agent?.postOffer?.runId, id)
+    // first click shows the hit and its context
+    const first = await postIt(h, id, postBody(sha))
+    assert.equal(first.status, 422)
+    assert.deepEqual((first.body.hits as { term: string }[]).map((hit) => hit.term), ['claude'])
+    assert.equal(first.body.reportHash, reportHash(report))
     assert.deepEqual(postsOf(h.runner), [])
+    // second click on the same hit set and hash posts
+    const second = await postIt(h, id, { ...postBody(sha), allow: overrideOf(first.body) })
+    assert.equal(second.status, 200, JSON.stringify(second.body))
+    assert.equal(postsOf(h.runner).length, 1)
   } finally {
     await h.cleanup()
   }
+  const scheduled = await blockedHarness()
+  try {
+    const sha = (await listed(106)).sha
+    const report = reportAt(sha, 'No actionable findings. Several degraded paths were traced to their readers.')
+    const { id } = await tandemRun(scheduled, { scheduled: true, result: { notPostedReason: 'reportRefused' }, report })
+    const offer = (await rowOf(scheduled, 106))?.agent?.storedOffer
+    assert.equal(offer?.runId, id)
+    const answer = await postIt(scheduled, id, storedBody(106, sha, sha, 'approve'))
+    assert.equal(answer.status, 200, JSON.stringify(answer.body))
+    assert.equal(postsOf(scheduled.runner).length, 1)
+  } finally {
+    await scheduled.cleanup()
+  }
 })
 
-test('a review in tandem whose checked post a permission check refused gets Post it, and the click posts exactly the checked report, which holds no name, no review-mode word, and nothing of the record', async () => {
+test('a review in tandem whose checked post a permission check refused gets Post it, and the click posts ordinary degraded-path prose cleanly', async () => {
   const bodies: { path: string, text: string, mode: number }[] = []
   const h = await blockedHarness({ bodies })
   try {
     const sha = (await listed(106)).sha
-    const report = reportAt(sha, 'No actionable findings. The retry loop waits before each attempt.')
+    const report = reportAt(sha, 'No actionable findings. Several degraded paths were traced to their readers.')
     const { id } = await tandemRun(h, { report })
     assert.equal((await rowOf(h, 106))?.agent?.postOffer?.runId, id)
     const answer = await postIt(h, id, postBody(sha))
@@ -3828,42 +4306,56 @@ test('a review in tandem whose checked post a permission check refused gets Post
     assert.equal(postsOf(h.runner).length, 1)
     assert.deepEqual(bodies.map((body) => body.text), [report])
     const posted = bodies[0]!.text
-    // scanned for every registry id and full slug, every review-mode word (degraded among them), and anything of the record
     assert.deepEqual(namesInText({ registry: [...builtInRegistry] }, posted), [])
     assert.equal(recordInText(posted, tandemConductor(sha).checked as ConsolidationRecord), null)
-    for (const word of ['tandem', 'degraded', 'consolidator', 'Reviewer 2', 'The loop sleeps for backoff(attempt) before each retry.', 'src/retry.ts:42']) assert.ok(!posted.includes(word), word)
   } finally {
     await h.cleanup()
   }
 })
 
-test('Post it on a review in tandem runs the one check on the text it would post: a degraded review, a record that is missing or did not pass, and a report naming a reviewer, a review-mode word, or the record are refused at the server, and no second click posts them', async () => {
-  const cases: { name: string, body?: string, conductor?: (sha: string) => Record<string, unknown> | null, why: RegExp }[] = [
+test('Post it on a review in tandem keeps degraded state and unaccepted records non-overridable, while term and structural hits are overridable on the second click', async () => {
+  const hardCases: { name: string, conductor: (sha: string) => Record<string, unknown> | null, why: RegExp }[] = [
     { name: 'degraded', conductor: (sha) => tandemConductor(sha, { degraded: true }), why: /a reviewer is missing/ },
     { name: 'a record with a problem', conductor: (sha) => tandemConductor(sha, { problems: ['Reviewer 2\'s P1 "Retry loop never backs off" is not in the record.'] }), why: /did not pass Pit View's check/ },
     { name: 'no record', conductor: (sha) => tandemConductor(sha, { checked: null }), why: /no consolidation record Pit View accepted/ },
     { name: 'no conductor.json', conductor: () => null, why: /cannot read what its conductor left/ },
-    { name: 'a reviewer label', body: 'No actionable findings. Reviewer 2 raised a point that does not hold.', why: /names a reviewer by its label/ },
-    { name: 'a review-mode word', body: 'No actionable findings. Degraded paths were not found.', why: /names "degraded"/ },
-    { name: 'a reason from the record', body: 'No actionable findings. The loop *sleeps* for `backoff(attempt)` before each retry.', why: /repeats a reason from the consolidation record/ },
-    { name: 'a refutation in other words', body: 'No actionable findings. The wait at src/retry.ts:42 is why the retry finding was dropped.', why: /cites src\/retry\.ts:42 beside a disposition/ },
   ]
-  for (const each of cases) {
+  for (const each of hardCases) {
     const h = await blockedHarness()
     try {
       const sha = (await listed(106)).sha
-      const report = reportAt(sha, each.body ?? 'No actionable findings.')
-      const { id } = await tandemRun(h, { report, ...(each.conductor === undefined ? {} : { conductor: each.conductor(sha) }) })
+      const report = reportAt(sha, 'No actionable findings.')
+      const { id } = await tandemRun(h, { report, conductor: each.conductor(sha) })
       const answer = await postIt(h, id, postBody(sha))
       assert.equal(answer.status, 422, each.name)
       assert.match(String(answer.body.error), /is a review in tandem's, and the check before any post refuses it/, each.name)
       assert.match(String(answer.body.error), each.why, each.name)
       assert.match(String(answer.body.error), /a second click does not post it/, each.name)
-      // the override the name scan takes is not read here
-      const again = await postIt(h, id, { ...postBody(sha), allow: { terms: ['degraded'], reportHash: reportHash(report) } })
+      const again = await postIt(h, id, { ...postBody(sha), allow: { terms: ['claude'], reportHash: reportHash(report) } })
       assert.equal(again.status, 422, each.name)
       assert.deepEqual(postsOf(h.runner), [], each.name)
       assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null, each.name)
+    } finally {
+      await h.cleanup()
+    }
+  }
+  // structural record leaks (reviewer label or verbatim schema) trigger the overridable confirmation on tandem Post it
+  for (const [label, body, expectedTerm] of [
+    ['a reviewer label', 'No actionable findings. Reviewer 2 raised a point that does not hold.', 'reviewer 2'],
+    ['the record schema', 'No actionable findings. Schema pit-view/consolidation@1 leaked.', 'pit-view/consolidation@1'],
+  ] as const) {
+    const h = await blockedHarness()
+    try {
+      const sha = (await listed(106)).sha
+      const report = reportAt(sha, body)
+      const { id } = await tandemRun(h, { report })
+      const first = await postIt(h, id, postBody(sha))
+      assert.equal(first.status, 422, label)
+      assert.deepEqual((first.body.hits as { term: string }[]).map((hit) => hit.term), [expectedTerm], label)
+      assert.deepEqual(postsOf(h.runner), [], label)
+      const second = await postIt(h, id, { ...postBody(sha), allow: overrideOf(first.body) })
+      assert.equal(second.status, 200, label)
+      assert.equal(postsOf(h.runner).length, 1, label)
     } finally {
       await h.cleanup()
     }
@@ -3900,33 +4392,917 @@ test('the post button on a scheduled review in tandem\'s stored report runs the 
   }
 })
 
-test('a review in tandem whose conductor set findings aside or flagged prose settles with each one on the run\'s note as an advisory, and one with none has no note', async () => {
-  const h = await blockedHarness({ bodies: [] })
+// Resolve P3s (section 8 of DESIGN.md, Resolve P3s): an agent session through the launcher, never a gh write of its own. #102 is the viewer's and approved in the fixture; the reviews below, with their bodies, are invented
+
+const p3Head = '59182cb810178c584908c630852a3b9a4005f422'
+const p3Body = [
+  'Reviewed commit: `docs/local-setup` @ `59182cb`',
+  '',
+  '## Summary',
+  '',
+  '- **P3**',
+  '  - Setup guide names a flag twice (docs/setup.md)',
+  '',
+  '## Findings',
+  '',
+  '**[P3] The setup guide names the seed flag twice**',
+  '',
+  'An invented explanation.',
+  '',
+  '**[P3] The invented port check misses the empty case**',
+  '',
+  'Another invented explanation.',
+].join('\n')
+const p3Findings = ['The setup guide names the seed flag twice', 'The invented port check misses the empty case']
+const p3Review = (body: string, over: Record<string, unknown> = {}): Record<string, unknown> =>
+  ({ databaseId: 7102, author: { login: 'sam-tran' }, state: 'APPROVED', submittedAt: '2026-10-26T08:45:10Z', commit: { oid: p3Head }, body, ...over })
+const p3World = (reviews: Record<string, unknown>[], comments: Record<string, unknown>[] = [], extra: Behavior = {}): FakeRunner => ghWorld({
+  ...extra,
+  edit: (node) => {
+    if (node.number !== 102) return
+    node.submittedReviews = { totalCount: reviews.length, nodes: reviews }
+    node.comments = { totalCount: comments.length, nodes: comments }
+  },
+})
+const p3Request = (over: Record<string, unknown> = {}): Record<string, unknown> =>
+  ({ action: 'resolveP3', viewer: scenario.viewer, headSha: p3Head, base: 'main', branch: 'docs/local-setup-p3', findings: p3Findings, ...over })
+
+test('an approved PR of yours whose latest review names P3s offers them, and Resolve P3s starts fix-pr on a new branch with Claude, handing it the findings', async () => {
+  const h = await setup({ config: { ...withClone, agent: { runner: 'codex', claudeModel: 'sonnet' } }, runner: p3World([p3Review(p3Body)]) })
   try {
-    const sha = (await listed(106)).sha
-    const advisories = ['Set aside: Reviewer 2\'s P1 "Retry loop never backs off", dismissed as out of date: the loop was replaced in the commit after the review', 'Reviewer 1\'s prose appears to state a finding its findings list does not hold, which Pit View ignored: "**[P2] Data loss**"']
-    const { id } = await tandemRun(h, { conductor: tandemConductor(sha, { advisories }) })
-    assert.equal(h.server.cache.getRun(id)?.note, `advisory: ${advisories.join(' · ')}`)
+    await filled(h)
+    const row = await rowOf(h, 102) as OpenRow & { p3: { findings: string[], branch: string, base: string, reviewer: string, prompt: string } | null }
+    assert.deepEqual([row.p3?.findings, row.p3?.branch, row.p3?.base, row.p3?.reviewer], [p3Findings, 'docs/local-setup-p3', 'main', 'sam-tran'])
+    // no comment or review body reaches the view: only the findings read from it
+    assert.doesNotMatch(JSON.stringify(row), /An invented explanation/)
+    const started = await act(h, 102, p3Request())
+    assert.equal(started.status, 200, JSON.stringify(started.body))
+    const run = started.body.run as { command: string, args: string[], runner: string, label: string, status: string }
+    assert.deepEqual([started.body.number, started.body.action, started.body.started], [102, 'resolveP3', true])
+    assert.deepEqual([run.command, run.args, run.runner, run.label, run.status], ['fix-pr', ['102', `--head=${p3Head}`, '--new-pr=docs/local-setup-p3', '--new-pr-base=main', '--extra-instructions'], 'claude', 'Resolve P3s', 'running'])
+    const child = h.launch.children[0]!
+    assert.equal(child.request.command, 'claude')
+    assert.match(JSON.parse(child.writes[0]!).message.content as string, new RegExp(`^/fix-pr 102 --head=${p3Head} --new-pr=docs/local-setup-p3 --new-pr-base=main --extra-instructions --emit-json=\\S+$`))
+    const handed = await readFile(join(child.runDir, 'extra-instructions.txt'), 'utf8')
+    assert.match(handed, /^The P3 findings from sam-tran's approving review of #102, https:\/\/github\.com\/octo-example\/orbit\/pull\/102#pullrequestreview-7102:\n\n1\. The setup guide names the seed flag twice\n2\. The invented port check misses the empty case\n$/)
+    // Pit View itself writes nothing to GitHub, and a second start while the run is in flight starts nothing
+    assert.equal(writesOf(h.runner).length, 0)
+    assert.equal((await act(h, 102, p3Request())).status, 409)
+    assert.equal(h.launch.children.length, 1)
   } finally {
     await h.cleanup()
   }
-  const quiet = await blockedHarness({ bodies: [] })
+})
+
+test('Resolve P3s needs the same-origin Origin header and the token, and starts nothing without either', async () => {
+  const h = await setup({ config: withClone, runner: p3World([p3Review(p3Body)]) })
   try {
-    const { id } = await tandemRun(quiet)
-    assert.equal(quiet.server.cache.getRun(id)?.note ?? null, null)
+    await filled(h)
+    const noOrigin = await fetch(`${h.base}/api/prs/102/actions`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Pit-View-Token': h.server.token }, body: JSON.stringify(withRepo(p3Request())) })
+    assert.equal(noOrigin.status, 403)
+    assert.equal((await act(h, 102, p3Request(), { 'X-Pit-View-Token': 'wrong' })).status, 403)
+    assert.equal((await act(h, 102, p3Request(), { Origin: 'https://elsewhere.example' })).status, 403)
+    assert.equal(h.launch.children.length, 0)
   } finally {
-    await quiet.cleanup()
+    await h.cleanup()
   }
 })
 
-test('a scheduled review in tandem that sets findings aside and then stops for the owner fails with the stop and every finding set aside on its note', async () => {
-  const h = await blockedHarness({ bodies: [] })
+test('Resolve P3s is bound to the head, base, branch, and findings the confirmation showed, and is refused on a PR that makes no offer', async () => {
+  const h = await setup({ config: withClone, runner: p3World([p3Review(p3Body)]) })
   try {
-    const sha = (await listed(106)).sha
-    const advisories = ['Set aside: Reviewer 2\'s P1 "Retry loop never backs off", dismissed as out of date: the loop was replaced in the commit after the review']
-    const { id } = await tandemRun(h, { scheduled: true, conductor: tandemConductor(sha, { advisories }), result: { status: 'needsInput', question: 'The consolidation record has 1 problem.', notPostedReason: null } })
-    assert.equal(h.server.cache.getRun(id)?.status, 'failed')
-    assert.equal(h.server.cache.getRun(id)?.note, `unattendedStop: The consolidation record has 1 problem. · advisory: ${advisories[0]}`)
+    await filled(h)
+    for (const [over, words] of [
+      [{ findings: ['Something else'] }, /the P3 findings its latest review or comment names have changed/],
+      [{ headSha: 'b'.repeat(40) }, /it has new commits/],
+      [{ branch: 'docs/other-p3' }, /its new branch would now be docs\/local-setup-p3/],
+      [{ base: 'release' }, /the primary branch is now main, not release/],
+    ] as const) {
+      const refused = await act(h, 102, p3Request(over))
+      assert.equal(refused.status, 409, JSON.stringify(over))
+      assert.match(String(refused.body.error), words)
+    }
+    // the viewer's PR with changes requested, and someone else's PR, make no offer
+    assert.equal((await rowOf(h, 101) as OpenRow & { p3?: unknown }).p3, null)
+    const notApproved = await act(h, 101, p3Request())
+    assert.equal(notApproved.status, 422)
+    assert.match(String(notApproved.body.error), /offers no P3s to resolve/)
+    assert.equal((await rowOf(h, 106) as OpenRow & { p3?: unknown }).p3, undefined)
+    assert.equal((await act(h, 106, p3Request())).status, 422)
+    // the request must carry the whole binding
+    assert.equal((await act(h, 102, p3Request({ findings: [] }))).status, 400)
+    assert.equal((await act(h, 102, p3Request({ branch: undefined }))).status, 400)
+    assert.equal(h.launch.children.length, 0)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+// Pit View's own post of a review in tandem's checked report (section 8 of DESIGN.md, Launching runs, Tandem, and section 1's posting rule): a conductor whose check passed on a run that may post hands the report on, as runTandem leaves it (conductor.json, the copy at post/body.md with post-check.json, the post step started with the conductor's note, and a result with no post and no reason), and Pit View posts it once the run settles, whatever runner the consolidator ran on
+const handedRun = async (h: Harness, { report, copy, conductor, result = {} }: { report?: string, copy?: string, conductor?: Record<string, unknown> | null, result?: Record<string, unknown> } = {}): Promise<{ id: number, sha: string, text: string, plan: { posting: boolean, consolidator: { runner: string } } }> => {
+  const number = 106
+  await filled(h)
+  const { sha } = await listed(number)
+  const text = report ?? reportAt(sha, 'No actionable findings. The retry loop waits before each attempt.')
+  const reports = join(h.home, 'agents', 'output')
+  await mkdir(reports, { recursive: true })
+  await writeFile(join(reports, `PR-${number}.md`), text)
+  const start = await fetch(`${h.base}/api/prs/${number}/runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: h.base, 'X-Pit-View-Token': h.server.token },
+    body: JSON.stringify({ kind: 'tandem', runner: 'claude', repo: scenario.repo, viewer: scenario.viewer }),
+  })
+  assert.equal(start.status, 200, await start.clone().text())
+  const id = (await start.json() as { id: number }).id
+  const child = h.launch.children.at(-1)!
+  assert.ok(child.request.args[0]?.endsWith('conductmain.ts'))
+  assert.equal(child.request.args.includes('--no-post'), false, 'a review in tandem of someone else\'s PR may post')
+  const plan = JSON.parse(await readFile(join(child.runDir, 'plan.json'), 'utf8')) as { posting: boolean, consolidator: { runner: string } }
+  if (conductor !== null) await writeFile(join(child.runDir, 'conductor.json'), JSON.stringify(conductor ?? tandemConductor(sha)))
+  await mkdir(join(child.runDir, 'post'), { recursive: true })
+  await writeFile(tandem.checkedBodyFile(child.runDir), copy ?? text)
+  await writeFile(join(child.runDir, 'post-check.json'), JSON.stringify({ schema: 'pit-view/post-check@2', report: `~/agents/output/PR-${number}.md`, body: tandem.checkedBodyFile(child.runDir), sha256: reportHash(text), commit: sha }))
+  const at = '2026-10-26T15:00:00Z'
+  await child.events(
+    { at, step: 'resolveBase', state: 'done', note: null }, { at, step: 'review', state: 'done', note: null }, { at, step: 'consolidate', state: 'done', note: null },
+    { at, step: 'writeReport', state: 'done', note: null }, { at, step: 'post', state: 'started', note: tandem.handedNote },
+  )
+  await child.result({
+    schema: 'pit-crew/review-result@1', command: 'review-pr', status: 'done', target: { repo: scenario.repo, pr: number }, reviewed: { kind: 'commit', sha },
+    verdict: 'clean', recommendation: null, findings: [], ci: null, fixAttempts: 0, posted: null, notPostedReason: null, report: `~/agents/output/PR-${number}.md`,
+    question: null, error: null, ...result,
+  })
+  child.exit(0)
+  // the run settles, and Pit View's post of it, which the settle awaits, has recorded how it went: its post step is done or skipped
+  await untilAsync(async () => {
+    const run = h.server.cache.getRun(id)
+    return run !== null && run.status !== 'running' && run.steps?.find((slot) => slot.step === 'post')?.state !== 'started'
+  })
+  return { id, sha, text, plan }
+}
+
+const postStepOf = (h: Harness, id: number): { state: string, note: string | null } | undefined => h.server.cache.getRun(id)?.steps?.find((slot) => slot.step === 'post')
+
+test('a review in tandem whose consolidator ran on agy or Hermes, or on Claude, is posted by Pit View itself once its conductor hands the checked report on: the checked copy alone, in the form its findings select, recorded on the run', async () => {
+  for (const [consolidator, runner] of [['gemini-4-carbon-medium', 'agy'], ['kimi-code', 'hermes'], ['sonnet', 'claude']] as const) {
+    const bodies: { path: string, text: string, mode: number }[] = []
+    const h = await setup({ config: { ...withClone, models: { slots: { consolidator } } }, runner: ghWorld({ bodies }) })
+    try {
+      const { id, sha, text, plan } = await handedRun(h)
+      // the plan lets the run post whatever runner its consolidator is on
+      assert.deepEqual([plan.consolidator.runner, plan.posting], [runner, true], consolidator)
+      const posts = postsOf(h.runner)
+      assert.equal(posts.length, 1, consolidator)
+      assert.deepEqual(posts[0]!.args.slice(0, 6), ['pr', 'review', '106', '--repo', scenario.repo, '--approve'], consolidator)
+      // exactly the checked text, from a private copy, never the report file's path
+      assert.deepEqual(bodies.map((body) => body.text), [text], consolidator)
+      assert.notEqual(bodies[0]!.path, join(h.home, 'agents', 'output', 'PR-106.md'))
+      const run = h.server.cache.getRun(id)!
+      assert.equal(run.status, 'done')
+      const result = run.result as { posted: { form: string, head: string } | null, notPostedReason: string | null }
+      assert.deepEqual([result.posted?.form, result.posted?.head, result.notPostedReason], ['approve', sha, null], consolidator)
+      assert.deepEqual(postStepOf(h, id), { ...postStepOf(h, id), state: 'done', note: 'posted from Pit View' })
+      assert.notEqual(run.postAttemptedAt, null)
+      // the post is on record at that head, so nothing offers it again
+      const agent = (await rowOf(h, 106))?.agent
+      assert.equal(agent?.postOffer, null)
+      assert.equal(agent?.storedOffer, null)
+      assert.ok(h.logs.some((line) => line.includes(`run ${id}'s checked report was posted (approve)`)), consolidator)
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
+test('Pit View\'s own post waits for nothing and posts only with CI finished and the head unmoved: CI still running posts nothing and reads ciPending, a finished failing CI changes neither the post nor its form, and a head that moved off the commit reviewed posts nothing and reads headMoved', async () => {
+  for (const [name, behavior] of [['running', { checking: [106] }], ['failed with a check still running', { checking: [106], failing: [106] }]] as const) {
+    const unfinished = await setup({ config: withClone, runner: ghWorld(behavior) })
+    try {
+      const { id, sha } = await handedRun(unfinished)
+      assert.deepEqual(postsOf(unfinished.runner), [], `${name}: nothing is posted while CI has not finished`)
+      const run = unfinished.server.cache.getRun(id)!
+      assert.equal((run.result as { notPostedReason: string | null }).notPostedReason, 'ciPending', name)
+      assert.equal((run.result as { ci: string | null }).ci, 'pending', `${name}: CI is recorded as not finished`)
+      assert.equal(postStepOf(unfinished, id)?.state, 'skipped')
+      assert.equal(postStepOf(unfinished, id)?.note, `CI on ${sha.slice(0, 7)} has not finished: nothing is posted`)
+      assert.equal(run.postAttemptedAt, null)
+      await filled(unfinished)
+      assert.deepEqual(postsOf(unfinished.runner), [], `${name}: a recorded ciPending is not posted by a later refresh`)
+    } finally {
+      await unfinished.cleanup()
+    }
+  }
+  // CI that started or was rerun on the same head after the cache was refreshed: the cache shows it finished, the live read just before the write does not
+  const rerun = await setup({ config: withClone, runner: ghWorld({ liveRunning: 'slow-suite\n' }) })
+  try {
+    const { id, sha } = await handedRun(rerun)
+    assert.deepEqual(postsOf(rerun.runner), [], 'nothing is posted while the live read finds a check running')
+    assert.ok(liveCiReadsOf(rerun.runner).some((call) => call.args.some((arg) => arg.includes(`/commits/${sha}/check-runs?`))), 'the check runs of the commit reviewed are read live')
+    assert.ok(liveCiReadsOf(rerun.runner).some((call) => call.args.some((arg) => arg.includes(`/commits/${sha}/status?`))), 'and its commit statuses')
+    const run = rerun.server.cache.getRun(id)!
+    assert.equal((run.result as { notPostedReason: string | null }).notPostedReason, 'ciPending')
+    assert.equal((run.result as { ci: string | null }).ci, 'pending')
+    assert.equal(postStepOf(rerun, id)?.note, `CI on ${sha.slice(0, 7)} has not finished: nothing is posted`)
+    assert.equal(run.postAttemptedAt, null, 'the CI read comes before the mark, so nothing is marked')
+    assert.equal(rerun.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+  } finally {
+    await rerun.cleanup()
+  }
+  const red = await setup({ config: withClone, runner: ghWorld({ failing: [106] }) })
+  try {
+    const { id } = await handedRun(red)
+    assert.equal(postsOf(red.runner).length, 1)
+    assert.ok(postsOf(red.runner)[0]!.args.includes('--approve'), 'a failing check does not turn an approval into a comment')
+    assert.equal((red.server.cache.getRun(id)!.result as { ci: string | null }).ci, 'failed', 'CI is read as evidence and recorded')
+  } finally {
+    await red.cleanup()
+  }
+  const moved = await setup({ config: withClone, runner: ghWorld({ live: () => ({ head: { sha: 'f'.repeat(40) } }) }) })
+  try {
+    const { id } = await handedRun(moved)
+    assert.deepEqual(postsOf(moved.runner), [])
+    const run = moved.server.cache.getRun(id)!
+    assert.equal((run.result as { notPostedReason: string | null }).notPostedReason, 'headMoved')
+    assert.equal(postStepOf(moved, id)?.state, 'skipped')
+    assert.match(postStepOf(moved, id)?.note ?? '', /new commits since you saw it: nothing is posted$/)
+    assert.equal(run.postAttemptedAt, null)
+  } finally {
+    await moved.cleanup()
+  }
+  // a push that lands while the live CI requests are in flight is caught by the head re-read after CI, immediately before marking and posting
+  let pushedDuringCi = false
+  const movedDuringCi = await setup({
+    config: withClone,
+    runner: ghWorld({
+      onCall: async (args) => {
+        if (isLiveCiRead(args)) pushedDuringCi = true
+      },
+      live: () => (pushedDuringCi ? { head: { sha: 'f'.repeat(40) } } : {}),
+    }),
+  })
+  try {
+    const { id } = await handedRun(movedDuringCi)
+    assert.deepEqual(postsOf(movedDuringCi.runner), [], 'nothing is posted when a push lands while the live CI check is in flight')
+    assert.equal(liveReadsOf(movedDuringCi.runner).length, 2, 'the live head is read again after the CI check')
+    const run = movedDuringCi.server.cache.getRun(id)!
+    assert.equal((run.result as { notPostedReason: string | null }).notPostedReason, 'headMoved')
+    assert.equal(postStepOf(movedDuringCi, id)?.state, 'skipped')
+    assert.match(postStepOf(movedDuringCi, id)?.note ?? '', /new commits since you saw it: nothing is posted$/)
+    assert.equal(run.postAttemptedAt, null, 'nothing is marked when the post-CI head re-read refuses')
+    assert.equal(movedDuringCi.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+  } finally {
+    await movedDuringCi.cleanup()
+  }
+})
+
+test('Pit View\'s own post runs the one check before any post again on the checked copy: a degraded review, a record that did not pass, a report naming a model, and a copy that is not the checked text post nothing and say why', async () => {
+  const cases: { name: string, reason: string, why: RegExp, conductor?: (sha: string) => Record<string, unknown> | null, report?: (sha: string) => string, copy?: (sha: string) => string }[] = [
+    { name: 'degraded', reason: 'degraded', why: /a reviewer is missing/, conductor: (sha) => tandemConductor(sha, { degraded: true }) },
+    { name: 'a record with a problem', reason: 'reportRefused', why: /did not pass Pit View's check/, conductor: (sha) => tandemConductor(sha, { problems: ['Reviewer 2\'s P1 "Retry loop never backs off" is not in the record.'] }) },
+    { name: 'no conductor.json', reason: 'reportRefused', why: /cannot read what its conductor left/, conductor: () => null },
+    { name: 'a model named', reason: 'reportRefused', why: /names "gpt-6\.1-terra"/, report: (sha) => reportAt(sha, 'No actionable findings, as gpt-6.1-terra agreed.') },
+    { name: 'a changed copy', reason: 'reportRefused', why: /checked copy of the report is missing or is not the text the check passed/, copy: (sha) => reportAt(sha, 'No actionable findings. Edited after the check.') },
+  ]
+  for (const each of cases) {
+    const h = await blockedHarness()
+    try {
+      const sha = (await listed(106)).sha
+      const { id } = await handedRun(h, { ...(each.conductor === undefined ? {} : { conductor: each.conductor(sha) }), ...(each.report === undefined ? {} : { report: each.report(sha) }), ...(each.copy === undefined ? {} : { copy: each.copy(sha) }) })
+      assert.deepEqual(postsOf(h.runner), [], each.name)
+      const run = h.server.cache.getRun(id)!
+      assert.equal((run.result as { notPostedReason: string | null }).notPostedReason, each.reason, each.name)
+      assert.equal(postStepOf(h, id)?.state, 'skipped', each.name)
+      assert.match(postStepOf(h, id)?.note ?? '', each.why, each.name)
+      assert.equal(run.postAttemptedAt, null, each.name)
+      // degraded is never offered by Post it or the post button; reportRefused is offered so the owner can inspect the hit and override text hits on a second click
+      const agent = (await rowOf(h, 106))?.agent
+      if (each.reason === 'degraded') {
+        assert.equal(agent?.postOffer, null, each.name)
+        assert.equal(agent?.storedOffer, null, each.name)
+      } else {
+        assert.equal(agent?.postOffer?.runId, id, each.name)
+      }
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
+test('Pit View\'s own post that GitHub refuses reads postBlocked, its mark taken off, and Post it offers it; one whose outcome is unknown reads ghFailed and is offered nothing', async () => {
+  const refused = await setup({ config: withClone, runner: ghWorld({ writeErrorOf: (args) => args[0] === 'pr' && args[1] === 'review' ? 'HTTP 422: Unprocessable Entity' : undefined }) })
+  try {
+    const { id } = await handedRun(refused)
+    const run = refused.server.cache.getRun(id)!
+    assert.equal((run.result as { notPostedReason: string | null }).notPostedReason, 'postBlocked')
+    assert.equal(run.postAttemptedAt, null)
+    assert.equal((await rowOf(refused, 106))?.agent?.postOffer?.runId, id)
+  } finally {
+    await refused.cleanup()
+  }
+  const unknown = await setup({ config: withClone, runner: ghWorld({ writeError: 'connection reset by peer' }) })
+  try {
+    const { id } = await handedRun(unknown)
+    const run = unknown.server.cache.getRun(id)!
+    assert.equal((run.result as { notPostedReason: string | null }).notPostedReason, 'ghFailed')
+    assert.notEqual(run.postAttemptedAt, null)
+    assert.match(postStepOf(unknown, id)?.note ?? '', /^the post failed and may have landed: /)
+    const agent = (await rowOf(unknown, 106))?.agent
+    assert.equal(agent?.postOffer, null)
+    assert.equal(agent?.storedOffer, null)
+  } finally {
+    await unknown.cleanup()
+  }
+})
+
+test('a handed-on report whose post never started, as when the server stopped after the run settled, is posted by the next refresh, once', async () => {
+  const h = await setup({ config: withClone, runner: ghWorld({ writeErrorOf: (args) => args[0] === 'pr' && args[1] === 'review' ? 'HTTP 422: Unprocessable Entity' : undefined }) })
+  try {
+    const { id } = await handedRun(h)
+    // put the run back as the settle left it before any post began
+    const run = h.server.cache.getRun(id)!
+    h.server.cache.updateRun(id, { result: { ...run.result!, notPostedReason: null } as typeof run.result, steps: run.steps!.map((slot) => slot.step === 'post' ? { ...slot, state: 'started', note: tandem.handedNote } : slot) })
+    assert.equal(awaitsCheckedPost(h.server.cache.getRun(id)!), true)
+    const before = postsOf(h.runner).length
+    await filled(h)
+    await untilAsync(async () => postStepOf(h, id)?.state !== 'started')
+    assert.equal(postsOf(h.runner).length, before + 1)
+    await filled(h)
+    assert.equal(postsOf(h.runner).length, before + 1, 'a recorded outcome is not posted again')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('the PR\'s latest review or comment decides: a later comment with no P3 takes the offer away, and a bare approval leaves it with the comment that named them', async () => {
+  const comment = (body: string, createdAt: string): Record<string, unknown> =>
+    ({ databaseId: 9302, author: { login: 'sam-tran' }, createdAt, url: 'https://github.com/octo-example/orbit/pull/102#issuecomment-9302', body })
+  const later = await setup({ config: withClone, runner: p3World([p3Review(p3Body)], [comment('Thanks, looks good.', '2026-10-26T09:00:00Z')]) })
+  try {
+    await filled(later)
+    assert.equal((await rowOf(later, 102) as OpenRow & { p3?: unknown }).p3, null)
+  } finally {
+    await later.cleanup()
+  }
+  const bare = await setup({ config: withClone, runner: p3World([p3Review('')], [comment(p3Body, '2026-10-26T08:44:00Z')]) })
+  try {
+    await filled(bare)
+    const row = await rowOf(bare, 102) as OpenRow & { p3: { source: string, url: string, findings: string[] } | null }
+    assert.deepEqual([row.p3?.source, row.p3?.url, row.p3?.findings], ['comment', 'https://github.com/octo-example/orbit/pull/102#issuecomment-9302', p3Findings])
+  } finally {
+    await bare.cleanup()
+  }
+})
+
+test('a handed-on report whose post never started, and whose run a newer run of the PR has since superseded, is recorded as not posted by the next refresh, and posts nothing', async () => {
+  const h = await setup({ config: withClone, runner: ghWorld({ writeErrorOf: (args) => args[0] === 'pr' && args[1] === 'review' ? 'HTTP 422: Unprocessable Entity' : undefined }) })
+  try {
+    const { id } = await handedRun(h)
+    const run = h.server.cache.getRun(id)!
+    h.server.cache.updateRun(id, { result: { ...run.result!, notPostedReason: null } as typeof run.result, steps: run.steps!.map((slot) => slot.step === 'post' ? { ...slot, state: 'started', note: tandem.handedNote } : slot) })
+    // a newer run of the PR, straight into the cache, so the waiting run is no longer the PR's latest
+    const { id: _id, dir: _dir, steps: _steps, resolvedByHand: _resolved, firstNote: _first, reportHash: _hash, postAttemptedAt: _attempted, ...rest } = h.server.cache.getRun(id)!
+    const newer = h.server.cache.createRun({ ...rest, args: ['106'], status: 'done', result: null, note: null }, (n) => `~/runs/${n}`)
+    assert.notEqual(h.server.cache.latestRuns(scenario.repo).get(106)?.id, id)
+    const before = postsOf(h.runner).length
+    await filled(h)
+    await untilAsync(async () => postStepOf(h, id)?.state !== 'started')
+    assert.equal(postsOf(h.runner).length, before, 'a superseded run posts nothing')
+    assert.equal((h.server.cache.getRun(id)?.result as { notPostedReason?: unknown } | null)?.notPostedReason, 'postBlocked')
+    assert.match(postStepOf(h, id)?.note ?? '', /a newer run of #106 has superseded it/)
+    assert.equal(h.server.cache.getRun(newer.id)?.result, null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('only a review in tandem that may post and that its conductor handed on awaits Pit View\'s post: a run told not to post, one that recorded a reason or a post, one already begun, and a single review never do', () => {
+  const sha = 'a'.repeat(40)
+  const steps = [{ step: 'post', state: 'started', at: null, note: tandem.handedNote }]
+  const base = {
+    id: 1, status: 'done', command: 'review-pr', args: ['106', '--tandem'], postAttemptedAt: null, steps,
+    result: { schema: 'pit-crew/review-result@1', verdict: 'clean', reviewed: { kind: 'commit', sha }, report: '~/agents/output/PR-106.md', posted: null, notPostedReason: null },
+  } as unknown as Parameters<typeof awaitsCheckedPost>[0]
+  assert.equal(awaitsCheckedPost(base), true)
+  const not = (patch: Record<string, unknown>, why: string): void => assert.equal(awaitsCheckedPost({ ...base, ...patch } as typeof base), false, why)
+  not({ args: ['106', '--tandem', '--no-post'] }, 'told not to post')
+  not({ args: ['106'] }, 'a single review')
+  not({ status: 'needsInput' }, 'not done')
+  not({ postAttemptedAt: '2026-10-26T15:00:00Z' }, 'a post already begun')
+  not({ result: { ...base.result!, notPostedReason: 'reportRefused' } }, 'a reason on record')
+  not({ result: { ...base.result!, posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/106', head: sha } } }, 'a post on record')
+  not({ steps: [{ step: 'post', state: 'started', at: null, note: null }] }, 'a post step the conductor did not hand on')
+})
+
+// clearing the mark of a post of unknown outcome (section 8, Launching runs, Clearing the mark): the owner's own Clear mark, and a refresh of the PR's line or of the page data that can see the answer on GitHub. Each case starts from a post whose write timed out, through the real post path, and reads the PR through the real refresh path, with a fake gh
+
+const clearBody = (attemptedAt: string, form: string | null = 'approve'): Record<string, unknown> => ({ repo: scenario.repo, viewer: scenario.viewer, number: 106, form, attemptedAt })
+
+const clearIt = async (h: Harness, id: number, body: unknown, headers: Record<string, string> = {}): Promise<{ status: number, body: Record<string, unknown> }> => {
+  const response = await fetch(`${h.base}/api/runs/${id}/clear-mark`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: h.base, 'X-Pit-View-Token': h.server.token, ...headers },
+    body: JSON.stringify(body),
+  })
+  return { status: response.status, body: await response.json() as Record<string, unknown> }
+}
+
+// a refresh of #106's line, as the row's refresh button asks for it
+const refreshLine = async (h: Harness): Promise<Record<string, unknown>> => await (await fetch(`${h.base}/api/prs/106/refresh`, { method: 'POST' })).json() as Record<string, unknown>
+
+// a refresh of the page data: one whole cycle
+const refreshPage = async (h: Harness): Promise<void> => {
+  assert.equal((await fetch(`${h.base}/api/refresh`, { method: 'POST' })).status, 200)
+  await h.server.poller.idle()
+}
+
+// a post of #106 whose write timed out, so its outcome is unknown, and the refresh that timeout started has finished; attempted is when the post was begun
+// offsetMs moves the clock on before the post, so the time it was begun can fall inside a second
+const timedOutPost = async (kind: PostKind, behavior: Behavior, offsetMs = 0): Promise<{ h: Harness, id: number, sha: string, attempted: string }> => {
+  const h = await deadlineHarness(behavior)
+  const { id, sha, body } = await kind.prepare(h)
+  h.time.advance(offsetMs)
+  hangAt(h, behavior, writeHang.matches)
+  assert.equal((await postBounded(h, id, body)).status, 502)
+  await h.server.poller.refreshPrAfterWrite(scenario.repo, 106)
+  const attempted = h.server.cache.getRun(id)?.postAttemptedAt
+  assert.ok(typeof attempted === 'string', 'the post left its mark')
+  return { h, id, sha, attempted }
+}
+
+const later = (at: string, ms: number): string => new Date(Date.parse(at) + ms).toISOString()
+
+// the viewer's posts GitHub lists on #106, put on the PR in every read of it (the one-PR refresh and the open list alike); total is what GitHub says it has, which is more than it sent when the list was paginated past what was read
+type Listed = { reviews?: { state: string, at: string, commit: string, id: number }[], comments?: { at: string, id: number, reviewed?: string }[], reviewTotal?: number, commentTotal?: number }
+const listOn106 = (behavior: Behavior, listed: Listed): void => {
+  behavior.edit = (node) => {
+    if (node.number !== 106) return
+    const reviews = listed.reviews ?? []
+    const comments = listed.comments ?? []
+    node.submittedReviews = { totalCount: listed.reviewTotal ?? reviews.length, nodes: reviews.map((review) => ({ databaseId: review.id, author: { __typename: 'User', login: scenario.viewer }, state: review.state, submittedAt: review.at, commit: { oid: review.commit }, body: 'No actionable findings.' })) }
+    node.comments = { totalCount: listed.commentTotal ?? comments.length, nodes: comments.map((comment) => ({ databaseId: comment.id, author: { __typename: 'User', login: scenario.viewer }, createdAt: comment.at, url: `https://github.com/${scenario.repo}/pull/106#issuecomment-${comment.id}`, body: `Reviewed commit: \`fix/x\` @ \`${comment.reviewed ?? 'abc1234'}\`\n\nNo actionable findings.` })) }
+  }
+}
+
+// nothing about the run's post or the PR's mark has changed since the timeout
+const stillMarked = async (h: Harness, id: number, attempted: string, why: string): Promise<void> => {
+  const run = h.server.cache.getRun(id)!
+  assert.equal(run.postAttemptedAt, attempted, `${why}: the run keeps its mark`)
+  assert.equal(run.markCleared, null, `${why}: nothing was cleared`)
+  assert.equal(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted, null, `${why}: nothing was recorded as posted`)
+  assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), `run ${id}`, `${why}: the PR keeps its mark`)
+  const agent = (await rowOf(h, 106))?.agent
+  assert.equal(agent?.clearMark?.runId, id, `${why}: Clear mark is still offered`)
+  assert.equal(agent?.postOffer, null, why)
+  assert.equal(agent?.storedOffer, null, why)
+}
+
+// the report is offered again, by the offer rules as they were before the post
+const offeredAgain = async (h: Harness, kind: PostKind, id: number): Promise<void> => {
+  const agent = (await rowOf(h, 106))?.agent
+  if (kind.name === 'Post it') assert.equal(agent?.postOffer?.runId, id)
+  else assert.equal(agent?.storedOffer?.runId, id)
+  assert.equal(agent?.clearMark, null)
+}
+
+test('the settle time is one named constant, and it is longer than the write deadline', () => {
+  assert.ok(unknownMarkSettleMs > postWriteDeadlineMs)
+})
+
+for (const kind of postKinds) {
+  test(`${kind.name}: Clear mark is offered for a post of unknown outcome, names the PR and the form and says the report may be on GitHub, and clears both marks so the report is offered again, with no gh call`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, attempted } = await timedOutPost(kind, behavior)
+    try {
+      const row = (await rowOf(h, 106))!
+      assert.deepEqual(row.agent?.clearMark, { runId: id, form: 'approve', attemptedAt: attempted, repo: scenario.repo, viewer: scenario.viewer })
+      const runs = await runsOf(h)
+      const shown = drawerModel({ row, open: true, runs: { state: 'ready', items: runs }, reports: { state: 'ready', items: [] }, confirm: null })
+      assert.equal(shown.clearMark?.button, 'Clear mark')
+      assert.equal(shown.clearMark?.runId, id)
+      const asked = drawerModel({ row, open: true, runs: { state: 'ready', items: runs }, reports: { state: 'ready', items: [] }, confirm: { type: 'clearMark', runId: id, repo: scenario.repo, viewer: scenario.viewer, form: 'approve', attemptedAt: attempted } })
+      const ask = asked.clearMarkAsk!
+      assert.deepEqual(ask, clearMarkAskModel(row, row.agent!.clearMark!))
+      assert.match(ask.heading, /#106/)
+      assert.match(ask.post, /#106 as an approval/)
+      assert.match(ask.github, /may already be on GitHub/)
+      assert.equal(ask.confirm, 'Clear mark')
+      // the page's token and Origin are required, as for every direct action
+      assert.equal((await clearIt(h, id, clearBody(attempted), { 'X-Pit-View-Token': '' })).status, 403)
+      assert.equal((await clearIt(h, id, clearBody(attempted), { Origin: 'http://attacker.test' })).status, 403)
+      await stillMarked(h, id, attempted, 'a refused request')
+      const calls = h.runner.calls.length
+      const answer = await clearIt(h, id, clearBody(attempted))
+      assert.equal(answer.status, 200, JSON.stringify(answer.body))
+      assert.equal(h.runner.calls.length, calls, 'clearing asks GitHub nothing')
+      const run = h.server.cache.getRun(id)!
+      assert.equal(run.postAttemptedAt, null)
+      assert.equal(run.postForm, null)
+      assert.deepEqual(run.markCleared, { by: 'hand', at: run.markCleared?.at })
+      assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+      await offeredAgain(h, kind, id)
+      const after = (await rowOf(h, 106))!
+      assert.match(JSON.stringify(drawerModel({ row: after, open: true, runs: { state: 'ready', items: await runsOf(h) }, reports: { state: 'ready', items: [] }, confirm: null })), /Post mark","value":"cleared by hand"/)
+      // a second click finds no mark to clear
+      const again = await clearIt(h, id, clearBody(attempted))
+      assert.equal(again.status, 422)
+      assert.match(String(again.body.error), /has no post of unknown outcome to clear; nothing was changed/)
+      assert.equal(postsOf(h.runner).length, 1, 'nothing was posted')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: Clear mark is refused, changing nothing, when the run is superseded, when the confirmation showed another form, attempt, or login, and for a run with no mark`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, attempted } = await timedOutPost(kind, behavior)
+    try {
+      const form = await clearIt(h, id, clearBody(attempted, 'comment'))
+      assert.equal(form.status, 409)
+      assert.match(String(form.body.error), /was begun as an approval, not a comment; nothing was changed/)
+      const staleAttempt = await clearIt(h, id, clearBody(later(attempted, -5000)))
+      assert.equal(staleAttempt.status, 409)
+      assert.match(String(staleAttempt.body.error), /different post attempt than the confirmation showed; nothing was changed/)
+      const viewer = await clearIt(h, id, { ...clearBody(attempted), viewer: 'someone-else' })
+      assert.equal(viewer.status, 409)
+      await stillMarked(h, id, attempted, 'another form, attempt, or login')
+      // a newer run of the PR supersedes the marked one: Clear mark is not offered for it, and a click is refused
+      const newer = await newerRun(h)
+      assert.equal((await rowOf(h, 106))?.agent?.clearMark, null)
+      const superseded = await clearIt(h, id, clearBody(attempted))
+      assert.equal(superseded.status, 422)
+      assert.match(String(superseded.body.error), /has been superseded by a newer run of #106, so its mark is not cleared here; nothing was changed/)
+      assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, attempted)
+      assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), `run ${id}`)
+      // the newer run has no mark of its own
+      const unmarked = await clearIt(h, newer.id, clearBody(attempted))
+      assert.equal(unmarked.status, 422)
+      assert.match(String(unmarked.body.error), /has no post of unknown outcome to clear/)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: a refresh of the PR's line that finds the post on GitHub, at or after the time it was begun and in the form it was begun as, records it as posted and clears the mark`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, sha, attempted } = await timedOutPost(kind, behavior)
+    try {
+      // an approval of the viewer's from before the post was begun is not the post
+      listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, -1000), commit: sha, id: 9000 }] })
+      assert.equal((await refreshLine(h)).outcome, 'open')
+      await stillMarked(h, id, attempted, 'an approval from before the post began')
+      listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, -1000), commit: sha, id: 9000 }, { state: 'APPROVED', at: attempted, commit: sha, id: 9001 }] })
+      assert.equal((await refreshLine(h)).outcome, 'open')
+      const run = h.server.cache.getRun(id)!
+      assert.deepEqual(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted, { form: 'approve', url: `https://github.com/${scenario.repo}/pull/106#pullrequestreview-9001`, head: sha })
+      assert.equal(run.markCleared?.by, 'found')
+      assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+      assert.equal(h.server.cache.postRecords(scenario.repo).get(106)?.heads.has(sha), true, 'the post is on record at its head')
+      const row = (await rowOf(h, 106))!
+      assert.equal(row.agent?.posted, true)
+      assert.equal(row.agent?.clearMark, null)
+      assert.equal(row.agent?.postOffer, null)
+      assert.equal(row.agent?.storedOffer, null)
+      assert.match(JSON.stringify(drawerModel({ row, open: true, runs: { state: 'ready', items: await runsOf(h) }, reports: { state: 'ready', items: [] }, confirm: null })), /Post mark","value":"cleared: a refresh found the post on GitHub and recorded it/)
+      assert.equal(postsOf(h.runner).length, 1, 'nothing was posted again')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: a refresh of the PR's line that finds no post clears the mark only once the settle time has passed`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, attempted } = await timedOutPost(kind, behavior)
+    try {
+      // GitHub lists no post of the viewer's since the post was begun
+      listOn106(behavior, { reviews: [] })
+      h.time.advance(unknownMarkSettleMs - 1)
+      assert.equal((await refreshLine(h)).outcome, 'open')
+      await stillMarked(h, id, attempted, 'the settle time has not passed')
+      h.time.advance(1)
+      await stillMarked(h, id, attempted, 'no refresh yet')
+      assert.equal((await refreshLine(h)).outcome, 'open')
+      const run = h.server.cache.getRun(id)!
+      assert.equal(run.postAttemptedAt, null)
+      assert.equal(run.markCleared?.by, 'none')
+      assert.equal(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted, null)
+      assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+      await offeredAgain(h, kind, id)
+      const row = (await rowOf(h, 106))!
+      assert.match(JSON.stringify(drawerModel({ row, open: true, runs: { state: 'ready', items: await runsOf(h) }, reports: { state: 'ready', items: [] }, confirm: null })), /Post mark","value":"cleared: a refresh found no post on GitHub"/)
+      assert.equal(postsOf(h.runner).length, 1, 'nothing was posted again')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: a refresh whose read fails, or is paginated past what it read, changes nothing, even once the settle time has passed and even when it shows the post`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, sha, attempted } = await timedOutPost(kind, behavior)
+    try {
+      h.time.advance(unknownMarkSettleMs)
+      // the read of the PR's line fails
+      behavior.single = async () => { throw new Error('connection reset by peer') }
+      assert.equal((await refreshLine(h)).outcome, 'failed')
+      await stillMarked(h, id, attempted, 'a failed read')
+      delete behavior.single
+      // more reviews than were read, the post among those read and not
+      for (const listed of [{ reviews: [], reviewTotal: 51 }, { reviews: [{ state: 'APPROVED', at: attempted, commit: sha, id: 9001 }], reviewTotal: 51 }, { comments: [], commentTotal: 51 }] satisfies Listed[]) {
+        listOn106(behavior, listed)
+        assert.equal((await refreshLine(h)).outcome, 'open')
+        await stillMarked(h, id, attempted, `paginated: ${JSON.stringify(listed)}`)
+      }
+      // a page data refresh that fails partway, here at the closed search, reads nothing either
+      listOn106(behavior, { reviews: [] })
+      behavior.onCall = async (args) => {
+        if (args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes('query ClosedPullRequests')) throw new Error('connection reset by peer')
+      }
+      await refreshPage(h)
+      await stillMarked(h, id, attempted, 'a cycle that failed')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: a refresh of the page data settles the mark as a refresh of the line does`, async () => {
+    for (const found of [true, false]) {
+      const behavior: Behavior = { bodies: [] }
+      const { h, id, sha, attempted } = await timedOutPost(kind, behavior)
+      try {
+        listOn106(behavior, found ? { reviews: [{ state: 'APPROVED', at: later(attempted, 20_000), commit: sha, id: 9002 }] } : { reviews: [] })
+        if (!found) {
+          await refreshPage(h)
+          await stillMarked(h, id, attempted, 'a page refresh before the settle time')
+          h.time.advance(unknownMarkSettleMs)
+        }
+        await refreshPage(h)
+        const run = h.server.cache.getRun(id)!
+        assert.equal(run.markCleared?.by, found ? 'found' : 'none')
+        assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+        if (found) assert.equal(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted?.url, `https://github.com/${scenario.repo}/pull/106#pullrequestreview-9002`)
+        else await offeredAgain(h, kind, id)
+      } finally {
+        await h.cleanup()
+      }
+    }
+  })
+}
+
+test('a comment begun from Pit View on a head that moved since its review is found as the viewer\'s plain comment and recorded at the head read before the write, never at the commit its report names, and a review of another form is not it', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const h = await deadlineHarness(behavior)
+  try {
+    // the report reviewed otherSha; the PR's head has moved on to sha, which the post goes onto
+    const { id, sha } = await storedRun(h, { reviewed: otherSha })
+    hangAt(h, behavior, writeHang.matches)
+    assert.equal((await postBounded(h, id, storedBody(106, sha, otherSha, 'comment'))).status, 502)
+    await h.server.poller.refreshPrAfterWrite(scenario.repo, 106)
+    const attempted = h.server.cache.getRun(id)!.postAttemptedAt!
+    assert.equal(h.server.cache.getRun(id)?.postForm, 'comment')
+    assert.equal(h.server.cache.getRun(id)?.postHead, sha, 'the head read just before the write is kept with the mark')
+    assert.equal((await rowOf(h, 106))?.agent?.clearMark?.form, 'comment')
+    // before the settle time, an approval is never mistaken for the comment that was begun
+    listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, 5000), commit: sha, id: 9003 }] })
+    await refreshLine(h)
+    assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, attempted, 'an approval is not matched as a comment')
+    // the comment names, in full, the commit its report reviewed, which is not where it went
+    listOn106(behavior, { comments: [{ at: later(attempted, 5000), id: 77, reviewed: otherSha }] })
+    await refreshLine(h)
+    const run = h.server.cache.getRun(id)!
+    assert.deepEqual(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted, { form: 'comment', url: `https://github.com/${scenario.repo}/pull/106#issuecomment-77`, head: sha })
+    assert.equal(run.markCleared?.by, 'found')
+    assert.equal(run.postAttemptedAt, attempted)
+    // on record at the head it went onto and at the commit its report reviewed, as a post that answered in time is, and the PR's mark is resolved
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+    const heads = h.server.cache.postRecords(scenario.repo).get(106)?.heads
+    assert.equal(heads?.has(sha), true)
+    assert.equal(heads?.has(otherSha), true)
+    const agent = (await rowOf(h, 106))?.agent
+    assert.equal(agent?.clearMark, null)
+    assert.equal(agent?.storedOffer, null)
+    assert.equal(agent?.postOffer, null)
+    // and a click on the actual head is refused before any gh call
+    const calls = h.runner.calls.length
+    const again = await postIt(h, id, storedBody(106, sha, otherSha, 'comment'))
+    assert.equal(again.status, 422)
+    assert.equal(h.runner.calls.length, calls)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+// holds the next gh call that matches until the returned release is called, so a test can move the clock while that read of GitHub is in flight
+const holdNext = (behavior: Behavior, matches: (args: string[]) => boolean): { reached: () => boolean, release: () => void } => {
+  let armed = true
+  let reached = false
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  behavior.onCall = async (args) => {
+    if (!armed || !matches(args)) return
+    armed = false
+    reached = true
+    await gate
+  }
+  return { reached: () => reached, release: () => release() }
+}
+const isQuery = (name: string) => (args: string[]): boolean => args[0] === 'api' && args[1] === 'graphql' && (field(args, 'query') ?? '').includes(`query ${name}`)
+
+for (const kind of postKinds) {
+  test(`${kind.name}: a refresh of the PR's line whose read began before the settle time had passed clears nothing, however late its answer is handled`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, attempted } = await timedOutPost(kind, behavior)
+    try {
+      listOn106(behavior, { reviews: [] })
+      // the read begins a second before the settle time has passed, and answers after it
+      h.time.advance(unknownMarkSettleMs - 1000)
+      const line = holdNext(behavior, isQuery('SinglePullRequest'))
+      const pending = refreshLine(h)
+      await until(line.reached)
+      h.time.advance(5000)
+      line.release()
+      assert.equal((await pending).outcome, 'open')
+      await stillMarked(h, id, attempted, 'a line read that began before the settle time')
+      // the next read of the line begins after it, and clears
+      assert.equal((await refreshLine(h)).outcome, 'open')
+      assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'none')
+      await offeredAgain(h, kind, id)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: a page refresh whose read began before the settle time had passed clears nothing, even when its pages answer after it`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, attempted } = await timedOutPost(kind, behavior)
+    try {
+      listOn106(behavior, { reviews: [] })
+      h.time.advance(unknownMarkSettleMs - 1000)
+      const page = holdNext(behavior, isQuery('OpenPullRequests'))
+      assert.equal((await fetch(`${h.base}/api/refresh`, { method: 'POST' })).status, 200)
+      await until(page.reached)
+      h.time.advance(5000)
+      page.release()
+      await h.server.poller.idle()
+      await stillMarked(h, id, attempted, 'a page read that began before the settle time')
+      // the next page refresh begins after it, and clears
+      await refreshPage(h)
+      assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'none')
+      await offeredAgain(h, kind, id)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`${kind.name}: a post whose attempt time carries milliseconds is found in a review GitHub timed to the same second, and a review a second earlier is not it`, async () => {
+    const behavior: Behavior = { bodies: [] }
+    const { h, id, sha, attempted } = await timedOutPost(kind, behavior, 750)
+    try {
+      assert.match(attempted, /\.750Z$/, 'the attempt time falls inside a second')
+      const second = `${attempted.slice(0, 19)}Z`
+      listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(second, -1000), commit: sha, id: 9010 }] })
+      await refreshLine(h)
+      await stillMarked(h, id, attempted, 'a review the second before')
+      listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(second, -1000), commit: sha, id: 9010 }, { state: 'APPROVED', at: second, commit: sha, id: 9011 }] })
+      await refreshLine(h)
+      const run = h.server.cache.getRun(id)!
+      assert.equal(run.markCleared?.by, 'found')
+      assert.equal(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted?.url, `https://github.com/${scenario.repo}/pull/106#pullrequestreview-9011`)
+    } finally {
+      await h.cleanup()
+    }
+  })
+}
+
+test('a refresh that finds a post on GitHub records it on the run and resolves the PR\'s mark in one transaction, so a failure on post_marks rolls both back and the next refresh settles them', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, 5000), commit: sha, id: 9020 }] })
+    h.server.cache.db.exec('CREATE TEMP TRIGGER block_resolve BEFORE UPDATE ON post_marks BEGIN SELECT RAISE(ABORT, \'disk I/O error\'); END')
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    await stillMarked(h, id, attempted, 'post_marks update failed')
+    h.server.cache.db.exec('DROP TRIGGER block_resolve')
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    const run = h.server.cache.getRun(id)!
+    assert.equal(run.markCleared?.by, 'found')
+    assert.equal(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted?.url, `https://github.com/${scenario.repo}/pull/106#pullrequestreview-9020`)
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+    assert.equal(h.server.cache.postRecords(scenario.repo).get(106)?.heads.has(sha), true)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('clearing a mark by hand or on a refresh that found no post clears both marks in one transaction, so a failure on post_marks leaves both marked', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    listOn106(behavior, { reviews: [] })
+    h.time.advance(unknownMarkSettleMs)
+    h.server.cache.db.exec('CREATE TEMP TRIGGER block_clear BEFORE DELETE ON post_marks BEGIN SELECT RAISE(ABORT, \'disk I/O error\'); END')
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    await stillMarked(h, id, attempted, 'post_marks delete failed on refresh')
+    const hand = await clearIt(h, id, clearBody(attempted))
+    assert.equal(hand.status, 500)
+    await stillMarked(h, id, attempted, 'post_marks delete failed on Clear mark')
+    h.server.cache.db.exec('DROP TRIGGER block_clear')
+    const ok = await clearIt(h, id, clearBody(attempted))
+    assert.equal(ok.status, 200)
+    assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'hand')
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('after the settle time, a viewer post of another definite form clears a mark as none, while a dismissed review or an unrecorded form keeps it', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    h.time.advance(unknownMarkSettleMs)
+    // a dismissed review's original form is unknown to GitHub, so it stays conservative
+    listOn106(behavior, { reviews: [{ state: 'DISMISSED', at: later(attempted, 5000), commit: sha, id: 9030 }] })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    await stillMarked(h, id, attempted, 'a dismissed review stays conservative')
+    // an unrecorded form cannot tell whether any post since the attempt was the post
+    h.server.cache.updateRun(id, { postForm: null })
+    listOn106(behavior, { comments: [{ at: later(attempted, 5000), id: 78 }] })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, attempted, 'an unrecorded form with a post since then keeps the mark')
+    // once the attempted form is known (approve), a plain comment is definitely not an approval, so the mark clears as none
+    h.server.cache.updateRun(id, { postForm: 'approve' })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null)
+    assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'none')
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+    await offeredAgain(h, postKinds[0]!, id)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a review begun before post_head was recorded is still recorded on GitHub\'s review commit when a refresh finds it', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    h.server.cache.updateRun(id, { postHead: null })
+    listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, 5000), commit: sha, id: 9031 }] })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    const run = h.server.cache.getRun(id)!
+    assert.equal(run.markCleared?.by, 'found')
+    assert.deepEqual(run.result?.schema === 'pit-crew/review-result@1' && run.result.posted, { form: 'approve', url: `https://github.com/${scenario.repo}/pull/106#pullrequestreview-9031`, head: sha })
+    assert.equal(h.server.cache.unresolvedPostMark(scenario.repo, 106), null)
+    assert.equal(h.server.cache.postRecords(scenario.repo).get(106)?.heads.has(sha), true)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a stale single-PR refresh rejected by the cache never clears a mark that a newer cycle kept or recorded', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    h.time.advance(unknownMarkSettleMs)
+    // a single-PR refresh starts when GitHub does not list the review yet and is held open
+    listOn106(behavior, { reviews: [] })
+    const held = holdNext(behavior, isQuery('SinglePullRequest'))
+    const stale = refreshLine(h)
+    await until(held.reached)
+    // a newer page refresh begins after the single-PR refresh, finds the review, and wins the cache
+    listOn106(behavior, { reviews: [{ state: 'APPROVED', at: later(attempted, 5000), commit: sha, id: 9032 }] })
+    await refreshPage(h)
+    assert.equal(h.server.cache.getRun(id)?.markCleared?.by, 'found')
+    // simulate a second unknown mark whose stale response arrives after a newer write rejected it: reset to marked while keeping cache sequence ahead
+    const staleRun = h.server.cache.getRun(id)!
+    const resetResult = staleRun.result?.schema === 'pit-crew/review-result@1' ? { ...staleRun.result, posted: null } : staleRun.result
+    h.server.cache.updateRun(id, { postAttemptedAt: attempted, postForm: 'approve', postHead: sha, markCleared: null, result: resetResult })
+    h.server.cache.beginPostMark(scenario.repo, 106, `run ${id}`)
+    // release the stale single-PR read (empty reviews): writePr rejects it because the cycle's floor is newer, so settleMarks must not run on it
+    held.release()
+    assert.equal((await stale).outcome, 'open')
+    await stillMarked(h, id, attempted, 'stale single-PR refresh rejected by cache')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a cycle that is superseded mid-flight by a newer single-PR refresh never clears that PR\'s mark with its older page copy', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const { h, id, sha, attempted } = await timedOutPost(postKinds[0]!, behavior)
+  try {
+    h.time.advance(unknownMarkSettleMs)
+    // the cycle starts when GitHub lists no review yet, writes its open page, then pauses on ClosedPullRequests
+    listOn106(behavior, { reviews: [] })
+    const closedHold = holdNext(behavior, isQuery('ClosedPullRequests'))
+    assert.equal((await fetch(`${h.base}/api/refresh`, { method: 'POST' })).status, 200)
+    await until(closedHold.reached)
+    // while the cycle is paused, a newer single-PR refresh reads GitHub showing a dismissed review (leaves mark intact) and overwrites #106 in the cache
+    listOn106(behavior, { reviews: [{ state: 'DISMISSED', at: later(attempted, 5000), commit: sha, id: 9033 }] })
+    assert.equal((await refreshLine(h)).outcome, 'open')
+    await stillMarked(h, id, attempted, 'newer single-PR refresh saw dismissed review')
+    // now the older cycle finishes: its page copy of #106 had no reviews, but #106 was overwritten by the newer single-PR refresh, so the cycle must not settle #106 from its older copy
+    closedHold.release()
+    await h.server.poller.idle()
+    await stillMarked(h, id, attempted, 'older cycle finishing after newer single-PR refresh')
   } finally {
     await h.cleanup()
   }

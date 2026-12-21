@@ -129,7 +129,7 @@ test('a version 22 cache gains the notifications table, its PRs refetched since 
     old.close()
     // version 23 added the table; any later version keeps it
     assert.ok(schemaVersion >= 23)
-    assert.equal(githubTablesVersion, 27)
+    assert.equal(githubTablesVersion, 30)
     const cache = openCache({ path, clock: time.clock })
     // version 27 changed what the GitHub tables hold, so a cache from version 22 refetches its PRs; the notifications table is not one of them
     assert.equal(Number(cache.db.prepare('SELECT count(*) AS n FROM prs').get()?.n), 0)
@@ -373,21 +373,4 @@ test('a page through no session is refused the list, as every read is', async ()
   } finally {
     await cleanup()
   }
-})
-
-test('a run whose note is an advisory fires its usual kind, and the detail carries the advisory after its usual words; a failed run\'s note is never read as one', () => {
-  const advisory = 'advisory: Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten in #12'
-  const done = eventOf({ note: advisory })
-  assert.equal(done?.kind, 'runFinished')
-  assert.match(done?.detail ?? '', /^Review · .+: Set aside: Reviewer 2's P1 "Data loss", dismissed as out of date: the sync was rewritten in #12$/)
-  const asked = eventOf({ status: 'needsInput', note: advisory, result: reviewResult({ status: 'needsInput', question: 'Which base?' }) as never })
-  assert.equal(asked?.kind, 'runNeedsInput')
-  assert.equal(asked?.detail, 'Review · Needs your answer: Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten in #12 · Which base?')
-  assert.ok(!(eventOf({ status: 'failed', note: 'noResult: no result.json' })?.detail ?? '').includes('advisory'))
-})
-
-test('a failed or stopped-to-ask run whose note also carries an advisory keeps it in the detail, ahead of the failure\'s own words', () => {
-  const failed = eventOf({ status: 'failed', note: 'unattendedStop: The record has 1 problem · advisory: Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten' })
-  assert.equal(failed?.kind, 'runFinished')
-  assert.match(failed?.detail ?? '', /^Review · .+: Set aside: Reviewer 2's P1 "Data loss", dismissed as out of date: the sync was rewritten · unattendedStop: The record has 1 problem$/)
 })

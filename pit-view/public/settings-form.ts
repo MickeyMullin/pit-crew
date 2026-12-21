@@ -2,9 +2,10 @@
 // the Settings page's pure logic: config to form and back, the checks made before saving, the
 // server's refusals placed on their fields, people suggestions, and ticket samples
 import type { AutoReviewView } from '../src/autoreview.ts'
-import type { AutoReviewSettings, Config, Person, TicketSystem, WeekdayName } from '../src/config.ts'
+import type { AutoReviewSettings, Config, HomePage, Person, TicketSystem, WeekdayName } from '../src/config.ts'
 import type { BannerKind, NotificationKind } from '../src/notify.ts'
 import type { View } from '../src/poller.ts'
+import type { WorkList } from '../src/work.ts'
 import { indicatorWords } from './autoreviewbar.ts'
 import type { Reading } from './autoreviewbar.ts'
 import { formatClock, formatWallClock } from './format.ts'
@@ -75,6 +76,13 @@ export type Form = {
   autoDailyLimit: string
   autoPostOthers: boolean
   autoPostDependabot: boolean
+  // work items (section 13 of DESIGN.md): Dispatch's base URL and the project's name as typed; both empty means work items are off
+  workDispatchUrl: string
+  workProject: string
+  // the Dispatch client code the tasks Pit View makes are filed under; empty means none
+  workClient: string
+  // what the address / shows: the PR page or the Board
+  homePage: HomePage
 }
 
 // the autoReview defaults, a copy of defaultAutoReview in src/autoreview.ts, which a test keeps in step (the page cannot import that module's code)
@@ -144,6 +152,10 @@ export const toForm = (config: Config, makeId: MakeId): Form => ({
   notifyToasts: [...config.notifications?.toasts ?? toastDefaults],
   cloneDir: config.cloneDir ?? '',
   ...autoForm(config.autoReview ?? autoDefaults),
+  workDispatchUrl: config.work?.dispatchUrl ?? '',
+  workProject: config.work?.project ?? '',
+  workClient: config.work?.client ?? '',
+  homePage: config.homePage ?? 'prs',
 })
 
 const autoForm = (auto: AutoReviewSettings): Pick<Form, 'autoEnabled' | 'autoInterval' | 'autoDays' | 'autoFrom' | 'autoTo' | 'autoOthers' | 'autoOwn' | 'autoDependabot' | 'autoConcurrency' | 'autoDailyLimit' | 'autoPostOthers' | 'autoPostDependabot'> => ({
@@ -248,7 +260,7 @@ export const defaultWakeSeconds = 30
 export const reviewerTimeoutText = (minutes: number | undefined): string => minutes === undefined ? `${defaultTimeoutMinutes} minutes (the default)` : `${minutes} minute${minutes === 1 ? '' : 's'}`
 export const conductorWakeText = (seconds: number | undefined): string => seconds === undefined ? `${defaultWakeSeconds} seconds (the default)` : `${seconds} seconds`
 
-// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, and dispatchUrl) are carried over from the config it loaded
+// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, decision, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, dispatchUrl, and research) are carried over from the config it loaded
 export const toConfig = (form: Form, base: Config): Config => {
   const config: Config = {
     repo: form.repo.trim(),
@@ -303,7 +315,18 @@ export const toConfig = (form: Form, base: Config): Config => {
   if (base.reviewerTimeoutMinutes !== undefined) config.reviewerTimeoutMinutes = base.reviewerTimeoutMinutes
   if (base.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = base.conductorWakeSeconds
   if (base.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = base.resumeSessionLimitMb
+  // both empty leaves work items off and the key out
+  const dispatchUrl = form.workDispatchUrl.trim().replace(/\/+$/, '')
+  const project = form.workProject.trim()
+  const client = form.workClient.trim()
+  if (dispatchUrl !== '' || project !== '') config.work = { dispatchUrl, project, ...(client === '' ? {} : { client }) }
   if (base.dispatchUrl !== undefined) config.dispatchUrl = base.dispatchUrl
+  // the PR page, the default, leaves the key out unless the file holds one
+  if (form.homePage !== 'prs' || base.homePage !== undefined) config.homePage = form.homePage
+  // and the decision model's confidence and shadow switch (section 18 of DESIGN.md)
+  if (base.decision !== undefined) config.decision = { ...base.decision }
+  // and the research run's schedule (section 16 of DESIGN.md, Research on register lines), which is set in the file
+  if (base.research !== undefined) config.research = { ...base.research, hours: { ...base.research.hours, days: [...base.research.hours.days] } }
   return config
 }
 
@@ -393,6 +416,48 @@ const ticketErrors = (system: TicketForm, index: number): FieldError[] => {
 }
 
 // the checks made before saving; the server's validateConfig still has the last word
+// the same rule as dispatchUrlProblem in src/config.ts, which a test keeps in step (the page cannot import that module's code); the words are the page's
+export const dispatchUrlError = (text: string): string | null => {
+  const value = text.trim().replace(/\/+$/, '')
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return 'Give the full address, such as http://127.0.0.1:4200.'
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'Start it with http:// or https://.'
+  if (url.username !== '' || url.password !== '') return 'Leave out any user name or password; a token goes in dispatch.json.'
+  if (url.search !== '' || url.hash !== '' || value.includes('?') || value.includes('#')) return 'Leave out any query or fragment.'
+  return null
+}
+
+// the line under the Work items fields: whether Dispatch was read, and when it was not, why, in the words GET /api/work gives
+export const workStatusText = (list: Pick<WorkList, 'dispatch' | 'items'>): string => {
+  const { dispatch } = list
+  if (dispatch.state === 'off') return 'Work items are off.'
+  if (dispatch.state === 'unread') return 'Not read from Dispatch yet; it is read at each refresh.'
+  if (dispatch.state === 'failed') return `Dispatch could not be read: ${dispatch.error ?? 'no reason given'}`
+  return `Read from Dispatch: ${list.items.length === 1 ? '1 work item' : `${list.items.length} work items`} in ${dispatch.project ?? 'the project'}.`
+}
+
+// both or neither: one alone is refused, and the address is checked as the server checks it
+const workErrors = (form: Pick<Form, 'workDispatchUrl' | 'workProject' | 'workClient'>): FieldError[] => {
+  const url = form.workDispatchUrl.trim()
+  const project = form.workProject.trim()
+  const client = form.workClient.trim()
+  if (url === '' && project === '') return client === '' ? [] : [{ field: 'workClient', message: 'A client code goes with a Dispatch address and project; clear it, or give both.' }]
+  const errors: FieldError[] = []
+  if (url === '') errors.push({ field: 'workDispatchUrl', message: 'Give Dispatch\'s address too, or clear the project to turn work items off.' })
+  else {
+    const problem = dispatchUrlError(url)
+    if (problem !== null) errors.push({ field: 'workDispatchUrl', message: problem })
+  }
+  if (project === '') errors.push({ field: 'workProject', message: 'Name the Dispatch project too, or clear the address to turn work items off.' })
+  else if ([...project].length > 200) errors.push({ field: 'workProject', message: 'Use at most 200 characters.' })
+  if ([...client].length > 200) errors.push({ field: 'workClient', message: 'Use at most 200 characters.' })
+  return errors
+}
+
 export const validateForm = (form: Form): FieldError[] => {
   const errors: FieldError[] = []
   if (!repoPattern.test(form.repo.trim())) errors.push({ field: 'repo', message: 'Use owner/name, for example octo-org/widgets.' })
@@ -420,6 +485,7 @@ export const validateForm = (form: Form): FieldError[] => {
   errors.push(...autoErrors(form))
   const overCap = autoCapError(form)
   if (overCap !== null) errors.push(overCap)
+  errors.push(...workErrors(form))
   return errors
 }
 
@@ -509,7 +575,7 @@ export const postingAsk = (kind: PostKind, login: string): PostingAsk => {
   }
 }
 
-const formFields = new Set(['repo', 'viewer', 'refreshSeconds', 'idleMinutes', 'todayStartsAt', 'bots', 'reportsDir', 'actionsWorkflows', 'density', 'timeFormat', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'notifyEnabled', 'cloneDir'])
+const formFields = new Set(['repo', 'viewer', 'refreshSeconds', 'idleMinutes', 'todayStartsAt', 'bots', 'reportsDir', 'actionsWorkflows', 'density', 'timeFormat', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'notifyEnabled', 'cloneDir', 'homePage'])
 
 // the server's autoReview paths and the fields they land on
 const autoFields: Readonly<Record<string, string>> = {
@@ -534,6 +600,8 @@ const capitalize = (text: string): string => text === '' ? text : `${text[0]!.to
 export const serverError = (message: string, form: Form): FieldError => {
   // a refusal of the registry, the fallback, or a slot (src/models.ts, modelsSaveProblem), placed on its control
   if (/^models[.\s]/.test(message)) return modelsServerError(message, form.models)
+  const work = /^work\.(dispatchUrl|project|client) (.+)$/.exec(message)
+  if (work !== null) return { field: work[1] === 'project' ? 'workProject' : work[1] === 'client' ? 'workClient' : 'workDispatchUrl', message: `${capitalize(work[2] ?? '')}.` }
   const auto = /^autoReview\.((?:activeHours|post)\.\w+|\w+) (.+)$/.exec(message)
   if (auto !== null) {
     const field = autoFields[auto[1] ?? '']
@@ -789,6 +857,11 @@ export const timeFormatChoices: Choice<Config['timeFormat']>[] = [
   { value: '24h', label: '24 hour, 14:45' },
 ]
 
+export const homePageChoices: Choice<HomePage>[] = [
+  { value: 'prs', label: 'PRs (default)' },
+  { value: 'board', label: 'Board' },
+]
+
 export const avatarChoices: Choice<AvatarMode>[] = [
   { value: 'github', label: 'GitHub avatar' },
   { value: 'initials', label: 'Initials' },
@@ -853,7 +926,9 @@ export const resetPane = (form: Form, pane: ResetPane, makeId: MakeId): Form => 
   const defaults = defaultForm(makeId)
   const next: Form = { ...form, autoDays: [...form.autoDays], notifyKinds: [...form.notifyKinds], notifyToasts: [...form.notifyToasts] }
   for (const key of paneResetKeys[pane]) Object.assign(next, { [key]: copied(defaults[key]) })
-  if (pane === 'models') next.models = defaults.models
+  // the decision model has no control on the pane, so a reset of the pane keeps it as it was stored
+  const decision = form.models.original.decision
+  if (pane === 'models') next.models = decision === undefined ? defaults.models : { ...defaults.models, original: { ...defaults.models.original, decision } }
   return next
 }
 
@@ -862,7 +937,11 @@ const comparable = (value: unknown): string =>
   JSON.stringify(Array.isArray(value) ? [...value as string[]].sort() : typeof value === 'string' ? value.trim() : value)
 
 export const atPaneDefaults = (form: Form, pane: ResetPane): boolean => {
-  if (pane === 'models') return modelsSetting(form.models) === undefined
+  if (pane === 'models') {
+    // the decision model, which a reset keeps, does not count
+    const { decision: _decision, ...original } = form.models.original
+    return modelsSetting({ ...form.models, original }) === undefined
+  }
   const defaults = defaultForm(() => '')
   return paneResetKeys[pane].every((key) => comparable(form[key]) === comparable(defaults[key]))
 }

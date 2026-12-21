@@ -2,17 +2,17 @@
 // the Agent drawer's words and shapes, as pure functions of the open row, the runs and reports
 // fetched for it, and the drawer's own confirmation state; drawer.ts turns the model into
 // elements. Nothing here reads the DOM or the clock: every time is passed in
-import type { ClosedRow, LastReadings, OpenRow, ReviewerState } from '../src/derive.ts'
+import type { ClosedRow, IssueKind, LastReadings, MineRow, OpenRow, OtherRow, ReviewerState } from '../src/derive.ts'
 import type { RecordedRole, RunModels } from '../src/models.ts'
 import type { ConsolidationRecord, Disposition, RecordFinding } from '../src/tandem.ts'
 import type { SessionStart } from '../src/cache.ts'
 import type { ReportListing } from '../src/reports.ts'
-import { actionConfirmModel, actionOffers } from './actionsview.ts'
-import type { ActionConfirm, ActionConfirmModel, ActionOffer, PersonChoice } from './actionsview.ts'
+import { actionConfirmModel, actionOffers, p3Model } from './actionsview.ts'
+import type { ActionConfirm, ActionConfirmModel, ActionKind, ActionOffer, P3Model, PersonChoice } from './actionsview.ts'
 import { commandLine, doneTone, runnerLabels, sentence, stepTitle } from './agent.ts'
-import type { AgentCell, AgentResult, DoneTone, FixPromptAsk, PostForm, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer } from './agent.ts'
+import type { AgentCell, AgentResult, ClearMarkOffer, DoneTone, FixPromptAsk, PostForm, SecondaryAsk, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
-import type { StartChoices } from '../src/launcher.ts'
+import type { ModelPick, StartChoices } from '../src/launcher.ts'
 import { formatCached, shortSha } from './format.ts'
 import { safeHref } from './safeurl.ts'
 
@@ -20,8 +20,8 @@ export type Loadable<T> = { state: 'loading' } | { state: 'error', message: stri
 
 // what the drawer is asking about: a start waiting for its Start, a stop waiting for its Stop, or a direct action on the PR waiting for its confirmation
 export type Confirm =
-  // model is the registry id the confirmation's model picker names for this run alone, undefined while none is picked. checkComments is the Self-review's box, omitStanding the checkbox that leaves the standing instructions out of this start (unchecked until clicked), extraOn the checkbox of a review's Special instructions box (unchecked until clicked), and extraText what was typed in that box, undefined until then; freshSession is the Start in a fresh session box of a start that would resume an earlier session (unchecked until clicked): all five live here, so they last as long as this confirmation and no longer, and none is ever stored. fixPrompt is set only on a Fix session asked for from the relevancy check's prompt, which it hands over
-  | { type: 'start', kind: StartKind, runner: RunRunner, model?: string, checkComments?: boolean, omitStanding?: boolean, extraOn?: boolean, extraText?: string, fixPrompt?: FixPromptAsk, freshSession?: boolean }
+  // model is the registry id the confirmation's model picker names for this run alone, undefined while none is picked. checkComments is the Self-review's box, omitStanding the checkbox that leaves the standing instructions out of this start (unchecked until clicked), extraOn the checkbox of a review's Special instructions box (unchecked until clicked), and extraText what was typed in that box, undefined until then; freshSession is the Start in a fresh session box of a start that would resume an earlier session (unchecked until clicked): all five live here, so they last as long as this confirmation and no longer, and none is ever stored. fixPrompt is set only on a Fix session asked for from the relevancy check's prompt, which it hands over. secondary is the runner and registry id a review in tandem's Secondary reviewer picker names for this run alone, undefined while it shows the review pair's own secondary
+  | { type: 'start', kind: StartKind, runner: RunRunner, model?: string, checkComments?: boolean, omitStanding?: boolean, extraOn?: boolean, extraText?: string, fixPrompt?: FixPromptAsk, freshSession?: boolean, secondary?: SecondaryAsk }
   | { type: 'stop', andOpen: boolean, runId: number }
   // a re-read of the latest run's result, with everything its confirmation showed
   | { type: 'reread', runId: number, repo: string, viewer: string, headSha: string, baseRef: string }
@@ -29,6 +29,8 @@ export type Confirm =
   | { type: 'post', runId: number, repo: string, viewer: string, headSha: string, form: PostForm }
   // the post button's confirmation for a stored report: the form asked for, the commit the report reviewed, the head now, and the CI state it showed
   | { type: 'storedPost', runId: number, repo: string, viewer: string, headSha: string, reviewedSha: string, form: PostForm, ci: StoredOffer['ci'] }
+  // Clear mark's confirmation: the run whose post ended with an unknown outcome, the form it was begun as (null when not recorded), and when that attempt began
+  | { type: 'clearMark', runId: number, repo: string, viewer: string, form: PostForm | null, attemptedAt: string }
   | ActionConfirm
 
 // the control that opened the drawer, named by its data-focus-key, so focus can go back to it
@@ -152,6 +154,98 @@ export const defaultRunner = (option: Pick<StartOption, 'kind' | 'runners' | 'ch
   return option.runners.includes(configured) ? configured : option.runners[0] ?? 'claude'
 }
 
+// a review in tandem's two reviewer pickers (section 8 of DESIGN.md, Drawer, Start): each a runner and a model, from every runner the registry has. A runner is offered when the registry lists a model of it, or, for the primary, when the start runs on it with a model of its own (Claude and Codex from the agent settings); one whose every model this start cannot run is disabled with that reason
+export type ReviewerRunner = { name: RunRunner, label: string, disabled: string | null }
+export type ReviewerPicker = { runners: ReviewerRunner[], runner: RunRunner, models: PickChoice[], pick: string }
+
+const runnerOrder: readonly RunRunner[] = ['claude', 'codex', 'hermes', 'agy']
+
+// a runner that cannot run now (not installed or not signed in, choice.unavailable) is disabled with that reason, whatever models it has
+const reviewerRunners = (picks: readonly ModelPick[], own: readonly RunRunner[], unavailable: StartChoices['unavailable']): ReviewerRunner[] =>
+  runnerOrder.filter((name) => own.includes(name) || picks.some((pick) => pick.runner === name)).map((name): ReviewerRunner => {
+    const models = picks.filter((pick) => pick.runner === name)
+    const blocked = unavailable?.[name] ?? (own.includes(name) || models.some((pick) => pick.disabled === null) ? null : models[0]?.disabled ?? null)
+    return { name, label: runnerLabels[name], disabled: blocked }
+  })
+
+const modelChoice = (pick: ModelPick): PickChoice => ({ value: pick.id, label: pick.disabled === null ? pick.label : `${pick.label}: ${pick.disabled}`, disabled: pick.disabled !== null })
+
+// the first reviewer's picker: its runner, and each registry model of that runner, opened on the review pair's primary while nothing else is picked
+export const primaryPicker = (choice: StartChoices, _runners: readonly RunRunner[], runner: RunRunner, model: string | undefined): ReviewerPicker => {
+  const models = choice.picks.filter((pick) => pick.runner === runner).map(modelChoice)
+  const slotPick = choice.picks.find((pick) => pick.source === 'slot')
+  const ownSlot = choice.byRunner[runner]?.source === 'slot' ? choice.byRunner[runner]!.text : null
+  const slotMissing = model === undefined && ownSlot != null && !models.some((entry) => entry.value === slotPick?.id)
+  return {
+    runners: reviewerRunners(choice.picks, [], choice.unavailable),
+    runner,
+    models: slotMissing ? [{ value: '', label: ownSlot, disabled: false }, ...models] : models,
+    pick: model ?? (slotPick?.runner === runner && models.some((entry) => entry.value === slotPick.id) ? slotPick.id : slotMissing ? '' : models[0]?.value ?? ''),
+  }
+}
+
+// what choosing a runner in the first reviewer's picker asks for: the review pair's primary when that runner holds it, otherwise its first registry model this start can run; a runner with none changes nothing
+export const primaryRunnerPick = (option: Pick<StartOption, 'choice'>, current: { runner: RunRunner, model?: string }, runner: RunRunner): { runner: RunRunner, model?: string } => {
+  const choice = option.choice
+  if (choice === undefined) return current
+  if (choice.byRunner[runner]?.source === 'slot' && choice.unavailable?.[runner] === undefined) return { runner }
+  const first = choice.picks.find((pick) => pick.runner === runner && pick.disabled === null)
+  return first === undefined ? current : { runner, model: first.id }
+}
+
+// the second reviewer a start sends, settled against the start's options as they are now: a pick still offered and enabled, on the runner it names; anything else (no pick, or one the start stopped offering) is the review pair's own secondary, which sends nothing
+export const settledSecondary = (option: Pick<StartOption, 'choice'>, secondary: SecondaryAsk | undefined): SecondaryAsk | undefined => {
+  if (secondary === undefined) return undefined
+  const pick = option.choice?.secondary?.picks.find((candidate) => candidate.id === secondary.model && candidate.runner === secondary.runner && candidate.disabled === null)
+  return pick === undefined ? undefined : { runner: pick.runner, model: pick.id }
+}
+
+// the second reviewer's picker: its runner, and each registry model of that runner, the review pair's secondary selected while nothing else is picked
+export const secondaryPicker = (choice: StartChoices, secondary: SecondaryAsk | undefined): ReviewerPicker | null => {
+  const offer = choice.secondary
+  if (offer === undefined) return null
+  const runner = secondary?.runner ?? offer.runner
+  const models = offer.picks.filter((pick) => pick.runner === runner).map(modelChoice)
+  // the slot's secondary is always selectable as itself, even when the registry no longer lists it by that id
+  const slotMissing = secondary === undefined && !models.some((entry) => entry.value === offer.id)
+  return {
+    // a runner whose every model this start cannot run is disabled, the review pair's own included, so a secondary Hermes slot while Hermes is unavailable reads as such
+    runners: reviewerRunners(offer.picks, [], choice.unavailable),
+    runner,
+    models: slotMissing ? [{ value: '', label: offer.text.split(' · Consolidator: ')[0] ?? offer.text, disabled: false }, ...models] : models,
+    pick: secondary?.model ?? (slotMissing ? '' : offer.id ?? ''),
+  }
+}
+
+// why Start is off for the second reviewer, or null: with no pick of its own, the review pair's secondary is what would run, and while this start cannot run it (a Hermes model while Hermes is unavailable) the confirmation does not start until another is picked. A pick is always one the start can run, since settledSecondary drops any other
+export const secondaryBlocked = (option: Pick<StartOption, 'choice'>, secondary: SecondaryAsk | undefined): string | null => {
+  const offer = option.choice?.secondary
+  if (offer === undefined || settledSecondary(option, secondary) !== undefined) return null
+  const own = offer.picks.find((pick) => pick.id === offer.id)
+  return own === undefined || own.disabled === null ? null : `The secondary reviewer, ${own.id}, cannot run (${own.disabled}). Pick another secondary reviewer to start.`
+}
+
+// why Start is off for the runner a slot start runs on, or null: a runner that cannot run now (not installed or not signed in, src/runners.ts) is never started, and a review in tandem names it as its primary reviewer. A start that resumes an earlier session runs on that session's runner, not the one chosen here
+export const runnerBlocked = (option: Pick<StartOption, 'choice' | 'kind'>, runner: RunRunner, resuming = false): string | null => {
+  const reason = resuming ? undefined : option.choice?.unavailable?.[runner]
+  if (reason === undefined) return null
+  return option.kind === 'tandem' ? `The primary reviewer cannot run: ${reason}. Pick another primary reviewer to start.` : `${reason}. Choose another runner to start.`
+}
+
+// what a choice in the second reviewer's picker asks for: the review pair's own secondary sends nothing, so picking it (or its runner) drops the pick; another runner takes its first model this start can run; a model is that model on its runner
+export const secondaryPick = (option: Pick<StartOption, 'choice'>, current: SecondaryAsk | undefined, change: { runner: RunRunner } | { model: string }): SecondaryAsk | undefined => {
+  const offer = option.choice?.secondary
+  if (offer === undefined) return undefined
+  if ('runner' in change) {
+    if (change.runner === offer.runner) return undefined
+    const first = offer.picks.find((pick) => pick.runner === change.runner && pick.disabled === null)
+    return first === undefined ? current : { runner: first.runner, model: first.id }
+  }
+  if (change.model === '' || change.model === offer.id) return undefined
+  const pick = offer.picks.find((candidate) => candidate.id === change.model && candidate.disabled === null)
+  return pick === undefined ? current : { runner: pick.runner, model: pick.id }
+}
+
 // whether a start asks for the comments check: the box is checked and this start offers it
 export const commentsCheckOn = (asked: { checkComments?: boolean }, option: Pick<StartOption, 'checkCommentsArgs'>): boolean =>
   asked.checkComments === true && option.checkCommentsArgs !== undefined
@@ -190,6 +284,10 @@ export type StartConfirmModel = {
   // a review in tandem names its second reviewer and its consolidator, each from its slot, with a notice when one of them cannot run; both null for every other start
   secondary: string | null
   secondaryNotice: string | null
+  // a review in tandem's Primary reviewer and Secondary reviewer pickers, which take the place of the runner choice and the model picker; null for every other start
+  reviewers: { primary: ReviewerPicker, secondary: ReviewerPicker } | null
+  // a review in tandem whose two reviewers run the same model says the review is then less independent, and still starts; null otherwise
+  sameModel: string | null
   // the Self-review's box; null for a start that does not offer it
   commentsCheck: { label: string, detail: string, checked: boolean } | null
   // a review's standing instructions from Settings, shown whole with the checkbox that omits them from this start alone; null for a start that does not offer them and while none are set
@@ -235,7 +333,14 @@ export const fixSourcesLine = (fix: StartOption['fix']): string | null => {
   return fix.remote ? `${named}.` : `${named}; GitHub shows no request, so it addresses that report.`
 }
 
-export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headRef'>, cell: AgentCell, kind: StartKind, runner: RunRunner, checkComments = false, extraText?: string, extraOn = false, fixPrompt?: FixPromptAsk, model?: string, omitStanding = false, freshSession = false): StartConfirmModel | null => {
+// what a Fix CI start says it reads and does: the checks failing on the head its confirmation names, required or not, and what it leaves alone
+export const fixCiSourcesLine = (offer: StartOption['fixCi']): string | null => {
+  if (offer === undefined) return null
+  const read = offer.failing === 1 ? 'the 1 check failing on head ' + offer.head + ' and the log of its failed run' : `the ${offer.failing} checks failing on head ${offer.head} and the logs of their failed runs`
+  return `It reads ${read}, fixes only the failures this PR clearly causes, and reports flaky or infrastructure failures and tooling fixes without making them. It re-runs no check.`
+}
+
+export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headRef'>, cell: AgentCell, kind: StartKind, runner: RunRunner, checkComments = false, extraText?: string, extraOn = false, fixPrompt?: FixPromptAsk, model?: string, omitStanding = false, freshSession = false, secondaryAsked?: SecondaryAsk): StartConfirmModel | null => {
   const option = optionOf(cell, kind)
   if (option === undefined) return null
   // the prompt rides on a Fix session alone, as the file the flag names; the command shows the flag, never the text
@@ -245,13 +350,19 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
   const pick = settled.model === undefined ? undefined : option.choice?.picks.find((candidate) => candidate.id === settled.model)
   const chosen = settled.runner
   const runners = option.runners.includes(chosen) ? option.runners : [...option.runners, chosen]
-  // what the chosen runner starts with, from the server's choice for a start that reads a slot: the model and its source, and for Hermes the review-only command and post line
+  // what the chosen runner starts with, from the server's choice for a start that reads a slot: the model and its source, and for Hermes its own command and post line
   const picked = option.choice?.byRunner[chosen]
   const secondary = option.choice?.secondary
+  // a review in tandem's second reviewer as picked for this run, settled as Start settles it, and the entry it names
+  const second = settledSecondary(option, secondaryAsked)
+  const secondPick = second === undefined ? undefined : secondary?.picks.find((candidate) => candidate.id === second.model)
+  // the model ids of the two reviewers, to say when they are the same: the first's pick, or the slot's own entry while its runner is the slot's; the second's pick, or the review pair's secondary
+  const firstId = pick?.id ?? (picked?.source === 'slot' ? option.choice?.picks.find((candidate) => candidate.source === 'slot')?.id : undefined)
+  const secondId = second?.model ?? secondary?.id ?? undefined
   const posts = picked?.posts ?? option.posts
   const push = posts.kind === 'push'
   const checked = commentsCheckOn({ checkComments }, option)
-  // a start that resumes runs on the earlier session's runner and model, so its arguments are the start's own, never a fresh pick's (a Hermes or agy pick's --no-post); the runner and model chosen here are what it starts with only if it starts fresh
+  // a start that resumes runs on the earlier session's runner and model, so its arguments are the start's own, never a fresh pick's; the runner and model chosen here are what it starts with only if it starts fresh
   const resumable = option.resumable
   const resuming = resumable !== undefined && !freshSession
   const args = checked ? option.checkCommentsArgs ?? option.args : resuming ? option.args : picked?.args ?? option.args
@@ -261,12 +372,12 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
   const flagged = handed !== null
     ? [...args, '--extra-instructions']
     : option.extraInstructions !== undefined && (sent !== undefined || kept !== undefined) ? [...args, option.extraInstructions.flag] : args
-  // what the resumed run starts with, built as the server builds it: the flags of the earlier run it carries, and review only on Hermes or agy
+  // what the resumed run starts with, built as the server builds it: the flags of the earlier run it carries, on any runner
   const shown = resuming ? resumedArgsShown(flagged, resumable.carried, resumable.runner) : flagged
   const effects = resuming ? resumable.posts : posts
   return {
     kind,
-    heading: push ? `Push fixes to ${row.headRef}?` : `${option.label} #${row.number}?`,
+    heading: kind === 'fixCi' ? `Push CI fixes to ${row.headRef}?` : push ? `Push fixes to ${row.headRef}?` : `${option.label} #${row.number}?`,
     title: row.title,
     command: commandLine({ command: option.command, args: shown }, resuming ? resumable.runner : chosen),
     runners: runners.map((name) => ({ name, label: runnerLabels[name] })),
@@ -278,8 +389,13 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
     modelNotice: option.choice?.notice ?? null,
     picks: option.choice === undefined ? null : pickChoices(option.choice, chosen),
     pick: pick?.id ?? '',
-    secondary: secondary === undefined ? null : `Secondary: ${secondary.text}`,
+    secondary: secondary === undefined ? null : secondPick === undefined ? `Secondary: ${secondary.text}` : `Secondary: ${secondPick.text} · Consolidator: ${secondary.consolidator}`,
     secondaryNotice: secondary?.notice ?? null,
+    reviewers: option.choice === undefined || secondary === undefined ? null : {
+      primary: primaryPicker(option.choice, runners, chosen, pick?.id),
+      secondary: secondaryPicker(option.choice, second) as ReviewerPicker,
+    },
+    sameModel: secondary !== undefined && firstId !== undefined && firstId === secondId ? `Both reviewers run ${firstId}, so the two reviews are less independent than with two different models.` : null,
     commentsCheck: option.checkCommentsArgs === undefined ? null : {
       label: 'Also check the latest comments',
       detail: 'Reads the PR\'s latest comments from anyone and reports which points the branch has not addressed. It changes nothing.',
@@ -312,24 +428,20 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
       : `Starts in a fresh session; the session of run ${resumable.runId} is not resumed.`,
     effect: effects.text,
     effectKind: effects.kind,
-    sources: option.kind !== 'fix' ? null : handed === null ? fixSourcesLine(option.fix) : fixPromptSourcesLine(option.fix),
+    sources: option.kind === 'fixCi' ? fixCiSourcesLine(option.fixCi) : option.kind !== 'fix' ? null : handed === null ? fixSourcesLine(option.fix) : fixPromptSourcesLine(option.fix),
     prompt: handed?.text ?? null,
     caution: push ? `It pushes new commits to ${row.headRef} on GitHub under your account, and never force-pushes.` : null,
-    confirm: push ? 'Start fix session' : 'Start',
-    busy: push ? 'Starting fix session…' : 'Starting…',
+    confirm: kind === 'fixCi' ? 'Start Fix CI' : push ? 'Start fix session' : 'Start',
+    busy: kind === 'fixCi' ? 'Starting Fix CI…' : push ? 'Starting fix session…' : 'Starting…',
     jump: option.jump ?? null,
     replaces: option.replaces ?? null,
-    refusal: chosen === 'claude' && option.commandMissing !== undefined ? sentence(option.commandMissing) : null,
+    refusal: chosen === 'claude' && option.commandMissing !== undefined ? sentence(option.commandMissing) : runnerBlocked(option, chosen, resuming) ?? secondaryBlocked(option, secondaryAsked),
   }
 }
 
-// the page's copy of resumedArgs in src/launcher.ts, which a test keeps in step with it: a resumed run's arguments are the start's own with the earlier run's carried flags after the PR number, and a resume on Hermes or agy is review only, its --no-post going before the extra-instructions flag, which stays last
-export const resumedArgsShown = (args: readonly string[], carried: readonly string[], runner: RunRunner): string[] => {
-  const kept = carried.length === 0 ? [...args] : [args[0] ?? '', ...carried, ...args.slice(1)]
-  if ((runner !== 'hermes' && runner !== 'agy') || kept.includes('--no-post')) return kept
-  const flag = '--extra-instructions'
-  return [...kept.filter((arg) => arg !== flag), '--no-post', ...(kept.includes(flag) ? [flag] : [])]
-}
+// the page's copy of resumedArgs in src/launcher.ts, which a test keeps in step with it: a resumed run's arguments are the start's own with the earlier run's carried flags after the PR number, whatever runner it resumes on, so a resume on Hermes or agy posts as one on Claude would
+export const resumedArgsShown = (args: readonly string[], carried: readonly string[], _runner: RunRunner): string[] =>
+  carried.length === 0 ? [...args] : [args[0] ?? '', ...carried, ...args.slice(1)]
 
 // how a run's session started, for its card and its line in the previous runs (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session); null for every command but review-pr, and for a run from before it was recorded
 export const sessionLine = (start: SessionStart | null | undefined): string | null => {
@@ -341,12 +453,13 @@ export const sessionLine = (start: SessionStart | null | undefined): string | nu
 export const jumpedLine = (jumped: boolean | undefined): string | null => jumped === true ? 'Started ahead of the queue with Start immediately (jump queue).' : null
 
 // the instructions a run used, for its card and its line in the previous runs: one line each for its standing and its special instructions, in the order its file has them, and nothing for a run without any
-export type ExtraLine = { kind: 'standing' | 'special' | 'relevancy', term: string, text: string }
+export type ExtraLine = { kind: 'standing' | 'special' | 'relevancy' | 'p3', term: string, text: string }
 
-// a Fix session started from the relevancy check's prompt ran under that prompt, which its line names
+// a Fix session started from the relevancy check's prompt ran under that prompt, and a Resolve P3s session under the P3 findings it was handed, which its line names
 export const extraLines = (extra: AgentCell['extraInstructions']): ExtraLine[] => {
   if (extra === null) return []
   if (extra.source === 'relevancy') return [{ kind: 'relevancy', term: 'Fix prompt, from the relevancy check', text: extra.text }]
+  if (extra.source === 'p3') return [{ kind: 'p3', term: 'P3 findings, from the approval', text: extra.text }]
   return [
     ...(extra.standing === null ? [] : [{ kind: 'standing' as const, term: 'Standing instructions', text: extra.standing }]),
     ...(extra.special === null ? [] : [{ kind: 'special' as const, term: 'Special instructions', text: extra.special }]),
@@ -499,7 +612,14 @@ export type RunningModel = {
   steps: StepModel[]
   stepsName: string
   note: { label: string, note: string } | null
+  // the run's warnings about Pit View's OpenRouter key, each a sentence; none for a run that has none
+  keyWarnings: string[]
 }
+
+// a warning about the OpenRouter key as the drawer words it: the recorded text as a sentence, without its "warning: " prefix, which the drawer's own label says
+export const keyWarningText = (text: string): string => sentence(text.replace(/^warning:\s*/i, ''))
+
+export const keyWarningLines = (warnings: readonly { text: string }[] | undefined): string[] => (warnings ?? []).map((warning) => keyWarningText(warning.text))
 
 export const runningModel = (row: Pick<OpenRow, 'headOid'>, cell: AgentCell): RunningModel => {
   const steps = stepModels(cell.steps, cell.command)
@@ -512,6 +632,7 @@ export const runningModel = (row: Pick<OpenRow, 'headOid'>, cell: AgentCell): Ru
     steps,
     stepsName: stepsName(steps),
     note: newestNote(cell.steps, cell.command),
+    keyWarnings: keyWarningLines(cell.keyWarnings),
     extra: extraLines(cell.extraInstructions),
     models: modelsLine(cell.recorded),
     jumped: jumpedLine(cell.jumped),
@@ -624,6 +745,47 @@ export const postAskModel = (row: Pick<OpenRow, 'number' | 'title'>, offer: NonN
   }
 }
 
+// Clear mark, on the latest-run card (section 8 of DESIGN.md, Launching runs, Clearing the mark): offered only for the run the server names, whose post from Pit View ended with an unknown outcome, and never clicked for the owner
+export type ClearMarkModel = { button: string, disabled: boolean, reason: string | null, runId: number }
+
+export const clearMarkOffer = (cell: AgentCell, open: boolean, number: number): ClearMarkModel | null => {
+  if (cell.clearMark == null) return null
+  return { button: 'Clear mark', disabled: !open, reason: open ? null : `Clearing is off: ${goneText(number)}.`, runId: cell.clearMark.runId }
+}
+
+// the confirmation: the PR, the run and the form its post was begun as, that the report may already be on GitHub, and what clearing does
+export type ClearMarkAskModel = {
+  heading: string
+  title: string
+  post: string
+  github: string
+  effect: string
+  bound: string
+  confirm: string
+  busy: string
+}
+
+export const clearMarkAskModel = (row: Pick<OpenRow, 'number' | 'title'>, offer: ClearMarkOffer): ClearMarkAskModel => {
+  const words = offer.form === null ? 'a form Pit View did not record' : postedWords[offer.form] ?? offer.form
+  return {
+    heading: `Clear the mark on #${row.number}?`,
+    title: row.title,
+    post: `Run ${offer.runId}'s post to #${row.number} as ${words}, which ended with an unknown outcome.`,
+    github: `The report may already be on GitHub: the post did not answer in time, or failed in a way that cannot tell whether it landed. Check #${row.number} on GitHub for ${offer.form === null ? 'a review or comment' : words} from @${offer.viewer} first, and leave the mark on if it is there.`,
+    effect: `Takes the mark off run ${offer.runId}, so its report is offered again by the usual rules and can be posted a second time. Nothing is posted now.`,
+    bound: `For #${row.number} in ${offer.repo}, as ${offer.viewer}.`,
+    confirm: 'Clear mark',
+    busy: 'Clearing…',
+  }
+}
+
+// the one line about a mark that was cleared, by hand or by a refresh that could see the answer on GitHub
+const markClearedWords: Readonly<Record<NonNullable<AgentCell['markCleared']>['by'], string>> = {
+  found: 'cleared: a refresh found the post on GitHub and recorded it',
+  none: 'cleared: a refresh found no post on GitHub',
+  hand: 'cleared by hand',
+}
+
 // the post button on an auto-review run that did not post (section 10, Posting): one button per form the server offers, in its order, attached to the run in the Auto-review list that the offer is about
 export const storedButtonText: Readonly<Record<PostForm, string>> = { approve: 'Approve', requestChanges: 'Request Changes', comment: 'Comment' }
 
@@ -688,10 +850,13 @@ export const storedAskModel = (row: Pick<OpenRow, 'number' | 'title'>, cell: Age
   }
 }
 
+// the question a waiting run asked, as the Waiting card and the Next Action section show it
+export const questionText = (cell: Pick<AgentCell, 'question'>): string => cell.question ?? 'The run stopped to ask a question but did not record it. Open its session to see it.'
+
 export type WaitingModel = { question: string, resume: string | null, copyName: string, extra: ExtraLine[], models: ModelsLine, record: RecordView | null, jumped: string | null, session: string | null }
 
 export const waitingModel = (cell: AgentCell, number: number, record: ConsolidationRecord | null = null): WaitingModel => ({
-  question: cell.question ?? 'The run stopped to ask a question but did not record it. Open its session to see it.',
+  question: questionText(cell),
   resume: cell.resume,
   copyName: `Copy resume command for #${number}`,
   extra: extraLines(cell.extraInstructions),
@@ -709,17 +874,10 @@ const failureWords: Readonly<Record<string, string>> = {
   permissionDenied: 'A tool call was denied, so the run was failed rather than left half done',
   serverRestarted: 'Pit View restarted while the run was going and could not tell how it ended',
   spawnFailed: 'The runner could not be started',
-  // not a failure: a finished review's note for what the owner must see, each finding the review set aside and why, and prose that appears to state a finding its list leaves out
-  advisory: 'For your attention, and it changed no outcome',
 }
-
-// a note that carries an advisory after the judgment's own note, as the launcher joins them (withAdvisory in src/launcher.ts): each part reads in its own words
-const advisoryJoin = ' · advisory: '
 
 export const noteText = (note: string | null): string | null => {
   if (note === null || note.trim() === '') return null
-  const joined = note.indexOf(advisoryJoin)
-  if (joined > 0) return `${noteText(note.slice(0, joined)) ?? ''} · ${noteText(`advisory: ${note.slice(joined + advisoryJoin.length)}`) ?? ''}`
   const at = note.indexOf(':')
   const kind = at < 0 ? note : note.slice(0, at)
   const words = failureWords[kind]
@@ -741,6 +899,12 @@ const notPostedWords: Readonly<Record<string, string>> = {
   degraded: 'nothing: a reviewer is missing, so the review is degraded',
   reportRefused: 'nothing: Pit View\'s check before any post refused the report',
 }
+
+// an auto-review whose own post GitHub refused (postRefused): the post failed and nothing reached GitHub
+const refusedWords = { fact: 'nothing: the post failed and the report was not posted', column: 'Post failed: the report was not posted' } as const
+
+// whether an auto-review's own post was refused by GitHub, as the server decided it: the page never reads the error itself
+const postRefused = (run: Pick<RunView, 'postRefused'>): boolean => run.postRefused === true
 
 export const notPostedText = (reason: string): string => notPostedWords[reason] ?? 'nothing'
 
@@ -782,7 +946,10 @@ const resultFacts = (cell: AgentCell): Fact[] => {
   if (result.verdict !== null) facts.push({ label: 'Findings', value: `${result.findings} ${result.findings === 1 ? 'finding' : 'findings'}`, href: null })
   if (result.ci !== null) facts.push({ label: 'CI', value: result.ci, href: null })
   if (result.posted !== null) facts.push({ label: 'Posted', value: postedWords[result.posted.form] ?? result.posted.form, href: safeHref(result.posted.url) })
+  // an auto-review whose own post GitHub refused posted nothing, and its report waits on the post button; any other ghFailed post may have landed
+  else if (result.postRefused === true) facts.push({ label: 'Posted', value: refusedWords.fact, href: null })
   else if (result.notPostedReason !== null) facts.push({ label: 'Posted', value: notPostedWords[result.notPostedReason] ?? 'nothing', href: null })
+  if (cell.markCleared != null) facts.push({ label: 'Post mark', value: markClearedWords[cell.markCleared.by], href: null })
   if (result.report !== null) facts.push({ label: 'Report', value: result.report, href: null })
   return facts
 }
@@ -797,6 +964,8 @@ export type FixCheckModel = { name: string, text: string, tone: Tone }
 
 export type FixModel = {
   pushed: { branch: string, commits: { sha: string, subject: string }[] } | null
+  // only a Resolve P3s session's fix has this: its new PR in words (Opened, the PR's number, the new branch, and the base) with the PR's address, or, before it opened one, the branch and base it was for and no address
+  newPr?: { text: string, url: string | null }
   // "3 requests: 2 clear, 1 out of scope"
   requests: string
   // "2 fixed, 1 not fixed"; null when there were no requests
@@ -841,8 +1010,14 @@ export const reportName = (path: string | null): string | null => {
 export const fixModel = (result: FixSummary): FixModel => {
   const kinds = counted(result.triage, triageWords)
   const name = reportName(result.report)
+  const newPr = result.newPr ?? null
   return {
     pushed: result.pushed === null ? null : { branch: result.pushed.branch, commits: result.pushed.commits.map((commit) => ({ ...commit })) },
+    ...newPr === null ? {} : {
+      newPr: newPr.opened === null
+        ? { text: `No PR opened from ${newPr.branch} into ${newPr.base}`, url: null }
+        : { text: `Opened #${newPr.opened.number} from ${newPr.branch} into ${newPr.base}`, url: newPr.opened.url },
+    },
     requests: result.requests === 0 ? 'No requests to act on' : `${result.requests} ${result.requests === 1 ? 'request' : 'requests'}${kinds === '' ? '' : `: ${kinds}`}`,
     outcomes: result.requests === 0 ? null : counted(result.outcomes, outcomeWords) || null,
     checks: result.checks.map((check) => ({ name: check.name, ...(checkWords[check.result] ?? { text: check.result, tone: 'gray' }) })),
@@ -850,6 +1025,47 @@ export const fixModel = (result: FixSummary): FixModel => {
       ? `Commits not pushed are in ${result.worktree}`
       : `Its worktree was left behind in ${result.worktree}`,
     report: name === null ? null : { name, openName: `Open report ${name}` },
+  }
+}
+
+// a finished Fix CI run: a Fix session's block, with the failing checks in place of the requests, and the lines only a CI fix has: the checks it fixed, the flaky or infrastructure failures and the tooling fixes it reported without making, and the stale checks it did not address
+type FixCiSummary = Extract<AgentResult, { kind: 'fixCi' }>
+
+export type FixCiModel = FixModel & {
+  // "Fixed: unit tests, lint"; null when it fixed none
+  addressed: string | null
+  // one line per flaky or infrastructure failure: "e2e: the runner lost its connection mid-job"
+  flaky: string[]
+  // one line per tooling fix that would be needed: "build: .github/workflows/ci.yml, the Node version in the workflow is older than the engines field"
+  tooling: string[]
+  // how many failing checks belonged to an older commit, in words; null for none
+  stale: string | null
+}
+
+const ciTriageWords: readonly [keyof FixCiSummary['triage'], string][] = [
+  ['clear', 'clear'],
+  ['flaky', 'flaky or infrastructure'],
+  ['needsJudgment', 'needing judgment'],
+  ['noChange', 'needing no change'],
+]
+
+export const fixCiModel = (result: FixCiSummary): FixCiModel => {
+  const kinds = counted(result.triage, ciTriageWords)
+  const name = reportName(result.report)
+  const required = result.required === 0 ? '' : ` (${result.required} required)`
+  return {
+    pushed: result.pushed === null ? null : { branch: result.pushed.branch, commits: result.pushed.commits.map((commit) => ({ ...commit })) },
+    requests: result.failures === 0 ? 'No check failing on the head' : `${result.failures} failing ${result.failures === 1 ? 'check' : 'checks'}${required}${kinds === '' ? '' : `: ${kinds}`}`,
+    outcomes: result.failures === 0 ? null : counted(result.outcomes, outcomeWords) || null,
+    checks: result.checks.map((check) => ({ name: check.name, ...(checkWords[check.result] ?? { text: check.result, tone: 'gray' }) })),
+    worktree: result.worktree === null ? null : result.pushed === null
+      ? `Commits not pushed are in ${result.worktree}`
+      : `Its worktree was left behind in ${result.worktree}`,
+    report: name === null ? null : { name, openName: `Open report ${name}` },
+    addressed: result.addressed.length === 0 ? null : result.addressed.join(', '),
+    flaky: result.flaky.map((entry) => `${entry.name}: ${entry.summary}`),
+    tooling: result.tooling.map((entry) => `${entry.name}: ${entry.path}, ${entry.why}`),
+    stale: result.stale === 0 ? null : `${result.stale} failing ${result.stale === 1 ? 'check belongs' : 'checks belong'} to an older commit than the head, so the run did not address ${result.stale === 1 ? 'it' : 'them'}.`,
   }
 }
 
@@ -885,12 +1101,16 @@ export type ResultModel = {
   // the commit the run read, from its record; null when the record has none
   commit: CommitModel | null
   note: string | null
+  // the run's warnings about Pit View's OpenRouter key, each a sentence; a warning the note already is shows here alone
+  keyWarnings: string[]
   cost: string | null
   resume: string | null
   copyName: string
   facts: Fact[]
   // a Fix session's own block; null for a review
   fix: FixModel | null
+  // a Fix CI run's own block; null for every other run
+  fixCi: FixCiModel | null
   // a relevancy check's own block; null for every other run
   relevancy: RelevancyModel | null
   // set when the PR's head moved past the commit this run reviewed
@@ -976,7 +1196,7 @@ const staleText = (cell: AgentCell, baseRef: string): string | null => {
   const judged = judgedBaseIfRetargeted(cell, baseRef)
   if (cell.command === 'relevancy-pr' && judged !== null) return `The PR now targets ${baseRef}, not ${judged}, the base this check judged. Check relevancy again for the current one.`
   if (cell.command === 'relevancy-pr') return 'The head has moved since this check, so it covers an earlier commit. Check relevancy again for the current one.'
-  if (cell.command === 'fix-pr' || cell.command === 'update-pr') return 'The head has moved since this run, so it covers an earlier commit.'
+  if (cell.command === 'fix-pr' || cell.command === 'fix-ci' || cell.command === 'update-pr') return 'The head has moved since this run, so it covers an earlier commit.'
   return 'The head has moved since this run, so it covers an earlier commit. Start a new review for the current one.'
 }
 
@@ -987,12 +1207,14 @@ export const resultModel = (cell: AgentCell, number: number, headOid: string, of
   finishedAt: cell.finishedAt,
   commit: commitModel(cell.commit, cell.starts[0]?.repo, headOid, cell.command),
   // a run finished by hand keeps the note of its first failure, which byHand tells instead
-  note: cell.resolvedByHand && cell.status !== 'failed' ? null : noteText(cell.note),
+  note: cell.resolvedByHand && cell.status !== 'failed' ? null : (cell.keyWarnings ?? []).some((warning) => warning.text === cell.note) ? null : noteText(cell.note),
+  keyWarnings: keyWarningLines(cell.keyWarnings),
   cost: formatCost(cell.costUsd),
   resume: cell.resume,
   copyName: `Copy resume command for #${number}`,
   facts: resultFacts(cell),
   fix: cell.result?.kind === 'fix' ? fixModel(cell.result) : null,
+  fixCi: cell.result?.kind === 'fixCi' ? fixCiModel(cell.result) : null,
   relevancy: relevancyModel(cell, number, offers, baseRef),
   stale: staleText(cell, baseRef),
   byHand: cell.resolvedByHand && cell.status === 'done' ? byHandText(cell.firstNote ?? cell.note) : null,
@@ -1060,7 +1282,7 @@ const notPushedTexts: Readonly<Record<string, string>> = {
   pushFailed: 'Not pushed · push refused',
 }
 
-type FixResultJson = Extract<NonNullable<RunView['result']>, { schema: 'pit-crew/fix-result@1' }>
+type FixResultJson = Extract<NonNullable<RunView['result']>, { schema: 'pit-crew/fix-result@1' | 'pit-crew/fix-ci-result@1' }>
 type UpdateResultJson = Extract<NonNullable<RunView['result']>, { schema: 'pit-crew/update-result@1' }>
 
 // a finished update's text, a client copy of the server's (section 8, the update-result@1 reading)
@@ -1071,7 +1293,9 @@ const updateDoneText = (result: Pick<UpdateResultJson, 'pushed' | 'notPushedReas
   return result.notPushedReason === null ? 'Done' : notPushedTexts[result.notPushedReason] ?? 'Not pushed'
 }
 
-const fixDoneText = (result: Pick<FixResultJson, 'pushed' | 'notPushedReason'>): string => {
+const fixDoneText = (result: Pick<FixResultJson, 'pushed' | 'notPushedReason'> & { newPr?: Extract<FixResultJson, { schema: 'pit-crew/fix-result@1' }>['newPr'] }): string => {
+  const opened = result.newPr?.opened ?? null
+  if (result.pushed !== null && opened !== null) return `Fixed · opened #${opened.number}`
   if (result.pushed !== null) {
     const count = result.pushed.commits.length
     return `Fixed · pushed ${count} ${count === 1 ? 'commit' : 'commits'}`
@@ -1093,12 +1317,12 @@ const outcomeText = (run: Pick<RunView, 'status' | 'result' | 'note'>): { text: 
   if (run.status === 'failed') {
     const short = failureShort[(run.note ?? '').split(':')[0] ?? '']
     if (short !== undefined) return { text: `Failed · ${short}`, tone: 'red' }
-    const pushRefused = (run.result?.schema === 'pit-crew/fix-result@1' || run.result?.schema === 'pit-crew/update-result@1') && run.result.notPushedReason === 'pushFailed'
+    const pushRefused = (run.result?.schema === 'pit-crew/fix-result@1' || run.result?.schema === 'pit-crew/fix-ci-result@1' || run.result?.schema === 'pit-crew/update-result@1') && run.result.notPushedReason === 'pushFailed'
     return { text: pushRefused ? 'Failed · push refused' : 'Failed', tone: 'red' }
   }
   const result = run.result
-  if (result?.schema === 'pit-crew/fix-result@1' || result?.schema === 'pit-crew/update-result@1') {
-    const text = result.schema === 'pit-crew/fix-result@1' ? fixDoneText(result) : updateDoneText(result)
+  if (result?.schema === 'pit-crew/fix-result@1' || result?.schema === 'pit-crew/fix-ci-result@1' || result?.schema === 'pit-crew/update-result@1') {
+    const text = result.schema === 'pit-crew/update-result@1' ? updateDoneText(result) : fixDoneText(result)
     return { text, tone: doneTone({ status: 'done', text }) }
   }
   // a relevancy check reads as its verdict, a client copy of the server's
@@ -1190,6 +1414,7 @@ const autoPostedWords = (run: RunView): string => {
   const result = run.result
   if (result?.schema !== 'pit-crew/review-result@1') return 'No'
   if (result.posted !== null) return postedForms[result.posted.form]
+  if (postRefused(run)) return refusedWords.column
   return result.notPostedReason === null ? 'No' : unpostedWords[result.notPostedReason] ?? 'No'
 }
 
@@ -1291,6 +1516,140 @@ const closedModel = ({ row, last, nowMs }: ClosedInput, runs: Loadable<RunView>,
   }
 }
 
+// the Next Action section (section 8 of DESIGN.md, Drawer, Next Action): at most two of the drawer's existing buttons, the likely next step first and an alternate after it, chosen by the first row of the Mine or Others' table whose state holds. Each names the handler of the button it copies, so both open the same confirmation, and its text is that button's own. Nothing here is new: every action is one the drawer already offers elsewhere, and an action the drawer shows disabled, or does not show, is never chosen
+export type NextAction =
+  | { kind: 'start', start: StartKind, text: string }
+  | { kind: 'action', action: ActionKind, text: string }
+  // Stop or Stop and open on the Running card, Remove from queue on the Queued card
+  | { kind: 'stop', andOpen: boolean, text: string }
+  | { kind: 'copyResume', text: string, command: string, name: string }
+  | { kind: 'reread', text: string }
+  | { kind: 'post', text: string }
+  // opens the report panel on the latest run's report, as the Reports on disk list's Open does
+  | { kind: 'report', text: string, name: string, openName: string }
+
+// rule names the table row that chose the actions (M1 to M16 for Mine; O0a to O0d, a live run's controls and a blocked post, then O1 to O5 for Others'), or null when no row's state holds; actions is empty for a row that offers nothing, and the section is then hidden
+// question is set for a run waiting on an answer: the question it asked, which the section shows above its buttons
+export type NextChoice = { rule: string | null, actions: NextAction[], question?: string }
+
+const noNext: NextChoice = { rule: null, actions: [] }
+
+// a start the Start section shows enabled now: offered, able to run, and not the Fix session that only the relevancy check's prompt starts
+const startNow = (cell: AgentCell | null, kind: StartKind): NextAction | null => {
+  const option = cell === null ? undefined : optionOf(cell, kind)
+  return option === undefined || option.unavailable !== null || promptOnly(option) ? null : { kind: 'start', start: kind, text: option.button }
+}
+
+// the review the Start section leads with: the review in tandem where it is offered, the plain one otherwise
+const leadReview = (cell: AgentCell | null): NextAction | null => startNow(cell, 'tandem') ?? startNow(cell, 'default')
+
+// a row's buttons when its state holds: the first action, then an optional alternate; empty when the first is not offered now, so nothing is put in a refused action's place
+const pair = (first: NextAction | null, second: NextAction | null = null): NextAction[] =>
+  first === null ? [] : second === null ? [first] : [first, second]
+
+const copyResume = (cell: AgentCell, number: number): NextAction | null =>
+  cell.resume === null ? null : { kind: 'copyResume', text: 'Copy resume command', command: cell.resume, name: `Copy resume command for #${number}` }
+
+const reportOf = (path: string | null): NextAction | null => {
+  const name = reportName(path)
+  return name === null ? null : { kind: 'report', text: 'Open report', name, openName: `Open report ${name}` }
+}
+
+// the rows both tables start with, first match wins: a live run's own controls, then a blocked post, named with the table's prefix (M1 to M4 for Mine, O0a to O0d for Others'); null when none holds
+const runNext = (row: OpenRow, open: boolean, names: readonly [string, string, string, string]): NextChoice | null => {
+  const cell = row.agent
+  if (cell === null) return null
+  const card = cardKind(cell)
+  if (card === 'queued') return { rule: names[0], actions: [{ kind: 'stop', andOpen: false, text: 'Remove from queue' }] }
+  if (card === 'running') return { rule: names[1], actions: [{ kind: 'stop', andOpen: false, text: 'Stop' }, { kind: 'stop', andOpen: true, text: 'Stop and open' }] }
+  const reread = rereadOffer(cell, open, row.number)
+  // a run waiting on an answer holds the section whatever it can offer: its state rows wait until it ends, and with neither a resume command nor Re-read result the section is hidden
+  if (card === 'waiting') {
+    const actions = [copyResume(cell, row.number), reread === null || reread.disabled ? null : { kind: 'reread', text: reread.button } as const].filter((action): action is NextAction => action !== null)
+    return { rule: names[2], actions, question: questionText(cell) }
+  }
+  const post = card === 'result' ? postItOffer(cell, open, row.number) : null
+  return post === null || post.disabled ? null : { rule: names[3], actions: pair({ kind: 'post', text: post.button }, reportOf(blockedReport(cell.result)?.name ?? null)) }
+}
+
+// the Mine table, first match wins: the live run's own controls, then a blocked post, then the branch's problems before the review's, then the review states
+const mineNext = (row: MineRow, open: boolean): NextChoice => {
+  const cell = row.agent
+  const offers = actionOffers(row, open)
+  const action = (kind: ActionKind): NextAction | null => {
+    const offer = offers.find((candidate) => candidate.action === kind)
+    return offer === undefined || offer.reason !== undefined ? null : { kind: 'action', action: kind, text: offer.text }
+  }
+  const has = (kind: IssueKind): boolean => row.issues.some((issue) => issue.kind === kind)
+  const run = runNext(row, open, ['M1', 'M2', 'M3', 'M4'])
+  if (run !== null) return run
+  // branch problems precede downstream actions (Fix, Merge, and the rest), so an unavailable Resolve conflicts or Update branch hides the section rather than falling through
+  if (has('conflicts')) return { rule: 'M5', actions: pair(action('resolveConflicts')) }
+  // Open session: the resume command of the Fix session that ran last, while it has one
+  const fixSession = cell !== null && cell.command === 'fix-pr' ? copyResume(cell, row.number) : null
+  if (row.stage === 'changesRequested') return { rule: 'M6', actions: pair(startNow(cell, 'fix'), fixSession) }
+  if (has('behind') && row.primaryBase) return { rule: 'M7', actions: pair(action('update')) }
+  const merge = action('merge')
+  if (merge !== null) return { rule: 'M8', actions: [merge] }
+  if (row.merge.state === 'draft') {
+    const fixOffer = cell === null ? undefined : optionOf(cell, 'fix')?.fix
+    const hasSelfReviewFindings = fixOffer?.selfReview != null
+    const draftFindings = hasSelfReviewFindings || (cell?.state === 'done' && cell.command === 'review-pr' && cell.result?.kind === 'review' && cell.result.findings > 0)
+    const reviewed = row.selfReview.state !== 'none' || cell?.result?.kind === 'review' || draftFindings
+    if (!reviewed) return { rule: 'M9', actions: pair(leadReview(cell)) }
+    // a self-review that read an earlier head than the PR's has moved past leaves the cell idle with its outcome kept
+    const clean = cell?.text?.startsWith('Clean · mark ready?') === true
+    if (clean) return { rule: 'M10', actions: pair(action('markReady'), cell?.state === 'idle' ? leadReview(cell) : null) }
+    if (draftFindings) {
+      const report = cell?.result?.kind === 'review' ? reportOf(cell.result.report) : row.selfReview.state === 'current' ? reportOf(row.selfReview.file) : null
+      return { rule: 'M11', actions: hasSelfReviewFindings ? pair(startNow(cell, 'fix'), report) : [] }
+    }
+  } else {
+    if (row.reviewers.length === 0) return { rule: 'M12', actions: pair(action('requestReview')) }
+    if (row.stage === 'updatedNotRequested') return { rule: 'M13', actions: pair(action('requestReview'), leadReview(cell)) }
+    if (row.stage === 'reReviewRequested' || row.stage === 'awaitingReview') return { rule: 'M14', actions: [] }
+  }
+  if (has('ciFailing')) return { rule: 'M15', actions: pair(startNow(cell, 'fixCi')) }
+  if (row.merge.state === 'checking') return { rule: 'M16', actions: [] }
+  return noNext
+}
+
+// the Others' table, first match wins: a live run's own controls and a blocked post first, as on Mine rows, then the review starts the row already offers, and nothing on a PR that is not the viewer's move. The server's default start is labeled Re-review once the viewer has reviewed the PR, which in Your move means commits since that review or a new request
+const othersNext = (row: OtherRow, open: boolean): NextChoice => {
+  const run = runNext(row, open, ['O0a', 'O0b', 'O0c', 'O0d'])
+  if (run !== null) return run
+  const cell = row.agent
+  const single = cell === null ? undefined : optionOf(cell, 'default')
+  if (row.group === 'yourMove') {
+    // the review in tandem leads with the single review after it; when the tandem cannot start, the single review that can is offered alone
+    const tandem = startNow(cell, 'tandem')
+    if (single?.label === 'Review') return { rule: 'O1', actions: tandem === null ? pair(startNow(cell, 'default')) : pair(tandem, startNow(cell, 'default')) }
+    if (single?.label === 'Re-review') return { rule: 'O2', actions: pair(leadReview(cell)) }
+  }
+  if (row.stack != null) return { rule: 'O3', actions: pair(startNow(cell, 'stack'), startNow(cell, 'default')) }
+  if (row.group === 'bots' && single?.command === 'review-dependabot') return { rule: 'O4', actions: pair(startNow(cell, 'default')) }
+  return { rule: 'O5', actions: [] }
+}
+
+// a Next Action button's focus key after `next:`, the key of the button it copies, so each is unique in the section and stays the same while its action does
+export const nextKey = (action: NextAction): string => {
+  if (action.kind === 'start') return `start:${action.start}`
+  if (action.kind === 'action') return `action:${action.action}`
+  if (action.kind === 'stop') return action.andOpen ? 'stop-open' : 'stop'
+  if (action.kind === 'copyResume') return 'copy-resume'
+  if (action.kind === 'post') return 'post-it'
+  if (action.kind === 'report') return `report:${action.name}`
+  return 'reread'
+}
+
+// what the Next Action section shows for an open PR: a pure function of the row and its latest run, so it changes only when one of them does
+export const nextActions = (row: OpenRow, open: boolean): NextChoice => {
+  if (!open) return noNext
+  if (row.section === 'mine') return mineNext(row, open)
+  if (row.section === 'others') return othersNext(row, open)
+  return noNext
+}
+
 export type DrawerInput = {
   row: OpenRow
   // false once the PR has left the open tables; the last row stays shown
@@ -1304,6 +1663,8 @@ export type DrawerInput = {
   asked?: AskedRun | null
   // set for the read-only form on a Closed row
   closed?: ClosedInput | null
+  // true while the card shows a run the auto-review log asked for that is not the PR's newest, whose state says nothing of the PR's next step
+  olderRun?: boolean
 }
 
 export type DrawerModel = {
@@ -1312,11 +1673,17 @@ export type DrawerModel = {
   closed: ClosedModel | null
   header: HeaderModel
   gone: string | null
+  // the Next Action section's buttons, the likely next step first; empty when the section is hidden: no table row offers anything, the PR left the open tables, the drawer is read-only, or the card shows a run other than the newest
+  next: NextAction[]
+  // the question of a run waiting on an answer, shown in the Next Action section above its buttons; null otherwise, and whenever the section is hidden
+  nextQuestion: string | null
   starts: StartsModel
   confirm: StartConfirmModel | null
   // direct actions: what the row offers (Squash and merge alone on a bot's PR that reads Ready, none for other Others' rows and PRs that left the open tables), and the confirmation being asked
   actions: ActionOffer[]
   actionAsk: ActionConfirmModel | null
+  // the P3 findings section of an approved PR of the viewer's whose latest review or comment names P3s, with its prompt and Resolve P3s; null otherwise (section 8 of DESIGN.md, Resolve P3s)
+  p3: P3Model | null
   card: CardKind
   queued: QueuedModel | null
   running: RunningModel | null
@@ -1329,6 +1696,9 @@ export type DrawerModel = {
   postAsk: PostAskModel | null
   // the post button's confirmation for a stored report, while asked
   storedAsk: StoredAskModel | null
+  // the latest-run card's Clear mark, and its confirmation while asked
+  clearMark: ClearMarkModel | null
+  clearMarkAsk: ClearMarkAskModel | null
   // false for a PR that left the open tables until its latest run has been read again: a
   // running card there may be stale, and Stop must not be offered on a guess
   stopsEnabled: boolean
@@ -1349,7 +1719,8 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
   // the read-only form has no Stop, so a run still going there is a line of its history
   const card = closed !== null && (kind === 'queued' || kind === 'running') ? 'none' : kind
   const act = closed === null
-  const startAsk = confirm?.type === 'start' && cell !== null ? startConfirmModel(row, cell, confirm.kind, confirm.runner, confirm.checkComments, confirm.extraText, confirm.extraOn, confirm.fixPrompt, confirm.model, confirm.omitStanding, confirm.freshSession) : null
+  const nextChoice = act && asked === null && input.olderRun !== true ? nextActions(row, input.open) : noNext
+  const startAsk = confirm?.type === 'start' && cell !== null ? startConfirmModel(row, cell, confirm.kind, confirm.runner, confirm.checkComments, confirm.extraText, confirm.extraOn, confirm.fixPrompt, confirm.model, confirm.omitStanding, confirm.freshSession, confirm.secondary) : null
   const runs = input.runs
   const reports = input.reports
   // the card's run's consolidation record, from the runs list once it has loaded
@@ -1359,10 +1730,13 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
     closed: closed === null ? null : closedModel(closed, input.runs, input.reports),
     header: headerModel(row),
     gone: input.open || !act ? null : goneText(row.number),
+    next: nextChoice.actions,
+    nextQuestion: nextChoice.actions.length === 0 ? null : nextChoice.question ?? null,
     starts: cell === null || !act ? { buttons: [], shared: null } : startsModel(cell, input.open, row.number),
     confirm: startAsk,
     actions: actionOffers(row, input.open),
     actionAsk: confirm?.type === 'action' ? actionConfirmModel(row, confirm, input.people ?? []) : null,
+    p3: act ? p3Model(row, input.open) : null,
     card,
     queued: cell !== null && card === 'queued' ? queuedModel(cell) : null,
     running: cell !== null && card === 'running' ? runningModel(row, cell) : null,
@@ -1372,6 +1746,8 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
     postIt: act && cell !== null && card === 'result' ? postItOffer(cell, input.open, row.number) : null,
     postAsk: act && cell !== null && card === 'result' && confirm?.type === 'post' && input.open && cell.postOffer !== null ? postAskModel(row, cell.postOffer) : null,
     storedAsk: act && cell !== null && confirm?.type === 'storedPost' ? storedAskModel(row, cell, confirm, input.open) : null,
+    clearMark: act && cell !== null && card === 'result' ? clearMarkOffer(cell, input.open, row.number) : null,
+    clearMarkAsk: act && cell !== null && card === 'result' && confirm?.type === 'clearMark' && cell.clearMark != null && confirmHolds(confirm, cell, input.open) ? clearMarkAskModel(row, cell.clearMark) : null,
     stopsEnabled: act && (input.open || input.runs.state === 'ready'),
     waiting: cell !== null && card === 'waiting' ? waitingModel(cell, row.number, record) : null,
     result: cell !== null && card === 'result' ? { ...resultModel(cell, row.number, row.headOid, actionOffers(row, input.open), row.baseRef, record), retry: act && input.open ? retryOffer(cell, row.headOid) : null } : null,
@@ -1397,13 +1773,37 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
 const countBy = <K extends string>(keys: readonly K[], values: readonly K[]): Record<K, number> =>
   Object.fromEntries(keys.map((key) => [key, values.filter((value) => value === key).length])) as Record<K, number>
 
-export const summaryOf = (result: RunView['result']): AgentResult | null => {
+export const summaryOf = (result: RunView['result'], refused = false): AgentResult | null => {
   if (result?.schema === 'pit-crew/fix-result@1') {
     return {
       kind: 'fix',
       requests: result.requests.length,
       triage: countBy(['needsJudgment', 'noChange', 'disagree', 'outOfScope', 'clear'], result.requests.map((request) => request.triage)),
       outcomes: countBy(['fixed', 'notFixed', 'awaitingAnswer'], result.requests.map((request) => request.outcome)),
+      pushed: result.pushed === null ? null : {
+        branch: result.pushed.branch,
+        head: result.pushed.head,
+        count: result.pushed.commits.length,
+        commits: result.pushed.commits.map((commit) => ({ sha: commit.sha.slice(0, 7), subject: commit.subject })),
+      },
+      notPushedReason: result.notPushedReason,
+      ...result.newPr == null ? {} : { newPr: result.newPr },
+      checks: result.checks,
+      worktree: result.worktree,
+      report: result.report,
+    }
+  }
+  if (result?.schema === 'pit-crew/fix-ci-result@1') {
+    return {
+      kind: 'fixCi',
+      failures: result.failures.length,
+      required: result.failures.filter((failure) => failure.required).length,
+      triage: countBy(['clear', 'flaky', 'needsJudgment', 'noChange'], result.failures.map((failure) => failure.triage)),
+      outcomes: countBy(['fixed', 'notFixed', 'awaitingAnswer'], result.failures.map((failure) => failure.outcome)),
+      addressed: result.failures.filter((failure) => failure.outcome === 'fixed').map((failure) => failure.name),
+      flaky: result.failures.filter((failure) => failure.triage === 'flaky').map((failure) => ({ name: failure.name, summary: failure.summary })),
+      tooling: result.failures.flatMap((failure) => failure.tooling === null ? [] : [{ name: failure.name, path: failure.tooling.path, why: failure.tooling.why }]),
+      stale: result.stale.length,
       pushed: result.pushed === null ? null : {
         branch: result.pushed.branch,
         head: result.pushed.head,
@@ -1445,6 +1845,7 @@ export const summaryOf = (result: RunView['result']): AgentResult | null => {
   return {
     kind: 'review', verdict: result.verdict, recommendation: result.recommendation, findings: result.findings.length, ci: result.ci,
     posted: result.posted, notPostedReason: result.notPostedReason, report: result.report,
+    ...(refused ? { postRefused: true } : {}),
   }
 }
 
@@ -1473,7 +1874,7 @@ export const cellFromRun = (cell: AgentCell, run: RunView): AgentCell => {
     commit: recordedCommit(run.result),
     finishedAt: run.finishedAt,
     text: run.status === 'running' || run.status === 'queued' ? null : runText(run).text,
-    result: summaryOf(run.result),
+    result: summaryOf(run.result, postRefused(run)),
     question: run.status === 'needsInput' ? run.result?.question ?? null : null,
     note: run.note,
     resolvedByHand: run.resolvedByHand,
@@ -1485,6 +1886,8 @@ export const cellFromRun = (cell: AgentCell, run: RunView): AgentCell => {
     // the server's offer is about one run, and a newer run on the list is not it
     postOffer: cell.runId === run.id ? cell.postOffer : null,
     storedOffer: cell.runId === run.id ? cell.storedOffer : null,
+    clearMark: cell.runId === run.id ? cell.clearMark : null,
+    markCleared: run.markCleared,
   }
 }
 
@@ -1529,6 +1932,11 @@ export const confirmHolds = (confirm: Confirm, cell: AgentCell | null, open: boo
     return open && offer !== null && offer.runId === confirm.runId && offer.form === confirm.form && offer.headSha === confirm.headSha && offer.repo === confirm.repo && offer.viewer === confirm.viewer
   }
   // a stored post is about what the confirmation showed: any change in the server's offer drops it, the CI state included
+  // a clear is about the run, the form, and the attempt the confirmation showed: any change in the server's offer drops it
+  if (confirm.type === 'clearMark') {
+    const offer = cell.clearMark
+    return open && offer != null && offer.runId === confirm.runId && offer.form === confirm.form && offer.attemptedAt === confirm.attemptedAt && offer.repo === confirm.repo && offer.viewer === confirm.viewer
+  }
   if (confirm.type === 'storedPost') {
     const offer = cell.storedOffer
     return open && offer != null && offer.runId === confirm.runId && offer.forms.includes(confirm.form) && offer.headSha === confirm.headSha && offer.reviewedSha === confirm.reviewedSha && offer.repo === confirm.repo && offer.viewer === confirm.viewer && offer.ci === confirm.ci

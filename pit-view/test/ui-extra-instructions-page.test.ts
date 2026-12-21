@@ -80,7 +80,7 @@ const withConfirmation = async (standing: string | AgentCell, check: (page: {
       repo: () => 'octo-example/orbit',
       viewer: () => 'viewer',
       say: () => undefined,
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
       sweepLink: () => null,
       openSweep: () => undefined,
     })

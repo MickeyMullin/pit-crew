@@ -221,6 +221,32 @@ test('Retry on a degraded review\'s failed reviewer runs only that reviewer on t
   }
 })
 
+test('Retry keeps the degraded run\'s own pair of reviewers: a secondary picked on its confirmation runs again on that model, not on the review pair\'s secondary in the settings', { timeout: 60_000 }, async () => {
+  const h = await setup({ models: { slots: { review: ['sonnet', 'gpt-6.1-terra'] } } }, ['codex'])
+  try {
+    // the owner picked gpt-6.1-sol as the second reviewer for this run alone; Codex fails, so the review is degraded
+    const picked = { id: 'gpt-6.1-sol', runner: 'codex' as const, provider: 'openai', model: 'gpt-6.1-sol', notice: null, source: 'override' as const }
+    const slotChoice = { source: 'slot' as const, notice: null, id: 'sonnet', provider: 'anthropic', model: 'sonnet', runner: 'claude' as const }
+    const degraded = await h.launcher.start({ ...tandemRequest, runner: 'claude', choice: { ...slotChoice, secondary: picked } })
+    await h.launcher.settled(degraded.id)
+    assert.equal(h.cache.getRun(degraded.id)?.models?.degraded, true)
+    assert.deepEqual(h.cache.getRun(degraded.id)?.models?.roles.filter((role) => role.slot === 2 && role.attempt === 1).map((role) => role.id), ['gpt-6.1-sol'])
+    await rm(join(h.home, 'fail-codex'))
+    // the Retry the server builds carries the settings' secondary in its choice, as every start without a pick does; the retry reads the run's own record instead
+    const settings = { id: 'gpt-6.1-terra', runner: 'codex' as const, provider: 'openai', model: 'gpt-6.1-terra', notice: null }
+    const retry = await h.launcher.start({ ...tandemRequest, runner: 'claude', retryOf: degraded.id, choice: { ...slotChoice, secondary: settings } })
+    const settled = await h.launcher.settled(retry.id)
+    assert.equal(settled.status, 'done', settled.note ?? '')
+    assert.deepEqual(h.cache.getRun(retry.id)?.models?.roles.map((role) => [role.role, role.slot, role.id, role.outcome]), [
+      ['reviewer', 1, 'sonnet', 'done'],
+      ['reviewer', 2, 'gpt-6.1-sol', 'done'],
+      ['consolidator', null, 'sonnet', 'done'],
+    ])
+  } finally {
+    await h.cleanup()
+  }
+})
+
 const isAlive = (pid: number): boolean => {
   try {
     process.kill(pid, 0)
