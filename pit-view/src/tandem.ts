@@ -49,6 +49,7 @@ export const validateDraft = (text: string | null, commit: string): DraftCheck =
   })
   if (!pinned) return { ok: false, reason: 'the draft reviewed other code than the pinned commit' }
   if (!/^## Summary/m.test(text)) return { ok: false, reason: 'the draft has no ## Summary section' }
+  if (!/^## Findings?(?:\s|$)/m.test(text)) return { ok: false, reason: 'the draft has no ## Findings section' }
   return { ok: true }
 }
 

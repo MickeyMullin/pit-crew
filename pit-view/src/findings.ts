@@ -75,10 +75,11 @@ export const withRenderedFindings = (text: string, findings: readonly Pick<Struc
   const heading = read.findIndex((line) => findingsHeading.test(line))
   if (heading >= 0) {
     const end = boundary(heading + 1)
+    // Closing notes can precede a later heading or rule. Preserve them before that boundary, not only when Findings reaches EOF.
+    const notes = read.findIndex((line, at) => at > heading && closingStart.test(line) && at < end)
+    if (notes >= 0) return [...lines.slice(0, heading), ...section, '---', '', ...lines.slice(notes, end), ...lines.slice(end)].join('\n')
     if (end < lines.length) return [...lines.slice(0, heading), ...section, ...lines.slice(end)].join('\n')
-    // closing notes written with no rule before them are kept, behind one
-    const notes = read.findIndex((line, at) => at > heading && closingStart.test(line))
-    return [...lines.slice(0, heading), ...section, '---', '', ...(notes < 0 ? [] : lines.slice(notes))].join('\n')
+    return [...lines.slice(0, heading), ...section, '---', ''].join('\n')
   }
   const summary = read.findIndex((line) => /^## Summary(?![\p{L}\p{N}_])/u.test(line))
   const after = summary < 0 ? lines.length : boundary(summary + 1)

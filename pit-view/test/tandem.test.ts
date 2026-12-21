@@ -12,6 +12,30 @@ import type { ModelEntry } from '../src/models.ts'
 
 const pin = 'abc1234def5678abc1234def5678abc1234def56'
 
+test('a reviewer draft without a Findings section is invalid even when result.json says findings are empty', () => {
+  const malformed = 'Reviewed commit: `feature/retry` @ `abc1234`\n\n## Summary\n\nNo actionable findings.\n'
+  assert.deepEqual(validateDraft(malformed, pin), { ok: false, reason: 'the draft has no ## Findings section' })
+})
+
+test('rendering preserves closing notes before a later heading', () => {
+  const text = `## Summary
+
+No actionable findings.
+
+## Findings
+
+old prose
+
+- Merge recommendation: do not merge
+
+## Notes
+
+CI is still running.
+`
+  const rendered = withRenderedFindings(text, [])
+  assert.match(rendered, /---\n\n- Merge recommendation: do not merge\n\n## Notes\n\nCI is still running\./)
+})
+
 const draft = (findings: string[] = [], first = 'Reviewed commit: `feature/retry` @ `abc1234`'): string => [
   first,
   '',
