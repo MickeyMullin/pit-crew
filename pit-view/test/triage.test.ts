@@ -73,3 +73,20 @@ test('the task\'s body carries the line\'s text, its acceptance text, where it c
   ].join('\n\n'))
   assert.equal(promoteBody(lineOf(3), null), 'From register line #3 (sow).')
 })
+
+test('a body longer than Dispatch takes is cut in its text, acceptance text, and origin, longest first, and keeps its source link whole', () => {
+  const sourceUrl = `https://notes.example.test/${'s'.repeat(1_900)}#end`
+  const body = promoteBody(lineOf(7, { sourceKind: 'meeting', text: 'T'.repeat(20_000), detail: 'D'.repeat(20_000), askedBy: 'A'.repeat(20_000), due: '2026-12-21', sourceUrl, tickets: ['INV-7'] }), null)
+  assert.ok(body.length <= 50_000, String(body.length))
+  assert.ok(body.includes(`\n\nSource: ${sourceUrl}\n\n`))
+  assert.ok(body.endsWith('\n\nTickets: INV-7'))
+  const [text, acceptance, origin] = body.split('\n\n')
+  // the three long parts are held to one length, each cut with an ellipsis
+  assert.equal(new Set([text!.length, acceptance!.length, origin!.length]).size, 1)
+  assert.ok([text, acceptance, origin].every((part) => part!.endsWith('…')))
+  assert.ok(text!.startsWith('TTT') && acceptance!.startsWith('Acceptance: DDD') && origin!.startsWith('From register line #7 (meeting), asked by AAA'))
+  // a short part beside long ones is left whole
+  const short = promoteBody(lineOf(8, { text: 'Short invented text', detail: 'D'.repeat(30_000), askedBy: 'A'.repeat(30_000), sourceUrl }), null)
+  assert.ok(short.startsWith('Short invented text\n\nAcceptance: DDD'))
+  assert.ok(short.length <= 50_000 && short.length > 49_000 && short.endsWith(`Source: ${sourceUrl}`))
+})

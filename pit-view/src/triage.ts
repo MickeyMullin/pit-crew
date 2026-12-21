@@ -116,12 +116,33 @@ export const promoteBody = (line: RegisterLine, batchTitle: string | null): stri
   const origin = [`From register line #${line.number} (${line.sourceKind}${batchTitle === null || batchTitle.trim() === '' ? '' : `: ${plain(batchTitle).replace(/\s+/g, ' ').trim()}`})`]
   if (line.askedBy !== null && line.askedBy.trim() !== '') origin.push(`asked by ${plain(line.askedBy).trim()}`)
   if (line.due !== null && line.due.trim() !== '') origin.push(`due ${plain(line.due).trim()}`)
-  const parts = [plain(line.text ?? '').trim(), line.detail === null || line.detail.trim() === '' ? '' : `Acceptance: ${plain(line.detail).trim()}`, `${origin.join(', ')}.`]
-  if (line.sourceUrl !== null) parts.push(`Source: ${line.sourceUrl}`)
-  if (line.tickets.length > 0) parts.push(`Tickets: ${line.tickets.join(', ')}`)
-  if (line.prs.length > 0) parts.push(`PRs: ${line.prs.map((number) => `#${number}`).join(', ')}`)
-  const body = parts.filter((part) => part !== '').join('\n\n')
-  return body.length <= bodyMax ? body : `${body.slice(0, bodyMax - 1)}…`
+  // the parts a long body may cut, and the source link, which it never does: an intake's fields can add up to more than Dispatch takes, and the link is what leads back to where the line came from
+  const parts: { text: string, keep: boolean }[] = [
+    { text: plain(line.text ?? '').trim(), keep: false },
+    { text: line.detail === null || line.detail.trim() === '' ? '' : `Acceptance: ${plain(line.detail).trim()}`, keep: false },
+    { text: `${origin.join(', ')}.`, keep: false },
+    { text: line.sourceUrl === null ? '' : `Source: ${line.sourceUrl}`, keep: true },
+    { text: line.tickets.length > 0 ? `Tickets: ${line.tickets.join(', ')}` : '', keep: false },
+    { text: line.prs.length > 0 ? `PRs: ${line.prs.map((number) => `#${number}`).join(', ')}` : '', keep: false },
+  ].filter((part) => part.text !== '')
+  return fitBody(parts).join('\n\n')
+}
+
+// cuts the parts that may be cut, longest first, to the same length, so the body with its separators is at most bodyMax characters and every kept part is whole
+const fitBody = (parts: readonly { text: string, keep: boolean }[]): string[] => {
+  const separators = 2 * Math.max(0, parts.length - 1)
+  if (parts.reduce((sum, part) => sum + part.text.length, separators) <= bodyMax) return parts.map((part) => part.text)
+  const budget = bodyMax - separators - parts.filter((part) => part.keep).reduce((sum, part) => sum + part.text.length, 0)
+  const cuttable = parts.filter((part) => !part.keep).map((part) => part.text.length)
+  // the largest length every cuttable part can be held to and still fit
+  let low = 0
+  let high = Math.max(0, ...cuttable)
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (cuttable.reduce((sum, length) => sum + Math.min(length, mid), 0) <= budget) low = mid
+    else high = mid - 1
+  }
+  return parts.map((part) => part.keep || part.text.length <= low ? part.text : `${part.text.slice(0, Math.max(0, low - 1))}…`)
 }
 
 // the ticket key Promote offers: the line's one ticket key, when it names exactly one and no work item carries it already
@@ -306,6 +327,10 @@ export const createTriage = ({ db, intake, work, clock, log }: TriageDeps): Tria
     const into = (input as Fields).into
     if (typeof into !== 'number' || !Number.isSafeInteger(into) || into < 1) throw new IntakeError('into must be a register line number')
     if (into === number) throw new IntakeError('a line cannot be merged into itself')
+    // a promote waiting on Dispatch would link its new task to a copy the merge dismisses, and leave the older line waiting to be promoted again
+    for (const line of [number, into]) {
+      if (inFlight.has(line)) throw new IntakeError(`register line ${line} is being promoted; merge once its task is made`, 409)
+    }
     const result = transaction(db, (): MergeResult => {
       const copy = lineAt(number)
       const older = lineAt(into)
@@ -314,6 +339,9 @@ export const createTriage = ({ db, intake, work, clock, log }: TriageDeps): Tria
       if (copy.sourceKind !== older.sourceKind) throw new IntakeError(`register line ${number} is from ${copy.sourceKind} and line ${into} from ${older.sourceKind}; only lines of one source merge`, 409)
       if (copy.mergedInto !== null) throw new IntakeError(`register line ${number} was already merged into line ${copy.mergedInto}`, 409)
       if (copy.dismissedAt !== null) throw new IntakeError(`register line ${number} is dismissed; take the dismissal back before merging it`, 409)
+      // a copy on a work item keeps its link through the merge, so the older line would wait in the Inbox for a second task for the same work
+      const onItem = registerLinks().find((link) => link.ref === String(number) && link.removedAt === null)
+      if (onItem !== undefined) throw new IntakeError(`register line ${number} is on work item #${onItem.dispatchId}; only a line waiting in the Inbox merges as a renamed copy`, 409)
       if (older.mergedInto !== null) throw new IntakeError(`register line ${into} was merged into line ${older.mergedInto}; merge into that line instead`, 409)
       // the older line takes the copy's key, so the next batch that sends it updates the older line, and the copy's fields where it has them. Its own former key, and every key handed to the copy before, still name it, so a sheet that goes back to the old name, or a source that keeps sending it, updates the older line rather than making a second one
       db.prepare('UPDATE register SET ext_key = ? WHERE number = ?').run(`merged:${number}:${copy.key}`, number)

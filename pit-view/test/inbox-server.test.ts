@@ -240,3 +240,54 @@ test('a renamed copy is offered as a merge into the older line; the merge gives 
     await cleanup()
   }
 })
+
+test('a renamed copy is not merged while it or the older line is being promoted, nor once it is on a work item, so the older line never waits for a second task', async () => {
+  const world = fakeDispatch()
+  // holds each task Dispatch is asked to make until the test lets it through
+  const held: (() => void)[] = []
+  const gated: FakeDispatch = { ...world, fetch: async (url, init) => {
+    if (init.method === 'POST' && new URL(url).pathname === '/api/tasks') await new Promise<void>((resolve) => held.push(resolve))
+    return world.fetch(url, init)
+  } }
+  const { server, cleanup } = await start(gated)
+  try {
+    await cycle(server)
+    const sheet = (id: string, rows: { key: string, text: string }[]) => post(server, { source: { kind: 'sow', id }, items: rows })
+    await sheet('invented-sheet-1', [{ key: 'route-optimizer-for-dispatchers', text: 'Route optimizer for dispatchers' }])
+    await sheet('invented-sheet-2', [{ key: 'route-optimizer-for-dispatch-staff', text: 'Route optimizer for dispatch staff' }])
+    assert.equal(waiting(await inbox(server)).find((line) => line.number === 2)?.rename?.number, 1)
+
+    // the copy's promote is waiting on Dispatch: the merge is refused, either way round
+    const promoting = ask(server.port, 'POST', '/api/register/2/promote', page(server), '{}')
+    while (held.length === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+    const during = await ask(server.port, 'POST', '/api/register/2/merge', page(server), JSON.stringify({ into: 1 }))
+    assert.equal(during.status, 409, during.body)
+    assert.match(during.body, /line 2 is being promoted/)
+    held.shift()!()
+    const promoted = await promoting
+    assert.equal(promoted.status, 201, promoted.body)
+
+    // once the copy is on a work item, it does not merge, and the older line keeps waiting alone
+    const after = await ask(server.port, 'POST', '/api/register/2/merge', page(server), JSON.stringify({ into: 1 }))
+    assert.equal(after.status, 409, after.body)
+    assert.match(after.body, new RegExp(`line 2 is on work item #${body<PromoteResult>(promoted).item.id}`))
+    const lines = body<{ lines: RegisterLine[] }>(await ask(server.port, 'GET', '/api/register')).lines
+    assert.deepEqual(lines.map((line) => [line.number, line.key, line.dismissedAt, line.mergedInto]), [[1, 'route-optimizer-for-dispatchers', null, null], [2, 'route-optimizer-for-dispatch-staff', null, null]])
+
+    // the older line's promote is waiting: a third sheet's copy does not merge into it
+    await sheet('invented-sheet-3', [{ key: 'route-optimizer-for-dispatch-teams', text: 'Route optimizer for dispatch teams' }])
+    const older = ask(server.port, 'POST', '/api/register/1/promote', page(server), '{}')
+    while (held.length === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+    const intoPromoting = await ask(server.port, 'POST', '/api/register/3/merge', page(server), JSON.stringify({ into: 1 }))
+    assert.equal(intoPromoting.status, 409, intoPromoting.body)
+    assert.match(intoPromoting.body, /line 1 is being promoted/)
+    held.shift()!()
+    assert.equal((await older).status, 201)
+    // with no promote on its way, the copy merges into the older line, which keeps its one task
+    assert.equal((await ask(server.port, 'POST', '/api/register/3/merge', page(server), JSON.stringify({ into: 1 }))).status, 200)
+    assert.equal(creates(world).length, 2)
+  } finally {
+    for (const release of held) release()
+    await cleanup()
+  }
+})
