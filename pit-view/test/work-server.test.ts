@@ -174,6 +174,9 @@ test('a ready item with any link is no longer Ready: a ticket or a register line
     assert.equal(await stage(ids.keysA), 'ready')
     assert.equal(await stage(ids.keysB), 'ready')
     assert.equal((await ask(server.port, 'POST', `/api/work/${ids.keysA}/links`, page(server), JSON.stringify({ kind: 'ticket', ref: 'ORB-198' }))).status, 201)
+    // a register line must be in the register to be linked
+    assert.equal((await ask(server.port, 'POST', `/api/work/${ids.keysB}/links`, page(server), JSON.stringify({ kind: 'register', ref: 3 }))).status, 404)
+    assert.equal((await ask(server.port, 'POST', '/api/intake/batches', page(server), JSON.stringify({ schema: 'pit-view/intake@1', source: { kind: 'meeting', id: 'invented-standup' }, items: [{ key: 'invented-standup/3', number: 3, text: 'An invented line' }] }))).status, 201)
     assert.equal((await ask(server.port, 'POST', `/api/work/${ids.keysB}/links`, page(server), JSON.stringify({ kind: 'register', ref: 3 }))).status, 201)
     assert.equal(await stage(ids.keysA), 'planned')
     assert.equal(await stage(ids.keysB), 'planned')

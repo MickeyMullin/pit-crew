@@ -1,7 +1,7 @@
 // src/intake.ts
 // intake and the register (section 16 of DESIGN.md): a pit-view/intake@1 batch checked as plain data, its lines numbered for good in the work store, its ranking and ticket snapshot stored beside them, and the reads the API answers from. Nothing in a batch is run or obeyed: every string is stored as given and handed back as JSON
 import { createHash } from 'node:crypto'
-import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+import type { DatabaseSync, SQLInputValue, SQLOutputValue } from 'node:sqlite'
 import type { Clock } from './config.ts'
 
 export const intakeSchema = 'pit-view/intake@1'
@@ -72,6 +72,8 @@ export type RegisterLine = {
   dismissedAt: string | null
   dismissedWhy: string | null
   dismissedBy: string | null
+  // the line this one was merged into by the Inbox (a renamed copy of it), or null
+  mergedInto: number | null
 }
 
 export type BatchSummary = { id: number, sourceKind: string, sourceId: string, title: string | null, url: string | null, windowFrom: string | null, windowTo: string | null, receivedAt: string | null, actor: string | null, payloadSha: string, items: number, numbers: Record<string, number> }
@@ -259,7 +261,7 @@ const jsonList = <T>(value: unknown): T[] => {
   }
 }
 
-const lineOf = (row: Fields): RegisterLine => ({
+export const lineOf = (row: Fields): RegisterLine => ({
   number: Number(row.number),
   sourceKind: String(row.source_kind),
   key: String(row.ext_key),
@@ -281,9 +283,10 @@ const lineOf = (row: Fields): RegisterLine => ({
   dismissedAt: text(row.dismissed_at),
   dismissedWhy: text(row.dismissed_why),
   dismissedBy: text(row.dismissed_by),
+  mergedInto: integer(row.merged_into),
 })
 
-const transaction = <T>(db: DatabaseSync, work: () => T): T => {
+export const transaction = <T>(db: DatabaseSync, work: () => T): T => {
   db.exec('BEGIN IMMEDIATE')
   try {
     const result = work()
@@ -309,7 +312,10 @@ const assignments = (item: IntakeItem): [string, SQLInputValue][] => {
 
 export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): Intake => {
   const byNumber = db.prepare('SELECT * FROM register WHERE number = ?')
-  const byKey = db.prepare('SELECT * FROM register WHERE source_kind = ? AND ext_key = ?')
+  const ownKey = db.prepare('SELECT * FROM register WHERE source_kind = ? AND ext_key = ?')
+  const formerKey = db.prepare('SELECT register.* FROM register_keys JOIN register ON register.number = register_keys.number WHERE register_keys.source_kind = ? AND register_keys.ext_key = ?')
+  // the line a key names for its source: the line holding it, else the line it was handed to by a merge (The Inbox and promotion), so a former key never makes a second line
+  const byKey = { get: (kind: string, key: string): Record<string, SQLOutputValue> | undefined => ownKey.get(kind, key) ?? formerKey.get(kind, key) }
   const repeatOf = db.prepare('SELECT id, result FROM intake_batches WHERE source_kind = ? AND source_id = ? AND payload_sha = ?')
 
   const updateLine = (number: number, item: IntakeItem, batch: number): void => {
@@ -441,6 +447,8 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
         // a line already dismissed keeps when it was; the reason and who can be restated
         db.prepare('UPDATE register SET dismissed_at = COALESCE(dismissed_at, ?), dismissed_why = ?, dismissed_by = ? WHERE number = ?').run(new Date(clock.now()).toISOString(), why, actor, number)
       } else if (raw.dismissed === false) {
+        // a merged line handed its key to the line it was merged into, so taking it back would show a line no batch can reach
+        if (row.merged_into !== null && row.merged_into !== undefined) throw new IntakeError(`register line ${number} was merged into line ${Number(row.merged_into)}, so its dismissal cannot be taken back`, 409)
         db.prepare('UPDATE register SET dismissed_at = NULL, dismissed_why = NULL, dismissed_by = NULL WHERE number = ?').run(number)
       }
       if (status !== undefined) db.prepare('UPDATE register SET status = ? WHERE number = ?').run(status, number)

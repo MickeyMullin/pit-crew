@@ -4035,9 +4035,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return tracked(entry.pump)
   }
 
-  // a Codex or agy run in a linked worktree writes the clone's .git and the worktree's own metadata folder (section 10 of DESIGN.md, Codex in a worktree); no other run asks git anything here
-  const gitRootsOf = async (run: Pick<Session, 'runner' | 'worktree'>, config: Config): Promise<readonly string[] | undefined> => {
-    if ((run.runner !== 'codex' && run.runner !== 'agy') || run.worktree === null || config.cloneDir === undefined) return undefined
+  // a Codex or agy run in a linked worktree, or a tandem run in one whose children may include Codex or agy, writes the clone's .git and the worktree's own metadata folder (section 10 of DESIGN.md, Codex in a worktree); no other run asks git anything here
+  const gitRootsOf = async (run: Pick<Session, 'runner' | 'worktree' | 'args'>, config: Config): Promise<readonly string[] | undefined> => {
+    if ((run.runner !== 'codex' && run.runner !== 'agy' && !isTandemRun(run.args)) || run.worktree === null || config.cloneDir === undefined) return undefined
     const roots = [join(expandHome(config.cloneDir, home), '.git')]
     const answer = await git(['-C', expandHome(run.worktree, home), 'rev-parse', '--absolute-git-dir']).catch(() => null)
     const metadata = answer?.code === 0 ? answer.stdout.trim() : ''
