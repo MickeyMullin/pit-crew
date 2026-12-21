@@ -13,6 +13,7 @@ import type { PromoteResult } from '../src/triage.ts'
 import type { WorkItemDetail } from '../src/work.ts'
 import { openWorkStore } from '../src/workstore.ts'
 import { systemFs } from '../src/launcher.ts'
+import { minute } from '../src/time.ts'
 import { ask, startPlain } from './api-world.ts'
 import type { Answer } from './api-world.ts'
 import { fakeDispatch, fakeDispatchUrl, fakeProject } from './dispatch-world.ts'
@@ -232,7 +233,7 @@ test('a run the last server left running is settled from its folder once its res
     intake.importBatch(meeting, 'tester')
     await mkdir(join(dir, 'clone'))
     const config = () => ({ repo: scenario.repo, cloneDir: join(dir, 'clone'), agent: { runner: 'claude' as const, claudeModel: 'sonnet' } }) as unknown as ReturnType<Parameters<typeof createResearch>[0]['config']>
-    const deps = { db: store.db, intake, spawn: launch.deps.spawn, kill: launch.deps.kill, readOwn: systemFs.readOwn, isDir: () => true, clock: time.clock, timers: time.timers, timeZone: scenario.timeZone, home: dir, stateDir: join(dir, 'state'), env: {}, config, apiUrl: () => 'http://127.0.0.1:1', log: () => {} }
+    const deps = { db: store.db, intake, spawn: launch.deps.spawn, kill: launch.deps.kill, procs: launch.deps.procs, readOwn: systemFs.readOwn, isDir: () => true, clock: time.clock, timers: time.timers, timeZone: scenario.timeZone, home: dir, stateDir: join(dir, 'state'), env: {}, config, apiUrl: () => 'http://127.0.0.1:1', log: () => {} }
     const first = createResearch(deps)
     assert.equal(time.pending(), 0, 'with the schedule off and no run left running, no timer is armed')
     const run = await first.start('manual', 'tester')
@@ -265,6 +266,73 @@ test('a run the last server left running is settled from its folder once its res
     assert.equal(time.pending(), 1)
     await third.close()
     assert.equal(time.pending(), 0)
+    store.close()
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a run the last server left running past its hour is stopped while its pid is still its own, SIGTERM then SIGKILL, and only then settled; a pid another process now holds is never signaled', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const time = fakeTime()
+    const launch = fakeLaunch()
+    const store = openWorkStore({ stateDir: join(dir, 'state') })
+    const intake = openIntake({ db: store.db, clock: time.clock })
+    intake.importBatch(meeting, 'tester')
+    await mkdir(join(dir, 'clone'))
+    const config = () => ({ repo: scenario.repo, cloneDir: join(dir, 'clone'), agent: { runner: 'claude' as const, claudeModel: 'sonnet' } }) as unknown as ReturnType<Parameters<typeof createResearch>[0]['config']>
+    // the timer never fires on its own here, so each look is the test's
+    const deps = { db: store.db, intake, spawn: launch.deps.spawn, kill: launch.deps.kill, procs: launch.deps.procs, readOwn: systemFs.readOwn, isDir: () => true, clock: time.clock, timers: time.timers, timeZone: scenario.timeZone, home: dir, stateDir: join(dir, 'state'), env: {}, config, apiUrl: () => 'http://127.0.0.1:1', log: () => {}, tickMs: 24 * 60 * minute }
+    const startLeft = async (): Promise<{ run: ResearchRun, pid: number }> => {
+      const first = createResearch(deps)
+      const run = await first.start('manual', 'tester')
+      await first.close()
+      const child = launch.children.at(-1)!
+      assert.equal(store.db.prepare('SELECT pid_started_at FROM research_runs WHERE id = ?').get(run.id)?.pid_started_at, `start-${child.pid}`)
+      return { run, pid: child.pid }
+    }
+
+    // a runner that leaves on SIGTERM
+    const one = await startLeft()
+    const later = createResearch(deps)
+    time.advance(30 * minute)
+    await later.tick()
+    assert.equal(launch.kills.length, 0, 'inside its hour nothing is signaled')
+    time.advance(31 * minute)
+    await later.tick()
+    assert.deepEqual(launch.kills, [{ pid: -one.pid, signal: 'SIGTERM' }])
+    assert.equal(store.db.prepare('SELECT status FROM research_runs WHERE id = ?').get(one.run.id)?.status, 'running', 'the slot is held until the process is gone')
+    await later.tick()
+    const stopped = await later.settled(one.run.id)
+    assert.deepEqual([stopped.status, stopped.note?.split(':')[0]], ['failed', 'timedOut'])
+    await later.close()
+
+    // a runner that ignores SIGTERM is sent SIGKILL once the grace is over
+    launch.kills.length = 0
+    const two = await startLeft()
+    launch.ignoreTerm.add(two.pid)
+    const again = createResearch(deps)
+    time.advance(61 * minute)
+    await again.tick()
+    await again.tick()
+    assert.deepEqual(launch.kills, [{ pid: -two.pid, signal: 'SIGTERM' }])
+    time.advance(11_000)
+    await again.tick()
+    assert.deepEqual(launch.kills, [{ pid: -two.pid, signal: 'SIGTERM' }, { pid: -two.pid, signal: 'SIGKILL' }])
+    assert.equal((await again.settled(two.run.id)).status, 'failed')
+    await again.close()
+
+    // a pid another process now holds is left alone, and the run is settled at its time
+    launch.kills.length = 0
+    const three = await startLeft()
+    launch.startTimes.set(three.pid, 'another process')
+    const third = createResearch(deps)
+    time.advance(61 * minute)
+    await third.tick()
+    assert.deepEqual(launch.kills, [])
+    assert.equal((await third.settled(three.run.id)).status, 'failed')
+    await third.close()
     store.close()
   } finally {
     await cleanup()

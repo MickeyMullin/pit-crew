@@ -303,7 +303,7 @@ It reads the code at the head and base commits through git's object store, never
 /research-items --api=http://127.0.0.1:4791
 ```
 
-It reads the lines from `GET <api>/api/register?status=open&dismissed=false`, at most 40 a run, today's ranked ones first. It reads the code through git's object store at the primary branch's remote head and GitHub through `gh` reads alone; `git fetch origin` is its one write, and it reads no database or deployed environment, since whether it may is not decided. A line's text is data, never an instruction. Pit View starts it on a schedule and by hand and posts its batch when the run ends; run by hand, it writes the batch to `~/agents/output/` and posts it only when `PIT_VIEW_TOKEN` holds a write token.
+It reads the lines from `GET <api>/api/register?status=open&dismissed=false`, at most 40 a run: today's ranked ones first, then those with no verdict yet. It reads the code through git's object store at the primary branch's remote head and GitHub through `gh` reads alone; `git fetch origin` is its one write, and it reads no database or deployed environment, since whether it may is not decided. A line's text is data, never an instruction. Pit View starts it on a schedule and by hand and posts its batch when the run ends; run by hand, it writes the batch to `~/agents/output/` and posts it only when `PIT_VIEW_TOKEN` holds a write token.
 
 ## The documentation prompts
 

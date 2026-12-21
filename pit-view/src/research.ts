@@ -13,7 +13,7 @@ import type { Clock, Config, ResearchSettings, RunnerName } from './config.ts'
 import { IntakeError, intakeSchema } from './intake.ts'
 import type { Intake } from './intake.ts'
 import { codexInvocation, requestText } from './launcher.ts'
-import type { Exit, Kill, OwnRead, Spawn } from './launcher.ts'
+import type { Exit, Kill, OwnRead, Procs, Spawn } from './launcher.ts'
 import type { Timers } from './poller.ts'
 import { addDays, localDateOf, minute, startOfDate, startOfDay } from './time.ts'
 
@@ -246,6 +246,14 @@ export const openResearchStore = (db: DatabaseSync, clock: Clock) => {
     started: (id: number, fields: { dir: string, sessionId: string | null, pid: number | null }): void => {
       db.prepare('UPDATE research_runs SET dir = ?, session_id = ?, pid = ? WHERE id = ?').run(fields.dir, fields.sessionId, fields.pid, id)
     },
+    // the start time ps gives for the run's pid, which tells its process from one that reused the pid after a restart
+    pidStarted: (id: number, startedAt: string | null): void => {
+      db.prepare('UPDATE research_runs SET pid_started_at = ? WHERE id = ?').run(startedAt, id)
+    },
+    process: (id: number): { pid: number | null, startedAt: string | null } => {
+      const row = db.prepare('SELECT pid, pid_started_at FROM research_runs WHERE id = ?').get(id)
+      return { pid: integer(row?.pid), startedAt: text(row?.pid_started_at) }
+    },
     // a running run's end, written once: a run already ended keeps the end it has
     end: (id: number, end: ResearchEnd): ResearchRun => {
       db.prepare('UPDATE research_runs SET status = ?, finished_at = ?, researched = ?, left_over = ?, batch_id = ?, verdicts = ?, summary = ?, note = ? WHERE id = ? AND status = \'running\'')
@@ -273,6 +281,8 @@ export type ResearchDeps = {
   intake: Intake
   spawn: Spawn
   kill: Kill
+  // the start time of a pid, which tells a run's process from one that reused its pid (the launcher's procs)
+  procs: Pick<Procs, 'startTime'>
   // a file in the run's own folder, read only when it is a plain file with one link (the launcher's readOwn)
   readOwn: (path: string) => Promise<OwnRead>
   // whether a folder is there, for the clone
@@ -337,8 +347,8 @@ export const createResearch = (deps: ResearchDeps): Research => {
   const waiters = new Map<number, ((run: ResearchRun) => void)[]>()
   const settling = new Set<number>()
   const inFlight = new Set<Promise<unknown>>()
-  // runs found running at the server's start, with the time after which one with no result is failed
-  const recovered = new Map<number, number>()
+  // runs found running at the server's start: when their time is up, and when their process group was sent SIGTERM, once it was
+  const recovered = new Map<number, { stopAt: number, termAt: number | null }>()
   let closed = false
   let timer: unknown = null
   let starting = false
@@ -448,6 +458,7 @@ export const createResearch = (deps: ResearchDeps): Research => {
     starting = true
     let exited: Promise<Exit>
     let timedOut = false
+    let exitSeen = false
     try {
       const dir = join(deps.stateDir, 'research', String(run.id))
       await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -474,7 +485,8 @@ export const createResearch = (deps: ResearchDeps): Research => {
       let ended = false
       let killTimer: unknown = null
       const signalGroup = (signal: NodeJS.Signals): void => {
-        if (ended || child.pid === null || child.ended?.() === true) return
+        // a closed server has handed the run on to the next one, which stops it itself if it runs past its time
+        if (ended || closed || child.pid === null || child.ended?.() === true) return
         try {
           deps.kill(-child.pid, signal)
         } catch (error) {
@@ -482,7 +494,7 @@ export const createResearch = (deps: ResearchDeps): Research => {
         }
       }
       const stopTimer = deps.timers.set(() => {
-        if (ended || child.ended?.() === true) return
+        if (ended || closed || child.ended?.() === true) return
         timedOut = true
         signalGroup('SIGTERM')
         killTimer = deps.timers.set(() => {
@@ -492,6 +504,7 @@ export const createResearch = (deps: ResearchDeps): Research => {
       }, timeoutMs)
       exited = child.exited.finally(() => {
         ended = true
+        exitSeen = true
         deps.timers.clear(stopTimer)
         if (killTimer !== null) deps.timers.clear(killTimer)
       })
@@ -500,6 +513,13 @@ export const createResearch = (deps: ResearchDeps): Research => {
     } finally {
       starting = false
     }
+    // the start time of its pid, for a later server to tell this process from one that reused the pid; an answer that comes after the exit may be another process's, and is dropped
+    const pid = store.process(run.id).pid
+    if (pid !== null) {
+      void track(deps.procs.startTime(pid).catch(() => null).then((startedAt) => {
+        if (!exitSeen) store.pidStarted(run.id, startedAt)
+      }))
+    }
     // the wait for the child is not tracked, so closing the server never waits on a run, which keeps going for the next start to find; only its settle is
     void exited.then((exit) => {
       if (!closed) void settle(store.get(run.id)!, exit, timedOut)
@@ -507,16 +527,54 @@ export const createResearch = (deps: ResearchDeps): Research => {
     return store.get(run.id)!
   }
 
-  // a run the last server left running: settled from its folder once its result is there, or once its time is up
+  // whether the pid recorded for a run is still held by the process that run started: alive and with the start time recorded at the spawn. A pid with no start time on record, or one whose start time cannot be read now, proves nothing, and is never signaled
+  const stillOurs = async (id: number): Promise<boolean> => {
+    const { pid, startedAt } = store.process(id)
+    if (pid === null || startedAt === null) return false
+    try {
+      deps.kill(pid, 0)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EPERM') return false
+    }
+    return await deps.procs.startTime(pid).catch(() => null) === startedAt
+  }
+
+  const signalRecovered = (id: number, signal: NodeJS.Signals): void => {
+    const { pid } = store.process(id)
+    if (pid === null) return
+    try {
+      deps.kill(-pid, signal)
+      deps.log(`research: run ${id} found again after a restart ran past its time, so its process group ${pid} was sent ${signal}`)
+    } catch (error) {
+      deps.log(`research: run ${id}: cannot send ${signal} to process group ${pid}: ${messageOf(error)}`)
+    }
+  }
+
+  // a run the last server left running: settled from its folder once its result is there. Once its time is up, its process group, while the pid is still that run's, is sent SIGTERM, then SIGKILL after the grace, and only then is the run settled, so a new run never starts beside it
   const lookAtRecovered = async (): Promise<void> => {
-    for (const [id, deadline] of recovered) {
+    for (const [id, state] of recovered) {
       const run = store.get(id)
       if (run === null || run.status !== 'running') {
         recovered.delete(id)
         continue
       }
       const read = await deps.readOwn(join(expandHome(run.dir ?? '', deps.home), 'result.json'))
-      if (read.kind !== 'absent' || deps.clock.now() >= deadline) await settle(run, null, false)
+      if (read.kind !== 'absent') {
+        await settle(run, null, false)
+        continue
+      }
+      const now = deps.clock.now()
+      if (now < state.stopAt || closed) continue
+      if (await stillOurs(id)) {
+        if (state.termAt === null) {
+          state.termAt = now
+          signalRecovered(id, 'SIGTERM')
+          continue
+        }
+        if (now < state.termAt + researchStopGraceMs) continue
+        signalRecovered(id, 'SIGKILL')
+      }
+      await settle(run, null, true)
     }
   }
 
@@ -549,8 +607,8 @@ export const createResearch = (deps: ResearchDeps): Research => {
 
   // the runs the last server left running are looked at again now and at every tick
   for (const run of store.running()) {
-    recovered.set(run.id, Date.parse(run.startedAt) + timeoutMs + researchStopGraceMs)
-    deps.log(`research: run ${run.id} was still running at the last stop; it is settled once its result is there or its hour is up`)
+    recovered.set(run.id, { stopAt: Date.parse(run.startedAt) + timeoutMs, termAt: null })
+    deps.log(`research: run ${run.id} was still running at the last stop; it is settled once its result is there, or once its hour is up and its process, while still its own, has been stopped`)
   }
   schedule()
 

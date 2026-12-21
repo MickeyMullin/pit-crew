@@ -809,6 +809,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       intake,
       spawn: options.launch.spawn,
       kill: options.launch.kill,
+      procs: options.launch.procs,
       readOwn: options.launch.fs.readOwn,
       isDir: (path) => {
         try {

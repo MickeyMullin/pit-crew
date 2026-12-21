@@ -34,7 +34,7 @@ const laterColumns: Record<string, string[]> = {
   session_files: ['repo', 'path', 'provider', 'state', 'session_key', 'size', 'mtime', 'scan_offset', 'scanned_at', 'cwd'],
   pr_states: ['repo', 'number', 'title', 'url', 'head_ref', 'state', 'seen_at'],
   jira_reader: ['id', 'site', 'account_id', 'display_name', 'email', 'read_at', 'complete', 'count'],
-  research_runs: ['id', 'repo', 'origin', 'actor', 'runner', 'model', 'status', 'started_at', 'finished_at', 'dir', 'cwd', 'session_id', 'pid', 'lines', 'researched', 'left_over', 'batch_id', 'verdicts', 'summary', 'note'],
+  research_runs: ['id', 'repo', 'origin', 'actor', 'runner', 'model', 'status', 'started_at', 'finished_at', 'dir', 'cwd', 'session_id', 'pid', 'pid_started_at', 'lines', 'researched', 'left_over', 'batch_id', 'verdicts', 'summary', 'note'],
 }
 
 // invented rows, two per table
