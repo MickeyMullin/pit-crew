@@ -1,9 +1,14 @@
 // test/research.test.ts
-// research on register lines, the pure half (section 16 of DESIGN.md, Research on register lines): result.json read strictly, a research batch that only sets the verdict and evidence of lines on file, the schedule's once-a-day rule inside its hours, the command line on each runner, and the research setting in the config. Every line and run is invented
+// research on register lines, the pure half (section 16 of DESIGN.md, Research on register lines): result.json read strictly, a research batch that only sets the verdict and evidence of lines on file, the schedule's once-a-day rule inside its hours, the command line on each runner, the queue of lines a run takes, and the research setting in the config. Every line and run is invented
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { validateConfig } from '../src/config.ts'
-import { nextResearchAt, parseResearchResult, researchBatchProblem, researchDue, researchInvocation } from '../src/research.ts'
+import { lastResearchedOf, nextResearchAt, parseResearchResult, researchBatchProblem, researchDue, researchInvocation, researchQueue } from '../src/research.ts'
+import type { RegisterLine } from '../src/intake.ts'
+import { openIntake } from '../src/intake.ts'
+import { openWorkStore } from '../src/workstore.ts'
+import { join } from 'node:path'
+import { fakeTime, tempDir } from './helpers.ts'
 import type { ResearchRun } from '../src/research.ts'
 import { defaultConfig } from '../src/config.ts'
 
@@ -119,4 +124,43 @@ test('the research setting: enabled and hours required, runner claude or codex, 
   assert.throws(() => validateConfig({ ...base, research: { enabled: true, hours, runner: 'hermes' } }), /research\.runner must be claude or codex/)
   assert.throws(() => validateConfig({ ...base, research: { enabled: true, hours, at: '10:35' } }), /research\.at is not a known setting/)
   assert.throws(() => validateConfig({ ...base, research: { enabled: true, hours: { ...hours, from: '13:00' } } }), /research\.hours\.from must be before to/)
+})
+
+const line = (number: number): RegisterLine => ({ number, sourceKind: 'meeting', key: `invented/${number}`, text: `Invented line ${number}`, owner: null, askedBy: null, due: null, status: 'open', verdict: null, evidence: null, sourceUrl: null, group: null, detail: null, weeks: null, tickets: [], prs: [], firstBatch: 1, lastBatch: 1, dismissedAt: null, dismissedWhy: null, dismissedBy: null, mergedInto: null })
+
+test('a run takes the lines no research has reached first, ranked ones leading, then the ones researched longest ago, so every open line is reached in turn', () => {
+  const open = [1, 2, 3, 4, 5, 6].map(line)
+  const numbers = (queue: { lines: RegisterLine[] }): number[] => queue.lines.map((entry) => entry.number)
+  // nothing researched yet: today's ranked lines in rank order, then the highest numbers
+  assert.deepEqual(numbers(researchQueue(open, new Map([[2, 1], [5, 2]]), new Map())), [2, 5, 6, 4, 3, 1])
+  // three lines per run, with lines 2, 5, and 6 ranked every day: the ranking never holds the rest back
+  const ranks = new Map([[2, 1], [5, 2], [6, 3]])
+  const last = new Map<number, number>()
+  const runs: number[][] = []
+  for (let batch = 10; batch < 13; batch += 1) {
+    const queue = researchQueue(open, ranks, last, 3)
+    assert.equal(queue.left, 3)
+    runs.push(numbers(queue))
+    for (const entry of queue.lines) last.set(entry.number, batch)
+  }
+  assert.deepEqual(runs, [[2, 5, 6], [4, 3, 1], [2, 5, 6]])
+  // once researched, the line researched longest ago comes first, whatever its rank
+  assert.deepEqual(numbers(researchQueue(open, ranks, new Map([[1, 7], [2, 9], [3, 8], [4, 7], [5, 9], [6, 7]]))), [6, 4, 1, 3, 2, 5])
+})
+
+test('when a line was last researched is read from the research batches the register stored, and no other source counts', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const store = openWorkStore({ stateDir: join(dir, 'state') })
+    const intake = openIntake({ db: store.db, clock: fakeTime().clock })
+    intake.importBatch({ schema: 'pit-view/intake@1', source: { kind: 'meeting', id: 'invented-1', title: 'Invented' }, items: [1, 2, 3].map((n) => ({ key: `invented/${n}`, text: `Invented line ${n}` })) }, 'tester')
+    const research = (id: string, numbers: number[]) => intake.importBatch({ schema: 'pit-view/intake@1', source: { kind: 'research', id, title: id }, items: numbers.map((number) => ({ key: `research/${number}`, number, verdict: 'Done', evidence: 'invented' })) }, 'research-items')
+    const first = research('research-a', [1, 2]).batch
+    const second = research('research-b', [2]).batch
+    intake.importBatch({ schema: 'pit-view/intake@1', source: { kind: 'meeting', id: 'invented-2', title: 'Invented again' }, items: [{ key: 'invented/3', text: 'Invented line 3, reworded' }] }, 'tester')
+    assert.deepEqual([...lastResearchedOf(store.db).entries()].sort((a, b) => a[0] - b[0]), [[1, first], [2, second]])
+    store.close()
+  } finally {
+    await cleanup()
+  }
 })

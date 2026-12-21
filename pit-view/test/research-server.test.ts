@@ -139,7 +139,8 @@ test('a batch that would add a line or give another verdict is refused whole, a 
       [researchBatch([1, 2], (number) => number === 2 ? { verdict: 'Finished' } : {}), resultOf({ researched: 2 }), /^badBatch: items\[1\]\.verdict must be one of/],
       [{ ...researchBatch([1]), items: [{ key: 'research/new', number: 99, verdict: 'Done', evidence: 'invented' }] }, resultOf({ researched: 1 }), /^badBatch: items\[0\] names line 99, which is not on file/],
       [{ ...researchBatch([1]), items: [{ key: 'research/1', number: 1, verdict: 'Done', evidence: 'invented', text: 'rewritten' }] }, resultOf({ researched: 1 }), /^badBatch: items\[0\] has "text"/],
-      [researchBatch([1]), null, /^noResult: it ended \(exit 1\) without writing result\.json/],
+      [null, null, /^noResult: it ended \(exit 1\) without writing result\.json$/],
+      [{ ...researchBatch([1]), items: [{ key: 'research/1', number: 1, verdict: 'Finished', evidence: 'invented' }] }, null, /^noResult: it ended \(exit 1\) without writing result\.json; its batch\.json was not posted: items\[0\]\.verdict must be one of/],
       [null, resultOf(), /^badBatch: result\.json names batch\.json, which is not there/],
       [null, resultOf({ status: 'failed', batch: null, researched: 0, error: 'the API could not be read' }), /^the API could not be read$/],
     ]
@@ -158,6 +159,32 @@ test('a batch that would add a line or give another verdict is refused whole, a 
     assert.ok((await register(server)).every((line) => line.verdict === null && line.evidence === null))
     const batches = body<{ batches: { sourceKind: string }[] }>(await ask(server.port, 'GET', '/api/intake/batches')).batches
     assert.deepEqual(batches.map((batch) => batch.sourceKind), ['meeting'])
+  } finally {
+    await cleanup()
+  }
+})
+
+test('the lines a run takes come from GET /api/research/lines, the unresearched first; a run stopped before its result still has the verdicts its batch.json held posted, and those lines go to the back', async () => {
+  const { server, launch, cleanup } = await start()
+  try {
+    assert.equal((await ask(server.port, 'POST', '/api/intake/batches', page(server), JSON.stringify(meeting))).status, 201)
+    type Queue = { lines: RegisterLine[], left: number }
+    const queue = async (): Promise<number[]> => body<Queue>(await ask(server.port, 'GET', '/api/research/lines')).lines.map((line) => line.number)
+    assert.deepEqual(await queue(), [4, 3, 2, 1])
+    const answer = await ask(server.port, 'POST', '/api/research/runs', page(server))
+    const run = body<ResearchRun>(answer)
+    const child = launch.children[0]!
+    // the run finished two lines and was stopped on the third, so it wrote no result
+    await writeFile(join(child.runDir, 'batch.json'), JSON.stringify(researchBatch([3, 2])))
+    child.exit(null, 'SIGTERM')
+    const ended = await server.research!.settled(run.id)
+    assert.deepEqual([ended.status, ended.verdicts, ended.researched], ['failed', 2, 2])
+    assert.ok(ended.batch !== null)
+    assert.equal(ended.note, `noResult: it ended (signal SIGTERM) without writing result.json; the 2 verdicts its batch.json held were posted as batch ${String(ended.batch)}`)
+    const lines = await register(server)
+    assert.deepEqual(lines.filter((line) => line.verdict !== null).map((line) => [line.number, line.verdict]), [[2, verdicts[2]![0]], [3, verdicts[3]![0]]])
+    // the lines just researched go to the back
+    assert.deepEqual(await queue(), [4, 1, 3, 2])
   } finally {
     await cleanup()
   }

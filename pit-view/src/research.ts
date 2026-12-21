@@ -11,7 +11,7 @@ import type { MissingCommands } from './commands.ts'
 import { expandHome, tildePath } from './config.ts'
 import type { Clock, Config, ResearchSettings, RunnerName } from './config.ts'
 import { IntakeError, intakeSchema } from './intake.ts'
-import type { Intake } from './intake.ts'
+import type { Intake, RegisterLine } from './intake.ts'
 import { codexInvocation, requestText } from './launcher.ts'
 import type { Exit, Kill, OwnRead, Procs, Spawn } from './launcher.ts'
 import type { Timers } from './poller.ts'
@@ -33,6 +33,8 @@ export const researchStopGraceMs = 10_000
 export const researchTickMs = minute
 // the runs the view lists, newest first
 export const researchListed = 10
+// the most lines one run is handed; the command gives each about a minute and stops taking new ones 45 minutes in, well inside the run's hour
+export const researchLinesPerRun = 40
 
 export type ResearchStatus = 'running' | 'done' | 'failed'
 export type ResearchOrigin = 'auto' | 'manual'
@@ -197,6 +199,37 @@ export const researchInvocation = (spec: ResearchSpec): { command: string, args:
   })
 }
 
+// the lines one run researches, in order: first the lines no research batch has named yet, today's ranked ones in rank order and then the highest numbers; then the lines researched before, the one researched longest ago first, ties going the same way. A line researched now goes to the back, so every open line, ranked or not, is reached in turn and none is left out for good however many there are. lastResearched maps a line's number to the id of the newest research batch that named it
+export type ResearchQueue = { lines: RegisterLine[], left: number }
+export const researchQueue = (open: readonly RegisterLine[], ranks: ReadonlyMap<number, number>, lastResearched: ReadonlyMap<number, number>, limit: number = researchLinesPerRun): ResearchQueue => {
+  const ordered = [...open].sort((a, b) => {
+    const lastA = lastResearched.get(a.number) ?? 0
+    const lastB = lastResearched.get(b.number) ?? 0
+    if (lastA !== lastB) return lastA - lastB
+    const rankA = ranks.get(a.number) ?? Number.POSITIVE_INFINITY
+    const rankB = ranks.get(b.number) ?? Number.POSITIVE_INFINITY
+    if (rankA !== rankB) return rankA - rankB
+    return b.number - a.number
+  })
+  return { lines: ordered.slice(0, limit), left: Math.max(0, ordered.length - limit) }
+}
+
+// the newest research batch that named each line, read from the batches the register has stored
+export const lastResearchedOf = (db: DatabaseSync): Map<number, number> => {
+  const last = new Map<number, number>()
+  for (const row of db.prepare('SELECT id, result FROM intake_batches WHERE source_kind = \'research\' ORDER BY id').all()) {
+    let numbers: unknown = null
+    try {
+      numbers = (JSON.parse(String(row.result ?? '{}')) as { numbers?: unknown }).numbers
+    } catch {
+      continue
+    }
+    if (typeof numbers !== 'object' || numbers === null) continue
+    for (const number of Object.values(numbers)) if (Number.isSafeInteger(number)) last.set(number as number, Number(row.id))
+  }
+  return last
+}
+
 // the work store's rows
 
 const text = (value: SQLOutputValue | undefined): string | null => value === null || value === undefined ? null : String(value)
@@ -318,6 +351,8 @@ export type ResearchView = {
 
 export type Research = {
   view: () => ResearchView
+  // the open lines a run researches now, in order, and how many are left past them
+  queue: () => ResearchQueue
   // starts a run now, or throws ResearchRefused
   start: (origin: ResearchOrigin, actor: string) => Promise<ResearchRun>
   // looks at the schedule now, as its timer does; resolves once a start it made has spawned
@@ -397,13 +432,41 @@ export const createResearch = (deps: ResearchDeps): Research => {
   const failed = (note: string, result: ResearchResult | null = null): ResearchEnd =>
     ({ status: 'failed', researched: result?.researched ?? null, left: result?.left ?? null, batch: null, verdicts: null, summary: result?.summary ?? null, note })
 
+  // a run that ended with no result.json: the batch.json it rewrites after each line holds the verdicts it finished, which are posted, under the same checks, while the run still reads as failed
+  const partial = async (dir: string, why: string): Promise<ResearchEnd> => {
+    const read = await deps.readOwn(join(dir, 'batch.json'))
+    if (read.kind === 'absent') return failed(why)
+    if (read.kind === 'unsafe') return failed(`${why}; its batch.json is not a plain file of its own, so nothing was posted`)
+    let body: unknown
+    try {
+      body = JSON.parse(read.text)
+    } catch {
+      return failed(`${why}; its batch.json is not JSON, so nothing was posted`)
+    }
+    const problem = researchBatchProblem(body, onFile)
+    if (problem !== null) return failed(`${why}; its batch.json was not posted: ${problem}`)
+    try {
+      const posted = deps.intake.importBatch(body, researchActor)
+      try {
+        deps.afterImport?.()
+      } catch (error) {
+        deps.log(`research: attaching lines after batch ${posted.batch}: ${messageOf(error)}`)
+      }
+      const verdicts = (body as { items: unknown[] }).items.length
+      return { status: 'failed', researched: verdicts, left: null, batch: posted.batch, verdicts, summary: null, note: `${why}; the ${verdicts} verdict${verdicts === 1 ? '' : 's'} its batch.json held were posted as batch ${posted.batch}` }
+    } catch (error) {
+      if (error instanceof IntakeError) return failed(`${why}; its batch.json was not posted: ${error.message}`)
+      throw error
+    }
+  }
+
   // reads what the run left and posts its batch: result.json first, then batch.json when it names one. Nothing the run wrote is obeyed; the batch is checked as plain data before the intake stores it
   const settleFromFolder = async (run: ResearchRun, exit: Exit | null, timedOut: boolean): Promise<ResearchRun> => {
     const dir = expandHome(run.dir ?? '', deps.home)
     const how = exit === null ? 'it was found again after a restart' : exit.error !== null ? exit.error : exit.code === null ? `signal ${exit.signal ?? 'unknown'}` : `exit ${exit.code}`
     const read = await deps.readOwn(join(dir, 'result.json'))
     if (read.kind === 'unsafe') return end(run.id, failed('badResult: result.json is not a plain file of its own'))
-    if (read.kind === 'absent') return end(run.id, failed(timedOut ? `timedOut: it ran past ${Math.round(timeoutMs / minute)} minutes and was stopped, with no result.json` : `noResult: it ended (${how}) without writing result.json`))
+    if (read.kind === 'absent') return end(run.id, await partial(dir, timedOut ? `timedOut: it ran past ${Math.round(timeoutMs / minute)} minutes and was stopped, with no result.json` : `noResult: it ended (${how}) without writing result.json`))
     const parsed = parseResearchResult(read.text)
     if (!parsed.ok) return end(run.id, failed(`badResult: ${parsed.error}`))
     const result = parsed.value
@@ -630,6 +693,10 @@ export const createResearch = (deps: ResearchDeps): Research => {
         running: runs.find((run) => run.status === 'running') ?? null,
         runs,
       }
+    },
+    queue: () => {
+      const { lines, today } = deps.intake.register({ status: 'open', dismissed: false })
+      return researchQueue(lines, new Map((today?.items ?? []).map((item) => [item.number, item.rank])), lastResearchedOf(deps.db))
     },
     start,
     tick: () => track(tick()),
