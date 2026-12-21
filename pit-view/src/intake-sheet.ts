@@ -11,7 +11,7 @@ import { payloadShaOf } from './intake.ts'
 import { resolveRuntime } from './server.ts'
 import { SheetError, sheetBatch, slugOf } from './sheet.ts'
 
-const usage = 'usage: pnpm intake:sheet <file.csv> [--dry-run]'
+const usage = 'usage: pnpm intake:sheet <file.csv> [--plan <plan.csv>] [--dry-run]'
 
 const example = '"sheet": { "sourceId": "statement-of-work", "title": "Statement of work", "columns": { "text": "Deliverable", "group": "Track", "detail": "Acceptance Criteria", "weeks": "Week(s)", "status": "Status", "evidence": "Evidence", "refs": ["Evidence"] }, "ownGroup": "A" }'
 
@@ -46,13 +46,23 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
   read?: (path: string) => Promise<string>
   random?: (size: number) => Buffer
 }): Promise<number> => {
-  const flags = argv.filter((arg) => arg.startsWith('--'))
-  const files = argv.filter((arg) => !arg.startsWith('--'))
-  if (files.length !== 1 || flags.some((flag) => flag !== '--dry-run')) {
+  // the sheet's file, --dry-run, and --plan with the plan tab's file, as --plan <file> or --plan=<file>
+  const files: string[] = []
+  let dryRun = false
+  let planFile: string | undefined
+  let bad = false
+  for (let at = 0; at < argv.length; at += 1) {
+    const arg = argv[at] as string
+    if (arg === '--dry-run') dryRun = true
+    else if (arg === '--plan' && planFile === undefined && at + 1 < argv.length && !(argv[at + 1] as string).startsWith('--')) planFile = argv[(at += 1)]
+    else if (arg.startsWith('--plan=') && planFile === undefined && arg.length > '--plan='.length) planFile = arg.slice('--plan='.length)
+    else if (arg.startsWith('--')) bad = true
+    else files.push(arg)
+  }
+  if (files.length !== 1 || bad) {
     err(`${usage}\n`)
     return 2
   }
-  const dryRun = flags.includes('--dry-run')
   const file = files[0] as string
   let runtime: ReturnType<typeof resolveRuntime>
   try {
@@ -84,18 +94,35 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
     err(`intake-sheet: ${file} is larger than 1 MiB; download the one tab, not the whole workbook\n`)
     return 1
   }
+  if (planFile !== undefined && config.sheet.plan === undefined) {
+    err(`intake-sheet: --plan was given, but the sheet key in ${shownConfig} has no plan mapping; add one such as\n  "plan": { "columns": { "text": "Deliverable", "detail": ["Deliverable Detail", "Acceptance Criteria"] } }\n`)
+    return 2
+  }
+  let planCsv: string | undefined
+  if (planFile !== undefined) {
+    try {
+      planCsv = await read(planFile)
+    } catch (error) {
+      err(`intake-sheet: cannot read ${planFile}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}\n`)
+      return 1
+    }
+    if (planCsv.length > maxCsv) {
+      err(`intake-sheet: ${planFile} is larger than 1 MiB; download the one tab, not the whole workbook\n`)
+      return 1
+    }
+  }
   let made: ReturnType<typeof sheetBatch>
   try {
-    made = sheetBatch(csv, config.sheet)
+    made = sheetBatch(csv, config.sheet, planCsv)
   } catch (error) {
     if (!(error instanceof SheetError)) throw error
-    err(`intake-sheet: ${file}: ${error.message}\n`)
+    err(`intake-sheet: ${/plan/.test(error.message) && planFile !== undefined ? planFile : file}: ${error.message}\n`)
     return 1
   }
-  const { batch, rows, skipped } = made
+  const { batch, rows, skipped, plan } = made
   const tickets = new Set(batch.items.flatMap((item) => item.tickets ?? []))
   const withNone = batch.items.filter((item) => (item.tickets ?? []).length === 0).length
-  const summary = `${plural(batch.items.length, 'row')} read${skipped.length === 0 ? '' : `, ${plural(skipped.length, 'row')} with no text left out (row ${skipped.join(', ')} of the file)`}; ${plural(tickets.size, 'ticket key')} found${config.sheet.columns.refs === undefined ? ' (no refs column is mapped)' : `, ${plural(withNone, 'row')} naming none`}`
+  const summary = `${plural(batch.items.length, 'row')} read${skipped.length === 0 ? '' : `, ${plural(skipped.length, 'row')} with no text left out (row ${skipped.join(', ')} of the file)`}; ${plural(tickets.size, 'ticket key')} found${config.sheet.columns.refs === undefined ? ' (no refs column is mapped)' : `, ${plural(withNone, 'row')} naming none`}${plan === null ? '' : `; ${plan.matched} of ${plural(plan.deliverables, 'plan deliverable')} matched a row by name and became its detail`}`
   if (dryRun) {
     out(`${JSON.stringify(batch, null, 2)}\n`)
     err(`intake-sheet: ${summary}; nothing was sent (--dry-run)\n`)

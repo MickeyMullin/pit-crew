@@ -173,7 +173,9 @@ export type WorkSettings = { dispatchUrl: string, project: string, client?: stri
 
 // which column of the statement of work's sheet holds what (section 16 of DESIGN.md, The statement of work): text is required; refs are the columns whose free text holds ticket keys and PR numbers. sourceId names the sheet as a source, so every import of it is one source document; ownGroup is the group the Plans tab opens on
 export type SheetColumns = { text: string, group?: string, detail?: string, weeks?: string, status?: string, evidence?: string, refs?: string[] }
-export type SheetSettings = { sourceId: string, title?: string, url?: string, columns: SheetColumns, ownGroup?: string, ticketPattern?: string }
+// the sheet's plan tab (Sprint Plan in the sheet read on 2026-12-16), read beside it with --plan: which column names the deliverable, and the columns whose text becomes the detail of the sheet's row of the same name
+export type SheetPlan = { columns: { text: string, detail: string[] } }
+export type SheetSettings = { sourceId: string, title?: string, url?: string, columns: SheetColumns, plan?: SheetPlan, ownGroup?: string, ticketPattern?: string }
 
 // the confidence a decision model's answer must reach to be used, and whether the model only shadows the existing check; each absent key means its default
 export type DecisionConfig = { confidence?: number, shadow?: boolean }
@@ -420,7 +422,7 @@ const sheetColumnKeys = ['text', 'group', 'detail', 'weeks', 'status', 'evidence
 const toSheet = (value: unknown): SheetSettings => {
   const where = 'config.sheet'
   if (!isObject(value)) return fail(`${where} must be an object such as { "sourceId": "statement-of-work", "columns": { "text": "Deliverable" } }`)
-  onlyKeys(value, ['sourceId', 'title', 'url', 'columns', 'ownGroup', 'ticketPattern'], where)
+  onlyKeys(value, ['sourceId', 'title', 'url', 'columns', 'plan', 'ownGroup', 'ticketPattern'], where)
   if (!isObject(value.columns)) return fail(`${where}.columns must be an object naming the sheet's columns, with text at least`)
   const raw = value.columns
   onlyKeys(raw, sheetColumnKeys, `${where}.columns`)
@@ -433,7 +435,17 @@ const toSheet = (value: unknown): SheetSettings => {
     const refs = typeof raw.refs === 'string' ? [raw.refs] : Array.isArray(raw.refs) ? raw.refs : fail(`${where}.columns.refs must be a column name or a list of them`)
     columns.refs = refs.map((name, index) => plainSetting(name, `${where}.columns.refs[${index}]`))
   }
-  const sheet: SheetSettings = { sourceId: value.sourceId === undefined ? 'statement-of-work' : plainSetting(value.sourceId, `${where}.sourceId`), columns }
+  // the source id leads every row's key, so it is kept short enough to leave the slug its room in a 200-character key
+  const sheet: SheetSettings = { sourceId: value.sourceId === undefined ? 'statement-of-work' : plainSetting(value.sourceId, `${where}.sourceId`, 60), columns }
+  if (value.plan !== undefined) {
+    if (!isObject(value.plan)) return fail(`${where}.plan must be an object such as { "columns": { "text": "Deliverable", "detail": ["Deliverable Detail", "Acceptance Criteria"] } }`)
+    onlyKeys(value.plan, ['columns'], `${where}.plan`)
+    if (!isObject(value.plan.columns)) return fail(`${where}.plan.columns must be an object naming the plan's text and detail columns`)
+    const planColumns = value.plan.columns
+    onlyKeys(planColumns, ['text', 'detail'], `${where}.plan.columns`)
+    const detail = typeof planColumns.detail === 'string' ? [planColumns.detail] : Array.isArray(planColumns.detail) && planColumns.detail.length > 0 ? planColumns.detail : fail(`${where}.plan.columns.detail must be a column name or a list of them`)
+    sheet.plan = { columns: { text: plainSetting(planColumns.text, `${where}.plan.columns.text`), detail: detail.map((name, index) => plainSetting(name, `${where}.plan.columns.detail[${index}]`)) } }
+  }
   if (value.title !== undefined) sheet.title = plainSetting(value.title, `${where}.title`)
   if (value.url !== undefined) {
     const url = plainSetting(value.url, `${where}.url`, 2000)

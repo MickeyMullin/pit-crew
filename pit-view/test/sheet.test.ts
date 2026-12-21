@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { SheetSettings } from '../src/config.ts'
 import { parseBatch, payloadShaOf } from '../src/intake.ts'
-import { parseCsv, prsIn, SheetError, sheetBatch, slugOf, ticketsIn } from '../src/sheet.ts'
+import { parseCsv, prsIn, SheetError, sheetBatch, slugOf, ticketsIn, uniqueSlugs } from '../src/sheet.ts'
 import { sheetCsv } from './sheet-world.ts'
 
 const settings: SheetSettings = {
@@ -46,11 +46,11 @@ test('the batch carries the mapped fields of every row with text, in the sheet\'
   assert.deepEqual(skipped, [6])
   assert.deepEqual(batch.source, { kind: 'sow', id: 'invented-sow', title: 'Invented statement of work' })
   assert.deepEqual(batch.items, [
-    { key: 'invented-route-planner', text: 'Invented route planner', group: 'A', detail: 'Plans load in under a second;\nevery stop has a time window', weeks: '1', status: 'Complete', evidence: 'PLN-11 done Oct 2, PLN-12 in review (#45)', tickets: ['PLN-11', 'PLN-12'], prs: [45] },
-    { key: 'invented-depot-labels-phase-2', text: 'Invented "depot" labels, phase 2', group: 'A', detail: 'Labels print, with the yard code', weeks: '2-3', status: 'In Progress', evidence: 'PLN-21 open; see https://github.com/example/orbit/pull/46', tickets: ['PLN-21'], prs: [46] },
-    { key: 'invented-driver-handoff', text: 'Invented driver handoff', group: 'B', detail: 'Handoff note sent', weeks: '4', status: 'No ticket', evidence: 'Waiting on the vendor.\n\nNothing filed yet', tickets: [], prs: [] },
-    // the same name twice is told apart by its order
-    { key: 'invented-route-planner-2', text: 'Invented route planner', group: 'B', detail: 'The same name in the other track', weeks: '6', status: 'To Do', evidence: null, tickets: [], prs: [] },
+    { key: 'invented-sow/invented-route-planner', text: 'Invented route planner', group: 'A', detail: 'Plans load in under a second;\nevery stop has a time window', weeks: '1', status: 'Complete', evidence: 'PLN-11 done Oct 2, PLN-12 in review (#45)', tickets: ['PLN-11', 'PLN-12'], prs: [45] },
+    { key: 'invented-sow/invented-depot-labels-phase-2', text: 'Invented "depot" labels, phase 2', group: 'A', detail: 'Labels print, with the yard code', weeks: '2-3', status: 'In Progress', evidence: 'PLN-21 open; see https://github.com/example/orbit/pull/46', tickets: ['PLN-21'], prs: [46] },
+    { key: 'invented-sow/invented-driver-handoff', text: 'Invented driver handoff', group: 'B', detail: 'Handoff note sent', weeks: '4', status: 'No ticket', evidence: 'Waiting on the vendor.\n\nNothing filed yet', tickets: [], prs: [] },
+    // the same name twice is told apart by its order; every key leads with the sheet's source id, so two sheets never share a line
+    { key: 'invented-sow/invented-route-planner-2', text: 'Invented route planner', group: 'B', detail: 'The same name in the other track', weeks: '6', status: 'To Do', evidence: null, tickets: [], prs: [] },
   ])
   // what the intake would store: the batch passes its own check
   assert.equal(parseBatch(JSON.parse(JSON.stringify(batch))).items.length, 4)
@@ -62,8 +62,50 @@ test('the batch carries the mapped fields of every row with text, in the sheet\'
 
 test('only the mapped columns are sent, a header is matched trimmed and in any case, and a column the header lacks or holds twice is named', () => {
   const minimal = sheetBatch('  deliverable \nOnly text\n', { sourceId: 'invented', columns: { text: 'Deliverable' } })
-  assert.deepEqual(minimal.batch, { schema: 'pit-view/intake@1', source: { kind: 'sow', id: 'invented' }, items: [{ key: 'only-text', text: 'Only text' }] })
+  assert.deepEqual(minimal.batch, { schema: 'pit-view/intake@1', source: { kind: 'sow', id: 'invented' }, items: [{ key: 'invented/only-text', text: 'Only text' }] })
   assert.throws(() => sheetBatch(sheetCsv, { ...settings, columns: { ...settings.columns, weeks: 'Weeks' } }), (error: unknown) => error instanceof SheetError && error.message.startsWith('sheet.columns.weeks names the column "Weeks", which the header does not have; it has "Deliverable", "Track", "Source", "Week(s)"'))
   assert.throws(() => sheetBatch('Deliverable,deliverable\nx,y\n', { sourceId: 'invented', columns: { text: 'Deliverable' } }), /which the header has more than once/)
   assert.throws(() => sheetBatch('\n,\n', settings), /no header row/)
+})
+
+test('every key is unique: a second row of one name takes the next suffix that is no other row\'s own slug, wherever that row stands', () => {
+  assert.deepEqual(uniqueSlugs(['Foo', 'Foo', 'Foo 2']), ['foo', 'foo-3', 'foo-2'])
+  assert.deepEqual(uniqueSlugs(['Foo 2', 'Foo', 'Foo', 'Foo']), ['foo-2', 'foo', 'foo-3', 'foo-4'])
+  assert.deepEqual(uniqueSlugs(['Foo', 'foo!', 'Foo-2', 'Foo 3', 'FOO']), ['foo', 'foo-4', 'foo-2', 'foo-3', 'foo-5'])
+  // the batch itself passes the intake's check for repeated keys
+  const { batch } = sheetBatch('Deliverable\nFoo\nFoo\nFoo 2\n', { sourceId: 'invented', columns: { text: 'Deliverable' } })
+  assert.deepEqual(batch.items.map((item) => item.key), ['invented/foo', 'invented/foo-3', 'invented/foo-2'])
+  assert.equal(parseBatch(JSON.parse(JSON.stringify(batch))).items.length, 3)
+})
+
+// the plan tab as a spreadsheet downloads it: a deliverable over two weeks, one written with other punctuation, one with no detail, and detail across lines
+const planCsv = [
+  'Week,Track,Deliverable,Deliverable Detail,Acceptance Criteria',
+  '1,A,Invented route planner,"• Load the stops',
+  '• Order them by window","• Plans load in under a second"',
+  '2,A,invented route PLANNER,• Tune the order,',
+  '2,A,Invented depot labels (phase 2),• Print labels,• Labels scan',
+  '3,B,Invented driver handoff,,',
+].join('\r\n') + '\r\n'
+
+test('the plan tab\'s detail and full acceptance text become the detail of the sheet\'s rows of the same name, its weeks in order; a name that does not match leaves the row\'s own detail', () => {
+  const plan = { columns: { text: 'Deliverable', detail: ['Deliverable Detail', 'Acceptance Criteria'] } }
+  const { batch, plan: counts } = sheetBatch(sheetCsv, { ...settings, plan }, planCsv)
+  const detail = new Map(batch.items.map((item) => [item.key, item.detail]))
+  // both rows named Invented route planner take it, the second track's included
+  const planned = 'Deliverable Detail\n• Load the stops\n• Order them by window\n\nAcceptance Criteria\n• Plans load in under a second\n\nDeliverable Detail\n• Tune the order'
+  assert.equal(detail.get('invented-sow/invented-route-planner'), planned)
+  assert.equal(detail.get('invented-sow/invented-route-planner-2'), planned)
+  // a name written with other punctuation or case is the same name: both slugs are invented-depot-labels-phase-2
+  assert.equal(detail.get('invented-sow/invented-depot-labels-phase-2'), 'Deliverable Detail\n• Print labels\n\nAcceptance Criteria\n• Labels scan')
+  // a plan row with no text in its detail columns gives nothing, so the row keeps its own
+  assert.equal(detail.get('invented-sow/invented-driver-handoff'), 'Handoff note sent')
+  assert.deepEqual(counts, { deliverables: 2, matched: 2 })
+  // one detail column is taken as it is, with no heading
+  const single = sheetBatch(sheetCsv, { ...settings, plan: { columns: { text: 'Deliverable', detail: ['Acceptance Criteria'] } } }, planCsv)
+  assert.equal(single.batch.items[1]?.detail, '• Labels scan')
+  // the same files make the same batch
+  assert.equal(payloadShaOf(sheetBatch(sheetCsv, { ...settings, plan }, planCsv).batch), payloadShaOf(batch))
+  assert.throws(() => sheetBatch(sheetCsv, { ...settings, plan: { columns: { text: 'Name', detail: ['Acceptance Criteria'] } } }, planCsv), (error: unknown) => error instanceof SheetError && error.message.startsWith('sheet.plan.columns.text names the column "Name", which the header of the plan file does not have'))
+  assert.throws(() => sheetBatch(sheetCsv, settings, planCsv), /has no plan mapping/)
 })

@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import type { SheetSettings } from '../src/config.ts'
 import type { RegisterLine } from '../src/intake.ts'
 import { intakeSheet } from '../src/intake-sheet.ts'
+import { sheetBatch } from '../src/sheet.ts'
 import type { SheetPost } from '../src/intake-sheet.ts'
 import type { PlansAnswer } from '../src/plans.ts'
 import { hashToken } from '../src/tokens.ts'
@@ -69,10 +70,10 @@ test('a sheet posted by pnpm intake:sheet carries the mapped fields and the keys
     // the mapped fields, the cell across lines kept whole, and the keys pulled from the Evidence column
     const lines = body<{ lines: RegisterLine[] }>(await ask(server.port, 'GET', '/api/register?source=sow')).lines
     assert.deepEqual(lines.map((line) => [line.number, line.key, line.text, line.group, line.weeks, line.tickets, line.prs]), [
-      [1, 'invented-route-planner', 'Invented route planner', 'A', '1', ['PLN-11', 'PLN-12'], [45]],
-      [2, 'invented-depot-labels-phase-2', 'Invented "depot" labels, phase 2', 'A', '2-3', ['PLN-21'], [46]],
-      [3, 'invented-driver-handoff', 'Invented driver handoff', 'B', '4', [], []],
-      [4, 'invented-route-planner-2', 'Invented route planner', 'B', '6', [], []],
+      [1, 'invented-sow/invented-route-planner', 'Invented route planner', 'A', '1', ['PLN-11', 'PLN-12'], [45]],
+      [2, 'invented-sow/invented-depot-labels-phase-2', 'Invented "depot" labels, phase 2', 'A', '2-3', ['PLN-21'], [46]],
+      [3, 'invented-sow/invented-driver-handoff', 'Invented driver handoff', 'B', '4', [], []],
+      [4, 'invented-sow/invented-route-planner-2', 'Invented route planner', 'B', '6', [], []],
     ])
     assert.equal(lines[0]?.detail, 'Plans load in under a second;\nevery stop has a time window')
     assert.deepEqual([lines[2]?.status, lines[2]?.evidence], ['No ticket', 'Waiting on the vendor.\n\nNothing filed yet'])
@@ -165,6 +166,30 @@ test('a renamed row arrives as a new line and the old one is listed as no longer
       [3, 'Invented driver handoff note', true],
       [4, 'Invented route planner', true],
     ])
+  } finally {
+    await cleanup()
+  }
+})
+
+test('two sheets that name the same deliverable are two documents: the second never updates or takes over the first\'s line', async () => {
+  const { server, home, cleanup } = await startPlain({ config: { sheet }, files: { 'tokens.json': tokensFile } })
+  try {
+    const file = join(home, 'invented-sow.csv')
+    await writeFile(file, sheetCsv)
+    assert.equal((await run(home, { PIT_VIEW_PORT: String(server.port), PIT_VIEW_TOKEN: writeToken }, [file])).code, 0)
+    const other = sheetBatch('Deliverable,Track,Status\nInvented route planner,C,Blocked by the vendor\n', { sourceId: 'invented-other-sow', title: 'Invented second sheet', columns: { text: 'Deliverable', group: 'Track', status: 'Status' } }).batch
+    const posted = await ask(server.port, 'POST', '/api/intake/batches', { Authorization: `Bearer ${writeToken}` }, JSON.stringify(other))
+    assert.equal(posted.status, 201, posted.body)
+    assert.deepEqual(body<{ added: number[], updated: number[] }>(posted).added, [5])
+    assert.deepEqual(body<{ updated: number[] }>(posted).updated, [])
+    const lines = body<{ lines: RegisterLine[] }>(await ask(server.port, 'GET', '/api/register?source=sow')).lines
+    assert.deepEqual(lines.filter((line) => line.text === 'Invented route planner').map((line) => [line.number, line.key, line.group, line.status]), [
+      [1, 'invented-sow/invented-route-planner', 'A', 'Complete'],
+      [4, 'invented-sow/invented-route-planner-2', 'B', 'To Do'],
+      [5, 'invented-other-sow/invented-route-planner', 'C', 'Blocked by the vendor'],
+    ])
+    const docs = body<PlansAnswer>(await ask(server.port, 'GET', '/api/plans')).documents
+    assert.deepEqual(docs.map((doc) => [doc.sourceId, doc.rows.map((row) => row.number)]), [['invented-other-sow', [5]], ['invented-sow', [1, 2, 3, 4]]])
   } finally {
     await cleanup()
   }

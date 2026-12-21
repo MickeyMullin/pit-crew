@@ -36,8 +36,10 @@ const noPost: SheetPost = () => Promise.reject(new Error('no request was expecte
 test('bad usage and a config with no sheet key exit 2 and send nothing', async () => {
   const { home, file, cleanup } = await homeWith({})
   try {
-    assert.deepEqual(await run(home, [], {}, noPost), { code: 2, out: '', err: 'usage: pnpm intake:sheet <file.csv> [--dry-run]\n' })
+    assert.deepEqual(await run(home, [], {}, noPost), { code: 2, out: '', err: 'usage: pnpm intake:sheet <file.csv> [--plan <plan.csv>] [--dry-run]\n' })
     assert.equal((await run(home, [file, '--force'], {}, noPost)).code, 2)
+    assert.equal((await run(home, [file, '--plan'], {}, noPost)).code, 2)
+    assert.equal((await run(home, [file, '--plan', '--dry-run'], {}, noPost)).code, 2)
     const missing = await run(home, [file], {}, noPost)
     assert.equal(missing.code, 2)
     assert.match(missing.err, /^intake-sheet: ~\/\.config\/pit-view-dev\/config\.json has no sheet key, which says which column holds what; add one such as\n {2}"sheet": \{ "sourceId"/)
@@ -54,7 +56,7 @@ test('--dry-run prints the batch and what was found, and sends nothing; a column
     assert.equal(dry.code, 0, dry.err)
     const batch = JSON.parse(dry.out) as { source: unknown, items: { key: string, tickets: string[], prs: number[] }[] }
     assert.deepEqual(batch.source, { kind: 'sow', id: 'invented-sow' })
-    assert.deepEqual(batch.items.map((item) => [item.key, item.tickets, item.prs]), [['invented-route-planner', ['PLN-11', 'PLN-12'], [45]], ['invented-depot-labels-phase-2', ['PLN-21'], [46]], ['invented-driver-handoff', [], []], ['invented-route-planner-2', [], []]])
+    assert.deepEqual(batch.items.map((item) => [item.key, item.tickets, item.prs]), [['invented-sow/invented-route-planner', ['PLN-11', 'PLN-12'], [45]], ['invented-sow/invented-depot-labels-phase-2', ['PLN-21'], [46]], ['invented-sow/invented-driver-handoff', [], []], ['invented-sow/invented-route-planner-2', [], []]])
     assert.equal(dry.err, 'intake-sheet: 4 rows read, 1 row with no text left out (row 6 of the file); 3 ticket keys found, 2 rows naming none; nothing was sent (--dry-run)\n')
     await writeFile(file, 'Name,Track\nx,A\n')
     const lacking = await run(home, [file], { PIT_VIEW_TOKEN: 'pv_invented' }, noPost)
@@ -108,4 +110,42 @@ test('a Settings save carries the sheet key over, since the page does not edit i
   assert.deepEqual(back.sheet, saved.sheet)
   const plain: Config = validateConfig({ ...defaultConfig(), repo: 'octo-example/orbit', viewer: 'vera-quill' })
   assert.equal('sheet' in toConfig(toForm(plain, () => `id-${count++}`), plain), false)
+})
+
+test('--plan reads the plan tab beside the sheet: its detail goes to the rows of the same name, and a plan with no mapping, or one the file cannot meet, is refused', async () => {
+  const { home, file, cleanup } = await homeWith({ sheet: { ...sheet, plan: { columns: { text: 'Deliverable', detail: 'Acceptance Criteria' } } } })
+  try {
+    const planFile = join(home, 'invented-plan.csv')
+    await writeFile(planFile, 'Week,Deliverable,Acceptance Criteria\n1,Invented route planner,"Plans load fast;\nevery stop timed"\n2,Invented unmatched work,Something else\n')
+    for (const argv of [[file, '--plan', planFile, '--dry-run'], [`--plan=${planFile}`, file, '--dry-run']]) {
+      const dry = await run(home, argv, {}, noPost)
+      assert.equal(dry.code, 0, dry.err)
+      const items = (JSON.parse(dry.out) as { items: { key: string, detail?: string | null }[] }).items
+      assert.deepEqual(items.map((item) => [item.key, item.detail]), [['invented-sow/invented-route-planner', 'Plans load fast;\nevery stop timed'], ['invented-sow/invented-depot-labels-phase-2', undefined], ['invented-sow/invented-driver-handoff', undefined], ['invented-sow/invented-route-planner-2', 'Plans load fast;\nevery stop timed']])
+      assert.match(dry.err, /; 1 of 2 plan deliverables matched a row by name and became its detail; nothing was sent \(--dry-run\)\n$/)
+    }
+    await writeFile(planFile, 'Week,Name\n1,x\n')
+    const lacking = await run(home, [file, '--plan', planFile, '--dry-run'], {}, noPost)
+    assert.equal(lacking.code, 1)
+    assert.match(lacking.err, /invented-plan\.csv: sheet\.plan\.columns\.text names the column "Deliverable", which the header of the plan file does not have/)
+    assert.equal((await run(home, [file, '--plan', join(home, 'absent.csv'), '--dry-run'], {}, noPost)).code, 1)
+  } finally {
+    await cleanup()
+  }
+  const unmapped = await homeWith({ sheet })
+  try {
+    const refused = await run(unmapped.home, [unmapped.file, '--plan', unmapped.file, '--dry-run'], {}, noPost)
+    assert.equal(refused.code, 2)
+    assert.match(refused.err, /--plan was given, but the sheet key in ~\/\.config\/pit-view-dev\/config\.json has no plan mapping/)
+  } finally {
+    await unmapped.cleanup()
+  }
+})
+
+test('the sheet\'s plan mapping is checked on a read, and the source id is kept short enough for the keys it leads', () => {
+  const base = { ...defaultConfig(), repo: 'octo-example/orbit', viewer: 'vera-quill' }
+  assert.deepEqual(validateConfig({ ...base, sheet: { columns: { text: 'Deliverable' }, plan: { columns: { text: 'Deliverable', detail: 'Acceptance Criteria' } } } }).sheet?.plan, { columns: { text: 'Deliverable', detail: ['Acceptance Criteria'] } })
+  assert.throws(() => validateConfig({ ...base, sheet: { columns: { text: 'Deliverable' }, plan: { columns: { text: 'Deliverable', detail: [] } } } }), /config\.sheet\.plan\.columns\.detail must be a column name or a list of them/)
+  assert.throws(() => validateConfig({ ...base, sheet: { columns: { text: 'Deliverable' }, plan: { columns: { text: 'Deliverable', detail: 'x', notes: 'y' } } } }), /config\.sheet\.plan\.columns\.notes is not a known setting/)
+  assert.throws(() => validateConfig({ ...base, sheet: { sourceId: 's'.repeat(61), columns: { text: 'Deliverable' } } }), /config\.sheet\.sourceId must be at most 60 characters/)
 })

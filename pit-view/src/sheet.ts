@@ -1,7 +1,7 @@
 // src/sheet.ts
 // the statement of work as a sheet (section 16 of DESIGN.md, The statement of work): a CSV reader that takes quoted cells across lines, and the sow batch made from one tab of the owner's sheet through the column mapping in config.json (the sheet key). Pure: the CSV text and the mapping are arguments, and the batch made is the same for the same sheet, so posting an unchanged sheet again is a repeat that changes nothing
 import { createHash } from 'node:crypto'
-import type { SheetSettings } from './config.ts'
+import type { SheetPlan, SheetSettings } from './config.ts'
 import { intakeSchema } from './intake.ts'
 
 // a CSV that cannot be read: the message names the line where the problem starts
@@ -131,65 +131,110 @@ export type SheetBatch = {
   items: SheetItem[]
 }
 
-// what was made, beside the batch: how many rows were read, and the rows left out for having no text
-export type SheetRead = { batch: SheetBatch, rows: number, skipped: number[] }
+// what was made, beside the batch: how many rows were read, the rows left out for having no text, and, with a plan tab, how many deliverables with text it names and how many of them matched a row of the sheet by name
+export type SheetRead = { batch: SheetBatch, rows: number, skipped: number[], plan: { deliverables: number, matched: number } | null }
 
 const mapped = ['text', 'group', 'detail', 'weeks', 'status', 'evidence'] as const
 
-// the sow batch from a sheet's CSV: the first row that is not empty is the header, every later row with text in the text column is an item, in the sheet's order, and a row with no text is left out and named by its line. The batch carries no date or time, so the same sheet always makes the same batch
-export const sheetBatch = (csv: string, settings: SheetSettings): SheetRead => {
+// a CSV's rows below its header: the header is the first row that is not empty, each later row that is not empty is kept with its row in the file as the spreadsheet numbers it, and a column is found by its name, trimmed and in any case; where names the mapping in a refusal
+type Table = { column: (name: string, field: string) => number, rows: { at: number, cells: string[] }[] }
+
+const readTable = (csv: string, where: string, what: string): Table => {
   const rows = parseCsv(csv)
   const blank = (row: readonly string[]): boolean => row.every((cell) => cell.trim() === '')
   const headerAt = rows.findIndex((row) => !blank(row))
-  if (headerAt < 0) throw new SheetError('the file has no header row')
-  const header = (rows[headerAt] as string[]).map(headerKey)
-  const columnOf = (name: string, field: string): number => {
+  if (headerAt < 0) throw new SheetError(`${what} has no header row`)
+  const names = rows[headerAt] as string[]
+  const header = names.map(headerKey)
+  const column = (name: string, field: string): number => {
     const wanted = headerKey(name)
     const at = header.indexOf(wanted)
-    if (at < 0) throw new SheetError(`sheet.columns.${field} names the column ${JSON.stringify(name)}, which the header does not have; it has ${(rows[headerAt] as string[]).filter((cell) => cell.trim() !== '').map((cell) => JSON.stringify(cell.trim())).join(', ')}`)
-    if (header.indexOf(wanted, at + 1) >= 0) throw new SheetError(`sheet.columns.${field} names the column ${JSON.stringify(name)}, which the header has more than once`)
+    if (at < 0) throw new SheetError(`${where}.${field} names the column ${JSON.stringify(name)}, which the header${what === 'the file' ? '' : ` of ${what}`} does not have; it has ${names.filter((cell) => cell.trim() !== '').map((cell) => JSON.stringify(cell.trim())).join(', ')}`)
+    if (header.indexOf(wanted, at + 1) >= 0) throw new SheetError(`${where}.${field} names the column ${JSON.stringify(name)}, which the header${what === 'the file' ? '' : ` of ${what}`} has more than once`)
     return at
   }
+  return { column, rows: rows.flatMap((cells, index) => index <= headerAt || blank(cells) ? [] : [{ at: index + 1, cells }]) }
+}
+
+// each row's key within its sheet, unique: a row keeps the slug of its text when no earlier row holds it, and a second row of the same text takes the next -2, -3, and so on that no row's own slug is, so a row named Foo 2 keeps foo-2 beside two rows named Foo
+export const uniqueSlugs = (texts: readonly string[]): string[] => {
+  const slugs = texts.map(slugOf)
+  const own = new Set(slugs)
+  const taken = new Set<string>()
+  return slugs.map((slug) => {
+    let key = slug
+    // a generated key is never another row's own slug, so that row keeps it whatever its place
+    for (let n = 2; taken.has(key) || (key !== slug && own.has(key)); n += 1) key = `${slug}-${n}`
+    taken.add(key)
+    return key
+  })
+}
+
+// the plan tab's text for each deliverable it names, by the slug of the name: its mapped columns' cells, each under its column's name when there are several, a deliverable's rows in the tab's order, all as one text
+const planDetails = (csv: string, plan: SheetPlan): Map<string, string> => {
+  const table = readTable(csv, 'sheet.plan.columns', 'the plan file')
+  const textAt = table.column(plan.columns.text, 'text')
+  const detailAt = plan.columns.detail.map((name) => ({ name: name.trim(), at: table.column(name, 'detail') }))
+  const details = new Map<string, string[]>()
+  for (const row of table.rows) {
+    const text = cellText(row.cells[textAt])
+    if (text === null) continue
+    const parts = detailAt.flatMap(({ name, at }) => {
+      const cell = cellText(row.cells[at])
+      return cell === null ? [] : [detailAt.length > 1 ? `${name}\n${cell}` : cell]
+    })
+    if (parts.length === 0) continue
+    const slug = slugOf(text)
+    details.set(slug, [...details.get(slug) ?? [], parts.join('\n\n')])
+  }
+  return new Map([...details].map(([slug, texts]) => [slug, texts.join('\n\n')]))
+}
+
+// the sow batch from a sheet's CSV: every row with text in the text column is an item, in the sheet's order, and a row with no text is left out and named by its row. Each key is the sheet's source id, a slash, and the row's unique slug, so two sheets never share a line. With the plan tab's CSV, a row whose name a plan row has, as slugs, takes the plan's text as its detail. The batch carries no date or time, so the same files always make the same batch
+export const sheetBatch = (csv: string, settings: SheetSettings, planCsv?: string): SheetRead => {
+  const table = readTable(csv, 'sheet.columns', 'the file')
   const { columns } = settings
   const at = new Map<typeof mapped[number], number>()
   for (const field of mapped) {
     const name = columns[field]
-    if (name !== undefined) at.set(field, columnOf(name, field))
+    if (name !== undefined) at.set(field, table.column(name, field))
   }
-  const refs = (columns.refs ?? []).map((name) => columnOf(name, 'refs'))
+  const refs = (columns.refs ?? []).map((name) => table.column(name, 'refs'))
+  if (planCsv !== undefined && settings.plan === undefined) throw new SheetError('a plan file was given, but config.json\'s sheet key has no plan mapping (sheet.plan.columns)')
+  const plan = planCsv === undefined || settings.plan === undefined ? null : planDetails(planCsv, settings.plan)
   const textAt = at.get('text') as number
-  const items: SheetItem[] = []
   const skipped: number[] = []
-  const used = new Map<string, number>()
-  let read = 0
-  rows.slice(headerAt + 1).forEach((row, index) => {
-    if (blank(row)) return
-    read += 1
-    const text = cellText(row[textAt])
+  const kept = table.rows.flatMap((row) => {
+    const text = cellText(row.cells[textAt])
     if (text === null) {
-      // the row's place in the sheet, counting the header as row 1 of the rows that are not empty
-      skipped.push(headerAt + index + 2)
-      return
+      skipped.push(row.at)
+      return []
     }
-    // two rows of the same text are told apart by their order: the second is -2, the third -3
-    const slug = slugOf(text)
-    const seen = (used.get(slug) ?? 0) + 1
-    used.set(slug, seen)
-    const item: SheetItem = { key: seen === 1 ? slug : `${slug}-${seen}`, text }
+    return [{ row: row.cells, text }]
+  })
+  const slugs = uniqueSlugs(kept.map(({ text }) => text))
+  const matched = new Set<string>()
+  const items = kept.map(({ row, text }, index): SheetItem => {
+    const item: SheetItem = { key: `${settings.sourceId}/${slugs[index] as string}`, text }
     for (const field of mapped) {
       if (field === 'text') continue
       const column = at.get(field)
       if (column !== undefined) item[field] = cellText(row[column])
+    }
+    const planned = plan?.get(slugOf(text))
+    if (planned !== undefined) {
+      item.detail = planned
+      matched.add(slugOf(text))
     }
     if (refs.length > 0) {
       const free = refs.map((column) => row[column] ?? '').join('\n')
       item.tickets = ticketsIn(free, settings.ticketPattern)
       item.prs = prsIn(free)
     }
-    items.push(item)
+    return item
   })
   const source: SheetBatch['source'] = { kind: 'sow', id: settings.sourceId }
   if (settings.title !== undefined) source.title = settings.title
   if (settings.url !== undefined) source.url = settings.url
-  return { batch: { schema: intakeSchema, source, items }, rows: read, skipped }
+  return { batch: { schema: intakeSchema, source, items }, rows: table.rows.length, skipped, plan: plan === null ? null : { deliverables: plan.size, matched: matched.size } }
 }
