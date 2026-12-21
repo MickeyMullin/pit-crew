@@ -145,12 +145,15 @@ test('the intake, decision log, usage, session, work-item, handoff, and Inbox mi
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM decisions').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM session_files').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM pr_states').get()?.n)), 0)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM jira_reader').get()?.n)), 0)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM register_keys').get()?.n)), 0)
   for (const [table, columns] of Object.entries(addedColumns)) {
     for (const row of raw(path, (db) => db.prepare(`SELECT ${columns.join(', ')} FROM ${table}`).all())) assert.ok(Object.values(row).every((value) => value === null), table)
   }
   assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(usage_readings)').all().map((column) => String(column.name))), laterColumns.usage_readings)
   assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(session_files)').all().map((column) => String(column.name))), laterColumns.session_files)
   assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(pr_states)').all().map((column) => String(column.name))), laterColumns.pr_states)
+  assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(jira_reader)').all().map((column) => String(column.name))), laterColumns.jira_reader)
 }))
 
 test('the planned unique constraints refuse a second row', () => withDir((dir) => {
@@ -402,24 +405,39 @@ test('another database with tables and no version, such as a cache, is refused a
   assert.deepEqual(workFiles(dir), before)
 }))
 
-test('version 9 accepts both version-8 schemas and keeps merged lines', () => withDir((dir) => {
-  seed(dir)
-  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 7) }).close()
-  const path = workStoreFile(dir)
-  raw(path, (db) => db.exec("UPDATE register SET merged_into = 1 WHERE number = (SELECT MIN(number) FROM register)"))
-  const store = openWorkStore({ stateDir: dir })
-  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 9)
-  assert.deepEqual(store.db.prepare('PRAGMA table_info(register_keys)').all().map((column) => String(column.name)), ['source_kind', 'ext_key', 'number', 'created_at'])
-  store.close()
-  assert.equal(userVersion(`${path}.pre-v8.bak`), 8)
+// the version 8 shapes a store can be found in: master's, with the Jira reader's table, and the two that builds of the Inbox made before it reached master
+const version8Shapes: Record<string, string> = {
+  'the Jira reader': 'CREATE TABLE jira_reader (id INTEGER PRIMARY KEY, site TEXT NOT NULL, account_id TEXT, display_name TEXT, email TEXT, read_at TEXT NOT NULL, complete INTEGER NOT NULL, count INTEGER NOT NULL)',
+  'an Inbox build with merged_into': 'ALTER TABLE register ADD COLUMN merged_into INTEGER',
+  'an Inbox build with merged_into and register_keys': 'ALTER TABLE register ADD COLUMN merged_into INTEGER; CREATE TABLE register_keys (source_kind TEXT NOT NULL, ext_key TEXT NOT NULL, number INTEGER NOT NULL, created_at TEXT, PRIMARY KEY (source_kind, ext_key)); CREATE INDEX register_keys_number ON register_keys (number)',
+}
 
-  const legacyDir = join(dir, 'legacy')
-  seed(legacyDir)
-  openWorkStore({ stateDir: legacyDir, migrations: migrationList.slice(0, 7) }).close()
-  const legacyPath = workStoreFile(legacyDir)
-  raw(legacyPath, (db) => db.exec("CREATE TABLE register_keys (source_kind TEXT NOT NULL, ext_key TEXT NOT NULL, number INTEGER NOT NULL, created_at TEXT, PRIMARY KEY (source_kind, ext_key)); CREATE INDEX register_keys_number ON register_keys (number); PRAGMA user_version = 8"))
-  const legacy = openWorkStore({ stateDir: legacyDir })
-  assert.equal(legacy.db.prepare('PRAGMA user_version').get()?.user_version, 9)
-  assert.deepEqual(legacy.db.prepare('PRAGMA table_info(register_keys)').all().map((column) => String(column.name)), ['source_kind', 'ext_key', 'number', 'created_at'])
-  legacy.close()
-}))
+for (const [name, sql] of Object.entries(version8Shapes)) {
+  test(`a version 8 store made by ${name} moves to version 9 with every planned table and column, keeps its rows, and opens the intake`, () => withDir((dir) => {
+    seed(dir)
+    openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 6) }).close()
+    const path = workStoreFile(dir)
+    raw(path, (db) => {
+      db.exec(`${sql}; PRAGMA user_version = 8`)
+      db.exec('INSERT INTO register (source_kind, ext_key, text, first_batch, last_batch) VALUES (\'meeting\', \'invented-a\', \'Invented line\', 1, 1)')
+      const tables = new Set(db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\'').all().map((row) => String(row.name)))
+      if (tables.has('jira_reader')) db.exec(`INSERT INTO jira_reader VALUES (1, 'https://invented.example', 'acct', 'Invented Person', NULL, '${at}', 1, 2)`)
+      if (tables.has('register_keys')) db.exec(`INSERT INTO register_keys VALUES ('meeting', 'invented-old', 1, '${at}')`)
+      if (sql.includes('merged_into')) db.exec('UPDATE register SET merged_into = 1')
+    })
+    const before = raw(path, (db) => JSON.stringify(['register', 'jira_reader', 'register_keys'].map((table) => db.prepare('SELECT name FROM sqlite_master WHERE name = ?').get(table) === undefined ? [] : db.prepare(`SELECT * FROM ${table}`).all())))
+    const store = openWorkStore({ stateDir: dir })
+    assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 9)
+    const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
+    assert.deepEqual(names, Object.keys(currentColumns).sort())
+    for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
+    assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'register_keys_number\'').get())
+    const after = JSON.parse(JSON.stringify(['register', 'jira_reader', 'register_keys'].map((table) => store.db.prepare(`SELECT * FROM ${table}`).all()))) as Record<string, unknown>[][]
+    // rows that were there read the same, with merged_into empty where the column is new
+    const expected = (JSON.parse(before) as Record<string, unknown>[][]).map((rows, index) => index === 0 ? rows.map((row) => ({ ...row, merged_into: row.merged_into ?? null })) : rows)
+    assert.deepEqual(after, expected)
+    openIntake({ db: store.db, clock })
+    store.close()
+    assert.equal(userVersion(`${path}.pre-v8.bak`), 8)
+  }))
+}
