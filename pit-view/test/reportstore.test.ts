@@ -771,12 +771,14 @@ test('the stored reviews are each PR\'s final review-pr reports, newest first: a
       // a Reviewed commit line past line 20 is not read
       'PR-104.md': `${'filler\n'.repeat(20)}Reviewed commit: \`feat/sync-status-endpoint\` @ \`e3baedc\`\n`,
     }, at + 5 * 60_000)
-    for (const [number, own, branch] of [[120, true, 'chore/flags-to-env'], [102, true, 'docs/local-setup'], [10, false, 'other'], [104, true, 'feat/sync-status-endpoint']] as const) w.facts.set(number, openFacts(own, branch))
+    for (const [number, own, branch] of [[120, true, 'chore/flags-to-env'], [102, false, 'docs/local-setup'], [10, false, 'other'], [104, true, 'feat/sync-status-endpoint']] as const) w.facts.set(number, openFacts(own, branch))
     await w.store.importFiles(w.context())
-    // a stack review's report is stored under its run, and is no review of the PR here
+    // Stored stack and Dependabot reports are reviews of Others' PRs and both count for the guard.
     w.cache.db.prepare('UPDATE reports SET command = \'review-stack\' WHERE pr_number = 102').run()
     const reviews = w.store.reviews(repo)
-    assert.deepEqual([...reviews.keys()].sort((a, b) => a - b), [103, 104])
+    assert.deepEqual([...reviews.keys()].sort((a, b) => a - b), [102, 103, 104])
+    w.cache.db.prepare('UPDATE reports SET command = \'review-dependabot\' WHERE pr_number = 102').run()
+    assert.equal(w.store.reviews(repo).get(102)?.length, 1)
     const [self] = reviews.get(103) ?? []
     assert.ok(self)
     assert.deepEqual([self.reviewedOid, self.tandem, self.file], [heads[103], true, null])
@@ -785,7 +787,9 @@ test('the stored reviews are each PR\'s final review-pr reports, newest first: a
     // the newer report of a PR comes first, whatever its path
     await w.put({ 'PR-103.md': reviewBody(103, reportCases.builtTandem.branch, 'bbbbbbb0000000000000000000000000000000bb', []) }, at + 10 * 60_000)
     await w.store.importFiles(w.context())
-    assert.deepEqual(w.store.reviews(repo).get(103)?.map((review) => [review.reviewedOid, review.file]), [['bbbbbbb', 'PR-103.md'], [heads[103], null]])
+    await w.put({ 'PR-103.md': reviewBody(103, reportCases.builtTandem.branch, 'aaaaaaaa00000000000000000000000000000000aa', []) }, at + 20 * 60_000)
+    await w.store.importFiles(w.context())
+    assert.deepEqual(w.store.reviews(repo).get(103)?.map((review) => [review.reviewedOid, review.file]), [['aaaaaaa', 'PR-103.md'], ['bbbbbbb', 'PR-103.md'], [heads[103], null]])
   } finally {
     await w.cleanup()
   }

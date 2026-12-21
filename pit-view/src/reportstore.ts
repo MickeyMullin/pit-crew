@@ -510,7 +510,8 @@ export const openReportStore = ({ db, clock, home, log = () => {} }: ReportStore
   // only the columns detection and the guard read, never the bodies. Both kinds are read with the kind kept: an own PR's detection and guard count only its self-reviews, an Others' PR's guard only its reviews, so a report stored while another viewer was in effect never counts on the wrong side
   const reviews = (repo: string): Map<number, StoredReview[]> => {
     const found = new Map<number, StoredReview[]>()
-    const rows = all('SELECT id, pr_number, kind, reviewed_oid, created_at, file_mtime, tandem, ingest, file_name FROM reports WHERE repo = $repo AND role = \'consolidator\' AND kind IN (\'review\', \'self\') AND command = \'review-pr\' ORDER BY created_at DESC, id DESC', { repo })
+    // Stack and Dependabot reviews are reviews of Others' PRs too; only self-reviews are restricted to review-pr. A rewritten imported report is newest by its effective write time, not its original created_at.
+    const rows = all('SELECT id, pr_number, kind, reviewed_oid, created_at, file_mtime, tandem, ingest, file_name FROM reports WHERE repo = $repo AND role = \'consolidator\' AND ((kind = \'self\' AND command = \'review-pr\') OR (kind = \'review\' AND command IN (\'review-pr\', \'review-stack\', \'review-dependabot\'))) ORDER BY MAX(created_at, COALESCE(file_mtime, created_at)) DESC, id DESC', { repo })
     for (const row of rows) {
       const number = Number(row.pr_number)
       const review: StoredReview = { id: Number(row.id), number, kind: row.kind === 'self' ? 'self' : 'review', reviewedOid: text(row, 'reviewed_oid')?.toLowerCase() ?? null, at: String(row.created_at), writtenAt: [String(row.created_at), text(row, 'file_mtime') ?? ''].reduce((latest, time) => time > latest ? time : latest), tandem: Number(row.tandem) === 1, file: row.ingest === 'file' ? text(row, 'file_name') : null }
