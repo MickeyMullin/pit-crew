@@ -96,7 +96,7 @@ const withPage = async (offers: Record<number, SweepOffer | null>, check: (page:
       nowMs: () => Date.parse('2026-10-28T15:00:00Z'),
       sweeps: () => view,
       say: (text) => said.push(text),
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
     })
     drawer.open({ key: 'sweep-status' }, { sweepId: 3 })
     await settle()

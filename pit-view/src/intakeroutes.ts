@@ -1,11 +1,11 @@
 // src/intakeroutes.ts
-// the intake's routes (section 16 of DESIGN.md), registered in src/server.ts by their ids in the route table: a batch in, the batches, the register and one line's change, and the ticket snapshot. Every answer is JSON, so the text a batch carried goes back out as data
+// the intake's routes (section 16 of DESIGN.md), registered in src/server.ts by their ids in the route table: a batch in, the batches, and the register and one line's change; the tickets the batches bring are answered by src/ticketroutes.ts. Every answer is JSON, so the text a batch carried goes back out as data
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Actor, Handler } from './api.ts'
 import { IntakeError, sourceKinds } from './intake.ts'
 import type { Intake, RegisterFilter } from './intake.ts'
 
-export type IntakeRouteId = 'intakePost' | 'intakeList' | 'register' | 'registerPatch' | 'tickets'
+export type IntakeRouteId = 'intakePost' | 'intakeList' | 'register' | 'registerPatch'
 
 export type IntakeRouteDeps = {
   // the intake over the open work store, or null when the store could not be opened
@@ -72,6 +72,5 @@ export const intakeHandlers = ({ intake, readJson, json }: IntakeRouteDeps): Rec
       const body = await readJson(req)
       json(res, 200, store.patchLine(number, body, actorName(actor)))
     }),
-    tickets: withIntake((store, _req, res) => json(res, 200, { tickets: store.tickets() })),
   }
 }

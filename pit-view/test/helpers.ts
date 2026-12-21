@@ -535,7 +535,7 @@ export const relevancyResult = (patch: Record<string, unknown> = {}): Record<str
 })
 
 // a review in tandem's process is the conductor (section 8 of DESIGN.md, Launching runs, The conductor): its run folder, whether the launcher told it not to post, and the request text each child of the plan beside it is given, in the slash or dollar form its runner reads
-export type ConductorCall = { runDir: string, noPost: boolean, plan: TandemPlan, reviewers: string[], fallbacks: string[], consolidator: string, poster: string }
+export type ConductorCall = { runDir: string, noPost: boolean, plan: TandemPlan, reviewers: string[], fallbacks: string[], consolidator: string }
 
 export const requestTextOf = (launch: ChildLaunch): string => {
   if (launch.runner === 'claude') return (JSON.parse(launch.stdin ?? '{}') as { message: { content: string } }).message.content
@@ -555,6 +555,5 @@ export const conductorCall = (request: { command: string, args: readonly string[
     reviewers: plan.reviewers.map((reviewer) => requestTextOf(reviewer.first)),
     fallbacks: plan.reviewers.flatMap((reviewer) => reviewer.fallback === null ? [] : [requestTextOf(reviewer.fallback)]),
     consolidator: requestTextOf(plan.consolidator),
-    poster: requestTextOf(plan.poster),
   }
 }

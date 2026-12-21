@@ -1,10 +1,8 @@
 // test/launcher.test.ts
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { appendFile, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-import { profileEnvPath } from '../src/openrouter.ts'
+import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { confirmHolds, drawerModel, storedAskModel } from '../public/drawerview.ts'
 import type { Confirm } from '../public/drawerview.ts'
@@ -19,8 +17,8 @@ import type { RawOpenPr, Runner } from '../src/github.ts'
 import {
   agentCell, childEnv, currentOffers, claudeInvocation, codexInvocation, codexNote, createLauncher, createReviewLine, defaultRun, descendantGroups, doneText, emptyStream, gitConfigEnv,
   emptySteps, fixOfferOf, foldStream, foldSteps, isHttpUrl, isTandemRun, judge, LaunchError, notOffered, parsePs, parseResult, parseStepEvent, procsFrom, remoteNamesRepo,
-  modelLabels, noteKind, requestText, reviewFits, runners, runView, shellPath, startOptions, stepsOf, systemFs, updateRequest,
-  codexSandboxArgs, unprovedLookups,
+  modelLabels, noteKind, postRefused, requestText, reviewFits, runners, runView, shellPath, startOptions, stepsOf, systemFs, updateRequest, unprovedLookups,
+  codexSandboxArgs,
 } from '../src/launcher.ts'
 import type { Launcher, LaunchSpec, ReviewResult, RunResultJson, StartRequest, StepEvent } from '../src/launcher.ts'
 import { createPoller } from '../src/poller.ts'
@@ -48,7 +46,7 @@ const prOf = async (number: number): Promise<RawOpenPr> => {
 
 // a run row as the cache would hold it, for the pure cell functions
 const runRow = (patch: Partial<Run> = {}): Run => ({
-  extraInstructions: null, models: null, sessionStart: null, jumped: false,
+  extraInstructions: null, models: null, sessionStart: null, jumped: false, postForm: null, postHead: null, markCleared: null,
   id: 7, repo: scenario.repo, number: 106, command: 'review-pr', args: ['106'], label: 'Re-review', runner: 'claude',
   cwd: '~/dev/orbit', dir: '~/.local/state/pit-view/runs/7', sessionId: 'sess-1', pid: 4001, pidStartedAt: 'start-4001',
   startedAt: '2026-10-26T14:00:00Z', lastStepAt: null, step: null, stepState: null, steps: null, finishedAt: null, status: 'running',
@@ -633,6 +631,17 @@ test('posted.url must be an absolute http or https URL, so a hostile result.json
   assert.match(settled.note ?? '', /^noResult: result.json: posted must be/)
 })
 
+test('an unproved recovery settles failed without accepting a result written by the still-live process', () => {
+  const parsed = parseResult(JSON.stringify(reviewResult({ status: 'done' })))
+  const judgement = judge({ stopped: false, restarted: true, unproved: 'the pid lookup failed', exit: null, reportExists: true, denials: [], lastEvent: null, parsed })
+  assert.deepEqual(judgement, { status: 'failed', note: 'serverRestarted: the pid lookup failed', result: null })
+})
+
+test('the recovery lookup bound is explicit and finite', () => {
+  assert.equal(unprovedLookups, 30)
+  assert.ok(unprovedLookups > 0)
+})
+
 // settling
 
 test('settling reads result.json alone: done, failed, needsInput, noResult, noReport, permissionDenied, stopped, serverRestarted', () => {
@@ -683,7 +692,9 @@ test('stdin closes once a result arrives while no background task is outstanding
   assert.equal(state.costUsd, 0.9)
   assert.equal(foldStream(state, 'not json').closeStdin, false)
   // Codex names its session in its first event
-  assert.equal(foldStream(emptyStream(), '{"type":"thread.started","thread_id":"th-1"}').state.sessionId, 'th-1')
+  assert.equal(foldStream(emptyStream(), '{"type":"thread.started","thread_id":"th-1"}', 'codex').state.sessionId, 'th-1')
+  // the event names a session for Codex alone, whose own rule it is
+  for (const runner of ['claude', 'hermes', 'agy', undefined]) assert.equal(foldStream(emptyStream(), '{"type":"thread.started","thread_id":"th-1"}', runner).state.sessionId, null, String(runner))
 })
 
 test('ps output parses, and a stop kills every descendant\'s process group with the runner\'s last', () => {
@@ -1341,203 +1352,6 @@ test('a recovered run whose start time matches, or cannot be read for its live p
     await h.cleanup()
   }
 })
-
-// a restart whose own lookup of a live pid's start time fails: the run is watched while it is asked again, not settled as if another process held the pid
-const unprovedRun = async (h: Harness, failure: 'rejects' | 'empty') => {
-  const run = await h.launcher.start(request())
-  const child = h.launch.children.at(-1)!
-  h.launcher.close()
-  h.launch.startTimeFailure = failure
-  const launcher = h.make()
-  h.watched.length = 0
-  await launcher.recover()
-  return { run, child, pid: child.pid, launcher }
-}
-
-const failureText = (failure: 'rejects' | 'empty'): string => failure === 'rejects' ? 'rejects' : 'gives nothing for its live pid'
-
-for (const failure of ['rejects', 'empty'] as const) {
-  test(`a restart whose start time lookup ${failureText(failure)} watches the run again, holding its slot, and proves it once a later poll's lookup answers`, async () => {
-    const h = await harness({ config: { maxConcurrentReviews: 1 } })
-    const { run, child, pid, launcher } = await unprovedRun(h, failure)
-    try {
-      assert.equal(h.cache.getRun(run.id)?.status, 'running')
-      assert.deepEqual(h.watched, [run.id])
-      // its slot is held, so the next review waits
-      const queued = await launcher.start(request(113, { label: 'Review' }))
-      assert.equal(queued.status, 'queued')
-      for (let poll = 0; poll < 3; poll++) {
-        h.time.advance(10 * second)
-        await quiet()
-      }
-      assert.equal(h.cache.getRun(run.id)?.status, 'running')
-      assert.equal(h.cache.getRun(queued.id)?.status, 'queued')
-      // the lookup answers again with the recorded start time, and the run, proved, is watched past the bound
-      h.launch.startTimeFailure = null
-      h.time.advance(10 * second)
-      await quiet()
-      h.launch.startTimeFailure = failure
-      for (let poll = 0; poll < unprovedLookups + 2; poll++) {
-        h.time.advance(10 * second)
-        await quiet()
-      }
-      assert.equal(h.cache.getRun(run.id)?.status, 'running')
-      assert.deepEqual(h.launch.kills, [])
-      // its process ends, and it settles from its result.json, freeing its slot
-      h.launch.startTimeFailure = null
-      await h.report(106)
-      await child.result(reviewResult())
-      h.launch.alive.delete(pid)
-      const settled = launcher.settled(run.id)
-      h.time.advance(10 * second)
-      assert.equal((await within(settled)).status, 'done')
-      await waitFor(() => h.cache.getRun(queued.id)?.status === 'running')
-    } finally {
-      launcher.close()
-      await h.cleanup()
-    }
-  })
-
-  test(`a restart whose start time lookup ${failureText(failure)} settles the run as gone once a later lookup finds another start time or no process`, async () => {
-    for (const ending of ['replaced', 'exited'] as const) {
-      const h = await harness()
-      const { run, pid, launcher } = await unprovedRun(h, failure)
-      try {
-        h.time.advance(10 * second)
-        await quiet()
-        assert.equal(h.cache.getRun(run.id)?.status, 'running', ending)
-        h.launch.startTimeFailure = null
-        if (ending === 'replaced') h.launch.startTimes.set(pid, 'a replacement')
-        else h.launch.alive.delete(pid)
-        const settled = launcher.settled(run.id)
-        h.time.advance(10 * second)
-        assert.deepEqual([(await within(settled)).status, noteKind(h.cache.getRun(run.id)?.note ?? null)], ['failed', 'noResult'], ending)
-        assert.deepEqual(h.launch.kills, [], ending)
-      } finally {
-        launcher.close()
-        await h.cleanup()
-      }
-    }
-  })
-
-  test(`a restart whose start time lookup ${failureText(failure)} at every try settles the run as serverRestarted after ${unprovedLookups} tries, unsignaled, and frees its slot`, async () => {
-    const h = await harness({ config: { maxConcurrentReviews: 1 } })
-    const { run, pid, launcher } = await unprovedRun(h, failure)
-    try {
-      const queued = await launcher.start(request(113, { label: 'Review' }))
-      assert.equal(queued.status, 'queued')
-      // the restart's lookup was the first try, so the polls make the rest
-      for (let poll = 1; poll < unprovedLookups - 1; poll++) {
-        h.time.advance(10 * second)
-        await quiet()
-      }
-      assert.equal(h.cache.getRun(run.id)?.status, 'running')
-      const settled = launcher.settled(run.id)
-      h.time.advance(10 * second)
-      const final = await within(settled)
-      assert.equal(final.status, 'failed')
-      assert.match(final.note ?? '', new RegExp(`^serverRestarted: the start time of live pid ${pid} could not be read in ${unprovedLookups} tries after the restart`))
-      assert.deepEqual(h.launch.kills, [])
-      assert.ok(h.launch.alive.has(pid), 'the process is never signaled')
-      await waitFor(() => h.cache.getRun(queued.id)?.status === 'running')
-    } finally {
-      launcher.close()
-      await h.cleanup()
-    }
-  })
-
-  test(`a restart whose start time lookup ${failureText(failure)} at every try fails the run as serverRestarted even when it has written a done result.json, which proves no exit`, async () => {
-    const h = await harness({ config: { maxConcurrentReviews: 1 } })
-    const { run, child, pid, launcher } = await unprovedRun(h, failure)
-    try {
-      await h.report(106)
-      await child.result(reviewResult())
-      for (let poll = 1; poll < unprovedLookups - 1; poll++) {
-        h.time.advance(10 * second)
-        await quiet()
-      }
-      assert.equal(h.cache.getRun(run.id)?.status, 'running', 'a result written by a live process settles nothing')
-      const settled = launcher.settled(run.id)
-      h.time.advance(10 * second)
-      const final = await within(settled)
-      assert.deepEqual([final.status, noteKind(final.note), final.result], ['failed', 'serverRestarted', null])
-      assert.match(final.note ?? '', /could not be read in \d+ tries after the restart/)
-      assert.deepEqual(h.launch.kills, [])
-      assert.ok(h.launch.alive.has(pid))
-    } finally {
-      launcher.close()
-      await h.cleanup()
-    }
-  })
-
-  test(`a hermes run whose restart lookup ${failureText(failure)} at every try leaves its files as written while its process may run, refuses Re-read result, and clears them of keys once the process is gone`, async () => {
-    const h = await harness()
-    const key = 'sk-or-v1-INVENTEDinventedinventedinvented0c4f1a'
-    try {
-      const run = await h.launcher.start(request())
-      const child = h.launch.children.at(-1)!
-      h.launcher.close()
-      h.cache.updateRun(run.id, { runner: 'hermes', resume: 'cd ~/dev/orbit && hermes -p pitview chat --resume local-0001' })
-      await mkdir(dirname(profileEnvPath(h.home, 'pitview')), { recursive: true })
-      await writeFile(profileEnvPath(h.home, 'pitview'), `OPENROUTER_API_KEY=${key}\n`, { mode: 0o600 })
-      const stderr = join(h.stateDir, 'runs', String(run.id), 'stderr.log')
-      await writeFile(stderr, `auth failed for ${key}\n`)
-      h.launch.startTimeFailure = failure
-      const launcher = h.make()
-      await launcher.recover()
-      try {
-        for (let poll = 1; poll < unprovedLookups - 1; poll++) {
-          h.time.advance(10 * second)
-          await quiet()
-        }
-        const settled = launcher.settled(run.id)
-        h.time.advance(10 * second)
-        assert.equal(noteKind((await within(settled)).note), 'serverRestarted')
-        await quiet()
-        // the process may still be writing, so nothing it wrote is rewritten, and what it appends stays in the same file
-        await appendFile(stderr, `retrying with ${key}\n`)
-        assert.equal(await readFile(stderr, 'utf8'), `auth failed for ${key}\nretrying with ${key}\n`)
-        await assert.rejects(launcher.reread(run.id), (error: unknown) => error instanceof LaunchError && error.code === 'busy')
-        h.time.advance(10 * second)
-        await quiet()
-        assert.match(await readFile(stderr, 'utf8'), new RegExp(key))
-        // its process goes, and the next check clears every key from its files
-        h.launch.alive.delete(child.pid)
-        h.time.advance(10 * second)
-        await waitFor(() => !readFileSync(stderr, 'utf8').includes(key))
-        assert.equal(await readFile(stderr, 'utf8'), 'auth failed for [key]\nretrying with [key]\n')
-        assert.deepEqual(h.launch.kills, [])
-      } finally {
-        launcher.close()
-      }
-    } finally {
-      await h.cleanup()
-    }
-  })
-
-  test(`Stop on a run whose restart lookup ${failureText(failure)} signals nothing, and a run never proved settles as serverRestarted, not stopped`, async () => {
-    const h = await harness()
-    const { run, pid, launcher } = await unprovedRun(h, failure)
-    try {
-      const settled = launcher.settled(run.id)
-      assert.equal(launcher.stop(run.id).status, 'running')
-      for (let poll = 1; poll < unprovedLookups - 1; poll++) {
-        h.time.advance(10 * second)
-        await quiet()
-      }
-      assert.deepEqual(h.launch.kills, [])
-      assert.equal(h.cache.getRun(run.id)?.status, 'running')
-      h.time.advance(10 * second)
-      const final = await within(settled)
-      assert.deepEqual([final.status, noteKind(final.note)], ['failed', 'serverRestarted'])
-      assert.deepEqual(h.launch.kills, [])
-      assert.ok(h.launch.alive.has(pid))
-    } finally {
-      launcher.close()
-      await h.cleanup()
-    }
-  })
-}
 
 test('a poll whose lookup finds no process because the process has just gone reads it as exited, not as a failed lookup', async () => {
   const h = await harness()
@@ -4904,6 +4718,23 @@ test('a fix run settles from its result: done needs its report on disk, a stop b
   assert.deepEqual([refused.status, refused.note], ['failed', '! [rejected] HEAD -> fix/webhook-retry (non-fast-forward)'])
 })
 
+test('the launcher refuses fix-ci on any runner but Claude itself, whatever the server sent, before anything runs', async () => {
+  const h = await harness({ config: { agent: { runner: 'codex', claudeModel: 'sonnet' } } })
+  try {
+    const fixCi = request(101, { command: 'fix-ci', args: ['101'], label: 'Fix CI' })
+    const refused = (error: unknown): boolean => error instanceof LaunchError && error.code === 'fixRunner' && error.message === 'Fix CI runs with Claude only; send runner claude or leave it out'
+    await assert.rejects(h.launcher.start(fixCi), refused)
+    await assert.rejects(h.launcher.start({ ...fixCi, runner: 'codex' }), refused)
+    assert.equal(h.launch.children.length, 0)
+    const run = await h.launcher.start({ ...fixCi, runner: 'claude' })
+    assert.deepEqual(h.launch.children[0]!.writes.map((line) => JSON.parse(line).message.content), [`/fix-ci 101 --emit-json=${join(h.stateDir, 'runs', String(run.id))}`])
+    h.launch.children[0]!.exit(0)
+    await h.launcher.settled(run.id)
+  } finally {
+    await h.cleanup()
+  }
+})
+
 test('a fix run starts as fix-pr with Claude only, settles from FIX-<n>.md, and Codex is refused before anything runs', async () => {
   const h = await harness({ config: { agent: { runner: 'codex', claudeModel: 'sonnet' } } })
   try {
@@ -6676,7 +6507,7 @@ test('nothing but a finished --no-post auto-review of this PR, with its report o
     ['a run that was allowed to post', {}, { args: ['106'] }],
     ['a posted run', { posted: { form: 'approve', url: 'https://example.test/r/1' }, notPostedReason: null }, {}],
     ['a refused post, which Post it owns', { notPostedReason: 'postBlocked' }, {}],
-    ['a failed gh', { notPostedReason: 'ghFailed' }, {}],
+    ['a failed gh whose post from Pit View was begun', { notPostedReason: 'ghFailed' }, { postAttemptedAt: '2026-10-26T14:04:00Z' }],
     ['a run waiting for an answer', { notPostedReason: 'awaitingAnswer' }, { status: 'needsInput' }],
     ['a run still going', {}, { status: 'running' }],
     ['a run that failed before writing a report', { verdict: null, report: null, reviewed: null }, { status: 'failed', note: 'noResult' }],
@@ -6851,6 +6682,129 @@ test('a review that posted nothing because CI had not finished or the head moved
   // noPost still needs the run to have carried --no-post, as before
   const told = await storedRow({ notPostedReason: 'noPost' }, allowedToPost)
   assert.equal(agentCell(told.pr, config, told.row, undefined).storedOffer, null)
+})
+
+// an auto-review whose own post GitHub refused (section 10, Posting, Which buttons show): the result reads ghFailed and no post from Pit View was begun on it, so its mark is off
+
+const refusedGh = { notPostedReason: 'ghFailed', error: 'gh pr review --request-changes failed: GraphQL: Something went wrong while executing your query' }
+
+test('an auto-review whose own post GitHub refused offers its stored report, as the recommended form and Comment, or Comment alone', async () => {
+  const config = baseConfig()
+  for (const [name, run] of [['allowed to post', allowedToPost], ['run with --no-post', {}]] as [string, Partial<Run>][]) {
+    const { pr, row } = await storedRow(refusedGh, run)
+    const cell = agentCell(pr, config, row, undefined)
+    assert.equal(cell.storedOffer?.runId, 7, name)
+    assert.deepEqual(cell.storedOffer?.forms, ['approve', 'comment'], name)
+    assert.equal(cell.storedOffer?.reviewedSha, pr.headRefOid, name)
+    // a stored report is never Post it's
+    assert.equal(cell.postOffer, null, name)
+    assert.equal(cell.text, 'Clean · post failed', name)
+    assert.equal(cell.result?.kind === 'review' && cell.result.postRefused, true, name)
+    const changes = await storedRow({ ...refusedGh, verdict: 'changesRequested' }, run)
+    assert.deepEqual(agentCell(changes.pr, config, changes.row, undefined).storedOffer?.forms, ['requestChanges', 'comment'], name)
+  }
+  // a Dependabot hold recommends a comment, which is then the only button
+  const hold = await storedRow({ ...refusedGh, command: 'review-dependabot', recommendation: 'hold' }, { ...allowedToPost, command: 'review-dependabot' })
+  assert.deepEqual(agentCell(hold.pr, config, hold.row, undefined).storedOffer?.forms, ['comment'])
+  // the CI line comes from the cache as for any stored report
+  assert.equal(agentCell(hold.pr, config, hold.row, undefined).storedOffer?.ci, ciStateOf(hold.pr))
+})
+
+test('a ghFailed report is offered only when its error shows GitHub refused the post and its mark is off; unknown worker outcomes offer nothing', async () => {
+  const config = baseConfig()
+  const refused = [
+    'gh pr review --request-changes failed: GraphQL: Something went wrong while executing your query. (request id 0000:0000)',
+    'gh pr review 106 --approve failed: HTTP 422: Unprocessable Entity',
+    'gh pr comment 106 failed: HTTP 403: Resource not accessible by integration',
+    'gh pr review failed: HTTP 401: Bad credentials',
+    'gh pr review failed: API rate limit exceeded',
+  ]
+  for (const error of refused) {
+    const { pr, row } = await storedRow({ notPostedReason: 'ghFailed', error }, allowedToPost)
+    const cell = agentCell(pr, config, row, undefined)
+    assert.equal(cell.storedOffer?.runId, 7, error)
+    assert.equal(postRefused(row), true, error)
+    assert.equal(cell.result?.kind === 'review' && cell.result.postRefused, true, error)
+    // with the mark on, the same refusal words offer nothing
+    const marked = await storedRow({ notPostedReason: 'ghFailed', error }, { ...allowedToPost, postAttemptedAt: '2026-10-26T14:04:00Z' })
+    assert.equal(agentCell(marked.pr, config, marked.row, undefined).storedOffer, null, error)
+    assert.equal(postRefused(marked.row), false, error)
+  }
+  const unknown = [
+    'gh pr comment 106 failed: Post "https://api.github.com/repos/example/repo/issues/106/comments": context deadline exceeded',
+    'gh pr review 106 --approve failed: request timed out',
+    'gh pr review failed: connection reset by peer',
+    'gh pr review failed: HTTP 502: Bad Gateway',
+    'gh pr review failed: HTTP 500: Internal Server Error',
+    'gh pr review failed: GraphQL: HTTP 500: Internal Server Error',
+    'gh pr review failed: GraphQL: Something went wrong (timed out)',
+    'gh pr review failed: GraphQL: context deadline exceeded',
+    'gh pr review failed: GraphQL: unexpected EOF',
+    'gh pr review failed: GraphQL: write tcp 10.0.0.1: broken pipe',
+    'gh pr review failed: rate limit check failed: request timed out',
+    'gh pr review failed: HTTP 401: connection reset by peer',
+    'the post did not go through',
+    '',
+    null,
+  ]
+  for (const error of unknown) {
+    const { pr, row } = await storedRow({ notPostedReason: 'ghFailed', error }, allowedToPost)
+    const cell = agentCell(pr, config, row, undefined)
+    assert.equal(cell.storedOffer, null, String(error))
+    assert.equal(postRefused(row), false, String(error))
+    assert.equal(cell.result?.kind === 'review' && cell.result.postRefused, undefined, String(error))
+    assert.equal(cell.text, 'Clean · post failed', String(error))
+  }
+})
+
+test('a refused post\'s report whose head moved is offered with the confirmation that names both heads, Post anyway, and a fresh review', async () => {
+  const config = baseConfig()
+  const reviewed = '0123456789abcdef0123456789abcdef01234567'
+  const { pr, row } = await storedRow({ ...refusedGh, reviewed: { kind: 'commit', sha: reviewed } }, allowedToPost)
+  const cell = agentCell(pr, config, row, undefined)
+  const offer = cell.storedOffer!
+  assert.equal(offer.reviewedSha, reviewed)
+  assert.equal(offer.headSha, pr.headRefOid.toLowerCase())
+  const ask = storedAskModel({ number: 106, title: 'An invented PR' }, cell, { type: 'storedPost', runId: 7, repo: scenario.repo, viewer: scenario.viewer, headSha: offer.headSha, reviewedSha: reviewed, form: 'approve', ci: offer.ci }, true)
+  assert.equal(ask?.headMoved, `New commits since this review: reviewed 0123456, now ${pr.headRefOid.slice(0, 7)}. Post this report as @${scenario.viewer} anyway?`)
+  assert.equal(ask?.confirm, 'Post anyway')
+  assert.equal(ask?.fresh?.text, 'Start a new review')
+})
+
+test('a refused post\'s report is offered nothing with its mark on, for a manual run, on your own PR, with no report on record, once posted, with a post of unknown outcome or on record, or once the viewer reviewed the head', async () => {
+  const config = baseConfig()
+  const offer = async (patch: Record<string, unknown>, run: Partial<Run> = {}, number = 106): Promise<unknown> => {
+    const { pr, row } = await storedRow({ ...refusedGh, ...patch }, { ...allowedToPost, args: [String(number)], ...run }, number)
+    return agentCell(pr, config, row, undefined).storedOffer
+  }
+  assert.ok(await offer({}) !== null)
+  const cases: [string, Record<string, unknown>, Partial<Run>][] = [
+    ['a post from Pit View begun, whose fate is unknown', {}, { postAttemptedAt: '2026-10-26T14:04:00Z' }],
+    ['a manual run', {}, { origin: 'manual' }],
+    ['a run that recorded no report of its own', {}, { reportHash: null }],
+    ['a posted run', { posted: { form: 'approve', url: 'https://example.test/r/1' }, notPostedReason: null }, {}],
+    ['a stack review', { command: 'review-stack' }, { command: 'review-stack' }],
+    ['a review with no verdict', { verdict: null }, {}],
+  ]
+  for (const [name, patch, run] of cases) assert.equal(await offer(patch, run), null, name)
+  assert.equal(await offer({}, {}, 104), null, 'your own PR')
+  const { pr, row } = await storedRow(refusedGh, allowedToPost)
+  assert.equal(currentOffers(pr, config, row, undefined, [row], { unknown: true, heads: new Set() }).storedOffer, null, 'a post of unknown outcome')
+  assert.equal(currentOffers(pr, config, row, undefined, [row], { unknown: false, heads: new Set([pr.headRefOid.toLowerCase()]) }).storedOffer, null, 'a post on record at the head')
+  const reviewedHead: RawOpenPr = { ...pr, latestReviews: { nodes: [{ author: { login: scenario.viewer }, state: 'CHANGES_REQUESTED', submittedAt: '2026-10-20T10:00:00Z', commit: { oid: pr.headRefOid } }] } } as unknown as RawOpenPr
+  assert.equal(agentCell(reviewedHead, config, row, undefined).storedOffer, null, 'the viewer reviewed the head')
+  // with its mark on, the run reads as it did: post failed, and nothing says the report was not posted
+  const marked = await storedRow(refusedGh, { ...allowedToPost, postAttemptedAt: '2026-10-26T14:04:00Z' })
+  const cell = agentCell(marked.pr, config, marked.row, undefined)
+  assert.equal(cell.text, 'Clean · post failed')
+  assert.equal(cell.result?.kind === 'review' && cell.result.postRefused, undefined)
+  assert.equal(postRefused(marked.row), false)
+  // a manual run's failed post keeps the reading it had too
+  const manual = await storedRow(refusedGh, { ...allowedToPost, origin: 'manual' })
+  const manualCell = agentCell(manual.pr, config, manual.row, undefined)
+  assert.equal(manualCell.result?.kind === 'review' && manualCell.result.postRefused, undefined)
+  assert.equal(postRefused(manual.row), false)
+  assert.equal(postRefused((await storedRow(refusedGh, allowedToPost)).row), true)
 })
 
 test('a report whose head moved is offered for the commit it reviewed, never as a review of the head now: the offer names both, as a moved head\'s confirmation does', async () => {

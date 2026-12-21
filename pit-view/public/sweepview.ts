@@ -4,7 +4,7 @@ import type { SweepRow, SweepStart, SweepView, SweepsView } from '../src/sweeps.
 import { runnerLabels, sentence, tokenHeader } from './agent.ts'
 import type { DoneTone, PostAllow, PostForm, RunRequest, SweepOffer } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
-import { ciWords, noteText, formatCost, newestNote, pickChoices, pickModel, postedWords, reportName, stepModels, stepsName, storedButtonText } from './drawerview.ts'
+import { ciWords, keyWarningLines, noteText, formatCost, newestNote, pickChoices, pickModel, postedWords, reportName, stepModels, stepsName, storedButtonText } from './drawerview.ts'
 import type { PickChoice, StepModel } from './drawerview.ts'
 import { formatClock, formatDay, formatDuration, formatSince, shortSha } from './format.ts'
 
@@ -129,7 +129,7 @@ export type SweepConfirmModel = {
 export const defaultSweepRunner = (start: Pick<SweepStart, 'runners'>, configured: RunRunner): RunRunner =>
   start.runners.includes(configured) ? configured : start.runners[0] ?? 'claude'
 
-// the command as the runner receives it (Pit View adds --emit-json): a slash for Claude, Hermes, and agy, a dollar sign for Codex. A model picked for this sweep sets its runner, and a Hermes or agy sweep is review only, so its command and post line are the server's for that runner
+// the command as the runner receives it (Pit View adds --emit-json): a slash for Claude, Hermes, and agy, a dollar sign for Codex. A model picked for this sweep sets its runner, and its command and post line are the server's for that runner
 // what a sweep's confirmation shows and its Start sends, settled as a review's start is (settledStart): a pick no longer offered, or now disabled, is dropped, with a runner only it gave that has no model of its own
 export const settledSweepStart = (start: Pick<SweepStart, 'choice'>, runner: RunRunner, model?: string): { runner: RunRunner, model?: string } => {
   const pick = model === undefined ? undefined : start.choice.picks.find((candidate) => candidate.id === model && candidate.disabled === null)
@@ -149,7 +149,7 @@ export const sweepConfirmModel = (start: SweepStart, runner: RunRunner, model?: 
     viewer: start.viewer,
     command: `${chosen === 'codex' ? '$' : '/'}${[start.command.split(' ')[0], ...(run?.args ?? start.command.split(' ').slice(1))].join(' ')}`,
     serial: start.serial,
-    effect: (chosen === 'hermes' || chosen === 'agy') && run !== undefined ? run.posts.text : start.posts,
+    effect: start.posts,
     runners: runners.map((name) => ({ name, label: runnerLabels[name] })),
     runner: chosen,
     runnerLabel: runnerLabels[chosen],
@@ -259,6 +259,8 @@ export type SweepResultModel = {
   runnerLabel: string
   cost: string | null
   note: string | null
+  // the sweep's warnings about Pit View's OpenRouter key, each a sentence; a warning the note already is shows here alone
+  keyWarnings: string[]
   // a sweep with nothing to sweep: done, every count zero, no rows, and no summary
   empty: boolean
   // null when the result has none (no result or a failed or waiting sweep that stopped before it had them): no counts are shown, never zeros
@@ -280,7 +282,8 @@ export const sweepResultModel = (sweep: SweepView): SweepResultModel => {
     finishedAt: sweep.finishedAt,
     runnerLabel: runnerLabels[sweep.runner],
     cost: formatCost(sweep.costUsd),
-    note: noteText(sweep.note),
+    note: (sweep.keyWarnings ?? []).some((warning) => warning.text === sweep.note) ? null : noteText(sweep.note),
+    keyWarnings: keyWarningLines(sweep.keyWarnings),
     empty: sweep.status === 'done' && (counts?.swept ?? 0) === 0 && (result?.rows.length ?? 0) === 0,
     counts: counts === null ? null : countLabels.map(([key, label]) => ({ key, label, value: counts[key] })),
     question: sweep.question,
@@ -290,11 +293,11 @@ export const sweepResultModel = (sweep: SweepView): SweepResultModel => {
   }
 }
 
-export type SweepRunningModel = { runnerLabel: string, steps: StepModel[], stepsName: string, note: { label: string, note: string } | null }
+export type SweepRunningModel = { runnerLabel: string, steps: StepModel[], stepsName: string, note: { label: string, note: string } | null, keyWarnings: string[] }
 
 export const sweepRunningModel = (sweep: SweepView): SweepRunningModel => {
   const steps = stepModels(sweep.steps, sweep.command)
-  return { runnerLabel: runnerLabels[sweep.runner], steps, stepsName: stepsName(steps), note: newestNote(sweep.steps, sweep.command) }
+  return { runnerLabel: runnerLabels[sweep.runner], steps, stepsName: stepsName(steps), note: newestNote(sweep.steps, sweep.command), keyWarnings: keyWarningLines(sweep.keyWarnings) }
 }
 
 // a sweep waiting for a slot under the cap: what waits and why, with no steps or timer, since nothing runs yet
@@ -347,23 +350,38 @@ export const shownSweep = (items: readonly SweepView[], id: number | null): Swee
 
 // ---- the links from a PR to its sweep ----
 
-// the sweep a PR belongs to, derived from the sweeps' rows and not stored: the newest done sweep of the repository whose rows name this PR at this head. A PR that moved on since belongs to none. The row's head is a full SHA and the PR row's a short one (or the same): either may prefix the other
-export type SweepLink = { sweepId: number, number: number, when: string, name: string, tip: string }
+// the sweep a PR belongs to, derived from the sweeps' rows and not stored: the newest settled sweep of the repository (done, failed, stopped, or waiting for an answer) whose rows name this PR at this head, whatever its outcome. A queued or running sweep never links, and a PR that moved on since belongs to none. The row's head is a full SHA and the PR row's a short one (or the same): either may prefix the other. A sweep that did not finish says how it ended in the link's names and in the drawer's sentence
+export type SweepLink = { sweepId: number, number: number, when: string, name: string, tip: string, ending: string | null, text: string }
+
+const linkedStatuses: ReadonlySet<SweepView['status']> = new Set(['done', 'failed', 'stopped', 'needsInput'])
+
+// how a settled sweep that did not finish ended, as the end of "the Dependabot sweep of <date>, which ..."; null for a finished one
+export const sweepEnding = (status: SweepView['status']): string | null =>
+  status === 'failed' ? 'failed before it finished'
+    : status === 'stopped' ? 'was stopped before it finished'
+      : status === 'needsInput' ? 'is waiting for your answer and has not finished'
+        : null
 
 export const sweepLinkFor = (items: readonly SweepView[], number: number, headOid: string, timeZone?: string): SweepLink | null => {
   if (headOid === '') return null
   for (const sweep of [...items].sort((a, b) => b.id - a.id)) {
-    if (sweep.status !== 'done' || sweep.result === null) continue
+    if (!linkedStatuses.has(sweep.status) || sweep.result === null) continue
     const row = sweep.result.rows.find((candidate) => candidate.number === number)
     if (row === undefined || row.head === '') continue
     if (!row.head.startsWith(headOid) && !headOid.startsWith(row.head)) continue
     const when = sweepWhen(sweep, timeZone)
+    const ending = sweepEnding(sweep.status)
+    const which = ending === null ? '' : `, which ${ending}`
     return {
       sweepId: sweep.id,
       number,
       when,
-      name: `Open #${number} in the Dependabot sweep of ${when}`,
-      tip: `Dependabot sweep of ${when}`,
+      name: `Open #${number} in the Dependabot sweep of ${when}${which}`,
+      tip: `Dependabot sweep of ${when}${which}`,
+      ending,
+      text: ending === null
+        ? `#${number} was reviewed in the Dependabot sweep of ${when}, which has its own report beside this one.`
+        : `#${number} was reviewed in the Dependabot sweep of ${when}, which ${ending}. The sweep has its own report beside this one.`,
     }
   }
   return null

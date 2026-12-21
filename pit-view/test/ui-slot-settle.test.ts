@@ -84,7 +84,7 @@ const reviewDrawer = async (doc: ReturnType<typeof installFakeBrowser>['document
   doc.body.appendChild(root)
   const drawer = createDrawer({
     root: root as unknown as HTMLElement, token: 't', nowMs: () => Date.now(), rowOf: (n) => n === 113 ? row : undefined, repo: () => scenario.repo, viewer: () => scenario.viewer,
-    say: () => undefined, reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
+    say: () => undefined, reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
   })
   drawer.open(113, { key: 'agent:113', number: 113 })
   await settle()
@@ -103,7 +103,7 @@ const reviewDrawer = async (doc: ReturnType<typeof installFakeBrowser>['document
 test('a review\'s confirmation that holds a Hermes pick settles its runner radios, model select, model line, and command when Hermes becomes unavailable, and Start sends what it shows', async () => {
   await withFake(async (doc, sent) => {
     const { root, change } = await reviewDrawer(doc)
-    assert.deepEqual(shown(root, 'drawer-runner', 'drawer-model'), { checked: ['hermes'], pick: 'kimi-code', model: 'kimi-code (Hermes), a per-run override', command: '/review-pr 113 --no-post' })
+    assert.deepEqual(shown(root, 'drawer-runner', 'drawer-model'), { checked: ['hermes'], pick: 'kimi-code', model: 'kimi-code (Hermes), a per-run override', command: '/review-pr 113' })
     await change([opus, terra, kimi], missing)
     assert.deepEqual(shown(root, 'drawer-runner', 'drawer-model'), { checked: ['claude'], pick: '', model: 'Opus (Claude Code), from the review slot', command: '/review-pr 113' })
     sent.length = 0
@@ -135,7 +135,7 @@ const sweepDrawer = async (doc: ReturnType<typeof installFakeBrowser>['document'
   doc.body.appendChild(root)
   const drawer = createSweepDrawer({
     root: root as unknown as HTMLElement, token: 't', nowMs: () => Date.now(), sweeps: () => view, say: () => undefined,
-    reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+    reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
   })
   drawer.open(null, { ask: true })
   await settle()
@@ -151,7 +151,7 @@ const sweepDrawer = async (doc: ReturnType<typeof installFakeBrowser>['document'
 test('a sweep\'s confirmation that holds a Hermes pick settles its runner radios, model select, model line, and command when Hermes becomes unavailable, and Start sends what it shows', async () => {
   await withFake(async (doc, sent) => {
     const { root, change } = await sweepDrawer(doc)
-    assert.deepEqual(shown(root, 'sweep-runner', 'sweep-model'), { checked: ['hermes'], pick: 'kimi-code', model: 'kimi-code (Hermes), a per-run override', command: `/review-dependabot-sweep ${scenario.repo} --parallel 1 --no-post` })
+    assert.deepEqual(shown(root, 'sweep-runner', 'sweep-model'), { checked: ['hermes'], pick: 'kimi-code', model: 'kimi-code (Hermes), a per-run override', command: `/review-dependabot-sweep ${scenario.repo} --parallel 1` })
     await change([opus, terra, kimi], missing)
     assert.deepEqual(shown(root, 'sweep-runner', 'sweep-model'), { checked: ['claude'], pick: '', model: 'Opus (Claude Code), from the Dependabot sweep slot', command: `/review-dependabot-sweep ${scenario.repo} --parallel 1` })
     sent.length = 0

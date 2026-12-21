@@ -14,11 +14,13 @@ import {
   childEnv, claudeInvocation, codexInvocation, createLauncher, createReviewLine, createSweepLauncher, emptyStream, foldStream, hermesInvocation, hermesMaxTurns, LaunchError,
   procsFrom, runners, runView, systemFs, systemSpawn,
 } from '../src/launcher.ts'
-import type { LauncherFs, LaunchSpec, StartRequest } from '../src/launcher.ts'
+import type { LauncherFs, LauncherOptions, LaunchSpec, StartRequest } from '../src/launcher.ts'
 import { runnerLabels } from '../public/agent.ts'
 import { readReport, reportHash } from '../src/reports.ts'
 import { renderMarkdown } from '../src/markdown.ts'
 import { keyPrefix, openRouterKeyPath, profileEnvPath } from '../src/openrouter.ts'
+import { createKeyHolder, holderFolder, holderSocket } from '../src/keyholder.ts'
+import { holdsKey } from '../src/keyclear.ts'
 import { sweepRequest } from '../src/sweeps.ts'
 import { systemTimers } from '../src/poller.ts'
 import { scenario } from './fixtures/scenario.ts'
@@ -77,24 +79,26 @@ test('the recorded hermes stream folds into the same stream state: a session id 
   const types = new Set(lines.map((line) => (JSON.parse(line) as { type: string }).type))
   assert.deepEqual([...types].sort(), ['result', 'system', 'text', 'tool_result', 'tool_use'])
   for (const line of lines.slice(0, -1)) {
-    const folded = foldStream(state, line)
+    const folded = foldStream(state, line, 'hermes')
     assert.equal(folded.closeStdin, false)
     state = folded.state
   }
   // the init event carries an empty session id, which names nothing
   assert.equal(state.sessionId, null)
   assert.deepEqual(state.denials, [])
-  const unknown = foldStream(state, JSON.stringify({ type: 'future_event', payload: { anything: 1 }, session_id: 'not-a-session' }))
+  const unknown = foldStream(state, JSON.stringify({ type: 'future_event', payload: { anything: 1 }, session_id: 'not-a-session' }), 'hermes')
   assert.equal(unknown.state.sessionId, null)
   assert.deepEqual({ ...unknown.state, lastEvent: null }, { ...state, lastEvent: null })
-  const last = foldStream(unknown.state, lines.at(-1) as string)
+  const last = foldStream(unknown.state, lines.at(-1) as string, 'hermes')
   assert.match(last.state.sessionId ?? '', /^local-/)
   assert.equal(last.state.costUsd, null)
   assert.deepEqual(last.state.denials, [])
   assert.equal(last.state.deniedPosts, null)
   assert.match(last.state.lastEvent ?? '', /"type": "result"/)
   // a Claude result keeps meaning what it meant: its session id is its own and is not read here
-  assert.equal(foldStream(emptyStream(), JSON.stringify({ type: 'result', session_id: 'claude-own', total_cost_usd: 1 })).state.sessionId, null)
+  assert.equal(foldStream(emptyStream(), JSON.stringify({ type: 'result', session_id: 'claude-own', total_cost_usd: 1 }), 'claude').state.sessionId, null)
+  // a hermes result names a session for hermes alone: the same line in another runner's stream names none
+  for (const runner of ['claude', 'codex', 'agy', undefined]) assert.equal(foldStream(emptyStream(), lines.at(-1) as string, runner).state.sessionId, null, String(runner))
 })
 
 test('agent.hermesProfile is lowercase letters and digits, defaults to pitview, and anything else is refused', () => {
@@ -236,11 +240,16 @@ if (mode.startsWith('sweep')) {
   for (const line of lines) out(line)
   process.exit(0)
 }
-if (mode === 'reportkey' || mode === 'sessionkey') {
-  // 'reportkey': a clean review whose report holds both keys; 'sessionkey': a clean review whose last stream event names a key as its session
+if (mode === 'reportkey' || mode === 'sessionkey' || mode === 'sessionkeywait' || mode === 'stepkeywait') {
+  // 'reportkey': a clean review whose report holds both keys; 'sessionkey': a clean review whose last stream event names a key as its session; 'sessionkeywait': the same, once go.txt is in the home; 'stepkeywait': once go.txt is in the home, writes a step note holding the launch key into events.jsonl and finishes cleanly
+  if (mode === 'sessionkeywait' || mode === 'stepkeywait') while (!fs.existsSync(path.join(process.env.HOME, 'go.txt'))) sleep(20)
   const number = Number(/^\\/review-pr (\\d+)/.exec(request)[1])
+  if (mode === 'stepkeywait') {
+    fs.appendFileSync(path.join(dir, 'events.jsonl'), JSON.stringify({ at: at(), step: 'review', state: 'started', note: 'checking with ' + allKeys[0] }) + '\\n')
+    sleep(300)
+  }
   const last = JSON.parse(lines[lines.length - 1])
-  if (mode === 'sessionkey') last.session_id = allKeys[0]
+  if (mode === 'sessionkey' || mode === 'sessionkeywait') last.session_id = allKeys[0]
   for (const line of lines.slice(0, -1)) out(line)
   out(JSON.stringify(last))
   fs.writeFileSync(path.join(process.env.HOME, 'agents', 'output', 'PR-' + number + '.md'), 'Reviewed commit: feat/x @ f00dfac\\n' + (mode === 'reportkey' ? 'the token was ' + allKeys[0] + ' and ' + allKeys[1] + '\\n' : ''))
@@ -285,6 +294,42 @@ if (mode.startsWith('result')) {
   for (const line of lines) out(line)
   process.exit(0)
 }
+if (mode === 'threadfirst') {
+  // a Codex thread.started line ahead of the recorded stream, which names no hermes session; then the ordinary clean review below
+  out(JSON.stringify({ type: 'thread.started', thread_id: 'th-not-a-hermes-session' }))
+}
+if (mode.startsWith('escaped ')) {
+  // 'escaped <where> <every> <upper|lower>': both keys written with JSON unicode escapes, every character or every other one, in upper- or lower-case hex, into a result's text, a step note, a report path and its report, the session id, or a stream line and stderr; the run is an ordinary clean review otherwise
+  const [, where, every, casing] = mode.split(' ')
+  const esc = (key) => [...key].map((c, i) => i % Number(every) === 0 ? '\\\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')[casing === 'upper' ? 'toUpperCase' : 'toLowerCase']() : c).join('')
+  const escaped = (text) => text.split('@@K0@@').join(esc(allKeys[0])).split('@@K1@@').join(esc(allKeys[1]))
+  const number = Number(/^\\/review-pr (\\d+)/.exec(request)[1])
+  const last = JSON.parse(lines[lines.length - 1])
+  if (where === 'session') last.session_id = '@@K0@@'
+  if (where === 'stream') {
+    out(escaped(JSON.stringify({ type: 'tool', text: 'checking @@K0@@ and @@K1@@' })))
+    process.stderr.write(escaped('provider said: {"key":"@@K0@@"}') + '\\n')
+  }
+  if (where === 'step') {
+    fs.appendFileSync(path.join(dir, 'events.jsonl'), escaped(JSON.stringify({ at: at(), step: 'review', state: 'started', note: 'checking with @@K0@@ and @@K1@@' })) + '\\n')
+    sleep(600)
+  }
+  for (const line of lines.slice(0, -1)) out(line)
+  out(escaped(JSON.stringify(last)))
+  const name = where === 'report' ? 'PR-' + number + '-' + allKeys[0] + '.md' : 'PR-' + number + '.md'
+  fs.writeFileSync(path.join(process.env.HOME, 'agents', 'output', name), 'Reviewed commit: feat/x @ f00dfac\\n' + (where === 'report' ? escaped('the token was @@K0@@ and @@K1@@') + ' and ' + allKeys[1] + '\\n' : ''))
+  const result = {
+    schema: 'pit-crew/review-result@1', command: 'review-pr', status: 'done', target: { repo: '${scenario.repo}', pr: number },
+    reviewed: { kind: 'commit', sha: 'f00dfacecafebeefdeadbeef0123456789abcdef' }, verdict: 'clean', recommendation: null,
+    findings: where === 'result' ? [{ priority: 'P2', summary: 'a finding that quotes @@K0@@ and @@K1@@', files: [] }] : [],
+    ci: null, fixAttempts: 0, posted: null, notPostedReason: 'noPost', report: where === 'report' ? '~/agents/output/PR-' + number + '-@@K0@@.md' : '~/agents/output/PR-' + number + '.md', question: null, error: null,
+  }
+  fs.writeFileSync(path.join(dir, 'result.json'), escaped(JSON.stringify(result)))
+  process.exit(0)
+}
+if (mode === 'okwait') {
+  while (!fs.existsSync(path.join(process.env.HOME, 'go.txt'))) sleep(20)
+}
 const step = (name, state, note = null) => mode !== 'nosteps' && fs.appendFileSync(path.join(dir, 'events.jsonl'), JSON.stringify({ at: at(), step: name, state, note }) + '\\n')
 for (const line of lines.slice(0, -1)) out(line)
 out(JSON.stringify({ type: 'future_event', detail: 'not in the recorded stream' }))
@@ -301,10 +346,11 @@ fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({
 out(lines[lines.length - 1])
 `
 
-type Setup = { home: string, launcher: ReturnType<typeof createLauncher>, sweeps: ReturnType<typeof createSweepLauncher>, cache: ReturnType<typeof openCache>, logs: string[], keyPath: string, envPath: string, runDir: (run: Run) => string, mode: (mode: string) => Promise<void>, cleanup: () => Promise<void> }
+type Setup = { home: string, launcher: ReturnType<typeof createLauncher>, sweeps: ReturnType<typeof createSweepLauncher>, cache: ReturnType<typeof openCache>, logs: string[], keyPath: string, envPath: string, runDir: (run: Run) => string, mode: (mode: string) => Promise<void>, restart: (change?: (options: LauncherOptions) => LauncherOptions) => Promise<ReturnType<typeof createLauncher>>, cleanup: () => Promise<void> }
 
 // key is the copy in openrouter.json and profileKey the one in the profile's .env; each is the same fake key unless it says otherwise, and null leaves the file out
-const setup = async ({ config = {}, key = fakeKey, profileKey = fakeKey, env = {}, fs = {} }: { config?: Partial<Config>, key?: string | null, profileKey?: string | null, env?: Record<string, string>, fs?: Partial<LauncherFs> } = {}): Promise<Setup> => {
+// holder: the launch keys go to a real holder process (src/keyholder.ts) whose grace after its run's process ends is a few seconds, so a test that ends early leaves none behind for long
+const setup = async ({ config = {}, key = fakeKey, profileKey = fakeKey, env = {}, fs = {}, holder = false }: { config?: Partial<Config>, key?: string | null, profileKey?: string | null, env?: Record<string, string>, fs?: Partial<LauncherFs>, holder?: boolean } = {}): Promise<Setup> => {
   const temp = await tempDir()
   const home = await realpath(temp.dir)
   const bin = join(home, 'bin')
@@ -333,16 +379,25 @@ const setup = async ({ config = {}, key = fakeKey, profileKey = fakeKey, env = {
     env: { PATH: `${bin}:/usr/bin:/bin`, USER: 'tester', LANG: 'en_US.UTF-8', OPENROUTER_API_KEY: 'sk-or-the-servers-own-environment', ...env },
     newSessionId: () => '00000000-0000-4000-8000-0000000000e2', onWatch: () => {}, onChange: () => {}, line: createReviewLine({ config: lineConfig, timers: systemTimers }),
     log: (line: string) => logs.push(line), pollMs: 50, watchedPollMs: 200, openRouterKeyFile: keyPath,
+    ...(holder ? { keyHolder: createKeyHolder({ stateDir: join(home, '.local', 'state', 'pit-view'), graceMs: 4000 }) } : {}),
   }
-  const launcher = createLauncher(options)
+  const launchers = [createLauncher(options)]
   const sweeps = createSweepLauncher(options)
   const mode = (value: string): Promise<void> => writeFile(join(home, 'mode.txt'), value)
   await mode('ok')
   return {
-    home, launcher, sweeps, cache, logs, keyPath, envPath, mode,
+    home, launcher: launchers[0]!, sweeps, cache, logs, keyPath, envPath, mode,
     runDir: (run) => join(home, '.local', 'state', 'pit-view', 'runs', String(run.id)),
+    // the server stops, its runs keep going, and a new server over the same cache and state folder finds them again
+    // a new launcher with the same options, or with those the change makes of them
+    restart: async (change = (same: LauncherOptions) => same) => {
+      await launchers.at(-1)!.close()
+      const next = createLauncher(change(options))
+      launchers.push(next)
+      return next
+    },
     cleanup: async () => {
-      await Promise.all([launcher.close(), sweeps.close()])
+      await Promise.all([...launchers.map((one) => one.close()), sweeps.close()])
       cache.close()
       await temp.cleanup()
     },
@@ -388,14 +443,17 @@ test('a hermes review starts through the launcher on the registry entry named, i
   }
 })
 
-test('a hermes review that is asked to post is made --no-post, whoever asked, and its request says so', async () => {
+test('a hermes review asked to post is not made --no-post: it starts with the flags it was asked with, whoever asked, and its request says so, while one asked with --no-post keeps it', async () => {
   const h = await setup()
   try {
     const run = await h.launcher.start({ ...request, args: ['104'] })
-    assert.deepEqual(run.args, ['104', '--no-post'])
+    assert.deepEqual(run.args, ['104'])
     await h.launcher.settled(run.id)
-    assert.equal((await callOf(h.runDir(run))).request, `/review-pr 104 --no-post --emit-json=${h.runDir(run)}`)
-    assert.equal(JSON.parse(await readFile(join(h.runDir(run), 'request.json'), 'utf8')).args.includes('--no-post'), true)
+    assert.equal((await callOf(h.runDir(run))).request, `/review-pr 104 --emit-json=${h.runDir(run)}`)
+    assert.equal(JSON.parse(await readFile(join(h.runDir(run), 'request.json'), 'utf8')).args.includes('--no-post'), false)
+    const told = await h.launcher.start({ ...request, number: 105, args: ['105', '--no-post'] })
+    assert.deepEqual(told.args, ['105', '--no-post'])
+    await h.launcher.settled(told.id)
   } finally {
     await h.cleanup()
   }
@@ -547,24 +605,30 @@ test('a hermes run that ends with no valid result fails like any run and keeps t
 // every run of four characters of a key: none may survive anywhere the key is taken out of
 const fragmentsOf = (key: string): string[] => Array.from({ length: key.length - 3 }, (_, at) => key.slice(at, at + 4))
 
+// the note a run that failed in boundary mode must carry, exactly: the last stream event with its key replaced before the cut to 300 characters, and the stderr text with its key replaced before the cut to its last 600, so no cut falls inside a key and no piece of one, of any length, is left
+const boundaryNote = (kept: number, eventKey: string, errKey: string, offset: number): string => {
+  const head = '{"type":"tool","text":"'
+  const event = `${head}${'p'.repeat(300 - kept - head.length)}[key]"}`
+  const shown = event.length > 300 ? `${event.slice(0, 300)}…` : event
+  const stderr = `${'x'.repeat(40)}[key]${'s'.repeat(600 - errKey.length + offset)}`
+  return `noResult: no result.json; exit code 1; last event: ${shown}; stderr: ${stderr.slice(-600)}`
+}
+
 for (const [name, profileKey, eventKey, errKey] of [['one key in both', fakeKey, 0, 0], ['two keys that differ, one in each', otherKey, 1, 0], ['two keys that differ, swapped', otherKey, 0, 1]] as const) {
-  test(`no fragment of a key survives a cut of the stderr tail or the last stream event, however the cut falls in it (${name})`, async () => {
+  test(`no piece of a key, however short, survives a cut of the last stream event or the stderr tail, at every offset at which the cut can fall in the key (${name})`, async () => {
     const h = await setup({ profileKey })
     try {
-      const length = fakeKey.length
-      for (const [offset, kept] of [[0, 4], [length - 1, 6], [Math.floor(length / 2), Math.floor(length / 2)], [length - 1, length - 1], [length - 1, 4], [0, length]]) {
-        await h.mode(`boundary ${offset} ${kept} ${eventKey} ${errKey}`)
+      const keys = [fakeKey, otherKey]
+      const length = keys[eventKey]!.length
+      // every offset: the cut of the event falls after 0, 1, 2, ... and all of the key's characters, and the stderr text is cut as far into its own key
+      for (let kept = 0; kept <= Math.max(length, keys[errKey]!.length); kept++) {
+        await h.mode(`boundary ${kept} ${kept} ${eventKey} ${errKey}`)
         const run = await h.launcher.start(request)
         const final = await h.launcher.settled(run.id)
         assert.equal(final.status, 'failed')
+        assert.equal(final.note, boundaryNote(kept, keys[eventKey]!, keys[errKey]!, kept), `cut after ${kept} characters of the key`)
         const shown = [final.note ?? '', JSON.stringify(runView(final)), h.logs.filter((line) => line.includes(`${run.id}`)).join('\n')]
-        for (const text of shown) {
-          for (const key of [fakeKey, otherKey]) {
-            for (const piece of fragmentsOf(key)) {
-              assert.ok(!text.includes(piece), `offset ${offset}, kept ${kept}: ${piece} of a key is in ${text.slice(0, 80)}`)
-            }
-          }
-        }
+        for (const text of shown) holdsNoPiece(text, `the run cut after ${kept} characters of the key`)
       }
     } finally {
       await h.cleanup()
@@ -608,7 +672,7 @@ test('planted keys are in no log line, request.json, run row, report, or drawer 
 })
 
 // every start of a review the hermes runner serves carries --no-post, whichever command it is, and the extra-instructions flag stays last
-test('every hermes start of review-pr, review-stack, review-dependabot, and the Dependabot sweep carries --no-post, and the Claude and Codex starts of them do not gain it', async () => {
+test('no hermes start of review-pr, review-stack, review-dependabot, or the Dependabot sweep gains --no-post: each starts with the flags it was asked with, the extra-instructions flag last, as the Claude and Codex starts of them do', async () => {
   const stack: StartRequest = { ...request, number: 106, command: 'review-stack', args: ['106'], label: 'Review stack' }
   const dependabot: StartRequest = { ...request, number: 107, command: 'review-dependabot', args: ['107'], label: 'Review' }
   const sweep: StartRequest = { ...sweepRequest(scenario.repo, 'hermes'), model: 'kimi-code' }
@@ -624,15 +688,14 @@ test('every hermes start of review-pr, review-stack, review-dependabot, and the 
       await h.mode('noresult')
       const launcher = sweeping ? h.sweeps : h.launcher
       const run = await launcher.start(asked)
-      assert.equal(run.args.filter((arg) => arg === '--no-post').length, 1, name)
-      assert.equal(run.args.at(-1), '--no-post', name)
+      assert.deepEqual(run.args, asked.args, name)
       await ended(launcher, run.id)
       const call = await callOf(join(h.home, '.local', 'state', 'pit-view', sweeping ? 'sweeps' : 'runs', String(run.id)))
-      assert.match(call.request, / --no-post --emit-json=/, name)
-      assert.ok(!call.argv.includes('--no-post'), 'the flag is in the request text, never an argument')
-      // the extra-instructions flag stays last
-      const flagged = await launcher.start({ ...asked, args: [...asked.args.filter((arg) => arg !== '--no-post'), '--extra-instructions'], number: sweeping ? 0 : asked.number + 1 })
-      assert.deepEqual(flagged.args.slice(-2), ['--no-post', '--extra-instructions'], name)
+      assert.doesNotMatch(call.request, /--no-post/, name)
+      assert.ok(!call.argv.includes('--no-post'), name)
+      // the extra-instructions flag stays last, with nothing added before it
+      const flagged = await launcher.start({ ...asked, args: [...asked.args, '--extra-instructions'], number: sweeping ? 0 : asked.number + 1 })
+      assert.deepEqual(flagged.args, [...asked.args, '--extra-instructions'], name)
       await ended(launcher, flagged.id)
     } finally {
       await h.cleanup()
@@ -657,7 +720,7 @@ test('every hermes start of review-pr, review-stack, review-dependabot, and the 
   }
 })
 
-test('the fix session, the update session, and a tandem stack review stay refused under hermes after the review-only flag is added', async () => {
+test('the fix session, the update session, and a tandem stack review stay refused under hermes', async () => {
   const h = await setup()
   try {
     for (const [command, args, code] of [['fix-pr', ['104'], 'fixRunner'], ['update-pr', ['104'], 'updateRunner'], ['review-stack', ['106', '--tandem'], 'tandemRunner']] as const) {
@@ -1430,6 +1493,325 @@ test('a sweep summary outside the reports folder (a key file, the profile .env, 
       const after = await Promise.all(watched.map(async (path) => ({ text: await readFile(path, 'utf8'), mtime: (await stat(path)).mtimeMs })))
       assert.deepEqual(after, before, `after a sweep naming ${target}`)
     }
+  } finally {
+    await h.cleanup()
+  }
+})
+
+// the session id rule (section 8 of DESIGN.md, The hermes runner): a hermes run's session comes from its own defined event, the result, by the same rule a Codex run's comes from thread.started, and is never stored or shown when it holds a known key, however that key is written
+test('a hermes stream\'s session id comes from its result alone: a Codex thread.started line ahead of it names no session, and the resume line is built from the result\'s id', async () => {
+  const h = await setup()
+  try {
+    await h.mode('threadfirst')
+    const run = await h.launcher.start(request)
+    const final = await h.launcher.settled(run.id)
+    assert.equal(final.status, 'done', final.note ?? '')
+    assert.match(await readFile(join(h.runDir(run), 'stream.jsonl'), 'utf8'), /"thread\.started"/)
+    assert.match(final.sessionId ?? '', /^local-/)
+    assert.equal(final.resume, `cd ~/dev/orbit && hermes -p pitview chat --resume ${final.sessionId}`)
+    assert.ok(!JSON.stringify([final, runView(final)]).includes('th-not-a-hermes-session'))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+for (const [every, casing] of [['1', 'lower'], ['2', 'upper']] as const) {
+  test(`a session id that is a key written with JSON unicode escapes (every ${every === '1' ? '' : 'other '}character, ${casing}-case hex) is not stored and no resume line is built for it`, async () => {
+    const h = await setup({ profileKey: otherKey })
+    try {
+      await h.mode(`escaped session ${every} ${casing}`)
+      const run = await h.launcher.start(request)
+      const final = await h.launcher.settled(run.id)
+      assert.equal(final.status, 'done', final.note ?? '')
+      assert.equal(final.sessionId, null)
+      assert.equal(final.resume, null)
+      const shown = JSON.stringify([final, h.cache.getRun(run.id), runView(final), h.logs])
+      holdsNoPiece(shown, 'the row, the resume field, the drawer, or the log')
+      assert.ok(!holdsKey(shown, [fakeKey, otherKey]), 'no key in any form')
+    } finally {
+      await h.cleanup()
+    }
+  })
+}
+
+// a known key written with JSON unicode escapes (section 8 of DESIGN.md, The hermes runner): found and cleared wherever a whole key is, in a result's text, a step note, a report path and its report, and a stream line and stderr, so no stored or shown text holds it in any form
+// each file's name and text, or its text alone; the fake hermes's own fake-call.json is named for the fake, so only its text is checked, and a report's file name is the child's, which Pit View never changes
+const everyFile = async (dir: string, names = true): Promise<string> => (await Promise.all((await walk(dir)).map(async (path) => `${names && !path.endsWith('/fake-call.json') ? path : ''}\n${await readFile(path, 'utf8').catch(() => '')}`))).join('\n')
+
+for (const where of ['result', 'step', 'report', 'stream'] as const) {
+  for (const [every, casing] of [['1', 'lower'], ['2', 'upper']] as const) {
+    test(`a key a hermes child writes with JSON unicode escapes into ${where === 'result' ? 'a result\'s text' : where === 'step' ? 'a step note' : where === 'report' ? 'its report\'s path and its report' : 'a stream line and stderr'} (every ${every === '1' ? '' : 'other '}character, ${casing}-case hex) is found and cleared: no stored or shown text holds it`, async () => {
+      const h = await setup({ profileKey: otherKey })
+      try {
+        await h.mode(`escaped ${where} ${every} ${casing}`)
+        const run = await h.launcher.start(request)
+        let during = ''
+        if (where === 'step') {
+          // the live read, while the run is still going, already holds no key
+          for (let waited = 0; waited < 100 && (h.cache.getRun(run.id)?.steps ?? []).every((slot) => slot.note === null); waited++) await new Promise((resolve) => setTimeout(resolve, 20))
+          during = JSON.stringify([h.cache.getRun(run.id), runView(h.cache.getRun(run.id)!)])
+          assert.match(during, /checking with \[key\] and \[key\]/)
+        }
+        const final = await h.launcher.settled(run.id)
+        assert.equal(final.status, 'done', final.note ?? '')
+        const keys = [fakeKey, otherKey]
+        const shown = JSON.stringify([final, h.cache.getRun(run.id), runView(final), h.logs, during])
+        const files = `${await everyFile(h.runDir(run))}\n${await everyFile(join(h.home, 'agents', 'output'), false)}`
+        for (const [text, label] of [[shown, 'the row, the drawer, or the log'], [files, 'a file of the run or the reports folder']] as const) {
+          assert.ok(!holdsKey(text, keys), `a key in some form is in ${label}`)
+          holdsNoPiece(text, label)
+        }
+        if (where === 'result') assert.match(JSON.stringify(final.result), /a finding that quotes \[key\] and \[key\]/)
+        if (where === 'report') {
+          // the stored path shows [key], so it names no file and the run has no report hash; the report itself, under its own name, is cleared
+          assert.equal(final.result?.schema === 'pit-crew/review-result@1' && final.result.report, '~/agents/output/PR-104-[key].md')
+          assert.equal(final.reportHash, null)
+          const named = (await readdir(join(h.home, 'agents', 'output'))).find((name) => name.startsWith('PR-104-'))!
+          assert.match(await readFile(join(h.home, 'agents', 'output', named), 'utf8'), /the token was \[key\] and \[key\] and \[key\]/)
+        }
+        if (where === 'stream') {
+          assert.match(await readFile(join(h.runDir(run), 'stream.jsonl'), 'utf8'), /checking \[key\] and \[key\]/)
+          assert.match(await readFile(join(h.runDir(run), 'stderr.log'), 'utf8'), /provider said: \{"key":"\[key\]"\}/)
+        }
+      } finally {
+        await h.cleanup()
+      }
+    })
+  }
+}
+
+// the key warnings (section 8 of DESIGN.md, The OpenRouter key): the key-mismatch warning a launch finds, and the stale-copy warning a settle finds, are on the run's row and in its view, so the drawer shows them, whatever note the run ends with
+const warningsOf = (run: Run | null): { kind: string, text: string }[] => run?.keyWarnings ?? []
+
+test('the key-mismatch warning is on the row from the launch, while the run runs and after it ends, done or failed, and stays when a failure note replaces it as the note; two keys in sync give none', async () => {
+  const h = await setup({ profileKey: otherKey })
+  try {
+    await h.mode('leakwait')
+    const run = await h.launcher.start(request)
+    const mismatch = warningsOf(h.cache.getRun(run.id))
+    assert.deepEqual(mismatch.map((one) => one.kind), ['keyMismatch'])
+    assert.ok(mismatch[0]!.text.includes(keyPrefix(fakeKey)) && mismatch[0]!.text.includes(keyPrefix(otherKey)))
+    assert.deepEqual(runView(h.cache.getRun(run.id)!).keyWarnings, mismatch, 'the running run\'s view carries it')
+    await writeFile(join(h.home, 'go.txt'), 'go')
+    const failed = await h.launcher.settled(run.id)
+    assert.equal(failed.status, 'failed')
+    assert.match(failed.note ?? '', /^noResult: /)
+    assert.deepEqual(warningsOf(failed), mismatch, 'a failed run keeps the warning, though its note is the failure')
+    await h.mode('ok')
+    const done = await h.launcher.settled((await h.launcher.start(request)).id)
+    assert.equal(done.status, 'done')
+    assert.deepEqual(warningsOf(done).map((one) => one.kind), ['keyMismatch'])
+    holdsNoPiece(JSON.stringify([warningsOf(failed), warningsOf(done)]), 'the warnings')
+    await writeFile(h.envPath, `OPENROUTER_API_KEY=${fakeKey}\n`, { mode: 0o600 })
+    const same = await h.launcher.settled((await h.launcher.start(request)).id)
+    assert.deepEqual(warningsOf(same), [])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('the stale-copy warning is added when the run settles, when a copy of the key changed while it ran, naming the file and the two prefixes and no key; a run whose copies did not change gets none', async () => {
+  const h = await setup()
+  try {
+    await h.mode('leakwait')
+    const run = await h.launcher.start(request)
+    assert.deepEqual(warningsOf(h.cache.getRun(run.id)), [], 'in sync at the launch: no warning yet')
+    for (let waited = 0; waited < 100 && !(await stat(join(h.runDir(run), 'fake-call.json')).catch(() => null)); waited++) await new Promise((resolve) => setTimeout(resolve, 50))
+    await writeFile(h.envPath, `OPENROUTER_API_KEY=${otherKey}\n`, { mode: 0o600 })
+    await writeFile(join(h.home, 'go.txt'), 'go')
+    const final = await h.launcher.settled(run.id)
+    const warnings = warningsOf(final)
+    assert.deepEqual(warnings.map((one) => one.kind), ['staleCopy'])
+    assert.equal(warnings[0]!.text, `warning: the OpenRouter key in ~/.hermes/profiles/pitview/.env changed while it ran, from ${keyPrefix(fakeKey)} to ${keyPrefix(otherKey)}; the copy this run started with is stale`)
+    assert.deepEqual(runView(final).keyWarnings, warnings)
+    holdsNoPiece(JSON.stringify([final, h.logs]), 'the row or the log')
+    await h.mode('ok')
+    const steady = await h.launcher.settled((await h.launcher.start(request)).id)
+    // the two copies now differ, which the launch says; nothing changed while it ran, so no stale copy
+    assert.deepEqual(warningsOf(steady).map((one) => one.kind), ['keyMismatch'])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a hermes run launched when both key files are absent records a stale-copy warning when a key is added while it runs', async () => {
+  const h = await setup({ key: null, profileKey: null })
+  try {
+    await h.mode('okwait')
+    const run = await h.launcher.start(request)
+    assert.deepEqual(warningsOf(h.cache.getRun(run.id)), [])
+    for (let waited = 0; waited < 100 && !(await stat(join(h.runDir(run), 'fake-call.json')).catch(() => null)); waited++) await new Promise((resolve) => setTimeout(resolve, 50))
+    await mkdir(dirname(h.envPath), { recursive: true })
+    await writeFile(h.envPath, `OPENROUTER_API_KEY=${otherKey}\n`, { mode: 0o600 })
+    await writeFile(join(h.home, 'go.txt'), 'go')
+    const final = await h.launcher.settled(run.id)
+    assert.equal(final.status, 'done', final.note ?? '')
+    const warnings = warningsOf(final)
+    assert.deepEqual(warnings.map((one) => one.kind), ['staleCopy'])
+    assert.equal(warnings[0]!.text, `warning: the OpenRouter key in ~/.hermes/profiles/pitview/.env changed while it ran, from none to ${keyPrefix(otherKey)}; the copy this run started with is stale`)
+    assert.deepEqual(runView(final).keyWarnings, warnings)
+    holdsNoPiece(JSON.stringify([final, h.logs]), 'the row or the log')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+// a run found again after a restart (section 8 of DESIGN.md, The hermes runner): its launch keys were handed to a holder process of their own at the launch, so the server that finds it again clears its files with them, as well as with the keys the files hold then
+// a holder that is not listening yet when the server that finds the run again first asks, or whose socket fails once, is asked again: while the run is read, and patiently when it settles, so its launch keys are still found
+test('a hermes run found again after a restart whose holder fails its first lookups while a step note names the launch key stores no launch key in its steps or drawer', async () => {
+  const h = await setup({ holder: true })
+  try {
+    await h.mode('stepkeywait')
+    const run = await h.launcher.start(request)
+    for (let waited = 0; waited < 100 && !(await stat(join(h.runDir(run), 'fake-call.json')).catch(() => null)); waited++) await new Promise((resolve) => setTimeout(resolve, 50))
+    const socket = holderSocket(join(h.home, '.local', 'state', 'pit-view'), `runs-${run.id}`)
+    for (let waited = 0; waited < 100 && !(await stat(socket).catch(() => null)); waited++) await new Promise((resolve) => setTimeout(resolve, 20))
+    let asked = 0
+    let failing = true
+    const next = await h.restart((options) => {
+      const real = options.keyHolder!
+      return { ...options, keyHolder: { ...real, fetch: async (name: string) => {
+        asked += 1
+        return failing ? null : await real.fetch(name)
+      } } }
+    })
+    await writeFile(h.keyPath, `${JSON.stringify({ apiKey: otherKey })}\n`, { mode: 0o600 })
+    await writeFile(h.envPath, `OPENROUTER_API_KEY=${otherKey}\n`, { mode: 0o600 })
+    await next.recover()
+    const before = asked
+    await writeFile(join(h.home, 'go.txt'), 'go')
+    // the holder answers only after the step reader has asked it again
+    for (let waited = 0; waited < 200 && asked < before + 2; waited++) await new Promise((resolve) => setTimeout(resolve, 20))
+    failing = false
+    const final = await next.settled(run.id)
+    assert.equal(final.status, 'done', final.note ?? '')
+    const stepNote = final.steps?.find((slot) => slot.step === 'review')?.note ?? ''
+    assert.equal(stepNote, 'checking with [key]')
+    const shown = JSON.stringify([final, h.cache.getRun(run.id), runView(final), h.logs])
+    assert.ok(!holdsKey(shown, [fakeKey, otherKey]))
+    holdsNoPiece(shown, 'the row, the steps, the drawer, or the log')
+    const eventsFile = await readFile(join(h.runDir(run), 'events.jsonl'), 'utf8')
+    assert.ok(!holdsKey(eventsFile, [fakeKey, otherKey]))
+  } finally {
+    await h.cleanup()
+  }
+})
+test('a hermes run found again after a restart whose holder fails its first lookups, as one still starting or a socket that fails once does, is still cleared with the keys held at its launch', async () => {
+  const h = await setup({ holder: true })
+  try {
+    await h.mode('leakwait')
+    const run = await h.launcher.start(request)
+    for (let waited = 0; waited < 100 && !(await stat(join(h.runDir(run), 'fake-call.json')).catch(() => null)); waited++) await new Promise((resolve) => setTimeout(resolve, 50))
+    const socket = holderSocket(join(h.home, '.local', 'state', 'pit-view'), `runs-${run.id}`)
+    for (let waited = 0; waited < 100 && !(await stat(socket).catch(() => null)); waited++) await new Promise((resolve) => setTimeout(resolve, 20))
+    let asked = 0
+    let failing = true
+    const next = await h.restart((options) => {
+      const real = options.keyHolder!
+      // every lookup fails until the run has ended and its settle is asking, as a holder still starting would
+      return { ...options, keyHolder: { ...real, fetch: async (name: string) => {
+        asked += 1
+        return failing ? null : await real.fetch(name)
+      } } }
+    })
+    await writeFile(h.keyPath, `${JSON.stringify({ apiKey: otherKey })}\n`, { mode: 0o600 })
+    await writeFile(h.envPath, `OPENROUTER_API_KEY=${otherKey}\n`, { mode: 0o600 })
+    await next.recover()
+    await writeFile(join(h.home, 'go.txt'), 'go')
+    // the holder starts answering only while the settle waits for it
+    for (let waited = 0; waited < 200 && asked < 3; waited++) await new Promise((resolve) => setTimeout(resolve, 20))
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    failing = false
+    const final = await next.settled(run.id)
+    assert.equal(final.status, 'failed')
+    assert.ok(asked >= 3, `the holder was asked again after failing (${asked} asks)`)
+    for (const name of ['stderr.log', 'stream.jsonl']) {
+      const text = await readFile(join(h.runDir(run), name), 'utf8')
+      assert.ok(!text.includes(fakeKey) && !text.includes(otherKey), `${name} holds a key`)
+      holdsNoPiece(text, name)
+    }
+    holdsNoPiece(JSON.stringify([final, runView(final), h.logs]), 'the note, the drawer, or the log')
+    assert.ok(warningsOf(final).some((one) => one.kind === 'staleCopy' && one.text.includes(keyPrefix(fakeKey))))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a hermes run found again after a restart whose holder is not answering yet when its last event names the launch key as its session stores no session id and no resume line', async () => {
+  const h = await setup({ holder: true })
+  try {
+    await h.mode('sessionkeywait')
+    const run = await h.launcher.start(request)
+    for (let waited = 0; waited < 100 && !(await stat(join(h.runDir(run), 'fake-call.json')).catch(() => null)); waited++) await new Promise((resolve) => setTimeout(resolve, 50))
+    const socket = holderSocket(join(h.home, '.local', 'state', 'pit-view'), `runs-${run.id}`)
+    for (let waited = 0; waited < 100 && !(await stat(socket).catch(() => null)); waited++) await new Promise((resolve) => setTimeout(resolve, 20))
+    let asked = 0
+    let failing = true
+    const next = await h.restart((options) => {
+      const real = options.keyHolder!
+      return { ...options, keyHolder: { ...real, fetch: async (name: string) => {
+        asked += 1
+        return failing ? null : await real.fetch(name)
+      } } }
+    })
+    await writeFile(h.keyPath, `${JSON.stringify({ apiKey: otherKey })}\n`, { mode: 0o600 })
+    await writeFile(h.envPath, `OPENROUTER_API_KEY=${otherKey}\n`, { mode: 0o600 })
+    await next.recover()
+    const before = asked
+    await writeFile(join(h.home, 'go.txt'), 'go')
+    // the holder answers only once the session check has asked it again after the run printed its last event
+    for (let waited = 0; waited < 200 && asked < before + 2; waited++) await new Promise((resolve) => setTimeout(resolve, 20))
+    failing = false
+    const final = await next.settled(run.id)
+    assert.equal(final.status, 'done', final.note ?? '')
+    assert.equal(final.sessionId, null)
+    assert.equal(final.resume, null)
+    const shown = JSON.stringify([final, h.cache.getRun(run.id), runView(final), h.logs])
+    assert.ok(!holdsKey(shown, [fakeKey, otherKey]))
+    holdsNoPiece(shown, 'the row, the resume field, the drawer, or the log')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a hermes run found again after a restart is cleared with the keys held at its launch, though both files hold another key by then, and the launch key is in no file, row, log, or process argument', async () => {
+  const h = await setup({ holder: true })
+  try {
+    await h.mode('leakwait')
+    const run = await h.launcher.start(request)
+    for (let waited = 0; waited < 100 && !(await stat(join(h.runDir(run), 'fake-call.json')).catch(() => null)); waited++) await new Promise((resolve) => setTimeout(resolve, 50))
+    // the holder answers for this run, and holds the key only in its memory: its socket is in a folder only this user can open, and no process's arguments name the key
+    const socket = holderSocket(join(h.home, '.local', 'state', 'pit-view'), `runs-${run.id}`)
+    for (let waited = 0; waited < 100 && !(await stat(socket).catch(() => null)); waited++) await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(((await stat(holderFolder())).mode & 0o077), 0)
+    const ps = await commandRunner('ps')(['-A', '-o', 'args='])
+    assert.ok(!ps.stdout.includes(fakeKey), 'no process argument names the key')
+    const next = await h.restart()
+    // both copies are replaced while no server watches the run, so the launch key is in neither file the settle reads
+    await writeFile(h.keyPath, `${JSON.stringify({ apiKey: otherKey })}\n`, { mode: 0o600 })
+    await writeFile(h.envPath, `OPENROUTER_API_KEY=${otherKey}\n`, { mode: 0o600 })
+    await next.recover()
+    await writeFile(join(h.home, 'go.txt'), 'go')
+    const final = await next.settled(run.id)
+    assert.equal(final.status, 'failed')
+    for (const name of ['stderr.log', 'stream.jsonl']) {
+      const text = await readFile(join(h.runDir(run), name), 'utf8')
+      assert.ok(!text.includes(fakeKey) && !text.includes(otherKey), `${name} holds a key`)
+      holdsNoPiece(text, name)
+    }
+    holdsNoPiece(JSON.stringify([final, runView(final), h.logs]), 'the note, the drawer, or the log')
+    // the launch key is in no file under home but the two key files, which now hold the other key, and in no row
+    for (const path of await walk(h.home)) {
+      // the fake hermes itself is given both keys to print, as a child that read the key files would have them
+      if (path.endsWith('.sock') || path.startsWith(join(h.home, 'bin'))) continue
+      assert.ok(!(await readFile(path).catch(() => Buffer.alloc(0))).includes(fakeKey), `${path} holds the launch key`)
+    }
+    assert.ok(!JSON.stringify(h.cache.getRun(run.id)).includes(fakeKey))
+    // the stale-copy warning says what changed, by prefix
+    assert.ok(warningsOf(final).some((one) => one.kind === 'staleCopy' && one.text.includes(keyPrefix(fakeKey))))
+    // the settle released the holder, which forgets the keys and goes
+    for (let waited = 0; waited < 100 && await stat(socket).catch(() => null) !== null; waited++) await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(await stat(socket).catch(() => null), null, 'the holder is gone')
   } finally {
     await h.cleanup()
   }

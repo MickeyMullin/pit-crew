@@ -130,7 +130,7 @@ const startThroughDrawer = async (cell: AgentCell, number: number, kind: 'tandem
     const row = { number, url: `https://example.test/pull/${number}`, title: 'Invented title', author: { login: 'casey-rowe', alias: 'Casey' }, headRef: 'feat/a', baseRef: 'main', headOid: 'a'.repeat(40), headSha: 'a'.repeat(40), agent: cell } as unknown as OpenRow
     const drawer = createDrawer({
       root: root as unknown as HTMLElement, token: 't', nowMs: () => Date.now(), rowOf: (n) => n === number ? row : undefined, repo: () => scenario.repo, viewer: () => scenario.viewer,
-      say: () => undefined, reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
+      say: () => undefined, reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
     })
     drawer.open(number, { key: `agent:${number}`, number })
     await new Promise<void>((resolve) => setImmediate(resolve))
@@ -185,7 +185,7 @@ test('the drawer\'s card for a finished run shows the session line beside its mo
     const row = { number: 106, url: 'https://example.test/pull/106', title: 'Invented title', author: { login: 'casey-rowe', alias: 'Casey' }, headRef: 'feat/a', baseRef: 'main', headOid: 'a'.repeat(40), headSha: 'a'.repeat(40), agent: cell } as unknown as OpenRow
     const drawer = createDrawer({
       root: root as unknown as HTMLElement, token: 't', nowMs: () => Date.now(), rowOf: (n) => n === 106 ? row : undefined, repo: () => scenario.repo, viewer: () => scenario.viewer,
-      say: () => undefined, reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
+      say: () => undefined, reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
     })
     drawer.open(106, { key: 'agent:106', number: 106 })
     await new Promise<void>((resolve) => setImmediate(resolve))
@@ -198,7 +198,7 @@ test('the drawer\'s card for a finished run shows the session line beside its mo
   }
 })
 
-test('the confirmation previews what each choice runs: unchecked, the resumed run\'s own command and post line, with no flag of the fresh pick, and checked, the fresh pick\'s', () => {
+test('the confirmation previews what each choice runs: unchecked, the resumed run\'s own command and post line, and checked, the fresh pick\'s, which on Hermes adds no --no-post', () => {
   const hermes: HermesState = { available: true, reason: null }
   const cellOf = (earlier: Run): AgentCell => agentCell(prOf(106), config, earlier, undefined, null, null, undefined, [earlier], undefined, hermes) as AgentCell
   // an earlier Claude run that may post, with Hermes picked for a fresh start
@@ -210,8 +210,9 @@ test('the confirmation previews what each choice runs: unchecked, the resumed ru
   assert.match(resumed.model, /^Opus \(Claude Code\), the model of the session it resumes$/)
   const fresh = startConfirmModel(rowOf(106), cellOf(posting), 'default', 'hermes', false, undefined, false, undefined, 'kimi-code', false, true)
   assert.ok(fresh !== null)
-  assert.match(fresh.command, /review-pr 106 --no-post$/)
-  assert.equal(fresh.effectKind, 'nothing')
+  assert.match(fresh.command, /review-pr 106$/)
+  assert.equal(fresh.effectKind, 'review')
+  assert.match(fresh.model, /^kimi-code \(Hermes\)/)
   // the reverse: the earlier run's --no-post is carried into the resumed run, and a fresh Claude start has none
   const quiet = earlierRun()
   const carried = startConfirmModel(rowOf(106), cellOf(quiet), 'default', 'claude')
@@ -222,7 +223,7 @@ test('the confirmation previews what each choice runs: unchecked, the resumed ru
   assert.equal(freshClaude?.effectKind, 'review')
 })
 
-test('the page\'s copy of the resumed arguments rule is the server\'s: the carried flags after the PR number, and a resume on Hermes or agy made review only before the extra-instructions flag', () => {
+test('the page\'s copy of the resumed arguments rule is the server\'s: the carried flags after the PR number, whatever runner it resumes on, and a resume on Hermes or agy gains no --no-post', () => {
   const cases: { args: string[], earlier: string[], runner: RunRunner }[] = [
     { args: ['106'], earlier: ['106'], runner: 'claude' },
     { args: ['106'], earlier: ['106', '--tandem', '--no-post'], runner: 'claude' },
@@ -230,8 +231,12 @@ test('the page\'s copy of the resumed arguments rule is the server\'s: the carri
     { args: ['106', '--check-comments', '--extra-instructions'], earlier: ['106', '--tandem=codex'], runner: 'claude' },
     { args: ['106', '--extra-instructions'], earlier: ['106'], runner: 'hermes' },
     { args: ['106'], earlier: ['106', '--no-post'], runner: 'hermes' },
+    { args: ['106'], earlier: ['106'], runner: 'agy' },
     { args: ['106', '--no-post'], earlier: ['106', '--tandem'], runner: 'claude' },
   ]
+  // a resume on Hermes or agy of a run that may post keeps its leave to post, the extra-instructions flag last
+  assert.deepEqual(resumedArgs(['106', '--extra-instructions'], ['106'], 'hermes'), ['106', '--extra-instructions'])
+  assert.deepEqual(resumedArgs(['106'], ['106'], 'agy'), ['106'])
   for (const entry of cases) {
     const server = resumedArgs(entry.args, entry.earlier, entry.runner)
     const carried = withCarried(entry.args, entry.earlier).filter((arg) => !entry.args.includes(arg))

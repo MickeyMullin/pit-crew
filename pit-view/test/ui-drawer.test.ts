@@ -9,10 +9,10 @@ import { test } from 'node:test'
 import type { OpenRow } from '../src/derive.ts'
 import type { NotPostedReason } from '../src/launcher.ts'
 import type { ReportListing } from '../src/reports.ts'
-import { postRequest, refusalText, rereadRequest, startRequest } from '../public/agent.ts'
+import { clearMarkRequest, postRequest, refusalText, rereadRequest, startRequest } from '../public/agent.ts'
 import type { AgentCell, RunView, StartOption, StepSlot } from '../public/agent.ts'
 import {
-  autoRunRows, cardKind, commentsCheckOn, specialInstructionsSent, standingInstructionsSent, commitModel, readyPointer, cellFromRun, confirmHolds, closeOnOutsidePress, drawerOpenerSelector, outsidePressCloses, rereadBound, rereadOffer, defaultRunner, drawerModel, escapeApplies, escapeTarget, focusKeySelector, latestCell, formatCost, headerModel, loadErrorText, newestNote, mayMoveFocus, noteText, optionOf, quoteAttr, refetchKeys,
+  autoRunRows, cardKind, clearMarkAskModel, clearMarkOffer, commentsCheckOn, specialInstructionsSent, standingInstructionsSent, commitModel, readyPointer, cellFromRun, confirmHolds, closeOnOutsidePress, drawerOpenerSelector, outsidePressCloses, rereadBound, rereadOffer, defaultRunner, drawerModel, escapeApplies, escapeTarget, focusKeySelector, latestCell, formatCost, headerModel, loadErrorText, newestNote, mayMoveFocus, noteText, optionOf, quoteAttr, refetchKeys,
   queuedStopModel, reportName, reportRows, resumeReadyText, returnSelector, runRows, runText, startConfirmModel, startsModel, stepModels, stepsName, stopModel, summaryOf,
 } from '../public/drawerview.ts'
 import type { DrawerInput, Loadable } from '../public/drawerview.ts'
@@ -54,7 +54,7 @@ const slots = (states: Partial<Record<StepSlot['step'], [StepSlot['state'], stri
   })
 
 const idle = (patch: Partial<AgentCell> = {}): AgentCell => ({
-  jumped: false,
+  jumped: false, clearMark: null, markCleared: null,
   state: 'idle',
   label: 'Re-review',
   action: { kind: 'reReview', label: 'Re-review', command: 'review-pr', args: ['101'], runner: 'claude' },
@@ -937,7 +937,7 @@ test('a run start names the repository and viewer of the option the confirmation
   const source = await readFile(join(import.meta.dirname, '..', 'public', 'drawer.ts'), 'utf8')
   // the confirmation's signature holds every option, so a change of repository rebuilds it too
   assert.match(source, /sig: JSON\.stringify\(\[model\.starts,/)
-  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && option\.resumable !== undefined\)\)/)
+  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && option\.resumable !== undefined, second\)\)/)
 })
 
 // an Update session's finished run: its method and why, the push, and its conflicts and checks
@@ -1164,7 +1164,7 @@ test('a card rebuilt from the runs list takes the commit from the run record', (
 })
 
 const cleanDraft = (patch: Partial<AgentCell> = {}): AgentCell => finished({ text: 'Clean · mark ready?', ...patch })
-const ownRow = (agent: AgentCell, state: string, section = 'mine'): OpenRow => ({ ...row(agent), section, merge: { state }, issues: [], primaryBase: true } as unknown as OpenRow)
+const ownRow = (agent: AgentCell, state: string, section = 'mine'): OpenRow => ({ ...row(agent), section, merge: { state }, issues: [], reviewers: [], selfReview: { state: 'none' }, primaryBase: true } as unknown as OpenRow)
 
 test('the ready ask on the latest-run card says where Mark ready is, on the viewer\'s own draft only', () => {
   const pointer = 'Mark it ready from the Actions section above: Mark ready.'
@@ -1510,7 +1510,7 @@ test('the real caller builds the confirmation closed and sends through the one r
   assert.match(source, /'data-confirm': 'standing-text'/)
   assert.match(source, /standing: model\.confirm\.standing === null \? null : \{ \.\.\.model\.confirm\.standing, omit: '' \}/)
   // the request is built from the two rules
-  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && option\.resumable !== undefined\)\)/)
+  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && option\.resumable !== undefined, second\)\)/)
   // the checkbox rebuilds the confirmation (it shows or hides the box), so its state is in the signature and the text is not
   assert.match(source, /extraBox: model\.confirm\.extraBox === null \? null : model\.confirm\.extraBox\.checked/)
   assert.match(source, /name: 'drawer-extra-on'/)
@@ -1555,4 +1555,31 @@ test('the drawer draws each line with its own label, never words that say where 
 test('a card rebuilt from the runs list keeps the text, for a PR that left the open tables', () => {
   const view = { id: 9, repo: 'octo-example/orbit', number: 101, command: 'review-pr', args: ['101', '--extra-instructions'], label: 'Review', runner: 'claude', status: 'done', steps: slots(), tandem: false, startedAt: ago(h), lastStepAt: null, step: null, stepState: null, finishedAt: ago(m), result: null, note: null, firstNote: null, resolvedByHand: false, resume: null, costUsd: null, extraInstructions: extraUsed } as unknown as RunView
   assert.deepEqual(cellFromRun(idle(), view).extraInstructions, extraUsed)
+})
+
+// Clear mark (section 8 of DESIGN.md, Launching runs, Clearing the mark): only what the server offers, a disabled button on a PR that left the open tables, and a confirmation that any change in the offer drops
+test('Clear mark is offered only as the server offers it, is off on a PR that is no longer open, and its confirmation lasts only while the offer is the one it showed', () => {
+  const offer = { runId: 7, form: 'requestChanges' as const, attemptedAt: ago(5 * m), repo: 'octo-example/orbit', viewer: 'viewer' }
+  const cell = finished({ clearMark: offer })
+  assert.equal(clearMarkOffer(finished(), true, 101), null)
+  assert.deepEqual(clearMarkOffer(cell, true, 101), { button: 'Clear mark', disabled: false, reason: null, runId: 7 })
+  assert.deepEqual(clearMarkOffer(cell, false, 101), { button: 'Clear mark', disabled: true, reason: 'Clearing is off: #101 is no longer open.', runId: 7 })
+  const ask = { type: 'clearMark' as const, runId: 7, repo: 'octo-example/orbit', viewer: 'viewer', form: 'requestChanges' as const, attemptedAt: offer.attemptedAt }
+  assert.equal(confirmHolds(ask, cell, true), true)
+  assert.equal(confirmHolds(ask, cell, false), false, 'the PR closed')
+  assert.equal(confirmHolds(ask, finished(), true), false, 'the offer is gone')
+  assert.equal(confirmHolds(ask, finished({ clearMark: { ...offer, runId: 8 } }), true), false, 'another run')
+  assert.equal(confirmHolds({ ...ask, form: 'approve' }, cell, true), false, 'another form')
+  assert.equal(confirmHolds({ ...ask, attemptedAt: ago(1 * m) }, cell, true), false, 'another attempt')
+  const model = clearMarkAskModel({ number: 101, title: 'Fix the thing' }, offer)
+  assert.equal(model.heading, 'Clear the mark on #101?')
+  assert.match(model.post, /^Run 7's post to #101 as a request for changes, which ended with an unknown outcome\.$/)
+  assert.match(model.github, /^The report may already be on GitHub/)
+  assert.match(model.github, /a request for changes from @viewer/)
+  assert.match(model.effect, /Nothing is posted now\./)
+  assert.equal(model.confirm, 'Clear mark')
+  // a post begun before the form was recorded says so rather than guessing
+  assert.match(clearMarkAskModel({ number: 101, title: 'Fix the thing' }, { ...offer, form: null }).post, /as a form Pit View did not record/)
+  assert.equal(clearMarkRequest(7, { repo: 'octo-example/orbit', viewer: 'viewer', number: 101, form: null, attemptedAt: offer.attemptedAt }, 'tok').url, '/api/runs/7/clear-mark')
+  assert.equal(refusalText('clearMark', 403, null), 'Reload the page to clear marks: Pit View has restarted since this page loaded.')
 })

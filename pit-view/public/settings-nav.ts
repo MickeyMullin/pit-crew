@@ -64,7 +64,7 @@ export const routeHash = (pane: PaneName, target: string | null = null): string 
 const fieldPanes: Readonly<Record<string, PaneName>> = {
   repo: 'general', viewer: 'general', refreshSeconds: 'general', idleMinutes: 'general', todayStartsAt: 'general', density: 'general', timeFormat: 'general',
   bots: 'people',
-  actionsWorkflows: 'dashboard',
+  actionsWorkflows: 'dashboard', workDispatchUrl: 'dashboard', workProject: 'dashboard', homePage: 'dashboard',
   showAgentColumn: 'reviews', cloneDir: 'reviews', reportsDir: 'reviews', maxConcurrentReviews: 'reviews', autoConcurrency: 'reviews', selfReviewOverCap: 'reviews', extraReviewInstructions: 'reviews',
 }
 
@@ -83,7 +83,7 @@ export const paneOfField = (key: FieldKey): PaneName => {
 const configPanes: Readonly<Record<string, PaneName>> = {
   repo: 'general', viewer: 'general', refreshSeconds: 'general', idleMinutes: 'general', todayStartsAt: 'general', density: 'general', timeFormat: 'general',
   people: 'people', tickets: 'people', bots: 'people',
-  actionsWorkflows: 'dashboard',
+  actionsWorkflows: 'dashboard', work: 'dashboard',
   showAgentColumn: 'reviews', maxConcurrentReviews: 'reviews', selfReviewOverCap: 'reviews', extraReviewInstructions: 'reviews', cloneDir: 'reviews', reportsDir: 'reviews',
   models: 'models',
   notifications: 'notifications',
@@ -134,6 +134,8 @@ export const settingEntries: readonly SettingEntry[] = [
   { pane: 'people', label: 'Bots', target: 'f-bots' },
   { pane: 'people', label: 'Ticket systems', target: 'add-ticket' },
   { pane: 'dashboard', label: 'Workflows', target: 'f-actionsWorkflows' },
+  { pane: 'dashboard', label: 'Dispatch address', target: 'f-workDispatchUrl' },
+  { pane: 'dashboard', label: 'Dispatch project', target: 'f-workProject' },
   { pane: 'reviews', label: 'Agent column', target: 'f-showAgentColumn' },
   { pane: 'reviews', label: 'Clone folder', target: 'f-cloneDir' },
   { pane: 'reviews', label: 'Self-review reports', target: 'f-reportsDir' },

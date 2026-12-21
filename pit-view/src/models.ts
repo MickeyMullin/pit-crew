@@ -1,7 +1,7 @@
 // src/models.ts
 // the model registry and the per-command slots (section 1 of DESIGN.md, Configuration, the models key). Pure functions of the owner's setting: nothing here reads a file, a key, or a spend figure, and an entry never carries one
 
-// the agents a registry entry can run under: hermes and agy start only for a registry entry that names them, and run review only (section 8 of DESIGN.md, The hermes runner, The agy runner)
+// the agents a registry entry can run under: hermes and agy start only for a registry entry that names them, and post by the same rules as any other runner (section 8 of DESIGN.md, The hermes runner, The agy runner)
 export type ModelRunner = 'claude' | 'codex' | 'hermes' | 'agy'
 export const modelRunners: readonly ModelRunner[] = ['claude', 'codex', 'hermes', 'agy']
 
@@ -62,7 +62,7 @@ const labelPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
 // the fields an entry and the models setting hold; anything else is dropped on a read and on a save
 const entryFields = ['id', 'runner', 'provider', 'model'] as const
-const modelsKeys = ['registry', 'fallback', 'slots'] as const
+const modelsKeys = ['registry', 'fallback', 'slots', 'decision'] as const
 
 // a key that looks like a credential: matched after lowercasing it and removing every character that is not a letter or a digit, so apiKey, api_key, API-KEY, x-api-key, client_secret, accessToken, and pass_word are all caught. A save that carries one anywhere in the models value is refused by path and key, so the owner learns why, and it is never stored
 const credentialName = /key|secret|token|password|passwd|authorization|bearer|credential|cookie|session/
@@ -140,6 +140,9 @@ export const projectModels = (raw: unknown): Record<string, unknown> => {
   }
   const fallback = own(raw, 'fallback')
   if (isText(fallback)) projected.fallback = fallback
+  // the decision model (section 18 of DESIGN.md): an OpenRouter Decisions API slug, not a registry id, since it runs under no runner; absent or empty means none
+  const decision = own(raw, 'decision')
+  if (isText(decision)) projected.decision = decision
   const slots = own(raw, 'slots')
   if (isObject(slots)) {
     const kept: Record<string, unknown> = {}
@@ -176,6 +179,11 @@ const credentialProblem = (raw: unknown): string | null => {
 // the first value of the wrong shape in a known part of the setting, as its path, or null: fallback must be a string, slots an object, each slot a string id (or a pair of two string ids for review and autoReviewHuman), each of at most 200 characters. An unknown key is dropped by projectModels without a refusal
 const shapeProblem = (raw: Record<string, unknown>): string | null => {
   if (raw.fallback !== undefined && !isText(raw.fallback)) return 'models.fallback must be a model id, a string of at most 200 characters'
+  if (raw.decision !== undefined) {
+    if (typeof raw.decision !== 'string') return 'models.decision must be an OpenRouter Decisions model slug such as vendor/model-name, or empty for none'
+    const slug = raw.decision === '' ? null : slugProblem(raw.decision)
+    if (slug !== null) return `models.decision: ${slug}`
+  }
   if (raw.slots === undefined) return null
   if (!isObject(raw.slots)) return 'models.slots must be an object with the slot names review, stack, sweep, autoReviewHuman, autoReviewBot, and consolidator'
   for (const slot of slotNames) {
@@ -291,25 +299,26 @@ export const resolveSlot = <S extends SlotName>(resolved: ResolvedModels, slot: 
   return (named[0] ?? base) as SlotValue<S>
 }
 
-// every term that stops the first click on Post, where the second click on the same refusal posts anyway, in one place so the owner can extend it. A term matches case-insensitively and as whole words, in the text as written and in its normalized form (nameInText), so claudette, okimi, and said are never hits; spaces in a phrase match any run of whitespace. versioned lets a version follow the word, as in GPT-5.2 or GPT4. degraded is listed with the review-mode words: a review in tandem that ended degraded is never posted, so the word in a posted report can only be a leak of that mode, and in a review of any other kind the owner's second click posts it anyway. Copilot and agent are left out on purpose: Copilot is a GitHub reviewer that may be named in a review of someone else's PR, and agent is ordinary code-review vocabulary. The registry ids and full slugs are looked for as well (nameInText), from the owner's registry and the built-in table both
-export type PostedTextTerm = { term: string, kind: 'vendor' | 'aiTerm' | 'credit' | 'reviewMode', versioned?: true }
+// every term that stops the first click on Post, where the second click on the same refusal posts anyway, in one place so the owner can extend it. The gate exists for one reason: keep AI-attribution language (model, vendor, provider, runner, and AI-credit phrases) out of posted reviews. A term matches case-insensitively and as whole words, in the text as written and in its normalized form (nameInText), so claudette, okimi, and said are never hits; spaces in a phrase match any run of whitespace. versioned lets a version follow the word, as in GPT-5.2 or GPT4.
+// degraded must not be listed; it is ordinary review prose (#1138, owner decision 2026-11-17).
+// review-mode words (tandem, consolidator) and ordinary prose words (assistant, autonomous, generated by, written by, ai, Copilot, agent) are left out on purpose so plain engineering prose never blocks a review. The registry ids and full slugs are looked for as well (nameInText), from the owner's registry and the built-in table both
+export type PostedTextTerm = { term: string, kind: 'vendor' | 'aiTerm' | 'credit', versioned?: true }
 export const postedTextTerms: readonly PostedTextTerm[] = [
   ...['claude', 'anthropic', 'codex', 'openai', 'chatgpt', 'gemini', 'antigravity', 'grok', 'deepseek', 'kimi', 'qwen', 'moonshot', 'moonshotai', 'openrouter', 'hermes', 'sonnet', 'opus'].map((term): PostedTextTerm => ({ term, kind: 'vendor' })),
   { term: 'gpt', kind: 'vendor', versioned: true },
-  ...['ai', 'a.i.', 'llm', 'llms', 'language model', 'language models', 'artificial intelligence'].map((term): PostedTextTerm => ({ term, kind: 'aiTerm' })),
-  ...['ai-generated', 'ai generated', 'generated by', 'written by', 'authored by an', 'co-authored', 'reviewed by an', 'assistant', 'autonomous', 'bot-written'].map((term): PostedTextTerm => ({ term, kind: 'credit' })),
-  ...['tandem', 'consolidator', 'degraded'].map((term): PostedTextTerm => ({ term, kind: 'reviewMode' })),
+  ...['a.i.', 'llm', 'llms', 'language model', 'language models', 'artificial intelligence'].map((term): PostedTextTerm => ({ term, kind: 'aiTerm' })),
+  ...['ai-generated', 'ai generated', 'authored by an', 'co-authored', 'reviewed by an', 'bot-written'].map((term): PostedTextTerm => ({ term, kind: 'credit' })),
 ]
 
 // provider labels that are ordinary words, so a registry entry that uses one never blocks a report that uses the word
-const genericProviders: ReadonlySet<string> = new Set(['local', 'custom', 'default', 'other', 'none', 'self', 'own', 'test', 'dev', 'cloud', 'api', 'host', 'hosted', 'internal', 'external', 'private', 'public', 'main', 'model', 'models'])
+const genericProviders: ReadonlySet<string> = new Set(['local', 'custom', 'default', 'other', 'none', 'self', 'own', 'test', 'dev', 'cloud', 'api', 'host', 'hosted', 'internal', 'external', 'private', 'public', 'main', 'model', 'models', 'google'])
 
 const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
 const edge = { before: '(?<![\\p{L}\\p{N}_])', after: '(?![\\p{L}\\p{N}_])' }
 const termSource = (term: string, versioned = false): string => `${escapeRegex(term).replace(/ /g, '\\s+')}${versioned ? '(?:[-\\s]?\\d[\\d.]*)?' : ''}`
 
 // where a refusal is: the text around the match, at most 60 characters, whitespace collapsed, and never the whole report
-const contextAround = (text: string, index: number, length: number): string => {
+export const contextAround = (text: string, index: number, length: number): string => {
   // a match that alone fills the bound is cut with an ellipsis, so the whole context is still 60 characters
   if (length >= 60) return `${text.slice(index, index + 59).replace(/\s+/g, ' ')}…`
   const room = Math.max(0, 60 - length)

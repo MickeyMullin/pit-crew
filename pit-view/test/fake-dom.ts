@@ -30,6 +30,8 @@ export type FakeElement = {
   placeholder: string
   dataset: Record<string, string | undefined>
   textContent: string
+  // the element as markup, attributes in the order first set, for comparing a whole part of the page before and after; text is written as it is, unescaped
+  readonly outerHTML: string
   isConnected: boolean
   scrollTop: number
   selectionStart: number
@@ -284,6 +286,10 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
     },
     get textContent() {
       return element.childNodes.map((node) => node.textContent).join('')
+    },
+    get outerHTML() {
+      const open = [element.tag, ...[...attrs].map(([name, value]) => `${name}="${value}"`)].join(' ')
+      return `<${open}>${element.childNodes.map((node) => 'textNode' in node ? node.data : node.outerHTML).join('')}</${element.tag}>`
     },
     set textContent(text: string) {
       element.replaceChildren(...(text === '' ? [] : [text]))

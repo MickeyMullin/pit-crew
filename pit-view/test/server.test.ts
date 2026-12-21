@@ -2070,8 +2070,8 @@ test('the view\'s Agent cell lists the starts a row offers, and the run list car
         byRunner: {
           claude: { text: 'Sonnet (Claude Code), the fallback in the agent settings', source: 'fallback', args: ['111'], posts: { kind: 'review', text: 'Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings.' } },
           codex: { text: 'Codex default (Codex), a per-run override', source: 'override', args: ['111'], posts: { kind: 'review', text: 'Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings.' } },
-          // an agy model can always be picked, so the review-only command and post line it would run with are there for it
-          agy: { text: null, source: null, args: ['111', '--no-post'], posts: { kind: 'nothing', text: 'Posts nothing; writes the report only, since an agy run is review only.' } },
+          // an agy model can always be picked, so the command and post line it would run with are there for it
+          agy: { text: null, source: null, args: ['111'], posts: { kind: 'review', text: `Posts its report to the PR as @${scenario.viewer}: an approval, a request for changes, or a comment, per the findings.` } },
         },
         notice: null,
         // every registry model can be picked for this run, a Hermes model only while Hermes is available, which it is not here, and an agy model always

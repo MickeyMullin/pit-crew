@@ -123,7 +123,6 @@ const assertTandemUnder = async (child: FakeChild, text: string | null, heading:
     if (text === null) assert.doesNotMatch(request, /--extra-instructions/)
     else assert.match(request, / --no-post( --check-comments)? --extra-instructions --emit-json=/)
   }
-  assert.doesNotMatch(call.poster, /--extra-instructions/)
   for (const launch of [...call.plan.reviewers.flatMap((reviewer) => reviewer.fallback === null ? [reviewer.first] : [reviewer.first, reviewer.fallback]), call.plan.consolidator]) {
     const file = launch.files.find((one) => one.path === join(launch.dir, 'extra-instructions.txt'))
     if (text === null) assert.equal(file, undefined)

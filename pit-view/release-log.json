@@ -2,6 +2,278 @@
   "//": "Pit View's release log, newest entry first; the header's version label reads the top entry, and the release notes page (/release-notes.html) shows every entry. Do not edit it by hand: before a branch's last commit, run `pnpm release:entry --task <id>` in pit-view/, naming each Dispatch task the branch lands, which adds one entry for the branch at the top (or replaces the branch's entry on a re-run, keeping its key). An entry lists the tasks it brings: those named with --task, and every finished task of the Dispatch project Pit View, of any kind and whenever it was finished, that no entry lists yet, each with its day and a one-sentence summary; a branch that brings none adds no entry and takes no version number. An entry's key is an autonumber surrogate, one more than the largest key on master; its version is the date the entry was written, in Eastern time, with (2), (3) and so on for a second or later entry that day; its branch names the branch that wrote it, so no two branches ever write the same entry. Two branches in flight on the same day both take the same key and day number from master's copy, and since their branches differ, the second to merge conflicts at the top of this file: merge master into that branch and run `pnpm release:entry` again, which rebuilds the file from master's copy and renumbers the branch's entry above it, carrying its task list over from the branch's last commit and dropping any task master now lists. `pnpm release:entry --check` fails whenever this file is not what the writer would write from the tasks it already lists, so a stale entry is caught before landing; it never reads the board, so it cannot tell that a task is missing.",
   "entries": [
     {
+      "key": 22,
+      "version": "v 2026 Dec 20 (2)",
+      "date": "2026-12-20",
+      "branch": "night-crew/1252-expansion-i6-the-tickets-tab-mismatch-fl",
+      "tasks": [
+        {
+          "id": 1252,
+          "title": "Expansion I6: the Tickets tab, mismatch flags, and a direct read-only Jira reader",
+          "date": "2026-12-20"
+        }
+      ]
+    },
+    {
+      "key": 21,
+      "version": "v 2026 Dec 20",
+      "date": "2026-12-20",
+      "branch": "night-crew/1237-expansion-s2-the-sessions-tab-and-sessio",
+      "tasks": [
+        {
+          "id": 1237,
+          "title": "Expansion S2: the Sessions tab and session lines on PRs and work items",
+          "date": "2026-12-20"
+        }
+      ]
+    },
+    {
+      "key": 20,
+      "version": "v 2026 Dec 19 (6)",
+      "date": "2026-12-19",
+      "branch": "night-crew/1235-expansion-w3-the-board",
+      "tasks": [
+        {
+          "id": 1235,
+          "title": "Expansion W3: the Board",
+          "date": "2026-12-19"
+        }
+      ]
+    },
+    {
+      "key": 19,
+      "version": "v 2026 Dec 19 (5)",
+      "date": "2026-12-19",
+      "branch": "night-crew/1133-hermes-runner-close-the-hardening-items",
+      "tasks": [
+        {
+          "id": 1133,
+          "title": "Hermes runner: close the hardening items deferred from #835",
+          "date": "2026-12-19"
+        }
+      ]
+    },
+    {
+      "key": 18,
+      "version": "v 2026 Dec 19 (4)",
+      "date": "2026-12-19",
+      "branch": "night-crew/1125-clear-mark-clear-the-unknown-outcome-of",
+      "tasks": [
+        {
+          "id": 1125,
+          "title": "Clear mark: clear the unknown outcome of a timed-out post, by hand or on refresh",
+          "date": "2026-12-19"
+        }
+      ]
+    },
+    {
+      "key": 17,
+      "version": "v 2026 Dec 19 (3)",
+      "date": "2026-12-19",
+      "branch": "night-crew/1115-agent-drawer-a-next-action-area-at-the-t",
+      "tasks": [
+        {
+          "id": 1115,
+          "title": "Agent drawer: a Next Action area at the top, chosen by PR state",
+          "date": "2026-12-19"
+        }
+      ]
+    },
+    {
+      "key": 16,
+      "version": "v 2026 Dec 19 (2)",
+      "date": "2026-12-19",
+      "branch": "night-crew/1238-expansion-c3-handoff-documents-for-fix-u",
+      "tasks": [
+        {
+          "id": 1238,
+          "title": "Expansion C3: handoff documents for fix, update, and build sessions",
+          "date": "2026-12-19"
+        }
+      ]
+    },
+    {
+      "key": 15,
+      "version": "v 2026 Dec 19",
+      "date": "2026-12-19",
+      "branch": "night-crew/1234-expansion-w2-navigation-the-work-tab-and",
+      "tasks": [
+        {
+          "id": 1234,
+          "title": "Expansion W2: navigation, the Work tab, and the work item page",
+          "date": "2026-12-19"
+        },
+        {
+          "id": 1171,
+          "title": "Spike: should a manual sweep run on the Pit View runner?",
+          "date": "2026-12-19"
+        },
+        {
+          "id": 1144,
+          "title": "Drawer: replace the \"Back to the auto-review log\" button with a [ < ] glyph button left of the heading, the size of the close button",
+          "date": "2026-12-19"
+        },
+        {
+          "id": 1142,
+          "title": "Bug: a report rewritten while it is being read can come back partial, with no sign it was",
+          "date": "2026-12-19"
+        },
+        {
+          "id": 1124,
+          "title": "Bound the local file I/O of a post under a deadline",
+          "date": "2026-12-19"
+        }
+      ]
+    },
+    {
+      "key": 14,
+      "version": "v 2026 Dec 18 (9)",
+      "date": "2026-12-18",
+      "branch": "night-crew/1233-expansion-w1-dispatch-client-work-items",
+      "tasks": [
+        {
+          "id": 1233,
+          "title": "Expansion W1: Dispatch client, work items, auto-linking, and the stage",
+          "date": "2026-12-18"
+        }
+      ]
+    },
+    {
+      "key": 13,
+      "version": "v 2026 Dec 18 (8)",
+      "date": "2026-12-18",
+      "branch": "night-crew/1236-expansion-s1-session-scanners-for-claude",
+      "tasks": [
+        {
+          "id": 1236,
+          "title": "Expansion S1: session scanners for Claude, Codex, and Hermes",
+          "date": "2026-12-18"
+        }
+      ]
+    },
+    {
+      "key": 12,
+      "version": "v 2026 Dec 18 (7)",
+      "date": "2026-12-18",
+      "branch": "night-crew/1257-tandem-start-confirmation-pick-the-runne",
+      "tasks": [
+        {
+          "id": 1257,
+          "title": "Tandem start confirmation: pick the runner and model of both the primary and the secondary reviewer",
+          "date": "2026-12-18"
+        }
+      ]
+    },
+    {
+      "key": 11,
+      "version": "v 2026 Dec 18 (6)",
+      "date": "2026-12-18",
+      "branch": "night-crew/1244-expansion-u1-usage-meters-for-claude-cod",
+      "tasks": [
+        {
+          "id": 1244,
+          "title": "Expansion U1: usage meters for Claude, Codex, Gemini, and OpenRouter",
+          "date": "2026-12-18"
+        }
+      ]
+    },
+    {
+      "key": 10,
+      "version": "v 2026 Dec 18 (5)",
+      "date": "2026-12-18",
+      "branch": "night-crew/1165-a-finished-auto-review-whose-post-github",
+      "tasks": [
+        {
+          "id": 1165,
+          "title": "A finished auto-review whose post GitHub refused offers the Post button",
+          "date": "2026-12-18"
+        }
+      ]
+    },
+    {
+      "key": 9,
+      "version": "v 2026 Dec 18 (4)",
+      "date": "2026-12-18",
+      "branch": "night-crew/890-approved-prs-with-p3-findings-dialog-wit",
+      "tasks": [
+        {
+          "id": 890,
+          "title": "Approved PRs with P3 findings: dialog with prompt and button to launch a session that resolves them in a new PR",
+          "date": "2026-12-18"
+        }
+      ]
+    },
+    {
+      "key": 8,
+      "version": "v 2026 Dec 18 (3)",
+      "date": "2026-12-18",
+      "branch": "night-crew/1246-expansion-k1-a-decision-model-for-the-co",
+      "tasks": [
+        {
+          "id": 1246,
+          "title": "Expansion K1: a decision model for the conductor's typed questions (shadow first)",
+          "date": "2026-12-18"
+        }
+      ]
+    },
+    {
+      "key": 7,
+      "version": "v 2026 Dec 18 (2)",
+      "date": "2026-12-18",
+      "branch": "night-crew/1253-a-review-in-tandem-posts-when-its-consol",
+      "tasks": [
+        {
+          "id": 1253,
+          "title": "A review in tandem posts when its consolidator runs on Hermes or agy",
+          "date": "2026-12-18"
+        }
+      ]
+    },
+    {
+      "key": 6,
+      "version": "v 2026 Dec 18",
+      "date": "2026-12-18",
+      "branch": "pit-view/1260-release-notes",
+      "tasks": [
+        {
+          "id": 1260,
+          "title": "Relax Pit View tandem post gate and restore second-click override",
+          "date": "2026-12-18"
+        },
+        {
+          "id": 1255,
+          "title": "Pit View: GET /api/prs/{number}/reports/latest returns a PR's latest stored review findings",
+          "date": "2026-12-18"
+        },
+        {
+          "id": 1117,
+          "title": "Fix CI: an agent session that fixes a PR's failing checks",
+          "date": "2026-12-18"
+        },
+        {
+          "id": 895,
+          "title": "systemSpawn still calls child.once, child.unref, and stdin.on after the OS spawn without a guard",
+          "date": "2026-12-18"
+        },
+        {
+          "id": 819,
+          "title": "Sweeps: should a PR link to a failed or waiting sweep that holds its row?",
+          "date": "2026-12-18"
+        },
+        {
+          "id": 818,
+          "title": "Cache: the cycle sequence map keeps one entry per cycle for the life of the server",
+          "date": "2026-12-18"
+        },
+        {
+          "id": 1109,
+          "title": "Tandem conductor: a Pit View watcher, independent reviewers, and a consolidator",
+          "date": "2026-12-17",
+          "summary": "Landed and deployed."
+        }
+      ]
+    },
+    {
       "key": 5,
       "version": "v 2026 Dec 17 (5)",
       "date": "2026-12-17",

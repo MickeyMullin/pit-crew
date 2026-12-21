@@ -1,4 +1,6 @@
 // src/poller.ts
+import { runnersUnread } from './runners.ts'
+import type { RunnerAvailability } from './runners.ts'
 import type { AutoReviewView } from './autoreview.ts'
 import type { Cache, CachedView, Cycle, CycleErrorKind, FinishResult, SectionFreshness, SnapshotKind, Trigger } from './cache.ts'
 import { expandHome } from './config.ts'
@@ -176,6 +178,8 @@ export type PollerOptions = {
   beforeCycle?: () => Promise<void>
   // runs once a cycle has finished without error, with what it removed from the open list; a throw is logged and changes nothing about the cycle
   afterCycle?: (cycle: Cycle, removed: readonly number[]) => void
+  // runs once a refresh has read PRs from GitHub and written them to the cache, before the patch that shows them: a one-PR refresh with the PR it read open, and a cycle that finished without error with every open PR its pages read. readStartedMs is when that read of GitHub began (the one-PR query, or the cycle's first page), taken before any request was made, so what the PRs show is no older than it. Pit View settles the marks of posts of unknown outcome here (section 8 of DESIGN.md, Launching runs, Clearing the mark); a throw is logged and changes nothing about the refresh
+  afterRead?: (repo: string, prs: readonly RawOpenPr[], readStartedMs: number) => void
   pageSize?: number
   // the active trigger's floor: no cycle when the last one started this recently
   activeFloorMs?: number
@@ -187,6 +191,8 @@ export type PollerOptions = {
   queueing?: () => Queueing
   // whether a Hermes model can be chosen now, as the server last read it; a slot start's confirmation offers a Hermes slot's model only while it can. Unread when left out
   hermes?: () => HermesState
+  // which runners cannot run now and why (src/runners.ts), as the server last read it; a slot start's confirmation disables their models. Every runner can run when left out
+  runners?: () => RunnerAvailability
   // the Claude commands not installed now, read again for every view, so the buttons that start them follow an install without a restart (src/commands.ts). None missing when left out
   missingCommands?: () => MissingCommands
   // the scheduler's state for the view and its patches; null when left out
@@ -349,7 +355,7 @@ export const createPoller = (options: PollerOptions): Poller => {
       reports: reportMap,
       freshness: (number) => freshness.get(number) ?? { state: 'current', fetchedAt: iso(clock.now()) },
       refresh: (number) => rowRefreshes.get(prKey(settings.repo, number)) ?? null,
-      agent: (pr, stack) => agentCell(pr, settings, runs.get(pr.number), reportMap.get(pr.number), stack, queueing, cover.get(pr.number), history.get(pr.number), posts.get(pr.number), options.hermes?.() ?? hermesUnread, missing),
+      agent: (pr, stack) => agentCell(pr, settings, runs.get(pr.number), reportMap.get(pr.number), stack, queueing, cover.get(pr.number), history.get(pr.number), posts.get(pr.number), options.hermes?.() ?? hermesUnread, missing, options.runners?.() ?? runnersUnread),
     })
     const rows = new Map<number, OpenRow>()
     for (const group of [...view.mine.groups, ...view.others.groups]) {
@@ -547,14 +553,19 @@ export const createPoller = (options: PollerOptions): Poller => {
     }
     if (live()) await rescan(config())
 
+    // the newest accepted open PRs this cycle's own pages wrote, keyed by PR number so a PR seen on two pages keeps the later accepted copy, and when the first of those reads began, for afterRead
+    const pagesRead = new Map<number, RawOpenPr>()
+    let readStartedAt: number | null = null
     if (live()) {
       const window = closedSearchWindow(clock, { todayStartsAt: config().todayStartsAt, timeZone })
+      readStartedAt = clock.now()
       // the two fetch units run concurrently; the first failure stops both
       const openUnit = fetchOpenPrs(gh, repo, async (page) => {
         if (!live()) throw new CycleStopped()
         await scanNew(page.prs, config())
         if (!live()) throw new CycleStopped()
         const written = cache.writeOpenPage(cycle.id, page)
+        for (const row of written) pagesRead.set(row.number, row.pr)
         // a row the cycle fetched no longer carries its own failed refresh
         for (const row of written) {
           if (rowRefreshes.get(prKey(repo, row.number))?.state === 'failed') rowRefreshes.delete(prKey(repo, row.number))
@@ -591,7 +602,10 @@ export const createPoller = (options: PollerOptions): Poller => {
     }
 
     if (stopped) return
+    // keep only PRs whose newest cache writer is still this cycle, dropping any a newer one-PR refresh overwrote mid-cycle
+    const accepted = failure === null && readStartedAt !== null ? [...pagesRead.values()].filter((pr) => cache.cycleCurrent(cycle.id, pr.number)) : []
     const finished = cache.finishCycle(cycle.id, failure, failureKind)
+    if (failure === null && readStartedAt !== null && accepted.length > 0) read(repo, accepted, readStartedAt)
     log(`cycle ${cycle.id} (${cycle.trigger}) ${failure === null ? `finished: ${finished.cycle.prsUpdated} PRs, ${finished.removed.length} removed` : `failed: ${failure}`}`)
     if (shown()) applyFinish(finished, sent, carried)
     if (failure === null) {
@@ -657,6 +671,16 @@ export const createPoller = (options: PollerOptions): Poller => {
   }
 
   // one PR on its own: a patch marking its row refreshing, the fetch, then one patch with that row, any other its change moved (based-on indications), and any another patch carried during the fetch, or its removal once closed; a failure stays on the row and never touches the cycles, so the board does not read offline. repo is the repository the caller meant (a write's), not whatever the configuration says now: while it is not the one in effect, the cache of that repository is still refreshed, but nothing of it reaches the board, the baseline, or a notification
+  // what a refresh read, handed on once it is in the cache (afterRead)
+  const read = (repo: string, prs: readonly RawOpenPr[], readStartedMs: number): void => {
+    if (options.afterRead === undefined) return
+    try {
+      options.afterRead(repo, prs, readStartedMs)
+    } catch (error) {
+      log(`after reading ${repo}: ${messageOf(error)}`)
+    }
+  }
+
   const runPrRefresh = async (number: number, repo: string, carried: ReadonlySet<number>): Promise<PrRefreshResult> => {
     const settings = config()
     const key = prKey(repo, number)
@@ -672,11 +696,15 @@ export const createPoller = (options: PollerOptions): Poller => {
     try {
       // numbered before the read begins, so a newer read that lands first is not overwritten by this older one
       const ticket = cache.beginRefresh()
+      // when this read of GitHub began, taken before the request, so a slow answer is judged as old as it may be
+      const readStartedAt = clock.now()
       const found = await fetchPr(gh, repo, number)
       if (!stopped) {
         if (found.state === 'OPEN') {
           if (shown()) await scanNew([found.pr], config(), true)
-          cache.writePr(repo, found.pr, found.defaultBranch, ticket)
+          const written = cache.writePr(repo, found.pr, found.defaultBranch, ticket)
+          // only an accepted read settles marks: a stale response rejected by writePr carries older state than the cache already holds
+          if (written?.pr === found.pr) read(repo, [found.pr], readStartedAt)
         } else {
           // the next cycle's closed search shows it in Closed
           cache.closePr(repo, number, ticket)

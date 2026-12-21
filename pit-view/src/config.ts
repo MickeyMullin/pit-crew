@@ -65,9 +65,9 @@ export const defaultHermesProfile = 'pitview'
 
 export const defaultClaudeModel = 'sonnet'
 
-// what a run works under from extra-instructions.txt (section 8 of DESIGN.md, Extra instructions): a review's standing instructions from Settings and its special instructions from its confirmation, each null when it does not apply and never both null, or for a Fix session the prompt a relevancy check wrote (section 8 of DESIGN.md, Relevancy command)
+// what a run works under from extra-instructions.txt (section 8 of DESIGN.md, Extra instructions): a review's standing instructions from Settings and its special instructions from its confirmation, each null when it does not apply and never both null, for a Fix session the prompt a relevancy check wrote (section 8 of DESIGN.md, Relevancy command), or for a Resolve P3s session the P3 findings an approval named (section 8 of DESIGN.md, Resolve P3s)
 export type ReviewInstructions = { source: 'review', standing: string | null, special: string | null }
-export type ExtraInstructions = ReviewInstructions | { source: 'relevancy', text: string }
+export type ExtraInstructions = ReviewInstructions | { source: 'relevancy', text: string } | { source: 'p3', text: string }
 
 // a recorded value read back from runs.extra_instructions: today's shape as it is, and a row from before standing and special instructions were told apart as the one it was, where 'default' was the standing text and 'box' the text typed for that run in its place. Anything else reads as none, so a damaged row never breaks the page
 export const readExtraInstructions = (value: unknown): ExtraInstructions | null => {
@@ -75,6 +75,7 @@ export const readExtraInstructions = (value: unknown): ExtraInstructions | null 
   const record = value as Record<string, unknown>
   const text = (field: unknown): string | null => typeof field === 'string' && field.trim() !== '' ? field : null
   if (record.source === 'relevancy') return text(record.text) === null ? null : { source: 'relevancy', text: record.text as string }
+  if (record.source === 'p3') return text(record.text) === null ? null : { source: 'p3', text: record.text as string }
   if (record.source === 'default' && text(record.text) !== null) return { source: 'review', standing: record.text as string, special: null }
   if (record.source === 'box' && text(record.text) !== null) return { source: 'review', standing: null, special: record.text as string }
   if (record.source !== 'review') return null
@@ -141,6 +142,8 @@ export type Config = {
   agent: AgentSettings
   // the model registry and the per-command slots exactly as stored, which src/models.ts reads: a read keeps the known fields of whatever is there (projectModels drops every other field, on a read and on a save), since a bad entry or slot is set aside there with a warning, and a save refuses a bad entry and a credential-like field (modelsSaveProblem). Absent means the built-in models
   models?: unknown
+  // how the decision model's answers are used (section 18 of DESIGN.md); the model itself is models.decision. Absent means the defaults in src/decisions.ts: confidence 0.85 and shadow on
+  decision?: DecisionConfig
   notifications?: Notifications
   autoReview?: AutoReviewSettings
   // how many days the auto-review log keeps; absent means autoReviewLogDays in src/autoreviewlog.ts
@@ -150,10 +153,23 @@ export type Config = {
   conductorWakeSeconds?: number
   // the largest session file, in megabytes, a re-review resumes; absent means defaultResumeSessionLimitMb
   resumeSessionLimitMb?: number
+  // work items (section 13 of DESIGN.md): the Dispatch server and the one project whose tasks are this instance's work items; absent means work items are off
+  work?: WorkSettings
+  // what the address / shows (section 13 of DESIGN.md, The Board): the PR page, or the Board. Absent means prs, so the PR page stays the home page until the owner changes it
+  homePage?: HomePage
   // the Dispatch board's address, with no trailing slash: the release notes page links each task
   // to its page there, and pnpm release:entry reads the board from it. Absent means no links
   dispatchUrl?: string
 }
+
+export const homePages = ['prs', 'board'] as const
+export type HomePage = typeof homePages[number]
+
+// where work items come from: Dispatch's base URL, http or https with no credentials, query, or fragment, and the project's name as Dispatch stores it
+export type WorkSettings = { dispatchUrl: string, project: string }
+
+// the confidence a decision model's answer must reach to be used, and whether the model only shadows the existing check; each absent key means its default
+export type DecisionConfig = { confidence?: number, shadow?: boolean }
 
 export class ConfigError extends Error {
   override name = 'ConfigError'
@@ -306,8 +322,22 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage',
 ] as const
+
+// the decision setting: an object of confidence, a number above 0 and at most 1, and shadow, true or false, either left out for its default
+const toDecision = (value: unknown): DecisionConfig => {
+  if (!isObject(value)) return fail('config.decision must be an object with confidence and shadow')
+  onlyKeys(value, ['confidence', 'shadow'], 'config.decision')
+  const decision: DecisionConfig = {}
+  if (value.confidence !== undefined) {
+    const confidence = value.confidence
+    if (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence <= 0 || confidence > 1) fail('config.decision.confidence must be a number above 0 and at most 1')
+    decision.confidence = confidence as number
+  }
+  if (value.shadow !== undefined) decision.shadow = typeof value.shadow === 'boolean' ? value.shadow : fail('config.decision.shadow must be true or false')
+  return decision
+}
 
 // the days the auto-review log may keep: at least one, and at most a year
 export const logDaysRange = { min: 1, max: 365 } as const
@@ -329,6 +359,37 @@ const toResumeLimit = (value: unknown): number =>
 // the limit in bytes, where a megabyte is 1024 × 1024 bytes: a session file of exactly this size still resumes
 export const resumeLimitBytes = (config: Pick<Config, 'resumeSessionLimitMb'>): number =>
   (config.resumeSessionLimitMb ?? defaultResumeSessionLimitMb) * 1024 * 1024
+
+// the longest project name the work key takes
+export const workProjectMax = 200
+
+// why a Dispatch base URL is refused, finishing a sentence that names it, or null when it is fine. The page keeps the same rule in public/settings-form.ts, which a test keeps in step
+export const dispatchUrlProblem = (value: string): string | null => {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return 'must be a full URL such as http://127.0.0.1:4200'
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'must start with http:// or https://'
+  if (url.username !== '' || url.password !== '') return 'must not carry a user name or password'
+  if (url.search !== '' || url.hash !== '' || value.includes('?') || value.includes('#')) return 'must not carry a query or a fragment'
+  return null
+}
+
+// a present key carries both values; an empty pair is left out by the page, so it never reaches here
+const toWork = (value: unknown): WorkSettings => {
+  if (!isObject(value)) return fail('config.work must be an object such as { "dispatchUrl": "http://127.0.0.1:4200", "project": "Example" }')
+  onlyKeys(value, ['dispatchUrl', 'project'], 'work')
+  const dispatchUrl = str(value, 'dispatchUrl', 'work').trim().replace(/\/+$/, '')
+  const urlProblem = dispatchUrlProblem(dispatchUrl)
+  if (urlProblem !== null) fail(`work.dispatchUrl ${urlProblem}`)
+  const project = str(value, 'project', 'work').trim()
+  if (project === '') fail('work.project must name the Dispatch project whose tasks are work items')
+  if ([...project].length > workProjectMax) fail(`work.project must be at most ${workProjectMax} characters`)
+  if (/[\u0000-\u001f\u007f]/.test(project)) fail('work.project must be plain text, with no control characters')
+  return { dispatchUrl, project }
+}
 
 // a reviewer may run from a minute to four hours, and the conductor wakes every 5 seconds to every 10 minutes
 export const reviewerTimeoutRange = { min: 1, max: 240 } as const
@@ -556,10 +617,13 @@ export const validateConfig = (input: unknown): Config => {
     agent: toAgent(input.agent),
   }
   if (input.models !== undefined) config.models = projectModels(input.models)
+  if (input.decision !== undefined) config.decision = toDecision(input.decision)
   if (input.notifications !== undefined) config.notifications = toNotifications(input.notifications)
   if (input.autoReview !== undefined) config.autoReview = toAutoReview(input.autoReview)
   if (input.autoReviewLogDays !== undefined) config.autoReviewLogDays = toLogDays(input.autoReviewLogDays)
   if (input.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = toResumeLimit(input.resumeSessionLimitMb)
+  if (input.work !== undefined) config.work = toWork(input.work)
+  if (input.homePage !== undefined) config.homePage = oneOf(input, 'homePage', homePages, 'config')
   if (input.reviewerTimeoutMinutes !== undefined) config.reviewerTimeoutMinutes = wholeIn(input.reviewerTimeoutMinutes, reviewerTimeoutRange, `config.reviewerTimeoutMinutes must be a whole number of minutes from ${reviewerTimeoutRange.min} to ${reviewerTimeoutRange.max}`)
   if (input.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = wholeIn(input.conductorWakeSeconds, conductorWakeRange, `config.conductorWakeSeconds must be a whole number of seconds from ${conductorWakeRange.min} to ${conductorWakeRange.max}`)
   const dispatchUrl = input.dispatchUrl === undefined ? undefined : toDispatchUrl(input.dispatchUrl)
