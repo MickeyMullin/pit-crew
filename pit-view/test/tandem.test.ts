@@ -112,10 +112,18 @@ test('outside its ## Findings section a draft\'s own finding heading is never re
   assert.equal(problem(nullCheck.replace('- P1 Null check missing', '- P1 Null check missing in parser'), 'changesRequested'), unread('- P1 Null check missing in parser'))
   // a priority label counts as one only in the Summary
   assert.equal(problem(`${nullCheck}\n## Notes\n\n- **P1**\n`, 'changesRequested'), unread('- **P1**'))
-  // guards: a Summary line that names a read finding exactly, with or without Markdown around its priority, and the Summary's priority label, stay valid
+  // guards: a Summary line that names a read finding exactly, with or without Markdown around its priority, with or without its trailing parenthesized file list, and the Summary's priority label, stay valid
   assert.equal(problem(nullCheck, 'changesRequested'), null)
   assert.equal(problem(nullCheck.replace('- P1 Null check missing', '- **[P1]** Null  check MISSING'), 'changesRequested'), null)
+  assert.equal(problem(nullCheck.replace('- P1 Null check missing', '- **P1** Null check missing (src/parser.ts, src/lexer.ts)'), 'changesRequested'), null)
+  assert.equal(problem(nullCheck.replace('- P1 Null check missing', '- **P1** Null check missing (`src/parser.ts`, `src/lexer.ts`)'), 'changesRequested'), null)
   assert.equal(problem(nullCheck.replace('- P1 Null check missing', '- **P1**\n  - Null check missing (src/parser.ts)'), 'changesRequested'), null)
+  const withParenTitle = draft(['P1 Fix foo (bar)'])
+  assert.equal(problem(withParenTitle.replace('- P1 Fix foo (bar)', '- **P1** Fix foo (bar) (src/foo.ts)'), 'changesRequested'), null)
+  // the trailing file list tolerance applies only in ## Summary, only at the matching priority, and only to file-list tokens (never arbitrary parenthetical prose)
+  assert.equal(problem(`${nullCheck}\n## Notes\n\n- **P1** Null check missing (src/parser.ts)\n`, 'changesRequested'), unread('- **P1** Null check missing (src/parser.ts)'))
+  assert.equal(problem(nullCheck.replace('- P1 Null check missing', '- **P2** Null check missing (src/parser.ts)'), 'changesRequested'), unread('- **P2** Null check missing (src/parser.ts)'))
+  assert.equal(problem(nullCheck.replace('- P1 Null check missing', '- **P1** Null check missing (also SQL injection in auth)'), 'changesRequested'), unread('- **P1** Null check missing (also SQL injection in auth)'))
 })
 
 test('a draft line is read the same way by the parser and by every scan: an indented, tab-indented, or blockquoted finding heading under ## Findings is read, so the record check requires it, and the same heading elsewhere makes the draft invalid', async () => {
