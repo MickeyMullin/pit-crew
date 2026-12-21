@@ -56,6 +56,14 @@ export const parseReviewedCommit = (lines: readonly string[]): string | null => 
   return sha === undefined ? null : sha.toLowerCase()
 }
 
+// the branch a report's `Reviewed commit:` line names: the code span right before its @, or null when the line has none
+export const parseReviewedBranch = (lines: readonly string[]): string | null => {
+  const line = lines.find((text) => /^\s*(?:[*_>#-]+\s*)?Reviewed commit:/.test(text))
+  if (line === undefined) return null
+  const rest = line.slice(line.indexOf('Reviewed commit:') + 'Reviewed commit:'.length)
+  return /`([^`]+)`\s*@/.exec(rest)?.[1] ?? null
+}
+
 // reads at most the first 20 lines and closes the file
 export const readHead = async (file: string, count = headLines): Promise<string[]> => {
   const stream = createReadStream(file, { encoding: 'utf8' })

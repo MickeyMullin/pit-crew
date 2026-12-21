@@ -5,16 +5,15 @@ import { expandHome, tildePath, weekdayNames } from './config.ts'
 import type { ActiveHours, AutoReviewSettings, Clock, Config, WeekdayName } from './config.ts'
 import { logDaysOf, sessionEntry, tickEntry } from './autoreviewlog.ts'
 import type { AutoReviewLog, NewLogEntry } from './autoreviewlog.ts'
-import { attentionOrder, isBotLogin, isMine, isViewersTurn, selfReviewOf, viewerRequestedAt } from './derive.ts'
+import { attentionOrder, isBotLogin, isMine, isViewersTurn, reviewedAtHead, viewerRequestedAt } from './derive.ts'
 import type { OpenRow, OtherRow } from './derive.ts'
-import { fetchViewerLogin, GhError } from './github.ts'
-import type { Gh, RawOpenPr, Runner } from './github.ts'
+import { fetchViewerLogin, GhError, viewerPosts } from './github.ts'
+import type { Gh, RawOpenPr, Runner, ViewerPost } from './github.ts'
 import { defaultRun, gitConfigEnv, isDependabot, isTandemRun, LaunchError, mayPost, parseResult, remoteNamesRepo, reviewInstructions, stepsOf, takesExtraInstructions, withExtraInstructions } from './launcher.ts'
 import type { Launcher, LauncherFs, StartRequest } from './launcher.ts'
 import { resolveModels } from './models.ts'
 import type { Poller, Timers } from './poller.ts'
-import { scanReports } from './reports.ts'
-import type { ReportInfo } from './reports.ts'
+import type { StoredReview } from './reportstore.ts'
 import { sweepCommand, sweepRequest } from './sweeps.ts'
 import { addDays, clockChangeOn, instantAt, iso, localDateOf, minute, minutesOfDay, startOfDate, startOfDay, weekdayOf } from './time.ts'
 import type { LocalDate } from './time.ts'
@@ -139,9 +138,14 @@ const autoRunsFor = (runs: readonly AutoRun[], row: { number: number, headSha: s
   runs.filter((entry) => entry.origin === 'auto' && entry.number === row.number && sameHead(entry.headOid, row.headSha))
 
 // the duplicate-run guard: the report names the head (section 5's detection, whoever ran it), or an auto run at that head has ended done, is waiting for input, or is already queued or running. A stopped run is not reviewed at its head: stoppedAtHead holds that PR back instead. requestedAt is when the viewer's pending review request was made (viewerRequestedAt), or null: a report written, or a done auto run started, before it no longer counts, so a re-request of the viewer makes the same head eligible again, once, since the run it queues is newer than the request. A description edit is no request and moves nothing here
-export const isReviewedAtHead = (row: { number: number, headSha: string }, report: ReportInfo | undefined, runs: readonly AutoRun[], requestedAt: string | null = null): boolean => {
+export type StoredReviews = { importFiles: () => Promise<void>, reviews: (repo: string) => ReadonlyMap<number, readonly StoredReview[]> }
+
+export type HeadEvidence = { reports?: readonly StoredReview[], posts?: readonly ViewerPost[] }
+
+export const isReviewedAtHead = (row: { number: number, headSha: string }, evidence: HeadEvidence | undefined, runs: readonly AutoRun[], requestedAt: string | null = null): boolean => {
   const beforeRequest = (at: string | null | undefined): boolean => requestedAt !== null && at != null && Date.parse(at) < Date.parse(requestedAt)
-  return (selfReviewOf(report, row.headSha).state === 'current' && !beforeRequest(report?.at))
+  return (evidence?.reports ?? []).some((report) => reviewedAtHead(report.reviewedOid, row.headSha) && !beforeRequest(report.writtenAt))
+    || (evidence?.posts ?? []).some((post) => post.commit !== null && sameHead(post.commit, row.headSha) && (post.kind === 'review' ? requestedAt === null : !beforeRequest(post.at)))
     || autoRunsFor(runs, row).some((entry) => (entry.status === 'done' && !beforeRequest(entry.startedAt)) || entry.status === 'needsInput' || entry.status === 'queued' || entry.status === 'running')
 }
 
@@ -178,8 +182,8 @@ export type QueueInput = {
   // every open PR in that cache, whatever the rows hide or however they group it; the sweep reads this
   openPrs: readonly RawOpenPr[]
   settings: AutoReviewSettings
-  // report lookup by PR number (scanReports or findReport), for others' PRs
-  reports: ReadonlyMap<number, ReportInfo>
+  // each PR's stored reviews from the reports table, newest first
+  reports: ReadonlyMap<number, readonly StoredReview[]>
   // every recorded run and sweep of the tick's repository that may matter, since PR numbers repeat across repositories. Manual runs count only as what supersedes a stopped auto run; a manual sweep counts as what holds the slot, settles a waiting one, or clears the failure count
   runs: readonly AutoRun[]
   sweeps: readonly AutoSweep[]
@@ -251,7 +255,9 @@ export const buildQueue = ({ rows, openPrs, settings, reports, runs, sweeps, las
   const consider = (row: OpenRow, kind: 'others' | 'own', reason: Exclude<QueueReason, 'dependabot'>): void => {
     qualified += 1
     const pr = openPrs.find((entry) => entry.number === row.number)
-    if (isReviewedAtHead(row, reports.get(row.number), runs, pr === undefined ? null : viewerRequestedAt(pr, viewer))) {
+    const stored = reports.get(row.number) ?? []
+    const evidence: HeadEvidence = { reports: stored.filter((report) => row.section === 'mine' ? report.kind === 'self' : report.kind === 'review'), posts: pr === undefined || row.section === 'mine' ? undefined : viewerPosts(pr, viewer).posts }
+    if (isReviewedAtHead(row, evidence, runs, pr === undefined ? null : viewerRequestedAt(pr, viewer))) {
       alreadyCurrent += 1
       // an auto run at this head that is only queued or running counts as current too, and the log says which
       skipped.push({ number: row.number, reason: hasLiveAutoRun(row.number, runs) ? 'inFlight' : 'alreadyReviewed' })
@@ -452,8 +458,8 @@ export type SchedulerOptions = {
   launcher: Launcher
   sweepLauncher: Launcher<Sweep>
   log?: (line: string) => void
-  // reads the reports folder; the real scan when left out
-  scan?: typeof scanReports
+  // stored reports are imported before each tick; a failed import prevents the guard deciding from an incomplete table
+  storedReviews?: { importFiles: () => Promise<void>, reviews: (repo: string) => ReadonlyMap<number, readonly StoredReview[]> }
   // how long a fetch that failed waits before its one more try
   fetchRetryMs?: number
   // the auto-review log: every decision below is written to it, and it decides nothing; none is written when left out
@@ -559,7 +565,8 @@ const withoutKept = (note: string | null): string | null => note?.replace(new Re
 export const createScheduler = (options: SchedulerOptions): Scheduler => {
   const { cache, gh, git, fs, clock, timers, timeZone, config, home, stateDir, poller, launcher, sweepLauncher } = options
   const log = options.log ?? (() => {})
-  const scan = options.scan ?? scanReports
+  const storedReviews = options.storedReviews
+
   const fetchRetryMs = options.fetchRetryMs ?? 5000
   const folder = join(stateDir, 'worktrees')
 
@@ -1058,11 +1065,13 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     if (auto === undefined || !auto.enabled || settings.repo !== repo) return skip('interrupted', { cycle })
     const cached = cache.readView(repo)
     const open = cached.open.map((row) => row.pr)
-    let reports: ReadonlyMap<number, ReportInfo>
+    let reports: ReadonlyMap<number, readonly StoredReview[]>
     try {
-      reports = await scan(expandHome(settings.reportsDir, home), open.map((pr) => ({ number: pr.number, headRefName: pr.headRefName })))
+      if (storedReviews === undefined) throw new Error('stored reports are unavailable')
+      await storedReviews.importFiles()
+      reports = storedReviews.reviews(repo)
     } catch (error) {
-      log(`auto-review: cannot scan ${settings.reportsDir}: ${messageOf(error)}`)
+      log(`auto-review: cannot import reports: ${messageOf(error)}`)
       return skip('fetchFailed', { cycle })
     }
     if (stopped) return

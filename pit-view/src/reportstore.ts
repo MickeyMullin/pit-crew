@@ -13,7 +13,7 @@ import type { FixResult, NotPostedReason, Posted, ReviewResult } from './launche
 import type { RecordedRole, RunModels } from './models.ts'
 import { conductorSchema } from './tandem.ts'
 import type { ConductorRecord, ConsolidationRecord, GateFacts } from './tandem.ts'
-import { isReportName, parseFixHead, parseReviewedCommit, parseVerdict, reportHash } from './reports.ts'
+import { branchReportName, isReportName, parseFixHead, parseReviewedBranch, parseReviewedCommit, parseVerdict, reportHash } from './reports.ts'
 import { addDays, day, instantAt, localDateOf, weekdayOf } from './time.ts'
 
 export { reportRetentionDays }
@@ -83,8 +83,11 @@ export type StoredReport = {
 // what the cache knows of one PR when a report of it is stored: whether it is open, closed (with when), or unknown to the cache, whether it is the viewer's own, and its head branch
 export type PrFacts = { state: 'open' | 'closed' | 'unknown', closedAt: string | null, own: boolean, headRef: string | null }
 
-// what one ingest reads against: the repository in effect, the reports folder as an absolute path, and the PRs as the cache has them
-export type IngestContext = { repo: string, reportsDir: string, facts: (number: number) => PrFacts }
+// what one ingest reads against: the repository in effect, the reports folder as an absolute path, the PRs as the cache has them, and the viewer's own open PRs with their head branches, whose branch-named report (review-local's, written before the PR existed) is imported as the PR's self-review
+export type IngestContext = { repo: string, reportsDir: string, facts: (number: number) => PrFacts, ownBranches?: readonly { number: number, headRef: string }[] }
+
+// a PR's stored review as self-review detection and the duplicate-run guard read: a final report of a review-pr review or self-review, never a draft, a fix report, or a stack or Dependabot review. at is the report's own time; writtenAt is the latest time its text was written to the reports folder.
+export type StoredReview = { id: number, number: number, kind: 'review' | 'self', reviewedOid: string | null, at: string, writtenAt: string, tandem: boolean, file: string | null }
 
 // what a refresh cycle saw: the PRs it listed as open, those the closed search gave a closing time, and those that left the open list with none
 export type SeenPrs = { open: readonly number[], closed: readonly { number: number, closedAt: string }[], gone: readonly number[] }
@@ -105,6 +108,10 @@ export type ReportStore = {
   recordRowPost: (repo: string, number: number, hash: string, posted: Posted) => void
   // a repository's reports, or one PR's, oldest first
   list: (repo: string, number?: number) => StoredReport[]
+  // a repository's stored final reviews by PR, newest first by effective write time
+  reviews: (repo: string) => Map<number, StoredReview[]>
+  // the text of a stored final report with this hash, or null
+  bodyOf: (repo: string, number: number, hash: string) => string | null
   // a PR's newest final report of one of the kinds that no newer one superseded, by its own time and then its id; null when it has none
   latest: (repo: string, number: number, kinds: readonly ReportKind[]) => StoredReport | null
   // the consolidation record of a review in tandem the conductor ran, by its reports' group; null when none is stored
@@ -469,13 +476,20 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
   }
 
   const importFiles = async (context: IngestContext, only?: number, problems?: string[]): Promise<StoredReport[]> => {
+    const ownProblems = problems ?? []
     const dir = resolve(context.reportsDir)
-    const names = await listFiles(dir, problems)
-    const byPr = new Map<number, { name: string, named: Named }[]>()
+    const names = await listFiles(dir, ownProblems)
+    const byPr = new Map<number, { name: string, named: Named, branch: string | null }[]>()
+    const add = (number: number, name: string, named: Named, branch: string | null = null): void => { byPr.set(number, [...byPr.get(number) ?? [], { name, named, branch }]) }
+    const byBranch = new Map<string, { number: number, headRef: string }[]>()
+    for (const own of context.ownBranches ?? []) {
+      const name = branchReportName(own.headRef)
+      if (nameOf(name) === null) byBranch.set(name, [...byBranch.get(name) ?? [], own])
+    }
     for (const name of names) {
       const named = nameOf(name)
-      if (named === null || (only !== undefined && named.number !== only)) continue
-      byPr.set(named.number, [...byPr.get(named.number) ?? [], { name, named }])
+      if (named !== null && (only === undefined || named.number === only)) add(named.number, name, named)
+      for (const own of byBranch.get(name) ?? []) if (only === undefined || own.number === only) add(own.number, name, { number: own.number, kind: 'review', role: 'consolidator', suffix: null }, (byBranch.get(name)?.length ?? 0) > 1 ? own.headRef : null)
     }
     const stored: StoredReport[] = []
     for (const number of [...byPr.keys()].sort((a, b) => a - b)) {
@@ -485,17 +499,22 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
       // finals first, then the drafts by name, then the fix report
       const order = (entry: { named: Named }): number => entry.named.kind === 'fix' ? 2 : entry.named.role === 'consolidator' ? 0 : 1
       entries.sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name))
-      const reads = await Promise.all(entries.map(async (entry) => ({ ...entry, read: await readFile(dir, entry.name, problems) })))
+      const reads = await Promise.all(entries.map(async (entry) => ({ ...entry, read: await readFile(dir, entry.name, ownProblems) })))
       const draftNames = entries.filter((entry) => entry.named.role === 'reviewer').map((entry) => entry.name)
       stored.push(...atomically(() => {
         const { repo } = context
         const ids = new Map<ReportKind, number[]>()
-        for (const { name, named, read } of reads) {
+        for (const { name, named, branch, read } of reads) {
           if (read === null) continue
+          if (branch !== null && parseReviewedBranch(read.text.split('\n').slice(0, headLines)) !== branch) continue
           const kind: ReportKind = named.kind === 'fix' ? 'fix' : facts.own ? 'self' : 'review'
           const hash = reportHash(read.text)
           // the import key: the file's name and modification time; and the same text already stored, by any path, for the PR in the same kind and role, and for a draft in the same file, so two drafts with the same text, or a draft and a final report, are each stored
-          if (get('SELECT 1 AS found FROM reports WHERE repo = $repo AND pr_number = $number AND ((file_name = $name AND file_mtime = $mtime) OR (body_hash = $hash AND kind = $kind AND role = $role AND ($role = \'consolidator\' OR file_name = $name)))', { repo, number, name, mtime: read.mtime, hash, kind, role: named.role }) !== undefined) continue
+          if (get('SELECT 1 AS found FROM reports WHERE repo = $repo AND pr_number = $number AND ((file_name = $name AND file_mtime = $mtime) OR (body_hash = $hash AND kind = $kind AND role = $role AND ($role = \'consolidator\' OR file_name = $name)))', { repo, number, name, mtime: read.mtime, hash, kind, role: named.role }) !== undefined) {
+            // same text rewritten later is still one report, but its effective write time is newer
+            exec('UPDATE reports SET file_mtime = $mtime WHERE repo = $repo AND pr_number = $number AND body_hash = $hash AND kind = $kind AND role = $role AND ($role = \'consolidator\' OR file_name = $name) AND (file_mtime IS NULL OR file_mtime < $mtime)', { repo, number, name, mtime: read.mtime, hash, kind, role: named.role })
+            continue
+          }
           const head = read.text.split('\n').slice(0, headLines)
           const reviewed = named.kind === 'fix' ? parseFixHead(head) : parseReviewedCommit(head)
           // newer than the stored report for the same PR and commit, or not imported
@@ -518,6 +537,7 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
         return byIds([...ids.values()].flat().sort((a, b) => a - b))
       }))
     }
+    if (problems === undefined && ownProblems.some((problem) => problem.startsWith('cannot'))) throw new Error(ownProblems.join('; '))
     return stored
   }
 
@@ -550,6 +570,25 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     ? all('SELECT * FROM reports WHERE repo = $repo ORDER BY id', { repo })
     : all('SELECT * FROM reports WHERE repo = $repo AND pr_number = $number ORDER BY id', { repo, number })).map(toReport)
 
+  const reviews = (repo: string): Map<number, StoredReview[]> => {
+    const found = new Map<number, StoredReview[]>()
+    const rows = all("SELECT id, pr_number, kind, reviewed_oid, created_at, file_mtime, tandem, ingest, file_name, command FROM reports WHERE repo = $repo AND role = 'consolidator' AND ((kind = 'self' AND command = 'review-pr') OR (kind = 'review' AND command IN ('review-pr', 'review-stack', 'review-dependabot'))) ORDER BY MAX(created_at, COALESCE(file_mtime, created_at)) DESC, id DESC", { repo })
+    for (const row of rows) {
+      const number = Number(row.pr_number)
+      const created = String(row.created_at)
+      const mtime = text(row, 'file_mtime')
+      const review: StoredReview = { id: Number(row.id), number, kind: row.kind === 'self' ? 'self' : 'review', reviewedOid: text(row, 'reviewed_oid')?.toLowerCase() ?? null, at: created, writtenAt: mtime !== null && mtime > created ? mtime : created, tandem: Number(row.tandem) === 1, file: row.ingest === 'file' ? text(row, 'file_name') : null }
+      found.set(number, [...found.get(number) ?? [], review])
+    }
+    return found
+  }
+
+  const bodyOf = (repo: string, number: number, hash: string): string | null => {
+    const row = get("SELECT body FROM reports WHERE repo = $repo AND pr_number = $number AND role = 'consolidator' AND body_hash = $hash ORDER BY id DESC LIMIT 1", { repo, number, hash })
+    const body = row === undefined ? null : text(row, 'body')
+    return body !== null && reportHash(body) === hash ? body : null
+  }
+
   const latest = (repo: string, number: number, kinds: readonly ReportKind[]): StoredReport | null => {
     if (kinds.length === 0) return null
     const params: Record<string, SQLInputValue> = { repo, number, ...Object.fromEntries(kinds.map((kind, index) => [`kind${index}`, kind])) }
@@ -577,6 +616,8 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     recordRunNotPosted,
     recordRowPost,
     list,
+    reviews,
+    bodyOf,
     latest,
     consolidation,
     runGateFacts: async (run) => {

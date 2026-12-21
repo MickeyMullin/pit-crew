@@ -4,7 +4,7 @@ import type {
   GhErrorKind, RawCheckContext, RawClosedPr, RawIssueRef, RawOpenPr, RawReview, RawReviewer, RawTimelineItem,
 } from './github.ts'
 import type { AgentCell } from './launcher.ts'
-import type { ReportInfo } from './reports.ts'
+import type { StoredReview } from './reportstore.ts'
 import { p3OfferOf } from './p3.ts'
 import type { P3Offer } from './p3.ts'
 import { mergeOfferedTo, offerableMergeState } from '../public/mergeoffer.ts'
@@ -97,6 +97,7 @@ export type SelfReview = {
   reviewedOid: string | null
   headOid: string
   tandem: boolean
+  id: number | null
   file: string | null
   at: string | null
 }
@@ -163,8 +164,8 @@ export type DeriveContext = {
   clock: Clock
   // the machine's IANA zone; used when config.todayStartsAt is local
   timeZone: string
-  // self-review reports for the viewer's PRs, from scanReports
-  reports?: ReadonlyMap<number, ReportInfo>
+  // self-review reports for the viewer's PRs, from ReportStore.reviews
+  reports?: ReadonlyMap<number, StoredReview>
   // per-row freshness from the cache; defaults to current as of now
   freshness?: (number: number) => Freshness
   // one-PR refreshes running or failed, from the poller; defaults to none
@@ -582,18 +583,15 @@ export const mineGroupAndStage = (pr: RawOpenPr, merge: MergeState): { group: Mi
 
 // self-review
 
-export const selfReviewOf = (report: ReportInfo | undefined, headRefOid: string): SelfReview => {
+// whether a stored report's reviewed commit is at the head
+export const reviewedAtHead = (reviewedOid: string | null, headRefOid: string): boolean =>
+  reviewedOid !== null && reviewedOid !== '' && headRefOid.toLowerCase().startsWith(reviewedOid.toLowerCase())
+
+// current when the newest stored review is at the head, stale otherwise
+export const selfReviewOf = (report: StoredReview | undefined, headRefOid: string): SelfReview => {
   const headOid = shortSha(headRefOid)
-  if (report === undefined) return { state: 'none', reviewedOid: null, headOid, tandem: false, file: null, at: null }
-  const current = report.reviewedSha !== null && headRefOid.toLowerCase().startsWith(report.reviewedSha.toLowerCase())
-  return {
-    state: current ? 'current' : 'stale',
-    reviewedOid: report.reviewedSha,
-    headOid,
-    tandem: report.tandem,
-    file: report.file,
-    at: report.at,
-  }
+  if (report === undefined || report.kind !== 'self') return { state: 'none', reviewedOid: null, headOid, tandem: false, id: null, file: null, at: null }
+  return { state: reviewedAtHead(report.reviewedOid, headRefOid) ? 'current' : 'stale', reviewedOid: report.reviewedOid === null ? null : shortSha(report.reviewedOid), headOid, tandem: report.tandem, id: report.id, file: report.file, at: report.at }
 }
 
 // last activity

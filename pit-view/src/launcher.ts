@@ -25,7 +25,7 @@ import { hermesUnread, keyPrefix, keyStatus, profileEnvPath, readOpenRouterKey, 
 import type { HermesState, KeyRead } from './openrouter.ts'
 import type { Timers } from './poller.ts'
 import { parseVerdict, prReportName, reportHash } from './reports.ts'
-import type { ReportInfo } from './reports.ts'
+import type { StoredReview } from './reportstore.ts'
 import { conductorSettingsOf, handedNote } from './tandem.ts'
 import type { ConductorRecord, ConsolidationRecord, Reuse, TandemPlan } from './tandem.ts'
 import { decisionPlanOf } from './decisionlog.ts'
@@ -2238,7 +2238,7 @@ export const markReading = (run: Run, pr: RawOpenPr, viewer: string, readStarted
   return readStartedMs - attempted >= unknownMarkSettleMs ? { kind: 'none' } : null
 }
 
-export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: ReportInfo | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing, available: RunnerAvailability = runnersUnread): AgentCell => {
+export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: StoredReview | { file: string, reviewedSha: string | null, at: string, tandem: boolean } | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing, available: RunnerAvailability = runnersUnread): AgentCell => {
   const mine = isMine(pr, config)
   const plan = defaultRun(pr, config)
   // the button's text; the run's own label is unchanged

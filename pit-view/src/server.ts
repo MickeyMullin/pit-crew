@@ -632,6 +632,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     return {
       repo,
       reportsDir: expandHome(config.reportsDir, home),
+      ownBranches: view.open.filter((row) => isMine(row.pr, config)).map((row) => ({ number: row.number, headRef: row.pr.headRefName })),
       facts: (number) => {
         const pr = open.get(number)
         if (pr !== undefined) return { state: 'open', closedAt: null, own: isMine(pr, config), headRef: pr.headRefName }
@@ -656,6 +657,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const view = cache.readView(repo)
     reports.syncPrStates(repo, { open: view.open.map((row) => row.number), closed: (view.closed?.result.prs ?? []).map((pr) => ({ number: pr.number, closedAt: pr.closedAt })), gone: removed })
   }
+  const storedReviews = { importFiles: async (): Promise<void> => { await reports.importFiles(reportContext(effective().repo)) }, reviews: (repo: string) => {
+    const all = reports.reviews(repo)
+    return new Map([...all].map(([number, entries]) => [number, entries]))
+  } }
   const clients = createClients()
   const streams = new Set<ServerResponse>()
   // the streams opened through the proxy, with the cookies they were opened with: each ends once its session is no longer good
@@ -725,6 +730,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     emit: broadcast,
     log,
     pageSize: options.pageSize,
+    reports: storedReviews,
     // the start of every refresh cycle, before its first GitHub call: the reports folder is imported (section 10 of DESIGN.md, Report storage); then, only when gh's config named no account, the viewer is asked for at the first cycle, never at startup
     beforeCycle: async () => {
       // Jira is read at the start of every cycle, outside it and before any GitHub call, so a GitHub failure never stops a Jira read; a failure is recorded on the reader and never reaches the cycle
@@ -938,6 +944,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     poller,
     launcher,
     sweepLauncher,
+    storedReviews,
     log,
     ...(autoLog === null ? {} : { autoLog }),
   })
