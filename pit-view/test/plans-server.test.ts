@@ -1,5 +1,5 @@
 // test/plans-server.test.ts
-// the statement of work end to end on a started server (section 16 of DESIGN.md, The statement of work and The Plans tab): pnpm intake:sheet posts a sheet with quoted cells across lines, its lines carry the mapped fields and the ticket keys pulled from the free-text column, they attach to the invented Dispatch's work items by those keys, GET /api/plans marks the row with nothing behind it and shows each of several work items with its stage, the milestone view follows the parent chain, and an unchanged sheet posted again, or dropped in the inbox folder, changes nothing in the work store. Every deliverable, key, task, and token is invented
+// the statement of work end to end on a started server (section 16 of DESIGN.md, The statement of work and The Plans tab): pnpm intake:sheet posts a sheet with quoted cells across lines, its lines carry the mapped fields and the ticket keys pulled from the free-text column, they attach to the invented Dispatch's work items by those keys, GET /api/plans marks the row with nothing behind it and shows each of several work items with its stage, the milestone view follows the parent chain, an unchanged sheet posted again, or dropped in the inbox folder, changes nothing in the work store, and lines stored under an earlier key are updated in place with their numbers and links. Every deliverable, key, task, and token is invented
 import assert from 'node:assert/strict'
 import { existsSync, readdirSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
@@ -223,6 +223,62 @@ test('/plans is served as every page is, and GET /api/plans answers an empty pla
     assert.match(page.body, /plans fixture/)
     const empty = body<PlansAnswer>(await ask(server.port, 'GET', '/api/plans'))
     assert.deepEqual([empty.documents, empty.milestones, empty.ownGroup], [[], [], null])
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a sheet imported before keys led with the source id is matched by name on the next import: its lines are updated in place with their numbers and links, the Plans tab shows them under the sheet, and an import after that is a repeat', async () => {
+  const world = fakeDispatch()
+  const planner = world.add({ title: 'Invented planner build', externalTicket: { system: 'jira', key: 'PLN-11', url: null } })
+  const { server, home, cleanup } = await startPlain({ config: { work, sheet }, files: { 'tokens.json': tokensFile }, extra: { dispatch: { fetch: world.fetch, socket: null } } })
+  try {
+    await server.poller.idle()
+    await server.work?.refresh()
+    // the sheet as an earlier build sent it: bare slugs, -2 for the repeated name, and one key after sow/ as a batch made by hand
+    const earlier = sheetBatch(sheetCsv, sheet).batch
+    earlier.source.id = 'invented-hand-sow'
+    const keys = ['invented-route-planner', 'sow/invented-depot-labels-phase-2', 'invented-driver-handoff', 'invented-route-planner-2']
+    earlier.items.forEach((item, index) => { item.key = keys[index] ?? item.key })
+    const posted = await ask(server.port, 'POST', '/api/intake/batches', { Authorization: `Bearer ${writeToken}` }, JSON.stringify(earlier))
+    assert.equal(posted.status, 201, posted.body)
+    const linked = async (): Promise<string[]> => body<{ items: { id: number, links: { kind: string, ref: string }[] }[] }>(await ask(server.port, 'GET', '/api/work')).items.filter((item) => item.id === planner.id).flatMap((item) => item.links.filter((link) => link.kind === 'register').map((link) => link.ref))
+    assert.deepEqual(await linked(), ['1'])
+
+    const file = join(home, 'invented-sow.csv')
+    await writeFile(file, sheetCsv)
+    const env = { PIT_VIEW_PORT: String(server.port), PIT_VIEW_TOKEN: writeToken }
+    const dry = await run(home, env, [file, '--dry-run'])
+    assert.equal(dry.code, 0, dry.err)
+    assert.deepEqual((JSON.parse(dry.out) as { items: { key: string, number?: number }[] }).items.map((item) => [item.key, item.number]), [
+      ['invented-sow/invented-route-planner', 1],
+      ['invented-sow/invented-depot-labels-phase-2', 2],
+      ['invented-sow/invented-driver-handoff', 3],
+      ['invented-sow/invented-route-planner~2', 4],
+    ])
+    const first = await run(home, env, [file])
+    assert.equal(first.code, 0, first.err)
+    assert.equal(first.out, 'posted as batch 2: no new line, 4 lines updated\n')
+    assert.match(first.err, /; 4 rows matched a line stored under an earlier key and will update it in place\n$/)
+    const lines = body<{ lines: RegisterLine[] }>(await ask(server.port, 'GET', '/api/register?source=sow')).lines
+    assert.deepEqual(lines.map((line) => [line.number, line.key, line.text, line.group]), [
+      [1, 'invented-route-planner', 'Invented route planner', 'A'],
+      [2, 'sow/invented-depot-labels-phase-2', 'Invented "depot" labels, phase 2', 'A'],
+      [3, 'invented-driver-handoff', 'Invented driver handoff', 'B'],
+      [4, 'invented-route-planner-2', 'Invented route planner', 'B'],
+    ])
+    assert.deepEqual(await linked(), ['1'])
+    const docs = body<PlansAnswer>(await ask(server.port, 'GET', '/api/plans')).documents
+    const doc = docs.find((entry) => entry.sourceId === 'invented-sow')
+    assert.deepEqual(doc?.rows.map((row) => [row.number, row.current, row.items.map((item) => item.id)]), [[1, true, [planner.id]], [2, true, []], [3, true, []], [4, true, []]])
+    assert.deepEqual(docs.filter((entry) => entry.sourceId === 'invented-hand-sow').flatMap((entry) => entry.rows), [])
+
+    // the next import sends the same numbers, so it is a repeat and the store is untouched
+    const store = join(home, '.local', 'state', 'pit-view', 'work.sqlite')
+    const before = dump(store)
+    const again = await run(home, env, [file])
+    assert.equal(again.out, 'unchanged: the sheet is the same as batch 2, so nothing was changed\n')
+    assert.equal(dump(store), before)
   } finally {
     await cleanup()
   }

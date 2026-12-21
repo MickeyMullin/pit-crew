@@ -1,15 +1,19 @@
 // src/intake-sheet.ts
 // pnpm intake:sheet <file.csv>: one tab of the statement of work, downloaded as CSV, made into a sow batch through the column mapping in config.json (the sheet key), and posted to the instance with the write token in PIT_VIEW_TOKEN, or, with no token, written into the instance's inbox folder for its next refresh cycle (section 16 of DESIGN.md, The statement of work). --dry-run prints the batch and sends nothing. The instance follows PIT_VIEW_INSTANCE and PIT_VIEW_PORT as the server's does
 import { randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { ConfigError, readConfig, tildePath } from './config.ts'
 import { inboxDir } from './inbox.ts'
 import type { BatchResult } from './intake.ts'
 import { payloadShaOf } from './intake.ts'
 import { resolveRuntime } from './server.ts'
-import { SheetError, sheetBatch, slugOf } from './sheet.ts'
+import { reconcileEarlier, SheetError, sheetBatch, slugOf } from './sheet.ts'
+import type { StoredSheetLine } from './sheet.ts'
+import { workStoreFile } from './workstore.ts'
 
 const usage = 'usage: pnpm intake:sheet <file.csv> [--plan <plan.csv>] [--dry-run]'
 
@@ -35,8 +39,26 @@ const numbersText = (numbers: readonly number[]): string => {
   return runs.join(', ')
 }
 
+// the sow lines the instance's work store holds and every sow key it answers to, read without writing: none when there is no store yet. Reading the file directly works whether or not the server is running, so the inbox folder's batch is reconciled too
+export const storedSheetLines = (path: string, exists: (path: string) => boolean): { lines: StoredSheetLine[], known: Set<string> } => {
+  if (!exists(path)) return { lines: [], known: new Set() }
+  const db = new DatabaseSync(path, { readOnly: true })
+  try {
+    const lines = db.prepare("SELECT number, ext_key, text, merged_into FROM register WHERE source_kind = 'sow'").all().map((row) => ({
+      number: Number(row.number),
+      key: String(row.ext_key),
+      text: row.text === null ? null : String(row.text),
+      mergedInto: row.merged_into === null || row.merged_into === undefined ? null : Number(row.merged_into),
+    }))
+    const handed = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'register_keys'").get() === undefined ? [] : db.prepare("SELECT ext_key FROM register_keys WHERE source_kind = 'sow'").all().map((row) => String(row.ext_key))
+    return { lines, known: new Set([...lines.map((line) => line.key), ...handed]) }
+  } finally {
+    db.close()
+  }
+}
+
 // exit codes: 0 sent, written, or printed (a repeat included), 1 refused or failed, 2 bad usage or no usable mapping
-export const intakeSheet = async ({ argv, home, env, out, err, post, read = (path) => readFile(path, 'utf8'), random = (size) => randomBytes(size) }: {
+export const intakeSheet = async ({ argv, home, env, out, err, post, read = (path) => readFile(path, 'utf8'), random = (size) => randomBytes(size), exists = existsSync }: {
   argv: readonly string[]
   home: string
   env: Readonly<Record<string, string | undefined>>
@@ -45,6 +67,7 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
   post: SheetPost
   read?: (path: string) => Promise<string>
   random?: (size: number) => Buffer
+  exists?: (path: string) => boolean
 }): Promise<number> => {
   // the sheet's file, --dry-run, and --plan with the plan tab's file, as --plan <file> or --plan=<file>
   const files: string[] = []
@@ -120,9 +143,19 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
     return 1
   }
   const { batch, rows, skipped, plan } = made
+  // a line stored under an earlier key form is updated in place rather than doubled
+  let reconciled: number
+  const store = workStoreFile(runtime.stateDir)
+  try {
+    const { lines, known } = storedSheetLines(store, exists)
+    reconciled = reconcileEarlier(batch, lines, known)
+  } catch (error) {
+    err(`intake-sheet: cannot read ${tildePath(store, home)} to match lines stored under an earlier key: ${(error as Error).message}; nothing was sent\n`)
+    return 1
+  }
   const tickets = new Set(batch.items.flatMap((item) => item.tickets ?? []))
   const withNone = batch.items.filter((item) => (item.tickets ?? []).length === 0).length
-  const summary = `${plural(batch.items.length, 'row')} read${skipped.length === 0 ? '' : `, ${plural(skipped.length, 'row')} with no text left out (row ${skipped.join(', ')} of the file)`}; ${plural(tickets.size, 'ticket key')} found${config.sheet.columns.refs === undefined ? ' (no refs column is mapped)' : `, ${plural(withNone, 'row')} naming none`}${plan === null ? '' : `; ${plan.matched} of ${plural(plan.deliverables, 'plan deliverable')} matched a row by name and became its detail`}`
+  const summary = `${plural(batch.items.length, 'row')} read${skipped.length === 0 ? '' : `, ${plural(skipped.length, 'row')} with no text left out (row ${skipped.join(', ')} of the file)`}; ${plural(tickets.size, 'ticket key')} found${config.sheet.columns.refs === undefined ? ' (no refs column is mapped)' : `, ${plural(withNone, 'row')} naming none`}${plan === null ? '' : `; ${plan.matched} of ${plural(plan.deliverables, 'plan deliverable')} matched a row by name and became its detail`}${reconciled === 0 ? '' : `; ${plural(reconciled, 'row')} matched a line stored under an earlier key and will update it in place`}`
   if (dryRun) {
     out(`${JSON.stringify(batch, null, 2)}\n`)
     err(`intake-sheet: ${summary}; nothing was sent (--dry-run)\n`)

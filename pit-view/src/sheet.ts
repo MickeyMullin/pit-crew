@@ -115,6 +115,8 @@ const cellText = (value: string | undefined): string | null => {
 
 export type SheetItem = {
   key: string
+  // the number of a line stored under an earlier key form that this row is, so the line is updated in place (reconcileEarlier)
+  number?: number
   text: string
   group?: string | null
   detail?: string | null
@@ -234,4 +236,35 @@ export const sheetBatch = (csv: string, settings: SheetSettings, planCsv?: strin
   if (settings.title !== undefined) source.title = settings.title
   if (settings.url !== undefined) source.url = settings.url
   return { batch: { schema: intakeSchema, source, items }, rows: table.rows.length, skipped, plan: plan === null ? null : { deliverables: plan.size, matched: matched.size } }
+}
+
+// a sow line as the work store holds it, for reconcileEarlier
+export type StoredSheetLine = { number: number, key: string, text: string | null, mergedInto: number | null }
+
+// whether a stored key is an earlier form of a row's key: the bare slug, the slug with -2, -3 for a repeated name (both from builds before keys led with the source id), or either after sow/ (the form of a batch made by hand from the sheet), and never a key of this form, which leads with a source id and a slash
+export const isEarlierKey = (key: string, slug: string): boolean => {
+  const rest = key.startsWith('sow/') ? key.slice('sow/'.length) : key
+  // a slug is only letters, digits, and hyphens, so it is compared as text
+  return rest === slug || (rest.startsWith(`${slug}-`) && /^\d+$/.test(rest.slice(slug.length + 1)))
+}
+
+// the rows whose key is not on file and that are a line stored under an earlier key form: the line of the same name, as slugs, whose key is an earlier form of the row's, the nth row of a name taking that name's nth such line by number. Each such row is sent with the line's number, so the intake updates the line in place, with its number and links, rather than making a second line. known is every sow key the store answers to, a line's own and those a merge handed it. Returns how many rows were matched
+export const reconcileEarlier = (batch: SheetBatch, lines: readonly StoredSheetLine[], known: ReadonlySet<string>): number => {
+  const prefix = `${batch.source.id}/`
+  const candidates = new Map<string, StoredSheetLine[]>()
+  for (const line of [...lines].sort((a, b) => a.number - b.number)) {
+    if (line.mergedInto !== null || line.text === null || line.key.startsWith(prefix)) continue
+    const slug = slugOf(line.text)
+    if (!isEarlierKey(line.key, slug)) continue
+    candidates.set(slug, [...candidates.get(slug) ?? [], line])
+  }
+  let matched = 0
+  for (const item of batch.items) {
+    if (known.has(item.key)) continue
+    const line = candidates.get(slugOf(item.text))?.shift()
+    if (line === undefined) continue
+    item.number = line.number
+    matched += 1
+  }
+  return matched
 }

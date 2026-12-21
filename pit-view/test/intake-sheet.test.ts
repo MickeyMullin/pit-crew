@@ -1,6 +1,7 @@
 // test/intake-sheet.test.ts
-// pnpm intake:sheet's own rules (section 16 of DESIGN.md, The statement of work): its usage, a config with no sheet key or a bad one, --dry-run printing the batch and sending nothing, a refusal shown in the server's words, a server out of reach, the post's address and token, and the sheet key checked on a read and carried over by a Settings save. Every path, key, and token is invented, and no server is started: the post is a fake
+// pnpm intake:sheet's own rules (section 16 of DESIGN.md, The statement of work): its usage, a config with no sheet key or a bad one, --dry-run printing the batch and sending nothing, a refusal shown in the server's words, a server out of reach, a work store that cannot be read, the post's address and token, and the sheet key checked on a read and carried over by a Settings save. Every path, key, and token is invented, and no server is started: the post is a fake
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -148,4 +149,21 @@ test('the sheet\'s plan mapping is checked on a read, and the source id is kept 
   assert.throws(() => validateConfig({ ...base, sheet: { columns: { text: 'Deliverable' }, plan: { columns: { text: 'Deliverable', detail: [] } } } }), /config\.sheet\.plan\.columns\.detail must be a column name or a list of them/)
   assert.throws(() => validateConfig({ ...base, sheet: { columns: { text: 'Deliverable' }, plan: { columns: { text: 'Deliverable', detail: 'x', notes: 'y' } } } }), /config\.sheet\.plan\.columns\.notes is not a known setting/)
   assert.throws(() => validateConfig({ ...base, sheet: { sourceId: 's'.repeat(61), columns: { text: 'Deliverable' } } }), /config\.sheet\.sourceId must be at most 60 characters/)
+})
+
+test('a work store that cannot be read stops the import before anything is sent or written, since its lines under an earlier key could not be matched', async () => {
+  const { home, file, cleanup } = await homeWith({ sheet })
+  try {
+    const state = join(home, '.local', 'state', 'pit-view-dev')
+    await mkdir(state, { recursive: true })
+    await writeFile(join(state, 'work.sqlite'), 'not a database, only invented text that is long enough to be read as a broken header\n'.repeat(8))
+    const broken = await run(home, [file], { PIT_VIEW_TOKEN: 'pv_invented' }, noPost)
+    assert.equal(broken.code, 1)
+    assert.equal(broken.out, '')
+    assert.match(broken.err, /^intake-sheet: cannot read ~\/\.local\/state\/pit-view-dev\/work\.sqlite to match lines stored under an earlier key: .+; nothing was sent\n$/)
+    assert.equal((await run(home, [file], {}, noPost)).code, 1)
+    assert.ok(!existsSync(join(state, 'inbox')))
+  } finally {
+    await cleanup()
+  }
 })

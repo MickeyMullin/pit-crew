@@ -91,7 +91,7 @@ export const plansNote = (work: DispatchState['state'], known: boolean): string 
   return null
 }
 
-// every source document with its lines, the statement of work first and then the newest; a line belongs to the document of the batch that first brought it, and a line merged into another is shown only as that one
+// every source document with its lines, the statement of work first and then the newest; a line belongs to the document of the newest batch of its own kind that sent it, and a line merged into another is shown only as that one
 export const planDocuments = ({ lines, batches, items }: Pick<PlanInputs, 'lines' | 'batches' | 'items'>): PlanDocument[] => {
   const byBatch = new Map(batches.map((batch) => [batch.id, batch]))
   // the register lines each work item carries, through its active links
@@ -116,9 +116,11 @@ export const planDocuments = ({ lines, batches, items }: Pick<PlanInputs, 'lines
   }
   for (const line of lines) {
     if (line.mergedInto !== null) continue
-    const first = byBatch.get(line.firstBatch ?? -1)
-    if (first === undefined) continue
-    docs.get(docKey(first.sourceKind, first.sourceId))?.lines.push(line)
+    // the newest batch of the line's own kind that sent it: its last batch when that is of its kind, so a line a later sheet updated in place moves to that sheet, and its first otherwise, so a research batch that sets a meeting line's verdict does not move it
+    const last = byBatch.get(line.lastBatch ?? -1)
+    const home = last !== undefined && last.sourceKind === line.sourceKind ? last : byBatch.get(line.firstBatch ?? -1)
+    if (home === undefined) continue
+    docs.get(docKey(home.sourceKind, home.sourceId))?.lines.push(line)
   }
   const shown = [...docs.values()].filter((doc) => doc.lines.length > 0)
   shown.sort((a, b) => Number(b.newest.sourceKind === 'sow') - Number(a.newest.sourceKind === 'sow') || b.newest.id - a.newest.id)

@@ -1,10 +1,10 @@
 // test/sheet.test.ts
-// the statement of work as a sheet (section 16 of DESIGN.md, The statement of work): the CSV reader with quoted cells across lines, doubled quotes, CRLF, and a byte-order mark; the slug a row is keyed by; ticket keys and PR numbers pulled from free text; and the sow batch made through the column mapping, the same for the same sheet. Every deliverable, track, and key is invented
+// the statement of work as a sheet (section 16 of DESIGN.md, The statement of work): the CSV reader with quoted cells across lines, doubled quotes, CRLF, and a byte-order mark; the slug a row is keyed by; ticket keys and PR numbers pulled from free text; the sow batch made through the column mapping, the same for the same sheet; and rows matched to lines stored under an earlier key. Every deliverable, track, and key is invented
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { SheetSettings } from '../src/config.ts'
 import { parseBatch, payloadShaOf } from '../src/intake.ts'
-import { parseCsv, prsIn, SheetError, sheetBatch, slugOf, ticketsIn, uniqueSlugs } from '../src/sheet.ts'
+import { isEarlierKey, parseCsv, prsIn, reconcileEarlier, SheetError, sheetBatch, slugOf, ticketsIn, uniqueSlugs } from '../src/sheet.ts'
 import { sheetCsv } from './sheet-world.ts'
 
 const settings: SheetSettings = {
@@ -111,4 +111,39 @@ test('the plan tab\'s detail and full acceptance text become the detail of the s
   assert.equal(payloadShaOf(sheetBatch(sheetCsv, { ...settings, plan }, planCsv).batch), payloadShaOf(batch))
   assert.throws(() => sheetBatch(sheetCsv, { ...settings, plan: { columns: { text: 'Name', detail: ['Acceptance Criteria'] } } }, planCsv), (error: unknown) => error instanceof SheetError && error.message.startsWith('sheet.plan.columns.text names the column "Name", which the header of the plan file does not have'))
   assert.throws(() => sheetBatch(sheetCsv, settings, planCsv), /has no plan mapping/)
+})
+
+test('a key is an earlier form of a row\'s when it is the bare slug, the slug with -2 for a repeated name, or either after sow/, and never one that leads with a source id', () => {
+  for (const key of ['foo', 'foo-2', 'foo-13', 'sow/foo', 'sow/foo-3']) assert.equal(isEarlierKey(key, 'foo'), true, key)
+  for (const key of ['invented-sow/foo', 'foo~2', 'foo-bar', 'foo-', 'foo-2a', 'sow/foo-bar', 'food', 'sow/sow/foo']) assert.equal(isEarlierKey(key, 'foo'), false, key)
+})
+
+test('a row whose key is not on file is sent with the number of the line of its name stored under an earlier key, the nth row of a name taking the nth such line, and a merged copy, a line of this form, or a key on file is never matched', () => {
+  const { batch } = sheetBatch('Deliverable,Status\nFoo,first\nBar,new\nFoo,second\nFoo,third\nBaz,kept\nQux,known\n', { sourceId: 'invented-sow', columns: { text: 'Deliverable', status: 'Status' } })
+  const lines = [
+    { number: 9, key: 'foo-2', text: 'Foo', mergedInto: null },
+    { number: 4, key: 'foo', text: 'Foo', mergedInto: null },
+    { number: 7, key: 'sow/foo-3', text: 'Foo', mergedInto: 2 },
+    { number: 5, key: 'baz', text: 'Baz', mergedInto: null },
+    { number: 6, key: 'invented-sow/baz', text: 'Baz', mergedInto: null },
+    { number: 8, key: 'qux', text: 'Qux', mergedInto: null },
+    { number: 3, key: 'sow/bar', text: 'Bar renamed', mergedInto: null },
+    { number: 1, key: 'invented-other-sow/foo', text: 'Foo', mergedInto: null },
+  ]
+  const matched = reconcileEarlier(batch, lines, new Set(['invented-sow/baz', 'invented-sow/qux']))
+  assert.equal(matched, 2)
+  assert.deepEqual(batch.items.map((item) => [item.key, item.number]), [
+    ['invented-sow/foo', 4],
+    ['invented-sow/bar', undefined],
+    ['invented-sow/foo~2', 9],
+    ['invented-sow/foo~3', undefined],
+    ['invented-sow/baz', undefined],
+    ['invented-sow/qux', undefined],
+  ])
+  // the batch is still one the intake accepts, the numbers riding on the items
+  assert.deepEqual(parseBatch(JSON.parse(JSON.stringify(batch))).items.map((item) => item.number), [4, null, 9, null, null, null])
+  // nothing stored: nothing matched and nothing changed
+  const fresh = sheetBatch('Deliverable\nFoo\n', { sourceId: 'invented-sow', columns: { text: 'Deliverable' } }).batch
+  assert.equal(reconcileEarlier(fresh, [], new Set()), 0)
+  assert.deepEqual(fresh.items, [{ key: 'invented-sow/foo', text: 'Foo' }])
 })
