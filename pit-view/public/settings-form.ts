@@ -2,9 +2,10 @@
 // the Settings page's pure logic: config to form and back, the checks made before saving, the
 // server's refusals placed on their fields, people suggestions, and ticket samples
 import type { AutoReviewView } from '../src/autoreview.ts'
-import type { AutoReviewSettings, Config, Person, TicketSystem, WeekdayName } from '../src/config.ts'
+import type { AutoReviewSettings, Config, HomePage, Person, TicketSystem, WeekdayName } from '../src/config.ts'
 import type { BannerKind, NotificationKind } from '../src/notify.ts'
 import type { View } from '../src/poller.ts'
+import type { WorkList } from '../src/work.ts'
 import { indicatorWords } from './autoreviewbar.ts'
 import type { Reading } from './autoreviewbar.ts'
 import { formatClock, formatWallClock } from './format.ts'
@@ -75,6 +76,11 @@ export type Form = {
   autoDailyLimit: string
   autoPostOthers: boolean
   autoPostDependabot: boolean
+  // work items (section 13 of DESIGN.md): Dispatch's base URL and the project's name as typed; both empty means work items are off
+  workDispatchUrl: string
+  workProject: string
+  // what the address / shows: the PR page or the Board
+  homePage: HomePage
 }
 
 // the autoReview defaults, a copy of defaultAutoReview in src/autoreview.ts, which a test keeps in step (the page cannot import that module's code)
@@ -144,6 +150,9 @@ export const toForm = (config: Config, makeId: MakeId): Form => ({
   notifyToasts: [...config.notifications?.toasts ?? toastDefaults],
   cloneDir: config.cloneDir ?? '',
   ...autoForm(config.autoReview ?? autoDefaults),
+  workDispatchUrl: config.work?.dispatchUrl ?? '',
+  workProject: config.work?.project ?? '',
+  homePage: config.homePage ?? 'prs',
 })
 
 const autoForm = (auto: AutoReviewSettings): Pick<Form, 'autoEnabled' | 'autoInterval' | 'autoDays' | 'autoFrom' | 'autoTo' | 'autoOthers' | 'autoOwn' | 'autoDependabot' | 'autoConcurrency' | 'autoDailyLimit' | 'autoPostOthers' | 'autoPostDependabot'> => ({
@@ -234,7 +243,21 @@ const extraProblem = (text: string): string | null => {
   return length > 2000 ? `Must be at most 2,000 characters; it has ${length.toLocaleString('en-US')}.` : null
 }
 
-// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, and autoReviewLogDays) are carried over from the config it loaded
+// the size limit a re-review resumes under when the config does not say: a copy of defaultResumeSessionLimitMb in src/config.ts, which a test keeps in step (the page cannot import that module's code)
+export const defaultResumeLimitMb = 6
+
+// Keys and status' read-only line for resumeSessionLimitMb, as saved: the megabytes, and whether they are the default
+export const resumeLimitText = (mb: number | undefined): string => mb === undefined ? `${defaultResumeLimitMb} MB (the default)` : `${mb} MB`
+
+// a review in tandem's reviewer timeout and conductor wake when the config does not say: copies of defaultReviewerTimeoutMinutes and defaultConductorWakeSeconds in src/tandem.ts, which a test keeps in step
+export const defaultTimeoutMinutes = 30
+export const defaultWakeSeconds = 30
+
+// Keys and status' read-only lines for reviewerTimeoutMinutes and conductorWakeSeconds, as saved, and whether each is the default
+export const reviewerTimeoutText = (minutes: number | undefined): string => minutes === undefined ? `${defaultTimeoutMinutes} minutes (the default)` : `${minutes} minute${minutes === 1 ? '' : 's'}`
+export const conductorWakeText = (seconds: number | undefined): string => seconds === undefined ? `${defaultWakeSeconds} seconds (the default)` : `${seconds} seconds`
+
+// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, decision, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, and dispatchUrl) are carried over from the config it loaded
 export const toConfig = (form: Form, base: Config): Config => {
   const config: Config = {
     repo: form.repo.trim(),
@@ -285,6 +308,19 @@ export const toConfig = (form: Form, base: Config): Config => {
   if (base.autoReview !== undefined || JSON.stringify(auto) !== JSON.stringify(autoDefaults)) config.autoReview = auto
   // the log's days are not on the page; a value in the file is carried over, and an absent one stays absent
   if (base.autoReviewLogDays !== undefined) config.autoReviewLogDays = base.autoReviewLogDays
+  // so are a review in tandem's reviewer timeout and conductor wake
+  if (base.reviewerTimeoutMinutes !== undefined) config.reviewerTimeoutMinutes = base.reviewerTimeoutMinutes
+  if (base.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = base.conductorWakeSeconds
+  if (base.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = base.resumeSessionLimitMb
+  // both empty leaves work items off and the key out
+  const dispatchUrl = form.workDispatchUrl.trim().replace(/\/+$/, '')
+  const project = form.workProject.trim()
+  if (dispatchUrl !== '' || project !== '') config.work = { dispatchUrl, project }
+  if (base.dispatchUrl !== undefined) config.dispatchUrl = base.dispatchUrl
+  // the PR page, the default, leaves the key out unless the file holds one
+  if (form.homePage !== 'prs' || base.homePage !== undefined) config.homePage = form.homePage
+  // and the decision model's confidence and shadow switch (section 18 of DESIGN.md)
+  if (base.decision !== undefined) config.decision = { ...base.decision }
   return config
 }
 
@@ -374,6 +410,46 @@ const ticketErrors = (system: TicketForm, index: number): FieldError[] => {
 }
 
 // the checks made before saving; the server's validateConfig still has the last word
+// the same rule as dispatchUrlProblem in src/config.ts, which a test keeps in step (the page cannot import that module's code); the words are the page's
+export const dispatchUrlError = (text: string): string | null => {
+  const value = text.trim().replace(/\/+$/, '')
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return 'Give the full address, such as http://127.0.0.1:4200.'
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'Start it with http:// or https://.'
+  if (url.username !== '' || url.password !== '') return 'Leave out any user name or password; a token goes in dispatch.json.'
+  if (url.search !== '' || url.hash !== '' || value.includes('?') || value.includes('#')) return 'Leave out any query or fragment.'
+  return null
+}
+
+// the line under the Work items fields: whether Dispatch was read, and when it was not, why, in the words GET /api/work gives
+export const workStatusText = (list: Pick<WorkList, 'dispatch' | 'items'>): string => {
+  const { dispatch } = list
+  if (dispatch.state === 'off') return 'Work items are off.'
+  if (dispatch.state === 'unread') return 'Not read from Dispatch yet; it is read at each refresh.'
+  if (dispatch.state === 'failed') return `Dispatch could not be read: ${dispatch.error ?? 'no reason given'}`
+  return `Read from Dispatch: ${list.items.length === 1 ? '1 work item' : `${list.items.length} work items`} in ${dispatch.project ?? 'the project'}.`
+}
+
+// both or neither: one alone is refused, and the address is checked as the server checks it
+const workErrors = (form: Pick<Form, 'workDispatchUrl' | 'workProject'>): FieldError[] => {
+  const url = form.workDispatchUrl.trim()
+  const project = form.workProject.trim()
+  if (url === '' && project === '') return []
+  const errors: FieldError[] = []
+  if (url === '') errors.push({ field: 'workDispatchUrl', message: 'Give Dispatch\'s address too, or clear the project to turn work items off.' })
+  else {
+    const problem = dispatchUrlError(url)
+    if (problem !== null) errors.push({ field: 'workDispatchUrl', message: problem })
+  }
+  if (project === '') errors.push({ field: 'workProject', message: 'Name the Dispatch project too, or clear the address to turn work items off.' })
+  else if ([...project].length > 200) errors.push({ field: 'workProject', message: 'Use at most 200 characters.' })
+  return errors
+}
+
 export const validateForm = (form: Form): FieldError[] => {
   const errors: FieldError[] = []
   if (!repoPattern.test(form.repo.trim())) errors.push({ field: 'repo', message: 'Use owner/name, for example octo-org/widgets.' })
@@ -390,7 +466,7 @@ export const validateForm = (form: Form): FieldError[] => {
   // the same rule as isReviewCap in src/config.ts, which a test keeps in step
   const cap = parseMaxReviews(form.maxConcurrentReviews)
   if (!(Number.isSafeInteger(cap) && cap >= 1)) errors.push({ field: 'maxConcurrentReviews', message: 'Use a whole number of 1 or more.' })
-  // the same rule as toCloneDir in src/config.ts, which a test keeps in step; the field is in the Agent card
+  // the same rule as toCloneDir in src/config.ts, which a test keeps in step; the field is in the Reviews pane
   const clone = form.cloneDir.trim()
   if (clone !== '' && clone !== '~' && !clone.startsWith('~/') && !clone.startsWith('/')) {
     errors.push({ field: 'cloneDir', message: 'Give an absolute path or a path under ~, such as ~/dev/orbit.' })
@@ -401,15 +477,16 @@ export const validateForm = (form: Form): FieldError[] => {
   errors.push(...autoErrors(form))
   const overCap = autoCapError(form)
   if (overCap !== null) errors.push(overCap)
+  errors.push(...workErrors(form))
   return errors
 }
 
-// Concurrent auto-reviews share the review cap, so they may not exceed the Agent card's Concurrent reviews; checked whenever both are whole numbers of 1 or more, so the existing whole-number checks come first, and run as either number is typed. The server applies the same rule on save only
+// Concurrent auto-reviews share the review cap, so they may not exceed Concurrent reviews, which sits beside them in the Reviews pane; checked whenever both are whole numbers of 1 or more, so the existing whole-number checks come first, and run as either number is typed. The server applies the same rule on save only
 export const autoCapError = (form: Pick<Form, 'autoConcurrency' | 'maxConcurrentReviews'>): FieldError | null => {
   const cap = parseMaxReviews(form.maxConcurrentReviews)
   const runs = parseWhole(form.autoConcurrency)
   if (!(Number.isSafeInteger(cap) && cap >= 1 && Number.isSafeInteger(runs) && runs >= 1)) return null
-  return runs > cap ? { field: 'autoConcurrency', message: `Must be no more than Concurrent reviews in Agent, which is now ${form.maxConcurrentReviews.trim()}.` } : null
+  return runs > cap ? { field: 'autoConcurrency', message: `Must be no more than Concurrent reviews, which is now ${form.maxConcurrentReviews.trim()}.` } : null
 }
 
 // the same rules as toAutoReview in src/config.ts, which a test keeps in step
@@ -490,7 +567,7 @@ export const postingAsk = (kind: PostKind, login: string): PostingAsk => {
   }
 }
 
-const formFields = new Set(['repo', 'viewer', 'refreshSeconds', 'idleMinutes', 'todayStartsAt', 'bots', 'reportsDir', 'actionsWorkflows', 'density', 'timeFormat', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'notifyEnabled', 'cloneDir'])
+const formFields = new Set(['repo', 'viewer', 'refreshSeconds', 'idleMinutes', 'todayStartsAt', 'bots', 'reportsDir', 'actionsWorkflows', 'density', 'timeFormat', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'notifyEnabled', 'cloneDir', 'homePage'])
 
 // the server's autoReview paths and the fields they land on
 const autoFields: Readonly<Record<string, string>> = {
@@ -515,6 +592,8 @@ const capitalize = (text: string): string => text === '' ? text : `${text[0]!.to
 export const serverError = (message: string, form: Form): FieldError => {
   // a refusal of the registry, the fallback, or a slot (src/models.ts, modelsSaveProblem), placed on its control
   if (/^models[.\s]/.test(message)) return modelsServerError(message, form.models)
+  const work = /^work\.(dispatchUrl|project) (.+)$/.exec(message)
+  if (work !== null) return { field: work[1] === 'project' ? 'workProject' : 'workDispatchUrl', message: `${capitalize(work[2] ?? '')}.` }
   const auto = /^autoReview\.((?:activeHours|post)\.\w+|\w+) (.+)$/.exec(message)
   if (auto !== null) {
     const field = autoFields[auto[1] ?? '']
@@ -770,9 +849,14 @@ export const timeFormatChoices: Choice<Config['timeFormat']>[] = [
   { value: '24h', label: '24 hour, 14:45' },
 ]
 
+export const homePageChoices: Choice<HomePage>[] = [
+  { value: 'prs', label: 'PRs (default)' },
+  { value: 'board', label: 'Board' },
+]
+
 export const avatarChoices: Choice<AvatarMode>[] = [
-  { value: 'initials', label: 'Initials' },
   { value: 'github', label: 'GitHub avatar' },
+  { value: 'initials', label: 'Initials' },
   { value: 'image', label: 'Image file' },
 ]
 
@@ -788,35 +872,70 @@ export const sourceChoices: Choice<TicketSystem['source']>[] = [
   { value: 'linked-issues', label: 'Issues the PR links' },
 ]
 
-// Reset to Defaults: the form fields each section holds, and a reset that sets only those to the defaults
+// Reset to defaults: each pane that has defaults, the form fields it resets, and a reset that sets only those to the defaults. Nothing is saved. Repository, Viewing as, and the Clone folder have no useful default and are never reset; nor is the auto-review switch itself, so a reset never turns auto-review on or off
 
-export type AutoSection = 'schedule' | 'what' | 'post' | 'limits'
+export type ResetPane = 'general' | 'reviews' | 'models' | 'auto-review' | 'notifications'
 
-type AutoKey = keyof ReturnType<typeof autoForm>
-
-const sectionKeys: Readonly<Record<AutoSection, readonly AutoKey[]>> = {
-  schedule: ['autoDays', 'autoFrom', 'autoTo', 'autoInterval'],
-  what: ['autoOthers', 'autoOwn', 'autoDependabot'],
-  post: ['autoPostOthers', 'autoPostDependabot'],
-  limits: ['autoConcurrency', 'autoDailyLimit'],
+// the defaults of the settings outside autoReview that a reset sets, a copy of defaultConfig in src/config.ts, which a test keeps in step (the page cannot import that module's code)
+export const configDefaults: Pick<Config, 'refreshSeconds' | 'idleMinutes' | 'todayStartsAt' | 'density' | 'timeFormat' | 'reportsDir' | 'showAgentColumn' | 'maxConcurrentReviews' | 'selfReviewOverCap' | 'extraReviewInstructions'> = {
+  refreshSeconds: 300,
+  idleMinutes: 90,
+  todayStartsAt: 'local',
+  density: 'comfortable',
+  timeFormat: '12h',
+  reportsDir: '~/agents/output',
+  showAgentColumn: false,
+  maxConcurrentReviews: 2,
+  selfReviewOverCap: false,
+  extraReviewInstructions: '',
 }
 
-// a copy with the section's fields at the defaults; nothing is saved, and the shipped defaults have posting off, so a reset can never turn it on
-export const resetSection = (form: Form, section: AutoSection): Form => {
-  const defaults = autoForm(autoDefaults)
-  const next: Form = { ...form, autoDays: [...form.autoDays] }
-  for (const key of sectionKeys[section]) Object.assign(next, { [key]: Array.isArray(defaults[key]) ? [...defaults[key]] : defaults[key] })
+type ResetKey = Exclude<keyof Form, 'models'>
+
+export const paneResetKeys: Readonly<Record<ResetPane, readonly ResetKey[]>> = {
+  general: ['refreshSeconds', 'idleMinutes', 'todayStartsAt', 'density', 'timeFormat'],
+  reviews: ['showAgentColumn', 'reportsDir', 'maxConcurrentReviews', 'autoConcurrency', 'selfReviewOverCap', 'extraReviewInstructions'],
+  // the models setting is reset as a whole, below
+  models: [],
+  'auto-review': ['autoDays', 'autoFrom', 'autoTo', 'autoInterval', 'autoOthers', 'autoOwn', 'autoDependabot', 'autoPostOthers', 'autoPostDependabot', 'autoDailyLimit'],
+  notifications: ['notifyEnabled', 'notifyKinds', 'notifyToasts'],
+}
+
+// the form as the defaults fill it, for the fields a reset sets
+const defaultForm = (makeId: MakeId): Form => ({
+  ...toForm({ repo: '', viewer: '', people: [], tickets: [], bots: [], actionsWorkflows: [], allowedHosts: [], agent: { runner: 'claude', claudeModel: '' }, ...configDefaults } as Config, makeId),
+  ...autoForm(autoDefaults),
+  notifyEnabled: false,
+  notifyKinds: [...allKinds],
+  notifyToasts: [...toastDefaults],
+  models: toModelsForm(undefined, makeId),
+})
+
+const copied = <T>(value: T): T => Array.isArray(value) ? [...value] as T : value
+
+// a copy with the pane's fields at the defaults; the shipped defaults have posting off, so a reset can never turn posting on
+export const resetPane = (form: Form, pane: ResetPane, makeId: MakeId): Form => {
+  const defaults = defaultForm(makeId)
+  const next: Form = { ...form, autoDays: [...form.autoDays], notifyKinds: [...form.notifyKinds], notifyToasts: [...form.notifyToasts] }
+  for (const key of paneResetKeys[pane]) Object.assign(next, { [key]: copied(defaults[key]) })
+  // the decision model has no control on the pane, so a reset of the pane keeps it as it was stored
+  const decision = form.models.original.decision
+  if (pane === 'models') next.models = decision === undefined ? defaults.models : { ...defaults.models, original: { ...defaults.models.original, decision } }
   return next
 }
 
-const comparable = (form: Pick<Form, AutoKey>, key: AutoKey): string => {
-  const value = form[key]
-  return JSON.stringify(Array.isArray(value) ? inWeekOrder(value) : typeof value === 'string' ? value.trim() : value)
-}
+// lists compare as sets, since their order is not saved as typed, and text as trimmed
+const comparable = (value: unknown): string =>
+  JSON.stringify(Array.isArray(value) ? [...value as string[]].sort() : typeof value === 'string' ? value.trim() : value)
 
-export const atSectionDefaults = (form: Form, section: AutoSection): boolean => {
-  const defaults = autoForm(autoDefaults)
-  return sectionKeys[section].every((key) => comparable(form, key) === comparable(defaults, key))
+export const atPaneDefaults = (form: Form, pane: ResetPane): boolean => {
+  if (pane === 'models') {
+    // the decision model, which a reset keeps, does not count
+    const { decision: _decision, ...original } = form.models.original
+    return modelsSetting({ ...form.models, original }) === undefined
+  }
+  const defaults = defaultForm(() => '')
+  return paneResetKeys[pane].every((key) => comparable(form[key]) === comparable(defaults[key]))
 }
 
 // the words the card derives from the form
@@ -849,19 +968,9 @@ export const scheduleSummary = (form: Pick<Form, 'autoInterval' | 'autoDays' | '
   return `Checks ${minutes === 60 ? 'every hour' : `every ${minutes} minutes`}, ${dayWords(form.autoDays)}, from ${start} until ${end}, in this computer's time zone (${timeZone}). The last check starts before ${end}.`
 }
 
-export const limitsSummary = (form: Pick<Form, 'autoConcurrency' | 'autoDailyLimit'>): string => {
-  const runs = form.autoConcurrency.trim()
-  const daily = form.autoDailyLimit.trim()
-  const dailyWords = daily === '0' ? 'no daily limit' : `${daily === '' || !Number.isSafeInteger(parseWhole(daily)) ? '?' : daily} ${daily === '1' ? 'run' : 'runs'} a day`
-  return `${runs === '' || !Number.isSafeInteger(parseWhole(runs)) ? '?' : runs} concurrent auto-review${runs === '1' ? '' : 's'} \u00b7 ${dailyWords}`
-}
-
-// the Limits disclosure opens for an error on either of its fields
-export const opensLimits = (field: FieldKey | null): boolean => field === 'autoConcurrency' || field === 'autoDailyLimit'
-
 export type PostingAs = { before: string, login: string, after: string, link: string }
 
-// the line under Post auto-reviews? that follows the Viewing as field as typed; text only until its link is used
+// the line above the Review and Post table that follows the Viewing as field as typed; text only until its link is used
 export const postingAsLine = (viewer: string): PostingAs => {
   const login = postingLoginOf(viewer)
   return login === ''
@@ -876,10 +985,10 @@ export const inertPostKinds = (form: Pick<Form, 'autoPostOthers' | 'autoPostDepe
 ]
 
 export const inertPostNote = (kind: PostKind): string => kind === 'others'
-  ? 'Other people\'s PRs is not ticked under What to review, so nothing posts until it is.'
-  : 'Dependabot PRs is not ticked under What to review, so no scheduled sweep runs to post.'
+  ? 'Review is not ticked for other people\'s PRs, so nothing posts until it is.'
+  : 'Review is not ticked for Dependabot PRs, so no scheduled sweep runs to post.'
 
-// the line under What to review; its link ("Edit in Agent") follows
+// the line under the Review and Post table; its link ("Edit in Reviews") follows
 export const instructionsLine = (extra: string): string => {
   const text = normalizeExtra(extra)
   const shown = [...text].length > 60 ? `${[...text].slice(0, 60).join('')}\u2026` : text
@@ -921,7 +1030,7 @@ export const nowLine = ({ saved, view, viewer, reading }: NowInput): NowLine => 
   const unreachable = words.tone === 'warn' && last?.skipReason === 'githubUnreachable'
   const fix = words.tone === 'warn' && last?.skipReason === 'identityMismatch' ? `Every check skips until gh is signed in as @${login}.`
     : unreachable ? 'Nothing starts until a check reaches GitHub again.'
-      : words.tone === 'warn' && last?.skipReason === 'noClone' ? 'Set the Clone folder in Agent.'
+      : words.tone === 'warn' && last?.skipReason === 'noClone' ? 'Set the Clone folder in Reviews.'
         : words.tone === 'warn' && last?.skipReason === 'dailyLimit' ? 'Runs started today have reached the daily limit; it starts over tomorrow.'
           : null
   return { tone: words.tone, text, meta: `${today} \u00b7 ${unreachable ? '' : `${posting} \u00b7 `}as of ${formatClock(reading.nowMs, false, reading.timeZone)}`, fix }

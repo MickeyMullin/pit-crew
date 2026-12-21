@@ -1,0 +1,218 @@
+// public/boardpage.ts
+// the Board (board.html, served at /board, and at / when the homePage setting is board; section 13 of DESIGN.md, The Board). GET /api/work is read at load, after every change made here, and every 30 seconds while the page is in view and nothing on it is being typed in. A card's Merge or Reply opens the PR page's own drawer, fed by GET /api/view, read at load and every 10 seconds while the drawer is open; Verify closes the Dispatch task with a note; the unlinked PRs take Create work item and Attach as on the Work tab
+import type { View } from '../src/poller.ts'
+import type { WorkList } from '../src/work.ts'
+import { boardPage } from './boardview.ts'
+import type { BoardState } from './boardview.ts'
+import { byId, h } from './dom.ts'
+import { createDrawer } from './drawer.ts'
+import { closeOnOutsidePress, escapeApplies } from './drawerview.ts'
+import { parseTimeFormat, setTimeFormat } from './format.ts'
+import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
+import { drawNav } from './nav.ts'
+import { createReportPanel } from './reportpanel.ts'
+import { getJson, readToken } from './runapi.ts'
+import { findClosedRow, findOpenRow } from './state.ts'
+import { mountStickyHeader } from './sticky.ts'
+import { mountThemeToggle } from './theme.ts'
+import { failText, readWorkList, verifyItem } from './workapi.ts'
+import { createWorkPopover } from './workform.ts'
+import type { FormMode } from './workform.ts'
+
+const listPollMs = 30_000
+const viewPollMs = 10_000
+
+const token = readToken(document)
+const main = byId('main')
+const nav = byId('site-nav')
+const live = byId('agent-live')
+
+const say = (text: string): void => {
+  live.textContent = live.textContent === text ? `${text} ` : text
+}
+
+let list: WorkList | null = null
+let listError = ''
+const state: BoardState = { verify: null, doneOpen: false }
+let view: View | null = null
+
+const popover = createWorkPopover(document)
+
+const draw = (): void => {
+  drawNav(nav, 'board', list, true)
+  if (list === null) {
+    main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Board'), h('p', { class: 'load-state', role: 'status' }, listError === '' ? 'Loading the work items…' : `The work items could not be read: ${listError}`))
+    return
+  }
+  main.replaceChildren(...boardPage(list, state, Date.now()))
+}
+
+const reload = async (): Promise<void> => {
+  const answer = await readWorkList()
+  if (answer.ok) {
+    list = answer.value
+    listError = ''
+    // a Verify open on an item that has left Verify is closed
+    if (state.verify !== null && !list.items.some((item) => item.id === state.verify?.id && item.action.kind === 'verify')) state.verify = null
+  } else {
+    listError = failText(answer)
+  }
+  draw()
+}
+
+// the PR page's drawer, for a card's Merge or Reply
+const reportPanel = createReportPanel({
+  root: byId('report-panel'),
+  nowMs: () => Date.now(),
+  onClosed: (key) => drawer.focusKey(key, true),
+  say,
+})
+const drawer = createDrawer({
+  root: byId('drawer'),
+  token,
+  nowMs: () => Date.now(),
+  rowOf: (number) => view === null ? undefined : findOpenRow(view, number),
+  closedOf: (number) => view === null ? undefined : findClosedRow(view, number),
+  repo: () => view?.repo ?? '',
+  viewer: () => view?.viewer.login ?? '',
+  say,
+  reports: reportPanel,
+  sweepLink: () => null,
+  openSweep: () => {},
+})
+
+const loadView = async (): Promise<void> => {
+  const answer = await getJson<View>('/api/view')
+  if (!answer.ok) return
+  view = answer.value
+  try {
+    drawer.update()
+    reportPanel.refresh()
+  } catch (error) {
+    console.error('pit-view: the drawer could not update', error)
+  }
+}
+
+const loadTimeFormat = async (): Promise<void> => {
+  const answer = await getJson<{ timeFormat?: unknown }>('/api/config')
+  if (answer.ok) setTimeFormat(parseTimeFormat(answer.value.timeFormat))
+}
+
+const openForm = (anchor: HTMLElement, number: number, mode: FormMode): void => {
+  const pr = list?.unlinked.find((candidate) => candidate.number === number)
+  if (pr === undefined || list === null) return
+  popover.open(anchor, {
+    token,
+    pr: { number: pr.number, title: pr.title, tickets: pr.tickets },
+    items: list.items,
+    mode,
+    done: (_id, what) => {
+      void reload().then(() => say(what))
+    },
+  })
+}
+
+const sendVerify = async (id: number): Promise<void> => {
+  const form = state.verify
+  if (form === null || form.id !== id || form.busy) return
+  form.busy = true
+  form.error = ''
+  draw()
+  const answer = await verifyItem(token, id, form.note)
+  if (state.verify?.id !== id) return
+  if (answer.ok) {
+    state.verify = null
+    await reload()
+    say(`Work item #${id} is verified, and its Dispatch task is closed`)
+    return
+  }
+  state.verify = { ...form, busy: false, error: failText(answer) }
+  draw()
+}
+
+main.addEventListener('click', (event) => {
+  const target = event.target instanceof Element ? event.target : null
+  if (target === null) return
+  const create = target.closest<HTMLElement>('[data-work-create]')
+  if (create !== null) return openForm(create, Number(create.dataset.workCreate), 'create')
+  const attach = target.closest<HTMLElement>('[data-work-attach]')
+  if (attach !== null) return openForm(attach, Number(attach.dataset.workAttach), 'attach')
+  const open = target.closest<HTMLElement>('[data-open-pr]')
+  if (open !== null) {
+    const number = Number(open.dataset.openPr)
+    if (drawer.number() === number && drawer.isOpen()) return drawer.close()
+    drawer.open(number, { key: `board-pr:${number}`, number })
+    void loadView()
+    return
+  }
+  const verify = target.closest<HTMLElement>('[data-board-verify]')
+  if (verify !== null) {
+    const id = Number(verify.dataset.boardVerify)
+    if (state.verify?.busy === true) return
+    state.verify = { id, note: '', busy: false, error: '' }
+    draw()
+    document.getElementById(`board-verify-note-${id}`)?.focus()
+    return
+  }
+  const cancel = target.closest<HTMLElement>('[data-verify-cancel]')
+  if (cancel !== null && state.verify?.busy !== true) {
+    const id = Number(cancel.dataset.verifyCancel)
+    state.verify = null
+    draw()
+    main.querySelector<HTMLElement>(`[data-board-verify="${id}"]`)?.focus()
+  }
+})
+
+main.addEventListener('input', (event) => {
+  const target = event.target instanceof HTMLTextAreaElement ? event.target : null
+  if (target === null || state.verify === null || Number(target.dataset.verifyNote) !== state.verify.id) return
+  state.verify.note = target.value
+})
+
+main.addEventListener('submit', (event) => {
+  const form = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-verify-form]') : null
+  if (form === null) return
+  event.preventDefault()
+  void sendVerify(Number(form.dataset.verifyForm))
+})
+
+// Done is drawn collapsed; once opened it stays open across the reads
+main.addEventListener('toggle', (event) => {
+  const target = event.target instanceof HTMLDetailsElement ? event.target : null
+  if (target?.classList.contains('board-done') === true) state.doneOpen = target.open
+}, { capture: true })
+
+// Escape closes the drawer, and a press outside it closes it, as on the PR page
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || popover.isOpen()) return
+  const target = event.target instanceof Element ? event.target : null
+  const applies = escapeApplies({ tag: target?.tagName ?? '', editable: target instanceof HTMLElement && target.isContentEditable, inPanel: target?.closest('#drawer, #report-panel') != null })
+  if (applies && drawer.escape()) event.preventDefault()
+})
+document.addEventListener('pointerdown', (event) => {
+  if (!drawer.isOpen()) return
+  const target = event.target instanceof Element ? event.target : null
+  if (target?.closest('[data-open-pr]') != null) return
+  closeOnOutsidePress([drawer], target)
+}, { capture: true })
+
+void loadInstance().then((info) => {
+  if (info !== null) showInstance(info)
+})
+mountStickyHeader(byId('site-header'))
+mountThemeToggle(byId<HTMLButtonElement>('theme'))
+showSignOut(document)
+showVersion(document)
+draw()
+void loadTimeFormat()
+void Promise.all([reload(), loadView()])
+
+setInterval(() => {
+  if (document.visibilityState === 'hidden' || popover.isOpen() || state.verify !== null) return
+  const active = document.activeElement
+  if ((active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) && main.contains(active)) return
+  void reload()
+}, listPollMs)
+setInterval(() => {
+  if (document.visibilityState !== 'hidden' && drawer.isOpen()) void loadView()
+}, viewPollMs)

@@ -84,7 +84,7 @@ const startThroughDrawer = async (number: number, press1: 'tandem' | 'default' |
     const row = { number, url: `https://example.test/pull/${number}`, title: 'Invented title', author: { login: 'casey-rowe', alias: 'Casey' }, headRef: 'feat/a', baseRef: 'main', headOid: 'a'.repeat(40), headSha: 'a'.repeat(40), agent: cell } as unknown as OpenRow
     const drawer = createDrawer({
       root: root as unknown as HTMLElement, token: 't', nowMs: () => Date.now(), rowOf: (n) => n === number ? row : undefined, repo: () => scenario.repo, viewer: () => scenario.viewer,
-      say: () => undefined, reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
+      say: () => undefined, reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
     })
     drawer.open(number, { key: `agent:${number}`, number })
     await new Promise<void>((resolve) => setImmediate(resolve))
@@ -116,13 +116,14 @@ test('the real drawer confirms and sends the tandem start and the plain start of
   }
 })
 
-test('a start on a Claude-only tandem cannot be given another runner: the confirmation offers Claude alone, whatever runner is configured', () => {
+test('a tandem\'s confirmation opens on the review pair\'s primary\'s runner, whatever runner is configured, and lets the owner put its first reviewer on Codex', () => {
   const codex: Config = { ...config, agent: { runner: 'codex', claudeModel: 'sonnet' } }
   const cell: AgentCell = agentCell(prOf(113), codex, undefined, undefined)
   assert.equal(cell.action.runner, 'claude')
   const row = { number: 113, title: 'Invented title', headRef: 'feat/b' }
-  assert.equal(startConfirmModel(row, cell, 'tandem', 'codex')?.runner, 'claude')
-  assert.deepEqual(startConfirmModel(row, cell, 'tandem', 'codex')?.runners.map((offered) => offered.name), ['claude'])
+  assert.equal(startConfirmModel(row, cell, 'tandem', 'claude')?.runner, 'claude')
+  assert.equal(startConfirmModel(row, cell, 'tandem', 'codex')?.runner, 'codex')
+  assert.deepEqual(startConfirmModel(row, cell, 'tandem', 'codex')?.runners.map((offered) => offered.name), ['claude', 'codex'])
   // the plain review still follows the configured runner
   assert.equal(startConfirmModel(row, cell, 'default', 'codex')?.runner, 'codex')
 })
@@ -131,12 +132,12 @@ test('a start on a Claude-only tandem cannot be given another runner: the confir
 
 const pair = (...ids: string[]) => resolveModels({ slots: { autoReviewHuman: ids } })
 
-test('a Human auto-review pair runs a tandem when its primary is on Claude and the two are different models, and is refused otherwise with the reason', () => {
+test('a Human auto-review pair runs a tandem whenever the two are different models, a Codex or Hermes primary included, and is refused with the reason when they are the same', () => {
   assert.equal(tandemPairProblem(resolveModels(undefined)), null)
   assert.equal(tandemPairProblem(pair('opus', 'gpt-6.1-terra')), null)
   assert.equal(tandemPairProblem(pair('sonnet', 'opus')), null)
-  assert.match(tandemPairProblem(pair('gpt-6.1-terra', 'sonnet')) ?? '', /primary gpt-6\.1-terra runs on codex, and a tandem primary runs on Claude only/)
-  assert.match(tandemPairProblem(pair('kimi-code', 'sonnet')) ?? '', /runs on hermes/)
+  assert.equal(tandemPairProblem(pair('gpt-6.1-terra', 'sonnet')), null)
+  assert.equal(tandemPairProblem(pair('kimi-code', 'sonnet')), null)
   assert.match(tandemPairProblem(pair('sonnet', 'sonnet')) ?? '', /names sonnet twice, and a tandem needs two different models/)
 })
 

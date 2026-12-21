@@ -4,7 +4,7 @@ import type { ClosedRange, ClosedRow, MineRow, OpenRow, OtherRow } from '../src/
 import type { View } from '../src/poller.ts'
 import { showsMerge, showsReReview } from './agent.ts'
 import { agentCellNodes, agentCellSig } from './agentcell.ts'
-import { avatar, basedOnChip, chip, icons, issueChip, mergeChip, pip, ticketChip } from './cells.ts'
+import { avatar, basedOnChip, chip, icons, issueChip, issueTone, mergeChip, mergeTone, pip, ticketChip } from './cells.ts'
 import { closedTally, hasTickets, showsDate, whenText } from './closed.ts'
 import { copilotNote, copilotRequestsChanges } from './copilot.ts'
 import { h, newTab, svg, sync } from './dom.ts'
@@ -15,6 +15,7 @@ import { formatAge, plural, shortSha } from './format.ts'
 import { hiddenHits, highlighted, hitsLine } from './pagesearch.ts'
 import { activityHref, changesRequestedHref, reReviewHref } from './anchors.ts'
 import { safeHref } from './safeurl.ts'
+import { stackSummary } from './stacks.ts'
 import { rowFreshness } from './state.ts'
 import { sweepLinkFor } from './sweepview.ts'
 import type { SweepHeaderModel } from './sweepview.ts'
@@ -298,9 +299,15 @@ export const closedColumns = (range: ClosedRange): Column<ClosedRow>[] => [
   },
 ]
 
-// a group as the table shows it, its rows already filtered and sorted (filters.ts, arrange);
+// a stack as a table shows it (filters.ts, arrange): its shown members by position, the most urgent of them and the label of the group it puts the stack in, and whether its header can collapse it and whether it is open
+export type ShownStack<R> = { key: string, members: R[], lead: R, leadGroup: string, collapsible: boolean, open: boolean }
+
+// what a group lists, in order: a row on its own, or a stack under its header row
+export type ShownEntry<R> = { kind: 'row', row: R } | { kind: 'stack', stack: ShownStack<R> }
+
+// a group as the table shows it, its rows already filtered and sorted (filters.ts, arrange); rows are every row under it, a stack's members included, and entries the same rows with each stack as one entry (absent, every row stands alone);
 // plain groups (the Closed range, or an open table not grouped by status) have no header row
-export type ShownGroup<R> = { key: string, label: string, sub: string, collapsible: boolean, open: boolean, rows: R[], plain?: boolean }
+export type ShownGroup<R> = { key: string, label: string, sub: string, collapsible: boolean, open: boolean, rows: R[], entries?: ShownEntry<R>[], plain?: boolean }
 
 const groupTone: Record<string, string> = {
   'others:yourMove': 'blue',
@@ -358,6 +365,8 @@ export type TableModel<R> = {
   sweep?: SweepHeaderModel | null
   sort: Sort
   onSort: (key: string) => void
+  // a stack's header row (stackHead, below), for the open tables; its disclosure toggles the stack by its key, kept with the opened groups
+  stackHead?: (stack: ShownStack<R>) => Part
 }
 
 // Run sweep, or Queue sweep while a sweep would wait, and the latest sweep's state beside it. The status leaves out how long it has waited, the running timer, and the finish age, which updateSweepAges and tickTimers set in place
@@ -424,14 +433,53 @@ export const groupHead = <R>(model: TableModel<R>, group: ShownGroup<R>, bodyId:
   }
 }
 
-const rowItem = <R>(model: TableModel<R>, row: R): Keyed => {
+// the id a stack member's row carries, which its stack's disclosure names in aria-controls
+const memberId = (table: TableKey, number: number): string => `${table}-pr-${number}`
+
+// a stack's header row in Mine or Others': a disclosure (chevron, then "Stack of n", with "k shown" when the table shows fewer than GitHub counts) that collapses the stack alone, the top PR's number and title, the most urgent member and the group it puts the stack in, then the most urgent issue chip and the merge state furthest from merging, each naming its PR in a tooltip. While a filter holds it open it has no toggle, as a group's header has none then
+export const stackHead = <R extends OpenRow>(table: TableKey, columns: number, stack: ShownStack<R>, onToggle: (key: string) => void): Part => {
+  const summary = stackSummary(stack.members, stack.lead, stack.leadGroup)
+  return {
+    key: `head-${stack.key}`,
+    sig: JSON.stringify([summary, stack.collapsible, stack.open, columns, stack.members.map((row) => row.number)]),
+    build: () => {
+      const label = h('span', { class: 'stack-label' }, `Stack of ${summary.size}`)
+      const toggle = stack.collapsible
+        ? h('button', {
+            type: 'button',
+            class: 'disclosure',
+            'aria-expanded': String(stack.open),
+            'aria-controls': stack.open ? stack.members.map((row) => memberId(table, row.number)).join(' ') : null,
+            'data-focus-key': `stack:${table}:${stack.key}`,
+          }, svg(icons.chevron, { size: 14, stroke: '2.6' }), label)
+        : null
+      toggle?.addEventListener('click', () => onToggle(stack.key))
+      const { issue, merge } = summary
+      return h('tr', { class: 'stack-head', 'data-stack': stack.key },
+        h('th', { colspan: columns },
+          h('span', { class: 'stack-bar' },
+            toggle ?? label,
+            summary.shown < summary.size ? h('span', { class: 'stack-count' }, `${summary.shown} shown`) : null,
+            h('span', { class: 'stack-top' }, h('span', { class: 'mono' }, `#${summary.top.number}`), ' ', h('span', { class: 'stack-title', title: summary.top.title }, summary.top.title)),
+            h('span', { class: 'stack-next' }, `next #${summary.next.number} · ${summary.next.group}`),
+            h('span', { class: 'chips' },
+              issue === null ? null : chip(issue.issue.label, issueTone(issue.issue.kind), { title: `#${issue.number}: ${issue.issue.label}` }),
+              chip(merge.label, mergeTone(merge.state), { title: `#${merge.number}: ${merge.label}`, ...merge.state === 'draft' ? { 'aria-label': `#${merge.number}: draft` } : {} })))))
+    },
+  }
+}
+
+const rowItem = <R>(model: TableModel<R>, row: R, stacked = false): Keyed => {
   const number = model.numberOf(row)
   return {
     key: `pr-${number}`,
     // an open row's keyboard path is its Agent button; a Closed row has none, so the row itself takes focus (public/rowclick.ts)
     create: () => h('tr', { 'data-pr': number, 'data-table': model.table, ...model.table === 'closed' ? { tabindex: '0', 'data-focus-key': `closed-row:${number}`, 'aria-label': `#${number}: open details` } : {} }),
     update: (element) => {
-      element.className = model.rowClass(row)
+      // a stack's member is set in under its header, and carries the id the header's disclosure controls
+      element.className = stacked ? `${model.rowClass(row)} stack-member` : model.rowClass(row)
+      if (stacked) element.setAttribute('id', memberId(model.table, number))
+      else element.removeAttribute('id')
       const freshness = model.freshnessOf(row)
       if (freshness === null) {
         element.removeAttribute('data-freshness')
@@ -493,7 +541,15 @@ export const renderTable = <R>(table: HTMLTableElement, model: TableModel<R>): v
       key: `group-${group.key}`,
       create: () => h('tbody', { id: bodyId, class: 'group' }),
       update: (element) => {
-        const rows = group.open ? group.rows.map((row) => rowItem(model, row)) : []
+        const entries = group.entries ?? group.rows.map((row): ShownEntry<R> => ({ kind: 'row', row }))
+        const rows = !group.open ? [] : entries.flatMap((entry): (Part | Keyed)[] => {
+          if (entry.kind === 'row') return [rowItem(model, entry.row)]
+          const { stack } = entry
+          return [
+            ...model.stackHead === undefined ? [] : [model.stackHead(stack)],
+            ...stack.open || model.stackHead === undefined ? stack.members.map((row) => rowItem(model, row, model.stackHead !== undefined)) : [],
+          ]
+        })
         sync(element, [...(group.plain === true ? [] : [groupHead(model, group, bodyId)]), ...rows])
       },
     })

@@ -9,6 +9,8 @@ type Compound = { tag: string | null, id: string | null, classes: string[], attr
 
 export type FakeElement = {
   tag: string
+  // the tag in capitals, as a browser's tagName reads for HTML
+  readonly tagName: string
   doc: FakeDocument
   parentNode: FakeElement | null
   // the parent element, which in the fake is always the parent node
@@ -28,6 +30,8 @@ export type FakeElement = {
   placeholder: string
   dataset: Record<string, string | undefined>
   textContent: string
+  // the element as markup, attributes in the order first set, for comparing a whole part of the page before and after; text is written as it is, unescaped
+  readonly outerHTML: string
   isConnected: boolean
   scrollTop: number
   selectionStart: number
@@ -128,9 +132,10 @@ const chainMatches = (element: FakeElement, chain: readonly Compound[]): boolean
 
 const isText = (node: Child): node is FakeText => 'textNode' in node
 
-// what instanceof HTMLElement and instanceof HTMLTextAreaElement ask about, answered for the fake's elements
+// what instanceof HTMLElement, HTMLTextAreaElement, and HTMLFieldSetElement ask about, answered for the fake's elements
 const everyElement = new WeakSet<object>()
 const everyTextArea = new WeakSet<object>()
+const everyFieldSet = new WeakSet<object>()
 
 const makeText = (data: string): FakeText => {
   const node: FakeText = { textNode: true, data, parentNode: null, get textContent() {
@@ -175,6 +180,9 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
   let scrolled = 0
   const element: FakeElement = {
     tag: tag.toLowerCase(),
+    get tagName() {
+      return element.tag.toUpperCase()
+    },
     doc,
     parentNode: null,
     childNodes: [],
@@ -278,6 +286,10 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
     },
     get textContent() {
       return element.childNodes.map((node) => node.textContent).join('')
+    },
+    get outerHTML() {
+      const open = [element.tag, ...[...attrs].map(([name, value]) => `${name}="${value}"`)].join(' ')
+      return `<${open}>${element.childNodes.map((node) => 'textNode' in node ? node.data : node.outerHTML).join('')}</${element.tag}>`
     },
     set textContent(text: string) {
       element.replaceChildren(...(text === '' ? [] : [text]))
@@ -395,6 +407,7 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
   }
   everyElement.add(element)
   if (tag === 'textarea') everyTextArea.add(element)
+  if (tag.toLowerCase() === 'fieldset') everyFieldSet.add(element)
   return element
 }
 
@@ -441,12 +454,13 @@ export const makeDocument = (): FakeDocument => {
   return doc
 }
 
-export type FakeBrowser = { document: FakeDocument, restore: () => void }
+// fire runs the listeners the page added to window, such as hashchange, with the hash already set as a browser sets it
+export type FakeBrowser = { document: FakeDocument, window: { location: { hash: string }, fire: (type: string) => void }, restore: () => void }
 
 // installs the fake as the page's globals, with the fetch the test supplies; restore puts back what was there
 export const installFakeBrowser = (fetchImpl: typeof fetch, hash = ''): FakeBrowser => {
   const doc = makeDocument()
-  const names = ['document', 'Element', 'HTMLElement', 'HTMLTextAreaElement', 'window', 'fetch', 'ResizeObserver', 'IntersectionObserver']
+  const names = ['document', 'Element', 'HTMLElement', 'HTMLTextAreaElement', 'HTMLFieldSetElement', 'window', 'fetch', 'ResizeObserver', 'IntersectionObserver']
   const saved = names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const)
   const set = (name: string, value: unknown): void => {
     Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
@@ -455,7 +469,28 @@ export const installFakeBrowser = (fetchImpl: typeof fetch, hash = ''): FakeBrow
   set('Element', { [Symbol.hasInstance]: (value: unknown) => typeof value === 'object' && value !== null && everyElement.has(value) })
   set('HTMLElement', { [Symbol.hasInstance]: (value: unknown) => typeof value === 'object' && value !== null && everyElement.has(value) })
   set('HTMLTextAreaElement', { [Symbol.hasInstance]: (value: unknown) => typeof value === 'object' && value !== null && everyTextArea.has(value) })
-  set('window', { location: { hash }, addEventListener: () => undefined })
+  set('HTMLFieldSetElement', { [Symbol.hasInstance]: (value: unknown) => typeof value === 'object' && value !== null && everyFieldSet.has(value) })
+  const windowListeners = new Map<string, Listener[]>()
+  const win = {
+    // as in a browser, the hash reads with its # whether or not it was written with one
+    location: {
+      read: hash === '' || hash.startsWith('#') ? hash : `#${hash}`,
+      get hash(): string {
+        return this.read
+      },
+      set hash(next: string) {
+        this.read = next === '' || next.startsWith('#') ? next : `#${next}`
+      },
+    },
+    addEventListener: (type: string, listener: Listener) => {
+      windowListeners.set(type, [...windowListeners.get(type) ?? [], listener])
+    },
+    fire: (type: string) => {
+      const event = { type, target: null, defaultPrevented: false, repeat: false, stopPropagation: () => undefined, preventDefault: () => undefined } as unknown as FakeEvent
+      for (const listener of windowListeners.get(type) ?? []) listener(event)
+    },
+  }
+  set('window', win)
   set('fetch', fetchImpl)
   // the page's observers only measure and scroll, which a fake page has none of
   const observer = new Proxy(Object, { construct: () => ({ observe: () => undefined, disconnect: () => undefined }) })
@@ -463,6 +498,7 @@ export const installFakeBrowser = (fetchImpl: typeof fetch, hash = ''): FakeBrow
   set('IntersectionObserver', observer)
   return {
     document: doc,
+    window: win,
     restore: () => {
       for (const [name, descriptor] of saved) {
         if (descriptor === undefined) delete (globalThis as Record<string, unknown>)[name]

@@ -227,7 +227,7 @@ test('a version 25 cache gains the empty workflow_runs table and keeps its runs,
     old.exec('DROP TABLE workflow_runs')
     old.exec('UPDATE meta SET value = \'25\' WHERE key = \'schemaVersion\'')
     old.close()
-    assert.equal(schemaVersion, 27)
+    assert.equal(schemaVersion, 33)
     const cache = openCache({ path, clock: handClock().clock })
     assert.equal(cache.db.prepare('SELECT COUNT(*) AS n FROM prs').get()?.n, 0, 'version 27 changed what a PR row holds, so the GitHub tables are rebuilt')
     assert.equal(cache.getRun(created.id)?.number, 106)

@@ -156,6 +156,7 @@ const withPage = async (range: 'today' | 'yesterday', served: Served, check: (pa
     if (url.endsWith('/runs')) return answer(200, served.runs ?? [])
     if (url.endsWith('/reports')) return answer(200, served.reports ?? [])
     if (url.endsWith('/last')) return served.last === 'fail' ? answer(500, { error: 'the cache could not be read' }) : answer(200, { last: served.last ?? null })
+    if (url.endsWith('/handoffs')) return answer(200, { number: 0, head: null, handoffs: [], write: null, offer: { mode: 'generated', text: 'Assembles a generated pack, since no session is linked to this PR.', sessionKey: null }, sessionsProblem: null })
     return answer(200, [])
   }) as typeof fetch)
   try {
@@ -170,7 +171,7 @@ const withPage = async (range: 'today' | 'yesterday', served: Served, check: (pa
     doc.body.append(table, root, sweepRoot)
     const draw = (): void => renderTable(table as unknown as HTMLTableElement, closedTable(view[range], view[range].rows, nowMs))
     draw()
-    const reports = { open: (name: string) => { opened.push(name) }, close: () => undefined, isOpen: () => false, refresh: () => undefined }
+    const reports = { open: (name: string) => { opened.push(name) }, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }
     const drawer = createDrawer({
       root: root as unknown as HTMLElement, token: 'token-1', nowMs: () => nowMs, rowOf: (number) => live.get(number), closedOf: (number) => findClosedRow({ closed: view }, number),
       repo: () => scenario.repo, viewer: () => scenario.viewer, say: () => undefined, reports, sweepLink: () => null, openSweep: () => undefined,
@@ -208,7 +209,8 @@ for (const [range, number] of [['today', 100], ['yesterday', 97]] as const) {
       assert.deepEqual([drawer.number(), root.hidden, drawer.form()], [number, false, 'closed'])
       assert.match(root.textContent, new RegExp(`Agent for #${number}`))
       assert.match(root.textContent, new RegExp(`#${number} is closed, so this drawer is read-only\\.`))
-      assert.deepEqual([...asked].sort(), ['last', 'reports', 'runs'].map((what) => `GET /api/prs/${number}/${what}`))
+      // the handoffs are read too, to list them, and the PR's sessions for its owning session's line; the read-only form offers no Write handoff
+      assert.deepEqual([...asked].sort(), [...['handoffs', 'last', 'reports', 'runs'].map((what) => `GET /api/prs/${number}/${what}`), `GET /api/sessions?pr=${number}`])
       // the latest run's card, the report and its Open, and the resume command's Copy; nothing that starts, posts, merges, or refreshes
       assert.deepEqual(buttons(root).filter((name) => !/^(Close agent drawer|Open |Copy resume)/.test(name)), [])
       assert.equal(root.querySelector('[data-start-kind]'), null)

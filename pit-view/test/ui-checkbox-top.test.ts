@@ -66,7 +66,7 @@ const prOf = async (number: number): Promise<RawOpenPr> => {
 const rowOf = (number: number, agent: AgentCell): OpenRow => ({
   number, section: 'mine', url: `https://example.test/octo-example/orbit/pull/${number}`, title: 'feat(pager): page the audit list',
   author: { login: scenario.viewer, alias: 'Me' }, headRef: 'feat/pager', baseRef: 'main', primaryBase: true, headOid: '755b78b',
-  headSha: '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7', merge: { state: 'needsReview', label: 'Needs review' }, issues: [], agent,
+  headSha: '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7', merge: { state: 'needsReview', label: 'Needs review' }, issues: [], reviewers: [], selfReview: { state: 'none' }, agent,
 } as unknown as OpenRow)
 
 const settle = async (): Promise<void> => {
@@ -100,7 +100,7 @@ test('the Special instructions checkbox the page builds sits in the shared rule,
       repo: () => scenario.repo,
       viewer: () => scenario.viewer,
       say: () => undefined,
-      reports: { open: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
       sweepLink: () => null,
       openSweep: () => undefined,
     })

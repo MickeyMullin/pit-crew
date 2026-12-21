@@ -18,11 +18,12 @@ import { parseTimeFormat, setTimeFormat } from './format.ts'
 import { requestNew } from './getnew.ts'
 import { createHoverCard } from './hovercard.ts'
 import { createIdleTracker } from './idle.ts'
-import { loadInstance, showInstance, showSignOut } from './instance.ts'
+import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
 import { createLive } from './live.ts'
 import { openNotice } from './noticeopen.ts'
 import { createNotices } from './notices.ts'
 import { createPage } from './page.ts'
+import { mountPrWork } from './prwork.ts'
 import { slashApplies } from './pagesearch.ts'
 import { createReportPanel } from './reportpanel.ts'
 import type { Settings, UiState } from './render.ts'
@@ -208,6 +209,12 @@ const page = createPage({
       } catch (error) {
         console.error('pit-view: the agent drawer could not update', error)
       }
+      // the work item tags in the title cells, put back after the redraw dropped them; nothing while work items are off
+      try {
+        prWork.decorate()
+      } catch (error) {
+        console.error('pit-view: the work item tags could not update', error)
+      }
       restore(kept)
       hover.refresh()
       announce(view)
@@ -389,6 +396,17 @@ const drawer = createDrawer({
   },
 })
 
+// work items on this page (section 13 of DESIGN.md, The pages): the nav row and each open row's work item tag, both only while work items are on
+const prWork = mountPrWork({
+  doc: document,
+  token: readToken(document),
+  say,
+  title: (number) => {
+    const row = feed.view === null ? undefined : findOpenRow(feed.view, number)
+    return row === undefined ? null : { title: row.title, tickets: row.tickets.map((ticket) => ticket.label) }
+  },
+})
+
 // the header's portrait at the far right: its menu holds the handle, Settings, and the Sign out form that showSignOut reveals on a signed-in page
 const accountMenu = createAccountMenu({
   root: byId('account'),
@@ -553,6 +571,7 @@ try {
 mountStickyHeader(byId('site-header'))
 mountThemeToggle(byId<HTMLButtonElement>('theme'))
 showSignOut(document)
+showVersion(document)
 void loadInstance().then((info) => {
   if (info !== null) showInstance(info)
 })

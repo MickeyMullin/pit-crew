@@ -29,6 +29,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@500;600&amp;display=swap">
 <link rel="stylesheet" href="/styles.css">
 <script type="module" src="/app.ts"></script>
+<script type="module" src="/usagestrip.ts"></script>
 </head>
 <body data-density="comfortable">
 <a class="skip-link" href="#main">Skip to the dashboard</a>
@@ -43,9 +44,13 @@
       <span class="offline-word">Offline</span>
     </span>
   </div>
-  <a class="control repo" href="/settings.html#repository" title="Change the repository in Settings">
-    <span id="repo-name">…</span>
-  </a>
+  <div class="repo-group">
+    <a class="control repo" href="/settings.html#general/f-repo" title="Change the repository in Settings">
+      <span id="repo-name">…</span>
+    </a>
+    <a id="version" class="version-label" href="/release-notes.html" hidden></a>
+  </div>
+  <nav id="site-nav" class="site-nav" aria-label="Pages" hidden></nav>
   <div class="spacer"></div>
   <div class="page-search" role="search">
     <input id="page-search" type="search" class="page-search-input" placeholder="Search all PRs" aria-label="Search all PRs by number, title, author, branch, or ticket" aria-keyshortcuts="/" autocomplete="off" spellcheck="false">
@@ -204,6 +209,7 @@
 <aside id="auto-log" class="drawer auto-log" role="dialog" aria-modal="false" aria-labelledby="auto-log-heading" hidden></aside>
 <aside id="report-panel" class="report-panel" role="dialog" aria-modal="false" aria-labelledby="report-heading" hidden></aside>
 <div id="toasts" class="toasts" role="status" aria-label="New notifications"></div>
+<footer id="usage-strip" class="usage-strip" aria-label="Usage meters" hidden></footer>
 <div id="agent-live" class="sr-only" aria-live="polite"></div>
 </body>
 </html>

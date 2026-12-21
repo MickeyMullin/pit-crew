@@ -4,9 +4,11 @@
 import type { AutoReviewView } from '../src/autoreview.ts'
 import type { Config } from '../src/config.ts'
 import type { View } from '../src/poller.ts'
+import type { WorkList } from '../src/work.ts'
 import { defaultLogDays, logRetentionLine } from './autoreviewlogview.ts'
 import { avatar } from './cells.ts'
-import { addCustomRow, asReadLine, choicesNeedRedraw, editRow, fallbackChoices, fallbackLines, hermesLine, readOnlyChanged, readOnlyRows, removeRow, routeWarnings, setFallback, setSlot, slotChoices, slotControls, slotNotes, slotOf, unsetLabel } from './models-form.ts'
+import { addCustomRow, asReadLine, choicesNeedRedraw, editRow, fallbackChoices, fallbackLines, hermesLine, readOnlyChanged, readOnlyRows, removeRow, routeWarnings, runsOn, setFallback, setSlot, slotChoices, slotControls, slotNotes, slotOf, unsetLabel } from './models-form.ts'
+import type { SlotControl } from './models-form.ts'
 import type { ModelsRead, RowField } from './models-form.ts'
 import { choiceField, registryRow, slotNoteElements } from './modelsview.ts'
 import type { RegistryHandlers } from './modelsview.ts'
@@ -14,14 +16,16 @@ import { tokenHeader } from './agent.ts'
 import { byId, h, setText, svg } from './dom.ts'
 import type { Shape } from './dom.ts'
 import { browserTimeZone, formatClock, parseTimeFormat, setTimeFormat } from './format.ts'
-import { loadInstance, loginAgentText, showInstance, showSignOut } from './instance.ts'
+import { loadInstance, loginAgentText, showInstance, showSignOut, showVersion } from './instance.ts'
 import {
-  atSectionDefaults, autoCapError, avatarChoices, changeKind, configChannel, configPathText, dayNames, densityChoices, errorId, fieldId, inertPostKinds, inertPostNote, instructionsLine, intervalLegacyNote, intervalOptions, isDirty,
-  kindChoices, limitsSummary, needsRefresh, nowLine, nowUnsavedNote, opensLimits, postingAsLine, resetSection, scheduleSummary,
-  newPerson, newTicket, notifyChoices, openSuggestions, previewPerson, refreshChoices, sampleTextsFrom, serverError, sourceChoices, ticketSample, timeFormatChoices,
-  postAskIsStale, postSwitchesToTurnOff, postViewerNeededText, postingAsk, postingLoginOf, postingNeedsViewer, toConfig, todayChoices, toForm, validateForm, wantsPostConfirm, weekdayChoices,
+  atPaneDefaults, autoCapError, avatarChoices, changeKind, configChannel, configPathText, dayNames, densityChoices, errorId, fieldId, inertPostKinds, inertPostNote, instructionsLine, intervalLegacyNote, intervalOptions, isDirty,
+  kindChoices, needsRefresh, nowLine, nowUnsavedNote, postingAsLine, resetPane, scheduleSummary,
+  newPerson, newTicket, notifyChoices, openSuggestions, previewPerson, refreshChoices, sampleTextsFrom, serverError, sourceChoices, ticketSample, timeFormatChoices, homePageChoices,
+  postAskIsStale, postSwitchesToTurnOff, postViewerNeededText, postingAsk, postingLoginOf, postingNeedsViewer, resumeLimitText, reviewerTimeoutText, conductorWakeText, toConfig, todayChoices, toForm, validateForm, wantsPostConfirm, weekdayChoices, workStatusText,
 } from './settings-form.ts'
-import type { AutoSection, AvatarMode, Choice, FieldError, FieldKey, Form, PersonForm, PostConfirmed, PostKind, SampleText, Suggestion, TicketForm, TicketKind } from './settings-form.ts'
+import type { AvatarMode, Choice, FieldError, FieldKey, Form, PersonForm, PostConfirmed, PostKind, ResetPane, SampleText, Suggestion, TicketForm, TicketKind } from './settings-form.ts'
+import { defaultPane, dirtyPanes, errorCounts, findSettings, opensFind, paneOfField, paneTitle, panes, parseRoute, routeHash, settingEntries } from './settings-nav.ts'
+import type { PaneName, Route, SettingEntry } from './settings-nav.ts'
 import { keyLines, keyRoute } from './openrouterkey.ts'
 import type { KeyView } from './openrouterkey.ts'
 import { readToken } from './runapi.ts'
@@ -56,8 +60,6 @@ type PageState = {
   postConfirmed: PostConfirmed
   // the scheduler's view for the Now line; null when it could not be read
   autoView: AutoReviewView | null
-  // the Limits disclosure; not stored, and held open while an error stands in its fields
-  limitsOpen: boolean
   // what the server reads from the saved models setting; null until it is read, and when it could not be
   modelsView: ModelsRead | null
 }
@@ -102,6 +104,185 @@ const removeButton = (label: string, onClick: () => void): HTMLButtonElement => 
   const button = h('button', { type: 'button', class: 'icon-button remove', 'aria-label': label, title: label }, svg(removeIcon, { size: 14 }))
   button.addEventListener('click', onClick)
   return button
+}
+
+// panes: one shows at a time, and the others stay in the form, hidden, so a field in any of them keeps its value, its error, and its aria-describedby, and Save sends them all
+
+// the hash this page last wrote itself, so the hashchange it causes does not move focus a second time
+let writtenHash: string | null = null
+
+const isPaneName = (name: string | undefined): name is PaneName => panes.some((pane) => pane.name === name)
+
+// the element a target names, and the control in it that takes focus: a fieldset (the active days, the notification kinds) takes focus on its first box, and a group or a line is only scrolled to
+const focusTarget = (element: HTMLElement): HTMLElement | null => {
+  if (element instanceof HTMLFieldSetElement) return element.querySelector<HTMLElement>('input')
+  return ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON', 'A'].includes(element.tagName.toUpperCase()) ? element : null
+}
+
+// shows one pane and hides the rest, marks it in the sidebar and the phone's select, writes its route to the address when asked, and then goes to the target: inside a closed disclosure it opens it first, a control takes focus, and anything else scrolls into view. With no target and moveFocus, the pane's heading takes focus, so a keyboard or screen reader lands at the top of what opened
+const openPane = (name: PaneName, target: string | null, moveFocus = true, writeHash = true): void => {
+  for (const pane of document.querySelectorAll<HTMLElement>('.pane')) pane.hidden = pane.dataset.pane !== name
+  for (const link of document.querySelectorAll<HTMLElement>('.nav-link')) {
+    if (link.dataset.pane === name) link.setAttribute('aria-current', 'page')
+    else link.removeAttribute('aria-current')
+  }
+  byId<HTMLSelectElement>('settings-pane-select').value = name
+  if (writeHash) {
+    const hash = routeHash(name, target)
+    if (window.location.hash.slice(1) !== hash) {
+      writtenHash = hash
+      window.location.hash = hash
+    }
+  }
+  const element = target === null ? null : document.getElementById(target)
+  if (element === null) {
+    if (moveFocus) byId(`pane-${name}-heading`).focus()
+    return
+  }
+  element.closest('details')?.setAttribute('open', '')
+  const control = focusTarget(element)
+  if (control !== null && moveFocus) control.focus()
+  else element.scrollIntoView({ block: 'center' })
+}
+
+// an address to a pane and target: a pane route, an old card anchor, or a bare element id from before the panes, which opens the pane that holds it
+const routeOf = (hash: string): Route => {
+  const route = parseRoute(hash)
+  const raw = hash.replace(/^#/, '')
+  if (route.pane !== defaultPane || route.target !== null || raw === '' || raw === defaultPane) return route
+  const holder = document.getElementById(raw)?.closest('.pane')?.getAttribute('data-pane') ?? undefined
+  return isPaneName(holder) ? { pane: holder, target: raw } : route
+}
+
+const openRoute = (hash: string, moveFocus: boolean): void => {
+  const route = routeOf(hash)
+  // a target is the place the address asks for, so it takes focus even on the first load; a bare pane opened by the address leaves focus where it is
+  openPane(route.pane, route.target, moveFocus || route.target !== null, false)
+}
+
+// the sidebar's marks: a dot for a pane with unsaved changes, and a count of the errors shown in it; the phone's select says the same in words
+const showNavMarks = (changedPanes: readonly PaneName[]): void => {
+  if (page === null) return
+  const counts = errorCounts(page.errors)
+  for (const pane of panes) {
+    const dirty = changedPanes.includes(pane.name)
+    const count = counts[pane.name] ?? 0
+    const link = document.querySelector<HTMLElement>(`.nav-link[data-pane="${pane.name}"]`)
+    if (link !== null) {
+      const dot = link.querySelector<HTMLElement>('.nav-dirty')
+      const badge = link.querySelector<HTMLElement>('.nav-count')
+      if (dot !== null) dot.hidden = !dirty
+      if (badge !== null) {
+        badge.hidden = count === 0
+        badge.replaceChildren(String(count), h('span', { class: 'sr-only' }, count === 1 ? ' problem' : ' problems'))
+      }
+    }
+    const option = document.querySelector<HTMLOptionElement>(`#settings-pane-select option[value="${pane.name}"]`)
+    if (option !== null) setText(option, [pane.title, ...(dirty ? ['unsaved'] : []), ...(count === 0 ? [] : [`${count} ${count === 1 ? 'problem' : 'problems'}`])].join(' \u00b7 '))
+  }
+}
+
+// Find a setting: the words each target shows beside it (its hint, More text included), so what is matched is what the page says
+const hintOf = (target: string | null): string => {
+  if (target === null) return ''
+  const element = document.getElementById(target)
+  const label = document.querySelector(`label[for="${target}"]`)?.textContent ?? ''
+  return `${label} ${document.getElementById(`${target}-hint`)?.textContent ?? ''} ${element?.closest('.group')?.querySelector('.group-heading')?.textContent ?? ''}`
+}
+
+let found: SettingEntry[] = []
+
+const clearFind = (): void => {
+  byId<HTMLInputElement>('settings-find').value = ''
+  showFound('')
+}
+
+const openFound = (entry: SettingEntry): void => {
+  clearFind()
+  openPane(entry.pane, entry.target)
+}
+
+const showFound = (query: string): void => {
+  found = findSettings(settingEntries, query, hintOf)
+  const searching = query.trim() !== ''
+  const results = byId('settings-find-results')
+  byId('settings-nav-list').hidden = searching
+  results.hidden = !searching || found.length === 0
+  byId('settings-find-none').hidden = !searching || found.length > 0
+  results.replaceChildren(...found.map((entry) => {
+    const anchor = h('a', { href: `#${routeHash(entry.pane, entry.target)}` }, h('span', {}, entry.label), h('small', {}, paneTitle(entry.pane)))
+    anchor.addEventListener('click', (event) => {
+      event.preventDefault()
+      openFound(entry)
+    })
+    return h('li', {}, anchor)
+  }))
+}
+
+// the sidebar, the phone's select, the More buttons, Find a setting and its / key, and the address
+const mountPanes = (): void => {
+  let group: string | null = null
+  const items: HTMLElement[] = []
+  for (const pane of panes) {
+    if (pane.group !== group) {
+      items.push(pane.group === null ? h('li', { class: 'nav-sep', 'aria-hidden': 'true' }) : h('li', { class: 'nav-group', 'aria-hidden': 'true' }, pane.group))
+      group = pane.group
+    }
+    const link = h('a', { href: `#${pane.name}`, class: 'nav-link', 'data-pane': pane.name },
+      h('span', { class: 'nav-name' }, pane.group === null ? pane.title : h('span', {}, h('span', { class: 'sr-only' }, `${pane.group}: `), pane.title)),
+      h('span', { class: 'nav-dirty', title: 'Unsaved changes', hidden: true }, h('span', { class: 'sr-only' }, ', unsaved changes')),
+      h('span', { class: 'nav-count', hidden: true }))
+    link.addEventListener('click', (event) => {
+      event.preventDefault()
+      openPane(pane.name, null)
+    })
+    items.push(h('li', {}, link))
+  }
+  byId('settings-nav-list').replaceChildren(...items)
+  const select = byId<HTMLSelectElement>('settings-pane-select')
+  select.replaceChildren(...panes.map((pane) => h('option', { value: pane.name }, pane.title)))
+  select.addEventListener('change', () => {
+    if (isPaneName(select.value)) openPane(select.value, null, false)
+  })
+  // every More button shows or hides the rest of its hint
+  for (const button of document.querySelectorAll<HTMLElement>('.more-btn')) {
+    button.addEventListener('click', () => {
+      const more = document.getElementById(button.getAttribute('aria-controls') ?? '')
+      if (more === null) return
+      const open = button.getAttribute('aria-expanded') !== 'true'
+      button.setAttribute('aria-expanded', String(open))
+      setText(button, open ? 'Less' : 'More')
+      more.hidden = !open
+    })
+  }
+  const find = byId<HTMLInputElement>('settings-find')
+  find.addEventListener('input', () => showFound(find.value))
+  find.addEventListener('keydown', (event) => {
+    // Enter opens the first match, and never submits the form
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      const first = found[0]
+      if (first !== undefined) openFound(first)
+    } else if (event.key === 'Escape' && find.value !== '') {
+      event.preventDefault()
+      clearFind()
+    }
+  })
+  document.addEventListener('keydown', (event) => {
+    const active = document.activeElement
+    const typing = active !== null && (['INPUT', 'SELECT', 'TEXTAREA'].includes(active.tagName.toUpperCase()) || (active as HTMLElement).isContentEditable === true)
+    if (!opensFind(event.key, typing, event.metaKey === true || event.ctrlKey === true || event.altKey === true)) return
+    event.preventDefault()
+    find.focus()
+  })
+  window.addEventListener('hashchange', () => {
+    const hash = window.location.hash.slice(1)
+    if (writtenHash !== null && hash === writtenHash) {
+      writtenHash = null
+      return
+    }
+    if (page !== null) openRoute(window.location.hash, true)
+  })
 }
 
 // people
@@ -184,16 +365,9 @@ const renderPeople = (): void => {
   renderSuggestions()
 }
 
-// a group of checkboxes (the active days) takes focus on its first box
+// a field in another pane opens that pane first, and one inside a closed disclosure opens it; a group of checkboxes (the active days) takes focus on its first box
 const focusField = (key: FieldKey): void => {
-  // a field inside the closed Limits disclosure opens it first
-  if (opensLimits(key) && page !== null && !page.limitsOpen) {
-    page.limitsOpen = true
-    showLimits()
-  }
-  const field = document.getElementById(fieldId(key))
-  const target = field instanceof HTMLFieldSetElement ? field.querySelector<HTMLElement>('input') : field
-  target?.focus()
+  openPane(paneOfField(key), fieldId(key))
 }
 
 const addPerson = (login = ''): void => {
@@ -327,7 +501,7 @@ const removeTicket = (id: string): void => {
 
 // the fixed fields
 
-const staticText = ['repo', 'viewer', 'idleMinutes', 'bots', 'reportsDir', 'actionsWorkflows', 'maxConcurrentReviews', 'extraReviewInstructions', 'cloneDir', 'autoFrom', 'autoTo', 'autoConcurrency', 'autoDailyLimit'] as const
+const staticText = ['repo', 'viewer', 'idleMinutes', 'bots', 'reportsDir', 'actionsWorkflows', 'maxConcurrentReviews', 'extraReviewInstructions', 'cloneDir', 'autoFrom', 'autoTo', 'autoConcurrency', 'autoDailyLimit', 'workDispatchUrl', 'workProject'] as const
 
 // the auto-review switches that need no question, by form key
 const autoSwitches = ['autoEnabled', 'autoOthers', 'autoOwn', 'autoDependabot'] as const
@@ -347,6 +521,7 @@ const fillStatic = (): void => {
   options(byId<HTMLSelectElement>(fieldId('todayStartsAt')), todayChoices(browserTimeZone()), form.todayStartsAt)
   options(byId<HTMLSelectElement>(fieldId('density')), densityChoices, form.density)
   options(byId<HTMLSelectElement>(fieldId('timeFormat')), timeFormatChoices, form.timeFormat)
+  options(byId<HTMLSelectElement>(fieldId('homePage')), homePageChoices, form.homePage)
   byId<HTMLInputElement>(fieldId('showAgentColumn')).checked = form.showAgentColumn
   byId<HTMLInputElement>(fieldId('selfReviewOverCap')).checked = form.selfReviewOverCap
   byId<HTMLInputElement>(fieldId('notifyEnabled')).checked = form.notifyEnabled
@@ -549,6 +724,12 @@ const bindStatic = (): void => {
     page.form.timeFormat = parseTimeFormat(timeFormat.value)
     changed()
   })
+  const home = byId<HTMLSelectElement>(fieldId('homePage'))
+  home.addEventListener('change', () => {
+    if (page === null) return
+    page.form.homePage = home.value === 'board' ? 'board' : 'prs'
+    changed()
+  })
   const notify = byId<HTMLInputElement>(fieldId('notifyEnabled'))
   notify.addEventListener('change', () => {
     if (page === null) return
@@ -581,14 +762,7 @@ const dismissPostAsk = (kind: PostKind, key: 'autoPostOthers' | 'autoPostDependa
 }
 
 // a link to the Viewing as field that moves focus only when it is used
-const viewerLink = (text: string): HTMLAnchorElement => {
-  const link = h('a', { href: `#${fieldId('viewer')}` }, text)
-  link.addEventListener('click', (event) => {
-    event.preventDefault()
-    byId(fieldId('viewer')).focus()
-  })
-  return link
-}
+const viewerLink = (text: string): HTMLAnchorElement => fieldLink(text, 'viewer')
 
 // the empty-viewer notice: its sentence, then a link to the field; the notice itself takes no focus
 const showViewerNotice = (notice: HTMLElement, text: string): void => {
@@ -596,40 +770,38 @@ const showViewerNotice = (notice: HTMLElement, text: string): void => {
   notice.hidden = false
 }
 
-// the Limits disclosure and its Reset to Defaults button, which shows only while it is open
-const showLimits = (): void => {
-  if (page === null) return
-  byId('limits-toggle').setAttribute('aria-expanded', String(page.limitsOpen))
-  byId('limits-body').hidden = !page.limitsOpen
-  byId('reset-limits').hidden = !page.limitsOpen
+// Reset to defaults: each pane that has defaults, and the field focus moves to, since the button turns disabled once the pane is at its defaults
+const resetFocus: Readonly<Record<ResetPane, () => string>> = {
+  general: () => fieldId('density'),
+  reviews: () => fieldId('showAgentColumn'),
+  models: () => fieldId('models.slots.review.0'),
+  'auto-review': () => fieldId('autoDay.sun'),
+  notifications: () => fieldId('notifyEnabled'),
 }
 
-const resetButtons: readonly { id: string, section: AutoSection, focus: string }[] = [
-  { id: 'reset-schedule', section: 'schedule', focus: fieldId('autoDay.sun') },
-  { id: 'reset-what', section: 'what', focus: fieldId('autoOthers') },
-  { id: 'reset-post', section: 'post', focus: fieldId('autoPostOthers') },
-  { id: 'reset-limits', section: 'limits', focus: fieldId('autoConcurrency') },
-]
+const resetPanes = Object.keys(resetFocus) as ResetPane[]
 
-// Reset to Defaults sets one section's fields in the form and saves nothing; in the posting section it turns both switches off without asking, closes an open question, and clears the notices
-const resetAuto = (section: AutoSection, focus: string): void => {
+// sets the pane's fields in the form and saves nothing; in Auto-review it turns both posting switches off without asking, closes an open question, and clears the notices
+const resetToDefaults = (pane: ResetPane): void => {
   if (page === null) return
-  page.form = resetSection(page.form, section)
-  if (section === 'post') {
+  page.form = resetPane(page.form, pane, makeId)
+  if (pane === 'auto-review') {
     page.postAsk = null
     page.postConfirmed = {}
     for (const { key } of postSwitches) byId(`${fieldId(key)}-notice`).hidden = true
   }
   fillStatic()
+  if (pane === 'models') renderModels()
   changed()
-  byId(focus).focus()
+  byId(resetFocus[pane]()).focus()
 }
 
-const link = (text: string, target: string): HTMLAnchorElement => {
-  const anchor = h('a', { href: `#${target}` }, text)
+// a link to a field, which opens its pane and focuses it; its href is the field's pane route, so it also works opened in a new tab
+const fieldLink = (text: string, key: FieldKey): HTMLAnchorElement => {
+  const anchor = h('a', { href: `#${routeHash(paneOfField(key), fieldId(key))}` }, text)
   anchor.addEventListener('click', (event) => {
     event.preventDefault()
-    byId(target).focus()
+    focusField(key)
   })
   return anchor
 }
@@ -658,12 +830,11 @@ const showAuto = (): void => {
     if (note === null) select.removeAttribute('aria-describedby')
     else select.setAttribute('aria-describedby', 'f-autoInterval-legacy')
   }
-  setText(byId('limits-summary'), limitsSummary(form))
   const cap = Number(form.maxConcurrentReviews.trim())
   const concurrency = byId<HTMLInputElement>(fieldId('autoConcurrency'))
   if (Number.isSafeInteger(cap) && cap >= 1 && form.maxConcurrentReviews.trim() !== '') concurrency.setAttribute('max', String(cap))
   else concurrency.removeAttribute('max')
-  for (const { id, section } of resetButtons) byId<HTMLButtonElement>(id).disabled = atSectionDefaults(form, section)
+  for (const pane of resetPanes) byId<HTMLButtonElement>(`reset-${pane}`).disabled = atPaneDefaults(form, pane)
   const as = postingAsLine(form.viewer)
   const posting = byId('posting-as')
   posting.replaceChildren(as.before, ...(as.login === '' ? [] : [h('strong', {}, as.login), as.after]), viewerLink(as.link))
@@ -673,14 +844,23 @@ const showAuto = (): void => {
     setText(slot, inert.includes(kind) ? inertPostNote(kind) : '')
     slot.hidden = !inert.includes(kind)
   }
-  byId('instructions-ref').replaceChildren(instructionsLine(form.extraReviewInstructions), link('Edit in Agent', fieldId('extraReviewInstructions')))
+  byId('instructions-ref').replaceChildren(instructionsLine(form.extraReviewInstructions), fieldLink('Edit in Reviews', 'extraReviewInstructions'))
   const clone = form.cloneDir.trim()
   byId('clone-ref').replaceChildren(...(clone === ''
-    ? [h('span', { class: 'warn-text' }, 'No clone folder is set, so no auto-review run can start.'), ' ', link('Set it in Agent', fieldId('cloneDir'))]
-    : ['Each run works in its own worktree of ', h('span', { class: 'mono' }, clone), ', never in the checkout itself. ', link('Change in Agent', fieldId('cloneDir'))]))
+    ? [h('span', { class: 'warn-text' }, 'No clone folder is set, so no auto-review run can start.'), ' ', fieldLink('Set it in Reviews', 'cloneDir')]
+    : ['Each run works in its own worktree of ', h('span', { class: 'mono' }, clone), ', never in the checkout itself. ', fieldLink('Change in Reviews', 'cloneDir')]))
+  // Concurrent auto-reviews is edited in Reviews, beside the cap it may not exceed; this pane says what it is
+  const runs = form.autoConcurrency.trim()
+  const total = form.maxConcurrentReviews.trim()
+  byId('auto-concurrency-ref').replaceChildren(`Up to ${runs === '' ? '?' : runs} at once, out of ${total === '' ? '?' : total} concurrent reviews in all. `, fieldLink('Change in Reviews', 'autoConcurrency'))
   // the days come from the config file alone: the page has no field for them
   setText(byId('log-ref'), logRetentionLine(page.saved.autoReviewLogDays ?? defaultLogDays))
-  showLimits()
+  // the proxy hosts come from the config file alone, as saved
+  setText(byId('status-hosts'), page.saved.allowedHosts.length === 0 ? 'None: loopback only' : page.saved.allowedHosts.join(', '))
+  // the resume size limit comes from the config file alone, as saved
+  setText(byId('status-resume-limit'), resumeLimitText(page.saved.resumeSessionLimitMb))
+  setText(byId('status-reviewer-timeout'), reviewerTimeoutText(page.saved.reviewerTimeoutMinutes))
+  setText(byId('status-conductor-wake'), conductorWakeText(page.saved.conductorWakeSeconds))
 }
 
 // the errors the form shows without a Save: only the cap rule, which follows either number as it is typed; every other check waits for the first Save
@@ -726,10 +906,9 @@ const showErrors = (): void => {
       control.setAttribute('aria-describedby', [hint, errorId(error.field)].filter((id) => id !== null).join(' '))
     }
   }
-  // a field with an error is never left inside the closed Limits disclosure
-  if (page.errors.some((error) => opensLimits(error.field)) && !page.limitsOpen) {
-    page.limitsOpen = true
-    showLimits()
+  // a field with an error is never left inside a closed disclosure
+  for (const error of page.errors) {
+    if (error.field !== null) document.getElementById(fieldId(error.field))?.closest('details')?.setAttribute('open', '')
   }
   // the cap rule shows on its field as the numbers change; the summary waits for a Save
   const summary = byId('form-errors')
@@ -744,12 +923,7 @@ const showErrors = (): void => {
     h('ul', {}, ...page.errors.map((error) => {
       if (error.field === null) return h('li', {}, error.message)
       const key = error.field
-      const link = h('a', { href: `#${fieldId(key)}` }, `${fieldName(key)}: ${error.message}`)
-      link.addEventListener('click', (event) => {
-        event.preventDefault()
-        focusField(key)
-      })
-      return h('li', {}, link)
+      return h('li', {}, fieldLink(`${fieldName(key)}: ${error.message}`, key))
     })),
   )
 }
@@ -762,15 +936,49 @@ const setStatus = (text: string, tone: Tone = 'normal'): void => {
   showStatus()
 }
 
+// a link that opens a pane at its top
+const paneLink = (pane: PaneName): HTMLAnchorElement => {
+  const anchor = h('a', { href: `#${pane}` }, paneTitle(pane))
+  anchor.addEventListener('click', (event) => {
+    event.preventDefault()
+    openPane(pane, null, true)
+  })
+  return anchor
+}
+
+// the most errors the save bar links one by one; the summary above the panes lists them all
+const barErrors = 3
+
+// the save bar shows only while there is something to say: unsaved changes, errors, or a message about the last save. It names the panes with changes and links each error to its field, and the sidebar marks each pane the same way
 const showStatus = (): void => {
   if (page === null) return
   const dirty = isDirty(page.form, page.saved)
+  const changedPanes = dirty ? dirtyPanes(page.form, page.saved) : []
   const line = byId('save-status')
-  const status = page.status ?? (dirty ? { text: 'Unsaved changes', tone: 'normal' as Tone } : { text: '', tone: 'normal' as Tone })
-  setText(line, status.text)
-  line.dataset.tone = status.tone
+  if (page.status !== null) setText(line, page.status.text)
+  else if (!dirty) setText(line, '')
+  else if (changedPanes.length === 0) setText(line, 'Unsaved changes.')
+  else {
+    const links = changedPanes.flatMap((pane, at) => [...(at === 0 ? [] : [at === changedPanes.length - 1 ? (changedPanes.length > 2 ? ', and ' : ' and ') : ', ']), paneLink(pane)])
+    line.replaceChildren('Unsaved changes in ', ...links, '.')
+  }
+  line.dataset.tone = page.status?.tone ?? 'normal'
+  const errors = byId('save-errors')
+  const placed = page.errors.filter((error) => error.field !== null)
+  errors.hidden = page.errors.length === 0
+  if (errors.hidden) errors.replaceChildren()
+  else {
+    const count = page.errors.length
+    const shown = placed.slice(0, barErrors)
+    const rest = count - shown.length
+    errors.replaceChildren(`${count === 1 ? 'One problem' : `${count} problems`}${shown.length === 0 ? '.' : ': '}`,
+      ...shown.flatMap((error, at) => [...(at === 0 ? [] : [', ']), fieldLink(fieldName(error.field as FieldKey), error.field as FieldKey)]),
+      ...(shown.length > 0 ? [rest > 0 ? `, and ${rest} more.` : '.'] : []))
+  }
+  byId('save-bar').hidden = !(dirty || page.errors.length > 0 || page.status !== null || page.saving)
   byId<HTMLButtonElement>('revert').disabled = !dirty || page.saving
   byId<HTMLButtonElement>('save').disabled = page.saving
+  showNavMarks(changedPanes)
 }
 
 // every edit: errors follow along once a save was refused, and the status line catches up
@@ -850,7 +1058,7 @@ const save = async (): Promise<void> => {
     } catch {
       // an open dashboard still gets the server's patch; only density and the agent column wait
     }
-    // a new repo or new people change what the suggestions and samples come from
+    // a new repo or new people change what the suggestions and samples come from, and new work settings what Dispatch says
     void loadExtras()
   } catch {
     setStatus('Could not reach Pit View; nothing was saved.', 'error')
@@ -949,7 +1157,7 @@ const renderModelChoices = (): void => {
     asRead: asReadLine(form.models, 'models.fallback', saved.agent),
     warnings: warnings.fallback,
   }))
-  byId('models-slots').replaceChildren(...slotControls.map((control) => choiceField({
+  const slotField = (control: SlotControl): HTMLElement => choiceField({
     field: control.field,
     label: control.label,
     value: slotOf(form.models, control),
@@ -969,7 +1177,17 @@ const renderModelChoices = (): void => {
     asRead: asReadLine(form.models, control.field, saved.agent),
     warnings: warnings.slots[control.slot],
     extra: slotNoteElements(slotNotes(control, modelsView)),
-  })))
+  })
+  // one row a slot, in the order the runs that read them are usually thought of; a pair slot holds its primary and secondary side by side, and Runs on names the runner each one ends on
+  byId('models-slots').replaceChildren(...slotRows.map((row) => {
+    const controls = slotControls.filter((control) => control.slot === row.slot)
+    const [primary, secondary] = controls
+    return h('tr', { 'data-slot': row.slot },
+      h('th', { scope: 'row', class: 'slot-name' }, h('span', { class: 'slot-title' }, row.name), h('span', { class: 'hint' }, row.usedBy)),
+      h('td', { class: 'slot-cell' }, primary === undefined ? '' : slotField(primary)),
+      h('td', { class: 'slot-cell' }, secondary === undefined ? h('span', { class: 'muted', 'aria-label': 'No secondary' }, '\u2014') : slotField(secondary)),
+      h('td', { id: `models-runs-${row.slot}`, class: 'slot-runs mono' }, runsOnText(row.slot)))
+  }))
   const hermes = byId('models-hermes')
   const why = hermesLine(modelsView)
   setText(hermes, why ?? '')
@@ -980,18 +1198,57 @@ const renderModelChoices = (): void => {
   list('models-registry-warnings', warnings.registry)
 }
 
-// the As read line beside the fallback and each slot, from the form as it is now: drawn again after every choice and every edit, add, or remove of a registry row, without rebuilding a control
+// the slots table's rows: each slot's name and the runs that read it
+const slotRows: readonly { slot: SlotControl['slot'], name: string, usedBy: string }[] = [
+  { slot: 'review', name: 'Review', usedBy: 'A review, re-review, or self-review, on one runner or in tandem.' },
+  { slot: 'consolidator', name: 'Tandem consolidator', usedBy: 'Merges a review in tandem\'s drafts into the one report it posts.' },
+  { slot: 'stack', name: 'Stack', usedBy: 'A stack review.' },
+  { slot: 'sweep', name: 'Sweep', usedBy: 'A Dependabot sweep you start.' },
+  { slot: 'autoReviewHuman', name: 'Auto-review, people', usedBy: 'Scheduled reviews of people\'s PRs. Needs two different models, or the run is refused.' },
+  { slot: 'autoReviewBot', name: 'Auto-review, bots', usedBy: 'Scheduled Dependabot sweeps.' },
+]
+
+// the Runs on cell: the runner each of the slot's controls ends on, as the form now reads it
+const runsOnText = (slot: SlotControl['slot']): string => {
+  if (page === null) return ''
+  const { form, saved } = page
+  // one runner a line, primary first, so a pair's two never run off the table's edge
+  return slotControls.filter((control) => control.slot === slot).map((control) => runsOn(form.models, control.field, saved.agent)).join('\n')
+}
+
+// the registry disclosure's summary: how many entries, and how many of them are custom
+const registrySummary = (): string => {
+  if (page === null) return ''
+  const readOnly = readOnlyRows(page.form.models)
+  const custom = readOnly.filter((built) => !built).length
+  const total = readOnly.length
+  return `${total} ${total === 1 ? 'model' : 'models'}, ${custom === 0 ? 'none' : custom} custom`
+}
+
+// the As read line beside the fallback and each slot, and each slot's Runs on, from the form as it is now: drawn again after every choice and every edit, add, or remove of a registry row, without rebuilding a control
 const refreshAsRead = (): void => {
   if (page === null) return
   for (const field of ['models.fallback', ...slotControls.map((control) => control.field)]) {
     const line = document.getElementById(`${fieldId(field)}-read`)
     if (line !== null) setText(line, `As read: ${asReadLine(page.form.models, field, page.saved.agent)}`)
   }
+  for (const row of slotRows) {
+    const cell = document.getElementById(`models-runs-${row.slot}`)
+    if (cell !== null) setText(cell, runsOnText(row.slot))
+  }
+  setText(byId('models-registry-summary'), registrySummary())
 }
 
 const renderModels = (): void => {
   renderRegistry()
   renderModelChoices()
+  refreshAsRead()
+}
+
+// whether Dispatch could be read, under the Work items fields: what GET /api/work says, or nothing when it cannot be asked
+const showWorkStatus = async (): Promise<void> => {
+  const list = await getJson<WorkList>('/api/work').catch(() => null)
+  setText(byId('work-status'), list === null ? '' : workStatusText(list))
 }
 
 // the view (for sample keys) and the suggestions are extras: the form works without them
@@ -1000,6 +1257,7 @@ const loadExtras = async (): Promise<void> => {
     getJson<View>('/api/view').catch(() => null),
     getJson<Suggestion[]>('/api/people/suggestions').catch(() => []),
     getJson<ModelsRead>('/api/models').catch(() => null),
+    showWorkStatus(),
   ])
   if (page === null) return
   page.modelsView = models
@@ -1042,30 +1300,30 @@ const load = async (): Promise<void> => {
     postAskLogin: '',
     postConfirmed: {},
     autoView: null,
-    limitsOpen: false,
     modelsView: null,
   }
   renderAll()
   state.hidden = true
   byId('settings-form').hidden = false
-  // the header's repo button links to #repository: land in its field
-  const target = window.location.hash.slice(1)
-  if (target === 'repository') focusField('repo')
-  else if (target !== '') document.getElementById(target)?.scrollIntoView()
+  // the address opens its pane, and its field when it names one: the header's repo button links to #general/f-repo, and an old card anchor such as #repository still lands where that card's settings now are
+  openRoute(window.location.hash, false)
   await loadExtras()
 }
 
 setText(byId('config-path'), configPathText)
+setText(byId('status-config-path'), configPathText)
 void loadInstance().then((info) => {
   if (info === null) return
   showInstance(info)
   setText(byId('config-path'), info.configPath)
+  setText(byId('status-config-path'), info.configPath)
   setText(byId('login-agent-status'), loginAgentText(info.loginAgent))
 })
 mountStickyHeader(byId('site-header'))
 trackHeight(byId('save-bar'), '--save-bar-height')
 mountThemeToggle(byId<HTMLButtonElement>('theme'))
 showSignOut(document)
+showVersion(document)
 bindStatic()
 
 byId('settings-form').addEventListener('submit', (event) => {
@@ -1073,14 +1331,8 @@ byId('settings-form').addEventListener('submit', (event) => {
   void save()
 })
 byId('revert').addEventListener('click', revert)
-byId('limits-toggle').addEventListener('click', () => {
-  if (page === null) return
-  // it stays open while an error stands in its fields
-  if (page.limitsOpen && page.errors.some((error) => opensLimits(error.field))) return
-  page.limitsOpen = !page.limitsOpen
-  showLimits()
-})
-for (const { id, section, focus } of resetButtons) byId(id).addEventListener('click', () => resetAuto(section, focus))
+for (const pane of resetPanes) byId(`reset-${pane}`).addEventListener('click', () => resetToDefaults(pane))
+mountPanes()
 byId('add-person').addEventListener('click', () => addPerson())
 byId('add-model').addEventListener('click', () => {
   if (page === null) return

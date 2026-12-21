@@ -8,7 +8,7 @@ import {
 import type { ActiveHours, AutoRun, AutoSweep, AutoReviewSettings, OrphanInput, QueueInput, Recheck } from '../src/autoreview.ts'
 import { defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
-import { deriveOpenRows } from '../src/derive.ts'
+import { attentionOrder, deriveOpenRows, groupRows } from '../src/derive.ts'
 import type { MineRow, OpenRow, OtherRow } from '../src/derive.ts'
 import type { RawComment, RawOpenPr } from '../src/github.ts'
 import type { StoredReview } from '../src/reportstore.ts'
@@ -271,36 +271,54 @@ test('reasons: requested wins, then pushed since the review; new is never given,
   assert.equal(reason(107), 'requested')
   assert.equal(reason(109), 'requested')
   assert.equal(reason(113), 'requested')
-  assert.deepEqual(queue.items.map((item) => item.reason), ['pushed', 'requested', 'requested', 'requested'])
+  assert.deepEqual(queue.items.map((item) => item.reason), ['requested', 'pushed', 'requested', 'requested'])
   // in the scenario as fetched #113 is never reviewed and not requested of the viewer, so it is not queued at all rather than queued as new
   const unasked = buildQueue(queueInput(rowsOf(scenarioPrs), { openPrs: scenarioPrs }))
   assert.equal(unasked.items.some((item) => item.number === 113), false)
   assert.equal(unasked.items.some((item) => item.reason === 'new'), false)
 })
 
-test('the queue is others then own then the sweep, with others flags first then most recent activity first', async () => {
+test('the queue is others then own then the sweep, with others in the Others\' Your move order', async () => {
   const rows = await fixtureRows()
   const all = settings({ own: true, dependabot: true })
   const queue = buildQueue(queueInput(rows, { settings: all }))
-  // Your move's own order would be oldest first within each set (107 before 106); the queue is newest first
+  // Re-review first (107 waited longer than 106), then the rest (113 waited longer than 109), as the Others table shows Your move
   // #111 and #112 are never reviewed and not requested of the viewer, so they wait on their authors and are not queued
-  assert.deepEqual(numbers(queue.items), [106, 107, 109, 113, 103, 'dependabot'])
-  // with the other own PRs drafts too, they follow the attention order and still sit after the others' and before the sweep
+  assert.deepEqual(numbers(queue.items), [107, 106, 113, 109, 103, 'dependabot'])
+  const table = groupRows(rows).others.groups.find((group) => group.key === 'yourMove')!.rows.map((row) => row.number)
+  assert.deepEqual(numbers(queue.items.filter((item) => item.kind === 'others')), table)
+  // own PRs keep their order, flags first and then most recent activity first: with the other own PRs drafts too, they follow it and still sit after the others' and before the sweep
   const drafts = [101, 102, 120, 104].reduce((prs, number) => prs.map((pr) => pr.number === number ? { ...pr, isDraft: true } : pr), [...fixturePrs])
-  assert.deepEqual(numbers(buildQueue(queueInput(rowsOf(drafts), { openPrs: drafts, settings: all })).items), [106, 107, 109, 113, 101, 103, 102, 120, 104, 'dependabot'])
+  assert.deepEqual(numbers(buildQueue(queueInput(rowsOf(drafts), { openPrs: drafts, settings: all })).items), [107, 106, 113, 109, 101, 103, 102, 120, 104, 'dependabot'])
 })
 
-test('the queue reuses the attention rules: Re-review ahead of Requested of you, ties to the higher number', async () => {
+test('a mixed set of re-review, requested, and new PRs queues in the order attentionOrder gives Your move: Re-review first, then the rest, each oldest last activity first, and ties to the lower number', async () => {
   const rows = await fixtureRows()
   // #113 here is in Your move with Requested of you alone
   const base = byNumber(rows, 113) as OtherRow
   assert.deepEqual([base.group, base.flags.map((flag) => flag.kind)], ['yourMove', ['requestedOfYou']])
-  const at = '2026-10-26T10:05:33Z'
-  const pushed: OtherRow = { ...base, number: 900, flags: [{ kind: 'reReview', label: 'Re-review · new commits' }], lastActivity: { ...base.lastActivity, at: '2026-10-20T00:00:00Z' } }
-  const tieLow: OtherRow = { ...base, number: 901, lastActivity: { ...base.lastActivity, at } }
-  const tieHigh: OtherRow = { ...base, number: 902, lastActivity: { ...base.lastActivity, at } }
-  const queue = buildQueue(queueInput([tieLow, pushed, tieHigh]))
-  assert.deepEqual(numbers(queue.items), [900, 902, 901])
+  const reReview = { kind: 'reReview', label: 'Re-review · new commits' } as const
+  const requested = { kind: 'requestedOfYou', label: 'Requested of you' } as const
+  const make = (number: number, at: string, flags: OtherRow['flags']): OtherRow => ({ ...base, number, flags, lastActivity: { ...base.lastActivity, at } })
+  // re-reviews, one also requested again; a PR re-requested after a review with no push; and new PRs, requested and never reviewed, which the queue does not tell apart from the re-requested one
+  const set: OtherRow[] = [
+    make(900, '2026-10-26T09:00:00Z', [reReview]),
+    make(901, '2026-10-20T09:00:00Z', [reReview, requested]),
+    make(902, '2026-10-26T09:00:00Z', [reReview]),
+    make(903, '2026-10-25T09:00:00Z', [requested]),
+    make(904, '2026-10-26T11:00:00Z', [requested]),
+    make(905, '2026-10-22T09:00:00Z', [requested]),
+    make(906, '2026-10-25T09:00:00Z', [requested]),
+  ]
+  // 900 and 902, and 903 and 906, are tied on last activity, and the lower number of each pair goes first
+  const wanted = [901, 900, 902, 905, 903, 906, 904]
+  for (const order of [set, [...set].reverse()]) assert.deepEqual(numbers(buildQueue(queueInput(order)).items), wanted)
+  // with the ties left out the queue is exactly what attentionOrder gives Your move
+  const untied = set.filter((row) => row.number !== 902 && row.number !== 906)
+  assert.deepEqual([...untied].sort(attentionOrder).map((row) => row.number), wanted.filter((number) => number !== 902 && number !== 906))
+  assert.deepEqual(numbers(buildQueue(queueInput([...untied].reverse())).items), [...untied].sort(attentionOrder).map((row) => row.number))
+  // the table breaks the same ties the other way, higher number first, and the queue does not follow it there
+  assert.deepEqual([...set].sort(attentionOrder).map((row) => row.number), [901, 902, 900, 905, 906, 903, 904])
 })
 
 // already reviewed at the head

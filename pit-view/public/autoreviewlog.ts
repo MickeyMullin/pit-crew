@@ -1,5 +1,5 @@
 // public/autoreviewlog.ts
-// the auto-review log panel (autoreviewlogview.ts says what each line reads): opened with Log in the header's Auto-review menu, a non-modal panel on the right where the drawer sits, its lines fetched when it opens and again when the scheduler's state changes, three labeled filters, and a run link that opens that run's drawer, whose link back shows the log again at that line (restore). Escape and Close shut it and put focus back on the header's Auto-review button
+// the auto-review log panel (autoreviewlogview.ts says what each line reads): opened with Log in the header's Auto-review menu, a non-modal panel on the right where the drawer sits, its lines fetched when it opens and again when the scheduler's state changes, three labeled filters, and a run link that opens that run's drawer, whose back button shows the log again at that line (restore). Escape and Close shut it and put focus back on the header's Auto-review button
 import type { LogEntry } from '../src/autoreviewlog.ts'
 import type { View } from '../src/poller.ts'
 import { entryAnchor, logModel, noFilters } from './autoreviewlogview.ts'
@@ -9,7 +9,7 @@ import { getJson } from './runapi.ts'
 
 export type AutoReviewLogPanel = {
   open: () => void
-  // the log shown again for a link back from a run's drawer: the filters it had are kept, and when its lines arrive the line with that entry id is scrolled into view and its run link takes focus. A line that is gone or hidden by a filter leaves the log at the top, with nothing said
+  // the log shown again for the back button of a run's drawer: the filters it had are kept, and when its lines arrive the line with that entry id is scrolled into view and its run link takes focus. A line that is gone or hidden by a filter leaves the log at the top, with nothing said
   restore: (entryId: number) => void
   // returnFocus puts focus back on the header's Auto-review button
   close: (returnFocus?: boolean) => void
@@ -39,7 +39,7 @@ export const createAutoReviewLogPanel = ({ root, nowMs, view, isOpen, openRun, r
   let request = 0
   // the scheduler's state when the log was last read: a change reads it again
   let readFor = ''
-  // the entry a link back from a run's drawer asked to land on, until the lines have arrived and it has been looked for once; no scroll position is kept anywhere, since the line's own element is the place
+  // the entry the back button of a run's drawer asked to land on, until the lines have arrived and it has been looked for once; no scroll position is kept anywhere, since the line's own element is the place
   let landOn: number | null = null
 
   const heading = h('h2', { id: 'auto-log-heading', class: 'drawer-heading', tabindex: '-1' }, 'Auto-review log')
@@ -140,7 +140,7 @@ export const createAutoReviewLogPanel = ({ root, nowMs, view, isOpen, openRun, r
     land()
   }
 
-  // once, after the lines have been drawn: the line a link back asked for comes into view and its run link, the control the owner pressed, takes focus. When it is not on the page (pruned, or hidden by a filter) the log stays at the top and says nothing about it
+  // once, after the lines have been drawn: the line a back button asked for comes into view and its run link, the control the owner pressed, takes focus. When it is not on the page (pruned, or hidden by a filter) the log stays at the top and says nothing about it
   const land = (): void => {
     if (landOn === null) return
     const wanted = landOn
@@ -182,7 +182,7 @@ export const createAutoReviewLogPanel = ({ root, nowMs, view, isOpen, openRun, r
     void read()
   }
 
-  // the log again for a link back: open as ever, without the clean start of a first opening, so the filters stay as they were
+  // the log again for a back button: open as ever, without the clean start of a first opening, so the filters stay as they were
   const restore = (entryId: number): void => {
     landOn = entryId
     root.hidden = false

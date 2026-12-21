@@ -1,0 +1,65 @@
+<!-- public/board.html -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest" crossorigin="use-credentials">
+<script>
+  // before first paint: the stored theme, or System; public/theme.ts owns the key and values
+  ;(() => {
+    let theme = 'system'
+    try {
+      const stored = window.localStorage.getItem('pit-view.theme')
+      if (stored === 'light' || stored === 'dark') theme = stored
+    } catch {
+      // blocked storage means System
+    }
+    document.documentElement.dataset.theme = theme
+    document.documentElement.style.colorScheme = theme === 'system' ? 'light dark' : theme
+  })()
+</script>
+<title>Board · Pit View</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@500;600&amp;display=swap">
+<link rel="stylesheet" href="/styles.css">
+<script type="module" src="/boardpage.ts"></script>
+<script type="module" src="/usagestrip.ts"></script>
+</head>
+<body data-density="comfortable">
+<a class="skip-link" href="#main">Skip to the Board</a>
+
+<header id="site-header" class="site-header">
+  <a class="brand" href="/">
+    <span class="brand-logo" aria-hidden="true"></span>
+    <span class="brand-name">Pit View</span>
+  </a>
+  <span id="instance" class="instance-badge mono" title="A separate instance, with its own port, config and cache" hidden></span>
+  <a id="version" class="version-label" href="/release-notes.html" hidden></a>
+  <nav id="site-nav" class="site-nav" aria-label="Pages" hidden></nav>
+  <div class="spacer"></div>
+  <button id="theme" type="button" class="icon-button theme-toggle" aria-label="Theme: System. Switch to light" title="Theme: System. Switch to light">
+    <svg class="theme-icon theme-icon-system" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"></circle><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"></path></svg>
+    <svg class="theme-icon theme-icon-light" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="M4.9 4.9l1.4 1.4"></path><path d="M17.7 17.7l1.4 1.4"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="M4.9 19.1l1.4-1.4"></path><path d="M17.7 6.3l1.4-1.4"></path></svg>
+    <svg class="theme-icon theme-icon-dark" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"></path></svg>
+  </button>
+  <form id="sign-out" class="sign-out" method="post" action="/auth/sign-out" hidden>
+    <button type="submit" class="icon-button" aria-label="Sign out">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><path d="M16 17l5-5-5-5"></path><path d="M21 12H9"></path></svg>
+    </button>
+  </form>
+</header>
+
+<main id="main" class="work-page board-page"></main>
+
+<aside id="drawer" class="drawer" role="dialog" aria-modal="false" aria-labelledby="drawer-heading" hidden></aside>
+<aside id="report-panel" class="report-panel" role="dialog" aria-modal="false" aria-labelledby="report-heading" hidden></aside>
+<footer id="usage-strip" class="usage-strip" aria-label="Usage meters" hidden></footer>
+<div id="agent-live" class="sr-only" aria-live="polite"></div>
+</body>
+</html>

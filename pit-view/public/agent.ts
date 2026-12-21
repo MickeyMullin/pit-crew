@@ -3,12 +3,12 @@
 // the per-start token, how a refusal reads, and what changes are announced; pure, with every
 // clock reading passed in. The drawer's own words are in drawerview.ts
 import type { RunnerName, RunRunner } from '../src/config.ts'
-import type { AgentCell, AgentResult, PostForm, RunnerModels, RunView, StartKind, StartOption, StepSlot, StoredOffer, SweepOffer } from '../src/launcher.ts'
+import type { AgentCell, AgentResult, ClearMarkOffer, PostForm, RunnerModels, RunView, StartKind, StartOption, StepSlot, StoredOffer, SweepOffer } from '../src/launcher.ts'
 import type { OpenRow } from '../src/derive.ts'
 import { mergeAuthorOfRow, mergeOfferedTo } from './mergeoffer.ts'
 import { formatDuration, formatSince } from './format.ts'
 
-export type { AgentCell, AgentResult, PostForm, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer, SweepOffer }
+export type { AgentCell, AgentResult, ClearMarkOffer, PostForm, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer, SweepOffer }
 
 export const runnerNames: readonly RunnerName[] = ['claude', 'codex']
 
@@ -28,6 +28,15 @@ const reviewTitles: Readonly<Record<string, string>> = {
 const fixTitles: Readonly<Record<string, string>> = {
   resolveBase: 'Resolve',
   review: 'Triage',
+  consolidate: 'Fix and check',
+  writeReport: 'Write report',
+  post: 'Push',
+}
+
+// fix-ci records them too (section 8, the CI fix command): it resolves the PR, reads the checks failing on its head and their logs and triages them, makes the clear fixes and runs the checks, writes its report, and pushes
+const fixCiTitles: Readonly<Record<string, string>> = {
+  resolveBase: 'Resolve',
+  review: 'Read checks',
   consolidate: 'Fix and check',
   writeReport: 'Write report',
   post: 'Push',
@@ -62,6 +71,7 @@ const updateTitles: Readonly<Record<string, string>> = {
 
 const titlesByCommand: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   'fix-pr': fixTitles,
+  'fix-ci': fixCiTitles,
   'update-pr': updateTitles,
   'relevancy-pr': relevancyTitles,
   'review-dependabot-sweep': sweepTitles,
@@ -199,15 +209,26 @@ export const tokenHeader = 'X-Pit-View-Token'
 
 export type RunRequest = { url: string, init: { method: 'POST', headers: Record<string, string>, body?: string } }
 
-// a Fix session names no runner: it runs with Claude only, which the server picks. A start also names the repository and viewer the confirmation showed, so the server refuses it when either is no longer the one in effect. The comments check and the jump are named only when they are on, the standing instructions only when the confirmation showed them and they were not omitted, the special instructions only when they were typed and checked, a model only when the confirmation's picker names one, and a Fix session's relevancy prompt only when it was started from the prompt, so every other start's body stays as it was
+// a Fix session and a Fix CI start name no runner: each runs with Claude only, which the server picks. A start also names the repository and viewer the confirmation showed, so the server refuses it when either is no longer the one in effect. The comments check and the jump are named only when they are on, the standing instructions only when the confirmation showed them and they were not omitted, the special instructions only when they were typed and checked, a model only when the confirmation's picker names one, a Fix session's relevancy prompt only when it was started from the prompt, and a review in tandem's secondary reviewer only when its confirmation picked one for this run, so every other start's body stays as it was
 export type FixPromptAsk = { runId: number, text: string }
+export type SecondaryAsk = { runner: RunRunner, model: string }
 
-export const startRequest = (number: number, kind: StartKind, runner: RunRunner, repo: string, viewer: string, token: string, checkComments = false, extraInstructions?: string, jump = false, fixPrompt?: FixPromptAsk, model?: string, standingInstructions?: string): RunRequest => ({
+export const startRequest = (number: number, kind: StartKind, runner: RunRunner, repo: string, viewer: string, token: string, checkComments = false, extraInstructions?: string, jump = false, fixPrompt?: FixPromptAsk, model?: string, standingInstructions?: string, freshSession = false, secondary?: SecondaryAsk): RunRequest => ({
   url: `/api/prs/${number}/runs`,
   init: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [tokenHeader]: token },
-    body: JSON.stringify(kind === 'fix' ? { kind, repo, viewer, ...(fixPrompt === undefined ? {} : { fixPrompt: { runId: fixPrompt.runId, text: fixPrompt.text } }) } : { kind, runner, repo, viewer, ...(model === undefined ? {} : { model }), ...(checkComments ? { checkComments } : {}), ...(standingInstructions === undefined ? {} : { standingInstructions }), ...(extraInstructions === undefined ? {} : { extraInstructions }), ...(jump ? { jump } : {}) }),
+    body: JSON.stringify(kind === 'fixCi' ? { kind, repo, viewer } : kind === 'fix' ? { kind, repo, viewer, ...(fixPrompt === undefined ? {} : { fixPrompt: { runId: fixPrompt.runId, text: fixPrompt.text } }) } : { kind, runner, repo, viewer, ...(model === undefined ? {} : { model }), ...(checkComments ? { checkComments } : {}), ...(standingInstructions === undefined ? {} : { standingInstructions }), ...(extraInstructions === undefined ? {} : { extraInstructions }), ...(jump ? { jump } : {}), ...(freshSession ? { freshSession } : {}), ...(kind === 'tandem' && secondary !== undefined ? { secondary: { runner: secondary.runner, model: secondary.model } } : {}) }),
+  },
+})
+
+// Retry on a degraded review in tandem's failed reviewer: the same review in tandem, told which run it retries, so it reuses that run's surviving draft and runs only the missing reviewer
+export const retryRequest = (number: number, runId: number, repo: string, viewer: string, token: string): RunRequest => ({
+  url: `/api/prs/${number}/runs`,
+  init: {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', [tokenHeader]: token },
+    body: JSON.stringify({ kind: 'tandem', repo, viewer, retryOf: runId }),
   },
 })
 
@@ -253,6 +274,18 @@ export const postRequest = (runId: number, ask: PostAsk, token: string): RunRequ
   },
 })
 
+// what Clear mark's confirmation showed, which the request carries back whole: the server refuses with 409 and clears nothing when any of it differs from what is in effect now
+export type ClearMarkAsk = { repo: string, viewer: string, number: number, form: PostForm | null, attemptedAt: string }
+
+export const clearMarkRequest = (runId: number, ask: ClearMarkAsk, token: string): RunRequest => ({
+  url: `/api/runs/${runId}/clear-mark`,
+  init: {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', [tokenHeader]: token },
+    body: JSON.stringify(ask),
+  },
+})
+
 // a server message as a sentence: a capital and a full stop, but never a capital on a name such
 // as gh or cloneDir
 export const sentence = (text: string): string => {
@@ -265,8 +298,8 @@ export const sentence = (text: string): string => {
 
 // a refusal in the owner's words: the server's own message, except for the token, where the fix
 // is a reload; status 0 means Pit View did not answer at all
-export const refusalText = (kind: 'start' | 'stop' | 'reread' | 'post', status: number, error: string | null): string => {
-  if (status === 403) return `Reload the page to ${kind === 'post' ? 'post reports' : `${kind === 'reread' ? 're-read' : kind} runs`}: Pit View has restarted since this page loaded.`
+export const refusalText = (kind: 'start' | 'stop' | 'reread' | 'post' | 'clearMark', status: number, error: string | null): string => {
+  if (status === 403) return `Reload the page to ${kind === 'post' ? 'post reports' : kind === 'clearMark' ? 'clear marks' : `${kind === 'reread' ? 're-read' : kind} runs`}: Pit View has restarted since this page loaded.`
   if (status === 0) return 'Pit View did not answer. Check that it is running, then try again.'
   return sentence(error ?? '') || `Pit View refused with status ${status}.`
 }

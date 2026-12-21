@@ -9,14 +9,14 @@ import type { RequestModels, RunModels } from './models.ts'
 import type { ClosedResult, GhErrorKind, OpenPage, RawOpenPr } from './github.ts'
 import { readWorkflowsSnapshot, workflowsFormat } from './workflows.ts'
 import type { WorkflowsSnapshot } from './workflows.ts'
-import type { RunResultJson, StepSlot } from './launcher.ts'
+import type { PostForm, RunResultJson, StepSlot } from './launcher.ts'
 import type { ReportVerdict } from './reports.ts'
 
 // why a run was queued (section 10 of DESIGN.md, What qualifies). The scheduler no longer gives `new`, since an unrequested PR the viewer never reviewed waits on its author and does not qualify; it stays for the runs and log lines recorded with it before that, which the log and the drawer still label
 export type QueueReason = 'requested' | 'new' | 'pushed' | 'selfReview' | 'dependabot'
 
-// bump on any schema change; an older cache file's GitHub tables are dropped and rebuilt, since they hold nothing GitHub cannot give back. runs and sweeps are the exception: they survive a rebuild, and a change to their columns needs a migration of its own (version 5 added runs.steps with ALTER TABLE). Version 6 added latestOpinionatedReviews to the open-PR query: a cached row written before it lacks the field, and the rebuild empties prs so no such row is derived. Version 7 added the sweeps table and changed no GitHub table. Version 10 added the database ids of timeline comments and reviews to the open-PR query, which the Last activity links read, so the GitHub tables are rebuilt again. Version 11 added runs.report_hash and runs.post_attempted_at, for Post it, and changed no GitHub table. Version 12 added the database id of the latest reviews to the open-PR query, which the Changes requested links read, so the GitHub tables are rebuilt again. Version 13 added GitHub's stack marker (stack and stackEntry) to the open-PR query, which the stack chip, the Review stack start, and the stack report lookup read in place of the base-branch guess, so the GitHub tables are rebuilt again. Version 14 added the ticks table and auto-review's columns on runs and sweeps (origin, tick, reason, queued_at, posting, and worktree on both, and head_oid on runs), changing no GitHub table; a row from before it reads as a manual run. Version 15 added runs.extra_instructions, the extra review instructions a run used and where they came from, and changed no GitHub table; a row from before it reads as having none. Version 16 added the workflow run's identity (databaseId, createdAt, and runAttempt, and the workflow's databaseId) to the check runs of the open-PR query, which the CI readings use to drop a superseded run, so the GitHub tables are rebuilt again. Version 17 added runs.models, the roles and models a run used, and changed no GitHub table; a row from before it reads as not recorded. Version 18 added sweeps.row_reports and sweeps.post_attempts, for the post button on a sweep's rows, and changed no GitHub table; a sweep from before it reads as having no row's report recorded and no post begun, so none of its rows is offered. Version 19 added the post_marks table, one mark per PR for a post from Pit View that was begun and whose outcome is not known, and changed no GitHub table. Version 20 added the posted_heads table, every head of a PR that a post is on record at, and changed no GitHub table; a cache from before it has its runs' and sweeps' posts carried forward: a post begun and never recorded marks its PR, and a post on record is on record at its heads, or marks its PR when a head it is about cannot be established. Version 21 added the description's last edit time and its latest edit's editor (lastEditedAt and userContentEdits) to the open-PR query, which the Waiting on author, Re-review, stage, and Last activity rules read, so the GitHub tables are rebuilt again and a row without them reads as no edit. Version 22 added runs.jumped, whether the owner started the run ahead of the queue with Start immediately (jump queue), and changed no GitHub table; a row from before it reads as not started that way. Version 23 added the notifications table, what reached the notifier in the days it keeps, and changed no GitHub table. Version 24 added the reports table, every review, self-review, and fix report Pit View has stored with the drafts of a tandem, and the report_sweeps table, when the weekly sweep of the reports ran, and changed no GitHub table. Version 25 added report_sweeps.repo, the repository each sweep swept, whose own last sweep decides when its next is due, and changed no GitHub table; a sweep from before it, which only a build of version 24 could have recorded, reads as no repository's, so each repository's next finished cycle sweeps. Version 25 also makes reports_by_closed again on (repo, pr_closed_at), since an earlier build of version 24 made it on pr_closed_at alone. Version 26 added the workflow_runs table, the Actions section's runs of the configured workflows, one snapshot per repository; it is a GitHub table, so a rebuild drops it with the others, but it changed none of them, so a cache at version 21 or later keeps them and only gains it, empty, which reads as nothing fetched until the next cycle. Version 27 added the PR's newest submitted reviews and newest plain comments (each comment without its body, keeping only the commit its Reviewed commit line names) to the open-PR query, which the viewer's posts are read from, so the GitHub tables are rebuilt again and a row without them reads as having none
-export const schemaVersion = 27
+// bump on any schema change; an older cache file's GitHub tables are dropped and rebuilt, since they hold nothing GitHub cannot give back. runs and sweeps are the exception: they survive a rebuild, and a change to their columns needs a migration of its own (version 5 added runs.steps with ALTER TABLE). Version 6 added latestOpinionatedReviews to the open-PR query: a cached row written before it lacks the field, and the rebuild empties prs so no such row is derived. Version 7 added the sweeps table and changed no GitHub table. Version 10 added the database ids of timeline comments and reviews to the open-PR query, which the Last activity links read, so the GitHub tables are rebuilt again. Version 11 added runs.report_hash and runs.post_attempted_at, for Post it, and changed no GitHub table. Version 12 added the database id of the latest reviews to the open-PR query, which the Changes requested links read, so the GitHub tables are rebuilt again. Version 13 added GitHub's stack marker (stack and stackEntry) to the open-PR query, which the stack chip, the Review stack start, and the stack report lookup read in place of the base-branch guess, so the GitHub tables are rebuilt again. Version 14 added the ticks table and auto-review's columns on runs and sweeps (origin, tick, reason, queued_at, posting, and worktree on both, and head_oid on runs), changing no GitHub table; a row from before it reads as a manual run. Version 15 added runs.extra_instructions, the extra review instructions a run used and where they came from, and changed no GitHub table; a row from before it reads as having none. Version 16 added the workflow run's identity (databaseId, createdAt, and runAttempt, and the workflow's databaseId) to the check runs of the open-PR query, which the CI readings use to drop a superseded run, so the GitHub tables are rebuilt again. Version 17 added runs.models, the roles and models a run used, and changed no GitHub table; a row from before it reads as not recorded. Version 18 added sweeps.row_reports and sweeps.post_attempts, for the post button on a sweep's rows, and changed no GitHub table; a sweep from before it reads as having no row's report recorded and no post begun, so none of its rows is offered. Version 19 added the post_marks table, one mark per PR for a post from Pit View that was begun and whose outcome is not known, and changed no GitHub table. Version 20 added the posted_heads table, every head of a PR that a post is on record at, and changed no GitHub table; a cache from before it has its runs' and sweeps' posts carried forward: a post begun and never recorded marks its PR, and a post on record is on record at its heads, or marks its PR when a head it is about cannot be established. Version 21 added the description's last edit time and its latest edit's editor (lastEditedAt and userContentEdits) to the open-PR query, which the Waiting on author, Re-review, stage, and Last activity rules read, so the GitHub tables are rebuilt again and a row without them reads as no edit. Version 22 added runs.jumped, whether the owner started the run ahead of the queue with Start immediately (jump queue), and changed no GitHub table; a row from before it reads as not started that way. Version 23 added the notifications table, what reached the notifier in the days it keeps, and changed no GitHub table. Version 24 added the reports table, every review, self-review, and fix report Pit View has stored with the drafts of a tandem, and the report_sweeps table, when the weekly sweep of the reports ran, and changed no GitHub table. Version 25 added report_sweeps.repo, the repository each sweep swept, whose own last sweep decides when its next is due, and changed no GitHub table; a sweep from before it, which only a build of version 24 could have recorded, reads as no repository's, so each repository's next finished cycle sweeps. Version 25 also makes reports_by_closed again on (repo, pr_closed_at), since an earlier build of version 24 made it on pr_closed_at alone. Version 26 added the workflow_runs table, the Actions section's runs of the configured workflows, one snapshot per repository; it is a GitHub table, so a rebuild drops it with the others, but it changed none of them, so a cache at version 21 or later keeps them and only gains it, empty, which reads as nothing fetched until the next cycle. Version 27 added the PR's newest submitted reviews and newest plain comments (each comment without its body, keeping only the commit its Reviewed commit line names) to the open-PR query, which the viewer's posts are read from, so the GitHub tables are rebuilt again and a row without them reads as having none. Version 28 added runs.session_start, how a re-review's session started (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session), with ALTER TABLE, and changed no GitHub table; a row from before it reads as not recorded. Version 29 added the consolidations table, the consolidation record of each review in tandem the conductor ran, keyed to its reports by group, with consolidations_by_group and reports_by_group, the indexes the weekly sweep reads to delete a record with its reports, and changed no GitHub table; a cache from before it gains the table empty, which reads as no record. Version 30 added each submitted review's body to the open-PR query, read for its P3 findings and dropped, and keeps the P3 findings of each submitted review and plain comment (section 8 of DESIGN.md, Resolve P3s), so the GitHub tables are rebuilt again and a row without them reads as naming none. Version 31 added runs.post_form, the form a post from Pit View was begun as, and runs.mark_cleared, how the mark of a post of unknown outcome was last cleared (section 8 of DESIGN.md, Launching runs, Clearing the mark), with ALTER TABLE, and changed no GitHub table; a row from before it reads as neither recorded. Version 32 added runs.post_head, the PR's head the server read just before the write of a post from Pit View, which a refresh that finds that post on GitHub records as the head it went onto, with ALTER TABLE, and changed no GitHub table; a row from before it reads as not recorded. Version 33 added runs.key_warnings and sweeps.key_warnings, the warnings about Pit View's OpenRouter key a hermes run or sweep carries (section 8 of DESIGN.md, The OpenRouter key), with ALTER TABLE, and changed no GitHub table; a row from before it reads as carrying none
+export const schemaVersion = 33
 
 // the version that added posted_heads, from before which the migration carries the runs' and sweeps' posts forward
 const postedHeadsVersion = 20
@@ -25,7 +25,7 @@ const postedHeadsVersion = 20
 const reportsByClosedVersion = 25
 
 // the last version that changed what the GitHub tables hold; a cache at this version or later keeps them through a bump, since a bump after it only adds tables
-export const githubTablesVersion = 27
+export const githubTablesVersion = 30
 
 export class CacheError extends Error {
   override name = 'CacheError'
@@ -154,10 +154,24 @@ export type Session = {
   queuedAt: string | null
   posting: boolean
   worktree: string | null
+  // the warnings about Pit View's OpenRouter key a hermes run or sweep carries, in the order they arose; none for any other runner, and for a row from before version 33
+  keyWarnings?: KeyWarning[]
 }
 
-// one review session Pit View started (section 8 of DESIGN.md, Launching runs); resolvedByHand is set when the owner's re-read replaced the outcome recorded at exit, and firstNote keeps the note recorded at exit once a failed re-read replaced it (an empty string when that note was null); reportHash is the SHA-256 of the report a review finished with, null when it named none or the report could not be read, and postAttemptedAt is when Post it began a post, written before gh runs and cleared only when GitHub refused it; headOid is the head a scheduled run was queued for, or last moved to; jumped is set on a review the owner started ahead of the queue with Start immediately (jump queue), which may have taken the count above the cap
-export type Run = Session & { number: number, jumped: boolean, resolvedByHand: boolean, firstNote: string | null, reportHash: string | null, postAttemptedAt: string | null, headOid: string | null, extraInstructions: ExtraInstructions | null, models: RunModels | null }
+// one warning about Pit View's OpenRouter key on a hermes run or sweep (section 8 of DESIGN.md, The OpenRouter key): keyMismatch when its two copies differed at the launch, staleCopy when a copy changed while it ran. The text names the files, written with ~, and the first 8 hex characters of each key's SHA-256, never a key
+export type KeyWarning = { kind: 'keyMismatch' | 'staleCopy', text: string }
+
+// one review session Pit View started (section 8 of DESIGN.md, Launching runs); resolvedByHand is set when the owner's re-read replaced the outcome recorded at exit, and firstNote keeps the note recorded at exit once a failed re-read replaced it (an empty string when that note was null); reportHash is the SHA-256 of the report a review finished with, null when it named none or the report could not be read, and postAttemptedAt is when Post it began a post, written before gh runs and cleared only when GitHub refused it or the mark was cleared (section 8 of DESIGN.md, Launching runs, Clearing the mark), with postForm the form it was begun as (null with no post begun, and for one begun before version 31) and postHead the PR's head the server read just before the write (null likewise, and for one begun before version 32); markCleared is how that mark was last cleared, null while none was; headOid is the head a scheduled run was queued for, or last moved to; jumped is set on a review the owner started ahead of the queue with Start immediately (jump queue), which may have taken the count above the cap
+export type Run = Session & { number: number, jumped: boolean, resolvedByHand: boolean, firstNote: string | null, reportHash: string | null, postAttemptedAt: string | null, headOid: string | null, extraInstructions: ExtraInstructions | null, models: RunModels | null, sessionStart: SessionStart | null, postForm: PostForm | null, postHead: string | null, markCleared: MarkCleared | null }
+
+// how the mark of a post of unknown outcome was last cleared (section 8 of DESIGN.md, Launching runs, Clearing the mark): by the owner's Clear mark, or by a refresh that found the post on GitHub (found, which recorded it as posted) or found none once the settle time had passed (none), and when
+export type MarkCleared = { by: 'hand' | 'found' | 'none', at: string }
+
+// how a review-pr run's session started when an earlier review of its PR had one (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): resumed from that run's session, on the runner and model it names, or fresh, with the reason and the earlier run it did not resume (null when the owner chose a fresh session before any was looked for). A run that looked and found no earlier session records null, as does every other command and every run from before version 28
+// baseCostUsd is the running total the resumed session had reached when this run took it up, which the run's own cost is reckoned from: null when it cannot be known
+export type SessionStart =
+  | { mode: 'resumed', fromRun: number, fromSession: string, runner: RunRunner, model: string | null, baseCostUsd: number | null }
+  | { mode: 'fresh', reason: string, fromRun: number | null }
 
 // what a --no-post sweep's settle recorded of one row's report, keyed by the row's PR number: the SHA-256 of the report as it stood then, so the post button can tell it from what a later review wrote to the same name, and its verdict, read from the same text (section 10 of DESIGN.md, Posting)
 // models are the roles the sweep that ran the row's reviewer recorded at its launch, which the post's scan reads besides the registry (section 8 of DESIGN.md, Launching runs, Posted reports carry no names); a row report recorded before them has none
@@ -167,9 +181,9 @@ export type SweepRowReport = { hash: string, verdict: ReportVerdict | null, mode
 export type Sweep = Session & { rowReports: Record<string, SweepRowReport> | null, postAttempts: Record<string, string> }
 
 type AutoFields = 'origin' | 'tick' | 'reason' | 'queuedAt' | 'posting' | 'worktree'
-export type NewRun = Omit<Run, 'id' | 'dir' | 'steps' | 'jumped' | 'resolvedByHand' | 'firstNote' | 'reportHash' | 'postAttemptedAt' | 'headOid' | 'extraInstructions' | 'models' | AutoFields> & Partial<Pick<Run, 'jumped' | 'headOid' | 'extraInstructions' | 'models' | AutoFields>>
+export type NewRun = Omit<Run, 'id' | 'dir' | 'steps' | 'jumped' | 'resolvedByHand' | 'firstNote' | 'reportHash' | 'postAttemptedAt' | 'headOid' | 'extraInstructions' | 'models' | 'sessionStart' | 'postForm' | 'postHead' | 'markCleared' | AutoFields> & Partial<Pick<Run, 'jumped' | 'headOid' | 'extraInstructions' | 'models' | 'sessionStart' | AutoFields>>
 export type NewSweep = Omit<Sweep, 'id' | 'dir' | 'steps' | 'rowReports' | 'postAttempts' | AutoFields> & Partial<Pick<Sweep, AutoFields>>
-export type RunChanges = Partial<Omit<Session, 'id' | 'repo'>> & { jumped?: boolean, resolvedByHand?: boolean, firstNote?: string | null, reportHash?: string | null, postAttemptedAt?: string | null, headOid?: string | null, extraInstructions?: ExtraInstructions | null, models?: RunModels | null }
+export type RunChanges = Partial<Omit<Session, 'id' | 'repo'>> & { jumped?: boolean, resolvedByHand?: boolean, firstNote?: string | null, reportHash?: string | null, postAttemptedAt?: string | null, headOid?: string | null, extraInstructions?: ExtraInstructions | null, models?: RunModels | null, sessionStart?: SessionStart | null, postForm?: PostForm | null, postHead?: string | null, markCleared?: MarkCleared | null }
 // a sweep's changes: a run's, without the columns only runs have, plus the sweep's own
 // what Pit View knows of the posts on one PR (section 10 of DESIGN.md, Posting, One post per PR and head): unknown is a post begun whose outcome is not known, which withholds the PR at every head, and heads holds every head, in lowercase, that a post is on record at, each withheld from every later offer
 export type PostRecord = { unknown: boolean, heads: ReadonlySet<string> }
@@ -213,6 +227,8 @@ export type Cache = {
   // stores a failed response, so the section can report the error it hit
   recordError: (cycleId: number, kind: SnapshotKind, page: number | null, error: string) => void
   // a null error marks the cycle successful; one that reached the last page of the open list also removes the PRs absent from it and sets the repo's floor
+  // whether cycleId is still the newest writer of number in its repository (not overwritten by a newer one-PR refresh); false once the cycle has finished
+  cycleCurrent: (cycleId: number, number: number) => boolean
   finishCycle: (cycleId: number, error?: string | null, errorKind?: CycleErrorKind | null) => FinishResult
   readView: (repo: string) => CachedView
   // the Actions section (section 3 of DESIGN.md, Workflow runs): a cycle's snapshot replaces the repository's whole and clears its error; a failed read keeps the snapshot and records why, for the section's freshness
@@ -274,13 +290,17 @@ export type Cache = {
   resolvePostMark: (repo: string, number: number, heads?: readonly string[], source?: string) => void
   // what Pit View knows of the posts on each PR of a repo that has any (section 10 of DESIGN.md, Posting, One post per PR and head)
   postRecords: (repo: string) => Map<number, PostRecord>
-  // GitHub refused the post that source began, so nothing it wrote landed: only a mark that source began is taken off, and a mark another record made since, such as a post on record without its head, stays as it is
+  // runs work in one SQLite transaction, joining any already open
+  atomically: <T>(work: () => T) => T
+  // GitHub refused the post that source began, or its mark was cleared: only a mark that source began is taken off, and a mark another record made since, such as a post on record without its head, stays as it is
   clearPostMark: (repo: string, number: number, source: string) => void
   // the weekly sweep of the stored reports (section 10 of DESIGN.md, Report storage): one indexed query deletes every report of repo, drafts included, whose PR closed or merged reportRetentionDays or more before at, and the sweep is recorded as repo's; answers how many went. A report on an open PR has no closing time and is never touched, and neither is another repository's
   sweepReports: (at: number, repo: string) => number
   // when the last sweep of repo ran, null when none has; another repository's sweep is not repo's
   lastReportSweep: (repo: string) => string | null
   close: () => void
+  // how many cycle start numbers the cache holds in memory, at most one (the running cycle's), for tests and diagnostics
+  cycleSequences: () => number
   // the open handle, for tests and diagnostics
   db: DatabaseSync
 }
@@ -315,14 +335,14 @@ const workflowRunsSchema = [
 
 // kept across rebuilds: no status CHECK, so phase 4's queued and skipped need no rebuild
 const runsSchema = [
-  'CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, number INTEGER NOT NULL, command TEXT NOT NULL, args TEXT NOT NULL, label TEXT NOT NULL, runner TEXT NOT NULL, cwd TEXT NOT NULL, dir TEXT NOT NULL, session_id TEXT, pid INTEGER, pid_started_at TEXT, started_at TEXT NOT NULL, last_step_at TEXT, step TEXT, step_state TEXT, finished_at TEXT, status TEXT NOT NULL, result TEXT, note TEXT, cost_usd REAL, resume TEXT, steps TEXT, resolved_by_hand INTEGER NOT NULL DEFAULT 0, first_note TEXT, report_hash TEXT, post_attempted_at TEXT, origin TEXT NOT NULL DEFAULT \'manual\', tick INTEGER, head_oid TEXT, reason TEXT, queued_at TEXT, posting INTEGER NOT NULL DEFAULT 0, worktree TEXT, extra_instructions TEXT, models TEXT, jumped INTEGER NOT NULL DEFAULT 0)',
+  'CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, number INTEGER NOT NULL, command TEXT NOT NULL, args TEXT NOT NULL, label TEXT NOT NULL, runner TEXT NOT NULL, cwd TEXT NOT NULL, dir TEXT NOT NULL, session_id TEXT, pid INTEGER, pid_started_at TEXT, started_at TEXT NOT NULL, last_step_at TEXT, step TEXT, step_state TEXT, finished_at TEXT, status TEXT NOT NULL, result TEXT, note TEXT, cost_usd REAL, resume TEXT, steps TEXT, resolved_by_hand INTEGER NOT NULL DEFAULT 0, first_note TEXT, report_hash TEXT, post_attempted_at TEXT, origin TEXT NOT NULL DEFAULT \'manual\', tick INTEGER, head_oid TEXT, reason TEXT, queued_at TEXT, posting INTEGER NOT NULL DEFAULT 0, worktree TEXT, extra_instructions TEXT, models TEXT, jumped INTEGER NOT NULL DEFAULT 0, session_start TEXT, post_form TEXT, mark_cleared TEXT, post_head TEXT, key_warnings TEXT)',
   'CREATE INDEX IF NOT EXISTS runs_by_pr ON runs (repo, number, id)',
   'CREATE INDEX IF NOT EXISTS runs_by_status ON runs (status)',
 ]
 
 // kept across rebuilds like runs: a sweep is a record of its own, with the columns of a run except the PR number. Created when missing (version 7), never altered by a bump that only rebuilds the GitHub tables
 const sweepsSchema = [
-  'CREATE TABLE IF NOT EXISTS sweeps (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, command TEXT NOT NULL, args TEXT NOT NULL, label TEXT NOT NULL, runner TEXT NOT NULL, cwd TEXT NOT NULL, dir TEXT NOT NULL, session_id TEXT, pid INTEGER, pid_started_at TEXT, started_at TEXT NOT NULL, last_step_at TEXT, step TEXT, step_state TEXT, finished_at TEXT, status TEXT NOT NULL, result TEXT, note TEXT, cost_usd REAL, resume TEXT, steps TEXT, origin TEXT NOT NULL DEFAULT \'manual\', tick INTEGER, reason TEXT, queued_at TEXT, posting INTEGER NOT NULL DEFAULT 0, worktree TEXT, row_reports TEXT, post_attempts TEXT)',
+  'CREATE TABLE IF NOT EXISTS sweeps (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, command TEXT NOT NULL, args TEXT NOT NULL, label TEXT NOT NULL, runner TEXT NOT NULL, cwd TEXT NOT NULL, dir TEXT NOT NULL, session_id TEXT, pid INTEGER, pid_started_at TEXT, started_at TEXT NOT NULL, last_step_at TEXT, step TEXT, step_state TEXT, finished_at TEXT, status TEXT NOT NULL, result TEXT, note TEXT, cost_usd REAL, resume TEXT, steps TEXT, origin TEXT NOT NULL DEFAULT \'manual\', tick INTEGER, reason TEXT, queued_at TEXT, posting INTEGER NOT NULL DEFAULT 0, worktree TEXT, row_reports TEXT, post_attempts TEXT, key_warnings TEXT)',
   'CREATE INDEX IF NOT EXISTS sweeps_by_repo ON sweeps (repo, id)',
   'CREATE INDEX IF NOT EXISTS sweeps_by_status ON sweeps (status)',
 ]
@@ -343,12 +363,15 @@ const notificationsSchema = [
   'CREATE INDEX IF NOT EXISTS notifications_by_repo ON notifications (repo, id)',
 ]
 
-// kept across rebuilds like runs (version 24): one row per stored report and per reviewer draft of a tandem (section 10 of DESIGN.md, Report storage), written by src/reportstore.ts, and the weekly sweeps that deleted the reports of PRs closed long enough ago, each recorded with the repository it swept (version 25). Times are stored with their milliseconds, so they sort as text; the sweep's one query, reportSweepQuery, reads reports_by_closed. AUTOINCREMENT so a deleted report's id is never given again
+// kept across rebuilds like runs (version 24): one row per stored report and per reviewer draft of a tandem (section 10 of DESIGN.md, Report storage), written by src/reportstore.ts, the consolidation record of each review in tandem the conductor ran, keyed to its reports by group (version 29), and the weekly sweeps that deleted the reports of PRs closed long enough ago, each recorded with the repository it swept (version 25). Times are stored with their milliseconds, so they sort as text; the sweep's one query, reportSweepQuery, reads reports_by_closed. AUTOINCREMENT so a deleted report's id is never given again
 const reportsSchema = [
   'CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, pr_number INTEGER NOT NULL, run_id INTEGER, group_id TEXT NOT NULL, kind TEXT NOT NULL, command TEXT NOT NULL, role TEXT NOT NULL, slot INTEGER, attempt INTEGER NOT NULL DEFAULT 1, tandem INTEGER NOT NULL DEFAULT 0, degraded INTEGER NOT NULL DEFAULT 0, reviewed_oid TEXT, head_ref TEXT, model TEXT, model_id TEXT, runner TEXT, provider TEXT, model_access TEXT, model_choice TEXT, fallback INTEGER NOT NULL DEFAULT 0, outcome TEXT NOT NULL, models TEXT, verdict TEXT, findings TEXT, fix_attempts INTEGER, ci TEXT, posted_form TEXT, posted_url TEXT, posted_at TEXT, not_posted_reason TEXT, ingest TEXT NOT NULL, file_name TEXT, file_mtime TEXT, body_hash TEXT NOT NULL, pr_closed_at TEXT, superseded_at TEXT, body TEXT NOT NULL, created_at TEXT NOT NULL, ingested_at TEXT NOT NULL)',
   'CREATE INDEX IF NOT EXISTS reports_by_pr ON reports (repo, pr_number, kind, role)',
   'CREATE INDEX IF NOT EXISTS reports_by_closed ON reports (repo, pr_closed_at)',
   'CREATE INDEX IF NOT EXISTS reports_by_run ON reports (run_id)',
+  'CREATE INDEX IF NOT EXISTS reports_by_group ON reports (repo, group_id)',
+  'CREATE TABLE IF NOT EXISTS consolidations (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, run_id INTEGER, group_id TEXT NOT NULL, record TEXT NOT NULL, created_at TEXT NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS consolidations_by_group ON consolidations (repo, group_id)',
   'CREATE TABLE IF NOT EXISTS report_sweeps (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, at TEXT NOT NULL, cutoff TEXT NOT NULL, deleted INTEGER NOT NULL)',
 ]
 
@@ -358,6 +381,8 @@ export const reportRetentionDays = 14
 const keepReportSweeps = 52
 // the sweep's one query: the reports of one repository whose PR closed at or before the cutoff, read through reports_by_closed
 export const reportSweepQuery = 'DELETE FROM reports WHERE repo = $repo AND pr_closed_at <= $cutoff'
+// the sweep's second query, run after the first: the consolidation records of one repository with no report left in their group, read through consolidations_by_group and, for each record, reports_by_group
+export const consolidationSweepQuery = 'DELETE FROM consolidations WHERE repo = $repo AND NOT EXISTS (SELECT 1 FROM reports WHERE reports.repo = consolidations.repo AND reports.group_id = consolidations.group_id)'
 
 const fullSha = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{40}$/i.test(value)
 
@@ -480,7 +505,17 @@ const toSession = (row: Row): Session => {
     queuedAt: strOrNull(row, 'queued_at'),
     posting: int(row, 'posting') === 1,
     worktree: strOrNull(row, 'worktree'),
+    keyWarnings: readKeyWarnings(strOrNull(row, 'key_warnings')),
   }
+}
+
+// the key warnings a row recorded, as a list of { kind, text } and nothing else; anything unreadable reads as none
+const readKeyWarnings = (text: string | null): KeyWarning[] => {
+  if (text === null) return []
+  const value = parseOrNull(text)
+  if (!Array.isArray(value)) return []
+  return value.filter((entry): entry is KeyWarning => typeof entry === 'object' && entry !== null && (entry.kind === 'keyMismatch' || entry.kind === 'staleCopy') && typeof entry.text === 'string')
+    .map((entry) => ({ kind: entry.kind, text: entry.text }))
 }
 
 // a recorded JSON value that no longer parses reads as none, as a value of an unknown shape does
@@ -495,8 +530,23 @@ const parseOrNull = (text: string): unknown => {
 const toRun = (row: Row): Run => {
   const extra = strOrNull(row, 'extra_instructions')
   const models = strOrNull(row, 'models')
-  return { ...toSession(row), number: int(row, 'number'), jumped: int(row, 'jumped') === 1, resolvedByHand: int(row, 'resolved_by_hand') === 1, firstNote: strOrNull(row, 'first_note'), reportHash: strOrNull(row, 'report_hash'), postAttemptedAt: strOrNull(row, 'post_attempted_at'), headOid: strOrNull(row, 'head_oid'), extraInstructions: extra === null ? null : readExtraInstructions(parseOrNull(extra)), models: models === null ? null : JSON.parse(models) as RunModels }
+  const start = strOrNull(row, 'session_start')
+  return { ...toSession(row), number: int(row, 'number'), jumped: int(row, 'jumped') === 1, resolvedByHand: int(row, 'resolved_by_hand') === 1, firstNote: strOrNull(row, 'first_note'), reportHash: strOrNull(row, 'report_hash'), postAttemptedAt: strOrNull(row, 'post_attempted_at'), headOid: strOrNull(row, 'head_oid'), extraInstructions: extra === null ? null : readExtraInstructions(parseOrNull(extra)), models: models === null ? null : JSON.parse(models) as RunModels, sessionStart: start === null ? null : readSessionStart(JSON.parse(start) as SessionStart), postForm: readPostForm(strOrNull(row, 'post_form')), postHead: strOrNull(row, 'post_head'), markCleared: readMarkCleared(strOrNull(row, 'mark_cleared')) }
 }
+
+const postForms: readonly string[] = ['approve', 'requestChanges', 'comment'] satisfies PostForm[]
+const readPostForm = (text: string | null): PostForm | null => text !== null && postForms.includes(text) ? text as PostForm : null
+
+// anything but the shape this version writes reads as not recorded
+const readMarkCleared = (text: string | null): MarkCleared | null => {
+  const value = text === null ? null : parseOrNull(text)
+  if (typeof value !== 'object' || value === null) return null
+  const { by, at } = value as { by?: unknown, at?: unknown }
+  return (by === 'hand' || by === 'found' || by === 'none') && typeof at === 'string' ? { by, at } : null
+}
+
+// a resumed start recorded before its base was has none, so its base is unknown
+const readSessionStart = (start: SessionStart): SessionStart => start.mode === 'resumed' ? { ...start, baseCostUsd: start.baseCostUsd ?? null } : start
 
 const toSweep = (row: Row): Sweep => {
   const reports = strOrNull(row, 'row_reports')
@@ -563,11 +613,16 @@ const runColumns: Record<keyof RunChanges, string> = {
   headOid: 'head_oid',
   extraInstructions: 'extra_instructions',
   models: 'models',
+  sessionStart: 'session_start',
+  keyWarnings: 'key_warnings',
+  postForm: 'post_form',
+  postHead: 'post_head',
+  markCleared: 'mark_cleared',
 }
 
 // the columns a sweep has of a run's, and its own; a run's column a sweep lacks is never written to the sweeps table
 const sweepFields: Partial<Record<keyof SweepChanges, string>> = {
-  ...Object.fromEntries(Object.entries(runColumns).filter(([key]) => !['jumped', 'resolvedByHand', 'firstNote', 'reportHash', 'postAttemptedAt', 'headOid', 'extraInstructions', 'models'].includes(key))),
+  ...Object.fromEntries(Object.entries(runColumns).filter(([key]) => !['jumped', 'resolvedByHand', 'firstNote', 'reportHash', 'postAttemptedAt', 'headOid', 'extraInstructions', 'models', 'sessionStart', 'postForm', 'postHead', 'markCleared'].includes(key))),
   rowReports: 'row_reports',
   postAttempts: 'post_attempts',
 }
@@ -579,7 +634,8 @@ const sweepValue = (key: keyof SweepChanges, value: unknown): SQLInputValue => {
 }
 
 const runValue = (key: keyof RunChanges, value: unknown): SQLInputValue => {
-  if (key === 'args' || key === 'result' || key === 'steps' || key === 'extraInstructions' || key === 'models') return value === null || value === undefined ? null : JSON.stringify(value)
+  if (key === 'args' || key === 'result' || key === 'steps' || key === 'extraInstructions' || key === 'models' || key === 'sessionStart' || key === 'markCleared') return value === null || value === undefined ? null : JSON.stringify(value)
+  if (key === 'keyWarnings') return value === null || value === undefined || (value as KeyWarning[]).length === 0 ? null : JSON.stringify(value)
   if (key === 'jumped' || key === 'resolvedByHand' || key === 'posting') return value === true ? 1 : 0
   return (value ?? null) as SQLInputValue
 }
@@ -680,10 +736,11 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     run('INSERT INTO post_marks (repo, number, attempted_at, source, resolved_at) VALUES ($repo, $number, $at, $source, NULL) ON CONFLICT (repo, number) DO UPDATE SET source = excluded.source, attempted_at = CASE WHEN post_marks.resolved_at IS NULL THEN post_marks.attempted_at ELSE excluded.attempted_at END, resolved_at = NULL', { repo, number, at, source })
   }
 
-  // what a run's or a sweep's record says it posted goes on record whenever its result is written, in the same transaction as the result, so it outlives the run or the sweep: a review or a sweep that posted itself, and a post from Pit View once it is recorded on the run or the row. Each head it is about goes on record, and a post whose head cannot be established marks its PR
+  // what a run's or a sweep's record says it posted goes on record whenever its result is written, in the same transaction as the result, so it outlives the run or the sweep: a review or a sweep that posted itself, and a post from Pit View once it is recorded on the run or the row. Each head it is about goes on record; a post whose head cannot be established marks its PR, and one whose heads are established resolves any unresolved mark that same source began
   const notePost = (repo: string, post: NamedPost, source: string, at: string): void => {
     for (const head of post.heads) notePosted(repo, post.number, head, source, at)
     if (!post.known) markHeadNotOnRecord(repo, post.number, headNotOnRecord(source), post.begunAt ?? at)
+    else run('UPDATE post_marks SET resolved_at = $at WHERE repo = $repo AND number = $number AND source = $source AND resolved_at IS NULL', { repo, number: post.number, source, at })
   }
   const notePostsOfRun = (found: Run): void => {
     for (const post of runPosts(found)) notePost(found.repo, post, `run ${found.id}`, found.finishedAt ?? now())
@@ -755,6 +812,16 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
       if (!sweepColumns.includes('post_attempts')) db.exec('ALTER TABLE sweeps ADD COLUMN post_attempts TEXT')
       // version 22 added runs.jumped; a row from before it reads as not started ahead of the queue
       if (!columns.includes('jumped')) db.exec('ALTER TABLE runs ADD COLUMN jumped INTEGER NOT NULL DEFAULT 0')
+      // version 28 added runs.session_start; a row from before it reads as not recorded
+      if (!columns.includes('session_start')) db.exec('ALTER TABLE runs ADD COLUMN session_start TEXT')
+      // version 31 added runs.post_form and runs.mark_cleared; a row from before it reads as neither recorded
+      if (!columns.includes('post_form')) db.exec('ALTER TABLE runs ADD COLUMN post_form TEXT')
+      if (!columns.includes('mark_cleared')) db.exec('ALTER TABLE runs ADD COLUMN mark_cleared TEXT')
+      // version 32 added runs.post_head; a row from before it reads as not recorded
+      if (!columns.includes('post_head')) db.exec('ALTER TABLE runs ADD COLUMN post_head TEXT')
+      // version 33 added runs.key_warnings and sweeps.key_warnings; a row from before it reads as carrying none
+      if (!columns.includes('key_warnings')) db.exec('ALTER TABLE runs ADD COLUMN key_warnings TEXT')
+      if (!sweepColumns.includes('key_warnings')) db.exec('ALTER TABLE sweeps ADD COLUMN key_warnings TEXT')
       for (const statement of ticksSchema) db.exec(statement)
       // version 19 added post_marks
       for (const statement of postMarksSchema) db.exec(statement)
@@ -769,6 +836,7 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
       // version 25 added report_sweeps.repo; a sweep a build of version 24 recorded reads as no repository's, which sweeps nothing
       const reportSweepColumns = db.prepare('PRAGMA table_info(report_sweeps)').all().map((column) => String(column.name))
       if (!reportSweepColumns.includes('repo')) db.exec('ALTER TABLE report_sweeps ADD COLUMN repo TEXT NOT NULL DEFAULT \'\'')
+      // version 29 added consolidations, its index, and reports_by_group, all made by the reports statements above
       // version 26 added workflow_runs, a GitHub table: made here when a rebuild above dropped it or the cache predates it
       for (const statement of workflowRunsSchema) db.exec(statement)
       setMeta('schemaVersion', schemaVersion)
@@ -861,12 +929,15 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     const running = runningCycle()
     if (running !== null) throw new CacheError(`cycle ${running.id} is still running`)
     const id = Number(db.prepare('INSERT INTO cycles (repo, trigger, started_at) VALUES ($repo, $trigger, $at)').run({ repo, trigger, at: now() }).lastInsertRowid)
+    // no cycle is running here, so any number still held belongs to a cycle that ended without finishCycle; holding only the new one keeps the map at one entry whatever path ended the last
+    cycleSequence.clear()
     cycleSequence.set(id, ++sequence)
     return requireRunning(id)
   }
 
   // reads are ordered by when they began, which the clock cannot give (it has one-second resolution). One counter owned by this cache instance: a cycle takes a number when it starts, and a one-PR refresh takes one before its GitHub read begins. A PR remembers the number of the newest read that wrote or closed it, and a repo remembers as its floor the start number of its newest cycle whose omissions are authoritative, which is a read of the whole repo. A read may write a PR only if its number is older than neither. Held in memory only: no read runs across a restart
   let sequence = 0
+  // the start number of the running cycle only: finishCycle drops it once the cycle's end is committed, and startCycle drops any left over, so the map never holds more than one entry
   const cycleSequence = new Map<number, number>()
   const writtenBy = new Map<string, number>()
   // keyed by repo exactly as prs is, so one floor covers exactly the rows of one repo. One running cycle at a time means start numbers finish in order, so the newest floor is also the highest
@@ -1004,7 +1075,7 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     }
   }
 
-  const finishCycle = (cycleId: number, error: string | null = null, errorKind: CycleErrorKind | null = null): FinishResult => transaction(() => {
+  const endCycle = (cycleId: number, error: string | null, errorKind: CycleErrorKind | null): FinishResult => transaction(() => {
     const { repo } = requireRunning(cycleId)
     const at = now()
     run('UPDATE cycles SET finished_at = $at, ok = $ok, error = $error, error_kind = $kind WHERE id = $id', {
@@ -1035,6 +1106,20 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     prune()
     return { cycle: finished, removed, stale }
   })
+
+  const cycleCurrent = (cycleId: number, number: number): boolean => {
+    const order = cycleSequence.get(cycleId)
+    if (order === undefined) return false
+    const found = cycle(cycleId)
+    return found !== null && writtenBy.get(writerKey(found.repo, number)) === order
+  }
+
+  const finishCycle = (cycleId: number, error: string | null = null, errorKind: CycleErrorKind | null = null): FinishResult => {
+    const result = endCycle(cycleId, error, errorKind)
+    // dropped only after the commit: a finish that throws leaves the cycle running, and its writes still need the number
+    cycleSequence.delete(cycleId)
+    return result
+  }
 
   const latestClosed = (repo: string): CachedClosed | null => {
     const row = get('SELECT cycle, fetched_at, payload FROM snapshots WHERE repo = $repo AND kind = \'closed\' AND ok = 1 ORDER BY id DESC LIMIT 1', { repo })
@@ -1270,7 +1355,7 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
   })
 
   // with a source, only the mark that source began is resolved: a mark another record made since, such as a post on record without its head, stays as it is
-  const resolvePostMark = (repo: string, number: number, heads: readonly string[] = [], source?: string): void => transaction(() => {
+  const resolvePostMark = (repo: string, number: number, heads: readonly string[] = [], source?: string): void => atomically(() => {
     const at = now()
     const mark = get('SELECT source FROM post_marks WHERE repo = $repo AND number = $number', { repo, number })
     for (const head of heads) {
@@ -1304,6 +1389,7 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
   const sweepReports = (at: number, repo: string): number => transaction(() => {
     const cutoff = new Date(at - reportRetentionDays * 24 * 60 * 60_000).toISOString()
     const deleted = run(reportSweepQuery, { repo, cutoff })
+    run(consolidationSweepQuery, { repo })
     run('INSERT INTO report_sweeps (repo, at, cutoff, deleted) VALUES ($repo, $at, $cutoff, $deleted)', { repo, at: new Date(at).toISOString(), cutoff, deleted })
     // the last keepReportSweeps of each repository, in one statement
     run('DELETE FROM report_sweeps WHERE id IN (SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY repo ORDER BY id DESC) AS newer FROM report_sweeps) WHERE newer > $keep)', { keep: keepReportSweeps })
@@ -1329,6 +1415,7 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     heldNumbers,
     closePr,
     recordError,
+    cycleCurrent,
     finishCycle,
     readView,
     writeWorkflows,
@@ -1366,10 +1453,12 @@ export const openCache = ({ path, clock, keepCycles = 200, keepSnapshotCycles = 
     beginPostMark,
     resolvePostMark,
     postRecords,
+    atomically,
     clearPostMark,
     sweepReports,
     lastReportSweep,
     close: () => db.close(),
+    cycleSequences: () => cycleSequence.size,
     db,
   }
 }

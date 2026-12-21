@@ -4,7 +4,9 @@ import type {
   GhErrorKind, RawCheckContext, RawClosedPr, RawIssueRef, RawOpenPr, RawReview, RawReviewer, RawTimelineItem,
 } from './github.ts'
 import type { AgentCell } from './launcher.ts'
-import type { StoredReview } from './reportstore.ts'
+import type { ReportInfo } from './reports.ts'
+import { p3OfferOf } from './p3.ts'
+import type { P3Offer } from './p3.ts'
 import { mergeOfferedTo, offerableMergeState } from '../public/mergeoffer.ts'
 import type { MergeAuthor } from '../public/mergeoffer.ts'
 import { closedRanges, iso } from './time.ts'
@@ -90,13 +92,11 @@ export type MineGroup = 'changesRequested' | 'readyToMerge' | 'awaitingReview' |
 // reReviewRequested and updatedNotRequested: changes were requested and the viewer has answered
 export type MineStage = 'changesRequested' | 'reReviewRequested' | 'updatedNotRequested' | 'awaitingReview' | 'approved' | 'draft'
 
-// the PR's latest stored self-review (section 5 of DESIGN.md, Self-review detection): id names the stored report, and file the file it was imported from, null for a report stored from a run's result and when there is none
 export type SelfReview = {
   state: 'current' | 'stale' | 'none'
   reviewedOid: string | null
   headOid: string
   tandem: boolean
-  id: number | null
   file: string | null
   at: string | null
 }
@@ -111,6 +111,8 @@ export type MineRow = PrBase & {
   stage: MineStage
   selfReview: SelfReview
   changesRequested: ChangesRequestedBy | null
+  // the P3 findings an approval of this PR named, which the drawer's prompt dialog and Resolve P3s act on (section 8 of DESIGN.md, Resolve P3s); null when it makes no such offer
+  p3: P3Offer | null
 }
 
 export type OpenRow = MineRow | OtherRow
@@ -161,8 +163,8 @@ export type DeriveContext = {
   clock: Clock
   // the machine's IANA zone; used when config.todayStartsAt is local
   timeZone: string
-  // each PR's latest stored review, from the reports table; only a Mine row reads it, as its self-review
-  reports?: ReadonlyMap<number, StoredReview>
+  // self-review reports for the viewer's PRs, from scanReports
+  reports?: ReadonlyMap<number, ReportInfo>
   // per-row freshness from the cache; defaults to current as of now
   freshness?: (number: number) => Freshness
   // one-PR refreshes running or failed, from the poller; defaults to none
@@ -223,6 +225,10 @@ export const isBotLogin = (login: string | null | undefined, config: Config): bo
   login != null && config.bots.some((bot) => bot !== '' && login.toLowerCase().includes(bot.toLowerCase()))
 
 export const isMine = (pr: { author: { login: string } | null }, config: Config): boolean => same(pr.author?.login, config.viewer)
+
+// the P3 offer of the viewer's own PR (section 8 of DESIGN.md, Resolve P3s): never on someone else's PR or a bot's, which the session would branch from and push for
+export const p3OfferFor = (pr: RawOpenPr, config: Config, defaultBranch: string | null): P3Offer | null =>
+  isMine(pr, config) && pr.author?.__typename !== 'Bot' && !isBotLogin(pr.author?.login, config) ? p3OfferOf(config.repo, pr, defaultBranch, (login) => isBotLogin(login, config)) : null
 
 // reviewer pips
 
@@ -423,6 +429,9 @@ const contextsOf = (pr: RawOpenPr): RawCheckContext[] => currentContexts(pr.head
 // the PR's CI as the cache holds it, read from the current runs only, for the post button's confirmation: failed when any check failed or, with none failing or running, any was canceled, since the head has not passed; pending while any still runs; none when no check has run; and green otherwise
 export type CiReading = 'green' | 'pending' | 'failed' | 'none'
 
+// whether any check of the PR's head is still running, whatever the others concluded: CI has not finished while one is
+export const ciRunning = (pr: RawOpenPr): boolean => contextsOf(pr).some(isRunning)
+
 export const ciStateOf = (pr: RawOpenPr): CiReading => {
   const contexts = contextsOf(pr)
   if (contexts.length === 0) return 'none'
@@ -441,6 +450,9 @@ const blockedByStatus = (status: string): Issue => {
   if (status === 'UNSTABLE') return { kind: 'blockedByGithub', label: 'Non-required checks not passing', tip: 'Only checks that are not required are failing or still pending, and GitHub does not call the PR clean while they are' }
   return { kind: 'blockedByGithub', label: 'Blocked by GitHub', tip: `GitHub reports the merge status ${status}, which blocks the merge` }
 }
+
+// how many current checks are failing on the PR's head: the count its CI failing chip shows, and what Fix CI is offered on (section 8 of DESIGN.md, Fix CI). The rollup is the head commit's own, so a failure on an older commit never counts
+export const failingChecksOf = (pr: RawOpenPr): number => contextsOf(pr).filter(isFailing).length
 
 export const deriveIssues = (pr: RawOpenPr): Issue[] => {
   const issues: Issue[] = []
@@ -570,20 +582,15 @@ export const mineGroupAndStage = (pr: RawOpenPr, merge: MergeState): { group: Mi
 
 // self-review
 
-// whether a stored report's reviewed commit, a full SHA or the prefix its Reviewed commit: line carries, is a prefix of the head
-export const reviewedAtHead = (reviewedOid: string | null, headRefOid: string): boolean =>
-  reviewedOid !== null && reviewedOid !== '' && headRefOid.toLowerCase().startsWith(reviewedOid.toLowerCase())
-
-// current when the stored self-review reviewed a prefix of the head, stale otherwise, none when nothing is stored; tandem is the row's own flag
-export const selfReviewOf = (report: StoredReview | undefined, headRefOid: string): SelfReview => {
+export const selfReviewOf = (report: ReportInfo | undefined, headRefOid: string): SelfReview => {
   const headOid = shortSha(headRefOid)
-  if (report === undefined) return { state: 'none', reviewedOid: null, headOid, tandem: false, id: null, file: null, at: null }
+  if (report === undefined) return { state: 'none', reviewedOid: null, headOid, tandem: false, file: null, at: null }
+  const current = report.reviewedSha !== null && headRefOid.toLowerCase().startsWith(report.reviewedSha.toLowerCase())
   return {
-    state: reviewedAtHead(report.reviewedOid, headRefOid) ? 'current' : 'stale',
-    reviewedOid: report.reviewedOid === null ? null : shortSha(report.reviewedOid),
+    state: current ? 'current' : 'stale',
+    reviewedOid: report.reviewedSha,
     headOid,
     tandem: report.tandem,
-    id: report.id,
     file: report.file,
     at: report.at,
   }
@@ -856,6 +863,7 @@ export const deriveOpenRow = (pr: RawOpenPr, ctx: DeriveContext, stacks: Readonl
       ...mineGroupAndStage(pr, merge),
       selfReview: selfReviewOf(ctx.reports?.get(pr.number), pr.headRefOid),
       changesRequested: changesRequestedBy(pr, ctx.config),
+      p3: p3OfferFor(pr, ctx.config, defaultBranch),
     }
   }
   const group = otherGroup(pr, issues, merge, ctx.config)

@@ -1,8 +1,9 @@
 // public/sweepdrawer.ts
 // the Dependabot sweep drawer: a non-modal panel on the right for the repository's sweeps, not for one PR. It starts a sweep behind an inline confirmation, shows the queued, running, waiting, and finished card of the sweep it is on (the whole sweep-result@1: counts, one card per PR, the merge order, and the summary's path), offers the post button on a PR's card when the offers that come with the sweeps hold one for that PR's stored report, whether or not the PR has a row on the page (section 10 of DESIGN.md, Posting), and lists the earlier sweeps. It reads the sweeps from the page's feed on every draw, so a patch updates it in place. sweepview.ts says what every part reads; this file makes the elements, keeps the confirmation's state, and moves focus
-// Opened from a sweep line of the auto-review log it shows first in its body a link back to that line, the Agent drawer's link (DESIGN.md section 8, Drawer and Sweeps)
+// Opened from a sweep line of the auto-review log it shows a back button to that line left of its heading, the Agent drawer's button (drawerback.ts; DESIGN.md section 8, Drawer and Sweeps)
 import { copyText, tickTimers, timerLine } from './agentcell.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
+import { drawerBackButton } from './drawerback.ts'
 import type { Keyed, Part } from './dom.ts'
 import { focusKeySelector, mayMoveFocus, escapeTarget, outsidePressCloses, pickModel } from './drawerview.ts'
 import { formatDuration, formatSince } from './format.ts'
@@ -21,7 +22,7 @@ import type { RunRunner } from '../src/config.ts'
 
 export type SweepOpener = { key: string }
 
-// the auto-review log line a sweep drawer was opened from: the anchor its link back points at, and what following it does once the drawer is closed
+// the auto-review log line a sweep drawer was opened from: the anchor its back button points at, and what following it does once the drawer is closed
 export type SweepBack = { anchor: string, go: () => void }
 
 // what the drawer is asking about: a start waiting for its Start, a stop waiting for its Stop, or a PR's stored report waiting for its Post
@@ -39,7 +40,7 @@ export type SweepDrawerOptions = {
 }
 
 export type SweepDrawer = {
-  // sweepId picks the sweep to show (the newest by default), pr scrolls to and marks that PR's card, and ask opens the start's confirmation at once. With back (the auto-review log's sweep links), the drawer shows a link to that anchor in the log first in its body, which closes the drawer and calls go; a drawer opened any other way has none
+  // sweepId picks the sweep to show (the newest by default), pr scrolls to and marks that PR's card, and ask opens the start's confirmation at once. With back (the auto-review log's sweep links), the drawer shows a back button left of its heading, a link to that anchor in the log, which closes the drawer and calls go; a drawer opened any other way has none
   open: (opener: SweepOpener | null, show?: { sweepId?: number, pr?: number, ask?: boolean, back?: SweepBack }) => void
   close: () => void
   update: () => void
@@ -95,7 +96,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
   // a stop was accepted and the sweep has not settled yet
   let stopping: number | null = null
   let seenStatus = ''
-  // the log line this drawer was opened from, when it was: where its link back leads and what it does
+  // the log line this drawer was opened from, when it was: where its back button leads and what it does
   let back: SweepBack | null = null
   // the hit set and report hash the last refusal over the scan showed, bound to the confirmation that was refused, as in the Agent drawer: only a click on that same confirmation sends it back
   let postAllow: { confirmation: Confirm, allow: PostAllow } | null = null
@@ -108,7 +109,15 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
   const closeButton = h('button', { type: 'button', class: 'icon-button drawer-close', 'aria-label': 'Close sweep drawer', title: 'Close sweep drawer' },
     svg([['path', { d: 'M6 6l12 12' }], ['path', { d: 'M18 6L6 18' }]], { size: 14, stroke: '2.4' }))
   const body = h('div', { class: 'drawer-body' })
-  root.replaceChildren(h('div', { class: 'drawer-head' }, h('div', { class: 'drawer-titles' }, heading, subLine), closeButton), body)
+  const head = h('div', { class: 'drawer-head' }, h('div', { class: 'drawer-titles' }, heading, subLine), closeButton)
+  root.replaceChildren(head, body)
+  // the back button left of the heading, the Agent drawer's, shown only while the drawer was opened from a sweep line of the log: it closes the drawer and shows the log there
+  const backButton = drawerBackButton(head, () => {
+    const target = back
+    if (target === null) return
+    close()
+    target.go()
+  })
 
   const byKey = (key: string): HTMLElement | null => root.querySelector<HTMLElement>(focusKeySelector(key))
 
@@ -399,23 +408,6 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     return button
   }
 
-  // the link back to the log's line this drawer was opened from, the Agent drawer's link: a real link to the line's anchor, which closes the drawer and shows the log there
-  const backPart = (anchor: string): Part => ({
-    key: 'back-to-log',
-    sig: anchor,
-    build: () => {
-      const link = h('a', { class: 'button button-small', href: `#${anchor}`, 'data-focus-key': 'back-to-log' }, 'Back to the auto-review log')
-      link.addEventListener('click', (event) => {
-        event.preventDefault()
-        const target = back
-        if (target === null) return
-        close()
-        target.go()
-      })
-      return h('div', {}, link)
-    },
-  })
-
   const inFlight = (sweep: SweepView | null): boolean => sweep?.status === 'running' || sweep?.status === 'queued'
 
   const startPart = (view: SweepsView, latest: SweepView | null): Part => ({
@@ -504,6 +496,11 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
           build: () => h('p', { class: 'drawer-run-note' }, h('span', { class: 'drawer-label' }, `${note.label}: `), note.note),
         })
       }
+      model.keyWarnings.forEach((warning, index) => parts.push({
+        key: `key-warning-${index}`,
+        sig: warning,
+        build: () => h('p', { class: 'drawer-notice', 'data-key-warning': '' }, h('span', { class: 'drawer-label' }, 'Key warning: '), warning),
+      }))
       parts.push({
         key: 'actions',
         sig: JSON.stringify([confirm?.type === 'stop' ? 'confirm' : settling ? 'settling' : 'button', sweep.id]),
@@ -631,6 +628,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
           h('span', { class: 'drawer-meta' }, ` · ${model.runnerLabel}`),
           model.cost === null ? null : h('span', { class: 'drawer-meta' }, ` · ${model.cost}`)),
         model.note === null ? null : h('p', { class: 'drawer-note' }, model.note),
+        model.keyWarnings.map((warning) => h('p', { class: 'drawer-notice', 'data-key-warning': '' }, h('span', { class: 'drawer-label' }, 'Key warning: '), warning)),
         model.empty ? h('p', { class: 'muted', role: 'status' }, 'Nothing to sweep: no open Dependabot PRs were found, so nothing was reviewed or posted.') : null,
         model.counts === null ? null : h('dl', { class: 'sweep-counts' },
           model.counts.map((count) => h('div', { class: 'sweep-count', 'data-count': count.key },
@@ -686,9 +684,10 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     const focusedKey = active instanceof HTMLElement && root.contains(active) ? active.dataset.focusKey ?? 'heading' : null
     const scroll = body.scrollTop
     setText(subLine, view.start.repo)
+    // after focus is noted, so focus on a back button that goes moves to the heading, as for any part that goes
+    backButton.show(back?.anchor ?? null)
 
     const items: (Part | Keyed)[] = []
-    if (back !== null) items.push(backPart(back.anchor))
     items.push(startPart(view, view.items[0] ?? null))
     if (current !== null) {
       for (const card of sweepCards(current)) {
@@ -782,6 +781,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     if (!isOpen) return
     isOpen = false
     back = null
+    backButton.show(null)
     confirm = null
     postAllow = null
     busy = false

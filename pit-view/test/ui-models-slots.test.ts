@@ -19,7 +19,7 @@ const ids = (): (() => string) => {
 const control = (field: string) => slotControls.find((candidate) => candidate.field === field) as (typeof slotControls)[number]
 const unavailable = { available: false, reason: 'the Hermes profile\'s .env, ~/.hermes/profiles/pitview/.env, does not set the OpenRouter credential' }
 const available = { available: true, reason: null }
-const primaryNote = 'What a review, re-review, or self-review uses, on one runner or as the primary of a review in tandem, which runs it on Claude only. A tandem\'s secondary runs on the tandem launcher\'s default, not on the secondary below.'
+const primaryNote = 'What a review, re-review, or self-review uses, on one runner, or as the two reviewers of a review in tandem you start, the primary as the first and the secondary below as the second, on any runner.'
 
 test('while Hermes is unavailable a slot cannot be set to a Hermes model: each is offered disabled and marked, except one the slot already holds, which stays chosen so a save keeps it', () => {
   const form = toModelsForm(undefined, ids())
@@ -101,13 +101,13 @@ test('beside the review primary and the stack slot is what a start would use now
       review: { text: 'Haiku (Claude Code), the fallback in the agent settings', source: 'fallback', notice: 'The review slot names ghost, which is not in the model registry, so a start does not use it.' },
       stack: { text: 'Opus (Claude Code), from the stack review slot', source: 'slot', notice: null },
       sweep: { text: 'gpt-6.1-sol (Codex), from the Dependabot sweep slot', source: 'slot', notice: null },
-      tandem: { text: 'Primary: Haiku (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), the tandem launcher\'s default', source: 'fallback', notice: 'The review slot names ghost, which is not in the model registry, so a start does not use it.' },
+      tandem: { text: 'Primary: Haiku (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot', source: 'fallback', notice: 'The review slot names ghost, which is not in the model registry, so a start does not use it.' },
     },
   } as unknown as ModelsRead
   assert.deepEqual(slotNotes(control('models.slots.review.0'), view), {
     note: primaryNote,
     uses: 'A start uses: Haiku (Claude Code), the fallback in the agent settings',
-    tandem: 'A tandem start uses: Primary: Haiku (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), the tandem launcher\'s default',
+    tandem: 'A tandem start uses: Primary: Haiku (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot',
     notice: 'The review slot names ghost, which is not in the model registry, so a start does not use it.',
   })
   assert.deepEqual(slotNotes(control('models.slots.stack'), view), { note: 'What a stack review uses.', uses: 'A start uses: Opus (Claude Code), from the stack review slot', tandem: null, notice: null })
@@ -123,14 +123,15 @@ test('the fallbacks in the agent settings are shown, labeled as fallbacks, as th
 
 test('the page draws the Hermes line, the fallbacks, and each slot\'s notes, and the hint says which starts read which slot', async () => {
   const html = await publicFile('settings.html')
-  const card = html.slice(html.indexOf('<section id="models"'), html.indexOf('</section>', html.indexOf('<section id="models"')))
+  const card = html.slice(html.indexOf('<section id="pane-models"'), html.indexOf('<section id="pane-auto-review"'))
   assert.match(card, /<p id="models-hermes" class="hint warn-text" hidden><\/p>/)
-  assert.match(card, /<legend class="group-title">Fallbacks<\/legend>/)
-  assert.match(card, /<ul id="models-agent-fallbacks" class="hint mono"><\/ul>/)
+  assert.match(card, /<span class="field-label">Fallbacks <span class="readonly-tag">read-only<\/span><\/span>/)
+  assert.match(card, /<ul id="models-agent-fallbacks" class="status-box mono"><\/ul>/)
+  // the pane's lede says a start's pick wins, and the hint which starts read which slot
+  assert.match(card, /<p class="pane-lede">Which model each kind of run uses\. A pick on a start's confirmation overrides it for that run\.<\/p>/)
   const hint = html.slice(html.indexOf('id="models-hint"'), html.indexOf('</p>', html.indexOf('id="models-hint"'))).replace(/<[^>]+>/g, '')
-  assert.match(hint, /A review, re-review, or self-review, single-runner or in tandem, takes the review pair's primary; a stack review takes the stack slot, and a sweep you start the sweep slot\./)
-  assert.match(hint, /A pick on the confirmation overrides it for that run/)
-  assert.match(hint, /an unset or unusable slot leaves it on the fallbacks below/)
+  assert.match(hint, /A review, re-review, or self-review takes the review pair's primary, or in tandem both, with the consolidator slot merging; a stack review takes the stack slot, and a sweep you start the sweep slot\./)
+  assert.match(hint, /An unset or unusable slot leaves a start on the fallbacks, under How a model is chosen/)
   const source = await publicFile('settings.ts')
   assert.match(source, /choices: slotChoices\(form\.models, slotOf\(form\.models, control\), control\.defaultId, modelsView\?\.hermes \?\? null, unsetLabel\(form\.models, control\)\)/)
   assert.match(source, /extra: slotNoteElements\(slotNotes\(control, modelsView\)\)/)
@@ -175,9 +176,9 @@ test('the page draws the As read line from the form, and draws it again after ev
   assert.match(source, /page\.form\.models = editRow\(before, rowId, field, value\)[\s\S]{0,900}refreshAsRead\(\)/)
 })
 
-test('the Models card says beside the registry what a Built-in row is', async () => {
+test('the Models pane says beside the registry what a Built-in row is', async () => {
   const html = await publicFile('settings.html')
-  const card = html.slice(html.indexOf('<section id="models"'), html.indexOf('</section>', html.indexOf('<section id="models"')))
+  const card = html.slice(html.indexOf('<section id="pane-models"'), html.indexOf('<section id="pane-auto-review"'))
   const note = /<p id="models-builtin-note" class="hint">([^<]+)<\/p>/.exec(card)?.[1] ?? ''
   assert.equal(note, 'Built-in: ships with Pit View and cannot be edited or removed, because the pinned fallback and the slot defaults depend on it; a custom row may restate it exactly.')
   assert.ok(card.indexOf('id="models-builtin-note"') < card.indexOf('id="models-registry"'))
@@ -186,7 +187,7 @@ test('the Models card says beside the registry what a Built-in row is', async ()
 test('the review primary\'s notes put what a tandem start would use on a line of its own, between what a start would use and the amber notice', () => {
   const fake = installFakeBrowser((async () => new Response('{}')) as typeof fetch)
   try {
-    const notes = { note: 'What it reads.', uses: 'A start uses: Opus (Claude Code), from the review slot', tandem: 'A tandem start uses: Primary: Opus (Claude Code), from the review slot · Secondary: gpt-6.1-terra (Codex), the tandem launcher\'s default', notice: 'Why not.' }
+    const notes = { note: 'What it reads.', uses: 'A start uses: Opus (Claude Code), from the review slot', tandem: 'A tandem start uses: Primary: Opus (Claude Code), from the review slot · Secondary: gpt-6.1-terra (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot', notice: 'Why not.' }
     const lines = slotNoteElements(notes) as unknown as FakeElement[]
     assert.deepEqual(lines.map((line) => [line.className, line.textContent]), [
       ['hint', 'What it reads.'], ['hint mono', notes.uses], ['hint mono', notes.tandem], ['hint warn-text', 'Why not.'],

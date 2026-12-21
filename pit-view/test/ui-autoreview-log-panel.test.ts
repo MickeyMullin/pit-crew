@@ -371,22 +371,26 @@ test('DESIGN.md, the README, and the Settings line name the default days the ser
   assert.ok(readme.includes('names the model that ran the review, as in "sonnet (Claude Code)"'))
   assert.ok(readme.includes('the pair only when the record holds both'))
   assert.ok(readme.includes('A queued or skipped line, a drop, and every line of a sweep name none.'))
-  assert.ok(readme.includes('"Back to the auto-review log" link'))
-  // the link back from a run's drawer is stated where the drawer is described, where the log is, and in the list of what a browser must still check
+  assert.ok(readme.includes('named "Back to the auto-review log"'))
+  // the back button of a run's drawer is stated where the drawer is described, where the log is, and in the list of what a browser must still check
   assert.ok(design.includes('- **Opened from the auto-review log** (section 10, In the UI, The log)'))
   assert.ok(design.includes('an id made from its entry\'s id, `auto-log-entry-<id>`'))
-  assert.ok(design.includes('the Agent drawer\'s and the sweep drawer\'s "Back to the auto-review log" link is reachable by Tab'))
-  // the sweep drawer's link back is stated where the sweep drawer is described, where the Agent drawer's is, and in the README
-  assert.ok(design.includes('The sweep drawer that a sweep line opens has the same link, first in its body'))
-  assert.ok(design.includes('Opened from a sweep line in the auto-review log (section 8, Drawer, Opened from the auto-review log), it shows first in its body, before the Start section, a link'))
+  assert.ok(design.includes('the Agent drawer\'s and the sweep drawer\'s back button sits left of the heading at the close button\'s size'))
+  assert.ok(design.includes('is announced as a link named "Back to the auto-review log"'))
+  assert.ok(design.includes('A drawer opened this way shows a back button in its head, left of the heading: a `<` glyph at the close button\'s size'))
+  // the sweep drawer's back button is stated where the sweep drawer is described, where the Agent drawer's is, and in the README
+  assert.ok(design.includes('The sweep drawer that a sweep line opens has the same back button, left of its heading'))
+  assert.ok(design.includes('Opened from a sweep line in the auto-review log (section 8, Drawer, Opened from the auto-review log), it shows a back button in its head, left of the heading'))
+  assert.ok(!design.includes('first in its body'))
   assert.ok(!design.includes('Only the Agent drawer has the link'))
-  assert.ok(readme.includes('An Agent drawer or a sweep drawer opened from the log has a "Back to the auto-review log" link'))
-  assert.ok(design.includes('names the pair only when the record holds both roles'))
-  assert.ok(design.includes('the test of the pair sets its record up by hand'))
+  assert.ok(readme.includes('An Agent drawer or a sweep drawer opened from the log has a back button, a `<` left of its heading'))
+  // a review in tandem's record holds every part, so its log line names each
+  assert.ok(design.includes('A review in tandem\'s record holds every part (section 8, Recording the models), so its line names each by its part'))
+  assert.ok(!design.includes('The scheduler starts no tandem run today'))
   assert.ok(readme.includes(`keeps ${autoReviewLogDays} days by default`))
   assert.ok(readme.includes('`autoReviewLogDays` (a whole number from 1 to 365)'))
   const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8')
-  for (const name of ['auto-log-filters', 'auto-log-filter', 'auto-log-body', 'auto-log-list', 'auto-log-line', 'auto-log-meta', 'auto-log-when', 'auto-log-title', 'auto-log-details', 'auto-log-muted']) {
+  for (const name of ['drawer-back', 'auto-log-filters', 'auto-log-filter', 'auto-log-body', 'auto-log-list', 'auto-log-line', 'auto-log-meta', 'auto-log-when', 'auto-log-title', 'auto-log-details', 'auto-log-muted']) {
     assert.match(css, new RegExp(`\\.${name}[ ,{]`), `.${name} has a rule`)
   }
 })

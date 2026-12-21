@@ -1,6 +1,7 @@
 // src/github.ts
 import { spawn } from 'node:child_process'
 import type { PostForm } from './launcher.ts'
+import { p3Fields, p3Scan } from './p3.ts'
 
 // raw GraphQL shapes, exactly as gh prints them; derive.ts and cache.ts read these
 
@@ -11,7 +12,8 @@ export type RawActor = {
 }
 
 // a login is enough where only identity matters (reviews, events)
-export type RawLogin = { login: string }
+// __typename is asked only of a submitted review's and a plain comment's author, where a Bot's post must not count as a person's review (src/p3.ts)
+export type RawLogin = { login: string, __typename?: string }
 
 export type RawPageInfo = { hasNextPage: boolean, endCursor: string | null }
 
@@ -33,7 +35,13 @@ export type RawReview = {
   // null only for a review still pending
   submittedAt: string | null
   commit: { oid: string } | null
+  // only a review in submittedReviews has this: the P3 findings its body names (src/p3.ts), the body itself dropped as a comment's is (readComments), and null for a review whose body is empty. A review from latestReviews or latestOpinionatedReviews, and a row cached before version 29, lack it, which reads as unread
+  p3s?: string[] | null
+  // how many distinct P3 findings the body named, present only when that is more than the p3s kept (src/p3.ts, maxP3s)
+  p3Total?: number
 }
+// a submitted review as GitHub sends it, its body whole (a fixture may leave it out); the body is read for its P3 findings and dropped before the PR goes anywhere (readComments)
+export type RawSentReview = RawReview & { body?: string }
 
 export type RawCheckConclusion =
   | 'ACTION_REQUIRED' | 'CANCELLED' | 'FAILURE' | 'NEUTRAL' | 'SKIPPED'
@@ -106,8 +114,8 @@ export type RawTimelineReview = {
 export type RawTimelineComment = { __typename: 'IssueComment', databaseId?: number | null, author: RawLogin | null, createdAt: string }
 // a plain comment on the PR as GitHub sends it, its body whole; the body is read for its Reviewed commit line and dropped before the PR goes anywhere (readComments)
 export type RawSentComment = { databaseId: number | null, author: RawLogin | null, createdAt: string, url: string, body: string }
-// a plain comment as it is kept: the body is gone, and reviewedCommit is the SHA its first Reviewed commit line carries, null when it has none
-export type RawComment = Omit<RawSentComment, 'body'> & { reviewedCommit: string | null }
+// a plain comment as it is kept: the body is gone, reviewedCommit is the SHA its first Reviewed commit line carries, null when it has none, and p3s the P3 findings it names (src/p3.ts), absent when it names none
+export type RawComment = Omit<RawSentComment, 'body'> & { reviewedCommit: string | null, p3s?: string[], p3Total?: number }
 export type RawTimelineReviewRequested = {
   __typename: 'ReviewRequestedEvent'
   actor: RawLogin | null
@@ -183,8 +191,8 @@ export type RawOpenPr = {
   comments?: { totalCount: number, nodes: RawComment[] }
 }
 
-// an open row as GitHub sends it, its comments still carrying their bodies
-export type SentOpenPr = Omit<RawOpenPr, 'comments'> & { comments?: { totalCount: number, nodes: RawSentComment[] } }
+// an open row as GitHub sends it, its comments and submitted reviews still carrying their bodies
+export type SentOpenPr = Omit<RawOpenPr, 'comments' | 'submittedReviews'> & { comments?: { totalCount: number, nodes: RawSentComment[] }, submittedReviews?: { totalCount: number, nodes: RawSentReview[] } }
 
 export type RawRateLimit = { cost: number, remaining: number, resetAt: string }
 
@@ -385,7 +393,7 @@ userContentEdits(first: 1) { nodes { createdAt editor { login } } }
 reviewRequests(first: 50) { nodes { requestedReviewer { ${reviewerFields} } } }
 latestReviews(first: 50) { nodes { databaseId author { login } state submittedAt commit { oid } } }
 latestOpinionatedReviews(first: 50) { nodes { databaseId author { login } state submittedAt commit { oid } } }
-submittedReviews: reviews(last: ${reviewsPageSize}, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) { totalCount nodes { databaseId author { login } state submittedAt commit { oid } } }
+submittedReviews: reviews(last: ${reviewsPageSize}, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) { totalCount nodes { databaseId author { __typename login } state submittedAt commit { oid } body } }
 headCommit: commits(last: 1) {
   nodes {
     commit {
@@ -405,7 +413,7 @@ headCommit: commits(last: 1) {
 }
 recentCommits: commits(last: 30) { totalCount nodes { commit { oid committedDate } } }
 ${issueRefFields}
-comments(last: ${commentsPageSize}) { totalCount nodes { databaseId author { login } createdAt url body } }
+comments(last: ${commentsPageSize}) { totalCount nodes { databaseId author { __typename login } createdAt url body } }
 timelineItems(last: 5, itemTypes: [PULL_REQUEST_COMMIT, PULL_REQUEST_REVIEW, ISSUE_COMMENT, REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, RENAMED_TITLE_EVENT, HEAD_REF_FORCE_PUSHED_EVENT]) {
   nodes {
     __typename
@@ -487,6 +495,36 @@ const classify = (stderr: string): GhErrorKind => {
 
 const firstLine = (text: string): string => text.trim().split('\n')[0] ?? ''
 
+// uncertain-outcome indicators: a lost connection, a timeout, transport truncation/reset, or any HTTP 5xx; these always take precedence over refusal words, since a post that hit them may have landed
+const uncertainOutcome = /error connecting|dial tcp|no such host|timeout|timed out|deadline exceeded|context canceled|connection (refused|reset)|broken pipe|unexpected eof|\beof\b|closed network connection|network is unreachable|TLS handshake|HTTP 5\d\d/i
+
+// whether gh's error says GitHub answered and refused, so nothing landed: an authentication or rate-limit failure, an HTTP 4xx, or a GraphQL error, never a network failure or any uncertain-outcome indicator (a lost connection, a timeout, or any HTTP 5xx, which take precedence). kind is the error's own kind, which classify gave it from the same text unless the caller knew better
+export const refusedByGitHubText = (kind: GhErrorKind, stderr: string): boolean =>
+  kind !== 'network' && !uncertainOutcome.test(stderr) && (kind === 'auth' || kind === 'rateLimit' || /HTTP 4\d\d|GraphQL:/.test(stderr))
+
+// the same reading of an error a worker recorded in words, such as a review's own failed post, which has no kind of its own: the text is classified as gh's stderr is
+export const refusedByGitHubWords = (text: string): boolean => refusedByGitHubText(classify(text), text)
+
+// stops waiting for a promise after ms: rejects with the error timedOut makes and aborts the signal the work was given. The first outcome settles the result; whatever the work does afterward is dropped, and a rejection after the deadline is swallowed so it is never unhandled. The gh steps of a post use it, and so do the post's local file steps (src/actions.ts)
+export const withinDeadline = <T>(ms: number, timedOut: () => Error, start: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+  const controller = new AbortController()
+  const work = start(controller.signal)
+  work.catch(() => {})
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      controller.abort()
+      reject(timedOut())
+    }, ms)
+    work.then((value) => {
+      clearTimeout(timer)
+      resolve(value)
+    }, (error: unknown) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+  })
+}
+
 export type Gh = {
   // runs gh with the cached token, refreshing it once on a 401
   run: (args: string[]) => Promise<string>
@@ -509,25 +547,9 @@ export const createGh = (runner: Runner): Gh => {
     }
   }
 
-  // stops waiting for a promise after ms: rejects with GhTimeoutError and aborts the signal the work was given. The first outcome settles the result; whatever the work does afterward is dropped, and a rejection after the deadline is swallowed so it is never unhandled
-  const within = <T>(ms: number, phase: 'read' | 'write', what: string, start: (signal: AbortSignal) => Promise<T>): Promise<T> => {
-    const controller = new AbortController()
-    const work = start(controller.signal)
-    work.catch(() => {})
-    return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        controller.abort()
-        reject(new GhTimeoutError(phase, `${what} did not answer within ${Math.round(ms / 1000)} seconds`))
-      }, ms)
-      work.then((value) => {
-        clearTimeout(timer)
-        resolve(value)
-      }, (error: unknown) => {
-        clearTimeout(timer)
-        reject(error)
-      })
-    })
-  }
+  // a gh step under its deadline: a GhTimeoutError of its phase when it passes
+  const within = <T>(ms: number, phase: 'read' | 'write', what: string, start: (signal: AbortSignal) => Promise<T>): Promise<T> =>
+    withinDeadline(ms, () => new GhTimeoutError(phase, `${what} did not answer within ${Math.round(ms / 1000)} seconds`), start)
 
   // one gh call under a deadline, or none
   const bounded = (args: string[], options: RunOptions, limit: { ms: number, phase: 'read' | 'write' } | undefined): Promise<RunResult> =>
@@ -710,16 +732,26 @@ export const commentReviewedCommit = (body: string): string | null => {
   return null
 }
 
-// a PR as GitHub sent it, with each comment's body read for its commit and then dropped, so no comment body reaches the cache, its snapshots, or anything else; a PR without the field, as a fixture or an older answer has it, is left without it
+// a PR as GitHub sent it, with each comment's body read for its commit and its P3 findings, and each submitted review's for its P3 findings, then dropped, so no comment or review body reaches the cache, its snapshots, or anything else; a PR without either field, as a fixture or an older answer has it, is left without it
 export const readComments = (pr: SentOpenPr): RawOpenPr => {
-  const { comments, ...rest } = pr
-  if (comments === undefined) return rest
+  const { comments, submittedReviews, ...rest } = pr
   return {
     ...rest,
-    comments: {
-      totalCount: comments.totalCount,
-      nodes: comments.nodes.map(({ body, ...comment }) => ({ ...comment, reviewedCommit: commentReviewedCommit(body) })),
-    },
+    ...(submittedReviews === undefined ? {} : {
+      submittedReviews: {
+        totalCount: submittedReviews.totalCount,
+        nodes: submittedReviews.nodes.map(({ body, ...review }) => body === undefined ? review : body.trim() === '' ? { ...review, p3s: null } : { ...review, ...p3Fields(p3Scan(body)) }),
+      },
+    }),
+    ...(comments === undefined ? {} : {
+      comments: {
+        totalCount: comments.totalCount,
+        nodes: comments.nodes.map(({ body, ...comment }) => {
+          const scan = p3Scan(body)
+          return { ...comment, reviewedCommit: commentReviewedCommit(body), ...(scan.total === 0 ? {} : p3Fields(scan)) }
+        }),
+      },
+    }),
   }
 }
 

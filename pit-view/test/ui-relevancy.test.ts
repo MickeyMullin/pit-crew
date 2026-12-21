@@ -31,7 +31,7 @@ const pr104 = async (sha = relevancyHead): Promise<RawOpenPr> => {
 }
 
 const run = (result: Record<string, unknown>, patch: Partial<Run> = {}): Run => ({
-  extraInstructions: null, models: null, jumped: false,
+  extraInstructions: null, models: null, sessionStart: null, jumped: false, postForm: null, postHead: null, markCleared: null,
   id: 12, repo: scenario.repo, number: 104, command: 'relevancy-pr', args: ['104'], label: 'Relevancy check', runner: 'claude',
   cwd: '~/dev/orbit', dir: '~/.local/state/pit-view/runs/12', sessionId: 'sess-12', pid: 4012, pidStartedAt: 'start-4012',
   startedAt: '2026-11-20T14:00:00Z', lastStepAt: null, step: null, stepState: null, steps: null, finishedAt: '2026-11-20T14:03:00Z',
@@ -191,7 +191,7 @@ test('drawer.ts draws the block from the model and wires its controls to the rea
   assert.match(copy, /await copyText\(text\)/)
   // the Fix session button asks the Fix confirmation with the prompt the block shows, and only its own Start sends anything
   assert.match(source, /askStart\('fix', \{ runId: cell\.runId, text: relevancy\.prompt\.text \}\)/)
-  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\)\)/)
+  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && option\.resumable !== undefined, second\)/)
   // Close PR's box holds the comment, and what it holds is what is sent
   assert.match(source, /h\('textarea', \{ id: 'drawer-close-comment', name: 'drawer-close-comment'/)
   assert.match(source, /confirm = \{ \.\.\.confirm, comment: input\.value \}/)

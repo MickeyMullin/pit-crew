@@ -1,0 +1,3219 @@
+{
+  "none GET /api/view": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "version": 0,
+      "repo": "octo-example/orbit",
+      "viewer": {
+        "login": "vera-quill",
+        "alias": "You",
+        "initials": "VQ",
+        "color": null,
+        "avatarUrl": "https://github.com/vera-quill.png"
+      },
+      "sync": {
+        "refreshSeconds": 300,
+        "lastSuccessAt": null,
+        "ui": {
+          "activeClients": 0,
+          "nextCycleAt": null
+        },
+        "cycle": null,
+        "sections": {
+          "open": {
+            "state": "loading",
+            "fetchedAt": null,
+            "error": null
+          },
+          "closed": {
+            "state": "loading",
+            "fetchedAt": null,
+            "error": null
+          }
+        }
+      },
+      "now": "2026-10-26T14:05:38Z",
+      "autoReview": null,
+      "tiles": {
+        "yourMove": 0,
+        "mineChangesRequested": 0,
+        "mineChangesRequestedDetail": null,
+        "mineReadyToMerge": 0,
+        "waitingOnAuthor": 0,
+        "closedToday": 0,
+        "closedPrevious": {
+          "count": 0,
+          "merged": 0,
+          "closed": 0,
+          "label": "Fri–Sun*"
+        }
+      },
+      "counts": {
+        "mine": {
+          "open": 0,
+          "drafts": 0
+        },
+        "others": {
+          "open": 0,
+          "drafts": 0
+        }
+      },
+      "mine": {
+        "groups": [
+          {
+            "key": "changesRequested",
+            "label": "Changes requested",
+            "sub": "your move",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "readyToMerge",
+            "label": "Ready to merge",
+            "sub": "approved and mergeable",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "awaitingReview",
+            "label": "Waiting for user action",
+            "sub": "not mergeable yet, or waiting on reviewers or checks",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "drafts",
+            "label": "Drafts",
+            "sub": "not ready for review",
+            "collapsible": true,
+            "rows": []
+          }
+        ]
+      },
+      "others": {
+        "groups": [
+          {
+            "key": "yourMove",
+            "label": "Your move",
+            "sub": "requested of you or pushed since your review",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "readyToMerge",
+            "label": "Ready to merge",
+            "sub": "only the author can act",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "waitingOnAuthor",
+            "label": "Waiting on author",
+            "sub": "conflicts, changes requested, no push since your review, or not requested of you",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "bots",
+            "label": "Bots",
+            "sub": "dependency updates",
+            "collapsible": true,
+            "rows": []
+          },
+          {
+            "key": "drafts",
+            "label": "Drafts",
+            "sub": "not ready for review",
+            "collapsible": true,
+            "rows": []
+          }
+        ]
+      },
+      "closed": {
+        "today": {
+          "label": "Today",
+          "isMondayRule": false,
+          "from": "2026-10-26T04:00:00Z",
+          "to": "2026-10-26T14:05:38Z",
+          "fromDay": "2026-10-26",
+          "toDay": "2026-10-26",
+          "rows": []
+        },
+        "yesterday": {
+          "label": "Yesterday*",
+          "isMondayRule": true,
+          "from": "2026-10-23T04:00:00Z",
+          "to": "2026-10-26T04:00:00Z",
+          "fromDay": "2026-10-23",
+          "toDay": "2026-10-25",
+          "rows": []
+        },
+        "limited": false
+      },
+      "sweeps": {
+        "start": {
+          "heading": "Sweep the open Dependabot PRs in octo-example/orbit?",
+          "repo": "octo-example/orbit",
+          "viewer": "vera-quill",
+          "command": "review-dependabot-sweep octo-example/orbit --parallel 1",
+          "serial": "It reviews one PR at a time (--parallel 1), then writes one summary with a merge order.",
+          "posts": "Its reviewers post on GitHub as @vera-quill: each may approve a clean bump, request changes, or comment, one post per PR. It never merges or pushes.",
+          "runners": [
+            "claude",
+            "codex"
+          ],
+          "models": {
+            "claude": "Sonnet",
+            "codex": "Codex default"
+          },
+          "runner": "claude",
+          "choice": {
+            "slot": "sweep",
+            "runner": "claude",
+            "byRunner": {
+              "claude": {
+                "text": "Sonnet (Claude Code), the fallback in the agent settings",
+                "source": "fallback",
+                "args": [
+                  "octo-example/orbit",
+                  "--parallel",
+                  "1"
+                ],
+                "posts": {
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
+                }
+              },
+              "codex": {
+                "text": "Codex default (Codex), a per-run override",
+                "source": "override",
+                "args": [
+                  "octo-example/orbit",
+                  "--parallel",
+                  "1"
+                ],
+                "posts": {
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
+                }
+              },
+              "agy": {
+                "text": null,
+                "source": null,
+                "args": [
+                  "octo-example/orbit",
+                  "--parallel",
+                  "1"
+                ],
+                "posts": {
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
+                }
+              }
+            },
+            "notice": null,
+            "picks": [
+              {
+                "id": "sonnet",
+                "runner": "claude",
+                "label": "sonnet (Claude Code, sonnet)",
+                "text": "Sonnet (Claude Code), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "opus",
+                "runner": "claude",
+                "label": "opus (Claude Code, opus)",
+                "text": "Opus (Claude Code), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "gpt-6.1-terra",
+                "runner": "codex",
+                "label": "gpt-6.1-terra (Codex, gpt-6.1-terra)",
+                "text": "gpt-6.1-terra (Codex), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "gpt-6.1-sol",
+                "runner": "codex",
+                "label": "gpt-6.1-sol (Codex, gpt-6.1-sol)",
+                "text": "gpt-6.1-sol (Codex), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "deepseek-flash",
+                "runner": "hermes",
+                "label": "deepseek-flash (Hermes, ~deepseek/deepseek-flash-latest)",
+                "text": "deepseek-flash (Hermes), a per-run override",
+                "source": "override",
+                "disabled": "Hermes is unavailable"
+              },
+              {
+                "id": "kimi-code",
+                "runner": "hermes",
+                "label": "kimi-code (Hermes, moonshotai/kimi-k2.7-code)",
+                "text": "kimi-code (Hermes), a per-run override",
+                "source": "override",
+                "disabled": "Hermes is unavailable"
+              },
+              {
+                "id": "qwen-coder-flash",
+                "runner": "hermes",
+                "label": "qwen-coder-flash (Hermes, qwen/qwen3-coder-flash)",
+                "text": "qwen-coder-flash (Hermes), a per-run override",
+                "source": "override",
+                "disabled": "Hermes is unavailable"
+              },
+              {
+                "id": "gemini-4-neon-medium",
+                "runner": "agy",
+                "label": "gemini-4-neon-medium (Antigravity, gemini-4-neon-medium)",
+                "text": "gemini-4-neon-medium (Antigravity), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "gemini-4-carbon-medium",
+                "runner": "agy",
+                "label": "gemini-4-carbon-medium (Antigravity, gemini-4-carbon-medium)",
+                "text": "gemini-4-carbon-medium (Antigravity), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "gemini-4-hydrogen-medium",
+                "runner": "agy",
+                "label": "gemini-4-hydrogen-medium (Antigravity, gemini-4-hydrogen-medium)",
+                "text": "gemini-4-hydrogen-medium (Antigravity), a per-run override",
+                "source": "override",
+                "disabled": null
+              }
+            ]
+          },
+          "unavailable": "set cloneDir in the config to your local clone of octo-example/orbit before starting a sweep",
+          "button": "Run sweep",
+          "name": "Run a Dependabot sweep of octo-example/orbit"
+        },
+        "items": [],
+        "offers": []
+      },
+      "workflows": {
+        "repo": "octo-example/orbit",
+        "freshness": {
+          "state": "loading",
+          "fetchedAt": null,
+          "error": null
+        },
+        "rows": [
+          {
+            "name": "Deploy Main to Dev",
+            "url": null,
+            "state": "loading",
+            "note": "Not read from GitHub yet.",
+            "latest": null,
+            "lastSuccess": null,
+            "successNote": null
+          },
+          {
+            "name": "Apply Azure Infrastructure",
+            "url": null,
+            "state": "loading",
+            "note": "Not read from GitHub yet.",
+            "latest": null,
+            "lastSuccess": null,
+            "successNote": null
+          },
+          {
+            "name": "Deploy Version to QA",
+            "url": null,
+            "state": "loading",
+            "note": "Not read from GitHub yet.",
+            "latest": null,
+            "lastSuccess": null,
+            "successNote": null
+          },
+          {
+            "name": "Promote Tested QA Digests to Production",
+            "url": null,
+            "state": "loading",
+            "note": "Not read from GitHub yet.",
+            "latest": null,
+            "lastSuccess": null,
+            "successNote": null
+          }
+        ]
+      }
+    }
+  },
+  "none GET /api/events?client=abc": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-cache, no-store, no-transform",
+      "content-type": "text/event-stream; charset=utf-8",
+      "x-accel-buffering": "no"
+    },
+    "body": ""
+  },
+  "none POST /api/clients/abc": {
+    "status": 415,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "send the body as application/json"
+    }
+  },
+  "none POST /api/refresh": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "started": true,
+      "cycle": 2
+    }
+  },
+  "none POST /api/prs/new": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "repo": "octo-example/orbit",
+      "outcome": "failed",
+      "found": [],
+      "mine": [],
+      "others": [],
+      "joined": false,
+      "error": "gh api graphql failed: fixture runner has no answer for: gh api graphql",
+      "errorKind": "command"
+    }
+  },
+  "none POST /api/prs/101/refresh": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "number": 101,
+      "outcome": "open",
+      "joined": false,
+      "error": null,
+      "errorKind": null
+    }
+  },
+  "none POST /api/prs/101/actions": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "missing Origin header; use the Pit View page"
+    }
+  },
+  "none POST /api/prs/101/runs": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "missing or wrong Pit View token; reload the page"
+    }
+  },
+  "none GET /api/prs/101/runs": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": []
+  },
+  "none GET /api/prs/101/reports": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": []
+  },
+  "none GET /api/prs/101/last": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "last": {
+        "headRef": "fix/webhook-retry",
+        "baseRef": "main",
+        "headSha": "e37eacd2ed3b5053796e287306e816198192777d",
+        "asOf": "2026-10-26T14:05:38Z",
+        "reviewers": [
+          {
+            "login": "sam-tran",
+            "alias": "sam-tran",
+            "initials": "ST",
+            "color": null,
+            "avatarUrl": "https://github.com/sam-tran.png",
+            "state": "commented"
+          },
+          {
+            "login": "alex-mendez",
+            "alias": "alex-mendez",
+            "initials": "AM",
+            "color": null,
+            "avatarUrl": "https://github.com/alex-mendez.png",
+            "state": "changes"
+          }
+        ],
+        "ci": "green",
+        "merge": {
+          "state": "blocked",
+          "label": "Blocked"
+        }
+      }
+    }
+  },
+  "none GET /api/closed?from=2026-10-26&to=2026-10-27": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "repo": "octo-example/orbit",
+      "range": {
+        "label": "Dates",
+        "isMondayRule": false,
+        "from": "2026-10-26T04:00:00Z",
+        "to": "2026-10-26T14:05:38Z",
+        "fromDay": "2026-10-26",
+        "toDay": "2026-10-27",
+        "rows": [
+          {
+            "number": 100,
+            "url": "https://github.com/octo-example/orbit/pull/100",
+            "title": "fix(sync): raise the upstream timeout",
+            "author": {
+              "login": "vera-quill",
+              "alias": "You",
+              "initials": "VQ",
+              "color": null,
+              "avatarUrl": "https://avatars.githubusercontent.com/u/9000101?v=4"
+            },
+            "outcome": "merged",
+            "closedBy": {
+              "alias": "You",
+              "login": "vera-quill",
+              "text": "merged by you"
+            },
+            "closedAt": "2026-10-26T13:10:00Z",
+            "headRef": "fix/orb-266-timeout",
+            "tickets": [
+              {
+                "system": "Jira",
+                "label": "ORB-266"
+              }
+            ]
+          },
+          {
+            "number": 93,
+            "url": "https://github.com/octo-example/orbit/pull/93",
+            "title": "Try a different retry library",
+            "author": {
+              "login": "lee-park",
+              "alias": "lee-park",
+              "initials": "LP",
+              "color": null,
+              "avatarUrl": "https://avatars.githubusercontent.com/u/9000105?v=4"
+            },
+            "outcome": "closed",
+            "closedBy": {
+              "alias": "lee-park",
+              "login": "lee-park",
+              "text": "closed by lee-park"
+            },
+            "closedAt": "2026-10-26T12:00:00Z",
+            "headRef": "spike/retry-lib",
+            "tickets": [
+              {
+                "system": "none",
+                "label": "no-ticket"
+              }
+            ]
+          }
+        ]
+      },
+      "total": 2,
+      "limited": false,
+      "source": "cache",
+      "fetchedAt": "2026-10-26T14:05:38Z"
+    }
+  },
+  "none GET /api/reports/PR-101.md": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "no report named PR-101.md"
+    }
+  },
+  "none POST /api/runs/1/stop": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "missing or wrong Pit View token; reload the page"
+    }
+  },
+  "none POST /api/runs/1/reread": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "missing or wrong Pit View token; reload the page"
+    }
+  },
+  "none POST /api/runs/1/post": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "missing Origin header; use the Pit View page"
+    }
+  },
+  "none POST /api/sweeps": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "missing or wrong Pit View token; reload the page"
+    }
+  },
+  "none GET /api/sweeps": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": []
+  },
+  "none POST /api/sweeps/1/stop": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "missing or wrong Pit View token; reload the page"
+    }
+  },
+  "none POST /api/sweeps/1/post": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "missing Origin header; use the Pit View page"
+    }
+  },
+  "none GET /api/auto-review/ticks": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": []
+  },
+  "none GET /api/auto-review/log": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "days": 14,
+      "entries": []
+    }
+  },
+  "none GET /api/notifications": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "repo": "octo-example/orbit",
+      "days": 14,
+      "lastId": 0,
+      "entries": []
+    }
+  },
+  "none POST /api/auto-review/run": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "missing Origin header; use the Pit View page"
+    }
+  },
+  "none GET /api/models": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "registry": [
+        {
+          "id": "sonnet",
+          "runner": "claude",
+          "provider": "anthropic",
+          "model": "sonnet"
+        },
+        {
+          "id": "opus",
+          "runner": "claude",
+          "provider": "anthropic",
+          "model": "opus"
+        },
+        {
+          "id": "gpt-6.1-terra",
+          "runner": "codex",
+          "provider": "openai",
+          "model": "gpt-6.1-terra"
+        },
+        {
+          "id": "gpt-6.1-sol",
+          "runner": "codex",
+          "provider": "openai",
+          "model": "gpt-6.1-sol"
+        },
+        {
+          "id": "deepseek-flash",
+          "runner": "hermes",
+          "provider": "openrouter",
+          "model": "~deepseek/deepseek-flash-latest"
+        },
+        {
+          "id": "kimi-code",
+          "runner": "hermes",
+          "provider": "openrouter",
+          "model": "moonshotai/kimi-k2.7-code"
+        },
+        {
+          "id": "qwen-coder-flash",
+          "runner": "hermes",
+          "provider": "openrouter",
+          "model": "qwen/qwen3-coder-flash"
+        },
+        {
+          "id": "gemini-4-neon-medium",
+          "runner": "agy",
+          "provider": "google",
+          "model": "gemini-4-neon-medium"
+        },
+        {
+          "id": "gemini-4-carbon-medium",
+          "runner": "agy",
+          "provider": "google",
+          "model": "gemini-4-carbon-medium"
+        },
+        {
+          "id": "gemini-4-hydrogen-medium",
+          "runner": "agy",
+          "provider": "google",
+          "model": "gemini-4-hydrogen-medium"
+        }
+      ],
+      "fallback": {
+        "id": "kimi-code",
+        "runner": "hermes",
+        "provider": "openrouter",
+        "model": "moonshotai/kimi-k2.7-code"
+      },
+      "slots": {
+        "review": [
+          "sonnet",
+          "gpt-6.1-terra"
+        ],
+        "stack": "sonnet",
+        "sweep": "sonnet",
+        "autoReviewHuman": [
+          "sonnet",
+          "gpt-6.1-terra"
+        ],
+        "autoReviewBot": "sonnet",
+        "consolidator": "sonnet"
+      },
+      "warnings": [],
+      "hermes": {
+        "available": false,
+        "reason": "the Hermes profile's .env, ~/.hermes/profiles/pitview/.env, does not set the OpenRouter credential"
+      },
+      "starts": {
+        "review": {
+          "text": "Sonnet (Claude Code), the fallback in the agent settings",
+          "source": "fallback",
+          "notice": null
+        },
+        "stack": {
+          "text": "Sonnet (Claude Code), the fallback in the agent settings",
+          "source": "fallback",
+          "notice": null
+        },
+        "sweep": {
+          "text": "Sonnet (Claude Code), the fallback in the agent settings",
+          "source": "fallback",
+          "notice": null
+        },
+        "tandem": {
+          "text": "Primary: Sonnet (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot",
+          "source": "fallback",
+          "notice": null
+        }
+      }
+    }
+  },
+  "none GET /api/instance": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "name": "",
+      "configPath": "~/.config/pit-view/config.json",
+      "pid": "{pid}",
+      "loginAgent": {
+        "installed": false
+      }
+    }
+  },
+  "none GET /api/openrouter-key": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "keyFile": "missing",
+      "profileEnv": "missing",
+      "sync": "unknown",
+      "prefixes": null,
+      "problems": {
+        "keyFile": null,
+        "profileEnv": null
+      }
+    }
+  },
+  "none GET /api/config": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "repo": "octo-example/orbit",
+      "viewer": "vera-quill",
+      "people": [],
+      "tickets": [
+        {
+          "enabled": true,
+          "kind": "jira",
+          "name": "Jira",
+          "source": "title-then-branch",
+          "pattern": "\\b[a-z]+-\\d+\\b",
+          "baseUrl": "",
+          "linkTemplate": "{baseUrl}/browse/{key}"
+        },
+        {
+          "enabled": true,
+          "kind": "github-issues",
+          "name": "GitHub",
+          "source": "linked-issues",
+          "pattern": "",
+          "baseUrl": "",
+          "linkTemplate": "https://github.com/{repo}/issues/{n}"
+        }
+      ],
+      "refreshSeconds": 300,
+      "idleMinutes": 90,
+      "todayStartsAt": "local",
+      "bots": [
+        "dependabot",
+        "renovate"
+      ],
+      "reportsDir": "~/agents/output",
+      "density": "comfortable",
+      "timeFormat": "12h",
+      "actionsWorkflows": [
+        "Deploy Main to Dev",
+        "Apply Azure Infrastructure",
+        "Deploy Version to QA",
+        "Promote Tested QA Digests to Production"
+      ],
+      "showAgentColumn": false,
+      "maxConcurrentReviews": 2,
+      "selfReviewOverCap": false,
+      "extraReviewInstructions": "",
+      "allowedHosts": [],
+      "agent": {
+        "runner": "claude",
+        "claudeModel": "sonnet"
+      }
+    }
+  },
+  "none PUT /api/config": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "missing Origin header; use the Pit View page"
+    }
+  },
+  "none GET /api/people/suggestions": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": [
+      {
+        "login": "sam-tran",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/9000103?v=4",
+        "count": 9
+      },
+      {
+        "login": "alex-mendez",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/9000102?v=4",
+        "count": 6
+      },
+      {
+        "login": "lee-park",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/9000105?v=4",
+        "count": 5
+      },
+      {
+        "login": "priya-k",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/9000104?v=4",
+        "count": 4
+      },
+      {
+        "login": "dependabot",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/1000201?v=4",
+        "count": 2
+      },
+      {
+        "login": "renovate",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/1000202?v=4",
+        "count": 2
+      },
+      {
+        "login": "review-helper",
+        "avatarUrl": "https://github.com/review-helper.png",
+        "count": 1
+      }
+    ]
+  },
+  "none GET /api/avatar/someone": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "no local avatar for this login"
+    }
+  },
+  "none GET /": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "text/html; charset=utf-8",
+      "x-content-type-options": "nosniff"
+    },
+    "body": "<!doctype html>\n<html><head><title>fixture</title><meta name=\"pit-view-token\" content=\"{page-token}\">\n</head><body></body></html>\n"
+  },
+  "none GET /index.html": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "text/html; charset=utf-8",
+      "x-content-type-options": "nosniff"
+    },
+    "body": "<!doctype html>\n<html><head><title>fixture</title><meta name=\"pit-view-token\" content=\"{page-token}\">\n</head><body></body></html>\n"
+  },
+  "none GET /missing.css": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found"
+    }
+  },
+  "none GET /auth/sign-in": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found: loopback needs no sign-in"
+    }
+  },
+  "none GET /auth/callback": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found: loopback needs no sign-in"
+    }
+  },
+  "none POST /auth/sign-out": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found: loopback needs no sign-in"
+    }
+  },
+  "none GET /api/nope": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found"
+    }
+  },
+  "none POST /api/view": {
+    "status": 405,
+    "headers": {
+      "allow": "GET",
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "method not allowed"
+    }
+  },
+  "none DELETE /api/config": {
+    "status": 405,
+    "headers": {
+      "allow": "GET, PUT",
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "method not allowed"
+    }
+  },
+  "none DELETE /api/sweeps": {
+    "status": 405,
+    "headers": {
+      "allow": "POST, GET",
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "method not allowed"
+    }
+  },
+  "none PUT /api/prs/101/runs": {
+    "status": 405,
+    "headers": {
+      "allow": "POST, GET",
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "method not allowed"
+    }
+  },
+  "none HEAD /api/view": {
+    "status": 405,
+    "headers": {
+      "allow": "GET",
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": ""
+  },
+  "page GET /api/view": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "version": 0,
+      "repo": "octo-example/orbit",
+      "viewer": {
+        "login": "vera-quill",
+        "alias": "You",
+        "initials": "VQ",
+        "color": null,
+        "avatarUrl": "https://github.com/vera-quill.png"
+      },
+      "sync": {
+        "refreshSeconds": 300,
+        "lastSuccessAt": null,
+        "ui": {
+          "activeClients": 0,
+          "nextCycleAt": null
+        },
+        "cycle": null,
+        "sections": {
+          "open": {
+            "state": "loading",
+            "fetchedAt": null,
+            "error": null
+          },
+          "closed": {
+            "state": "loading",
+            "fetchedAt": null,
+            "error": null
+          }
+        }
+      },
+      "now": "2026-10-26T14:05:38Z",
+      "autoReview": null,
+      "tiles": {
+        "yourMove": 0,
+        "mineChangesRequested": 0,
+        "mineChangesRequestedDetail": null,
+        "mineReadyToMerge": 0,
+        "waitingOnAuthor": 0,
+        "closedToday": 0,
+        "closedPrevious": {
+          "count": 0,
+          "merged": 0,
+          "closed": 0,
+          "label": "Fri–Sun*"
+        }
+      },
+      "counts": {
+        "mine": {
+          "open": 0,
+          "drafts": 0
+        },
+        "others": {
+          "open": 0,
+          "drafts": 0
+        }
+      },
+      "mine": {
+        "groups": [
+          {
+            "key": "changesRequested",
+            "label": "Changes requested",
+            "sub": "your move",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "readyToMerge",
+            "label": "Ready to merge",
+            "sub": "approved and mergeable",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "awaitingReview",
+            "label": "Waiting for user action",
+            "sub": "not mergeable yet, or waiting on reviewers or checks",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "drafts",
+            "label": "Drafts",
+            "sub": "not ready for review",
+            "collapsible": true,
+            "rows": []
+          }
+        ]
+      },
+      "others": {
+        "groups": [
+          {
+            "key": "yourMove",
+            "label": "Your move",
+            "sub": "requested of you or pushed since your review",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "readyToMerge",
+            "label": "Ready to merge",
+            "sub": "only the author can act",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "waitingOnAuthor",
+            "label": "Waiting on author",
+            "sub": "conflicts, changes requested, no push since your review, or not requested of you",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "bots",
+            "label": "Bots",
+            "sub": "dependency updates",
+            "collapsible": true,
+            "rows": []
+          },
+          {
+            "key": "drafts",
+            "label": "Drafts",
+            "sub": "not ready for review",
+            "collapsible": true,
+            "rows": []
+          }
+        ]
+      },
+      "closed": {
+        "today": {
+          "label": "Today",
+          "isMondayRule": false,
+          "from": "2026-10-26T04:00:00Z",
+          "to": "2026-10-26T14:05:38Z",
+          "fromDay": "2026-10-26",
+          "toDay": "2026-10-26",
+          "rows": []
+        },
+        "yesterday": {
+          "label": "Yesterday*",
+          "isMondayRule": true,
+          "from": "2026-10-23T04:00:00Z",
+          "to": "2026-10-26T04:00:00Z",
+          "fromDay": "2026-10-23",
+          "toDay": "2026-10-25",
+          "rows": []
+        },
+        "limited": false
+      },
+      "sweeps": {
+        "start": {
+          "heading": "Sweep the open Dependabot PRs in octo-example/orbit?",
+          "repo": "octo-example/orbit",
+          "viewer": "vera-quill",
+          "command": "review-dependabot-sweep octo-example/orbit --parallel 1",
+          "serial": "It reviews one PR at a time (--parallel 1), then writes one summary with a merge order.",
+          "posts": "Its reviewers post on GitHub as @vera-quill: each may approve a clean bump, request changes, or comment, one post per PR. It never merges or pushes.",
+          "runners": [
+            "claude",
+            "codex"
+          ],
+          "models": {
+            "claude": "Sonnet",
+            "codex": "Codex default"
+          },
+          "runner": "claude",
+          "choice": {
+            "slot": "sweep",
+            "runner": "claude",
+            "byRunner": {
+              "claude": {
+                "text": "Sonnet (Claude Code), the fallback in the agent settings",
+                "source": "fallback",
+                "args": [
+                  "octo-example/orbit",
+                  "--parallel",
+                  "1"
+                ],
+                "posts": {
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
+                }
+              },
+              "codex": {
+                "text": "Codex default (Codex), a per-run override",
+                "source": "override",
+                "args": [
+                  "octo-example/orbit",
+                  "--parallel",
+                  "1"
+                ],
+                "posts": {
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
+                }
+              },
+              "agy": {
+                "text": null,
+                "source": null,
+                "args": [
+                  "octo-example/orbit",
+                  "--parallel",
+                  "1"
+                ],
+                "posts": {
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
+                }
+              }
+            },
+            "notice": null,
+            "picks": [
+              {
+                "id": "sonnet",
+                "runner": "claude",
+                "label": "sonnet (Claude Code, sonnet)",
+                "text": "Sonnet (Claude Code), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "opus",
+                "runner": "claude",
+                "label": "opus (Claude Code, opus)",
+                "text": "Opus (Claude Code), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "gpt-6.1-terra",
+                "runner": "codex",
+                "label": "gpt-6.1-terra (Codex, gpt-6.1-terra)",
+                "text": "gpt-6.1-terra (Codex), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "gpt-6.1-sol",
+                "runner": "codex",
+                "label": "gpt-6.1-sol (Codex, gpt-6.1-sol)",
+                "text": "gpt-6.1-sol (Codex), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "deepseek-flash",
+                "runner": "hermes",
+                "label": "deepseek-flash (Hermes, ~deepseek/deepseek-flash-latest)",
+                "text": "deepseek-flash (Hermes), a per-run override",
+                "source": "override",
+                "disabled": "Hermes is unavailable"
+              },
+              {
+                "id": "kimi-code",
+                "runner": "hermes",
+                "label": "kimi-code (Hermes, moonshotai/kimi-k2.7-code)",
+                "text": "kimi-code (Hermes), a per-run override",
+                "source": "override",
+                "disabled": "Hermes is unavailable"
+              },
+              {
+                "id": "qwen-coder-flash",
+                "runner": "hermes",
+                "label": "qwen-coder-flash (Hermes, qwen/qwen3-coder-flash)",
+                "text": "qwen-coder-flash (Hermes), a per-run override",
+                "source": "override",
+                "disabled": "Hermes is unavailable"
+              },
+              {
+                "id": "gemini-4-neon-medium",
+                "runner": "agy",
+                "label": "gemini-4-neon-medium (Antigravity, gemini-4-neon-medium)",
+                "text": "gemini-4-neon-medium (Antigravity), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "gemini-4-carbon-medium",
+                "runner": "agy",
+                "label": "gemini-4-carbon-medium (Antigravity, gemini-4-carbon-medium)",
+                "text": "gemini-4-carbon-medium (Antigravity), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "gemini-4-hydrogen-medium",
+                "runner": "agy",
+                "label": "gemini-4-hydrogen-medium (Antigravity, gemini-4-hydrogen-medium)",
+                "text": "gemini-4-hydrogen-medium (Antigravity), a per-run override",
+                "source": "override",
+                "disabled": null
+              }
+            ]
+          },
+          "unavailable": "set cloneDir in the config to your local clone of octo-example/orbit before starting a sweep",
+          "button": "Run sweep",
+          "name": "Run a Dependabot sweep of octo-example/orbit"
+        },
+        "items": [],
+        "offers": []
+      },
+      "workflows": {
+        "repo": "octo-example/orbit",
+        "freshness": {
+          "state": "loading",
+          "fetchedAt": null,
+          "error": null
+        },
+        "rows": [
+          {
+            "name": "Deploy Main to Dev",
+            "url": null,
+            "state": "loading",
+            "note": "Not read from GitHub yet.",
+            "latest": null,
+            "lastSuccess": null,
+            "successNote": null
+          },
+          {
+            "name": "Apply Azure Infrastructure",
+            "url": null,
+            "state": "loading",
+            "note": "Not read from GitHub yet.",
+            "latest": null,
+            "lastSuccess": null,
+            "successNote": null
+          },
+          {
+            "name": "Deploy Version to QA",
+            "url": null,
+            "state": "loading",
+            "note": "Not read from GitHub yet.",
+            "latest": null,
+            "lastSuccess": null,
+            "successNote": null
+          },
+          {
+            "name": "Promote Tested QA Digests to Production",
+            "url": null,
+            "state": "loading",
+            "note": "Not read from GitHub yet.",
+            "latest": null,
+            "lastSuccess": null,
+            "successNote": null
+          }
+        ]
+      }
+    }
+  },
+  "page GET /api/events?client=abc": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-cache, no-store, no-transform",
+      "content-type": "text/event-stream; charset=utf-8",
+      "x-accel-buffering": "no"
+    },
+    "body": ""
+  },
+  "page POST /api/clients/abc": {
+    "status": 415,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "send the body as application/json"
+    }
+  },
+  "page POST /api/refresh": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "started": true,
+      "cycle": 2
+    }
+  },
+  "page POST /api/prs/new": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "repo": "octo-example/orbit",
+      "outcome": "failed",
+      "found": [],
+      "mine": [],
+      "others": [],
+      "joined": false,
+      "error": "gh api graphql failed: fixture runner has no answer for: gh api graphql",
+      "errorKind": "command"
+    }
+  },
+  "page POST /api/prs/101/refresh": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "number": 101,
+      "outcome": "open",
+      "joined": false,
+      "error": null,
+      "errorKind": null
+    }
+  },
+  "page POST /api/prs/101/actions": {
+    "status": 415,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "send the body as application/json"
+    }
+  },
+  "page POST /api/prs/101/runs": {
+    "status": 400,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "repo is required and must be a string; send { \"kind\": \"default\" | \"tandem\" | \"stack\" | \"relevancy\" | \"fix\" | \"fixCi\", \"runner\": \"claude\" | \"codex\" | \"hermes\" | \"agy\", \"model\": \"a registry id of that runner\", \"repo\": \"owner/name\", \"viewer\": \"login\", \"checkComments\": true | false, \"standingInstructions\": \"the standing instructions the confirmation showed\", \"extraInstructions\": \"special instructions\", \"jump\": true | false, \"freshSession\": true | false, \"fixPrompt\": { \"runId\": 12, \"text\": \"the relevancy check's prompt\" }, \"retryOf\": 12, \"secondary\": { \"runner\": \"claude\" | \"codex\" | \"hermes\" | \"agy\", \"model\": \"a registry id of that runner\" } }"
+    }
+  },
+  "page GET /api/prs/101/runs": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": []
+  },
+  "page GET /api/prs/101/reports": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": []
+  },
+  "page GET /api/prs/101/last": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "last": {
+        "headRef": "fix/webhook-retry",
+        "baseRef": "main",
+        "headSha": "e37eacd2ed3b5053796e287306e816198192777d",
+        "asOf": "2026-10-26T14:05:38Z",
+        "reviewers": [
+          {
+            "login": "sam-tran",
+            "alias": "sam-tran",
+            "initials": "ST",
+            "color": null,
+            "avatarUrl": "https://github.com/sam-tran.png",
+            "state": "commented"
+          },
+          {
+            "login": "alex-mendez",
+            "alias": "alex-mendez",
+            "initials": "AM",
+            "color": null,
+            "avatarUrl": "https://github.com/alex-mendez.png",
+            "state": "changes"
+          }
+        ],
+        "ci": "green",
+        "merge": {
+          "state": "blocked",
+          "label": "Blocked"
+        }
+      }
+    }
+  },
+  "page GET /api/closed?from=2026-10-26&to=2026-10-27": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "repo": "octo-example/orbit",
+      "range": {
+        "label": "Dates",
+        "isMondayRule": false,
+        "from": "2026-10-26T04:00:00Z",
+        "to": "2026-10-26T14:05:38Z",
+        "fromDay": "2026-10-26",
+        "toDay": "2026-10-27",
+        "rows": [
+          {
+            "number": 100,
+            "url": "https://github.com/octo-example/orbit/pull/100",
+            "title": "fix(sync): raise the upstream timeout",
+            "author": {
+              "login": "vera-quill",
+              "alias": "You",
+              "initials": "VQ",
+              "color": null,
+              "avatarUrl": "https://avatars.githubusercontent.com/u/9000101?v=4"
+            },
+            "outcome": "merged",
+            "closedBy": {
+              "alias": "You",
+              "login": "vera-quill",
+              "text": "merged by you"
+            },
+            "closedAt": "2026-10-26T13:10:00Z",
+            "headRef": "fix/orb-266-timeout",
+            "tickets": [
+              {
+                "system": "Jira",
+                "label": "ORB-266"
+              }
+            ]
+          },
+          {
+            "number": 93,
+            "url": "https://github.com/octo-example/orbit/pull/93",
+            "title": "Try a different retry library",
+            "author": {
+              "login": "lee-park",
+              "alias": "lee-park",
+              "initials": "LP",
+              "color": null,
+              "avatarUrl": "https://avatars.githubusercontent.com/u/9000105?v=4"
+            },
+            "outcome": "closed",
+            "closedBy": {
+              "alias": "lee-park",
+              "login": "lee-park",
+              "text": "closed by lee-park"
+            },
+            "closedAt": "2026-10-26T12:00:00Z",
+            "headRef": "spike/retry-lib",
+            "tickets": [
+              {
+                "system": "none",
+                "label": "no-ticket"
+              }
+            ]
+          }
+        ]
+      },
+      "total": 2,
+      "limited": false,
+      "source": "cache",
+      "fetchedAt": "2026-10-26T14:05:38Z"
+    }
+  },
+  "page GET /api/reports/PR-101.md": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "no report named PR-101.md"
+    }
+  },
+  "page POST /api/runs/1/stop": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "run 1 does not exist"
+    }
+  },
+  "page POST /api/runs/1/reread": {
+    "status": 415,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "send the body as application/json"
+    }
+  },
+  "page POST /api/runs/1/post": {
+    "status": 415,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "send the body as application/json"
+    }
+  },
+  "page POST /api/sweeps": {
+    "status": 422,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "set cloneDir in the config to your local clone of octo-example/orbit before starting a run"
+    }
+  },
+  "page GET /api/sweeps": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": []
+  },
+  "page POST /api/sweeps/1/stop": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "sweep 1 does not exist"
+    }
+  },
+  "page POST /api/sweeps/1/post": {
+    "status": 415,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "send the body as application/json"
+    }
+  },
+  "page GET /api/auto-review/ticks": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": []
+  },
+  "page GET /api/auto-review/log": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "days": 14,
+      "entries": []
+    }
+  },
+  "page GET /api/notifications": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "repo": "octo-example/orbit",
+      "days": 14,
+      "lastId": 0,
+      "entries": []
+    }
+  },
+  "page POST /api/auto-review/run": {
+    "status": 409,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "auto-review is off; turn it on in Settings first"
+    }
+  },
+  "page GET /api/models": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "registry": [
+        {
+          "id": "sonnet",
+          "runner": "claude",
+          "provider": "anthropic",
+          "model": "sonnet"
+        },
+        {
+          "id": "opus",
+          "runner": "claude",
+          "provider": "anthropic",
+          "model": "opus"
+        },
+        {
+          "id": "gpt-6.1-terra",
+          "runner": "codex",
+          "provider": "openai",
+          "model": "gpt-6.1-terra"
+        },
+        {
+          "id": "gpt-6.1-sol",
+          "runner": "codex",
+          "provider": "openai",
+          "model": "gpt-6.1-sol"
+        },
+        {
+          "id": "deepseek-flash",
+          "runner": "hermes",
+          "provider": "openrouter",
+          "model": "~deepseek/deepseek-flash-latest"
+        },
+        {
+          "id": "kimi-code",
+          "runner": "hermes",
+          "provider": "openrouter",
+          "model": "moonshotai/kimi-k2.7-code"
+        },
+        {
+          "id": "qwen-coder-flash",
+          "runner": "hermes",
+          "provider": "openrouter",
+          "model": "qwen/qwen3-coder-flash"
+        },
+        {
+          "id": "gemini-4-neon-medium",
+          "runner": "agy",
+          "provider": "google",
+          "model": "gemini-4-neon-medium"
+        },
+        {
+          "id": "gemini-4-carbon-medium",
+          "runner": "agy",
+          "provider": "google",
+          "model": "gemini-4-carbon-medium"
+        },
+        {
+          "id": "gemini-4-hydrogen-medium",
+          "runner": "agy",
+          "provider": "google",
+          "model": "gemini-4-hydrogen-medium"
+        }
+      ],
+      "fallback": {
+        "id": "kimi-code",
+        "runner": "hermes",
+        "provider": "openrouter",
+        "model": "moonshotai/kimi-k2.7-code"
+      },
+      "slots": {
+        "review": [
+          "sonnet",
+          "gpt-6.1-terra"
+        ],
+        "stack": "sonnet",
+        "sweep": "sonnet",
+        "autoReviewHuman": [
+          "sonnet",
+          "gpt-6.1-terra"
+        ],
+        "autoReviewBot": "sonnet",
+        "consolidator": "sonnet"
+      },
+      "warnings": [],
+      "hermes": {
+        "available": false,
+        "reason": "the Hermes profile's .env, ~/.hermes/profiles/pitview/.env, does not set the OpenRouter credential"
+      },
+      "starts": {
+        "review": {
+          "text": "Sonnet (Claude Code), the fallback in the agent settings",
+          "source": "fallback",
+          "notice": null
+        },
+        "stack": {
+          "text": "Sonnet (Claude Code), the fallback in the agent settings",
+          "source": "fallback",
+          "notice": null
+        },
+        "sweep": {
+          "text": "Sonnet (Claude Code), the fallback in the agent settings",
+          "source": "fallback",
+          "notice": null
+        },
+        "tandem": {
+          "text": "Primary: Sonnet (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot",
+          "source": "fallback",
+          "notice": null
+        }
+      }
+    }
+  },
+  "page GET /api/instance": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "name": "",
+      "configPath": "~/.config/pit-view/config.json",
+      "pid": "{pid}",
+      "loginAgent": {
+        "installed": false
+      }
+    }
+  },
+  "page GET /api/openrouter-key": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "keyFile": "missing",
+      "profileEnv": "missing",
+      "sync": "unknown",
+      "prefixes": null,
+      "problems": {
+        "keyFile": null,
+        "profileEnv": null
+      }
+    }
+  },
+  "page GET /api/config": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "repo": "octo-example/orbit",
+      "viewer": "vera-quill",
+      "people": [],
+      "tickets": [
+        {
+          "enabled": true,
+          "kind": "jira",
+          "name": "Jira",
+          "source": "title-then-branch",
+          "pattern": "\\b[a-z]+-\\d+\\b",
+          "baseUrl": "",
+          "linkTemplate": "{baseUrl}/browse/{key}"
+        },
+        {
+          "enabled": true,
+          "kind": "github-issues",
+          "name": "GitHub",
+          "source": "linked-issues",
+          "pattern": "",
+          "baseUrl": "",
+          "linkTemplate": "https://github.com/{repo}/issues/{n}"
+        }
+      ],
+      "refreshSeconds": 300,
+      "idleMinutes": 90,
+      "todayStartsAt": "local",
+      "bots": [
+        "dependabot",
+        "renovate"
+      ],
+      "reportsDir": "~/agents/output",
+      "density": "comfortable",
+      "timeFormat": "12h",
+      "actionsWorkflows": [
+        "Deploy Main to Dev",
+        "Apply Azure Infrastructure",
+        "Deploy Version to QA",
+        "Promote Tested QA Digests to Production"
+      ],
+      "showAgentColumn": false,
+      "maxConcurrentReviews": 2,
+      "selfReviewOverCap": false,
+      "extraReviewInstructions": "",
+      "allowedHosts": [],
+      "agent": {
+        "runner": "claude",
+        "claudeModel": "sonnet"
+      }
+    }
+  },
+  "page PUT /api/config": {
+    "status": 415,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "send the body as application/json"
+    }
+  },
+  "page GET /api/people/suggestions": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": [
+      {
+        "login": "sam-tran",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/9000103?v=4",
+        "count": 9
+      },
+      {
+        "login": "alex-mendez",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/9000102?v=4",
+        "count": 6
+      },
+      {
+        "login": "lee-park",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/9000105?v=4",
+        "count": 5
+      },
+      {
+        "login": "priya-k",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/9000104?v=4",
+        "count": 4
+      },
+      {
+        "login": "dependabot",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/1000201?v=4",
+        "count": 2
+      },
+      {
+        "login": "renovate",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/1000202?v=4",
+        "count": 2
+      },
+      {
+        "login": "review-helper",
+        "avatarUrl": "https://github.com/review-helper.png",
+        "count": 1
+      }
+    ]
+  },
+  "page GET /api/avatar/someone": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "no local avatar for this login"
+    }
+  },
+  "page GET /": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "text/html; charset=utf-8",
+      "x-content-type-options": "nosniff"
+    },
+    "body": "<!doctype html>\n<html><head><title>fixture</title><meta name=\"pit-view-token\" content=\"{page-token}\">\n</head><body></body></html>\n"
+  },
+  "page GET /index.html": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "text/html; charset=utf-8",
+      "x-content-type-options": "nosniff"
+    },
+    "body": "<!doctype html>\n<html><head><title>fixture</title><meta name=\"pit-view-token\" content=\"{page-token}\">\n</head><body></body></html>\n"
+  },
+  "page GET /missing.css": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found"
+    }
+  },
+  "page GET /auth/sign-in": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found: loopback needs no sign-in"
+    }
+  },
+  "page GET /auth/callback": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found: loopback needs no sign-in"
+    }
+  },
+  "page POST /auth/sign-out": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found: loopback needs no sign-in"
+    }
+  },
+  "page GET /api/nope": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found"
+    }
+  },
+  "page POST /api/view": {
+    "status": 405,
+    "headers": {
+      "allow": "GET",
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "method not allowed"
+    }
+  },
+  "page DELETE /api/config": {
+    "status": 405,
+    "headers": {
+      "allow": "GET, PUT",
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "method not allowed"
+    }
+  },
+  "page DELETE /api/sweeps": {
+    "status": 405,
+    "headers": {
+      "allow": "POST, GET",
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "method not allowed"
+    }
+  },
+  "page PUT /api/prs/101/runs": {
+    "status": 405,
+    "headers": {
+      "allow": "POST, GET",
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "method not allowed"
+    }
+  },
+  "page HEAD /api/view": {
+    "status": 405,
+    "headers": {
+      "allow": "GET",
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": ""
+  },
+  "foreign GET /api/view": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "version": 0,
+      "repo": "octo-example/orbit",
+      "viewer": {
+        "login": "vera-quill",
+        "alias": "You",
+        "initials": "VQ",
+        "color": null,
+        "avatarUrl": "https://github.com/vera-quill.png"
+      },
+      "sync": {
+        "refreshSeconds": 300,
+        "lastSuccessAt": null,
+        "ui": {
+          "activeClients": 0,
+          "nextCycleAt": null
+        },
+        "cycle": null,
+        "sections": {
+          "open": {
+            "state": "loading",
+            "fetchedAt": null,
+            "error": null
+          },
+          "closed": {
+            "state": "loading",
+            "fetchedAt": null,
+            "error": null
+          }
+        }
+      },
+      "now": "2026-10-26T14:05:38Z",
+      "autoReview": null,
+      "tiles": {
+        "yourMove": 0,
+        "mineChangesRequested": 0,
+        "mineChangesRequestedDetail": null,
+        "mineReadyToMerge": 0,
+        "waitingOnAuthor": 0,
+        "closedToday": 0,
+        "closedPrevious": {
+          "count": 0,
+          "merged": 0,
+          "closed": 0,
+          "label": "Fri–Sun*"
+        }
+      },
+      "counts": {
+        "mine": {
+          "open": 0,
+          "drafts": 0
+        },
+        "others": {
+          "open": 0,
+          "drafts": 0
+        }
+      },
+      "mine": {
+        "groups": [
+          {
+            "key": "changesRequested",
+            "label": "Changes requested",
+            "sub": "your move",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "readyToMerge",
+            "label": "Ready to merge",
+            "sub": "approved and mergeable",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "awaitingReview",
+            "label": "Waiting for user action",
+            "sub": "not mergeable yet, or waiting on reviewers or checks",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "drafts",
+            "label": "Drafts",
+            "sub": "not ready for review",
+            "collapsible": true,
+            "rows": []
+          }
+        ]
+      },
+      "others": {
+        "groups": [
+          {
+            "key": "yourMove",
+            "label": "Your move",
+            "sub": "requested of you or pushed since your review",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "readyToMerge",
+            "label": "Ready to merge",
+            "sub": "only the author can act",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "waitingOnAuthor",
+            "label": "Waiting on author",
+            "sub": "conflicts, changes requested, no push since your review, or not requested of you",
+            "collapsible": false,
+            "rows": []
+          },
+          {
+            "key": "bots",
+            "label": "Bots",
+            "sub": "dependency updates",
+            "collapsible": true,
+            "rows": []
+          },
+          {
+            "key": "drafts",
+            "label": "Drafts",
+            "sub": "not ready for review",
+            "collapsible": true,
+            "rows": []
+          }
+        ]
+      },
+      "closed": {
+        "today": {
+          "label": "Today",
+          "isMondayRule": false,
+          "from": "2026-10-26T04:00:00Z",
+          "to": "2026-10-26T14:05:38Z",
+          "fromDay": "2026-10-26",
+          "toDay": "2026-10-26",
+          "rows": []
+        },
+        "yesterday": {
+          "label": "Yesterday*",
+          "isMondayRule": true,
+          "from": "2026-10-23T04:00:00Z",
+          "to": "2026-10-26T04:00:00Z",
+          "fromDay": "2026-10-23",
+          "toDay": "2026-10-25",
+          "rows": []
+        },
+        "limited": false
+      },
+      "sweeps": {
+        "start": {
+          "heading": "Sweep the open Dependabot PRs in octo-example/orbit?",
+          "repo": "octo-example/orbit",
+          "viewer": "vera-quill",
+          "command": "review-dependabot-sweep octo-example/orbit --parallel 1",
+          "serial": "It reviews one PR at a time (--parallel 1), then writes one summary with a merge order.",
+          "posts": "Its reviewers post on GitHub as @vera-quill: each may approve a clean bump, request changes, or comment, one post per PR. It never merges or pushes.",
+          "runners": [
+            "claude",
+            "codex"
+          ],
+          "models": {
+            "claude": "Sonnet",
+            "codex": "Codex default"
+          },
+          "runner": "claude",
+          "choice": {
+            "slot": "sweep",
+            "runner": "claude",
+            "byRunner": {
+              "claude": {
+                "text": "Sonnet (Claude Code), the fallback in the agent settings",
+                "source": "fallback",
+                "args": [
+                  "octo-example/orbit",
+                  "--parallel",
+                  "1"
+                ],
+                "posts": {
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
+                }
+              },
+              "codex": {
+                "text": "Codex default (Codex), a per-run override",
+                "source": "override",
+                "args": [
+                  "octo-example/orbit",
+                  "--parallel",
+                  "1"
+                ],
+                "posts": {
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
+                }
+              },
+              "agy": {
+                "text": null,
+                "source": null,
+                "args": [
+                  "octo-example/orbit",
+                  "--parallel",
+                  "1"
+                ],
+                "posts": {
+                  "kind": "review",
+                  "text": "Posts its report to the PR as @vera-quill: an approval, a request for changes, or a comment, per the findings."
+                }
+              }
+            },
+            "notice": null,
+            "picks": [
+              {
+                "id": "sonnet",
+                "runner": "claude",
+                "label": "sonnet (Claude Code, sonnet)",
+                "text": "Sonnet (Claude Code), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "opus",
+                "runner": "claude",
+                "label": "opus (Claude Code, opus)",
+                "text": "Opus (Claude Code), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "gpt-6.1-terra",
+                "runner": "codex",
+                "label": "gpt-6.1-terra (Codex, gpt-6.1-terra)",
+                "text": "gpt-6.1-terra (Codex), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "gpt-6.1-sol",
+                "runner": "codex",
+                "label": "gpt-6.1-sol (Codex, gpt-6.1-sol)",
+                "text": "gpt-6.1-sol (Codex), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "deepseek-flash",
+                "runner": "hermes",
+                "label": "deepseek-flash (Hermes, ~deepseek/deepseek-flash-latest)",
+                "text": "deepseek-flash (Hermes), a per-run override",
+                "source": "override",
+                "disabled": "Hermes is unavailable"
+              },
+              {
+                "id": "kimi-code",
+                "runner": "hermes",
+                "label": "kimi-code (Hermes, moonshotai/kimi-k2.7-code)",
+                "text": "kimi-code (Hermes), a per-run override",
+                "source": "override",
+                "disabled": "Hermes is unavailable"
+              },
+              {
+                "id": "qwen-coder-flash",
+                "runner": "hermes",
+                "label": "qwen-coder-flash (Hermes, qwen/qwen3-coder-flash)",
+                "text": "qwen-coder-flash (Hermes), a per-run override",
+                "source": "override",
+                "disabled": "Hermes is unavailable"
+              },
+              {
+                "id": "gemini-4-neon-medium",
+                "runner": "agy",
+                "label": "gemini-4-neon-medium (Antigravity, gemini-4-neon-medium)",
+                "text": "gemini-4-neon-medium (Antigravity), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "gemini-4-carbon-medium",
+                "runner": "agy",
+                "label": "gemini-4-carbon-medium (Antigravity, gemini-4-carbon-medium)",
+                "text": "gemini-4-carbon-medium (Antigravity), a per-run override",
+                "source": "override",
+                "disabled": null
+              },
+              {
+                "id": "gemini-4-hydrogen-medium",
+                "runner": "agy",
+                "label": "gemini-4-hydrogen-medium (Antigravity, gemini-4-hydrogen-medium)",
+                "text": "gemini-4-hydrogen-medium (Antigravity), a per-run override",
+                "source": "override",
+                "disabled": null
+              }
+            ]
+          },
+          "unavailable": "set cloneDir in the config to your local clone of octo-example/orbit before starting a sweep",
+          "button": "Run sweep",
+          "name": "Run a Dependabot sweep of octo-example/orbit"
+        },
+        "items": [],
+        "offers": []
+      },
+      "workflows": {
+        "repo": "octo-example/orbit",
+        "freshness": {
+          "state": "loading",
+          "fetchedAt": null,
+          "error": null
+        },
+        "rows": [
+          {
+            "name": "Deploy Main to Dev",
+            "url": null,
+            "state": "loading",
+            "note": "Not read from GitHub yet.",
+            "latest": null,
+            "lastSuccess": null,
+            "successNote": null
+          },
+          {
+            "name": "Apply Azure Infrastructure",
+            "url": null,
+            "state": "loading",
+            "note": "Not read from GitHub yet.",
+            "latest": null,
+            "lastSuccess": null,
+            "successNote": null
+          },
+          {
+            "name": "Deploy Version to QA",
+            "url": null,
+            "state": "loading",
+            "note": "Not read from GitHub yet.",
+            "latest": null,
+            "lastSuccess": null,
+            "successNote": null
+          },
+          {
+            "name": "Promote Tested QA Digests to Production",
+            "url": null,
+            "state": "loading",
+            "note": "Not read from GitHub yet.",
+            "latest": null,
+            "lastSuccess": null,
+            "successNote": null
+          }
+        ]
+      }
+    }
+  },
+  "foreign GET /api/events?client=abc": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-cache, no-store, no-transform",
+      "content-type": "text/event-stream; charset=utf-8",
+      "x-accel-buffering": "no"
+    },
+    "body": ""
+  },
+  "foreign POST /api/clients/abc": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign POST /api/refresh": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign POST /api/prs/new": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign POST /api/prs/101/refresh": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign POST /api/prs/101/actions": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign POST /api/prs/101/runs": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign GET /api/prs/101/runs": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": []
+  },
+  "foreign GET /api/prs/101/reports": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": []
+  },
+  "foreign GET /api/prs/101/last": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "last": {
+        "headRef": "fix/webhook-retry",
+        "baseRef": "main",
+        "headSha": "e37eacd2ed3b5053796e287306e816198192777d",
+        "asOf": "2026-10-26T14:05:38Z",
+        "reviewers": [
+          {
+            "login": "sam-tran",
+            "alias": "sam-tran",
+            "initials": "ST",
+            "color": null,
+            "avatarUrl": "https://github.com/sam-tran.png",
+            "state": "commented"
+          },
+          {
+            "login": "alex-mendez",
+            "alias": "alex-mendez",
+            "initials": "AM",
+            "color": null,
+            "avatarUrl": "https://github.com/alex-mendez.png",
+            "state": "changes"
+          }
+        ],
+        "ci": "green",
+        "merge": {
+          "state": "blocked",
+          "label": "Blocked"
+        }
+      }
+    }
+  },
+  "foreign GET /api/closed?from=2026-10-26&to=2026-10-27": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "repo": "octo-example/orbit",
+      "range": {
+        "label": "Dates",
+        "isMondayRule": false,
+        "from": "2026-10-26T04:00:00Z",
+        "to": "2026-10-26T14:05:38Z",
+        "fromDay": "2026-10-26",
+        "toDay": "2026-10-27",
+        "rows": [
+          {
+            "number": 100,
+            "url": "https://github.com/octo-example/orbit/pull/100",
+            "title": "fix(sync): raise the upstream timeout",
+            "author": {
+              "login": "vera-quill",
+              "alias": "You",
+              "initials": "VQ",
+              "color": null,
+              "avatarUrl": "https://avatars.githubusercontent.com/u/9000101?v=4"
+            },
+            "outcome": "merged",
+            "closedBy": {
+              "alias": "You",
+              "login": "vera-quill",
+              "text": "merged by you"
+            },
+            "closedAt": "2026-10-26T13:10:00Z",
+            "headRef": "fix/orb-266-timeout",
+            "tickets": [
+              {
+                "system": "Jira",
+                "label": "ORB-266"
+              }
+            ]
+          },
+          {
+            "number": 93,
+            "url": "https://github.com/octo-example/orbit/pull/93",
+            "title": "Try a different retry library",
+            "author": {
+              "login": "lee-park",
+              "alias": "lee-park",
+              "initials": "LP",
+              "color": null,
+              "avatarUrl": "https://avatars.githubusercontent.com/u/9000105?v=4"
+            },
+            "outcome": "closed",
+            "closedBy": {
+              "alias": "lee-park",
+              "login": "lee-park",
+              "text": "closed by lee-park"
+            },
+            "closedAt": "2026-10-26T12:00:00Z",
+            "headRef": "spike/retry-lib",
+            "tickets": [
+              {
+                "system": "none",
+                "label": "no-ticket"
+              }
+            ]
+          }
+        ]
+      },
+      "total": 2,
+      "limited": false,
+      "source": "cache",
+      "fetchedAt": "2026-10-26T14:05:38Z"
+    }
+  },
+  "foreign GET /api/reports/PR-101.md": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "no report named PR-101.md"
+    }
+  },
+  "foreign POST /api/runs/1/stop": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign POST /api/runs/1/reread": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign POST /api/runs/1/post": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign POST /api/sweeps": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign GET /api/sweeps": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": []
+  },
+  "foreign POST /api/sweeps/1/stop": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign POST /api/sweeps/1/post": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign GET /api/auto-review/ticks": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": []
+  },
+  "foreign GET /api/auto-review/log": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "days": 14,
+      "entries": []
+    }
+  },
+  "foreign GET /api/notifications": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "repo": "octo-example/orbit",
+      "days": 14,
+      "lastId": 0,
+      "entries": []
+    }
+  },
+  "foreign POST /api/auto-review/run": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign GET /api/models": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "registry": [
+        {
+          "id": "sonnet",
+          "runner": "claude",
+          "provider": "anthropic",
+          "model": "sonnet"
+        },
+        {
+          "id": "opus",
+          "runner": "claude",
+          "provider": "anthropic",
+          "model": "opus"
+        },
+        {
+          "id": "gpt-6.1-terra",
+          "runner": "codex",
+          "provider": "openai",
+          "model": "gpt-6.1-terra"
+        },
+        {
+          "id": "gpt-6.1-sol",
+          "runner": "codex",
+          "provider": "openai",
+          "model": "gpt-6.1-sol"
+        },
+        {
+          "id": "deepseek-flash",
+          "runner": "hermes",
+          "provider": "openrouter",
+          "model": "~deepseek/deepseek-flash-latest"
+        },
+        {
+          "id": "kimi-code",
+          "runner": "hermes",
+          "provider": "openrouter",
+          "model": "moonshotai/kimi-k2.7-code"
+        },
+        {
+          "id": "qwen-coder-flash",
+          "runner": "hermes",
+          "provider": "openrouter",
+          "model": "qwen/qwen3-coder-flash"
+        },
+        {
+          "id": "gemini-4-neon-medium",
+          "runner": "agy",
+          "provider": "google",
+          "model": "gemini-4-neon-medium"
+        },
+        {
+          "id": "gemini-4-carbon-medium",
+          "runner": "agy",
+          "provider": "google",
+          "model": "gemini-4-carbon-medium"
+        },
+        {
+          "id": "gemini-4-hydrogen-medium",
+          "runner": "agy",
+          "provider": "google",
+          "model": "gemini-4-hydrogen-medium"
+        }
+      ],
+      "fallback": {
+        "id": "kimi-code",
+        "runner": "hermes",
+        "provider": "openrouter",
+        "model": "moonshotai/kimi-k2.7-code"
+      },
+      "slots": {
+        "review": [
+          "sonnet",
+          "gpt-6.1-terra"
+        ],
+        "stack": "sonnet",
+        "sweep": "sonnet",
+        "autoReviewHuman": [
+          "sonnet",
+          "gpt-6.1-terra"
+        ],
+        "autoReviewBot": "sonnet",
+        "consolidator": "sonnet"
+      },
+      "warnings": [],
+      "hermes": {
+        "available": false,
+        "reason": "the Hermes profile's .env, ~/.hermes/profiles/pitview/.env, does not set the OpenRouter credential"
+      },
+      "starts": {
+        "review": {
+          "text": "Sonnet (Claude Code), the fallback in the agent settings",
+          "source": "fallback",
+          "notice": null
+        },
+        "stack": {
+          "text": "Sonnet (Claude Code), the fallback in the agent settings",
+          "source": "fallback",
+          "notice": null
+        },
+        "sweep": {
+          "text": "Sonnet (Claude Code), the fallback in the agent settings",
+          "source": "fallback",
+          "notice": null
+        },
+        "tandem": {
+          "text": "Primary: Sonnet (Claude Code), the fallback in the agent settings · Secondary: gpt-6.1-terra (Codex), from the review slot · Consolidator: Sonnet (Claude Code), from the consolidator slot",
+          "source": "fallback",
+          "notice": null
+        }
+      }
+    }
+  },
+  "foreign GET /api/instance": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "name": "",
+      "configPath": "~/.config/pit-view/config.json",
+      "pid": "{pid}",
+      "loginAgent": {
+        "installed": false
+      }
+    }
+  },
+  "foreign GET /api/openrouter-key": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "keyFile": "missing",
+      "profileEnv": "missing",
+      "sync": "unknown",
+      "prefixes": null,
+      "problems": {
+        "keyFile": null,
+        "profileEnv": null
+      }
+    }
+  },
+  "foreign GET /api/config": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "repo": "octo-example/orbit",
+      "viewer": "vera-quill",
+      "people": [],
+      "tickets": [
+        {
+          "enabled": true,
+          "kind": "jira",
+          "name": "Jira",
+          "source": "title-then-branch",
+          "pattern": "\\b[a-z]+-\\d+\\b",
+          "baseUrl": "",
+          "linkTemplate": "{baseUrl}/browse/{key}"
+        },
+        {
+          "enabled": true,
+          "kind": "github-issues",
+          "name": "GitHub",
+          "source": "linked-issues",
+          "pattern": "",
+          "baseUrl": "",
+          "linkTemplate": "https://github.com/{repo}/issues/{n}"
+        }
+      ],
+      "refreshSeconds": 300,
+      "idleMinutes": 90,
+      "todayStartsAt": "local",
+      "bots": [
+        "dependabot",
+        "renovate"
+      ],
+      "reportsDir": "~/agents/output",
+      "density": "comfortable",
+      "timeFormat": "12h",
+      "actionsWorkflows": [
+        "Deploy Main to Dev",
+        "Apply Azure Infrastructure",
+        "Deploy Version to QA",
+        "Promote Tested QA Digests to Production"
+      ],
+      "showAgentColumn": false,
+      "maxConcurrentReviews": 2,
+      "selfReviewOverCap": false,
+      "extraReviewInstructions": "",
+      "allowedHosts": [],
+      "agent": {
+        "runner": "claude",
+        "claudeModel": "sonnet"
+      }
+    }
+  },
+  "foreign PUT /api/config": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign GET /api/people/suggestions": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": [
+      {
+        "login": "sam-tran",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/9000103?v=4",
+        "count": 9
+      },
+      {
+        "login": "alex-mendez",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/9000102?v=4",
+        "count": 6
+      },
+      {
+        "login": "lee-park",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/9000105?v=4",
+        "count": 5
+      },
+      {
+        "login": "priya-k",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/9000104?v=4",
+        "count": 4
+      },
+      {
+        "login": "dependabot",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/1000201?v=4",
+        "count": 2
+      },
+      {
+        "login": "renovate",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/1000202?v=4",
+        "count": 2
+      },
+      {
+        "login": "review-helper",
+        "avatarUrl": "https://github.com/review-helper.png",
+        "count": 1
+      }
+    ]
+  },
+  "foreign GET /api/avatar/someone": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "no local avatar for this login"
+    }
+  },
+  "foreign GET /": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "text/html; charset=utf-8",
+      "x-content-type-options": "nosniff"
+    },
+    "body": "<!doctype html>\n<html><head><title>fixture</title><meta name=\"pit-view-token\" content=\"{page-token}\">\n</head><body></body></html>\n"
+  },
+  "foreign GET /index.html": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "text/html; charset=utf-8",
+      "x-content-type-options": "nosniff"
+    },
+    "body": "<!doctype html>\n<html><head><title>fixture</title><meta name=\"pit-view-token\" content=\"{page-token}\">\n</head><body></body></html>\n"
+  },
+  "foreign GET /missing.css": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found"
+    }
+  },
+  "foreign GET /auth/sign-in": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found: loopback needs no sign-in"
+    }
+  },
+  "foreign GET /auth/callback": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found: loopback needs no sign-in"
+    }
+  },
+  "foreign POST /auth/sign-out": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign GET /api/nope": {
+    "status": 404,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found"
+    }
+  },
+  "foreign POST /api/view": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign DELETE /api/config": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign DELETE /api/sweeps": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign PUT /api/prs/101/runs": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "cross-origin request refused"
+    }
+  },
+  "foreign HEAD /api/view": {
+    "status": 403,
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": ""
+  }
+}
