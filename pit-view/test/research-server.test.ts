@@ -272,7 +272,7 @@ test('a run the last server left running is settled from its folder once its res
   }
 })
 
-test('a run the last server left running past its hour is stopped while its pid is still its own, SIGTERM then SIGKILL, and only then settled; a pid another process now holds is never signaled', async () => {
+test('a run the last server left running past its hour is stopped while its pid is still its own, SIGTERM then SIGKILL, and only then settled; a pid another process now holds, or one that cannot be told apart, is never signaled', async () => {
   const { dir, cleanup } = await tempDir()
   try {
     const time = fakeTime()
@@ -333,6 +333,19 @@ test('a run the last server left running past its hour is stopped while its pid 
     assert.deepEqual(launch.kills, [])
     assert.equal((await third.settled(three.run.id)).status, 'failed')
     await third.close()
+
+    // a live pid whose start time cannot be read is never signaled, and holds the run one more hour
+    const four = await startLeft()
+    launch.startTimeFailure = 'empty'
+    const fourth = createResearch(deps)
+    time.advance(61 * minute)
+    await fourth.tick()
+    assert.equal(store.db.prepare('SELECT status FROM research_runs WHERE id = ?').get(four.run.id)?.status, 'running')
+    time.advance(60 * minute)
+    await fourth.tick()
+    assert.deepEqual(launch.kills, [])
+    assert.equal((await fourth.settled(four.run.id)).status, 'failed')
+    await fourth.close()
     store.close()
   } finally {
     await cleanup()

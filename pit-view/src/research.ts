@@ -527,16 +527,19 @@ export const createResearch = (deps: ResearchDeps): Research => {
     return store.get(run.id)!
   }
 
-  // whether the pid recorded for a run is still held by the process that run started: alive and with the start time recorded at the spawn. A pid with no start time on record, or one whose start time cannot be read now, proves nothing, and is never signaled
-  const stillOurs = async (id: number): Promise<boolean> => {
+  // who holds the pid recorded for a run: 'ours' while it is alive with the start time recorded at the spawn, 'gone' once nothing holds it or a process with another start time does, and 'unknown' while it is alive but its start time, then or now, could not be read, which proves neither and is never signaled
+  const holderOf = async (id: number): Promise<'ours' | 'gone' | 'unknown'> => {
     const { pid, startedAt } = store.process(id)
-    if (pid === null || startedAt === null) return false
+    if (pid === null) return 'gone'
     try {
       deps.kill(pid, 0)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EPERM') return false
+      if ((error as NodeJS.ErrnoException).code !== 'EPERM') return 'gone'
     }
-    return await deps.procs.startTime(pid).catch(() => null) === startedAt
+    if (startedAt === null) return 'unknown'
+    const current = await deps.procs.startTime(pid).catch(() => null)
+    if (current === null) return 'unknown'
+    return current === startedAt ? 'ours' : 'gone'
   }
 
   const signalRecovered = (id: number, signal: NodeJS.Signals): void => {
@@ -550,7 +553,7 @@ export const createResearch = (deps: ResearchDeps): Research => {
     }
   }
 
-  // a run the last server left running: settled from its folder once its result is there. Once its time is up, its process group, while the pid is still that run's, is sent SIGTERM, then SIGKILL after the grace, and only then is the run settled, so a new run never starts beside it
+  // a run the last server left running: settled from its folder once its result is there. Once its time is up, its process group, while the pid is still that run's, is sent SIGTERM, then SIGKILL after the grace, and only then is the run settled, so a new run never starts beside it. A live pid that cannot be told from another process's is never signaled, and holds the run for one more hour before it is settled anyway, so a reused pid cannot hold it forever
   const lookAtRecovered = async (): Promise<void> => {
     for (const [id, state] of recovered) {
       const run = store.get(id)
@@ -565,7 +568,9 @@ export const createResearch = (deps: ResearchDeps): Research => {
       }
       const now = deps.clock.now()
       if (now < state.stopAt || closed) continue
-      if (await stillOurs(id)) {
+      const holder = await holderOf(id)
+      if (holder === 'unknown' && now < state.stopAt + timeoutMs) continue
+      if (holder === 'ours') {
         if (state.termAt === null) {
           state.termAt = now
           signalRecovered(id, 'SIGTERM')
