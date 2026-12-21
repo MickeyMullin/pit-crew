@@ -64,6 +64,15 @@ export const migrationList: readonly Migration[] = [
   { from: 7, to: 8, sql: 'CREATE TABLE jira_reader (id INTEGER PRIMARY KEY, site TEXT NOT NULL, account_id TEXT, display_name TEXT, email TEXT, read_at TEXT NOT NULL, complete INTEGER NOT NULL, count INTEGER NOT NULL)' },
   // version 9 (the Inbox, section 16 of DESIGN.md, The Inbox and promotion): the line a register line was merged into, and the keys a line answers to besides its own after a merge. Builds of the Inbox that never reached master made version 8 as register.merged_into, or as merged_into and register_keys, without jira_reader, so this adds whichever of the three a version 8 store lacks
   { from: 8, to: 9, run: (db) => inboxShape(db) },
+  // version 10 (research on register lines, section 16 of DESIGN.md): each research run Pit View started, by schedule or by hand, what it was handed and found, and the batch it posted
+  {
+    from: 9,
+    to: 10,
+    sql: [
+      'CREATE TABLE research_runs (id INTEGER PRIMARY KEY, repo TEXT NOT NULL, origin TEXT NOT NULL, actor TEXT, runner TEXT NOT NULL, model TEXT, status TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, dir TEXT, cwd TEXT, session_id TEXT, pid INTEGER, lines INTEGER, researched INTEGER, left_over INTEGER, batch_id INTEGER, verdicts INTEGER, summary TEXT, note TEXT)',
+      'CREATE INDEX research_runs_repo ON research_runs (repo, id)',
+    ].join('; '),
+  },
 ]
 
 export const schemaVersion = 1 + migrationList.length

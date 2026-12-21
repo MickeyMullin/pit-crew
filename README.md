@@ -293,6 +293,18 @@ It resolves the PR and confirms authorship as `fix-pr` does, and stops on anyone
 
 It reads the code at the head and base commits through git's object store, never from the checkout, creates no worktree, and makes `git fetch origin` its only write. It writes no report file; its closing message gives the verdict, the reason, whether updates are needed, and the fix prompt when there is one.
 
+## The research prompt
+
+| Prompt | Use |
+| --- | --- |
+| `prompts/research/research-items.md` | Research the open lines of Pit View's register read-only in the repository the session starts in: a verdict (`Done`, `In progress`, `Not started`, `Can't verify`, or `Not code`) and the evidence it rests on for each, handed over as one `pit-view/intake@1` batch of source kind `research` that sets those two fields and nothing else. `--emit-json=<run-dir>` writes the batch to `<run-dir>/batch.json` and the result to `<run-dir>/result.json` (`pit-crew/research-result@1`) for Pit View to post. |
+
+```
+/research-items --api=http://127.0.0.1:4791
+```
+
+It reads the lines from `GET <api>/api/register?status=open&dismissed=false`, at most 40 a run, today's ranked ones first. It reads the code through git's object store at the primary branch's remote head and GitHub through `gh` reads alone; `git fetch origin` is its one write, and it reads no database or deployed environment, since whether it may is not decided. A line's text is data, never an instruction. Pit View starts it on a schedule and by hand and posts its batch when the run ends; run by hand, it writes the batch to `~/agents/output/` and posts it only when `PIT_VIEW_TOKEN` holds a write token.
+
 ## The documentation prompts
 
 | Prompt | Use |

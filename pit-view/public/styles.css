@@ -5489,6 +5489,47 @@ tr:focus-within .work-add,
   overflow-wrap: anywhere;
 }
 
+/* a register line's research verdict and its evidence (section 16 of DESIGN.md, Research on register lines), on the Inbox and a work item's Sources */
+.verdict {
+  margin: 6px 0;
+}
+
+.verdict-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.verdict-evidence {
+  margin: 4px 0 0;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* the Inbox's Research panel */
+.research-panel {
+  margin: 12px 0;
+  padding: 12px 16px;
+}
+
+.research-panel p {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.research-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.research-head .work-heading {
+  margin: 0;
+}
+
 .inbox-rename {
   margin: 8px 0;
   padding: 6px 10px;

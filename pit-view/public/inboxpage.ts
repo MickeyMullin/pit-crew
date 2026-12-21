@@ -1,5 +1,6 @@
 // public/inboxpage.ts
 // the Inbox tab (inbox.html, served at /inbox; section 16 of DESIGN.md, The Inbox and promotion). GET /api/inbox and GET /api/work are read at load, after every change made here, and every 30 seconds while the page is in view, no form is open, and no request is on its way. One form is open at a time; nothing is sent before its button is pressed, and while a request is on its way that line's buttons are disabled. A refusal stays on the line in the server's words; a success is said in the live region
+import type { ResearchView } from '../src/research.ts'
 import type { InboxAnswer } from '../src/triage.ts'
 import type { WorkList } from '../src/work.ts'
 import { byId, h } from './dom.ts'
@@ -11,6 +12,8 @@ import { getJson, readToken } from './runapi.ts'
 import { latestReads } from './sessionline.ts'
 import { mountStickyHeader } from './sticky.ts'
 import { mountThemeToggle } from './theme.ts'
+import { researchPanel, researchRoute, startResearch } from './verdictview.ts'
+import type { ResearchPanelState } from './verdictview.ts'
 import { failText, readWorkList } from './workapi.ts'
 
 const pollMs = 30_000
@@ -27,6 +30,9 @@ const say = (text: string): void => {
 let answer: InboxAnswer | null = null
 let answerError = ''
 let work: WorkList | null = null
+// the research run, read with the inbox (section 16 of DESIGN.md, Research on register lines)
+let research: ResearchView | null = null
+const researchState: ResearchPanelState = { busy: false, error: null }
 const state = emptyInboxState()
 const reads = latestReads()
 
@@ -36,13 +42,14 @@ const draw = (): void => {
     main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Inbox'), h('p', { class: 'load-state', role: 'status' }, answerError === '' ? 'Loading the inbox…' : `The inbox could not be read: ${answerError}`))
     return
   }
-  main.replaceChildren(...inboxPage(answer, work?.items ?? [], state))
+  main.replaceChildren(...inboxPage(answer, work?.items ?? [], state, researchPanel(research, researchState, Date.now())))
 }
 
 const reload = async (): Promise<void> => {
   const latest = reads.begin()
-  const [inbox, list] = await Promise.all([getJson<InboxAnswer>(inboxRoute), readWorkList()])
+  const [inbox, list, runs] = await Promise.all([getJson<InboxAnswer>(inboxRoute), readWorkList(), getJson<ResearchView>(researchRoute)])
   if (!latest()) return
+  research = runs.ok && Array.isArray(runs.value?.runs) ? runs.value : null
   if (inbox.ok && Array.isArray(inbox.value?.batches)) {
     answer = inbox.value
     answerError = ''
@@ -75,6 +82,23 @@ const settle = async (outcome: Outcome | null): Promise<void> => {
 main.addEventListener('click', (event) => {
   const target = event.target instanceof Element ? event.target : null
   if (target === null || state.busy !== null) return
+  // Run research now: one request, the button disabled while it is on its way, and the panel read again after it
+  if (target.closest('[data-research-start]') !== null) {
+    if (researchState.busy) return
+    researchState.busy = true
+    researchState.error = null
+    draw()
+    void startResearch(token).then(async (started) => {
+      researchState.busy = false
+      if (started.ok) say(`Research run ${started.value.id} started.`)
+      else {
+        researchState.error = failText(started)
+        say(researchState.error)
+      }
+      await reload()
+    })
+    return
+  }
   const opener = target.closest('[data-open]')
   if (opener !== null) {
     const number = Number(opener.getAttribute('data-line'))
@@ -144,5 +168,5 @@ draw()
 void reload()
 
 setInterval(() => {
-  if (document.visibilityState !== 'hidden' && state.open === null && state.busy === null) void reload()
+  if (document.visibilityState !== 'hidden' && state.open === null && state.busy === null && !researchState.busy) void reload()
 }, pollMs)

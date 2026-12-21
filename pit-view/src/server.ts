@@ -70,6 +70,9 @@ import { importInbox, inboxDir } from './inbox.ts'
 import { openIntake } from './intake.ts'
 import type { Intake } from './intake.ts'
 import { intakeHandlers } from './intakeroutes.ts'
+import { createResearch } from './research.ts'
+import type { Research } from './research.ts'
+import { researchHandlers } from './researchroutes.ts'
 import { createTriage } from './triage.ts'
 import type { Triage } from './triage.ts'
 import { triageHandlers } from './triageroutes.ts'
@@ -220,6 +223,8 @@ export type PitServer = {
   usage: UsageMonitor | null
   // the direct Jira reader (section 16 of DESIGN.md, The Jira reader); null when the work store could not be opened
   jira: JiraReader | null
+  // the research run on register lines (section 16 of DESIGN.md, Research on register lines); null when the work store could not be opened
+  research: Research | null
   // closes the streams, fails a running cycle, stops watching runs (which keep going), stops
   // listening and closes the cache
   close: () => Promise<void>
@@ -795,6 +800,36 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const jiraFile = jiraFilePath(dirname(options.configPath))
     const jiraShown = tildePath(jiraFile, home)
     jira = createJiraReader({ db: workStore.db, file: () => readJiraFile(jiraFile, jiraShown), fetch: (options.jira ?? { fetch: noJira }).fetch, clock, log })
+  }
+  // the research run on register lines (section 16 of DESIGN.md, Research on register lines): pit-crew's research-items, spawned as Write handoff's fork is, with the few variables every run's child gets, on its own schedule; its runs are recorded in the work store and its verdicts posted into the register as a research batch
+  let research: Research | null = null
+  if (workStore !== null && intake !== null) {
+    research = createResearch({
+      db: workStore.db,
+      intake,
+      spawn: options.launch.spawn,
+      kill: options.launch.kill,
+      readOwn: options.launch.fs.readOwn,
+      isDir: (path) => {
+        try {
+          return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true
+        } catch {
+          return false
+        }
+      },
+      clock,
+      timers,
+      timeZone: options.timeZone,
+      home,
+      stateDir: options.stateDir,
+      env: childEnv(options.launch.env, home, 'research-items'),
+      config: effective,
+      apiUrl: () => `http://${host}:${port}`,
+      log,
+      newSessionId: options.launch.newSessionId,
+      ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
+      afterImport: attachLines,
+    })
   }
   const updates = createUpdateWatch((repo, number) => poller.refreshPrAfterWrite(repo, number), log)
   // the one slot count and the one queue under the review cap, which reviews and sweeps share
@@ -1577,6 +1612,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // a raised cap on concurrent reviews starts what waits, and a review or a sweep queued for another repository or viewer fails now rather than later
     launcher.drain()
     scheduler.configChanged()
+    research?.configChanged()
     json(res, 200, saved)
   }
 
@@ -1909,6 +1945,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     signInCallback: (req, res, url) => finishSignIn(req, res, url),
     signOut: (req, res) => signOut(req, res),
     ...intakeHandlers({ intake: () => intake, readJson, json, afterImport: attachLines }),
+    ...researchHandlers({ research: () => research, noBody, json, actorName }),
     ...triageHandlers({ triage: () => triage, readJson, json, actorName }),
     ...ticketHandlers({
       intake: () => intake,
@@ -2094,6 +2131,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     await engines
     await work?.close()
     await jira?.close()
+    await research?.close()
     await sessions.close()
     usage?.stop()
     notifications.close()
@@ -2103,7 +2141,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     workStore?.close()
   }
 
-  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, work, intake, handoffs, token, usage, jira, close }
+  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, work, intake, handoffs, token, usage, jira, research, close }
 }
 
 export type Runtime = { instance: string, port: number, configPath: string, cachePath: string, stateDir: string }

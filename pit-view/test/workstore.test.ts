@@ -34,6 +34,7 @@ const laterColumns: Record<string, string[]> = {
   session_files: ['repo', 'path', 'provider', 'state', 'session_key', 'size', 'mtime', 'scan_offset', 'scanned_at', 'cwd'],
   pr_states: ['repo', 'number', 'title', 'url', 'head_ref', 'state', 'seen_at'],
   jira_reader: ['id', 'site', 'account_id', 'display_name', 'email', 'read_at', 'complete', 'count'],
+  research_runs: ['id', 'repo', 'origin', 'actor', 'runner', 'model', 'status', 'started_at', 'finished_at', 'dir', 'cwd', 'session_id', 'pid', 'lines', 'researched', 'left_over', 'batch_id', 'verdicts', 'summary', 'note'],
 }
 
 // invented rows, two per table
@@ -113,9 +114,9 @@ const addColumn: Migration = { from: 1, to: 2, sql: 'ALTER TABLE register ADD CO
 
 test('a new store is at the current version with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
   const store = openWorkStore({ stateDir: dir })
-  assert.equal(schemaVersion, 9)
+  assert.equal(schemaVersion, 10)
   assert.equal(store.path, join(dir, 'work.sqlite'))
-  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 9)
+  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 10)
   const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
   assert.deepEqual(names, Object.keys(currentColumns).sort())
   for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
@@ -123,16 +124,17 @@ test('a new store is at the current version with exactly the planned tables and 
   assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'decisions_point\'').get() !== undefined)
   assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'handoffs_run\'').get() !== undefined)
   assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'handoffs_pr\'').get() !== undefined)
+  assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'research_runs_repo\'').get() !== undefined)
   store.close()
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
 }))
 
-test('the intake, decision log, usage, session, work-item, handoff, and Inbox migrations take a version 1 store to version 9: every row kept, the new columns empty, and a backup before each step', () => withDir((dir) => {
+test('the intake, decision log, usage, session, work-item, handoff, Inbox, and research migrations take a version 1 store to version 10: every row kept, the new columns empty, and a backup before each step', () => withDir((dir) => {
   seed(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 9)
+  assert.equal(userVersion(path), 10)
   assert.deepEqual(dump(path), before)
   assert.equal(userVersion(`${path}.pre-v1.bak`), 1)
   assert.equal(userVersion(`${path}.pre-v2.bak`), 2)
@@ -142,11 +144,13 @@ test('the intake, decision log, usage, session, work-item, handoff, and Inbox mi
   assert.equal(userVersion(`${path}.pre-v6.bak`), 6)
   assert.equal(userVersion(`${path}.pre-v7.bak`), 7)
   assert.equal(userVersion(`${path}.pre-v8.bak`), 8)
+  assert.equal(userVersion(`${path}.pre-v9.bak`), 9)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM decisions').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM session_files').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM pr_states').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM jira_reader').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM register_keys').get()?.n)), 0)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM research_runs').get()?.n)), 0)
   for (const [table, columns] of Object.entries(addedColumns)) {
     for (const row of raw(path, (db) => db.prepare(`SELECT ${columns.join(', ')} FROM ${table}`).all())) assert.ok(Object.values(row).every((value) => value === null), table)
   }
@@ -154,6 +158,7 @@ test('the intake, decision log, usage, session, work-item, handoff, and Inbox mi
   assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(session_files)').all().map((column) => String(column.name))), laterColumns.session_files)
   assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(pr_states)').all().map((column) => String(column.name))), laterColumns.pr_states)
   assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(jira_reader)').all().map((column) => String(column.name))), laterColumns.jira_reader)
+  assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(research_runs)').all().map((column) => String(column.name))), laterColumns.research_runs)
 }))
 
 test('the planned unique constraints refuse a second row', () => withDir((dir) => {
@@ -413,7 +418,7 @@ const version8Shapes: Record<string, string> = {
 }
 
 for (const [name, sql] of Object.entries(version8Shapes)) {
-  test(`a version 8 store made by ${name} moves to version 9 with every planned table and column, keeps its rows, and opens the intake`, () => withDir((dir) => {
+  test(`a version 8 store made by ${name} moves to the current version with every planned table and column, keeps its rows, and opens the intake`, () => withDir((dir) => {
     seed(dir)
     openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 6) }).close()
     const path = workStoreFile(dir)
@@ -427,7 +432,7 @@ for (const [name, sql] of Object.entries(version8Shapes)) {
     })
     const before = raw(path, (db) => JSON.stringify(['register', 'jira_reader', 'register_keys'].map((table) => db.prepare('SELECT name FROM sqlite_master WHERE name = ?').get(table) === undefined ? [] : db.prepare(`SELECT * FROM ${table}`).all())))
     const store = openWorkStore({ stateDir: dir })
-    assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 9)
+    assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, schemaVersion)
     const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
     assert.deepEqual(names, Object.keys(currentColumns).sort())
     for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)

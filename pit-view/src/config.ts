@@ -160,7 +160,12 @@ export type Config = {
   // the Dispatch board's address, with no trailing slash: the release notes page links each task
   // to its page there, and pnpm release:entry reads the board from it. Absent means no links
   dispatchUrl?: string
+  // the scheduled research run on register lines (section 16 of DESIGN.md, Research on register lines); absent means no run is started on a schedule
+  research?: ResearchSettings
 }
+
+// when the research run starts by itself: once on each chosen local day, at the first check inside the hours, on the runner named (the agent's default when left out)
+export type ResearchSettings = { enabled: boolean, hours: ActiveHours, runner?: RunnerName }
 
 export const homePages = ['prs', 'board'] as const
 export type HomePage = typeof homePages[number]
@@ -323,7 +328,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'research',
 ] as const
 
 // the decision setting: an object of confidence, a number above 0 and at most 1, and shadow, true or false, either left out for its default
@@ -545,8 +550,7 @@ const clockTime = (obj: Record<string, unknown>, key: string, where: string): st
   return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : fail(`${where}.${key} must be a 24-hour time such as 09:00`)
 }
 
-const toActiveHours = (value: unknown): ActiveHours => {
-  const where = 'autoReview.activeHours'
+const toActiveHours = (value: unknown, where = 'autoReview.activeHours'): ActiveHours => {
   if (!isObject(value)) return fail(`${where} must be an object`)
   onlyKeys(value, ['days', 'from', 'to'], where)
   const days = list(value, 'days', where)
@@ -635,7 +639,17 @@ export const validateConfig = (input: unknown): Config => {
   if (input.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = wholeIn(input.conductorWakeSeconds, conductorWakeRange, `config.conductorWakeSeconds must be a whole number of seconds from ${conductorWakeRange.min} to ${conductorWakeRange.max}`)
   const dispatchUrl = input.dispatchUrl === undefined ? undefined : toDispatchUrl(input.dispatchUrl)
   if (dispatchUrl !== undefined) config.dispatchUrl = dispatchUrl
+  if (input.research !== undefined) config.research = toResearch(input.research)
   return config
+}
+
+// the research key: enabled and hours are both required, as for autoReview, so nothing falls back to a default that could start a run; runner is claude or codex, the two runners the research run starts on
+const toResearch = (value: unknown): ResearchSettings => {
+  if (!isObject(value)) return fail('config.research must be an object such as { "enabled": true, "hours": { "days": ["mon", "tue", "wed", "thu", "fri"], "from": "10:35", "to": "12:35" } }')
+  onlyKeys(value, ['enabled', 'hours', 'runner'], 'research')
+  const research: ResearchSettings = { enabled: bool(value, 'enabled', 'research'), hours: toActiveHours(value.hours, 'research.hours') }
+  if (value.runner !== undefined) research.runner = value.runner === 'claude' || value.runner === 'codex' ? value.runner : fail('research.runner must be claude or codex')
+  return research
 }
 
 export type LoadOptions = {

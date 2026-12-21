@@ -70,6 +70,7 @@ const audit: Record<string, boolean> = {
   workChecklist: false,
   workVerify: false,
   intakePost: false,
+  researchStart: false,
   registerPatch: false,
   registerPromote: false,
   registerMerge: false,
