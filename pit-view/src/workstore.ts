@@ -73,6 +73,17 @@ export const migrationList: readonly Migration[] = [
       'CREATE INDEX research_runs_repo ON research_runs (repo, id)',
     ].join('; '),
   },
+  // version 11 (the context rule, section 14 of DESIGN.md): each start of a Fix session, Update branch, or Resolve conflicts, with the context it ran in and why no better one was used, and the ones that wait for a busy session, of which a PR holds at most one
+  {
+    from: 10,
+    to: 11,
+    sql: [
+      'CREATE TABLE deliveries (id INTEGER PRIMARY KEY, repo TEXT NOT NULL, pr_number INTEGER NOT NULL, command TEXT NOT NULL, args TEXT, label TEXT, request TEXT, fresh INTEGER, head_sha TEXT, base TEXT, viewer TEXT, actor TEXT, state TEXT NOT NULL, waited_at TEXT, mode TEXT, session_key TEXT, parent_key TEXT, fork_key TEXT, handoff_id INTEGER, cwd TEXT, cwd_why TEXT, passed TEXT, words TEXT, base_cost_usd REAL, run_id INTEGER, note TEXT, created_at TEXT, updated_at TEXT)',
+      'CREATE UNIQUE INDEX deliveries_run ON deliveries (run_id)',
+      'CREATE INDEX deliveries_pr ON deliveries (repo, pr_number, id)',
+      'CREATE UNIQUE INDEX deliveries_pending ON deliveries (repo, pr_number) WHERE state IN (\'starting\', \'waiting\')',
+    ].join('; '),
+  },
 ]
 
 export const schemaVersion = 1 + migrationList.length

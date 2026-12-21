@@ -153,6 +153,8 @@ export type Config = {
   conductorWakeSeconds?: number
   // the largest session file, in megabytes, a re-review resumes; absent means defaultResumeSessionLimitMb
   resumeSessionLimitMb?: number
+  // how a follow-up on a PR picks the session it continues (section 14 of DESIGN.md, The context rule); absent means the defaults
+  context?: ContextSettings
   // work items (section 13 of DESIGN.md): the Dispatch server and the one project whose tasks are this instance's work items; absent means work items are off
   work?: WorkSettings
   // what the address / shows (section 13 of DESIGN.md, The Board): the PR page, or the Board. Absent means prs, so the PR page stays the home page until the owner changes it
@@ -163,6 +165,9 @@ export type Config = {
   // the scheduled research run on register lines (section 16 of DESIGN.md, Research on register lines); absent means no run is started on a schedule
   research?: ResearchSettings
 }
+
+// maxSessionAgeDays: a session whose file was last written longer ago than this is neither resumed nor forked; absent means defaultMaxSessionAgeDays
+export type ContextSettings = { maxSessionAgeDays?: number }
 
 // when the research run starts by itself: once on each chosen local day, at the first check inside the hours, on the runner named (the agent's default when left out)
 export type ResearchSettings = { enabled: boolean, hours: ActiveHours, runner?: RunnerName }
@@ -328,7 +333,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'research',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'research', 'context',
 ] as const
 
 // the decision setting: an object of confidence, a number above 0 and at most 1, and shadow, true or false, either left out for its default
@@ -365,6 +370,19 @@ const toResumeLimit = (value: unknown): number =>
 // the limit in bytes, where a megabyte is 1024 × 1024 bytes: a session file of exactly this size still resumes
 export const resumeLimitBytes = (config: Pick<Config, 'resumeSessionLimitMb'>): number =>
   (config.resumeSessionLimitMb ?? defaultResumeSessionLimitMb) * 1024 * 1024
+
+// how old a session may be and still be continued, in whole days: from 1 to 365, and 14 when the key is absent
+export const defaultMaxSessionAgeDays = 14
+export const sessionAgeRange = { min: 1, max: 365 } as const
+
+const toContext = (value: unknown): ContextSettings => {
+  if (!isObject(value)) return fail('config.context must be an object such as { "maxSessionAgeDays": 14 }')
+  onlyKeys(value, ['maxSessionAgeDays'], 'config.context')
+  if (value.maxSessionAgeDays === undefined) return {}
+  return { maxSessionAgeDays: wholeIn(value.maxSessionAgeDays, sessionAgeRange, `config.context.maxSessionAgeDays must be a whole number of days from ${sessionAgeRange.min} to ${sessionAgeRange.max}`) }
+}
+
+export const maxSessionAgeDaysOf = (config: Pick<Config, 'context'>): number => config.context?.maxSessionAgeDays ?? defaultMaxSessionAgeDays
 
 // the longest project name the work key takes
 export const workProjectMax = 200
@@ -640,6 +658,7 @@ export const validateConfig = (input: unknown): Config => {
   const dispatchUrl = input.dispatchUrl === undefined ? undefined : toDispatchUrl(input.dispatchUrl)
   if (dispatchUrl !== undefined) config.dispatchUrl = dispatchUrl
   if (input.research !== undefined) config.research = toResearch(input.research)
+  if (input.context !== undefined) config.context = toContext(input.context)
   return config
 }
 

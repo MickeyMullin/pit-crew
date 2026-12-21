@@ -260,7 +260,7 @@ export const defaultWakeSeconds = 30
 export const reviewerTimeoutText = (minutes: number | undefined): string => minutes === undefined ? `${defaultTimeoutMinutes} minutes (the default)` : `${minutes} minute${minutes === 1 ? '' : 's'}`
 export const conductorWakeText = (seconds: number | undefined): string => seconds === undefined ? `${defaultWakeSeconds} seconds (the default)` : `${seconds} seconds`
 
-// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, decision, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, dispatchUrl, and research) are carried over from the config it loaded
+// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, decision, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, dispatchUrl, research, and context) are carried over from the config it loaded
 export const toConfig = (form: Form, base: Config): Config => {
   const config: Config = {
     repo: form.repo.trim(),
@@ -327,6 +327,8 @@ export const toConfig = (form: Form, base: Config): Config => {
   if (base.decision !== undefined) config.decision = { ...base.decision }
   // and the research run's schedule (section 16 of DESIGN.md, Research on register lines), which is set in the file
   if (base.research !== undefined) config.research = { ...base.research, hours: { ...base.research.hours, days: [...base.research.hours.days] } }
+  // and how old a session may be and still be continued (section 14 of DESIGN.md, The context rule)
+  if (base.context !== undefined) config.context = { ...base.context }
   return config
 }
 
