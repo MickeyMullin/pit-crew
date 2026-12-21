@@ -267,6 +267,7 @@ export const createPoller = (options: PollerOptions): Poller => {
   const watched = new Map<number, { repo: string, number: number }>()
 
   let reports = new Map<number, StoredReview>()
+  let reportsLoaded = false
   let reportReadSerial = 0
   const reportsStore = options.reports
   const newest = (entries: readonly StoredReview[]): StoredReview | undefined => [...entries].sort((a, b) => b.writtenAt.localeCompare(a.writtenAt) || b.id - a.id)[0]
@@ -277,6 +278,7 @@ export const createPoller = (options: PollerOptions): Poller => {
     if (serial !== reportReadSerial) return
     const all = reportsStore.reviews(settings.repo)
     reports = new Map([...all].map(([number, entries]) => [number, newest(entries)]).filter((entry): entry is [number, StoredReview] => entry[1] !== undefined))
+    reportsLoaded = true
   }
 
   // the stored self-review reports are imported before each cycle and refresh
@@ -912,7 +914,7 @@ export const createPoller = (options: PollerOptions): Poller => {
   const openRows = (): OpenRow[] => [...snapshot(config(), reports).rows.values()]
 
   const view = async (): Promise<View> => {
-    if (reportsStore !== undefined && reports.size === 0) await rescan(config())
+    if (reportsStore !== undefined && !reportsLoaded) await rescan(config())
     // read and derive in one synchronous step, so version matches what the view holds
     const settings = config()
     const snap = snapshot(settings, reports)

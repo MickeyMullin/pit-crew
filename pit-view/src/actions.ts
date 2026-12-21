@@ -359,6 +359,8 @@ export type ActionsOptions = {
   startResolveP3: (repo: string, number: number, headSha: string, base: string, branch: string, requests: string) => Promise<RunView>
   // the folder reportsDir resolves to, read afresh at every post
   reportsFolder: () => string
+  // the body stored for a report, keyed by its hash; null means the report was not imported
+  storedReportBody?: (repo: string, number: number, hash: string) => string | null
   // where a post's private copy of its report goes
   tempFolder: string
   // puts a run's mark on the record just before gh writes and takes it off when GitHub refused; a failure to put it there stops the post
@@ -669,7 +671,33 @@ export const createActions = (options: ActionsOptions): Actions => {
       const folder = options.reportsFolder()
       let report: string
       try {
-        report = await fileStep(`the read of ${offer.reportPath}`, posting.read === undefined ? () => files.readReport(folder, offer.report) : posting.read)
+        if (posting.noun === 'sweep' && posting.read === undefined && posting.hash !== null && options.storedReportBody !== undefined) {
+          const stored = options.storedReportBody(repo, number, posting.hash)
+          if (stored === null) {
+            // Keep compatibility with rows created before report ingestion: an unchanged
+            // file can still be posted, but a same-commit rewrite must not be imported
+            // opportunistically at click time.
+            let current: string | null = null
+            try {
+              current = await fileStep(`the read of ${offer.reportPath}`, () => files.readReport(folder, offer.report))
+            } catch (error) {
+              if (error instanceof FileTimeoutError || error instanceof ReportReadError) throw error
+              // The common refusal below explains other missing/unreadable copies.
+            }
+            if (current !== null) {
+              const named = parseReviewedCommit(current.split('\\n').slice(0, 20))
+              if (named !== null && !reviewedAt.startsWith(named)) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} is about another commit (${named}); nothing was posted`)
+              if (reportHash(current) === posting.hash) report = current
+              else throw new ActionError('notAllowed', `the report ${source} finished with (${offer.reportPath}) is not stored in Pit View's database; nothing was posted`)
+            } else {
+              throw new ActionError('notAllowed', `the report ${source} finished with (${offer.reportPath}) is not stored in Pit View's database; nothing was posted`)
+            }
+          } else {
+            report = stored
+          }
+        } else {
+          report = await fileStep(`the read of ${offer.reportPath}`, posting.read === undefined ? () => files.readReport(folder, offer.report) : posting.read)
+        }
       } catch (error) {
         if (error instanceof FileTimeoutError) {
           log(`PR #${number}: the post of ${source} was refused: ${error.message}`)

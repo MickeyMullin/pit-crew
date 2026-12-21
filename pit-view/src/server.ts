@@ -1302,6 +1302,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     startUpdate: async (repo, number, headSha, action) => runView(await launcher.start(updateRequest(repo, number, headSha, action))),
     startResolveP3: async (repo, number, headSha, base, branch, requests) => runView(await launcher.start(resolveP3Request(repo, number, headSha, base, branch, requests))),
     reportsFolder: () => expandHome(effective().reportsDir, home),
+    storedReportBody: (repo, number, hash) => reports.bodyOf(repo, number, hash),
     tempFolder: tmpdir(),
     tandemFacts: (run) => reports.runGateFacts(run),
     checkedCopy: (run) => readCheckedCopy(systemTandemFs, resolve(expandHome(run.dir, home))),
