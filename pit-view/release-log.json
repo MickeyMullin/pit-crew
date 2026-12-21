@@ -5,13 +5,12 @@
       "key": 22,
       "version": "v 2026 Dec 20 (2)",
       "date": "2026-12-20",
-      "branch": "night-crew/1248-expansion-i2-the-inbox-tab-and-promoting",
+      "branch": "night-crew/1252-expansion-i6-the-tickets-tab-mismatch-fl",
       "tasks": [
         {
-          "id": 1248,
-          "title": "Expansion I2: the Inbox tab and promoting a line to a work item",
-          "date": "2026-12-20",
-          "summary": "Pit View gains the Inbox tab, where a register line is promoted to a Dispatch task once, attached to a work item by hand or by its ticket key with no click, dismissed with a reason, or merged into the older line it renames."
+          "id": 1252,
+          "title": "Expansion I6: the Tickets tab, mismatch flags, and a direct read-only Jira reader",
+          "date": "2026-12-20"
         }
       ]
     },

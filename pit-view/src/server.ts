@@ -73,6 +73,9 @@ import { intakeHandlers } from './intakeroutes.ts'
 import { createTriage } from './triage.ts'
 import type { Triage } from './triage.ts'
 import { triageHandlers } from './triageroutes.ts'
+import { createJiraReader, jiraFilePath, readJiraFile } from './jira.ts'
+import type { JiraFetch, JiraReader } from './jira.ts'
+import { ticketHandlers } from './ticketroutes.ts'
 import { openHandoffStore, readPlainFile } from './handoffs.ts'
 import type { HandoffStore } from './handoffs.ts'
 import { handoffHandlers } from './handoffroutes.ts'
@@ -172,6 +175,8 @@ export type ServerOptions = {
   extraRoutes?: readonly ExtraRoute[]
   // how work items reach Dispatch (section 13 of DESIGN.md): fetch for its HTTP API and a WebSocket for its /ws, null for no websocket. When left out, every call to Dispatch fails at once and nothing is followed, so a test never reaches a real one
   dispatch?: { fetch: Fetch, socket: SocketFactory | null }
+  // how the Jira reader reaches Jira (section 16 of DESIGN.md, The Jira reader): a fetch that can only GET. When left out, every request fails at once, so a test never reaches a real Jira; with no jira.json none is made at all
+  jira?: { fetch: JiraFetch }
   // the usage meters' readers (section 19 of DESIGN.md); main sets the real four, and a server given none reads nothing, so no test runs agy or calls OpenRouter
   usageReaders?: Partial<Record<Provider, Reader>>
   // what the decision model's requests go through (section 18 of DESIGN.md); the global fetch when left out, which only a test replaces
@@ -182,6 +187,8 @@ export type ServerOptions = {
 
 // the fetch a server without Dispatch's gets: every call fails as an unreachable Dispatch does
 const noDispatch: Fetch = () => Promise.reject(new Error('this server was started without a way to reach Dispatch'))
+// the fetch a server without Jira's gets: every request fails, before anything leaves the machine
+const noJira: JiraFetch = () => Promise.reject(new Error('this server was started without a way to reach Jira'))
 
 export type PitServer = {
   port: number
@@ -211,6 +218,8 @@ export type PitServer = {
   token: string
   // the usage meters (section 18 of DESIGN.md); null when the work store could not be opened
   usage: UsageMonitor | null
+  // the direct Jira reader (section 16 of DESIGN.md, The Jira reader); null when the work store could not be opened
+  jira: JiraReader | null
   // closes the streams, fails a running cycle, stops watching runs (which keep going), stops
   // listening and closes the cache
   close: () => Promise<void>
@@ -244,7 +253,7 @@ const json = (res: ServerResponse, status: number, body: unknown): void => {
 const maxBody = 1024 * 1024
 
 // the pages served at an address of their own rather than as a file: through the proxy without a session, each leads to sign-in as a file page does
-const pageRoutes: readonly string[] = ['workPage', 'workItemPage', 'boardPage', 'sessionsPage', 'inboxPage', 'prsPage', 'home']
+const pageRoutes: readonly string[] = ['workPage', 'workItemPage', 'boardPage', 'sessionsPage', 'inboxPage', 'ticketsPage', 'prsPage', 'home']
 
 // JSON bodies only: the content type also makes a cross-origin write need a preflight, which fails
 const readJson = async (req: IncomingMessage): Promise<unknown> => {
@@ -733,6 +742,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     pageSize: options.pageSize,
     // the start of every refresh cycle, before its first GitHub call: the reports folder is imported (section 10 of DESIGN.md, Report storage); then, only when gh's config named no account, the viewer is asked for at the first cycle, never at startup
     beforeCycle: async () => {
+      // Jira is read at the start of every cycle, outside it and before any GitHub call, so a GitHub failure never stops a Jira read; a failure is recorded on the reader and never reaches the cycle
+      void jira?.refresh()
       await importReports()
       await importInboxNow()
       if (effective().viewer !== '') return
@@ -777,6 +788,13 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       afterSync: attachLines,
     })
     if (intake !== null) triage = createTriage({ db, intake, work: () => work, clock, log })
+  }
+  // the direct Jira reader (section 16 of DESIGN.md, The Jira reader): jira.json beside config.json, read at every cycle through the guarded open; with no file it reads nothing and the Tickets tab runs on the intake snapshot
+  let jira: JiraReader | null = null
+  if (workStore !== null) {
+    const jiraFile = jiraFilePath(dirname(options.configPath))
+    const jiraShown = tildePath(jiraFile, home)
+    jira = createJiraReader({ db: workStore.db, file: () => readJiraFile(jiraFile, jiraShown), fetch: (options.jira ?? { fetch: noJira }).fetch, clock, log })
   }
   const updates = createUpdateWatch((repo, number) => poller.refreshPrAfterWrite(repo, number), log)
   // the one slot count and the one queue under the review cap, which reviews and sweeps share
@@ -1880,6 +1898,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     boardPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/board.html', signedIn),
     sessionsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/sessions.html', signedIn),
     inboxPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/inbox.html', signedIn),
+    ticketsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/tickets.html', signedIn),
     prsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/index.html', signedIn),
     home: (_req, res, _url, _match, { signedIn }) => serveStatic(res, effective().homePage === 'board' ? '/board.html' : '/index.html', signedIn),
     // the Work tab and a work item's page are one page, which reads what to show from its address
@@ -1891,6 +1910,21 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     signOut: (req, res) => signOut(req, res),
     ...intakeHandlers({ intake: () => intake, readJson, json, afterImport: attachLines }),
     ...triageHandlers({ triage: () => triage, readJson, json, actorName }),
+    ...ticketHandlers({
+      intake: () => intake,
+      db: () => workStore?.db ?? null,
+      work: () => work,
+      jira: () => jira,
+      prs: () => {
+        const config = effective()
+        return [...poller.openRows().map(prFactOfOpen), ...(cache.readView(config.repo).closed?.result.prs ?? []).map((pr) => prFactOfClosed(deriveClosedRow(pr, config)))]
+      },
+      links: () => {
+        const config = effective()
+        return { systems: config.tickets.filter((system) => system.enabled && system.kind === 'jira'), repo: config.repo }
+      },
+      json,
+    }),
     ...handoffHandlers({
       store: () => handoffs,
       writer: handoffWriter,
@@ -2059,6 +2093,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     })
     await engines
     await work?.close()
+    await jira?.close()
     await sessions.close()
     usage?.stop()
     notifications.close()
@@ -2068,7 +2103,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     workStore?.close()
   }
 
-  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, work, intake, handoffs, token, usage, close }
+  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, work, intake, handoffs, token, usage, jira, close }
 }
 
 export type Runtime = { instance: string, port: number, configPath: string, cachePath: string, stateDir: string }
@@ -2137,6 +2172,7 @@ export const main = async (): Promise<void> => {
           }
         },
       },
+      jira: { fetch: (url, init) => fetch(url, { method: 'GET', headers: init.headers, signal: init.signal }) },
       usageReaders: systemUsageReaders({
         home,
         stateDir: runtime.stateDir,

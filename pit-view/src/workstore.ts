@@ -51,10 +51,10 @@ export const migrationList: readonly Migration[] = [
       'CREATE INDEX handoffs_pr ON handoffs (repo, pr_number, id)',
     ].join('; '),
   },
-  // version 8 (the Inbox, section 16 of DESIGN.md, The Inbox and promotion): the line a register line was merged into, when the Inbox merged a renamed copy into the older line
-  { from: 7, to: 8, sql: 'ALTER TABLE register ADD COLUMN merged_into INTEGER' },
-  // version 9 (the Inbox, section 16 of DESIGN.md, The Inbox and promotion): the keys a line answers to besides its own after a merge, so a batch that still sends the older line's former key updates that line rather than making a new one
-  { from: 8, to: 9, sql: 'CREATE TABLE register_keys (source_kind TEXT NOT NULL, ext_key TEXT NOT NULL, number INTEGER NOT NULL, created_at TEXT, PRIMARY KEY (source_kind, ext_key)); CREATE INDEX register_keys_number ON register_keys (number)' },
+  // version 8: Inbox merge metadata and the Jira reader's last successful read
+  { from: 7, to: 8, sql: 'ALTER TABLE register ADD COLUMN merged_into INTEGER; CREATE TABLE jira_reader (id INTEGER PRIMARY KEY, site TEXT NOT NULL, account_id TEXT, display_name TEXT, email TEXT, read_at TEXT NOT NULL, complete INTEGER NOT NULL, count INTEGER NOT NULL)' },
+  // version 9: alternate version-8 Inbox builds already created these objects; tolerate both shapes
+  { from: 8, to: 9, sql: 'CREATE TABLE IF NOT EXISTS register_keys (source_kind TEXT NOT NULL, ext_key TEXT NOT NULL, number INTEGER NOT NULL, created_at TEXT, PRIMARY KEY (source_kind, ext_key)); CREATE INDEX IF NOT EXISTS register_keys_number ON register_keys (number)' },
 ]
 
 export const schemaVersion = 1 + migrationList.length

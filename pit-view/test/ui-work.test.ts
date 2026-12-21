@@ -76,7 +76,7 @@ test('the nav row lists the tabs in the plan\'s order and draws only those whose
   const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
   try {
     const links = navLinks('work', { work: 3 }) as unknown as FakeElement[]
-    assert.deepEqual(links.map((link) => [link.getAttribute('href'), link.textContent, link.getAttribute('aria-current')]), [['/board', 'Board', null], ['/work', 'Work3', 'page'], ['/sessions', 'Sessions', null], ['/inbox', 'Inbox', null], ['/prs', 'PRs', null]])
+    assert.deepEqual(links.map((link) => [link.getAttribute('href'), link.textContent, link.getAttribute('aria-current')]), [['/board', 'Board', null], ['/work', 'Work3', 'page'], ['/tickets', 'Tickets', null], ['/sessions', 'Sessions', null], ['/inbox', 'Inbox', null], ['/prs', 'PRs', null]])
     const nav = browser.document.createElement('nav')
     // off: hidden and empty; on: shown, Work counting the items not done
     drawNav(nav as unknown as HTMLElement, 'prs', offList())
@@ -85,10 +85,10 @@ test('the nav row lists the tabs in the plan\'s order and draws only those whose
     assert.equal(nav.hidden, true)
     drawNav(nav as unknown as HTMLElement, 'prs', listOf({ items: [itemOf(), itemOf({ id: 1302, status: 'done', stage: 'done', stageLabel: 'Done' })] }))
     assert.equal(nav.hidden, false)
-    assert.deepEqual(nav.children.map((link) => [link.textContent, link.getAttribute('aria-current')]), [['Board', null], ['Work1', null], ['Sessions', null], ['Inbox', null], ['PRs', 'page']])
+    assert.deepEqual(nav.children.map((link) => [link.textContent, link.getAttribute('aria-current')]), [['Board', null], ['Work1', null], ['Tickets', null], ['Sessions', null], ['Inbox', null], ['PRs', 'page']])
     // the Work page always shows it, so the way back to PRs is there even with work items off
     drawNav(nav as unknown as HTMLElement, 'work', offList(), true)
-    assert.deepEqual(nav.children.map((link) => link.textContent), ['Board', 'Work', 'Sessions', 'Inbox', 'PRs'])
+    assert.deepEqual(nav.children.map((link) => link.textContent), ['Board', 'Work', 'Tickets', 'Sessions', 'Inbox', 'PRs'])
   } finally {
     browser.restore()
   }

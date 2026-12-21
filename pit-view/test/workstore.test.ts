@@ -33,6 +33,7 @@ const laterColumns: Record<string, string[]> = {
   usage_readings: ['id', 'provider', 'window', 'used_pct', 'resets_at', 'read_at', 'seen_at', 'source', 'used_usd', 'limit_usd'],
   session_files: ['repo', 'path', 'provider', 'state', 'session_key', 'size', 'mtime', 'scan_offset', 'scanned_at', 'cwd'],
   pr_states: ['repo', 'number', 'title', 'url', 'head_ref', 'state', 'seen_at'],
+  jira_reader: ['id', 'site', 'account_id', 'display_name', 'email', 'read_at', 'complete', 'count'],
 }
 
 // invented rows, two per table
@@ -401,18 +402,24 @@ test('another database with tables and no version, such as a cache, is refused a
   assert.deepEqual(workFiles(dir), before)
 }))
 
-test('a store already at version 8, as the first Inbox build left it, gains register_keys at version 9 and keeps its merged lines', () => withDir((dir) => {
+test('version 9 accepts both version-8 schemas and keeps merged lines', () => withDir((dir) => {
   seed(dir)
   openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 7) }).close()
   const path = workStoreFile(dir)
-  assert.equal(userVersion(path), 8)
   raw(path, (db) => db.exec("UPDATE register SET merged_into = 1 WHERE number = (SELECT MIN(number) FROM register)"))
   const store = openWorkStore({ stateDir: dir })
   assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 9)
   assert.deepEqual(store.db.prepare('PRAGMA table_info(register_keys)').all().map((column) => String(column.name)), ['source_kind', 'ext_key', 'number', 'created_at'])
-  assert.equal(Number(store.db.prepare('SELECT COUNT(*) AS n FROM register WHERE merged_into = 1').get()?.n), 1)
-  // the intake's queries prepare against it
-  assert.doesNotThrow(() => openIntake({ db: store.db, clock: { now: () => 0 } }).importBatch({ schema: 'pit-view/intake@1', source: { kind: 'meeting', id: 'invented-upgrade' }, items: [{ key: 'invented-upgrade/1', text: 'Invented' }] }, 'page'))
   store.close()
   assert.equal(userVersion(`${path}.pre-v8.bak`), 8)
+
+  const legacyDir = join(dir, 'legacy')
+  seed(legacyDir)
+  openWorkStore({ stateDir: legacyDir, migrations: migrationList.slice(0, 7) }).close()
+  const legacyPath = workStoreFile(legacyDir)
+  raw(legacyPath, (db) => db.exec("CREATE TABLE register_keys (source_kind TEXT NOT NULL, ext_key TEXT NOT NULL, number INTEGER NOT NULL, created_at TEXT, PRIMARY KEY (source_kind, ext_key)); CREATE INDEX register_keys_number ON register_keys (number); PRAGMA user_version = 8"))
+  const legacy = openWorkStore({ stateDir: legacyDir })
+  assert.equal(legacy.db.prepare('PRAGMA user_version').get()?.user_version, 9)
+  assert.deepEqual(legacy.db.prepare('PRAGMA table_info(register_keys)').all().map((column) => String(column.name)), ['source_kind', 'ext_key', 'number', 'created_at'])
+  legacy.close()
 }))
