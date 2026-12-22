@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import type { SheetSettings } from '../src/config.ts'
 import { parseBatch, payloadShaOf } from '../src/intake.ts'
 import { isEarlierKey, parseCsv, prsIn, reconcileEarlier, SheetError, sheetBatch, slugOf, ticketsIn, uniqueSlugs } from '../src/sheet.ts'
+import { sheetOwners } from '../src/sheetowner.ts'
 import { sheetCsv } from './sheet-world.ts'
 
 const settings: SheetSettings = {
@@ -130,7 +131,8 @@ test('a row whose key is not on file is sent with the number of the line of its 
     { number: 3, key: 'sow/bar', text: 'Bar renamed', mergedInto: null },
     { number: 1, key: 'invented-other-sow/foo', text: 'Foo', mergedInto: null },
   ]
-  const matched = reconcileEarlier(batch, lines, new Set(['invented-sow/baz', 'invented-sow/qux']))
+  const nobody = sheetOwners([], new Map())
+  const matched = reconcileEarlier(batch, lines, new Map([['invented-sow/baz', 6], ['invented-sow/qux', 10]]), nobody)
   assert.equal(matched, 2)
   assert.deepEqual(batch.items.map((item) => [item.key, item.number]), [
     ['invented-sow/foo', 4],
@@ -144,6 +146,31 @@ test('a row whose key is not on file is sent with the number of the line of its 
   assert.deepEqual(parseBatch(JSON.parse(JSON.stringify(batch))).items.map((item) => item.number), [4, null, 9, null, null, null])
   // nothing stored: nothing matched and nothing changed
   const fresh = sheetBatch('Deliverable\nFoo\n', { sourceId: 'invented-sow', columns: { text: 'Deliverable' } }).batch
-  assert.equal(reconcileEarlier(fresh, [], new Set()), 0)
+  assert.equal(reconcileEarlier(fresh, [], new Map(), nobody), 0)
   assert.deepEqual(fresh.items, [{ key: 'invented-sow/foo', text: 'Foo' }])
+})
+
+test('a line belongs to the first sheet whose batch named it by a key of that sheet, through merges, and only that sheet may match it again', () => {
+  const owners = sheetOwners([
+    { sourceId: 'invented-hand', named: [['foo', 1], ['foo-2', 2], ['bar', 3]] },
+    { sourceId: 'sheet-a', named: [['sheet-a/foo', 1], ['sheet-a/baz', 4]] },
+    // a batch from before ownership was kept, which shared line 1
+    { sourceId: 'sheet-b', named: [['sheet-b/foo', 1]] },
+    { sourceId: 'sheet-b', named: [['sheet-b/bar', 3]] },
+  ], new Map([[4, 2]]))
+  assert.deepEqual([1, 2, 3, 5].map((number) => [...owners.ownersOf(number)]), [['sheet-a'], ['sheet-a'], ['sheet-b'], []])
+  assert.deepEqual(['sheet-a/foo', 'sheet-a/baz', 'sheet-b/foo', 'sheet-b/bar', 'foo'].map(owners.lineOf), [1, 2, undefined, 3, undefined])
+  const lines = [{ number: 1, key: 'foo', text: 'Foo', mergedInto: null }, { number: 5, key: 'foo-3', text: 'Foo', mergedInto: null }]
+  const numbersFor = (id: string): (number | undefined)[] => {
+    const { batch } = sheetBatch('Deliverable\nFoo\nFoo\n', { sourceId: id, columns: { text: 'Deliverable' } })
+    reconcileEarlier(batch, lines, new Map(), owners)
+    return batch.items.map((item) => item.number)
+  }
+  // its own line first, then one nobody has taken; another sheet gets only the latter
+  assert.deepEqual([numbersFor('sheet-a'), numbersFor('sheet-b'), numbersFor('sheet-c')], [[1, 5], [5, undefined], [5, undefined]])
+})
+
+test('a batch made by hand under the source id sow keys its rows sow/ too, and does not take the lines it made; a sheet named sow takes a line it names under a new key', () => {
+  const owners = sheetOwners([{ sourceId: 'sow', named: [['sow/foo', 1], ['bar', 2]] }, { sourceId: 'sow', named: [['sow/foo', 1], ['sow/bar', 2]] }], new Map())
+  assert.deepEqual([1, 2].map((number) => [...owners.ownersOf(number)]), [[], ['sow']])
 })

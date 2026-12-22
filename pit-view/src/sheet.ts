@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto'
 import type { SheetPlan, SheetSettings } from './config.ts'
 import { intakeSchema } from './intake.ts'
+import type { SheetOwners } from './sheetowner.ts'
 
 // a CSV that cannot be read: the message names the line where the problem starts
 export class SheetError extends Error {
@@ -248,23 +249,33 @@ export const isEarlierKey = (key: string, slug: string): boolean => {
   return rest === slug || (rest.startsWith(`${slug}-`) && /^\d+$/.test(rest.slice(slug.length + 1)))
 }
 
-// the rows whose key is not on file and that are a line stored under an earlier key form: the line of the same name, as slugs, whose key is an earlier form of the row's, the nth row of a name taking that name's nth such line by number. Each such row is sent with the line's number, so the intake updates the line in place, with its number and links, rather than making a second line. known is every sow key the store answers to, a line's own and those a merge handed it. Returns how many rows were matched
-export const reconcileEarlier = (batch: SheetBatch, lines: readonly StoredSheetLine[], known: ReadonlySet<string>): number => {
-  const prefix = `${batch.source.id}/`
+// the rows whose key is not on file and that are a line this sheet took, or may take, under an earlier key form. First the line the sheet's own batches last named by that very key (owners, from the stored batches), wherever a merge has since put it. Then, for the rest, the line of the same name, as slugs, whose key is an earlier form of the row's and which no other sheet has taken, the nth row of a name taking that name's nth such line by number. Each such row is sent with the line's number, so the intake updates the line in place, with its number and links, rather than making a second line, and no line is given to two rows of a batch. known is every sow key the store answers to, a line's own and those a merge handed it, each with its line. Returns how many rows were matched
+export const reconcileEarlier = (batch: SheetBatch, lines: readonly StoredSheetLine[], known: ReadonlyMap<string, number>, owners: Pick<SheetOwners, 'lineOf' | 'mayUpdate'>): number => {
+  const { id } = batch.source
+  const used = new Set(batch.items.flatMap((item) => known.get(item.key) ?? []))
+  const unknown = batch.items.filter((item) => !known.has(item.key))
+  let matched = 0
+  const give = (item: SheetItem, number: number): void => {
+    item.number = number
+    used.add(number)
+    matched += 1
+  }
+  for (const item of unknown) {
+    const number = owners.lineOf(item.key)
+    if (number !== undefined && !used.has(number)) give(item, number)
+  }
   const candidates = new Map<string, StoredSheetLine[]>()
   for (const line of [...lines].sort((a, b) => a.number - b.number)) {
-    if (line.mergedInto !== null || line.text === null || line.key.startsWith(prefix)) continue
+    if (line.mergedInto !== null || line.text === null || line.key.startsWith(`${id}/`)) continue
+    if (used.has(line.number) || !owners.mayUpdate(id, line.number)) continue
     const slug = slugOf(line.text)
     if (!isEarlierKey(line.key, slug)) continue
     candidates.set(slug, [...candidates.get(slug) ?? [], line])
   }
-  let matched = 0
-  for (const item of batch.items) {
-    if (known.has(item.key)) continue
+  for (const item of unknown) {
+    if (item.number !== undefined) continue
     const line = candidates.get(slugOf(item.text))?.shift()
-    if (line === undefined) continue
-    item.number = line.number
-    matched += 1
+    if (line !== undefined) give(item, line.number)
   }
   return matched
 }

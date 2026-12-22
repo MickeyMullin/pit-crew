@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLInputValue, SQLOutputValue } from 'node:sqlite'
 import type { Clock } from './config.ts'
+import { readSheetOwners } from './sheetowner.ts'
 
 export const intakeSchema = 'pit-view/intake@1'
 export const sourceKinds = ['meeting', 'sow', 'jira', 'research', 'planner'] as const
@@ -350,8 +351,19 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
       const numbers = new Map<string, number>()
       const added: number[] = []
       const updated: number[] = []
-      batch.items.forEach((item, index) => {
-        const keyed = byKey.get(kind, item.key)
+      // a sow line a sheet has taken is updated by that sheet alone (section 16 of DESIGN.md, The statement of work): another source that names it by its bare key, or by a number chosen before the sheet took it, gets a line of its own, a bare key then stored after the source's id and a slash
+      const owners = kind === 'sow' ? readSheetOwners(db) : null
+      const resolve = (key: string): { key: string, line: Record<string, SQLOutputValue> | undefined } => {
+        const line = byKey.get(kind, key)
+        const owner = line === undefined ? undefined : owners?.keyOwner(key, Number(line.number))
+        if (owner === undefined || owner === batch.source.id || key.startsWith(`${owner}/`)) return { key, line }
+        const own = `${batch.source.id}/${key}`
+        return { key: own, line: byKey.get(kind, own) }
+      }
+      batch.items.forEach((given, index) => {
+        const { key, line: keyed } = resolve(given.key)
+        const taken = given.number !== null && owners !== null && !owners.mayUpdate(batch.source.id, given.number)
+        const item: IntakeItem = { ...given, key, number: taken ? null : given.number }
         let number: number
         if (item.number !== null) {
           // the number decides the line; the key must not name a different one of this source
@@ -372,12 +384,12 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
           number = insertLine(kind, item, id, batch.source.url)
           added.push(number)
         }
-        numbers.set(item.key, number)
+        numbers.set(given.key, number)
       })
       if (batch.today !== null) {
         const rank = db.prepare('INSERT INTO today (batch_id, rank, number, why) VALUES (?, ?, ?, ?)')
         batch.today.forEach((entry, index) => {
-          const number = entry.number ?? (entry.key === null ? undefined : numbers.get(entry.key) ?? integer(byKey.get(kind, entry.key)?.number) ?? undefined)
+          const number = entry.number ?? (entry.key === null ? undefined : numbers.get(entry.key) ?? integer(resolve(entry.key).line?.number) ?? undefined)
           if (number === undefined || byNumber.get(number) === undefined) throw new IntakeError(`today[${index}] names no line in the register or in this batch`)
           rank.run(id, index + 1, number, entry.why)
         })

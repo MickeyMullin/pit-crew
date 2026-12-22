@@ -13,6 +13,8 @@ import { payloadShaOf } from './intake.ts'
 import { resolveRuntime } from './server.ts'
 import { reconcileEarlier, SheetError, sheetBatch, slugOf } from './sheet.ts'
 import type { StoredSheetLine } from './sheet.ts'
+import { readSheetOwners, sheetOwners } from './sheetowner.ts'
+import type { SheetOwners } from './sheetowner.ts'
 import { workStoreFile } from './workstore.ts'
 
 const usage = 'usage: pnpm intake:sheet <file.csv> [--plan <plan.csv>] [--dry-run]'
@@ -39,9 +41,9 @@ const numbersText = (numbers: readonly number[]): string => {
   return runs.join(', ')
 }
 
-// the sow lines the instance's work store holds and every sow key it answers to, read without writing: none when there is no store yet. Reading the file directly works whether or not the server is running, so the inbox folder's batch is reconciled too
-export const storedSheetLines = (path: string, exists: (path: string) => boolean): { lines: StoredSheetLine[], known: Set<string> } => {
-  if (!exists(path)) return { lines: [], known: new Set() }
+// the sow lines the instance's work store holds, every sow key it answers to with its line, and which sheet each line belongs to, read without writing: none when there is no store yet. Reading the file directly works whether or not the server is running, so the inbox folder's batch is reconciled too
+export const storedSheetLines = (path: string, exists: (path: string) => boolean): { lines: StoredSheetLine[], known: Map<string, number>, owners: SheetOwners } => {
+  if (!exists(path)) return { lines: [], known: new Map(), owners: sheetOwners([], new Map()) }
   const db = new DatabaseSync(path, { readOnly: true })
   try {
     const lines = db.prepare("SELECT number, ext_key, text, merged_into FROM register WHERE source_kind = 'sow'").all().map((row) => ({
@@ -50,8 +52,9 @@ export const storedSheetLines = (path: string, exists: (path: string) => boolean
       text: row.text === null ? null : String(row.text),
       mergedInto: row.merged_into === null || row.merged_into === undefined ? null : Number(row.merged_into),
     }))
-    const handed = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'register_keys'").get() === undefined ? [] : db.prepare("SELECT ext_key FROM register_keys WHERE source_kind = 'sow'").all().map((row) => String(row.ext_key))
-    return { lines, known: new Set([...lines.map((line) => line.key), ...handed]) }
+    const handed = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'register_keys'").get() === undefined ? [] : db.prepare("SELECT ext_key, number FROM register_keys WHERE source_kind = 'sow'").all().map((row) => [String(row.ext_key), Number(row.number)] as const)
+    // a line's own key comes last, since it wins over one handed on, as in the intake
+    return { lines, known: new Map([...handed, ...lines.map((line) => [line.key, line.number] as const)]), owners: readSheetOwners(db) }
   } finally {
     db.close()
   }
@@ -147,8 +150,8 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
   let reconciled: number
   const store = workStoreFile(runtime.stateDir)
   try {
-    const { lines, known } = storedSheetLines(store, exists)
-    reconciled = reconcileEarlier(batch, lines, known)
+    const { lines, known, owners } = storedSheetLines(store, exists)
+    reconciled = reconcileEarlier(batch, lines, known, owners)
   } catch (error) {
     err(`intake-sheet: cannot read ${tildePath(store, home)} to match lines stored under an earlier key: ${(error as Error).message}; nothing was sent\n`)
     return 1
