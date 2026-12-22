@@ -287,8 +287,8 @@ if (mode.startsWith('result')) {
   }
   const variant = mode.split(' ')[1]
   if (variant === 'error') Object.assign(base, { status: 'failed', report: null, error: 'the provider said: bad key ' + fakeKey + ' and ' + other })
-  if (variant === 'summary') base.findings = [{ priority: 'P2', summary: 'a finding that quotes ' + fakeKey + ' and ' + other, files: [] }]
-  if (variant === 'nested') base.findings = [{ priority: 'P3', summary: 'plain', files: ['a.ts'], evidence: { lines: [['x', fakeKey]], [other]: other }, [fakeKey]: 1 }]
+  if (variant === 'summary') base.findings = [{ priority: 'P3', summary: 'a finding that quotes ' + fakeKey + ' and ' + other, files: [], file: null, line: null, body: 'It quotes ' + fakeKey + ' in its body too.' }]
+  if (variant === 'nested') base.findings = [{ priority: 'P3', summary: 'plain', files: ['a.ts'], file: 'a.ts', line: 1, body: 'plain', evidence: { lines: [['x', fakeKey]], [other]: other }, [fakeKey]: 1 }]
   fs.writeFileSync(path.join(process.env.HOME, 'agents', 'output', 'PR-' + number + '.md'), 'Reviewed commit: feat/x @ f00dfac\\n')
   fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(base))
   for (const line of lines) out(line)
@@ -321,7 +321,7 @@ if (mode.startsWith('escaped ')) {
   const result = {
     schema: 'pit-crew/review-result@1', command: 'review-pr', status: 'done', target: { repo: '${scenario.repo}', pr: number },
     reviewed: { kind: 'commit', sha: 'f00dfacecafebeefdeadbeef0123456789abcdef' }, verdict: 'clean', recommendation: null,
-    findings: where === 'result' ? [{ priority: 'P2', summary: 'a finding that quotes @@K0@@ and @@K1@@', files: [] }] : [],
+    findings: where === 'result' ? [{ priority: 'P3', summary: 'a finding that quotes @@K0@@ and @@K1@@', files: [], file: null, line: null, body: 'It quotes @@K0@@ and @@K1@@ in its body too.' }] : [],
     ci: null, fixAttempts: 0, posted: null, notPostedReason: 'noPost', report: where === 'report' ? '~/agents/output/PR-' + number + '-@@K0@@.md' : '~/agents/output/PR-' + number + '.md', question: null, error: null,
   }
   fs.writeFileSync(path.join(dir, 'result.json'), escaped(JSON.stringify(result)))
@@ -908,7 +908,7 @@ test('a result a resumed hermes session writes after the run failed is read agai
     await writeFile(join(h.home, 'agents', 'output', `PR-${number}.md`), 'Reviewed commit: feat/x @ f00dfac\n')
     await writeFile(join(dir, 'result.json'), JSON.stringify({
       schema: 'pit-crew/review-result@1', command: 'review-pr', status: 'failed', target: { repo: scenario.repo, pr: number }, reviewed: null, verdict: null, recommendation: null,
-      findings: [{ priority: 'P2', summary: `quotes ${fakeKey} and ${otherKey}`, files: [] }], ci: null, fixAttempts: 0, posted: null, notPostedReason: null, report: null, question: null,
+      findings: [{ priority: 'P2', summary: `quotes ${fakeKey} and ${otherKey}`, files: [], file: null, line: null, body: `It quotes ${fakeKey} in its body.` }], ci: null, fixAttempts: 0, posted: null, notPostedReason: null, report: null, question: null,
       error: `bad key ${fakeKey} and ${otherKey}`,
     }))
     await writeFile(join(dir, 'events.jsonl'), `${JSON.stringify({ at: '2026-01-01T00:00:00Z', step: 'review', state: 'started', note: `with ${fakeKey} and ${otherKey}` })}\n`)

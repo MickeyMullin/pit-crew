@@ -1972,7 +1972,7 @@ test('a hermes review started with --no-post (the viewer\'s own PR) is cleared a
 test('the form follows the findings and CI, and a comment keeps the URL gh printed', async () => {
   const requestChanges = await blockedHarness()
   try {
-    const { id, sha } = await blockedRun(requestChanges, { verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'] }] })
+    const { id, sha } = await blockedRun(requestChanges, { verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'], file: 'src/retry.ts', line: 12, body: 'The retry loop sleeps a fixed second.' }] })
     assert.equal((await rowOf(requestChanges, 106))?.agent?.text, 'Changes requested · post not made')
     const answer = await postIt(requestChanges, id, postBody(sha, 'requestChanges'))
     assert.equal(answer.status, 200)
@@ -2547,8 +2547,10 @@ test('a report another run replaced at the same head posts nothing, and the run\
   const h = await blockedHarness(behavior)
   try {
     const { sha } = await listed(106)
-    const own = reportText(sha, 'No actionable findings.')
-    const { id } = await blockedRun(h, {}, own)
+    const { id } = await blockedRun(h, {}, reportText(sha, 'No actionable findings.'))
+    // the run finished with its report as Pit View rendered its findings into it
+    const own = await readFile(reportOf(h), 'utf8')
+    assert.match(own, /^## Findings\n\nNo actionable findings\.$/m)
     await writeFile(reportOf(h), reportText(sha, '- **P1**\n\n**[P1] A later run found this**'))
     const refused = await postIt(h, id, postBody(sha))
     assert.equal(refused.status, 422)
@@ -2570,9 +2572,9 @@ test('a replacement after the report was checked never reaches GitHub: gh reads 
   const h = await blockedHarness(behavior)
   try {
     const { sha } = await listed(106)
-    const own = reportText(sha, 'No actionable findings.')
     const later = reportText(sha, '- **P1**\n\n**[P1] A later run found this**')
-    const { id } = await blockedRun(h, {}, own)
+    const { id } = await blockedRun(h, {}, reportText(sha, 'No actionable findings.'))
+    const own = await readFile(reportOf(h), 'utf8')
     behavior.onReviews = () => writeFile(reportOf(h), later)
     assert.equal((await postIt(h, id, postBody(sha))).status, 200)
     assert.equal(await readFile(reportOf(h), 'utf8'), later)
@@ -2836,7 +2838,7 @@ test('Comment posts through gh pr comment, and Request Changes posts for a repor
   }
   const changes = await blockedHarness()
   try {
-    const { id, sha } = await storedRun(changes, { result: { verdict: 'changesRequested' } })
+    const { id, sha } = await storedRun(changes, { result: { verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'], file: 'src/retry.ts', line: 12, body: 'The retry loop sleeps a fixed second.' }] } })
     assert.deepEqual((await rowOf(changes, 106))?.agent?.storedOffer?.forms, ['requestChanges', 'comment'])
     assert.equal((await postIt(changes, id, storedBody(106, sha, sha, 'requestChanges'))).status, 200)
     assert.deepEqual(postsOf(changes.runner)[0]?.args.slice(0, -1), ['pr', 'review', '106', '--repo', scenario.repo, '--request-changes', '--body-file'])
@@ -2848,7 +2850,7 @@ test('Comment posts through gh pr comment, and Request Changes posts for a repor
 test('a form the stored report does not offer posts nothing: Approve for a change request, and anything but Comment for a Dependabot hold', async () => {
   const h = await blockedHarness()
   try {
-    const { id, sha } = await storedRun(h, { result: { verdict: 'changesRequested' } })
+    const { id, sha } = await storedRun(h, { result: { verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'], file: 'src/retry.ts', line: 12, body: 'The retry loop sleeps a fixed second.' }] } })
     const refused = await postIt(h, id, storedBody(106, sha, sha, 'approve'))
     assert.equal(refused.status, 409)
     assert.deepEqual(postsOf(h.runner), [])
@@ -3990,7 +3992,7 @@ test('a stored report whose mark is set is not offered again and reads as a post
 
 // an auto-review whose own post GitHub refused (section 10, Posting, Which buttons show): ghFailed with no mark from Pit View, so its stored report gets the post button through the same path; with the mark on, the post's fate is unknown and nothing is offered
 
-const refusedResult = { verdict: 'changesRequested', notPostedReason: 'ghFailed', error: 'gh pr review --request-changes failed: GraphQL: Something went wrong while executing your query' }
+const refusedResult = { verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'], file: 'src/retry.ts', line: 12, body: 'The retry loop sleeps a fixed second.' }], notPostedReason: 'ghFailed', error: 'gh pr review --request-changes failed: GraphQL: Something went wrong while executing your query' }
 
 test('an auto-review whose own post GitHub refused offers its stored report, and the click posts it once: a second click and a restart post nothing', async () => {
   const runner = ghWorld({ bodies: [] })
@@ -5309,6 +5311,53 @@ test('a cycle that is superseded mid-flight by a newer single-PR refresh never c
     closedHold.release()
     await h.server.poller.idle()
     await stillMarked(h, id, attempted, 'older cycle finishing after newer single-PR refresh')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a review in tandem whose conductor set findings aside or flagged prose settles with each one on the run\'s note as an advisory, and one with none has no note', async () => {
+  const h = await blockedHarness({ bodies: [] })
+  try {
+    const sha = (await listed(106)).sha
+    const advisories = ['Set aside: Reviewer 2\'s P1 "Retry loop never backs off", dismissed as out of date: the loop was replaced in the commit after the review', 'Reviewer 1\'s prose appears to state a finding its findings list does not hold, which Pit View ignored: "**[P2] Data loss**"']
+    const { id } = await tandemRun(h, { conductor: tandemConductor(sha, { advisories }) })
+    assert.equal(h.server.cache.getRun(id)?.note, `advisory: ${advisories.join(' · ')}`)
+  } finally {
+    await h.cleanup()
+  }
+  const quiet = await blockedHarness({ bodies: [] })
+  try {
+    const { id } = await tandemRun(quiet)
+    assert.equal(quiet.server.cache.getRun(id)?.note ?? null, null)
+  } finally {
+    await quiet.cleanup()
+  }
+})
+
+test('a key a Hermes reviewer wrote into prose the conductor quotes is cleared from the conductor\'s own files and from the run\'s note, though the run\'s row is on Claude', async () => {
+  const h = await blockedHarness({ bodies: [] })
+  try {
+    await plantHermesKeys(h)
+    const sha = (await listed(106)).sha
+    const roles = [{ role: 'reviewer', slot: 1, attempt: 1, id: 'kimi-code', runner: 'hermes', provider: 'openrouter', model: 'invented/model', fallback: false, outcome: 'done', detail: null }]
+    const { id } = await tandemRun(h, { conductor: tandemConductor(sha, { roles, advisories: [`Reviewer 1's prose appears to state a finding its findings list does not hold, which Pit View ignored: "[P1] The token is ${hermesKey}"`] }) })
+    assert.match(h.server.cache.getRun(id)?.note ?? '', /^advisory: Reviewer 1's prose .*The token is \[key\]/)
+    const kept = await readFile(join(h.launch.children.at(-1)!.runDir, 'conductor.json'), 'utf8')
+    assert.ok(kept.includes('[key]') && !kept.includes(hermesKey), kept)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a scheduled review in tandem that sets findings aside and then stops for the owner fails with the stop and every finding set aside on its note', async () => {
+  const h = await blockedHarness({ bodies: [] })
+  try {
+    const sha = (await listed(106)).sha
+    const advisories = ['Set aside: Reviewer 2\'s P1 "Retry loop never backs off", dismissed as out of date: the loop was replaced in the commit after the review']
+    const { id } = await tandemRun(h, { scheduled: true, conductor: tandemConductor(sha, { advisories }), result: { status: 'needsInput', question: 'The consolidation record has 1 problem.', notPostedReason: null } })
+    assert.equal(h.server.cache.getRun(id)?.status, 'failed')
+    assert.equal(h.server.cache.getRun(id)?.note, `unattendedStop: The consolidation record has 1 problem. · advisory: ${advisories[0]}`)
   } finally {
     await h.cleanup()
   }

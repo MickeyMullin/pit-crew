@@ -211,6 +211,8 @@ test('a session\'s status is its decision: started, finished with its outcome, f
   assert.equal(sessionEntry('run', run({ status: 'done', finishedAt: '2026-11-02T14:09:00Z' }))?.decision, 'finished')
   assert.equal(sessionEntry('run', run({ status: 'done', finishedAt: '2026-11-02T14:09:00Z' }))?.at, '2026-11-02T14:09:00Z')
   assert.equal(sessionEntry('run', run({ status: 'done', finishedAt: '2026-11-02T14:09:00Z' }))?.note, 'Done')
+  // a finished run's advisory, a finding set aside or prose flagged, follows the Agent cell's words
+  assert.equal(sessionEntry('run', run({ status: 'done', finishedAt: '2026-11-02T14:09:00Z', note: 'advisory: Set aside: Reviewer 1\'s P2 "Timeout", superseded as overridden by a related process: #14 lands it' }))?.note, 'Done · Set aside: Reviewer 1\'s P2 "Timeout", superseded as overridden by a related process: #14 lands it')
   assert.equal(sessionEntry('run', run({ status: 'needsInput', finishedAt: '2026-11-02T14:09:00Z' }))?.reason, 'needsInput')
   assert.deepEqual(sessionEntry('run', run({ status: 'failed', finishedAt: '2026-11-02T14:09:00Z', note: 'worktreeFailed: git fetch failed' })), { repo, lane: 'pr', number: 106, decision: 'failed', reason: null, note: 'worktreeFailed: git fetch failed', head: 'cccc333', run: { kind: 'run', id: 7 }, model: null, tick: 12, at: '2026-11-02T14:09:00Z' })
   assert.equal(sessionEntry('run', run({ status: 'stopped', finishedAt: '2026-11-02T14:09:00Z' }))?.decision, 'stopped')

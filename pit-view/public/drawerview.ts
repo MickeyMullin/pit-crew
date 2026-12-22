@@ -876,10 +876,17 @@ const failureWords: Readonly<Record<string, string>> = {
   spawnFailed: 'The runner could not be started',
   providerLimit: 'The provider stopped the run at a usage limit',
   modelUnavailable: 'The provider said the run\'s model is not available',
+  // not a failure: a finished review's note for what the owner must see, each finding the review set aside and why, and prose that appears to state a finding its list leaves out
+  advisory: 'For your attention, and it changed no outcome',
 }
+
+// a note that carries an advisory after the judgment's own note, as the launcher joins them (withAdvisory in src/launcher.ts): each part reads in its own words
+const advisoryJoin = ' · advisory: '
 
 export const noteText = (note: string | null): string | null => {
   if (note === null || note.trim() === '') return null
+  const joined = note.indexOf(advisoryJoin)
+  if (joined > 0) return `${noteText(note.slice(0, joined)) ?? ''} · ${noteText(`advisory: ${note.slice(joined + advisoryJoin.length)}`) ?? ''}`
   const at = note.indexOf(':')
   const kind = at < 0 ? note : note.slice(0, at)
   const words = failureWords[kind]
