@@ -5002,6 +5002,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         stderrPath: join(dir, 'stderr.log'),
         stdin: stdin === null ? 'ignore' : 'pipe',
       })
+      // Node hands back most commands it cannot start as a child with no pid, whose error follows. No process exists, so one that continues a session may wait for that error and fall to its next context below
+      if (child.pid === null && context !== null && context.session !== null && context.fallback !== null) throw new Error((await child.exited).error ?? 'it did not start')
     } catch (error) {
       // a resume command that failed to start is started again as a fresh session, in the same row and folder, as a first review would be, saying why; the retry writes request.json again, and a stop asked meanwhile ends it before its spawn
       const fallback = resumed !== null && spawning && !closed ? request.session?.fresh ?? null : null

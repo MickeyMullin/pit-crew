@@ -444,6 +444,32 @@ test('a resume command that cannot start falls to a new session in the same run,
   assert.equal(w.store.baseOf(run.id), null)
 })
 
+// Node throws from spawn only for a few errors. A missing command, and a directory that is missing or cannot be entered, come back as a child with no pid whose error event follows
+for (const refusals of [1, 2]) {
+  test(`a continued session whose child comes back with no pid ${refusals === 1 ? 'falls to a new session in the same run' : 'ends failed when the new session cannot start either'}`, async (t) => {
+    const w = await world(t)
+    await w.ranSession()
+    w.handoff(5)
+    const spawn = w.launch.deps.spawn
+    const seen: string[][] = []
+    w.launch.deps.spawn = (request) => {
+      seen.push(request.args)
+      if (seen.length > refusals) return spawn(request)
+      return { pid: null, stdin: null, exited: Promise.resolve({ code: null, signal: null, error: 'spawn claude EACCES' }) }
+    }
+    const run = runOf(await w.deliverer.deliver(w.fix()))
+    assert.equal(seen.length, 2)
+    assert.ok(seen[0]!.includes('--resume') && !seen[1]!.includes('--resume'))
+    const row = w.store.ofRun(run.id)!
+    assert.deepEqual([row.mode, row.handoffId, row.runId], ['handoff', 5, run.id])
+    assert.match(row.passed.find((entry) => entry.mode === 'resume')!.why, /the command that resumes it could not start: spawn claude EACCES/)
+    if (refusals === 1) return assert.equal(onlyChild(w).request.cwd, w.clone)
+    const ended = await w.launcher.settled(run.id)
+    assert.equal(w.launch.children.length, 0)
+    assert.deepEqual([ended.status, ended.note], ['failed', 'spawnFailed: spawn claude EACCES'])
+  })
+}
+
 test('a start its checks refuse makes no delivery, no worktree, and no pack', async (t) => {
   const w = await world(t)
   await w.session('desktop-1')
