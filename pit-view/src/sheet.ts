@@ -170,7 +170,10 @@ export const uniqueSlugs = (texts: readonly string[]): string[] => {
   })
 }
 
-// the plan tab's text for each deliverable it names, by the slug of the name: its mapped columns' cells, each under its column's name when there are several, a deliverable's rows in the tab's order, all as one text
+// a deliverable's name as two tabs are matched by it: trimmed, its inner spaces and line breaks made one space, and in any case. Punctuation counts, unlike in a slug, so API: setup and API setup are two deliverables
+const nameKey = (text: string): string => headerKey(text.normalize('NFC'))
+
+// the plan tab's text for each deliverable it names, by its name (nameKey): its mapped columns' cells, each under its column's name when there are several, a deliverable's rows in the tab's order, all as one text
 const planDetails = (csv: string, plan: SheetPlan): Map<string, string> => {
   const table = readTable(csv, 'sheet.plan.columns', 'the plan file')
   const textAt = table.column(plan.columns.text, 'text')
@@ -184,13 +187,13 @@ const planDetails = (csv: string, plan: SheetPlan): Map<string, string> => {
       return cell === null ? [] : [detailAt.length > 1 ? `${name}\n${cell}` : cell]
     })
     if (parts.length === 0) continue
-    const slug = slugOf(text)
-    details.set(slug, [...details.get(slug) ?? [], parts.join('\n\n')])
+    const name = nameKey(text)
+    details.set(name, [...details.get(name) ?? [], parts.join('\n\n')])
   }
-  return new Map([...details].map(([slug, texts]) => [slug, texts.join('\n\n')]))
+  return new Map([...details].map(([name, texts]) => [name, texts.join('\n\n')]))
 }
 
-// the sow batch from a sheet's CSV: every row with text in the text column is an item, in the sheet's order, and a row with no text is left out and named by its row. Each key is the sheet's source id, a slash, and the row's unique slug, so two sheets never share a line. With the plan tab's CSV, a row whose name a plan row has, as slugs, takes the plan's text as its detail. The batch carries no date or time, so the same files always make the same batch
+// the sow batch from a sheet's CSV: every row with text in the text column is an item, in the sheet's order, and a row with no text is left out and named by its row. Each key is the sheet's source id, a slash, and the row's unique slug, so two sheets never share a line. With the plan tab's CSV, a row whose name a plan row has takes the plan's text as its detail. The batch carries no date or time, so the same files always make the same batch
 export const sheetBatch = (csv: string, settings: SheetSettings, planCsv?: string): SheetRead => {
   const table = readTable(csv, 'sheet.columns', 'the file')
   const { columns } = settings
@@ -221,10 +224,10 @@ export const sheetBatch = (csv: string, settings: SheetSettings, planCsv?: strin
       const column = at.get(field)
       if (column !== undefined) item[field] = cellText(row[column])
     }
-    const planned = plan?.get(slugOf(text))
+    const planned = plan?.get(nameKey(text))
     if (planned !== undefined) {
       item.detail = planned
-      matched.add(slugOf(text))
+      matched.add(nameKey(text))
     }
     if (refs.length > 0) {
       const free = refs.map((column) => row[column] ?? '').join('\n')
@@ -255,7 +258,7 @@ export const isEarlierKey = (key: string, slug: string): boolean => {
   return forms.some((form) => rest === form || (rest.startsWith(`${form}-`) && /^\d+$/.test(rest.slice(form.length + 1))))
 }
 
-// the rows whose key is not on file and that are a line this sheet took, or may take, under an earlier key form. First the line the sheet's own batches last named by that very key (owners, from the stored batches), wherever a merge has since put it. Then, for the rest, the line of the same name, as slugs, whose key is an earlier form of the row's and which no other sheet has taken, the nth row of a name taking that name's nth such line by number. Each such row is sent with the line's number, so the intake updates the line in place, with its number and links, rather than making a second line, and no line is given to two rows of a batch. known is every sow key the store answers to, a line's own and those a merge handed it, each with its line. Returns how many rows were matched
+// the rows whose key is not on file and that are a line this sheet took, or may take, under an earlier key form. First the line the sheet's own batches last named by that very key (owners, from the stored batches), wherever a merge has since put it. Then, for the rest, the line of the same name, as slugs, whose key is an earlier form of the row's and which no other sheet has taken, a row first taking the line whose text is its own name (nameKey), and then the nth row left taking the nth such line left by number. Each such row is sent with the line's number, so the intake updates the line in place, with its number and links, rather than making a second line, and no line is given to two rows of a batch. known is every sow key the store answers to, a line's own and those a merge handed it, each with its line. Returns how many rows were matched
 export const reconcileEarlier = (batch: SheetBatch, lines: readonly StoredSheetLine[], known: ReadonlyMap<string, number>, owners: Pick<SheetOwners, 'lineOf' | 'mayUpdate'>): number => {
   const { id } = batch.source
   const used = new Set(batch.items.flatMap((item) => known.get(item.key) ?? []))
@@ -278,10 +281,15 @@ export const reconcileEarlier = (batch: SheetBatch, lines: readonly StoredSheetL
     if (!isEarlierKey(line.key, slug)) continue
     candidates.set(slug, [...candidates.get(slug) ?? [], line])
   }
-  for (const item of unknown) {
-    if (item.number !== undefined) continue
-    const line = candidates.get(slugOf(item.text))?.shift()
-    if (line !== undefined) give(item, line.number)
+  // two names that differ only in punctuation share a slug, so the line of the very name goes first, whatever order the rows are in now
+  for (const sameName of [true, false]) {
+    for (const item of unknown) {
+      if (item.number !== undefined) continue
+      const lines = candidates.get(slugOf(item.text)) ?? []
+      const at = sameName ? lines.findIndex((line) => nameKey(line.text ?? '') === nameKey(item.text)) : 0
+      const [line] = at < 0 ? [] : lines.splice(at, 1)
+      if (line !== undefined) give(item, line.number)
+    }
   }
   return matched
 }

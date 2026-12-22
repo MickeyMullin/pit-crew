@@ -88,7 +88,7 @@ const planCsv = [
   '1,A,Invented route planner,"• Load the stops',
   '• Order them by window","• Plans load in under a second"',
   '2,A,invented route PLANNER,• Tune the order,',
-  '2,A,Invented depot labels (phase 2),• Print labels,• Labels scan',
+  '2,A,"invented  ""Depot"" labels,\nphase 2",• Print labels,• Labels scan',
   '3,B,Invented driver handoff,,',
 ].join('\r\n') + '\r\n'
 
@@ -100,7 +100,7 @@ test('the plan tab\'s detail and full acceptance text become the detail of the s
   const planned = 'Deliverable Detail\n• Load the stops\n• Order them by window\n\nAcceptance Criteria\n• Plans load in under a second\n\nDeliverable Detail\n• Tune the order'
   assert.equal(detail.get('invented-sow/invented-route-planner'), planned)
   assert.equal(detail.get('invented-sow/invented-route-planner~2'), planned)
-  // a name written with other punctuation or case is the same name: both slugs are invented-depot-labels-phase-2
+  // a name written in another case or with other spacing is the same name
   assert.equal(detail.get('invented-sow/invented-depot-labels-phase-2'), 'Deliverable Detail\n• Print labels\n\nAcceptance Criteria\n• Labels scan')
   // a plan row with no text in its detail columns gives nothing, so the row keeps its own
   assert.equal(detail.get('invented-sow/invented-driver-handoff'), 'Handoff note sent')
@@ -112,6 +112,27 @@ test('the plan tab\'s detail and full acceptance text become the detail of the s
   assert.equal(payloadShaOf(sheetBatch(sheetCsv, { ...settings, plan }, planCsv).batch), payloadShaOf(batch))
   assert.throws(() => sheetBatch(sheetCsv, { ...settings, plan: { columns: { text: 'Name', detail: ['Acceptance Criteria'] } } }, planCsv), (error: unknown) => error instanceof SheetError && error.message.startsWith('sheet.plan.columns.text names the column "Name", which the header of the plan file does not have'))
   assert.throws(() => sheetBatch(sheetCsv, settings, planCsv), /has no plan mapping/)
+})
+
+test('two deliverables whose names differ only in punctuation are two names, though their slugs are one: each takes its own plan detail, and one the plan does not name keeps its own', () => {
+  const both = { sourceId: 'invented-sow', columns: { text: 'Deliverable', detail: 'Acceptance' }, plan: { columns: { text: 'Deliverable', detail: ['Detail'] } } }
+  const made = sheetBatch('Deliverable,Acceptance\nAPI: setup,own one\nAPI setup,own two\nAPI (setup),own three\n', both, 'Deliverable,Detail\nAPI setup,planned two\napi:  Setup,planned one\n')
+  assert.deepEqual(made.batch.items.map((item) => item.detail), ['planned one', 'planned two', 'own three'])
+  assert.deepEqual(made.plan, { deliverables: 2, matched: 2 })
+  const none = sheetBatch('Deliverable,Acceptance\nAPI: setup,own one\n', both, 'Deliverable,Detail\nAPI setup,planned two\n')
+  assert.deepEqual([none.batch.items[0]?.detail, none.plan], ['own one', { deliverables: 1, matched: 0 }])
+})
+
+test('rows whose names share a slug take the lines of their very names first, whatever order the sheet has them in now', () => {
+  const lines = [{ number: 1, key: 'api-setup', text: 'API: setup', mergedInto: null }, { number: 2, key: 'api-setup-2', text: 'API setup', mergedInto: null }]
+  const numbersOf = (rows: string[]): (number | undefined)[] => {
+    const { batch } = sheetBatch(`Deliverable\n${rows.join('\n')}\n`, { sourceId: 'invented-sow', columns: { text: 'Deliverable' } })
+    reconcileEarlier(batch, lines, new Map(), sheetOwners([], new Map()))
+    return batch.items.map((item) => item.number)
+  }
+  assert.deepEqual(numbersOf(['API setup', 'API: setup']), [2, 1])
+  // one whose punctuation was changed since still finds the line left over
+  assert.deepEqual(numbersOf(['API (setup)', 'API: setup']), [2, 1])
 })
 
 test('a key is an earlier form of a row\'s when it is the bare slug, the slug with -2 for a repeated name, or either after sow/, and never one that leads with a source id', () => {

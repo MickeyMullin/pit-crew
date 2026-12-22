@@ -1,7 +1,7 @@
 // test/sheet-owner.test.ts
 // which sheet a line stored under an earlier key belongs to (section 16 of DESIGN.md, The statement of work), end to end on a started server: the first keyed sheet that takes such a line keeps it, so a second sheet with the same row text makes its own line, whichever door its batch comes through and whatever was imported, researched, or merged between. Every deliverable, key, and token is invented
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { RegisterLine } from '../src/intake.ts'
@@ -22,6 +22,8 @@ const world = async (run: (w: {
   sheet: (id: string, rows: string[]) => Promise<{ sent: (number | null)[], batch: SheetBatch, out: string }>
   dry: (id: string, rows: string[]) => Promise<SheetBatch>
   drop: (id: string, rows: string[]) => Promise<void>
+  // the batches waiting in the inbox folder
+  waiting: () => Promise<string[]>
   cycle: () => Promise<void>
   lines: () => Promise<(string | number | null)[][]>
   documents: () => Promise<[string, number[]][]>
@@ -55,6 +57,7 @@ const world = async (run: (w: {
         return { sent: batch.items.map((item) => item.number ?? null), batch, out: await script(id, rows, [], { PIT_VIEW_TOKEN: token }) }
       },
       drop: async (id, rows) => { await script(id, rows, [], {}) },
+      waiting: async () => (await readdir(join(home, '.local', 'state', 'pit-view', 'inbox'))).filter((name) => name.endsWith('.json')),
       cycle: async () => {
         await ask(server.port, 'POST', '/api/refresh')
         await server.poller.idle()
@@ -174,5 +177,29 @@ test('a bare key that a person\'s merge handed to a taken line still updates tha
     await post(sow('invented-other', [{ key: 'foo-in-words', text: 'Foo in words' }]))
     await merge(3, 1)
     assert.deepEqual((await post(sow('invented-other', [{ key: 'foo-in-words', text: 'Foo in words', status: 'o2' }]))).updated, [1])
+  })
+})
+
+test('a sheet changed back to an earlier version is shown as it is now, through the port and the inbox folder, where a newer copy takes the place of one still waiting', async () => {
+  await world(async ({ sheet, drop, cycle, lines, waiting, documents }) => {
+    await sheet('sheet-a', ['Foo,a1', 'Bar,b1'])
+    await sheet('sheet-a', ['Foo,a2'])
+    assert.equal((await sheet('sheet-a', ['Foo,a1', 'Bar,b1'])).out, 'posted as batch 3: no new line, 2 lines updated\n')
+    assert.deepEqual(await lines(), [[1, 'Foo', 'a1'], [2, 'Bar', 'b1']])
+    assert.deepEqual(await documents(), [['sheet-a', [1, 2]]])
+    assert.equal((await sheet('sheet-a', ['Foo,a1', 'Bar,b1'])).out, 'unchanged: the sheet is the same as batch 3, so nothing was changed\n')
+    // several versions written before the server looks: the last one written is the one imported, whatever their hashes
+    for (const status of ['a4', 'a5', 'a6', 'a2']) await drop('sheet-a', [`Foo,${status}`])
+    await drop('sheet-b', ['Foo,b1'])
+    assert.equal((await waiting()).length, 2)
+    await cycle()
+    assert.deepEqual(await lines(), [[1, 'Foo', 'a2'], [2, 'Bar', 'b1'], [3, 'Foo', 'b1']])
+    // a version posted now is newer than one still waiting, which is taken away; another sheet's is left
+    await drop('sheet-a', ['Foo,a7'])
+    await drop('sheet-b', ['Foo,b2'])
+    await sheet('sheet-a', ['Foo,a8'])
+    assert.equal((await waiting()).length, 1)
+    await cycle()
+    assert.deepEqual(await lines(), [[1, 'Foo', 'a8'], [2, 'Bar', 'b1'], [3, 'Foo', 'b2']])
   })
 })

@@ -1,6 +1,6 @@
 // src/intake-sheet.ts
 // pnpm intake:sheet <file.csv>: one tab of the statement of work, downloaded as CSV, made into a sow batch through the column mapping in config.json (the sheet key), and posted to the instance with the write token in PIT_VIEW_TOKEN, or, with no token, written into the instance's inbox folder for its next refresh cycle (section 16 of DESIGN.md, The statement of work). --dry-run prints the batch and sends nothing. The instance follows PIT_VIEW_INSTANCE and PIT_VIEW_PORT as the server's does
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -9,7 +9,6 @@ import { DatabaseSync } from 'node:sqlite'
 import { ConfigError, readConfig, tildePath } from './config.ts'
 import { inboxDir } from './inbox.ts'
 import type { BatchResult } from './intake.ts'
-import { payloadShaOf } from './intake.ts'
 import { resolveRuntime } from './server.ts'
 import { reconcileEarlier, SheetError, sheetBatch, slugOf } from './sheet.ts'
 import type { StoredSheetLine } from './sheet.ts'
@@ -170,10 +169,11 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
   }
   const body = JSON.stringify(batch)
   const token = env.PIT_VIEW_TOKEN?.trim() ?? ''
+  // the file this sheet waits under in the inbox folder, named by its source id alone: the folder is read in name order, not in the order written, so a newer copy of the sheet takes the place of one still waiting rather than waiting beside it
+  const dir = inboxDir(runtime.stateDir)
+  const name = `sheet-${slugOf(batch.source.id).slice(0, 60)}-${createHash('sha256').update(batch.source.id).digest('hex').slice(0, 12)}.json`
   if (token === '') {
-    // the inbox folder: written under a dot name and renamed into place, so the server never reads half a file; the name carries the batch's hash, so the same sheet twice is one file
-    const dir = inboxDir(runtime.stateDir)
-    const name = `sheet-${slugOf(batch.source.id).slice(0, 60)}-${payloadShaOf(batch).slice(0, 12)}.json`
+    // written under a dot name and renamed into place, so the server never reads half a file
     const temp = join(dir, `.${name}.${random(6).toString('hex')}.tmp`)
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -210,6 +210,12 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
     return 1
   }
   const result = parsed as BatchResult
+  // an older copy of the sheet still waiting in the inbox folder would undo this one at the next refresh cycle
+  try {
+    await rm(join(dir, name), { force: true })
+  } catch (error) {
+    err(`intake-sheet: the sheet was posted, but an older copy waiting at ${tildePath(join(dir, name), home)} could not be removed (${(error as NodeJS.ErrnoException).code ?? (error as Error).message}); remove it, or the next refresh cycle imports it over this one\n`)
+  }
   err(`intake-sheet: ${summary}\n`)
   if (result.repeat) {
     out(`unchanged: the sheet is the same as batch ${result.batch}, so nothing was changed\n`)

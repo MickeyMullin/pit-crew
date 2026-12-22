@@ -233,6 +233,10 @@ const canonical = (value: unknown): string => {
   return JSON.stringify(value)
 }
 
+// the hash a sheet's payload is stored under when it arrives again after a different one: the payload's own, an @, and the batch it follows, so it is a new row beside the first and still says which payload it is
+const resentSha = (sha: string, after: number): string => `${sha}@${after}`
+const shaOfStored = (stored: string): string => stored.split('@')[0] as string
+
 export const payloadShaOf = (body: unknown): string => createHash('sha256').update(canonical(body)).digest('hex')
 
 const columnOf: Record<typeof textFields[number] | 'sourceUrl' | 'weeks', string> = {
@@ -319,6 +323,8 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
   const byKey = { get: (kind: string, key: string): Record<string, SQLOutputValue> | undefined => ownKey.get(kind, key) ?? formerKey.get(kind, key) }
   const repeatOf = db.prepare('SELECT id, result FROM intake_batches WHERE source_kind = ? AND source_id = ? AND payload_sha = ?')
 
+  const newestOf = db.prepare('SELECT id, payload_sha, result FROM intake_batches WHERE source_kind = ? AND source_id = ? ORDER BY id DESC LIMIT 1')
+
   const updateLine = (number: number, item: IntakeItem, batch: number): void => {
     const pairs = assignments(item)
     pairs.push(['last_batch', batch])
@@ -341,11 +347,15 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
     const sha = payloadShaOf(body)
     const { kind } = batch.source
     return transaction(db, () => {
-      const seen = repeatOf.get(kind, batch.source.id, sha)
+      // a sow batch is the whole sheet as it is now, so only the sheet's newest batch sent again is a repeat: one that matches an older batch is a sheet changed back, and is applied. For any other source, a payload ever seen is a repeat
+      const newest = kind === 'sow' ? newestOf.get(kind, batch.source.id) : undefined
+      const known = repeatOf.get(kind, batch.source.id, sha)
+      const seen = kind !== 'sow' ? known : newest !== undefined && shaOfStored(String(newest.payload_sha)) === sha ? newest : undefined
+      const storedSha = known !== undefined && newest !== undefined ? resentSha(sha, Number(newest.id)) : sha
       if (seen !== undefined) return { ...JSON.parse(String(seen.result)) as Omit<BatchResult, 'repeat'>, repeat: true }
       const receivedAt = new Date(clock.now()).toISOString()
       const inserted = db.prepare('INSERT INTO intake_batches (source_kind, source_id, title, url, window_from, window_to, received_at, actor, payload_sha, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(kind, batch.source.id, batch.source.title, batch.source.url, batch.window.from, batch.window.to, receivedAt, actor, sha, JSON.stringify(body))
+        .run(kind, batch.source.id, batch.source.title, batch.source.url, batch.window.from, batch.window.to, receivedAt, actor, storedSha, JSON.stringify(body))
       const id = Number(inserted.lastInsertRowid)
       // a Map, so a key such as __proto__ is an entry like any other
       const numbers = new Map<string, number>()
@@ -416,7 +426,7 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
       windowTo: text(row.window_to),
       receivedAt: text(row.received_at),
       actor: text(row.actor),
-      payloadSha: String(row.payload_sha),
+      payloadSha: shaOfStored(String(row.payload_sha)),
       items: Object.keys(result.numbers ?? {}).length,
       numbers: result.numbers ?? {},
     }

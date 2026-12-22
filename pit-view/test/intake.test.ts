@@ -189,6 +189,33 @@ test('a line is dismissed with why and by whom, keeps its number and its dismiss
   assert.throws(() => intake.patchLine(1, { number: 4 }, 'viewer'), /does not know: "number"/)
 }))
 
+test('a sheet changed back to an earlier version is applied again as the sheet as it is now, as often as it changes, while its newest batch sent again is a repeat; another source\'s old batch stays a repeat', () => withIntake((intake, store) => {
+  const sheet = (status: string, id = 'invented-sow'): Batch => ({ schema: 'pit-view/intake@1', source: { kind: 'sow', id }, items: [{ key: `${id}/foo`, text: 'Foo', status }] })
+  const status = (): (string | null)[] => intake.register({}).lines.filter((line) => line.sourceKind === 'sow').map((line) => line.status)
+  const send = (body: Batch): [number, boolean, number[], number[]] => {
+    const { batch, repeat, added, updated } = intake.importBatch(body, 'sheet')
+    return [batch, repeat, added, updated]
+  }
+  assert.deepEqual(send(sheet('A')), [1, false, [1], []])
+  assert.deepEqual(send(sheet('B')), [2, false, [], [1]])
+  assert.deepEqual(send(sheet('A')), [3, false, [], [1]])
+  assert.deepEqual(status(), ['A'])
+  // sent again at once, or after another sheet's batch or another source's, it is a repeat that changes nothing
+  send(sheet('A', 'invented-other'))
+  intake.importBatch(meeting([item('standup/1')]), 'cowork')
+  const before = everything(store)
+  assert.deepEqual(send(sheet('A')), [3, true, [], [1]])
+  assert.equal(everything(store), before)
+  assert.deepEqual([send(sheet('B')), send(sheet('B')), send(sheet('A')), send(sheet('A'))].map(([batch, repeat]) => [batch, repeat]), [[6, false], [6, true], [7, false], [7, true]])
+  assert.deepEqual(status(), ['A', 'A'])
+  // every arrival of one payload says the payload's own hash
+  const shas = new Map(intake.listBatches(10).map((batch) => [batch.id, batch.payloadSha]))
+  assert.deepEqual([shas.get(3), shas.get(7)], [payloadShaOf(sheet('A')), payloadShaOf(sheet('A'))])
+  // a meeting's batch sent late is still the one already on file
+  intake.importBatch(meeting([item('standup/1', { status: 'done' })]), 'cowork')
+  assert.equal(intake.importBatch(meeting([item('standup/1')]), 'cowork').repeat, true)
+}))
+
 test('a key such as __proto__ is an item key like any other: mapped in the answer and the stored repeat, and resolvable in today', () => withIntake((intake) => {
   const batch = meeting([item('__proto__'), item('constructor')], { today: [{ key: '__proto__', why: 'invented' }] })
   const first = intake.importBatch(batch, 'cowork')
