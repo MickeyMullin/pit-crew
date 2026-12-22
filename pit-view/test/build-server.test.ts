@@ -247,6 +247,48 @@ test('a start is refused with nothing claimed or started: held by someone else, 
   assert.ok(!asked.some((args) => args.includes('add')))
 }))
 
+test('a claim Dispatch took before the connection failed is given back once Dispatch answers, and the item can start again', () => withBuilds({}, async ({ server, launch, world, asked }) => {
+  const task = world.tasks.get(1001)!
+  world.loseClaim = 'down'
+  const answer = await post(server, '/api/work/1001/start', claude)
+  assert.equal(answer.status, 502)
+  assert.match(answer.body, /cannot be reached.*Nothing was started\. In case Dispatch took the claim, the task is released once it answers/)
+  assert.equal(launch.children.length, 0)
+  assert.ok(!asked.some((args) => args.includes('add')))
+  // the claim stands, and the row is what remembers to give it back
+  await server.builds!.retry()
+  assert.equal(task.claimedBy, 'pit-view')
+  const [kept] = await buildsOf(server)
+  assert.equal(kept?.status, 'failed')
+  assert.match(kept?.note ?? '', /^startFailed: the claim was not confirmed: /)
+  assert.equal(kept?.untold, 1)
+  world.down = false
+  await server.builds!.retry()
+  assert.equal(task.claimedBy, null)
+  assert.equal((await buildsOf(server))[0]?.untold, 0)
+  await startBuild(server)
+  assert.equal(task.claimedBy, 'pit-view')
+}))
+
+test('a claim answered with a server error, a timeout, or something unreadable is given back too, and one someone else took meanwhile stays theirs', () => withBuilds({}, async ({ server, launch, world }) => {
+  const task = world.tasks.get(1001)!
+  for (const status of [500, 408, 200]) {
+    world.loseClaim = status
+    assert.equal((await post(server, '/api/work/1001/start', claude)).status, 502, String(status))
+    await server.builds!.retry()
+    assert.equal(task.claimedBy, null, String(status))
+    assert.equal((await buildsOf(server))[0]?.untold, 0, String(status))
+  }
+  world.loseClaim = 'down'
+  assert.equal((await post(server, '/api/work/1001/start', claude)).status, 502)
+  task.claimedBy = 'invented-agent'
+  world.down = false
+  await server.builds!.retry()
+  assert.equal(task.claimedBy, 'invented-agent')
+  assert.equal((await buildsOf(server))[0]?.untold, 0)
+  assert.equal(launch.children.length, 0)
+}))
+
 test('a start whose session cannot be spawned releases the task and takes its empty worktree and branch away again', () => withBuilds({}, async ({ server, home, clone, launch, world }) => {
   launch.spawnError = new Error('invented spawn failure')
   const answer = await post(server, '/api/work/1001/start', claude)

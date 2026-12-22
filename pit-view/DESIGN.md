@@ -2268,7 +2268,7 @@ A build takes a work item from Ready to a draft PR. Start in Claude and Start in
 1. The item can start, no other start of it is on its way, `cloneDir` is a clone of `repo`, the runner can run `build-item` now (section 8, Runner availability and Installed commands), and `gh` is signed in as the viewer.
 1. The task is read from Dispatch afresh, and must be open and ready there.
 1. The model is chosen (below) and the brief is written, and both go into a new row of `builds`.
-1. The task is claimed with `actor: pit-view`, the model, and the session id. Claude's id is made before the start; Codex names its own, so the claim is made again with it once the stream has it. A claim someone else holds refuses the start.
+1. The task is claimed with `actor: pit-view`, the model, and the session id. Claude's id is made before the start; Codex names its own, so the claim is made again with it once the stream has it. A claim Dispatch refuses, such as one someone else holds, refuses the start and leaves no build. One whose answer is lost (no connection, a timeout, a server error, an answer that cannot be read) may have been made, so nothing is started, the build stays as failed, and its release waits in the outbox until Dispatch answers.
 1. `git ls-remote --symref origin` names the primary branch, which is fetched, and `git worktree add --no-track -b` makes the branch off it at `~/agents/worktrees/<repo>-<branch, with - for />`. The clone's own checkout is not touched, and the branch tracks nothing, so a bare push can never reach the primary branch.
 1. The session is started in the worktree, the session and the branch are linked to the item with `origin: launch`, and a note on the task says what started.
 

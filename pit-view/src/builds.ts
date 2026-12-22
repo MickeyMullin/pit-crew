@@ -643,6 +643,9 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
     return new BuildRefused(status, `${error.message}. Nothing was started`)
   }
 
+  // whether Dispatch itself said no to a claim. Anything else, a lost connection, a timeout, a server error, or an answer that cannot be read, may come after the claim was made
+  const claimRefused = (error: unknown): boolean => error instanceof DispatchError && error.kind === 'status' && error.status !== null && error.status < 500 && error.status !== 408
+
   const open = (): void => {
     if (closed) throw new BuildRefused(503, 'the server is closing')
   }
@@ -692,8 +695,13 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       try {
         await client.claim(dispatchId, { actor: buildActor, ...(model.model === null ? {} : { model: model.model }), ...(row.sessionId === null ? {} : { session: row.sessionId }) })
       } catch (error) {
-        store.remove(row.id)
-        throw dispatchRefusal(error)
+        if (claimRefused(error)) {
+          store.remove(row.id)
+          throw dispatchRefusal(error)
+        }
+        // the claim may be held all the same, so the row stays to give it back once Dispatch answers. A release of a claim never made, or of someone else's, changes nothing
+        giveUp(row.id, 'failed', `startFailed: the claim was not confirmed: ${messageOf(error)}`, {}, false)
+        throw new BuildRefused(502, `${messageOf(error)}. Nothing was started. In case Dispatch took the claim, the task is released once it answers`)
       }
       try {
         const { month, day } = localDateOf(clock.now(), deps.timeZone)

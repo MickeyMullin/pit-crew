@@ -37,6 +37,8 @@ export type FakeDispatch = {
   down: boolean
   // set to answer every call with this status and error
   failWith: { status: number, error: string } | null
+  // set to have the next claim made and its answer lost: 'down' drops the connection and leaves Dispatch down, and a status answers with that status and nothing of the task
+  loseClaim: 'down' | number | null
   add: (patch: Partial<FakeTask> & { title: string }) => FakeTask
 }
 
@@ -44,11 +46,13 @@ export const fakeDispatch = (): FakeDispatch => {
   const tasks = new Map<number, FakeTask>()
   const calls: FakeCall[] = []
   let nextId = 1001
+  const refused = (): Error => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:4200'), { code: 'ECONNREFUSED' }) })
   const world: FakeDispatch = {
     tasks,
     calls,
     down: false,
     failWith: null,
+    loseClaim: null,
     add: (patch) => {
       const task: FakeTask = {
         id: nextId++,
@@ -73,7 +77,7 @@ export const fakeDispatch = (): FakeDispatch => {
       const parsed = new URL(url)
       const body = init.body === undefined ? undefined : JSON.parse(init.body) as Record<string, unknown>
       calls.push({ method: init.method, path: `${parsed.pathname}${parsed.search}`, body, authorization: init.headers.authorization ?? null })
-      if (world.down) throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:4200'), { code: 'ECONNREFUSED' }) })
+      if (world.down) throw refused()
       const answer = (status: number, value: unknown): ReturnType<Fetch> => Promise.resolve({ status, ok: status >= 200 && status < 300, text: () => Promise.resolve(JSON.stringify(value)) })
       if (world.failWith !== null) return answer(world.failWith.status, { error: world.failWith.error })
       if (`${parsed.protocol}//${parsed.host}` !== fakeDispatchUrl) return answer(404, { error: 'Not found' })
@@ -120,6 +124,13 @@ export const fakeDispatch = (): FakeDispatch => {
         task.claimedBy = String(body?.actor)
         task.claimedModel = (body?.model as string | undefined) ?? null
         task.claimedSession = (body?.session as string | undefined) ?? null
+        const lost = world.loseClaim
+        world.loseClaim = null
+        if (lost === 'down') {
+          world.down = true
+          throw refused()
+        }
+        if (lost !== null) return answer(lost, { error: 'Invented trouble' })
         return answer(200, view(task))
       }
       if (init.method === 'POST' && action === '/release') {
