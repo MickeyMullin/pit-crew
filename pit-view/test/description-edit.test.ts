@@ -61,7 +61,7 @@ const reRequested = (pr: RawOpenPr, at: string): RawOpenPr => ({
   timelineItems: { nodes: [...pr.timelineItems.nodes, { __typename: 'ReviewRequestedEvent' as const, actor: null, createdAt: at, requestedReviewer: { __typename: 'User' as const, login: scenario.viewer } }].slice(-5) },
 })
 
-test('changes requested by the viewer: the author\'s description edit after the review answers it, and moves the PR to Your move once the viewer is re-requested; no other edit does', async () => {
+test('changes requested by the viewer: a description edit alone keeps it waiting on the author, and re-requesting the viewer moves it to Your move with or without an edit', async () => {
   const base = await fixturePr(118)
   const again = '2026-10-26T14:20:00Z'
   assert.equal(others(base).group, 'waitingOnAuthor')
@@ -69,10 +69,10 @@ test('changes requested by the viewer: the author\'s description edit after the 
   assert.equal(others(editedBy(base, 'alex-mendez', afterChanges)).group, 'waitingOnAuthor')
   assert.equal(others(reRequested(editedBy(base, 'alex-mendez', afterChanges), again)).group, 'yourMove')
   assert.equal(others(reRequested(editedBy(base, 'Alex-Mendez', afterChanges), again)).group, 'yourMove')
-  // a re-request with neither a push nor the author's edit leaves the changes request unanswered
-  assert.equal(others(reRequested(base, again)).group, 'waitingOnAuthor')
-  assert.equal(others(reRequested(editedBy(base, 'alex-mendez', beforeChanges), again)).group, 'waitingOnAuthor')
-  assert.equal(others(reRequested(editedBy(base, 'vera-quill', afterChanges), again)).group, 'waitingOnAuthor')
+  // re-requesting the viewer moves it to Your move even without a push or a description edit
+  assert.equal(others(reRequested(base, again)).group, 'yourMove')
+  assert.equal(others(reRequested(editedBy(base, 'alex-mendez', beforeChanges), again)).group, 'yourMove')
+  assert.equal(others(reRequested(editedBy(base, 'vera-quill', afterChanges), again)).group, 'yourMove')
   // before the review, the review already saw it
   assert.equal(others(editedBy(base, 'alex-mendez', beforeChanges)).group, 'waitingOnAuthor')
   // the viewer and a third person are not the author
