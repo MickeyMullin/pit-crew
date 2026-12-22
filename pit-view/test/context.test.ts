@@ -348,6 +348,7 @@ test('a head that moved during a wait ends it with the reason and starts nothing
   const row = w.store.list(repo, 101)[0]!
   assert.equal(row.state, 'ended')
   assert.match(row.note!, /head moved from e37eacd to fffffff/)
+  assert.equal(w.cache.runsFor(repo, 101).length, 0, 'the wait ends before any run is made')
   assert.equal(w.launcher.busy({ repo, number: 101 }), false)
 
   await w.touch('desktop-1', 0)

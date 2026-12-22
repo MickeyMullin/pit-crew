@@ -11,7 +11,7 @@ import type { RunView } from '../src/launcher.ts'
 import { claudeProjectName } from '../src/sessionfiles.ts'
 import { ask, startPlain } from './api-world.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { fakeLaunch, fakeTime, fixtureRunner, tempDir, waitFor } from './helpers.ts'
+import { fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, ok, singlePr, tempDir, waitFor } from './helpers.ts'
 
 const { repo, viewer } = scenario
 const head101 = 'e37eacd2ed3b5053796e287306e816198192777d'
@@ -23,7 +23,13 @@ const start = async (t: TestContext, { files = {}, broken = false }: { files?: R
   let ids = 0
   launch.deps.newSessionId = () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`
   const time = fakeTime()
-  const runner = fixtureRunner()
+  const base = fixtureRunner()
+  // PR 101's head as a one-PR read answers it, once a test moves it
+  const moved = { head: null as string | null }
+  const runner = fakeRunner(async (args) => {
+    if (moved.head !== null && (field(args, 'query') ?? '').includes('query SinglePullRequest')) return ok(JSON.stringify(await singlePr(101, { patch: { headRefOid: moved.head } })))
+    return base.runner(args)
+  })
   // a state folder whose work.sqlite is not a database, so the work store cannot be opened
   const spare = await tempDir()
   if (broken) await writeFile(join(spare.dir, 'work.sqlite'), 'invented: not a database, and longer than its header '.repeat(20))
@@ -63,7 +69,7 @@ const start = async (t: TestContext, { files = {}, broken = false }: { files?: R
     return { status: answer.status, body: JSON.parse(answer.body) as Record<string, unknown> }
   }
   const context = async (): Promise<ContextAnswer> => (await send('GET', '/api/prs/101/context')).body as unknown as ContextAnswer
-  return { ...plain, launch, time, file, session, send, context, page }
+  return { ...plain, moved, launch, time, file, session, send, context, page }
 }
 
 const delivery = (patch: Record<string, unknown> = {}): Record<string, unknown> => ({ target: { pr: 101 }, instruction: `update-pr 101 --head=${head101}`, repo, viewer, headSha: head101, base: 'main', ...patch })
@@ -117,6 +123,19 @@ test('POST /api/deliver to a busy session answers 202 and waits, holding the PR;
   const now = await r.context()
   assert.equal(now.waiting, null)
   assert.equal(now.starts.length, 1)
+})
+
+test('a head pushed while a delivery waits ends the wait with the reason once the session is quiet, read from GitHub, and starts nothing', async (t) => {
+  const r = await start(t)
+  await r.session(0)
+  assert.equal((await r.send('POST', '/api/deliver', delivery())).status, 202)
+  r.moved.head = 'f'.repeat(40)
+  r.time.advance(5 * minute)
+  await waitFor(() => !r.server.launcher.busy({ repo, number: 101 }))
+  const { ended, waiting } = await r.context()
+  assert.equal(waiting, null)
+  assert.match(ended?.why ?? '', /^#101's head moved from e37eacd to fffffff while it waited$/)
+  assert.deepEqual([r.launch.children.length, r.server.cache.runsFor(repo, 101).length], [0, 0])
 })
 
 test('Stop waiting ends the wait and starts nothing, and only the page may ask', async (t) => {
