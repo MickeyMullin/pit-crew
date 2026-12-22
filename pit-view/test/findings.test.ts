@@ -55,3 +55,27 @@ test('a body with a line like the closing notes\' first renders once', () => {
   const body = 'The template writes:\n\n- Merge recommendation: approve\n\nwhatever the findings.'
   assert.equal(render('## Findings\n', body), `## Findings\n\n**[P1] Broken release notes**\n\n${body}\n\n---\n`)
 })
+
+test('a fence mark indented as code opens no fence, so the real section after it is the one replaced', () => {
+  for (const code of ['    ```', '\t```', '    - ```', '-     ```', '>     ```', '- item\n\ntext\n\n    ```']) {
+    const text = (section: string): string => `## Summary\n\nAs code:\n\n${code}\n\n## Findings\n\n${section}\n\n---\n\n\`\`\`\nquoted\n\`\`\`\n`
+    assert.equal(render(text('Old prose.'), 'New.'), text('**[P1] Broken release notes**\n\nNew.'), code)
+  }
+})
+
+test('a fence in a list item is one however far the item indents it, and ends with the item', () => {
+  for (const code of ['- a\n  - b\n\n    ```md\n    ## Findings\n    ---\n    ```', '10. a\n\n    ```md\n## Not code\n    ```', '1. a\n   > ```\n   > ## Findings\n   > ```']) {
+    const body = `Before.\n\n${code}\n\nAfter.`
+    assert.equal(renderFindings([finding(body)]), `**[P1] Broken release notes**\n\n${body.replace('## Not', '### Not')}\n`)
+  }
+  assert.equal(render('## Summary\n\n-\n\n  ```\nquoted\n', 'New.'), '## Summary\n\n-\n\n  ```\nquoted\n\n```\n\n## Findings\n\n**[P1] Broken release notes**\n\nNew.\n\n---\n')
+  assert.equal(render('## Summary\n\n- ```\n\n## Findings\n\nOld.\n\n---\n\nNotes.\n', 'New.'), '## Summary\n\n- ```\n\n## Findings\n\n**[P1] Broken release notes**\n\nNew.\n\n---\n\nNotes.\n')
+})
+
+test('a merge recommendation indented as code in the old section is not its closing notes', () => {
+  for (const code of ['    - Merge recommendation: approve', '\tMerge recommendation: approve', '>     - Merge recommendation: approve']) {
+    const old = `**[P1] Old title**\n\n${code}\n\nOld explanation.`
+    assert.equal(render(report(old), 'New.'), report('**[P1] Broken release notes**\n\nNew.'), code)
+    assert.equal(render(`## Findings\n\n${old}\n`, 'New.'), '## Findings\n\n**[P1] Broken release notes**\n\nNew.\n\n---\n', code)
+  }
+})

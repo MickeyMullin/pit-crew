@@ -45,72 +45,117 @@ export const isStructured = (findings: unknown): findings is StructuredFinding[]
 // a title as a heading carries it: on one line, its whitespace collapsed, and its asterisks escaped, so no title can close the heading's bold early
 const headingTitle = (summary: string): string => summary.replace(/\s+/g, ' ').trim().replace(/\*/g, '\\*')
 
-// a code fence's opening line as GitHub reads one, in a quote and as a list item's first line too: how deep in quotes it stands, the column its marks start at, and the marks
-type Fence = { depth: number, column: number, marks: string }
+// a block a line can stand in: a quote, or a list item whose content starts width columns in, empty while nothing has been written in it
+type Container = { kind: 'quote' } | { kind: 'item', width: number, empty: boolean }
+// an open code fence: the blocks it stands in, and its marks
+type Fence = { within: readonly Container[], marks: string }
 
-// a raw line's quote depth, the column its content starts at, and that content
-const placed = (raw: string): { depth: number, column: number, content: string } => {
-  const lead = /^[ \t>]*/.exec(raw)![0]
-  const quoted = lead.lastIndexOf('>')
-  // the one space after a quote's marker belongs to the marker
-  const start = quoted < 0 ? 0 : raw[quoted + 1] === ' ' ? quoted + 2 : quoted + 1
-  let column = 0
-  for (const char of lead.slice(start)) column = char === '\t' ? column + 4 - (column % 4) : column + 1
-  return { depth: lead.split('>').length - 1, column, content: raw.slice(lead.length) }
+// a raw line with its tabs made spaces to the next multiple of four, so a column is an index
+const untabbed = (raw: string): string => {
+  let out = ''
+  for (const char of raw) out += char === '\t' ? ' '.repeat(4 - (out.length % 4)) : char
+  return out
 }
 
-// the fence a raw line opens, or null: three or more backticks (with no backtick after them) or tildes, after any list markers
-const opens = (raw: string): Fence | null => {
-  const { depth, column, content } = placed(raw)
-  const markers = /^(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*/.exec(content)![0]
-  const marks = /^(?:`{3,}(?=[^`]*$)|~{3,})/.exec(content.slice(markers.length))?.[0]
-  return marks === undefined ? null : { depth, column: column + markers.length, marks }
+const spaces = (text: string): number => /^ */.exec(text)![0].length
+const thematic = /^ {0,3}(?:(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,})$/
+const quoteStart = /^ {0,3}> ?/
+const itemStart = /^( {0,3}(?:[-*+]|(\d{1,9})[.)]))( +|$)(.*)$/
+// three or more backticks (with no backtick after them) or tildes; indented four columns or more in its block it is code, and no fence
+const fenceStart = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/
+
+// what is left of a line once the blocks it goes on in are taken off its front, and how many of them it goes on in
+const continued = (text: string, within: readonly Container[]): { rest: string, depth: number } => {
+  let rest = text
+  for (const [depth, block] of within.entries()) {
+    if (block.kind === 'quote') {
+      const mark = quoteStart.exec(rest)
+      if (mark === null) return { rest, depth }
+      rest = rest.slice(mark[0].length)
+    } else {
+      // a blank line ends an item with nothing in it yet
+      if (rest.trim() === '' ? block.empty : spaces(rest) < block.width) return { rest, depth }
+      rest = rest.slice(block.width)
+    }
+  }
+  return { rest, depth: within.length }
 }
 
-// whether a raw line closes a fence: the same mark, at least as many, nothing after them, and not indented as code inside it would be
-const closes = (raw: string, fence: Fence): boolean => {
-  const { depth, column, content } = placed(raw)
-  const marks = content.trimEnd()
-  return depth === fence.depth && column <= fence.column + 3 && marks.length >= fence.marks.length && marks === fence.marks[0]!.repeat(marks.length)
+// whether what is left of a line closes a fence: the same mark, at least as many, nothing after them, and not indented as code
+const closes = (rest: string, marks: string): boolean => {
+  const found = rest.trim()
+  return spaces(rest) < 4 && found.length >= marks.length && found === marks[0]!.repeat(found.length)
 }
 
-// which of a text's raw lines stand in a code fence, its opening and closing lines included, and the fence still open at its end, whose lines are not marked, since whether it is code or a stray mark is the caller's to say. A quote that ends ends the fence in it
+// which of a text's raw lines stand in a code fence, its opening and closing lines included, and the fence still open at its end, whose lines are not marked, since whether it is code or a stray mark is the caller's to say. Quotes and list items are followed as Markdown follows them, since they say which marks are indented as code and so open nothing, and a quote or an item that ends ends the fence in it
 const fencedLines = (lines: readonly string[]): { inside: boolean[], open: { at: number, fence: Fence } | null } => {
   const inside = lines.map(() => false)
   let open: { at: number, fence: Fence } | null = null
-  for (const [at, line] of lines.entries()) {
-    if (open !== null && placed(line).depth < open.fence.depth) {
-      inside.fill(true, open.at, at)
+  let within: Container[] = []
+  // whether the line before is a paragraph's, which the next line can go on with whatever its indent
+  let paragraph = false
+  for (const [at, raw] of lines.entries()) {
+    const on = continued(untabbed(raw), within)
+    let rest = on.rest
+    if (open !== null) {
+      const whole = on.depth === within.length
+      if (whole && !closes(rest, open.fence.marks)) continue
+      inside.fill(true, open.at, whole ? at + 1 : at)
       open = null
+      if (whole) continue
     }
-    if (open === null) {
-      const fence = opens(line)
-      if (fence !== null) open = { at, fence }
-    } else if (closes(line, open.fence)) {
-      inside.fill(true, open.at, at + 1)
-      open = null
+    const kept = within.slice(0, on.depth).map((block): Container => block.kind === 'item' ? { ...block, empty: false } : block)
+    for (;;) {
+      const quote = quoteStart.exec(rest)
+      if (quote !== null) {
+        kept.push({ kind: 'quote' })
+        rest = rest.slice(quote[0].length)
+        continue
+      }
+      const item = thematic.test(rest) ? null : itemStart.exec(rest)
+      if (item === null) break
+      const [, marker, number, gap, content] = item as unknown as [string, string, string | undefined, string, string]
+      // in a paragraph, only an item with text in it, numbered 1 if at all, begins a list
+      if (paragraph && kept.length === within.length && (content === '' || (number !== undefined && Number(number) !== 1))) break
+      const width = marker.length + (content === '' || gap.length > 4 ? 1 : gap.length)
+      kept.push({ kind: 'item', width, empty: content === '' })
+      rest = rest.slice(width)
+      paragraph = false
     }
+    const marks = fenceStart.exec(rest)?.[1]
+    // a line of = or - under a paragraph makes it a heading and ends it
+    const underline: boolean = paragraph && on.depth === within.length && kept.length === on.depth && /^ {0,3}(?:=+|-+) *$/.test(rest)
+    const text: boolean = rest.trim() !== '' && marks === undefined && !underline && !thematic.test(rest) && !/^ {0,3}#{1,6}(?: |$)/.test(rest)
+    // a paragraph's next line stays in its blocks even without their marks
+    if (paragraph && text && kept.length === on.depth) continue
+    within = kept
+    paragraph = text && spaces(rest) < 4
+    if (marks !== undefined) open = { at, fence: { within, marks } }
   }
   return { inside, open }
 }
 
-// the line that closes a fence left open
-const closingLine = (fence: Fence): string => `${'> '.repeat(fence.depth)}${' '.repeat(fence.column)}${fence.marks}`
+// the lines that close a fence left open: none for one in a quote or a list item, which ends with it at the next line that starts at the margin, as every line written after it does
+const closing = (open: { fence: Fence } | null): string[] => open === null || open.fence.within.length > 0 ? [] : [open.fence.marks]
 
 // whether a raw line can be a heading or a rule at all: one indented four columns or more is code or a list item's own text, never the start of a section
 const flush = (raw: string): boolean => indentOf(raw) < 4
 
 // a body as the rendered section carries it: trimmed, its line endings made \n, a level-one or level-two heading in it made level three and a rule in it dropped, so nothing in a body can end the ## Findings section it stands in or begin the closing notes. Code is evidence and is kept as written: nothing in a fence or indented as code is changed, and a fence the body leaves open is closed at its end, so it takes in nothing that follows
 const bodyText = (body: string): string => {
-  const lines = body.replace(/\r\n?/g, '\n').trim().split('\n')
-  const { inside, open } = fencedLines(lines)
-  const kept = lines.flatMap((line, at) => {
-    if (inside[at] || (open !== null && at >= open.at) || !flush(line)) return [line]
-    const read = markerLine(line)
-    if (ruleLine.test(read)) return []
-    return [/^#{1,2}(?:\s|$)/.test(read) ? `### ${read.replace(/^#{1,2}\s*/, '')}` : line]
-  })
-  return [...kept, ...(open === null ? [] : [closingLine(open.fence)])].join('\n')
+  let lines = body.replace(/\r\n?/g, '\n').trim().split('\n')
+  for (;;) {
+    const { inside, open } = fencedLines(lines)
+    const kept = lines.flatMap((line, at) => {
+      if (inside[at] || (open !== null && at >= open.at) || !flush(line)) return [line]
+      const read = markerLine(line)
+      if (ruleLine.test(read)) return []
+      return [/^#{1,2}(?:\s|$)/.test(read) ? `### ${read.replace(/^#{1,2}\s*/, '')}` : line]
+    })
+    if (kept.length === lines.length && kept.every((line, at) => line === lines[at])) return [...kept, ...closing(open)].join('\n')
+    // a line dropped or changed can change what the lines after it stand in, so what is left is read again
+    lines = kept
+  }
 }
 
 // one finding as the ## Findings section shows it: its heading, **[P1] Title**, alone on its line, and its body below it
@@ -122,7 +167,7 @@ export const renderFindings = (findings: readonly Pick<StructuredFinding, 'prior
 // where a report's or a draft's closing notes begin when no rule sets them off: their first bullet, the merge recommendation
 const closingStart = /^(?:[-*+]\s+)?(?:\*\*)?merge recommendation/i
 
-// a report's or a draft's text with its ## Findings section rendered from the list: the section, from its heading to the rule the closing notes follow or the next ## heading, is replaced by the list's rendering, and anything the reviewer wrote there is not kept, save closing notes it left with no rule before them (from their merge recommendation on), which keep their place behind a rule. A section that runs to the end of the text always ends with a rule, so the rendering never runs into what follows it. A text with no ## Findings section gains one after its ## Summary section, or at its end. A ## heading or a rule in a code fence, or indented as code, is code and ends no section. Rendering a text that already holds the list's rendering changes nothing
+// a report's or a draft's text with its ## Findings section rendered from the list: the section, from its heading to the rule the closing notes follow or the next ## heading, is replaced by the list's rendering, and anything the reviewer wrote there is not kept, save closing notes it left with no rule before them (from their merge recommendation on), which keep their place behind a rule. A section that runs to the end of the text always ends with a rule, so the rendering never runs into what follows it. A text with no ## Findings section gains one after its ## Summary section, or at its end. A ## heading or a rule in a code fence, or indented as code, is code: it ends no section, and closing notes never begin in it. Rendering a text that already holds the list's rendering changes nothing
 export const withRenderedFindings = (text: string, findings: readonly Pick<StructuredFinding, 'priority' | 'summary' | 'body'>[]): string => {
   const lines = text.replace(/\r\n?/g, '\n').split('\n')
   const read = lines.map(markerLine)
@@ -144,8 +189,8 @@ export const withRenderedFindings = (text: string, findings: readonly Pick<Struc
   // the lines before the section, with a fence they leave open closed, so the section is never read as its code
   const before = (end: number): string[] => {
     const kept = lines.slice(0, end)
-    const { open } = fencedLines(kept)
-    return open === null ? kept : [...kept, closingLine(open.fence), '']
+    const close = closing(fencedLines(kept).open)
+    return close.length === 0 ? kept : [...kept, ...close, '']
   }
   const heading = headingOf(findingsHeading)
   if (heading >= 0) {
@@ -155,7 +200,7 @@ export const withRenderedFindings = (text: string, findings: readonly Pick<Struc
     if (section.every((line, at) => lines[heading + at] === line) && next < lines.length && boundary(next, code) === next) return [...before(heading), ...lines.slice(heading)].join('\n')
     const end = boundary(heading + 1, code)
     // Closing notes can precede a later heading or rule. Preserve them before that boundary, not only when Findings reaches EOF.
-    const notes = read.findIndex((line, at) => at > heading && at < end && !code(at) && closingStart.test(line))
+    const notes = read.findIndex((line, at) => at > heading && at < end && !code(at) && flush(lines[at]!) && closingStart.test(line))
     if (notes >= 0) return [...before(heading), ...section, '---', '', ...lines.slice(notes)].join('\n')
     if (end < lines.length) return [...before(heading), ...section, ...lines.slice(end)].join('\n')
     return [...before(heading), ...section, '---', ''].join('\n')
