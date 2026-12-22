@@ -42,6 +42,8 @@ export type FakeDispatch = {
   fetch: Fetch
   // true: every call fails as a refused connection does
   down: boolean
+  // the addresses, other than its own, where nothing answers any more
+  gone: Set<string>
   // set to answer every call with this status and error
   failWith: { status: number, error: string } | null
   // set to have the next claim made and its answer lost: 'down' drops the connection and leaves Dispatch down, and a status answers with that status and nothing of the task. 'late' times out with the claim not made yet, and landClaim makes it; 'refused' never connects
@@ -75,6 +77,7 @@ export const fakeDispatch = (): FakeDispatch => {
     tasks,
     calls,
     down: false,
+    gone: new Set(),
     failWith: null,
     loseClaim: null,
     landClaim: () => {
@@ -119,7 +122,7 @@ export const fakeDispatch = (): FakeDispatch => {
       const parsed = new URL(url)
       const body = init.body === undefined ? undefined : JSON.parse(init.body) as Record<string, unknown>
       calls.push({ method: init.method, path: `${parsed.pathname}${parsed.search}`, body, authorization: init.headers.authorization ?? null })
-      if (world.down) throw refused()
+      if (world.down || world.gone.has(`${parsed.protocol}//${parsed.host}`)) throw refused()
       const answer = (status: number, value: unknown): ReturnType<Fetch> => {
         const sent = JSON.stringify(value)
         return Promise.resolve({ status, ok: status >= 200 && status < 300, text: () => Promise.resolve(sent) })

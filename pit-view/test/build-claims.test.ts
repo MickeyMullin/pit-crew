@@ -254,3 +254,29 @@ test('a claim that never takes effect is watched for a day of Dispatch\'s answer
   await server.builds!.retry()
   assert.equal(world.calls.length, calls)
 }))
+
+for (const [what, left] of [['a note', { op: 'note', text: 'An invented note.' }], ['a request to watch', { op: 'settle', session: 's-invented' }]] as const) {
+  test(`${what} left for an address where Dispatch no longer is does not hold up what a build of another has to tell or watch`, () => withBuilds({}, async (built) => {
+    const { world, home, logs } = built
+    const task = world.tasks.get(1001)!
+    const old = 'http://old-dispatch.example.test:4200'
+    world.gone.add(old)
+    // an earlier build, made while the settings named the old address
+    const store = openWorkStore({ stateDir: join(home, '.local', 'state', 'pit-view') })
+    store.db.prepare(`INSERT INTO builds (repo, dispatch_url, dispatch_id, actor, kind, runner, status, started_at, finished_at, outbox) VALUES ('octo-example/orbit', ?, 7, 'pit-view', 'start', 'claude', 'failed', '2026-10-20T14:00:00.000Z', '2026-10-20T15:00:00.000Z', ?)`).run(old, JSON.stringify([left]))
+    store.close()
+    // a claim whose answer is lost, to watch, and its release, to tell
+    world.loseClaim = 'late'
+    assert.equal((await post(built.server, '/api/work/1001/start', claude)).status, 502)
+    await built.server.builds!.retry()
+    assert.equal(releasesOf(built), 1)
+    world.landClaim()
+    assert.equal(task.claimedBy, 'pit-view')
+    await built.server.builds!.retry()
+    assert.equal(task.claimedBy, null)
+    assert.deepEqual(await untoldOf(built), [0])
+    // what the old address was to be told is kept, and its trouble is said once
+    assert.match(outboxOf(home, 1)!, /invented/)
+    assert.equal(logs.filter((line) => line.includes(old)).length, 1)
+  }))
+}

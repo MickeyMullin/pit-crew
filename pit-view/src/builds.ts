@@ -250,43 +250,51 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
     return false
   }
 
-  let lastTrouble: string | null = null
+  // by address, what was last said of a Dispatch that did not take a call, so it is said once
+  const lastTrouble = new Map<string, string>()
   // one call to Dispatch, answering whether it is settled. A refusal is Dispatch's answer and is not sent again; a Dispatch that cannot be reached is tried again with the next cycle
-  const attempt = async (id: number, op: OutboxItem['op'], call: () => Promise<void>): Promise<boolean> => {
+  const attempt = async ({ id, dispatchUrl }: Build, op: OutboxItem['op'], call: () => Promise<void>): Promise<boolean> => {
     try {
       await call()
-      lastTrouble = null
+      lastTrouble.delete(dispatchUrl)
       return true
     } catch (error) {
       const refused = error instanceof DispatchError && error.status !== null && [400, 404, 409, 422].includes(error.status)
       const said = messageOf(error)
-      if (refused || said !== lastTrouble) log(`builds: build ${id}: Dispatch was not told (${op}): ${said}${refused ? '' : '; it is tried again'}`)
-      if (!refused) lastTrouble = said
+      if (refused || said !== lastTrouble.get(dispatchUrl)) log(`builds: build ${id}: Dispatch was not told (${op}): ${said}${refused ? '' : '; it is tried again'}`)
+      if (!refused) lastTrouble.set(dispatchUrl, said)
       return refused
     }
   }
   const nextToTell = (row: Build): number => row.outbox.findIndex((each) => each.op !== 'settle')
-  // what Dispatch has not been told, in order for each build, and then the requests to watch, since one of those may wait long and holds nothing up
+  // what Dispatch has not been told, in order for each build, and then the requests to watch, since one of those may wait long and holds nothing up. A Dispatch that does not take a call is left until the next cycle, and only it: a build keeps the address its task came from, and one the settings have left behind must not hold up the builds of another
   const flushOnce = async (): Promise<void> => {
-    for (const { id } of store.pending()) {
+    const troubled = new Set<string>()
+    for (const { id, dispatchUrl } of store.pending()) {
+      if (troubled.has(dispatchUrl)) continue
       for (let row = store.get(id)!, at = nextToTell(row); at !== -1; row = store.get(id)!, at = nextToTell(row)) {
         if (closed) return
         const [telling, item] = [row, row.outbox[at] as Exclude<OutboxItem, Unanswered>]
-        if (!await attempt(id, item.op, () => tell(telling, item))) return
+        if (!await attempt(telling, item.op, () => tell(telling, item))) {
+          troubled.add(dispatchUrl)
+          break
+        }
         // only this takes one off, and what was added meanwhile went to the end, so it is still the first to tell
         const now = store.get(id)!
         store.update(id, { outbox: now.outbox.toSpliced(nextToTell(now), 1) })
       }
     }
-    for (const { id, outbox } of store.pending()) {
+    for (const row of store.pending()) {
+      const { id, dispatchUrl, outbox } = row
       for (const each of outbox) {
         if (closed) return
+        if (troubled.has(dispatchUrl)) break
         const entry = each.op === 'settle' ? watchedOf(id, each.session) : undefined
         if (entry === undefined) continue
         // a refusal says nothing of the request watched, so it stays
-        if (!await attempt(id, 'settle', async () => {
+        if (!await attempt(row, 'settle', async () => {
           if (await settleUnanswered(store.get(id)!, entry)) unwatch(id, entry.session)
-        })) return
+        })) troubled.add(dispatchUrl)
       }
     }
   }
