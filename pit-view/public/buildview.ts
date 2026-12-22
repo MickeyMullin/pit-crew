@@ -37,7 +37,7 @@ const head = (build: BuildView, nowMs: number): HTMLElement =>
     h('span', { class: 'muted' }, `${build.model === null ? '' : ` · ${build.model}`}${build.kind === 'retry' ? ' · took over from the other provider' : build.kind === 'answer' ? ' · went on with your answer' : ''} · ${formatDayClock(build.startedAt, nowMs)}`))
 
 const reviewWords = (build: BuildView): string | null =>
-  build.reviewRun !== null ? `Its PR went to a review, run ${build.reviewRun}.` : build.reviewNote === null ? null : build.reviewWanted ? `No review could be started on its PR yet, and it is tried again at each refresh: ${build.reviewNote}` : `No review was started on its PR: ${build.reviewNote}`
+  build.reviewRun !== null ? `Its PR went to a review, run ${build.reviewRun}.` : build.reviewNote === null ? null : build.reviewWanted ? `The review of its PR has not started yet, and is looked at again at each refresh: ${build.reviewNote}` : `No review was started on its PR: ${build.reviewNote}`
 
 const line = (name: string, text: string | null, attrs: Record<string, string> = {}): HTMLElement | null =>
   text === null ? null : h('div', { class: 'build-line', ...attrs }, h('span', { class: 'muted' }, `${name} `), h('span', { class: 'mono' }, text))

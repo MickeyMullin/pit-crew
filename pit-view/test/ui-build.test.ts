@@ -99,7 +99,7 @@ test('a running build shows its provider, model, branch, and Stop; a finished on
     assert.equal(root.querySelector('[data-build-stop]'), null)
   })
   panelOf(open, { builds: [buildOf({ status: 'done', pr: 103, reviewNote: 'claude is signed out' })] }, (root) => assert.match(root.textContent, /No review was started on its PR: claude is signed out/))
-  panelOf(open, { builds: [buildOf({ status: 'done', pr: 103, reviewWanted: true, reviewNote: 'claude is signed out' })] }, (root) => assert.match(root.textContent, /No review could be started on its PR yet, and it is tried again at each refresh: claude is signed out/))
+  panelOf(open, { builds: [buildOf({ status: 'done', pr: 103, reviewWanted: true, reviewNote: 'claude is signed out' })] }, (root) => assert.match(root.textContent, /The review of its PR has not started yet, and is looked at again at each refresh: claude is signed out/))
   panelOf({}, { builds: [buildOf({ id: 6, kind: 'retry', runner: 'codex', model: null, status: 'failed', note: 'timedOut: it ran past 240 minutes' }), buildOf({ status: 'failed', note: 'Its work went on in a Codex session' })] }, (root) => {
     assert.equal(starts(root).length, 2)
     assert.equal(root.querySelector('[data-build-note]')!.textContent, 'timedOut: it ran past 240 minutes')

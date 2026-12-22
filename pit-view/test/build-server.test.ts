@@ -602,7 +602,7 @@ test('a review that cannot start yet stays owed, is tried again with each cycle 
     assert.match(waiting.reviewNote!, /cannot confirm which account gh uses/)
     await built.server.builds!.retry()
     assert.deepEqual([(await newest()).reviewWanted, runs()], [true, 0])
-    assert.equal(logs.filter((line) => line.includes('no review could be started')).length, 1)
+    assert.equal(logs.filter((line) => line.includes('has not started yet')).length, 1)
     await built.server.close()
     trouble = false
     await built.restart()
@@ -613,3 +613,54 @@ test('a review that cannot start yet stays owed, is tried again with each cycle 
     assert.equal(runs(), 1)
   })
 })
+
+// a finished build whose review waits behind another at the cap
+const queuedReview = (run: (built: BuildWorld, queued: number, newest: () => Promise<BuildView>) => Promise<void>): Promise<void> => withBuilds({ config: { maxConcurrentReviews: 1 } }, async (built) => {
+  const { home, launch } = built
+  await built.server.launcher.start({ repo: 'octo-example/orbit', number: 101, command: 'review-pr', args: ['101', '--no-post'], label: 'Self-review', runner: 'claude' })
+  const build = await startBuild(built.server)
+  await finish(built, build.id, resultOf({ handoff: await leaveHandoff(home, build.id) }))
+  const reviews = () => built.server.cache.runsFor('octo-example/orbit', buildPr)
+  await waitFor(() => built.server.builds!.list(1001)[0]!.reviewNote !== null)
+  assert.deepEqual(reviews().map((each) => [each.status, each.pid]), [['queued', null]])
+  const queued = reviews()[0]!.id
+  const newest = async (): Promise<BuildView> => (await buildsOf(built.server))[0]!
+  const waiting = await newest()
+  assert.deepEqual([waiting.reviewWanted, waiting.reviewRun, waiting.reviewNote], [true, null, `run ${queued} waits in the review queue`])
+  await built.server.builds!.retry()
+  assert.deepEqual([(await newest()).reviewWanted, reviews().length, launch.children.length], [true, 1, 2])
+  await run(built, queued, newest)
+})
+
+test('a review that waits in the queue is owed until its session starts', () => queuedReview(async (built, queued, newest) => {
+  const { server, launch } = built
+  launch.children[0]!.exit()
+  await waitFor(() => server.cache.getRun(queued)?.pid != null)
+  await server.builds!.retry()
+  const started = await newest()
+  assert.deepEqual([started.reviewWanted, started.reviewRun, started.reviewNote], [false, queued, null])
+}))
+
+test('a review still queued when the server stops is started again by the next one', () => queuedReview(async (built, queued, newest) => {
+  const { launch } = built
+  await built.server.close()
+  launch.alive.delete(launch.children[0]!.pid)
+  await built.restart()
+  await built.server.builds!.retry()
+  await waitFor(() => built.server.builds!.list(1001)[0]!.reviewRun !== null)
+  assert.match(built.server.cache.getRun(queued)!.note!, /^serverRestarted/)
+  const started = await newest()
+  assert.equal(started.reviewWanted, false)
+  assert.ok(started.reviewRun! > queued)
+  assert.notEqual(built.server.cache.getRun(started.reviewRun!)!.pid, null)
+}))
+
+test('a review the owner takes out of the queue stays out, and the build says so', () => queuedReview(async (built, queued, newest) => {
+  const { server } = built
+  assert.equal((await post(server, `/api/runs/${queued}/stop`)).status, 200)
+  await server.builds!.retry()
+  await server.builds!.retry()
+  const ended = await newest()
+  assert.deepEqual([ended.reviewWanted, ended.reviewRun, ended.reviewNote], [false, null, `you stopped run ${queued} before it started`])
+  assert.equal(server.cache.runsFor('octo-example/orbit', buildPr).length, 1)
+}))

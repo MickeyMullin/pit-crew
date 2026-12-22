@@ -1576,6 +1576,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
           repo,
           number,
           since,
+          now: () => clock.now(),
           runs: () => cache.runsFor(repo, number),
           open: () => cache.readView(repo).open.find((row) => row.number === number)?.pr ?? null,
           refresh: () => poller.refreshPr(number, repo),

@@ -77,7 +77,7 @@ export type BuildsDeps = {
   login: () => Promise<string>
   // one PR read again from GitHub; null when it could not be read
   pr: (repo: string, number: number) => Promise<BuildPr | null>
-  // starts the review that follows a build finished at this time, or finds the one its PR has had since; throws when it cannot start now
+  // starts the review that follows a build finished at this time, or finds the one its PR has had since, and says whether it has started; throws when it cannot be asked for now
   review: (repo: string, number: number, since: string) => Promise<BuildReview>
   cpuTime: (pid: number) => Promise<number | null>
   decide: () => Decider | undefined
@@ -304,13 +304,19 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
   // ---- the review that follows ----
 
   const reviewing = new Set<number>()
-  // the review is owed until one has started or the PR is closed. Whatever else stops it, GitHub out of reach, a run in the way, a provider signed out, may pass or be put right, so it is tried again with each cycle
+  // the review is owed until one has started, the owner stopped it before it could, or the PR is closed. Whatever else holds it, a place in the queue, GitHub out of reach, a run in the way, a provider signed out, may pass or be put right, so it is looked at again with each cycle
   const startReview = async (id: number): Promise<void> => {
     const row = store.get(id)
     if (row === null || !row.reviewWanted || row.pr === null || reviewing.has(id) || closed) return
     reviewing.add(id)
+    const waits = (why: string): void => {
+      if (closed || why === row.reviewNote) return
+      store.update(id, { reviewNote: why })
+      log(`builds: build ${id}: the review of #${row.pr} has not started yet: ${why}`)
+    }
     try {
       const review = await deps.review(row.repo, row.pr, row.finishedAt ?? row.startedAt)
+      if ('waits' in review) return waits(review.waits)
       if ('ended' in review) {
         store.update(id, { reviewWanted: false, reviewNote: review.ended })
         log(`builds: build ${id}: no review was started on #${row.pr}: ${review.ended}`)
@@ -319,10 +325,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       store.update(id, { reviewWanted: false, reviewRun: review.run, reviewNote: null })
       log(`builds: build ${id}: #${row.pr} is in review run ${review.run}`)
     } catch (error) {
-      const why = messageOf(error)
-      if (closed || why === row.reviewNote) return
-      store.update(id, { reviewNote: why })
-      log(`builds: build ${id}: no review could be started on #${row.pr} yet: ${why}; it is tried again`)
+      waits(messageOf(error))
     } finally {
       reviewing.delete(id)
     }
