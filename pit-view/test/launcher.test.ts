@@ -2081,6 +2081,34 @@ test('a stop asked while a run is still being launched signals it once it is wat
   }
 })
 
+for (const [command, args] of [['review-pr', ['106']], ['fix-pr', ['106', '--source=local']]] as const) {
+  test(`a stop asked while a ${command} run is still being launched ends it stopped when its setup then fails, with nothing spawned, and frees its PR`, async () => {
+    const launch = fakeLaunch()
+    let stop: () => void = () => {}
+    launch.deps.fs = {
+      ...launch.deps.fs,
+      mkdir: async () => {
+        stop()
+        throw new Error('invented: ENOSPC')
+      },
+    }
+    const h = await harness({ launch, config: { maxConcurrentReviews: 1 } })
+    try {
+      stop = () => void h.launcher.stop(h.watched[0]!)
+      const run = await h.launcher.start(request(106, { command, args: [...args] }))
+      assert.deepEqual([run.status, run.note], ['stopped', null])
+      assert.equal(h.cache.getRun(run.id)?.status, 'stopped')
+      assert.equal(h.launch.children.length, 0)
+      // the PR and its slot are free: the next start is launched, and fails on the same disk with no stop asked
+      stop = () => {}
+      const next = await h.launcher.start(request(106, { command, args: [...args] }))
+      assert.deepEqual([next.status, next.note], ['failed', 'spawnFailed: invented: ENOSPC'])
+    } finally {
+      await h.cleanup()
+    }
+  })
+}
+
 test('a tandem review counts as one review, and fix and update sessions neither count nor queue', async () => {
   const h = await harness()
   try {
