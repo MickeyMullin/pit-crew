@@ -5043,6 +5043,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         } catch (failure) {
           // no fresh context could be made either, so the start fails as any start does, below
           log(`${noun} ${run.id}: cannot start it in a new session: ${messageOf(failure)}`)
+          // a stop asked while one was being made ends it as stopped, as it would have before the new session's spawn
+          if (launching.get(run.id) === true && !closed) {
+            launching.delete(run.id)
+            return end(run, { status: 'stopped', finishedAt: now() }, 'stopped before it started')
+          }
         }
       }
       launching.delete(run.id)

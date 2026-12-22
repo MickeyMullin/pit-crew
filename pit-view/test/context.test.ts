@@ -470,6 +470,29 @@ for (const refusals of [1, 2]) {
   })
 }
 
+for (const broken of [false, true]) {
+  test(`Stop between a continued session that could not start and its new session ends the run stopped${broken ? ', though no new session could be chosen' : ''}`, async (t) => {
+    const w = await world(t)
+    await w.ranSession()
+    w.handoff(5)
+    let spawns = 0
+    w.launch.deps.spawn = () => {
+      spawns += 1
+      const { id } = w.cache.runningRuns()[0]!
+      const exited = Promise.resolve().then(() => {
+        w.launcher.stop(id)
+        if (broken) w.handoffs.map = () => { throw new Error('invented: the handoffs cannot be read') }
+        return { code: null, signal: null, error: 'spawn claude EACCES' }
+      })
+      return { pid: null, stdin: null, exited }
+    }
+    const run = runOf(await w.deliverer.deliver(w.fix()))
+    assert.equal(spawns, 1)
+    assert.equal(run.status, 'stopped')
+    assert.equal(w.launcher.busy({ repo, number: 101 }), false)
+  })
+}
+
 test('a start its checks refuse makes no delivery, no worktree, and no pack', async (t) => {
   const w = await world(t)
   await w.session('desktop-1')
