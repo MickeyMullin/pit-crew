@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import type { BuildView } from '../src/buildstore.ts'
 import type { WorkList } from '../src/work.ts'
-import { minute } from '../src/time.ts'
+import { day, minute } from '../src/time.ts'
 import { openWorkStore } from '../src/workstore.ts'
 import { ask } from './api-world.ts'
 import { body, briefOf, buildBranch, buildDir, buildPr, buildsOf, buildTitle, constraints, finish, git, handoffText, itemOf, leaveHandoff, page, post, questionResult, resultOf, startBuild, startBuilds, summaryText, told } from './build-world.ts'
@@ -340,15 +340,16 @@ test('a claim that takes effect while a later build runs takes nothing from that
   world.landClaim()
   await server.builds!.retry()
   assert.equal(task.claimedBy, 'pit-view')
-  assert.equal((await buildsOf(server))[1]?.untold, 1)
+  // it has been made, and goes with the later build's own release, so nothing is waited for any more
+  assert.equal((await buildsOf(server))[1]?.untold, 0)
   await finish(built, later.id, resultOf({ status: 'failed', pr: null, error: 'An invented failure.' }))
   await server.builds!.retry()
   assert.equal(task.claimedBy, null)
   assert.deepEqual((await buildsOf(server)).map((build) => build.untold), [0, 0])
 }))
 
-test('a claim still waited for ends with a later build that keeps the task, or with the task itself', () => withBuilds({}, async (built) => {
-  const { server, world } = built
+test('a claim still waited for ends with the task, and beside a later build that keeps the task it is watched for its day and takes nothing', () => withBuilds({}, async (built) => {
+  const { server, world, time } = built
   const task = world.tasks.get(1001)!
   world.loseClaim = 'late'
   assert.equal((await post(server, '/api/work/1001/start', claude)).status, 502)
@@ -361,6 +362,10 @@ test('a claim still waited for ends with a later build that keeps the task, or w
   assert.equal((await post(server, '/api/work/1001/start', claude)).status, 502)
   const later = await startBuild(server)
   assert.equal((await finish(built, later.id, resultOf({ handoff: await leaveHandoff(built.home, later.id) }))).status, 'done')
+  await server.builds!.retry()
+  // the owner may unlink the PR and start the item again, so the claim still matters
+  assert.equal((await buildsOf(server))[1]?.untold, 1)
+  time.advance(day)
   await server.builds!.retry()
   assert.equal((await buildsOf(server))[1]?.untold, 0)
   assert.equal(task.claimedBy, 'pit-view')
@@ -375,7 +380,7 @@ test('a claim that never reached Dispatch leaves no build', () => withBuilds({},
 }))
 
 test('a later claim no answer came to is given back when it takes effect after the build has ended', () => withBuilds({}, async (built) => {
-  const { server, world, launch } = built
+  const { server, world, launch, time } = built
   const task = world.tasks.get(1001)!
   const build = await startBuild(server, { runner: 'codex' })
   await told(server, world, 1)
@@ -393,6 +398,8 @@ test('a later claim no answer came to is given back when it takes effect after t
   assert.equal(task.claimedBy, 'pit-view')
   await server.builds!.retry()
   assert.equal(task.claimedBy, null)
+  time.advance(day)
+  await server.builds!.retry()
   assert.equal((await buildsOf(server))[0]?.untold, 0)
 }))
 
@@ -453,10 +460,10 @@ test('a build that ended while the server was down is settled at the next start,
   await launch.children[0]!.result(questionResult('An invented question?'))
   await built.server.close()
   launch.alive.delete(launch.children[0]!.pid)
-  // a row with no session, as a server that stopped after the claim leaves
+  // a row with no session and its claim on record without an answer, as a server that stopped in the claim leaves
   world.add({ title: 'Another invented task', claimedBy: 'pit-view' })
   const store = openWorkStore({ stateDir: join(built.home, '.local', 'state', 'pit-view') })
-  store.db.exec(`INSERT INTO builds (repo, dispatch_url, dispatch_id, actor, kind, runner, status, session_id, started_at) VALUES ('octo-example/orbit', 'http://dispatch.example.test:4200', 1002, 'pit-view', 'start', 'claude', 'running', 's-invented', '2026-10-26T14:00:00.000Z')`)
+  store.db.exec(`INSERT INTO builds (repo, dispatch_url, dispatch_id, actor, kind, runner, status, session_id, started_at, outbox) VALUES ('octo-example/orbit', 'http://dispatch.example.test:4200', 1002, 'pit-view', 'start', 'claude', 'running', 's-invented', '2026-10-26T14:00:00.000Z', '[{"op":"settle","session":"s-invented","only":true}]')`)
   store.close()
   const server = await built.restart()
   assert.equal((await server.builds!.settled(build.id)).status, 'needsInput')
@@ -464,7 +471,7 @@ test('a build that ended while the server was down is settled at the next start,
   await waitFor(() => world.tasks.get(1002)!.claimedBy === null)
   // the claim it had sent may take effect only now
   await server.builds!.retry()
-  Object.assign(world.tasks.get(1002)!, { claimedBy: 'pit-view', claims: [{ actor: 'pit-view', session: 's-invented' }] })
+  Object.assign(world.tasks.get(1002)!, { claimedBy: 'pit-view', claimedSession: 's-invented', claims: [{ actor: 'pit-view', session: 's-invented' }] })
   await server.builds!.retry()
   assert.equal(world.tasks.get(1002)!.claimedBy, null)
 }))

@@ -10,8 +10,10 @@ export type BuildKind = 'start' | 'retry' | 'answer'
 // answered: it asked, and the session its answer went to goes on
 export type BuildStatus = 'running' | 'needsInput' | 'answered' | 'done' | 'failed' | 'stopped'
 
-// one thing to tell Dispatch, kept until it has been told. A claim is unsure once it was sent and no answer came. settle: such a claim of a build that has ended, by the session it was made with, kept until Dispatch shows it was made and it is given back
-export type OutboxItem = { op: 'note', text: string } | { op: 'claim', model?: string, session?: string, unsure?: true } | { op: 'release' } | { op: 'settle', session: string }
+// a claim, by the session it names, or a release (session null) that was sent and has no answer yet, so it may take effect at any time: written before it is sent, taken off by its answer, and otherwise watched until its outcome is known or can no longer matter. A row has at most one for a session, which stands for every such request of it. only: no other claim is ever made with this session, so one in Dispatch's log is this one. since: when Dispatch was first asked about it and answered, which starts the last day it is watched
+export type Unanswered = { op: 'settle', session: string | null, only?: true, since?: string }
+// one thing to tell Dispatch, kept until it has been told, or one request to watch
+export type OutboxItem = { op: 'note', text: string } | { op: 'claim', model?: string, session?: string } | { op: 'release' } | Unanswered
 
 export type Build = {
   id: number

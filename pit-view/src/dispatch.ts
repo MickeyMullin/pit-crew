@@ -39,8 +39,8 @@ export type ChecklistItem = { id: number, text: string, checked: boolean, checke
 export type DispatchNote = { id: number, text: string, actor: string | null, at: string | null }
 // a claim from the task's event log, which keeps every claim ever made, released ones too
 export type DispatchClaim = { actor: string | null, session: string | null }
-// a task with what the work item page shows beside it, its checklist in order and its notes, newest first, and the claims made of it, oldest first
-export type TaskDetail = { task: DispatchTask, checklist: ChecklistItem[], notes: DispatchNote[], claims: DispatchClaim[] }
+// a task with what the work item page shows beside it, its checklist in order and its notes, newest first, and what the builds ask of its claims: every one made, oldest first, the one in force (null when nobody holds it), and who made the last release (null with none)
+export type TaskDetail = { task: DispatchTask, checklist: ChecklistItem[], notes: DispatchNote[], claims: DispatchClaim[], holder: DispatchClaim | null, releasedBy: string | null }
 
 export type NewTask = { title: string, body?: string, project: string, client?: string, externalTicket?: { system: string, key: string, url?: string }, actor: string }
 
@@ -158,7 +158,7 @@ const checklistOf = (items: unknown[]): DispatchCheckItem[] =>
     .sort((a, b) => a.position - b.position)
     .map(({ text: line, checked }) => ({ text: line, checked }))
 
-// the checklist, notes, and claims of a task as Dispatch sends it with its event log; what is not one is left out
+// the checklist, notes, claims, holder, and last release of a task as Dispatch sends it with its event log; what is not one is left out
 export const parseDetail = (value: unknown): Omit<TaskDetail, 'task'> => {
   const record = isRecord(value) ? value : {}
   const items = Array.isArray(record.checklist) ? record.checklist.filter(isRecord) : []
@@ -182,7 +182,9 @@ export const parseDetail = (value: unknown): Omit<TaskDetail, 'task'> => {
       const detail = event.detail as Record<string, unknown>
       return { actor: text(detail.actor), session: text(detail.session) }
     })
-  return { checklist, notes, claims }
+  const holder = text(record.claimedBy) === null ? null : { actor: text(record.claimedBy), session: text(record.claimedSession) }
+  const released = events.filter((event) => event.kind === 'released' && isRecord(event.detail)).at(-1)?.detail as Record<string, unknown> | undefined
+  return { checklist, notes, claims, holder, releasedBy: text(released?.actor) }
 }
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)

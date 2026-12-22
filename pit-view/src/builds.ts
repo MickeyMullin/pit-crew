@@ -6,7 +6,7 @@ import { mkdir } from 'node:fs/promises'
 import { buildActor, buildAnswerMax, buildArgs, buildCommand, buildHandoffFile, buildInvocation, branchNameOf, briefText, answerWords, chooseBuildModel, doneNote, endedNote, instructionsText, parseBuildResult, questionNote, startNote } from './build.ts'
 import type { BriefLine, BriefTicket, BuildAnswer, BuildEarlier, BuildPlace, BuildResult } from './build.ts'
 import { buildFact, buildView, openBuildStore } from './buildstore.ts'
-import type { Build, BuildFact, BuildStatus, BuildView, OutboxItem } from './buildstore.ts'
+import type { Build, BuildFact, BuildStatus, BuildView, OutboxItem, Unanswered } from './buildstore.ts'
 import { runStep } from './conductor.ts'
 import type { AttemptRecord, Child, ChildExit } from './conductor.ts'
 import { defaultBranchTemplate, expandHome, tildePath } from './config.ts'
@@ -24,7 +24,7 @@ import { providerFailureKinds } from './providerfailure.ts'
 import { otherProvider, providerLabels, providers, sessionKeyOf } from './providers.ts'
 import type { ProviderProblems } from './providers.ts'
 import { fixStallMs, fixWakeMs, runActivity, stallAnswer } from './routerjob.ts'
-import { localDateOf } from './time.ts'
+import { day, localDateOf } from './time.ts'
 import type { Work } from './work.ts'
 
 const minuteMs = 60_000
@@ -33,6 +33,8 @@ export const buildTimeoutMs = 4 * 60 * minuteMs
 export const buildPollMs = 1_000
 const buildStopGraceMs = 10_000
 const fetchRetryMs = 1_000
+// how long a claim or a release Dispatch never answered is watched for, from Dispatch's first answer about it. A request given up on after seconds lives on only in a connection or a server that stalled, a machine asleep overnight included, so after a day it can no longer arrive
+export const unansweredWatchMs = day
 // how many names a taken branch is tried under
 const branchTries = 50
 
@@ -164,88 +166,131 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
   // what a claim names as its session: the build's own, or until Codex names one a mark no other build has, so Dispatch's log can be asked whether this claim was made
   const claimSession = (row: Build, session: string | null | undefined): string => session ?? `pit-view-build-${row.id}-${Date.parse(row.startedAt)}`
 
-  // whether a claim that failed was surely not made: it never left, or Dispatch itself said no. After anything else, a lost connection, a timeout, a server error, or an answer that cannot be read, it may have been made, or may still be
-  const claimRefused = (error: unknown): boolean => error instanceof DispatchError && (!error.sent || (error.kind === 'status' && error.status !== null && error.status < 500 && error.status !== 408))
+  // whether a claim or a release that failed was surely not made: it never left, or Dispatch itself said no. After anything else, a lost connection, a timeout, a server error, or an answer that cannot be read, it may have been made, or may still be
+  const notMade = (error: unknown): boolean => error instanceof DispatchError && (!error.sent || (error.kind === 'status' && error.status !== null && error.status < 500 && error.status !== 408))
 
-  // a claim no answer came to may take effect after the release that was meant to undo it, so the release alone does not end it: it is looked for in the task's log, and given back once it is there. False while it is still to be waited for
-  const settleClaim = async (row: Build, session: string): Promise<boolean> => {
-    const newest = store.newest(row.dispatchUrl, row.dispatchId)
-    // a build that holds the task, or is about to, may yet give it back without this claim having come
-    if (starting.has(row.dispatchId) || newest?.status === 'running' || newest?.status === 'needsInput') return false
-    // the task stays claimed for a finished build and for one with a PR, so there is nothing to give back
-    if (newest !== null && (newest.status === 'done' || newest.pr !== null)) return true
-    const client = deps.client(row.dispatchUrl)
-    const detail = await client.readTask(row.dispatchId)
-    if (detail === null || detail.task.status !== 'open') return true
-    if (!detail.claims.some((claim) => claim.actor === buildActor && claim.session === session)) return false
-    await client.release(row.dispatchId, buildActor)
-    log(`builds: build ${row.id}: the claim Dispatch never answered was made, and is given back`)
-    return true
+  // whether the task is this build's to hold: until it has come to nothing with no PR
+  const holds = (row: Build | null): boolean => row !== null && (row.status === 'running' || row.status === 'needsInput' || row.status === 'done' || row.pr !== null)
+
+  // everything that claims or releases runs here, one at a time and to its answer: what a step reads of the builds and of the task still stands when it sends, no claim is made while a release is on its way, and no release while a claim is
+  let turn: Promise<unknown> = Promise.resolve()
+  const inTurn = <T>(step: () => Promise<T>): Promise<T> => {
+    const mine = turn.then(step)
+    turn = mine.catch(() => {})
+    return track(mine)
   }
 
-  // false for an item that is still to be waited for
-  const tell = async (row: Build, item: OutboxItem): Promise<boolean> => {
-    if (item.op === 'settle') return settleClaim(row, item.session)
-    await tellNow(row, item)
-    return true
+  const watchedOf = (id: number, session: string | null): Unanswered | undefined => store.get(id)?.outbox.find((each): each is Unanswered => each.op === 'settle' && each.session === session)
+  const unwatch = (id: number, session: string | null): void => {
+    store.update(id, { outbox: store.get(id)!.outbox.filter((each) => each.op !== 'settle' || each.session !== session) })
   }
-  const tellNow = async (row: Build, item: Exclude<OutboxItem, { op: 'settle' }>): Promise<void> => {
-    const client = deps.client(row.dispatchUrl)
-    if (item.op === 'note') return client.addNote(row.dispatchId, item.text, buildActor)
-    const newest = store.newest(row.dispatchUrl, row.dispatchId)
+  const watchFor = (id: number, entry: Omit<Unanswered, 'op'>): void => {
+    store.update(id, { outbox: [...store.get(id)!.outbox.filter((each) => each.op !== 'settle' || each.session !== entry.session), { op: 'settle', ...entry }] })
+  }
+
+  // the one way a claim (by its session) or a release (null) is sent, only ever from inTurn. It is on record before it leaves, so neither a lost answer nor a stopped server forgets it. An answer takes it off again, but not when an earlier one like it is still without its own: the answer to the second says nothing of the first
+  const send = async (id: number, session: string | null, request: () => Promise<unknown>, only = false): Promise<void> => {
+    const earlier = watchedOf(id, session)
+    watchFor(id, { session, ...(only && earlier === undefined ? { only: true } : {}) })
+    try {
+      await request()
+    } catch (error) {
+      if (notMade(error) && earlier === undefined) unwatch(id, session)
+      throw error
+    }
+    if (earlier === undefined) unwatch(id, session)
+  }
+  const sendClaim = (row: Build, { model, session, only }: { model: string | null, session: string, only?: boolean }): Promise<void> =>
+    send(row.id, session, () => deps.client(row.dispatchUrl).claim(row.dispatchId, { actor: buildActor, ...(model === null ? {} : { model }), session }), only)
+  const sendRelease = (row: Build): Promise<void> => send(row.id, null, () => deps.client(row.dispatchUrl).release(row.dispatchId, buildActor))
+
+  const tell = async (row: Build, item: Exclude<OutboxItem, Unanswered>): Promise<void> => {
+    if (item.op === 'note') return deps.client(row.dispatchUrl).addNote(row.dispatchId, item.text, buildActor)
     if (item.op === 'claim') {
-      const session = claimSession(row, item.session)
-      if (row.status !== 'running') {
-        if (item.unsure === true) told(row.id, { op: 'settle', session })
-        return
-      }
-      await client.claim(row.dispatchId, { actor: buildActor, ...(item.model === undefined ? {} : { model: item.model }), session })
+      // a build that has ended has no more to say of its session, and what it sent before is watched by itself
+      if (row.status === 'running') await sendClaim(row, { model: item.model ?? null, session: claimSession(row, item.session) })
       return
     }
-    // a later build of the item holds the claim now, so this one's release would take it away
-    if (newest !== null && newest.id !== row.id && (newest.status === 'running' || newest.status === 'needsInput')) return
-    await client.release(row.dispatchId, buildActor)
+    // a later build of the item has the claim now, so this one's release would take it away. That build gives the task back itself if it comes to nothing
+    if (!holds(store.newest(row.dispatchUrl, row.dispatchId))) await sendRelease(row)
   }
 
-  // what Dispatch has not been told, in order for each build, and the claims to settle after the rest, since one of those may wait long and holds nothing up. A refusal is Dispatch's answer and is not sent again; a Dispatch that cannot be reached is tried again with the next cycle
+  // asks Dispatch what became of a request it never answered, and puts right what a late one did: a claim that nobody's build has any more is given back, and a release that took the task from the build that has it is made good. True once there is nothing left to watch for
+  const settleUnanswered = async (row: Build, entry: Unanswered): Promise<boolean> => {
+    const detail = await deps.client(row.dispatchUrl).readTask(row.dispatchId)
+    // a task that is closed or gone is nobody's to hold
+    if (detail === null || detail.task.status !== 'open') return true
+    // no other claim or release can have been sent since the read, but a build may have ended during it, so the builds are read only now
+    const builds = store.list(row.dispatchUrl, row.dispatchId)
+    // what Dispatch shows is judged once it has been told all there is to tell
+    if (builds.some((each) => each.outbox.some(({ op }) => op === 'claim' || op === 'release'))) return false
+    const newest = builds[0]!
+    const { holder } = detail
+    if (entry.session === null) {
+      // when somebody else made the last release, the task stays free
+      if (holds(newest) && holder === null && detail.releasedBy === buildActor) {
+        await sendClaim(newest, { model: newest.model, session: claimSession(newest, newest.sessionId) })
+        log(`builds: build ${row.id}: a release Dispatch never answered took the task from build ${newest.id}, which has claimed it again`)
+      }
+    } else {
+      if (!holds(newest) && holder?.actor === buildActor && holder.session === entry.session) {
+        await sendRelease(row)
+        log(`builds: build ${row.id}: the claim Dispatch never answered was made, and is given back`)
+      }
+      // it has been made, so it cannot come again: given back above, or undone with the claim of the build that has the task
+      if (entry.only === true && detail.claims.some((claim) => claim.actor === buildActor && claim.session === entry.session)) return true
+    }
+    // nothing shows that a request will never arrive, so it is watched for a day of Dispatch being there to take it. Each cycle costs one read until then
+    const since = entry.since ?? iso()
+    if (clock.now() - Date.parse(since) >= unansweredWatchMs) {
+      log(`builds: build ${row.id}: a ${entry.session === null ? 'release' : 'claim'} Dispatch never answered has not taken effect in a day, so it is no longer watched`)
+      return true
+    }
+    if (entry.since === undefined) watchFor(row.id, { ...entry, since })
+    return false
+  }
+
   let lastTrouble: string | null = null
+  // one call to Dispatch, answering whether it is settled. A refusal is Dispatch's answer and is not sent again; a Dispatch that cannot be reached is tried again with the next cycle
+  const attempt = async (id: number, op: OutboxItem['op'], call: () => Promise<void>): Promise<boolean> => {
+    try {
+      await call()
+      lastTrouble = null
+      return true
+    } catch (error) {
+      const refused = error instanceof DispatchError && error.status !== null && [400, 404, 409, 422].includes(error.status)
+      const said = messageOf(error)
+      if (refused || said !== lastTrouble) log(`builds: build ${id}: Dispatch was not told (${op}): ${said}${refused ? '' : '; it is tried again'}`)
+      if (!refused) lastTrouble = said
+      return refused
+    }
+  }
+  const nextToTell = (row: Build): number => row.outbox.findIndex((each) => each.op !== 'settle')
+  // what Dispatch has not been told, in order for each build, and then the requests to watch, since one of those may wait long and holds nothing up
   const flushOnce = async (): Promise<void> => {
     for (const { id } of store.pending()) {
-      // how many of the row's claims to settle are still waited for in this pass
-      let waiting = 0
-      for (let row = store.get(id); row !== null; row = store.get(id)) {
+      for (let row = store.get(id)!, at = nextToTell(row); at !== -1; row = store.get(id)!, at = nextToTell(row)) {
         if (closed) return
-        const rest = row.outbox.findIndex((each) => each.op !== 'settle')
-        const at = rest === -1 ? waiting : rest
-        const item = row.outbox[at]
-        if (item === undefined) break
-        try {
-          const ended = await tell(row, item)
-          lastTrouble = null
-          if (!ended) {
-            waiting += 1
-            continue
-          }
-        } catch (error) {
-          const refused = error instanceof DispatchError && error.status !== null && [400, 404, 409, 422].includes(error.status)
-          const said = messageOf(error)
-          if (refused || said !== lastTrouble) log(`builds: build ${id}: Dispatch was not told (${item.op}): ${said}${refused ? '' : '; it is tried again'}`)
-          if (!refused) {
-            lastTrouble = said
-            if (item.op === 'claim' && !claimRefused(error)) store.update(id, { outbox: store.get(id)!.outbox.with(at, { ...item, unsure: true }) })
-            return
-          }
-        }
-        // what was added meanwhile went to the end
-        store.update(id, { outbox: store.get(id)!.outbox.toSpliced(at, 1) })
+        const [telling, item] = [row, row.outbox[at] as Exclude<OutboxItem, Unanswered>]
+        if (!await attempt(id, item.op, () => tell(telling, item))) return
+        // only this takes one off, and what was added meanwhile went to the end, so it is still the first to tell
+        const now = store.get(id)!
+        store.update(id, { outbox: now.outbox.toSpliced(nextToTell(now), 1) })
+      }
+    }
+    for (const { id, outbox } of store.pending()) {
+      for (const each of outbox) {
+        if (closed) return
+        const entry = each.op === 'settle' ? watchedOf(id, each.session) : undefined
+        if (entry === undefined) continue
+        // a refusal says nothing of the request watched, so it stays
+        if (!await attempt(id, 'settle', async () => {
+          if (await settleUnanswered(store.get(id)!, entry)) unwatch(id, entry.session)
+        })) return
       }
     }
   }
-  let flushing: Promise<void> = Promise.resolve()
-  const flush = (): Promise<void> => {
-    flushing = flushing.then(flushOnce).catch((error: unknown) => log(`builds: ${messageOf(error)}`))
-    return track(flushing)
-  }
+  const flush = (): Promise<void> => inTurn(flushOnce).catch((error: unknown) => log(`builds: ${messageOf(error)}`))
 
   // ---- the review that follows ----
 
@@ -727,26 +772,28 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       if ('problem' in model) throw new BuildRefused(422, `${model.problem}. Nothing was started`)
       const taskUrl = `${(config.dispatchUrl ?? dispatchUrl).replace(/\/+$/, '')}/tasks/${dispatchId}`
       const brief = briefText({ task: { id: task.id, title: task.title, kind: task.kind, body: task.body, url: taskUrl }, checklist, register: linesOf(dispatchId), ticket: ticketOf(task), constraints: constraints ?? null })
-      // an earlier build's release that is still to be sent goes first, or it would take this claim away
+      // what Dispatch has still to be told of an earlier build goes first. A release that cannot be sent now is not sent later either while this build has the task
       await flush()
-      open()
-      // the row is there before the claim, so a server that stops between the two gives the task back at its next start
-      const row = store.create({ repo: config.repo, dispatchUrl, dispatchId, actor, kind: 'start', continues: null, runner, model: model.model, modelSource: model.source, modelNotice: model.notice, size, startedAt: iso(), brief, sessionId: newSession(runner) })
-      try {
-        await client.claim(dispatchId, { actor: buildActor, ...(model.model === null ? {} : { model: model.model }), session: claimSession(row, row.sessionId) })
-      } catch (error) {
-        if (claimRefused(error)) {
+      // the row is made in the turn that claims, so whatever comes after it, a release above all, sees this build. It is there before the claim, so a server that stops between the two gives the task back at its next start
+      const { row, failure } = await inTurn(async () => {
+        open()
+        const made = store.create({ repo: config.repo, dispatchUrl, dispatchId, actor, kind: 'start', continues: null, runner, model: model.model, modelSource: model.source, modelNotice: model.notice, size, startedAt: iso(), brief, sessionId: newSession(runner) })
+        const failed = await sendClaim(made, { model: model.model, session: claimSession(made, made.sessionId), only: true }).then(() => null, (error: unknown) => ({ error }))
+        return { row: made, failure: failed }
+      })
+      if (failure !== null) {
+        const { error } = failure
+        if (notMade(error)) {
           store.remove(row.id)
           throw dispatchRefusal(error)
         }
-        // the claim may be held all the same, or be made yet, so the row stays to give it back: released now, and again once Dispatch shows it was made. A release of a claim never made, or of someone else's, changes nothing
-        told(row.id, { op: 'settle', session: claimSession(row, row.sessionId) })
+        // the claim may be held all the same, or be made yet, so the row stays to give it back: released now, and again once Dispatch shows it was made, for which its record stays too. A release of a claim never made, or of someone else's, changes nothing
         giveUp(row.id, 'failed', `startFailed: the claim was not confirmed: ${messageOf(error)}`, {}, false)
         throw new BuildRefused(502, `${messageOf(error)}. Nothing was started. In case Dispatch takes the claim, the task is released once it shows it`)
       }
       try {
-        const { month, day } = localDateOf(clock.now(), deps.timeZone)
-        const name = branchNameOf(branchTemplate ?? defaultBranchTemplate, { id: dispatchId, title: task.title, kind: task.kind, ticketKey: task.externalTicket?.key ?? null, mmdd: `${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}` })
+        const local = localDateOf(clock.now(), deps.timeZone)
+        const name = branchNameOf(branchTemplate ?? defaultBranchTemplate, { id: dispatchId, title: task.title, kind: task.kind, ticketKey: task.externalTicket?.key ?? null, mmdd: `${String(local.month).padStart(2, '0')}${String(local.day).padStart(2, '0')}` })
         const made = store.update(row.id, await makeWorktree(clone, config.repo, name))
         await launch(row.id, { resume: null, earlier: null, answer: null })
         told(row.id, { op: 'note', text: startNote(runner, model.model, made.branch!, made.base!) })
@@ -846,8 +893,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
   const recover = async (): Promise<void> => {
     for (const row of store.running()) {
       if (row.dir === null || row.worktree === null) {
-        // with no worktree yet, the server may have stopped before Dispatch answered the claim
-        if (row.worktree === null) told(row.id, { op: 'settle', session: claimSession(row, row.sessionId) })
+        // a claim the server stopped in before Dispatch answered is on record already, and is watched beside this release
         giveUp(row.id, 'failed', 'startFailed: the server stopped while the build was starting', {}, false)
         continue
       }

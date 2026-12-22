@@ -76,7 +76,12 @@ test('a claim whose connection was lost or timed out may have reached Dispatch, 
   }
   world.down = false
   await client.release(id, 'pit-view')
-  assert.deepEqual((await client.readTask(id))?.claims, [{ actor: 'pit-view', session: 's-500' }, { actor: 'pit-view', session: 's-down' }])
+  const freed = await client.readTask(id)
+  assert.deepEqual(freed?.claims, [{ actor: 'pit-view', session: 's-500' }, { actor: 'pit-view', session: 's-down' }])
+  // who has it now, and who last gave it back
+  assert.deepEqual([freed?.holder, freed?.releasedBy], [null, 'pit-view'])
+  await client.claim(id, { actor: 'invented-agent', session: 's-now' })
+  assert.deepEqual((await client.readTask(id))?.holder, { actor: 'invented-agent', session: 's-now' })
 })
 
 test('parseTask refuses what is not a task and keeps only the fields Pit View reads', () => {
