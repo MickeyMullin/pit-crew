@@ -2,6 +2,8 @@
 // what the Work tab and a work item's page show (section 13 of DESIGN.md, The pages), as elements made from the routes' answers. Pure but for the elements: every control carries a data attribute that public/workpage.ts acts on, and every string from Dispatch or GitHub is set as text, never as HTML
 import type { DispatchNote } from '../src/dispatch.ts'
 import type { LinkView, PrState, Stage, UnlinkedPr, WorkItemDetail, WorkItemView, WorkList, WorkPr, WorkTask } from '../src/work.ts'
+import { buildPanel } from './buildview.ts'
+import type { BuildPanel } from './buildview.ts'
 import type { Tone } from './cells.ts'
 import { h, newTab } from './dom.ts'
 import { formatDayClock } from './format.ts'
@@ -188,7 +190,7 @@ const activityPanel = (task: TaskState, nowMs: number): HTMLElement => {
 // the item's sessions as GET /api/sessions?work=<id> answers them: reading, read, or why they could not be
 export type ItemSessions = { state: 'loading' } | { state: 'ok', sessions: SessionListing[] } | { state: 'failed', error: string }
 
-export type ItemPageState = { item: WorkItemDetail, task: TaskState, repo: string, nowMs: number, attachError: string, busyItems: ReadonlySet<number>, sessions?: ItemSessions }
+export type ItemPageState = { item: WorkItemDetail, task: TaskState, repo: string, nowMs: number, attachError: string, busyItems: ReadonlySet<number>, sessions?: ItemSessions, build?: BuildPanel }
 
 // one of the item's sessions: its provider, title, where it started, and age, its last line, and its resume command with Copy
 const sessionEntry = (session: SessionListing, nowMs: number): HTMLElement => {
@@ -213,8 +215,8 @@ const sessionsPanel = (item: WorkItemDetail, sessions: ItemSessions | undefined,
     refs.length === 0 && listed !== null ? null : linkList(refs, sessionLabel, 'No session, branch, or handoff is linked.'))
 }
 
-// one work item's page: the way back, the header, then Goal, Delivery, and Sources beside Sessions and Activity
-export const workItemPage = ({ item, task, repo, nowMs, attachError, busyItems, sessions }: ItemPageState): HTMLElement[] => {
+// one work item's page: the way back, the header, then Goal, Delivery, and Sources beside Build, Sessions, and Activity
+export const workItemPage = ({ item, task, repo, nowMs, attachError, busyItems, sessions, build }: ItemPageState): HTMLElement[] => {
   const href = task.state === 'ok' ? safeHref(task.task.url) : null
   const sources = item.links.filter((link) => link.kind === 'register' || link.kind === 'ticket')
   const parts: (HTMLElement | null)[] = [
@@ -231,6 +233,7 @@ export const workItemPage = ({ item, task, repo, nowMs, attachError, busyItems, 
         deliveryPanel(item, repo, attachError),
         panel('sources', 'Sources', sourcesList(item, sources))),
       h('div', { class: 'work-column' },
+        build === undefined ? null : buildPanel(item, build, nowMs),
         sessionsPanel(item, sessions, nowMs),
         activityPanel(task, nowMs))),
   ]

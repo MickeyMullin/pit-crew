@@ -1266,7 +1266,7 @@ const gitCredentialEnv = {
 } as const
 
 // the commands whose sessions keep the repository's git hooks: they commit and push on the owner's behalf with prompts that never pass --no-verify, so the repository's own checks, a pre-push one included, are meant to run. The Resolve conflicts button runs update-pr, so it is here too. Nothing else belongs in this list: a command that is not exactly one of these runs no hook, so one nobody thought of never keeps them
-export const hooksKeptCommands: readonly string[] = ['fix-pr', 'fix-ci', 'update-pr']
+export const hooksKeptCommands: readonly string[] = ['fix-pr', 'fix-ci', 'update-pr', 'build-item']
 
 // a run's git config, written by the launcher and read by git after every config file, so no clone, global, or system setting overrides it: the credential pair for every run, and a third entry that points core.hooksPath at nothing for every run that does not keep its hooks. A hook in a directory a PR can write would otherwise run as the owner during a review's git commands, possibly before anything has read the PR (section 10 of DESIGN.md, Worktrees, Hooks)
 export const gitConfigEnv = (command: string): Readonly<Record<string, string>> =>

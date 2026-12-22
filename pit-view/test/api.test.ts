@@ -34,7 +34,7 @@ const sampleOf = (entry: RouteEntry): string => {
   return entry.id === 'events' ? `${path}?client=probe` : path
 }
 
-const githubWrites = ['prAction', 'runStart', 'runPost', 'sweepStart', 'sweepPost', 'runNow', 'configSave', 'deliver', 'routerSwitch', 'routerStart', 'routerReply']
+const githubWrites = ['prAction', 'runStart', 'runPost', 'sweepStart', 'sweepPost', 'runNow', 'configSave', 'deliver', 'routerSwitch', 'routerStart', 'routerReply', 'workStart', 'buildAnswer']
 
 test('the route table is sound, and its rules refuse a GitHub write that takes a token, a write a read token may call, and a read that is not a GET', () => {
   assert.deepEqual(tableProblems(routeTable), [])
@@ -69,6 +69,9 @@ const audit: Record<string, boolean> = {
   workLinkRemove: false,
   workChecklist: false,
   workVerify: false,
+  workStart: true,
+  buildAnswer: true,
+  buildStop: false,
   intakePost: false,
   researchStart: false,
   registerPatch: false,

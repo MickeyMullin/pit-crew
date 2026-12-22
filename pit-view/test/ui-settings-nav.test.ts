@@ -496,7 +496,7 @@ test('the page\'s copy of the default resume size limit is the server\'s', async
 test('the Slots table has a row for every slot the Models pane edits, the tandem consolidator after the review pair, each with its control, and the auto-review of people row asks only for two different models', async () => {
   await withPage(stored(), async (page) => {
     const rows = page.by('models-slots').children
-    assert.deepEqual(rows.map((row) => row.getAttribute('data-slot')), ['review', 'consolidator', 'stack', 'sweep', 'autoReviewHuman', 'autoReviewBot'])
+    assert.deepEqual(rows.map((row) => row.getAttribute('data-slot')), ['review', 'consolidator', 'stack', 'sweep', 'autoReviewHuman', 'autoReviewBot', 'build'])
     for (const control of slotControls) assert.ok(page.by(fieldId(control.field)) !== null, control.label)
     const consolidator = rows[1]!
     assert.match(consolidator.textContent, /^Tandem consolidator/)

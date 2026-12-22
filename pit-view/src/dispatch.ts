@@ -22,9 +22,15 @@ export type DispatchTask = {
   externalTicket: { system: string, key: string | null, url: string | null } | null
   readiness: { ready: boolean, blockers: DispatchBlocker[] }
   updatedAt: string | null
+  // the size of model Dispatch suggests for the task; absent when it suggests none
+  suggestedModel?: SuggestedModel
   // the task's checklist in its own order, present only when Dispatch sent one (a single task's read does; a project's list may not)
   checklist?: DispatchCheckItem[]
 }
+
+// Dispatch's own sizes, smallest first
+export const suggestedModels = ['small', 'medium', 'large', 'epic'] as const
+export type SuggestedModel = typeof suggestedModels[number]
 
 export type DispatchCheckItem = { text: string, checked: boolean }
 // one item of a task's checklist, in Dispatch's order
@@ -135,6 +141,7 @@ export const parseTask = (value: unknown): DispatchTask | null => {
     externalTicket: ticket,
     readiness: { ready: readiness.ready === true, blockers },
     updatedAt: text(value.updatedAt),
+    ...(suggestedModels.includes(value.suggestedModel as SuggestedModel) ? { suggestedModel: value.suggestedModel as SuggestedModel } : {}),
     ...Array.isArray(value.checklist) ? { checklist: checklistOf(value.checklist) } : {},
   }
 }

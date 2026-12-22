@@ -15,7 +15,8 @@ import { getJson, readToken } from './runapi.ts'
 import { findClosedRow, findOpenRow } from './state.ts'
 import { mountStickyHeader } from './sticky.ts'
 import { mountThemeToggle } from './theme.ts'
-import { failText, readWorkList, verifyItem } from './workapi.ts'
+import type { BuildRunner } from './buildview.ts'
+import { failText, readWorkList, startBuild, verifyItem } from './workapi.ts'
 import { createWorkPopover } from './workform.ts'
 import type { FormMode } from './workform.ts'
 
@@ -33,7 +34,7 @@ const say = (text: string): void => {
 
 let list: WorkList | null = null
 let listError = ''
-const state: BoardState = { verify: null, doneOpen: false }
+const state: BoardState = { verify: null, doneOpen: false, start: null }
 let view: View | null = null
 
 const popover = createWorkPopover(document)
@@ -130,6 +131,17 @@ const sendVerify = async (id: number): Promise<void> => {
   draw()
 }
 
+// Start in Claude or Codex: the answer comes once the session has started, a fetch and a worktree later
+const sendStart = async (id: number, runner: BuildRunner): Promise<void> => {
+  if (state.start?.runner != null) return
+  state.start = { id, runner, error: '' }
+  draw()
+  const answer = await startBuild(token, id, runner)
+  state.start = answer.ok ? null : { id, runner: null, error: failText(answer) }
+  await reload()
+  if (answer.ok) say(`A build of work item #${id} has started in ${runner === 'claude' ? 'Claude' : 'Codex'}`)
+}
+
 main.addEventListener('click', (event) => {
   const target = event.target instanceof Element ? event.target : null
   if (target === null) return
@@ -145,6 +157,8 @@ main.addEventListener('click', (event) => {
     void loadView()
     return
   }
+  const starts = target.closest<HTMLElement>('[data-build-start]')
+  if (starts !== null) return void sendStart(Number(starts.dataset.buildStart), starts.dataset.runner === 'codex' ? 'codex' : 'claude')
   const verify = target.closest<HTMLElement>('[data-board-verify]')
   if (verify !== null) {
     const id = Number(verify.dataset.boardVerify)

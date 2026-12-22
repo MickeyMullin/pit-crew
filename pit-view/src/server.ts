@@ -73,6 +73,11 @@ import { intakeHandlers } from './intakeroutes.ts'
 import { createResearch } from './research.ts'
 import type { Research } from './research.ts'
 import { researchHandlers } from './researchroutes.ts'
+import { createBuilds } from './builds.ts'
+import type { Builds } from './builds.ts'
+import { startBuildReview } from './buildreview.ts'
+import { buildHandlers } from './buildroutes.ts'
+import { buildCommand } from './build.ts'
 import { createTriage } from './triage.ts'
 import type { Triage } from './triage.ts'
 import { triageHandlers } from './triageroutes.ts'
@@ -248,6 +253,8 @@ export type PitServer = {
   jira: JiraReader | null
   // the research run on register lines (section 16 of DESIGN.md, Research on register lines); null when the work store could not be opened
   research: Research | null
+  // the builds of work items (section 13 of DESIGN.md, Builds); null when the work store could not be opened
+  builds: Builds | null
   // closes the streams, fails a running cycle, stops watching runs (which keep going), stops
   // listening and closes the cache
   close: () => Promise<void>
@@ -599,6 +606,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // what each follow-up session started in and the ones that wait (section 14 of DESIGN.md, The context rule), on the same store
   let deliveries: DeliveryStore | null = null
   let deliverer: Deliverer | null = null
+  // the builds of work items (section 13 of DESIGN.md, Builds), which need the launcher for the review that follows, so they are made after it
+  let builds: Builds | null = null
   // the fix router (section 15 of DESIGN.md) and what it keeps, on the same store
   let routerStore: RouterStore | null = null
   let router: Router | null = null
@@ -627,6 +636,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       return { repo, cloneDir }
     },
     runs: () => cache.allRuns(),
+    builds: () => builds?.sessions() ?? [],
     parents: () => deliveries?.parents((id) => {
       const run = cache.getRun(id)
       return run === null ? null : sessionKeyOf(run)
@@ -800,6 +810,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       void work?.refresh()
       // a delivery that waits for a busy session is looked at with every cycle too
       void deliverer?.retry().catch((error: unknown) => log(`deliveries: ${messageOf(error)}`))
+      // what Dispatch could not be told of a build is told again
+      void builds?.retry().catch((error: unknown) => log(`builds: ${messageOf(error)}`))
       // and the fix router looks at what the cycle read
       routerStore?.prune(logDaysOf(effective()))
       void router?.check()
@@ -831,6 +843,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       },
       runsFor: (repo, number) => cache.runsFor(repo, number),
       runById: (id) => cache.getRun(id),
+      build: (id) => builds?.fact(id) ?? null,
       afterSync: attachLines,
     })
     if (intake !== null) triage = createTriage({ db, intake, work: () => work, clock, log })
@@ -1527,6 +1540,51 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   }
   // what recovery settled may be started now
   retries.open()
+  // builds of work items: a session of build-item in a worktree of its own, whose PR then goes to a review and to the router
+  if (workStore !== null && work !== null && handoffs !== null) {
+    const cpu = options.launch.groupCpuTime
+    const fetchFrom = options.dispatch ?? { fetch: noDispatch }
+    builds = createBuilds({
+      db: workStore.db,
+      work,
+      handoffs,
+      config: effective,
+      client: (dispatchUrl) => createDispatchClient({ baseUrl: dispatchUrl, token: dispatchToken, fetch: fetchFrom.fetch }),
+      git: options.launch.git,
+      spawn: options.launch.spawn,
+      fs: options.launch.fs,
+      kill: options.launch.kill,
+      procs: options.launch.procs,
+      clock,
+      timers,
+      timeZone: options.timeZone,
+      home,
+      stateDir: options.stateDir,
+      env: options.launch.env,
+      newSessionId: options.launch.newSessionId,
+      problems: () => providersNow(buildCommand, true),
+      login: () => fetchViewerLogin(gh),
+      pr: async (repo, number) => {
+        if ((await poller.refreshPr(number, repo)).outcome === 'failed') return null
+        const found = cache.readPr(repo, number)?.pr
+        return found === undefined ? null : { branch: found.headRefName, head: found.headRefOid, url: found.url }
+      },
+      review: async (repo, number) => {
+        const config = effective()
+        if (repo !== config.repo) throw new Error(`the repository is now ${config.repo}`)
+        const pr = cache.readView(repo).open.find((row) => row.number === number)?.pr
+        if (pr === undefined) throw new Error(`#${number} is not an open PR that Pit View has fetched`)
+        return startBuildReview(pr, { config, hermes: await readHermes(), available: await readRunners().catch(() => runnersNow) }, (request) => launcher.start(request))
+      },
+      cpuTime: cpu === undefined ? async () => null : runCpuTime(options.launch.procs, cpu),
+      decide: decider,
+      check: decisionCheck,
+      log,
+    })
+    // the builds a stopped server left running are watched again, and what was still owed is done
+    await builds.recover()
+    void builds.retry().catch((error: unknown) => log(`builds: ${messageOf(error)}`))
+  }
   // the header's switch, saved as Settings saves it
   const setRouterEnabled = async (enabled: boolean): Promise<void> => {
     stored = await saveConfig(options.configPath, { ...stored, router: { ...stored.router, enabled } })
@@ -2174,6 +2232,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     signOut: (req, res) => signOut(req, res),
     ...intakeHandlers({ intake: () => intake, readJson, json, afterImport: attachLines }),
     ...researchHandlers({ research: () => research, noBody, json, actorName }),
+    ...buildHandlers({ builds: () => builds, readJson, noBody, json, actorName }),
     ...triageHandlers({ triage: () => triage, readJson, json, actorName }),
     ...ticketHandlers({
       intake: () => intake,
@@ -2345,6 +2404,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const retrying = retries.close()
     // the router starts nothing more; a start it is making ends with the launcher's close
     const routing = router?.close()
+    // a build's session keeps going for the next start to find; what is being settled or told ends first
+    const building = builds?.close()
     // both engines stop at once; the cache stays open until the launches and settles they had in flight have written their last
     const engines = Promise.all([launcher.close(), sweepLauncher.close()])
     for (const stream of streams) stream.end()
@@ -2358,6 +2419,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     await delivering
     await retrying
     await routing
+    await building
     await work?.close()
     await jira?.close()
     await research?.close()
@@ -2370,7 +2432,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     workStore?.close()
   }
 
-  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, router, autoLog, reports, work, intake, handoffs, token, usage, jira, research, close }
+  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, router, autoLog, reports, work, intake, handoffs, token, usage, jira, research, builds, close }
 }
 
 export type Runtime = { instance: string, port: number, configPath: string, cachePath: string, stateDir: string }

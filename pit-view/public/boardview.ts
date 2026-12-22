@@ -2,6 +2,8 @@
 // what the Board shows (section 13 of DESIGN.md, The Board), as elements made from GET /api/work's answer: a lane for each stage group, one card per work item with the reason it is in its lane and one primary action, and the unlinked PRs below. Pure but for the elements: every control carries a data attribute that public/boardpage.ts acts on, and every string from Dispatch or GitHub is set as text, never as HTML
 import type { Lane } from '../src/board.ts'
 import type { WorkItemView, WorkList } from '../src/work.ts'
+import { startButtons } from './buildview.ts'
+import type { StartState } from './buildview.ts'
 import { h } from './dom.ts'
 import { sessionLine } from './sessionline.ts'
 import { prStateChip, stageChip, unlinkedSection } from './workview.ts'
@@ -49,7 +51,7 @@ const verifyPanel = (item: WorkItemView, form: VerifyForm): HTMLElement => {
 }
 
 // one card: the reason it is in its lane, its title linking to its page, its ticket and PR chips, its owning session's last line and age, and its one action
-export const boardCard = (item: WorkItemView, verify: VerifyForm | null, nowMs: number): HTMLElement =>
+export const boardCard = (item: WorkItemView, verify: VerifyForm | null, nowMs: number, start: StartState | null = null): HTMLElement =>
   h('article', { class: 'board-card', 'data-work': item.id, 'data-lane': item.lane, 'aria-labelledby': `board-card-${item.id}` },
     h('p', { class: 'board-why', 'data-reason': '' }, item.reason),
     h('h3', { class: 'board-title', id: `board-card-${item.id}` }, h('a', { href: `/work/${item.id}` }, h('span', { class: 'mono muted' }, `#${item.id}`), ' ', item.title)),
@@ -60,14 +62,14 @@ export const boardCard = (item: WorkItemView, verify: VerifyForm | null, nowMs: 
     item.session == null ? null : sessionLine(item.session, nowMs),
     verify !== null && verify.id === item.id && item.action.kind === 'verify'
       ? verifyPanel(item, verify)
-      : h('div', { class: 'board-actions' }, actionButton(item)))
+      : h('div', { class: 'board-actions' }, item.action.kind === 'start' ? startButtons(item.id, start) : actionButton(item)))
 
-// what the page keeps between draws: the Verify open on a card, and whether Done has been opened
-export type BoardState = { verify: VerifyForm | null, doneOpen: boolean }
+// what the page keeps between draws: the Verify open on a card, whether Done has been opened, and the build a card's Start was pressed for
+export type BoardState = { verify: VerifyForm | null, doneOpen: boolean, start?: StartState | null }
 
-const laneSection = (lane: typeof boardLanes[number], items: readonly WorkItemView[], { verify, doneOpen }: BoardState, nowMs: number): HTMLElement => {
+const laneSection = (lane: typeof boardLanes[number], items: readonly WorkItemView[], { verify, doneOpen, start }: BoardState, nowMs: number): HTMLElement => {
   const heading = [lane.label, ' ', h('span', { class: 'section-count' }, String(items.length))]
-  const body = items.length === 0 ? h('p', { class: 'work-empty muted' }, lane.empty) : h('div', { class: 'board-cards' }, items.map((item) => boardCard(item, verify, nowMs)))
+  const body = items.length === 0 ? h('p', { class: 'work-empty muted' }, lane.empty) : h('div', { class: 'board-cards' }, items.map((item) => boardCard(item, verify, nowMs, start ?? null)))
   // Done is drawn collapsed: its heading opens it
   if (lane.key === 'done') {
     return h('section', { class: 'board-lane', 'data-lane': lane.key, 'aria-labelledby': 'board-lane-done' },

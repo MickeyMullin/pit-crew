@@ -65,7 +65,7 @@ export const routeHash = (pane: PaneName, target: string | null = null): string 
 const fieldPanes: Readonly<Record<string, PaneName>> = {
   repo: 'general', viewer: 'general', refreshSeconds: 'general', idleMinutes: 'general', todayStartsAt: 'general', density: 'general', timeFormat: 'general',
   bots: 'people',
-  actionsWorkflows: 'dashboard', workDispatchUrl: 'dashboard', workProject: 'dashboard', homePage: 'dashboard',
+  actionsWorkflows: 'dashboard', workDispatchUrl: 'dashboard', workProject: 'dashboard', workClient: 'dashboard', workConstraints: 'dashboard', workBranchTemplate: 'dashboard', homePage: 'dashboard',
   showAgentColumn: 'reviews', cloneDir: 'reviews', reportsDir: 'reviews', maxConcurrentReviews: 'reviews', autoConcurrency: 'reviews', selfReviewOverCap: 'reviews', extraReviewInstructions: 'reviews',
 }
 
@@ -139,6 +139,8 @@ export const settingEntries: readonly SettingEntry[] = [
   { pane: 'dashboard', label: 'Workflows', target: 'f-actionsWorkflows' },
   { pane: 'dashboard', label: 'Dispatch address', target: 'f-workDispatchUrl' },
   { pane: 'dashboard', label: 'Dispatch project', target: 'f-workProject' },
+  { pane: 'dashboard', label: 'Build constraints', target: 'f-workConstraints' },
+  { pane: 'dashboard', label: 'Build branch name', target: 'f-workBranchTemplate' },
   { pane: 'reviews', label: 'Agent column', target: 'f-showAgentColumn' },
   { pane: 'reviews', label: 'Clone folder', target: 'f-cloneDir' },
   { pane: 'reviews', label: 'Self-review reports', target: 'f-reportsDir' },

@@ -75,6 +75,12 @@ test('parseTask refuses what is not a task and keeps only the fields Pit View re
   assert.equal(Object.hasOwn(task ?? {}, 'secret'), false)
 })
 
+test('a task carries the model size Dispatch suggests, and none for one it does not name or a size Pit View does not know', () => {
+  const task = { id: 5, title: 'Invented task', status: 'open', project: fakeProject }
+  for (const size of ['small', 'medium', 'large', 'epic']) assert.equal(parseTask({ ...task, suggestedModel: size })?.suggestedModel, size)
+  for (const size of [undefined, null, '', 'huge', 3]) assert.equal('suggestedModel' in parseTask({ ...task, suggestedModel: size })!, false, String(size))
+})
+
 test('the token is read from dispatch.json in the config folder through the guarded open, and sent as a bearer', async () => {
   const { dir, cleanup } = await tempDir()
   try {

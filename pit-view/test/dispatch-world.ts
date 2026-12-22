@@ -17,6 +17,10 @@ export type FakeTask = {
   externalTicket: { system: string, key: string | null, url: string | null } | null
   readiness: { ready: boolean, blockers: { code: string, taskId: number | null, title: string | null, state: string | null, reason: string | null }[] }
   claimedBy: string | null
+  // what the holder said of itself, and the size of model Dispatch suggests
+  claimedModel?: string | null
+  claimedSession?: string | null
+  suggestedModel?: 'small' | 'medium' | 'large' | 'epic' | null
   updatedAt: string
   notes: { text: string, actor: string, at?: string }[]
   checklist: { id: number, text: string, position: number, checked: boolean, checkedAt: string | null, checkedBy: string | null }[]
@@ -111,11 +115,15 @@ export const fakeDispatch = (): FakeDispatch => {
         return answer(201, [])
       }
       if (init.method === 'POST' && action === '/claim') {
-        if (task.claimedBy !== null) return answer(409, { error: 'Task already claimed', claimedBy: task.claimedBy, claimedAt: null, claimedModel: null, claimedSession: null })
+        // the holder may claim again, which replaces its model and session
+        if (task.claimedBy !== null && task.claimedBy !== body?.actor) return answer(409, { error: 'Task already claimed', claimedBy: task.claimedBy, claimedAt: null, claimedModel: null, claimedSession: null })
         task.claimedBy = String(body?.actor)
+        task.claimedModel = (body?.model as string | undefined) ?? null
+        task.claimedSession = (body?.session as string | undefined) ?? null
         return answer(200, view(task))
       }
       if (init.method === 'POST' && action === '/release') {
+        if (body?.expectedActor !== undefined && task.claimedBy !== null && task.claimedBy !== body.expectedActor) return answer(409, { error: 'Task is held by someone else', claimedBy: task.claimedBy })
         task.claimedBy = null
         return answer(200, view(task))
       }

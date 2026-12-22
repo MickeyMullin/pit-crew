@@ -144,8 +144,8 @@ test('the specification describes the format-and-retry wherever it says a refuse
   assert.match(design, /A push still refused after the one format-and-retry, or refused for any other reason, is `failed`/)
 })
 
-test('the hooks stay on for exactly the Fix, Fix CI, and Update sessions', () => {
-  assert.deepEqual([...hooksKeptCommands], ['fix-pr', 'fix-ci', 'update-pr'])
+test('the hooks stay on for exactly the Fix, Fix CI, Update, and Build sessions', () => {
+  assert.deepEqual([...hooksKeptCommands], ['fix-pr', 'fix-ci', 'update-pr', 'build-item'])
 })
 
 test('the README says the format-and-retry for both commands and no longer calls every refused push a failure', async () => {
