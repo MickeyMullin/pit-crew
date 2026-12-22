@@ -273,6 +273,14 @@ test('a sheet imported before keys led with the source id is matched by name on 
     assert.deepEqual(doc?.rows.map((row) => [row.number, row.current, row.items.map((item) => item.id)]), [[1, true, [planner.id]], [2, true, []], [3, true, []], [4, true, []]])
     assert.deepEqual(docs.filter((entry) => entry.sourceId === 'invented-hand-sow').flatMap((entry) => entry.rows), [])
 
+    // a research batch then sets a verdict and evidence on two of the lines: they stay under the sheet, which still states its own words
+    const researched = await ask(server.port, 'POST', '/api/intake/batches', { Authorization: `Bearer ${writeToken}` }, JSON.stringify({ schema: 'pit-view/intake@1', source: { kind: 'research', id: 'invented-research' }, items: [1, 3].map((number) => ({ key: `research/${number}`, number, verdict: 'Done', evidence: 'Invented finding' })) }))
+    assert.equal(researched.status, 201, researched.body)
+    assert.equal(body<{ lines: RegisterLine[] }>(await ask(server.port, 'GET', '/api/register?source=sow')).lines[0]?.evidence, 'Invented finding')
+    const later = body<PlansAnswer>(await ask(server.port, 'GET', '/api/plans')).documents
+    assert.deepEqual(later, docs)
+    assert.deepEqual(later[0]?.rows.map((row) => row.stated.evidence?.split('\n')[0] ?? null), ['PLN-11 done Oct 2, PLN-12 in review (#45)', 'PLN-21 open; see https://github.com/example/orbit/pull/46', 'Waiting on the vendor.', null])
+
     // the next import sends the same numbers, so it is a repeat and the store is untouched
     const store = join(home, '.local', 'state', 'pit-view', 'work.sqlite')
     const before = dump(store)

@@ -65,8 +65,8 @@ export type PlansAnswer = {
   milestones: PlanMilestone[]
 }
 
-// a batch as the Plans tab needs it: its document, and for the newest batch of each document the item keys in the batch's order with the number each was given
-export type PlanBatch = { id: number, sourceKind: string, sourceId: string, title: string | null, url: string | null, receivedAt: string | null, order: number[] | null }
+// a batch as the Plans tab needs it: its document; for the newest batch of each document the numbers of its items in the batch's order; and, when its payload could be read, the lines it named, each with the evidence it gave, null for a cleared one and undefined for one left out
+export type PlanBatch = { id: number, sourceKind: string, sourceId: string, title: string | null, url: string | null, receivedAt: string | null, order: number[] | null, sent?: ReadonlyMap<number, string | null | undefined> | null }
 
 export type PlanInputs = {
   lines: readonly RegisterLine[]
@@ -89,6 +89,28 @@ export const plansNote = (work: DispatchState['state'], known: boolean): string 
   if (work === 'off') return 'Work items are off, so no row can say what is behind it: set the Dispatch address and project under Settings, Dashboard, Work items.'
   if (!known) return 'Dispatch has not been read since Pit View started, so no row is marked as having nothing behind it yet. It is read at each refresh.'
   return null
+}
+
+// what a line's own source last said of it: the newest batch of its own kind that named it, and the evidence those batches gave, undefined when none gave any. The register's last_batch and evidence cannot say either once a research batch has set the line's verdict and evidence. A copy merged into an older line counts for that line, where a null of the copy's clears nothing, as in the merge
+export const sourceRecords = (lines: readonly RegisterLine[], batches: readonly PlanBatch[]): Map<number, { batch: PlanBatch, evidence: string | null | undefined }> => {
+  const byNumber = new Map(lines.map((line) => [line.number, line]))
+  const records = new Map<number, { batch: PlanBatch, evidence: string | null | undefined }>()
+  for (const batch of [...batches].sort((a, b) => a.id - b.id)) {
+    for (const [number, evidence] of batch.sent ?? []) {
+      let line = byNumber.get(number)
+      if (line === undefined || line.sourceKind !== batch.sourceKind) continue
+      const seen = new Set<number>()
+      while (line.mergedInto !== null && !seen.has(line.number)) {
+        seen.add(line.number)
+        const older = byNumber.get(line.mergedInto)
+        if (older === undefined) break
+        line = older
+      }
+      const given = evidence === null && line.number !== number ? undefined : evidence
+      records.set(line.number, { batch, evidence: given === undefined ? records.get(line.number)?.evidence : given })
+    }
+  }
+  return records
 }
 
 // every source document with its lines, the statement of work first and then the newest; a line belongs to the document of the newest batch of its own kind that sent it, and a line merged into another is shown only as that one
@@ -114,11 +136,12 @@ export const planDocuments = ({ lines, batches, items }: Pick<PlanInputs, 'lines
       if (batch.id > doc.newest.id) doc.newest = batch
     }
   }
+  const records = sourceRecords(lines, batches)
   for (const line of lines) {
     if (line.mergedInto !== null) continue
-    // the newest batch of the line's own kind that sent it: its last batch when that is of its kind, so a line a later sheet updated in place moves to that sheet, and its first otherwise, so a research batch that sets a meeting line's verdict does not move it
+    // the newest batch of the line's own kind that sent it, so a line a later sheet updated in place moves to that sheet, and a research batch that sets a line's verdict does not move it. When no readable batch of its kind names it, its last batch when that is of its kind, else its first
     const last = byBatch.get(line.lastBatch ?? -1)
-    const home = last !== undefined && last.sourceKind === line.sourceKind ? last : byBatch.get(line.firstBatch ?? -1)
+    const home = records.get(line.number)?.batch ?? (last !== undefined && last.sourceKind === line.sourceKind ? last : byBatch.get(line.firstBatch ?? -1))
     if (home === undefined) continue
     docs.get(docKey(home.sourceKind, home.sourceId))?.lines.push(line)
   }
@@ -135,6 +158,7 @@ export const planDocuments = ({ lines, batches, items }: Pick<PlanInputs, 'lines
     const ordered = [...own].sort((a, b) => (place.get(a.number) ?? Infinity) - (place.get(b.number) ?? Infinity) || a.number - b.number)
     const rows = ordered.map((line): PlanRow => {
       const behind = itemsOf.get(line.number) ?? []
+      const record = records.get(line.number)
       const coverage: Coverage = line.dismissedAt !== null ? 'dismissed' : items === null ? 'unknown' : behind.length > 0 ? 'covered' : 'uncovered'
       return {
         number: line.number,
@@ -146,7 +170,7 @@ export const planDocuments = ({ lines, batches, items }: Pick<PlanInputs, 'lines
         tickets: line.tickets,
         prs: line.prs,
         sourceUrl: line.sourceUrl,
-        stated: { status: line.status, evidence: line.evidence },
+        stated: { status: line.status, evidence: record === undefined ? line.evidence : record.evidence ?? null },
         items: behind,
         coverage,
         dismissedWhy: line.dismissedWhy,

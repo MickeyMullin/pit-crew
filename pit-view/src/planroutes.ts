@@ -20,34 +20,36 @@ export type PlanRouteDeps = {
 
 const text = (value: unknown): string | null => value === null || value === undefined ? null : String(value)
 
-// every batch's document, and for the newest batch of each document the numbers of its items in the batch's order
+// every batch's document, the lines it named with the evidence it gave each, and for the newest batch of each document the numbers of its items in the batch's order
 export const planBatches = (db: DatabaseSync): PlanBatch[] => {
-  const newest = new Map(db.prepare('SELECT id, payload, result FROM intake_batches WHERE id IN (SELECT MAX(id) FROM intake_batches GROUP BY source_kind, source_id)').all().map((row) => {
-    let order: number[] | null = null
+  const newest = new Set(db.prepare('SELECT MAX(id) AS id FROM intake_batches GROUP BY source_kind, source_id').all().map((row) => Number(row.id)))
+  return db.prepare('SELECT id, source_kind, source_id, title, url, received_at, payload, result FROM intake_batches ORDER BY id').all().map((row) => {
+    let sent: Map<number, string | null | undefined> | null = null
     try {
-      const payload = JSON.parse(String(row.payload)) as { items?: { key?: unknown, number?: unknown }[] }
+      const payload = JSON.parse(String(row.payload)) as { items?: { key?: unknown, number?: unknown, evidence?: string | null }[] }
       const numbers = JSON.parse(String(row.result ?? '{}')) as { numbers?: Record<string, unknown> }
       const map = numbers.numbers ?? {}
-      order = (payload.items ?? []).flatMap((item) => {
+      sent = new Map((payload.items ?? []).flatMap((item) => {
         const key = typeof item.key === 'string' ? item.key : null
         const number = key !== null && Object.hasOwn(map, key) ? map[key] : item.number
-        return typeof number === 'number' ? [number] : []
-      })
+        return typeof number === 'number' ? [[number, item.evidence] as const] : []
+      }))
     } catch {
       // a payload that cannot be read leaves the lines in number order
-      order = null
+      sent = null
     }
-    return [Number(row.id), order]
-  }))
-  return db.prepare('SELECT id, source_kind, source_id, title, url, received_at FROM intake_batches ORDER BY id').all().map((row) => ({
-    id: Number(row.id),
-    sourceKind: String(row.source_kind),
-    sourceId: String(row.source_id),
-    title: text(row.title),
-    url: text(row.url),
-    receivedAt: text(row.received_at),
-    order: newest.get(Number(row.id)) ?? null,
-  }))
+    const id = Number(row.id)
+    return {
+      id,
+      sourceKind: String(row.source_kind),
+      sourceId: String(row.source_id),
+      title: text(row.title),
+      url: text(row.url),
+      receivedAt: text(row.received_at),
+      order: sent !== null && newest.has(id) ? [...sent.keys()] : null,
+      sent,
+    }
+  })
 }
 
 export const plansAnswer = ({ intake, db, work, ownGroup }: Omit<PlanRouteDeps, 'json'>): PlansAnswer | null => {

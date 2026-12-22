@@ -72,6 +72,30 @@ test('the statement of work leads, then the other documents newest first; a merg
   assert.deepEqual(docs[1]?.groups, [{ name: null, rows: 1, uncovered: 1 }])
 })
 
+test('a research batch that sets a line\'s verdict and evidence neither moves the line to another document nor changes what its source stated, and neither does a merge of two such lines', () => {
+  const lines = [
+    // first sent by an earlier sheet, taken over by the newest one, and then researched, so its last batch is no longer its source's
+    lineOf(1, { firstBatch: 1, lastBatch: 4, verdict: 'Done', evidence: 'Invented finding' }),
+    // its evidence cell was emptied by the newer sheet
+    lineOf(2, { firstBatch: 1, lastBatch: 4, verdict: 'Not started', evidence: 'Invented finding' }),
+    // the newer sheet names it only through its renamed copy, line 5, which gives no evidence, so what the earlier one gave stands
+    lineOf(3, { firstBatch: 1, lastBatch: 4, verdict: 'Done', evidence: 'Invented finding' }),
+    // no batch of its own kind ever gave it evidence
+    lineOf(4, { firstBatch: 2, lastBatch: 4, verdict: 'Done', evidence: 'Invented finding' }),
+    // a renamed copy with no evidence of its own, merged into line 3
+    lineOf(5, { firstBatch: 2, lastBatch: 4, mergedInto: 3, dismissedAt: '2026-12-16T12:00:00.000Z' }),
+  ]
+  const batches = [
+    batch(1, { sourceId: 'invented-hand-sow', sent: new Map([[1, 'PLN-11 open'], [2, 'PLN-12 open'], [3, 'PLN-13 open']]) }),
+    batch(2, { order: [1, 2, 5, 4], sent: new Map([[1, 'PLN-11 done'], [2, null], [5, null], [4, undefined]]) }),
+    batch(4, { sourceKind: 'research', sourceId: 'invented-research', order: [1, 2, 3, 4, 5], sent: new Map([1, 2, 3, 4, 5].map((number) => [number, 'Invented finding'])) }),
+  ]
+  const docs = planDocuments({ lines, batches, items: [] })
+  assert.deepEqual(docs.map((doc) => [doc.sourceId, doc.rows.map((row) => [row.number, row.current, row.stated.evidence])]), [
+    ['invented-sow', [[1, true, 'PLN-11 done'], [2, true, null], [3, true, 'PLN-13 open'], [4, true, null]]],
+  ])
+})
+
 test('the milestone view groups items under their nearest milestone with the programs above it, through work tasks between, and a parent outside the read copy or none after them', () => {
   const items = [
     itemOf(1, { kind: 'program', title: 'Invented program' }),
