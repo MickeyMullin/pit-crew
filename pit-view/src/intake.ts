@@ -9,6 +9,9 @@ export const intakeSchema = 'pit-view/intake@1'
 export const sourceKinds = ['meeting', 'sow', 'jira', 'research', 'planner'] as const
 export type SourceKind = typeof sourceKinds[number]
 
+// the request header that says when the sheet a sow batch was made from was read
+export const sheetReadHeader = 'x-pit-view-sheet-read-at'
+
 // a batch that is not a pit-view/intake@1 batch, a line that does not exist, or a request that cannot be applied: the message says which and where, and nothing was written
 export class IntakeError extends Error {
   override name = 'IntakeError'
@@ -16,6 +19,14 @@ export class IntakeError extends Error {
   constructor (message: string, status = 400) {
     super(message)
     this.status = status
+  }
+}
+
+// a copy of a sheet read before the one last taken, which would undo it: nothing was written
+export class OlderSheetError extends IntakeError {
+  override name = 'OlderSheetError'
+  constructor (message: string) {
+    super(message, 409)
   }
 }
 
@@ -85,7 +96,8 @@ export type RegisterFilter = { source?: string, status?: string, dismissed?: boo
 
 export type Intake = {
   // stores a batch, or answers the stored result of the same one; actor is who sent it: a token's name, page, or inbox
-  importBatch: (body: unknown, actor: string) => BatchResult
+  // readAt is when the caller read the sheet a sow batch was made from, in milliseconds, and now when it is not said; no other source uses it
+  importBatch: (body: unknown, actor: string, readAt?: number) => BatchResult
   listBatches: (limit: number) => BatchSummary[]
   register: (filter: RegisterFilter) => { lines: RegisterLine[], today: { batch: number, items: { rank: number, number: number, why: string | null }[] } | null }
   patchLine: (number: number, body: unknown, actor: string) => RegisterLine
@@ -323,7 +335,10 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
   const byKey = { get: (kind: string, key: string): Record<string, SQLOutputValue> | undefined => ownKey.get(kind, key) ?? formerKey.get(kind, key) }
   const repeatOf = db.prepare('SELECT id, result FROM intake_batches WHERE source_kind = ? AND source_id = ? AND payload_sha = ?')
 
-  const newestOf = db.prepare('SELECT id, payload_sha, result FROM intake_batches WHERE source_kind = ? AND source_id = ? ORDER BY id DESC LIMIT 1')
+  const newestOf = db.prepare('SELECT id, payload_sha, result, received_at FROM intake_batches WHERE source_kind = ? AND source_id = ? ORDER BY id DESC LIMIT 1')
+
+  const lastRead = db.prepare('SELECT read_at FROM sheet_reads WHERE source_id = ?')
+  const noteRead = db.prepare('INSERT INTO sheet_reads (source_id, read_at) VALUES (?, ?) ON CONFLICT (source_id) DO UPDATE SET read_at = excluded.read_at WHERE excluded.read_at > sheet_reads.read_at')
 
   const updateLine = (number: number, item: IntakeItem, batch: number): void => {
     const pairs = assignments(item)
@@ -342,7 +357,7 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
     return Number(result.lastInsertRowid)
   }
 
-  const importBatch = (body: unknown, actor: string): BatchResult => {
+  const importBatch = (body: unknown, actor: string, readAt?: number): BatchResult => {
     const batch = parseBatch(body)
     const sha = payloadShaOf(body)
     const { kind } = batch.source
@@ -352,6 +367,13 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
       const known = repeatOf.get(kind, batch.source.id, sha)
       const seen = kind !== 'sow' ? known : newest !== undefined && shaOfStored(String(newest.payload_sha)) === sha ? newest : undefined
       const storedSha = known !== undefined && newest !== undefined ? resentSha(sha, Number(newest.id)) : sha
+      if (kind === 'sow') {
+        // copies of one sheet arrive through two doors and in any order, so the time each was read says which is newer, never the order they came in. A repeat is noted too, since it says the sheet is still so. A sheet last taken before these times were kept counts from when its batch arrived, and a time still to come counts as now
+        const at = new Date(Math.min(Math.round(readAt ?? clock.now()), clock.now())).toISOString()
+        const last = text(lastRead.get(batch.source.id)?.read_at ?? newest?.received_at)
+        if (seen === undefined && last !== null && at < last) throw new OlderSheetError(`this copy of the sheet ${JSON.stringify(batch.source.id)} was read at ${at}, before the one last taken (${last}), so it is not imported`)
+        noteRead.run(batch.source.id, at)
+      }
       if (seen !== undefined) return { ...JSON.parse(String(seen.result)) as Omit<BatchResult, 'repeat'>, repeat: true }
       const receivedAt = new Date(clock.now()).toISOString()
       const inserted = db.prepare('INSERT INTO intake_batches (source_kind, source_id, title, url, window_from, window_to, received_at, actor, payload_sha, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')

@@ -3,7 +3,7 @@
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { IntakeError } from './intake.ts'
+import { IntakeError, OlderSheetError } from './intake.ts'
 import type { BatchResult, Intake } from './intake.ts'
 
 // the same limit as a request's body
@@ -13,7 +13,7 @@ export const inboxActor = 'inbox'
 
 export const inboxDir = (stateDir: string): string => join(stateDir, 'inbox')
 
-export type InboxOutcome = { name: string, outcome: 'imported', result: BatchResult } | { name: string, outcome: 'failed', reason: string } | { name: string, outcome: 'kept', reason: string }
+export type InboxOutcome = { name: string, outcome: 'imported', result: BatchResult } | { name: string, outcome: 'failed', reason: string } | { name: string, outcome: 'older', reason: string } | { name: string, outcome: 'kept', reason: string }
 
 const exists = async (path: string): Promise<boolean> => {
   try {
@@ -57,7 +57,7 @@ const moveToFailed = async (dir: string, from: string, name: string, reason: str
 }
 
 // the file's text, read through the descriptor that was checked: never through a symbolic link, never blocking on a FIFO, only a plain file of the owner's no larger than a request's body
-const readPlain = async (path: string): Promise<{ text: string } | { refused: string }> => {
+const readPlain = async (path: string): Promise<{ text: string, writtenAt: number } | { refused: string }> => {
   let handle
   try {
     handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -72,18 +72,19 @@ const readPlain = async (path: string): Promise<{ text: string } | { refused: st
     if (!info.isFile()) return { refused: 'it is not a plain file' }
     if (uid !== undefined && info.uid !== uid) return { refused: 'it belongs to another user' }
     if (info.size > maxInboxFile) return { refused: `it is larger than ${maxInboxFile} bytes` }
-    return { text: await handle.readFile('utf8') }
+    return { text: await handle.readFile('utf8'), writtenAt: info.mtimeMs }
   } finally {
     await handle.close()
   }
 }
 
-// what one claimed file comes to: imported and moved to done/, or refused and moved to failed/ with its reason. It is read and moved from its claimed path, which no writer uses, so the file moved is the file read. A failure of the store's or the disk's leaves it in processing/, where the next pass takes it up first
+// what one claimed file comes to: imported and moved to done/, or refused and moved to failed/ with its reason; a copy of a sheet older than the one last taken is moved to done/ unimported, the file's time being when its sheet was read. It is read and moved from its claimed path, which no writer uses, so the file moved is the file read. A failure of the store's or the disk's leaves it in processing/, where the next pass takes it up first
 const settle = async (dir: string, path: string, name: string, intake: Intake, log: (line: string) => void): Promise<InboxOutcome> => {
   try {
     const read = await readPlain(path)
     let failure: string | null = null
     let result: BatchResult | null = null
+    let older: string | null = null
     if ('refused' in read) {
       failure = read.refused
     } else {
@@ -95,10 +96,11 @@ const settle = async (dir: string, path: string, name: string, intake: Intake, l
       }
       if (failure === null) {
         try {
-          result = intake.importBatch(body, inboxActor)
+          result = intake.importBatch(body, inboxActor, read.writtenAt)
         } catch (error) {
           if (!(error instanceof IntakeError)) throw error
-          failure = error.message
+          if (error instanceof OlderSheetError) older = error.message
+          else failure = error.message
         }
       }
     }
@@ -106,6 +108,11 @@ const settle = async (dir: string, path: string, name: string, intake: Intake, l
       const moved = await moveInto(join(dir, 'done'), path, name)
       log(`inbox: imported ${name} as batch ${result.batch}${result.repeat ? ' (a repeat; nothing changed)' : ''}, moved to done/${moved}`)
       return { name, outcome: 'imported', result }
+    }
+    if (older !== null) {
+      const moved = await moveInto(join(dir, 'done'), path, name)
+      log(`inbox: ${name} changed nothing, moved to done/${moved}: ${older}`)
+      return { name, outcome: 'older', reason: older }
     }
     const reason = failure ?? 'unknown'
     const moved = await moveToFailed(join(dir, 'failed'), path, name, reason)

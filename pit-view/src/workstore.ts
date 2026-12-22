@@ -127,6 +127,8 @@ export const migrationList: readonly Migration[] = [
       'CREATE INDEX builds_status ON builds (status)',
     ].join('; '),
   },
+  // version 15: when each statement of work was last read, by its source id, so a copy of the sheet read before the one last taken never undoes it (section 16 of DESIGN.md, Idempotency)
+  { from: 14, to: 15, sql: 'CREATE TABLE sheet_reads (source_id TEXT PRIMARY KEY, read_at TEXT NOT NULL)' },
 ]
 
 export const schemaVersion = 1 + migrationList.length

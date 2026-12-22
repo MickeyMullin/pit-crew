@@ -1,7 +1,7 @@
 // test/sheet-owner.test.ts
 // which sheet a line stored under an earlier key belongs to (section 16 of DESIGN.md, The statement of work), end to end on a started server: the first keyed sheet that takes such a line keeps it, so a second sheet with the same row text makes its own line, whichever door its batch comes through and whatever was imported, researched, or merged between. Every deliverable, key, and token is invented
 import assert from 'node:assert/strict'
-import { readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { RegisterLine } from '../src/intake.ts'
@@ -22,23 +22,34 @@ const world = async (run: (w: {
   sheet: (id: string, rows: string[]) => Promise<{ sent: (number | null)[], batch: SheetBatch, out: string }>
   dry: (id: string, rows: string[]) => Promise<SheetBatch>
   drop: (id: string, rows: string[]) => Promise<void>
-  // the batches waiting in the inbox folder
-  waiting: () => Promise<string[]>
+  // a sheet sent through the port, with something done after its request is made and before it is answered
+  during: (id: string, rows: string[], meanwhile: () => Promise<void>) => Promise<string>
+  // a batch put in the inbox folder, or in a folder under it, by name, as written at a time
+  put: (name: string, batch: unknown, at: number) => Promise<void>
+  // the batches in the inbox folder, or in a folder under it
+  waiting: (folder?: string) => Promise<string[]>
   cycle: () => Promise<void>
   lines: () => Promise<(string | number | null)[][]>
   documents: () => Promise<[string, number[]][]>
   merge: (copy: number, into: number) => Promise<void>
 }) => Promise<void>): Promise<void> => {
-  const { server, home, cleanup } = await startPlain({ files: { 'tokens.json': tokensFile } })
+  // the real clock, since which copy of a sheet is newer is told by file times and the script's own
+  const { server, home, cleanup } = await startPlain({ files: { 'tokens.json': tokensFile }, extra: { clock: { now: () => Date.now() } } })
   const configFile = join(home, '.config', 'pit-view', 'config.json')
-  const script = async (id: string, rows: string[], argv: string[], env: Record<string, string>): Promise<string> => {
+  const inbox = join(home, '.local', 'state', 'pit-view', 'inbox')
+  const script = async (id: string, rows: string[], argv: string[], env: Record<string, string>, meanwhile?: () => Promise<void>): Promise<string> => {
     const config = JSON.parse(await readFile(configFile, 'utf8')) as Record<string, unknown>
     await writeFile(configFile, JSON.stringify({ ...config, sheet: { sourceId: id, columns: { text: 'Deliverable', status: 'Status' } } }))
     const file = join(home, `${id}.csv`)
     await writeFile(file, `Deliverable,Status\n${rows.join('\n')}\n`)
     let out = ''
     let err = ''
-    const code = await intakeSheet({ argv: [file, ...argv], home, env: { PIT_VIEW_PORT: String(server.port), ...env }, out: (text) => { out += text }, err: (text) => { err += text }, post: (url, init) => fetch(url, init) })
+    const code = await intakeSheet({ argv: [file, ...argv], home, env: { PIT_VIEW_PORT: String(server.port), ...env }, out: (text) => { out += text }, err: (text) => { err += text }, post: async (url, init) => {
+      await meanwhile?.()
+      const response = await fetch(url, init)
+      const answer = await response.text()
+      return { status: response.status, text: async () => answer }
+    } })
     assert.equal(code, 0, err)
     return out
   }
@@ -57,7 +68,13 @@ const world = async (run: (w: {
         return { sent: batch.items.map((item) => item.number ?? null), batch, out: await script(id, rows, [], { PIT_VIEW_TOKEN: token }) }
       },
       drop: async (id, rows) => { await script(id, rows, [], {}) },
-      waiting: async () => (await readdir(join(home, '.local', 'state', 'pit-view', 'inbox'))).filter((name) => name.endsWith('.json')),
+      during: (id, rows, meanwhile) => script(id, rows, [], { PIT_VIEW_TOKEN: token }, meanwhile),
+      put: async (name, batch, at) => {
+        await mkdir(join(inbox, 'processing'), { recursive: true })
+        await writeFile(join(inbox, name), JSON.stringify(batch))
+        await utimes(join(inbox, name), new Date(at), new Date(at))
+      },
+      waiting: async (folder = '.') => (await readdir(join(inbox, folder))).filter((name) => name.endsWith('.json')),
       cycle: async () => {
         await ask(server.port, 'POST', '/api/refresh')
         await server.poller.idle()
@@ -180,7 +197,7 @@ test('a bare key that a person\'s merge handed to a taken line still updates tha
   })
 })
 
-test('a sheet changed back to an earlier version is shown as it is now, through the port and the inbox folder, where a newer copy takes the place of one still waiting', async () => {
+test('a sheet changed back to an earlier version is shown as it is now, through the port and the inbox folder, where the copy written last is the one that stands', async () => {
   await world(async ({ sheet, drop, cycle, lines, waiting, documents }) => {
     await sheet('sheet-a', ['Foo,a1', 'Bar,b1'])
     await sheet('sheet-a', ['Foo,a2'])
@@ -188,18 +205,42 @@ test('a sheet changed back to an earlier version is shown as it is now, through 
     assert.deepEqual(await lines(), [[1, 'Foo', 'a1'], [2, 'Bar', 'b1']])
     assert.deepEqual(await documents(), [['sheet-a', [1, 2]]])
     assert.equal((await sheet('sheet-a', ['Foo,a1', 'Bar,b1'])).out, 'unchanged: the sheet is the same as batch 3, so nothing was changed\n')
-    // several versions written before the server looks: the last one written is the one imported, whatever their hashes
     for (const status of ['a4', 'a5', 'a6', 'a2']) await drop('sheet-a', [`Foo,${status}`])
     await drop('sheet-b', ['Foo,b1'])
-    assert.equal((await waiting()).length, 2)
     await cycle()
+    assert.deepEqual(await waiting(), [])
     assert.deepEqual(await lines(), [[1, 'Foo', 'a2'], [2, 'Bar', 'b1'], [3, 'Foo', 'b1']])
-    // a version posted now is newer than one still waiting, which is taken away; another sheet's is left
-    await drop('sheet-a', ['Foo,a7'])
-    await drop('sheet-b', ['Foo,b2'])
-    await sheet('sheet-a', ['Foo,a8'])
-    assert.equal((await waiting()).length, 1)
+  })
+})
+
+test('an older copy of a sheet never undoes a posted one, whether it waits in the inbox folder under this name or a former one, or was claimed before the post', async () => {
+  await world(async ({ sheet, drop, put, cycle, lines, waiting }) => {
+    await sheet('sheet-a', ['Foo,a1'])
+    const item = (status: string): Record<string, unknown> => ({ key: 'sheet-a/foo', text: 'Foo', status })
+    const before = Date.now()
+    await drop('sheet-a', ['Foo,waiting'])
+    // the name an earlier build gave a waiting sheet, and one a pass has already claimed
+    await put('sheet-sheet-a-0123456789ab.json', sow('sheet-a', [item('former name')]), before)
+    await put('processing/sheet-sheet-a-ba9876543210.json', sow('sheet-a', [item('claimed')]), before)
+    await sheet('sheet-a', ['Foo,posted'])
     await cycle()
-    assert.deepEqual(await lines(), [[1, 'Foo', 'a8'], [2, 'Bar', 'b1'], [3, 'Foo', 'b2']])
+    assert.deepEqual(await lines(), [[1, 'Foo', 'posted']])
+    // each is put away, not refused as a bad file and not tried again
+    assert.deepEqual([(await waiting()).length, (await waiting('processing')).length, (await waiting('done')).length], [0, 0, 3])
+  })
+})
+
+test('a newer copy written into the inbox folder while an older one is being posted is kept and imported, and one posted meanwhile is not undone', async () => {
+  await world(async ({ sheet, during, drop, cycle, lines }) => {
+    await sheet('sheet-a', ['Foo,a1'])
+    assert.match(await during('sheet-a', ['Foo,older'], () => drop('sheet-a', ['Foo,newer'])), /^posted as batch 2/)
+    await cycle()
+    assert.deepEqual(await lines(), [[1, 'Foo', 'newer']])
+    // the newer copy is imported before the older one's request arrives
+    await assert.rejects(during('sheet-a', ['Foo,older still'], async () => {
+      await drop('sheet-a', ['Foo,newest'])
+      await cycle()
+    }), /Pit View refused the batch \(409\): this copy of the sheet "sheet-a" was read at .*, before the one last taken/)
+    assert.deepEqual(await lines(), [[1, 'Foo', 'newest']])
   })
 })

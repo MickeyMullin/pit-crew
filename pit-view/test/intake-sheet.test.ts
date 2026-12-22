@@ -76,11 +76,14 @@ test('the batch is posted to the instance\'s own port with the token, and a refu
       calls.push({ url, headers: init.headers, body: init.body })
       return { status: 400, text: async () => JSON.stringify({ error: 'items[0] has a field this schema does not know: "x"' }) }
     }
+    const started = Date.now()
     const refused = await run(home, [file], { PIT_VIEW_TOKEN: 'pv_invented-token' }, refuse)
     assert.equal(refused.code, 1)
     assert.equal(refused.err, 'intake-sheet: Pit View refused the batch (400): items[0] has a field this schema does not know: "x"\n')
-    // the dev instance's port, the write token as a bearer, and JSON
-    assert.deepEqual([calls[0]?.url, calls[0]?.headers], ['http://127.0.0.1:4792/api/intake/batches', { 'content-type': 'application/json', authorization: 'Bearer pv_invented-token' }])
+    // the dev instance's port, the write token as a bearer, JSON, and when the sheet was read
+    const { 'x-pit-view-sheet-read-at': readAt = '', ...headers } = calls[0]?.headers ?? {}
+    assert.deepEqual([calls[0]?.url, headers], ['http://127.0.0.1:4792/api/intake/batches', { 'content-type': 'application/json', authorization: 'Bearer pv_invented-token' }])
+    assert.ok(Date.parse(readAt) >= started && Date.parse(readAt) <= Date.now(), readAt)
     assert.equal((JSON.parse(calls[0]?.body ?? '{}') as { items: unknown[] }).items.length, 4)
     const down: SheetPost = () => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }))
     const away = await run(home, [file], { PIT_VIEW_TOKEN: 'pv_invented-token', PIT_VIEW_PORT: '4999' }, down)

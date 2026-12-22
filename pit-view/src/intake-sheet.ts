@@ -1,14 +1,15 @@
 // src/intake-sheet.ts
 // pnpm intake:sheet <file.csv>: one tab of the statement of work, downloaded as CSV, made into a sow batch through the column mapping in config.json (the sheet key), and posted to the instance with the write token in PIT_VIEW_TOKEN, or, with no token, written into the instance's inbox folder for its next refresh cycle (section 16 of DESIGN.md, The statement of work). --dry-run prints the batch and sends nothing. The instance follows PIT_VIEW_INSTANCE and PIT_VIEW_PORT as the server's does
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { ConfigError, readConfig, tildePath } from './config.ts'
 import { inboxDir } from './inbox.ts'
 import type { BatchResult } from './intake.ts'
+import { payloadShaOf, sheetReadHeader } from './intake.ts'
 import { resolveRuntime } from './server.ts'
 import { reconcileEarlier, SheetError, sheetBatch, slugOf } from './sheet.ts'
 import type { StoredSheetLine } from './sheet.ts'
@@ -60,7 +61,7 @@ export const storedSheetLines = (path: string, exists: (path: string) => boolean
 }
 
 // exit codes: 0 sent, written, or printed (a repeat included), 1 refused or failed, 2 bad usage or no usable mapping
-export const intakeSheet = async ({ argv, home, env, out, err, post, read = (path) => readFile(path, 'utf8'), random = (size) => randomBytes(size), exists = existsSync }: {
+export const intakeSheet = async ({ argv, home, env, out, err, post, read = (path) => readFile(path, 'utf8'), random = (size) => randomBytes(size), exists = existsSync, now = Date.now }: {
   argv: readonly string[]
   home: string
   env: Readonly<Record<string, string | undefined>>
@@ -70,6 +71,7 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
   read?: (path: string) => Promise<string>
   random?: (size: number) => Buffer
   exists?: (path: string) => boolean
+  now?: () => number
 }): Promise<number> => {
   // the sheet's file, --dry-run, and --plan with the plan tab's file, as --plan <file> or --plan=<file>
   const files: string[] = []
@@ -108,6 +110,8 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
     err(`intake-sheet: ${shownConfig} has no sheet key, which says which column holds what; add one such as\n  ${example}\n`)
     return 2
   }
+  // taken before the file is read, so of two runs the one that read the sheet later is the newer, whichever sends first
+  const readAt = now()
   let csv: string
   try {
     csv = await read(file)
@@ -169,15 +173,15 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
   }
   const body = JSON.stringify(batch)
   const token = env.PIT_VIEW_TOKEN?.trim() ?? ''
-  // the file this sheet waits under in the inbox folder, named by its source id alone: the folder is read in name order, not in the order written, so a newer copy of the sheet takes the place of one still waiting rather than waiting beside it
-  const dir = inboxDir(runtime.stateDir)
-  const name = `sheet-${slugOf(batch.source.id).slice(0, 60)}-${createHash('sha256').update(batch.source.id).digest('hex').slice(0, 12)}.json`
   if (token === '') {
-    // written under a dot name and renamed into place, so the server never reads half a file
+    // the inbox folder: written under a dot name and renamed into place, so the server never reads half a file. The name carries when the sheet was read and the batch's hash, so no copy takes the place of another, and the file's own time is when the sheet was read, by which the intake tells an older copy from a newer one
+    const dir = inboxDir(runtime.stateDir)
+    const name = `sheet-${slugOf(batch.source.id).slice(0, 60)}-${readAt}-${payloadShaOf(batch).slice(0, 12)}.json`
     const temp = join(dir, `.${name}.${random(6).toString('hex')}.tmp`)
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 })
       await writeFile(temp, body, { mode: 0o600, flag: 'wx' })
+      await utimes(temp, new Date(readAt), new Date(readAt))
       await rename(temp, join(dir, name))
     } catch (error) {
       await rm(temp, { force: true })
@@ -191,7 +195,7 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
   const url = `http://127.0.0.1:${runtime.port}/api/intake/batches`
   let answer: { status: number, text: string }
   try {
-    const response = await post(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body })
+    const response = await post(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, [sheetReadHeader]: new Date(readAt).toISOString() }, body })
     answer = { status: response.status, text: await response.text() }
   } catch (error) {
     const cause = (error as { cause?: { code?: string } }).cause?.code
@@ -210,12 +214,6 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
     return 1
   }
   const result = parsed as BatchResult
-  // an older copy of the sheet still waiting in the inbox folder would undo this one at the next refresh cycle
-  try {
-    await rm(join(dir, name), { force: true })
-  } catch (error) {
-    err(`intake-sheet: the sheet was posted, but an older copy waiting at ${tildePath(join(dir, name), home)} could not be removed (${(error as NodeJS.ErrnoException).code ?? (error as Error).message}); remove it, or the next refresh cycle imports it over this one\n`)
-  }
   err(`intake-sheet: ${summary}\n`)
   if (result.repeat) {
     out(`unchanged: the sheet is the same as batch ${result.batch}, so nothing was changed\n`)

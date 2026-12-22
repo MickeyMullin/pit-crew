@@ -38,7 +38,7 @@ const run = async (home: string, env: Record<string, string>, argv: string[]): P
   return { code, out, err }
 }
 
-// every table the intake writes, row by row, so a second import can be shown to have changed nothing at all
+// every table the intake writes, row by row, but sheet_reads, which holds only when the sheet was last read, so a second import can be shown to have changed nothing at all
 const dump = (path: string): string => {
   const db = new DatabaseSync(path, { readOnly: true })
   try {
@@ -116,7 +116,7 @@ test('a sheet posted by pnpm intake:sheet carries the mapped fields and the keys
     // through the inbox folder, with no token: the file is imported at the next cycle as a repeat, and still nothing changes
     const dropped = await run(home, { PIT_VIEW_PORT: String(server.port) }, [file])
     assert.equal(dropped.code, 0, dropped.err)
-    assert.match(dropped.out, /^wrote ~\/\.local\/state\/pit-view\/inbox\/sheet-invented-sow-[0-9a-f]{12}\.json; the server imports it at the start of its next refresh cycle/)
+    assert.match(dropped.out, /^wrote ~\/\.local\/state\/pit-view\/inbox\/sheet-invented-sow-\d{13}-[0-9a-f]{12}\.json; the server imports it at the start of its next refresh cycle/)
     await ask(server.port, 'POST', '/api/refresh')
     await server.poller.idle()
     const inbox = join(home, '.local', 'state', 'pit-view', 'inbox')
