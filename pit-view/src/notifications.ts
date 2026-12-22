@@ -5,7 +5,7 @@ import { autoReviewLogDays } from './autoreviewlog.ts'
 import type { Run } from './cache.ts'
 import type { Clock } from './config.ts'
 import { doneText, noteKind, splitAdvisory } from './launcher.ts'
-import { cleanText, headlineOf } from './notify.ts'
+import { cleanText, flatText, headlineOf } from './notify.ts'
 import type { NotificationKind, NotifyEvent } from './notify.ts'
 import { iso } from './time.ts'
 
@@ -41,8 +41,8 @@ export const runDetail = (run: Pick<Run, 'label' | 'status' | 'result' | 'note' 
   if (run.status === 'needsInput') why = result?.question ?? null
   else if (run.status === 'failed') why = noteKind(note) === null ? note : note?.replace(/^\w+: /, '') ?? null
   else if (result?.schema === 'pit-crew/review-result@1' && result.notPostedReason === 'ghFailed') why = result.error
-  // a finding the review set aside, or prose that appears to state one its list leaves out, leads what else the notification says, so it shows at a glance, a failed or stopped-to-ask run's included
-  if (advisory !== null) return cleanText(`${words}: ${advisory}${why === null || why === '' ? '' : ` · ${why}`}`)
+  // a finding the review set aside, or prose that appears to state one its list leaves out, leads what else the notification says, so it shows at a glance, a failed or stopped-to-ask run's included. It is kept whole, whatever its length, so no finding set aside is left out; only what follows it is cut
+  if (advisory !== null) return `${flatText(`${words}: ${advisory}`)}${why === null || why === '' ? '' : ` · ${cleanText(why)}`}`
   return cleanText(why === null || why === '' ? words : `${words}: ${why}`)
 }
 

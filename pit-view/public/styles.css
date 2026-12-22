@@ -973,6 +973,12 @@ button {
   pointer-events: none;
 }
 
+/* a run's advisory is kept whole, however long, so its text scrolls rather than run a toast off the window */
+.toast .notice-detail {
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
 .toast {
   background: var(--surface);
   border: 1px solid var(--line);

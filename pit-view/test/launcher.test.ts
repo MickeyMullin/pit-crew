@@ -7228,6 +7228,13 @@ test('the prose a single review\'s findings check flagged before the post reache
   }
 })
 
+test('every finding set aside reaches the note, however many there are and however long their reasons', () => {
+  const lines = Array.from({ length: 30 }, (_, at) => `Set aside: Reviewer 1's P2 "Finding ${at + 1}", dismissed as incorrect: ${'reason '.repeat(40)}end ${at + 1}`)
+  const { advisory } = splitAdvisory(withAdvisory('unattendedStop: x', advisoryNote(lines)))
+  assert.equal(advisory, lines.join(' · '))
+  assert.equal(advisoryNote([]), null)
+})
+
 test('a judgment\'s own note and the advisory are kept together, and each reader takes them apart again', () => {
   const advisory = advisoryNote(['Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten'])
   const joined = withAdvisory('unattendedStop: The record check found a problem', advisory)

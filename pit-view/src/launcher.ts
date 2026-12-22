@@ -1878,9 +1878,8 @@ export const splitAdvisory = (note: string | null): { note: string | null, advis
 }
 
 export const advisoryNote = (lines: readonly string[]): string | null => {
-  if (lines.length === 0) return null
-  const text = `${advisoryPrefix}${lines.join(' · ')}`
-  return text.length > 2000 ? `${text.slice(0, 1999)}…` : text
+  // never cut: a cut could leave out a finding set aside, which the owner must see
+  return lines.length === 0 ? null : `${advisoryPrefix}${lines.join(' · ')}`
 }
 
 export const noteKind = (note: string | null): FailureKind | null => {

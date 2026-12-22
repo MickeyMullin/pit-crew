@@ -45,12 +45,73 @@ export const isStructured = (findings: unknown): findings is StructuredFinding[]
 // a title as a heading carries it: on one line, its whitespace collapsed, and its asterisks escaped, so no title can close the heading's bold early
 const headingTitle = (summary: string): string => summary.replace(/\s+/g, ' ').trim().replace(/\*/g, '\\*')
 
-// a body as the rendered section carries it: trimmed, its line endings made \n, a level-one or level-two heading in it made level three and a rule in it dropped, so nothing in a body can end the ## Findings section it stands in or begin the closing notes
-const bodyText = (body: string): string => body.replace(/\r\n?/g, '\n').trim().split('\n').flatMap((line) => {
-  const read = markerLine(line)
-  if (ruleLine.test(read)) return []
-  return [/^#{1,2}(?:\s|$)/.test(read) ? `### ${read.replace(/^#{1,2}\s*/, '')}` : line]
-}).join('\n')
+// a code fence's opening line as GitHub reads one, in a quote and as a list item's first line too: how deep in quotes it stands, the column its marks start at, and the marks
+type Fence = { depth: number, column: number, marks: string }
+
+// a raw line's quote depth, the column its content starts at, and that content
+const placed = (raw: string): { depth: number, column: number, content: string } => {
+  const lead = /^[ \t>]*/.exec(raw)![0]
+  const quoted = lead.lastIndexOf('>')
+  // the one space after a quote's marker belongs to the marker
+  const start = quoted < 0 ? 0 : raw[quoted + 1] === ' ' ? quoted + 2 : quoted + 1
+  let column = 0
+  for (const char of lead.slice(start)) column = char === '\t' ? column + 4 - (column % 4) : column + 1
+  return { depth: lead.split('>').length - 1, column, content: raw.slice(lead.length) }
+}
+
+// the fence a raw line opens, or null: three or more backticks (with no backtick after them) or tildes, after any list markers
+const opens = (raw: string): Fence | null => {
+  const { depth, column, content } = placed(raw)
+  const markers = /^(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*/.exec(content)![0]
+  const marks = /^(?:`{3,}(?=[^`]*$)|~{3,})/.exec(content.slice(markers.length))?.[0]
+  return marks === undefined ? null : { depth, column: column + markers.length, marks }
+}
+
+// whether a raw line closes a fence: the same mark, at least as many, nothing after them, and not indented as code inside it would be
+const closes = (raw: string, fence: Fence): boolean => {
+  const { depth, column, content } = placed(raw)
+  const marks = content.trimEnd()
+  return depth === fence.depth && column <= fence.column + 3 && marks.length >= fence.marks.length && marks === fence.marks[0]!.repeat(marks.length)
+}
+
+// which of a text's raw lines stand in a code fence, its opening and closing lines included, and the fence still open at its end, whose lines are not marked, since whether it is code or a stray mark is the caller's to say. A quote that ends ends the fence in it
+const fencedLines = (lines: readonly string[]): { inside: boolean[], open: { at: number, fence: Fence } | null } => {
+  const inside = lines.map(() => false)
+  let open: { at: number, fence: Fence } | null = null
+  for (const [at, line] of lines.entries()) {
+    if (open !== null && placed(line).depth < open.fence.depth) {
+      inside.fill(true, open.at, at)
+      open = null
+    }
+    if (open === null) {
+      const fence = opens(line)
+      if (fence !== null) open = { at, fence }
+    } else if (closes(line, open.fence)) {
+      inside.fill(true, open.at, at + 1)
+      open = null
+    }
+  }
+  return { inside, open }
+}
+
+// the line that closes a fence left open
+const closingLine = (fence: Fence): string => `${'> '.repeat(fence.depth)}${' '.repeat(fence.column)}${fence.marks}`
+
+// whether a raw line can be a heading or a rule at all: one indented four columns or more is code or a list item's own text, never the start of a section
+const flush = (raw: string): boolean => indentOf(raw) < 4
+
+// a body as the rendered section carries it: trimmed, its line endings made \n, a level-one or level-two heading in it made level three and a rule in it dropped, so nothing in a body can end the ## Findings section it stands in or begin the closing notes. Code is evidence and is kept as written: nothing in a fence or indented as code is changed, and a fence the body leaves open is closed at its end, so it takes in nothing that follows
+const bodyText = (body: string): string => {
+  const lines = body.replace(/\r\n?/g, '\n').trim().split('\n')
+  const { inside, open } = fencedLines(lines)
+  const kept = lines.flatMap((line, at) => {
+    if (inside[at] || (open !== null && at >= open.at) || !flush(line)) return [line]
+    const read = markerLine(line)
+    if (ruleLine.test(read)) return []
+    return [/^#{1,2}(?:\s|$)/.test(read) ? `### ${read.replace(/^#{1,2}\s*/, '')}` : line]
+  })
+  return [...kept, ...(open === null ? [] : [closingLine(open.fence)])].join('\n')
+}
 
 // one finding as the ## Findings section shows it: its heading, **[P1] Title**, alone on its line, and its body below it
 export const renderFinding = (finding: Pick<StructuredFinding, 'priority' | 'summary' | 'body'>): string => `**[${finding.priority}] ${headingTitle(finding.summary)}**\n\n${bodyText(finding.body)}\n`
@@ -61,31 +122,49 @@ export const renderFindings = (findings: readonly Pick<StructuredFinding, 'prior
 // where a report's or a draft's closing notes begin when no rule sets them off: their first bullet, the merge recommendation
 const closingStart = /^(?:[-*+]\s+)?(?:\*\*)?merge recommendation/i
 
-// a report's or a draft's text with its ## Findings section rendered from the list: the section, from its heading to the rule the closing notes follow or the next ## heading, is replaced by the list's rendering, and anything the reviewer wrote there is not kept, save closing notes it left with no rule before them (from their merge recommendation on), which keep their place behind a rule. A section that runs to the end of the text always ends with a rule, so the rendering never runs into what follows it. A text with no ## Findings section gains one after its ## Summary section, or at its end. Rendering a text that already holds the list's rendering changes nothing
+// a report's or a draft's text with its ## Findings section rendered from the list: the section, from its heading to the rule the closing notes follow or the next ## heading, is replaced by the list's rendering, and anything the reviewer wrote there is not kept, save closing notes it left with no rule before them (from their merge recommendation on), which keep their place behind a rule. A section that runs to the end of the text always ends with a rule, so the rendering never runs into what follows it. A text with no ## Findings section gains one after its ## Summary section, or at its end. A ## heading or a rule in a code fence, or indented as code, is code and ends no section. Rendering a text that already holds the list's rendering changes nothing
 export const withRenderedFindings = (text: string, findings: readonly Pick<StructuredFinding, 'priority' | 'summary' | 'body'>[]): string => {
   const lines = text.replace(/\r\n?/g, '\n').split('\n')
   const read = lines.map(markerLine)
   const section = ['## Findings', '', ...renderFindings(findings).split('\n')]
-  // the index of the first line at or after from that is a ## heading or a rule, or the text's length when none is
-  const boundary = (from: number): number => {
+  const { inside } = fencedLines(lines)
+  // a section's heading: the first outside code, so one quoted in a fence is never taken for the section
+  const headingOf = (name: RegExp): number => read.findIndex((line, at) => name.test(line) && flush(lines[at]!) && !inside[at])
+  // which of the lines from an index on are code
+  const codeAfter = (from: number): ((at: number) => boolean) => {
+    const after = fencedLines(lines.slice(from)).inside
+    return (at) => after[at - from]!
+  }
+  // the index of the first line at or after from that is a ## heading or a rule outside code, or the text's length when none is
+  const boundary = (from: number, code: (at: number) => boolean): number => {
     let at = from
-    while (at < lines.length && !read[at]!.startsWith('## ') && !ruleLine.test(read[at]!)) at += 1
+    while (at < lines.length && (code(at) || !flush(lines[at]!) || (!read[at]!.startsWith('## ') && !ruleLine.test(read[at]!)))) at += 1
     return at
   }
-  const heading = read.findIndex((line) => findingsHeading.test(line))
-  if (heading >= 0) {
-    const end = boundary(heading + 1)
-    // Closing notes can precede a later heading or rule. Preserve them before that boundary, not only when Findings reaches EOF.
-    const notes = read.findIndex((line, at) => at > heading && closingStart.test(line) && at < end)
-    if (notes >= 0) return [...lines.slice(0, heading), ...section, '---', '', ...lines.slice(notes, end), ...lines.slice(end)].join('\n')
-    if (end < lines.length) return [...lines.slice(0, heading), ...section, ...lines.slice(end)].join('\n')
-    return [...lines.slice(0, heading), ...section, '---', ''].join('\n')
+  // the lines before the section, with a fence they leave open closed, so the section is never read as its code
+  const before = (end: number): string[] => {
+    const kept = lines.slice(0, end)
+    const { open } = fencedLines(kept)
+    return open === null ? kept : [...kept, closingLine(open.fence), '']
   }
-  const summary = read.findIndex((line) => /^## Summary(?![\p{L}\p{N}_])/u.test(line))
-  const after = summary < 0 ? lines.length : boundary(summary + 1)
-  if (after < lines.length) return [...lines.slice(0, after), ...section, ...lines.slice(after)].join('\n')
-  const kept = lines.at(-1) === '' ? lines : [...lines, '']
-  return [...kept, ...section, '---', ''].join('\n')
+  const heading = headingOf(findingsHeading)
+  if (heading >= 0) {
+    const code = codeAfter(heading + 1)
+    // a section that already is the list's rendering stays, so a body that itself has a line like the closing notes' first is never read as them
+    const next = heading + section.length
+    if (section.every((line, at) => lines[heading + at] === line) && next < lines.length && boundary(next, code) === next) return [...before(heading), ...lines.slice(heading)].join('\n')
+    const end = boundary(heading + 1, code)
+    // Closing notes can precede a later heading or rule. Preserve them before that boundary, not only when Findings reaches EOF.
+    const notes = read.findIndex((line, at) => at > heading && at < end && !code(at) && closingStart.test(line))
+    if (notes >= 0) return [...before(heading), ...section, '---', '', ...lines.slice(notes)].join('\n')
+    if (end < lines.length) return [...before(heading), ...section, ...lines.slice(end)].join('\n')
+    return [...before(heading), ...section, '---', ''].join('\n')
+  }
+  const summary = headingOf(/^## Summary(?![\p{L}\p{N}_])/u)
+  const after = summary < 0 ? lines.length : boundary(summary + 1, codeAfter(summary + 1))
+  if (after < lines.length) return [...before(after), ...section, ...lines.slice(after)].join('\n')
+  const kept = before(lines.length)
+  return [...kept, ...(kept.at(-1) === '' ? [] : ['']), ...section, '---', ''].join('\n')
 }
 
 // the prose scan: a heuristic that reads a draft's or a report's own text for lines that look like a finding, never to take a finding from them
