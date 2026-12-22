@@ -330,7 +330,7 @@ const documentWords = (kind: 'handoff' | 'pack', number: number, writtenAt: stri
 ].join(' ')
 
 // what a session is told of the owner's answer, before its command or in a new session's appended system prompt
-const answerWords = ({ question, reply }: DeliveredAnswer): string => [
+export const answerWords = ({ question, reply }: DeliveredAnswer): string => [
   'An earlier run of this command on this PR stopped to ask the owner a question, and the owner has answered it.',
   `The question:\n${question}`,
   `The owner's answer:\n${reply}`,

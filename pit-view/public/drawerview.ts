@@ -443,7 +443,7 @@ export const startConfirmModel = (row: Pick<OpenRow, 'number' | 'title' | 'headR
 export const resumedArgsShown = (args: readonly string[], carried: readonly string[], _runner: RunRunner): string[] =>
   carried.length === 0 ? [...args] : [args[0] ?? '', ...carried, ...args.slice(1)]
 
-// how a run's session started, for its card and its line in the previous runs (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session); null for every command but review-pr, and for a run from before it was recorded
+// how a run's session started, for its card and its line in the previous runs (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session); null for a run that is neither a review-pr nor an answer to a run that asked (section 15, Answers), and for one from before it was recorded
 export const sessionLine = (start: SessionStart | null | undefined): string | null => {
   if (start == null) return null
   return start.mode === 'resumed' ? `Resumed the session of run ${start.fromRun}` : `Fresh session: ${start.reason}`

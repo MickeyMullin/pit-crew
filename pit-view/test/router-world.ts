@@ -5,7 +5,7 @@ import { defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import type { Delivered } from '../src/context.ts'
 import { openDeliveryStore } from '../src/deliverystore.ts'
-import type { NewDelivery } from '../src/deliverystore.ts'
+import type { DeliveredAnswer, NewDelivery } from '../src/deliverystore.ts'
 import type { RawCheckContext, RawOpenPr, RawReview } from '../src/github.ts'
 import type { RunResultJson } from '../src/launcher.ts'
 import { createRouter } from '../src/router.ts'
@@ -54,11 +54,12 @@ export const routerWorld = async (t: { after: (run: () => Promise<void>) => void
   const reports = new Map<number, SelfReport>()
   const asked: Omit<NewDelivery, 'viewer'>[] = []
   const newPrs: Record<string, unknown>[] = []
+  const answered: { run: number, answer: DeliveredAnswer, head: string }[] = []
   const ready: number[] = []
   const refreshed: number[] = []
   const watching: { run: Run, timeoutMs: number, giveUp: (why: string) => void }[] = []
   const logs: string[] = []
-  const world = { busySession: false, refuse: null as Error | null, readyRefusal: null as Error | null }
+  const world = { busySession: false, queues: false, refuse: null as Error | null, readyRefusal: null as Error | null }
   const iso = (): string => new Date(time.clock.now()).toISOString()
 
   const run = (number: number, patch: Partial<Run> = {}): Run => {
@@ -90,6 +91,11 @@ export const routerWorld = async (t: { after: (run: () => Promise<void>) => void
           return { waiting: { id: row.id, label: row.label, since: iso(), sessionKey: 'claude:owner', text: `${row.label} waits for claude:owner.` } }
         }
         return { run: begin(row.id), context: { mode: 'resume', text: 'Resumed the session of run 1.' } }
+      },
+      answer: async (asking, answer, head) => {
+        if (world.refuse !== null) throw world.refuse
+        answered.push({ run: asking.id, answer, head })
+        return run(asking.number, { command: asking.command, args: asking.args, label: asking.label, status: world.queues ? 'queued' : 'running', sessionStart: { mode: 'resumed', fromRun: asking.id, fromSession: asking.sessionId!, runner: 'claude', model: 'opus', baseCostUsd: null } })
       },
       startNewPr: async (input) => {
         newPrs.push(input)
@@ -147,5 +153,5 @@ export const routerWorld = async (t: { after: (run: () => Promise<void>) => void
   }
   const lines = (number: number) => store.entries(repo, 14).reverse().filter((entry) => entry.number === number).map((entry) => [entry.kind, entry.decision, entry.reason, entry.mode, entry.runId])
   const states = (number: number) => store.ofPr(repo, number).map((entry) => [entry.kind, entry.state, entry.reason])
-  return { router, make, store, deliveries, config, prs, put, runs, run, begin, reports, asked, newPrs, ready, refreshed, watching, logs, world, time, pass, end, pushed, lines, states, commands: () => asked.map(({ request }) => [request.command, ...request.args].join(' ')) }
+  return { router, make, store, deliveries, config, prs, put, runs, run, begin, reports, asked, newPrs, answered, ready, refreshed, watching, logs, world, time, pass, end, pushed, lines, states, commands: () => asked.map(({ request }) => [request.command, ...request.args].join(' ')) }
 }

@@ -1145,6 +1145,16 @@ export const resumeMessage = ({ prefix, command, args, runDir, number, commit }:
   requestText(prefix, command, args, runDir),
 ].join('\n')
 
+// the one user message a session that stopped to ask is sent with the owner's answer (section 15 of DESIGN.md, Answers): the answer, and the command that asked in full, on this run's own folder
+export const answeredMessage = ({ prefix, command, args, runDir, words }: { prefix: '/' | '$', command: string, args: readonly string[], runDir: string, words: string }): string => [
+  words,
+  '',
+  'The --emit-json and --extra-instructions of the earlier invocation do not carry over: write this run\'s results to the run directory below, and apply only the instructions this invocation names. The PR may have moved on since, so read it again.',
+  'Run this invocation:',
+  '',
+  requestText(prefix, command, args, runDir),
+].join('\n')
+
 // the command line that resumes an earlier session for a new run, from the run's own folder: Claude forks it under the new run's own session id, so the earlier session's file is never written; Codex resumes it with the sandbox given as config, since codex exec resume takes no -C, -s, or --add-dir; Hermes resumes it without moving to the folder the earlier session ran in. Each passes the model the resumed run keeps
 export const resumeInvocation = (runner: RunRunner, spec: LaunchSpec, fromSession: string, message: string): Invocation => {
   if (runner === 'claude') {
@@ -1219,6 +1229,15 @@ export const contextInvocation = (spec: LaunchSpec, context: ContextLaunch): Inv
   if (context.session.fork) return forked
   const at = forked.args.indexOf('--fork-session')
   return { ...forked, args: [...forked.args.slice(0, at), ...forked.args.slice(at + 3)] }
+}
+
+// the command line of a new session that is told something beside its command: Claude in its appended system prompt, so that the command stays the whole message, and any other runner before the command, in the same prompt
+export const invocationWithWords = (runner: RunRunner, spec: LaunchSpec, words: string): Invocation => {
+  const plain = runners[runner].invocation(spec)
+  if (runner === 'claude') return { ...plain, args: [...plain.args, '--append-system-prompt', words] }
+  const request = requestText(runner === 'codex' ? '$' : '/', spec.command, spec.args, spec.runDir)
+  const told = (text: string): string => text.startsWith(request) ? `${words}\n\nRun this invocation:\n\n${text}` : text
+  return { ...plain, args: plain.args.map(told), ...(plain.promptFile === undefined ? {} : { promptFile: { ...plain.promptFile, text: told(plain.promptFile.text) } }) }
 }
 
 // the child's environment, built from scratch: a server started inside an agent session must
@@ -3466,6 +3485,8 @@ export type StartRequest = {
   freshSession?: boolean
   // set by the launcher's session plan alone (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): how the run's session starts, the earlier session it resumes and the commit that review reached (null for a fresh start), and the request and leave to post the run falls back to when the resume command fails to start
   session?: SessionPlan
+  // the owner's answer to a run of the PR that stopped to ask (section 15 of DESIGN.md, Answers): that run, whose session this start resumes, and what the session is told. The launcher's session plan alone reads it, and it is never carried further
+  answers?: { runId: number, words: string }
   // chooses the run's context once every check of the start has passed and while the start holds its PR (section 14 of DESIGN.md, The context rule); a choice that throws starts nothing
   plan?: () => Promise<ContextLaunch>
   // the context the plan chose, set by the launcher alone
@@ -3475,7 +3496,8 @@ export type StartRequest = {
 }
 
 // a review-pr start's session plan: what its row records, the session it resumes, and its fresh fallback
-export type SessionPlan = { start: SessionStart, resume: { sessionId: string, commit: string | null } | null, fresh: { request: StartRequest, posting: boolean } | null }
+// words are the owner's answer, on a start that gives one: a resumed session is told them in place of the re-review's message, and a new one beside its command
+export type SessionPlan = { start: SessionStart, resume: { sessionId: string, commit: string | null } | null, fresh: { request: StartRequest, posting: boolean } | null, words?: string }
 
 // the actions that start the Update session, and the label each run carries: Resolve conflicts is the same session, asked for on a conflicting PR
 export type UpdateAction = 'update' | 'resolveConflicts'
@@ -4602,9 +4624,38 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
   }
 
+  // the owner's answer to a run that stopped to ask (section 15 of DESIGN.md, Answers): it resumes that very run's session, on its runner and model, as a re-review resumes the latest, and starts a new session with the answer when that one cannot be continued
+  const answerPlan = async (request: StartRequest, { runId, words }: { runId: number, words: string }, config: Config, posting: boolean): Promise<StartRequest> => {
+    const earlier = options.cache.getRun(runId)
+    if (earlier === null || earlier.repo !== request.repo || earlier.number !== request.number || earlier.status !== 'needsInput') throw new LaunchError('unknownRun', `run ${runId} no longer waits for an answer`)
+    // a conductor has no session to tell, so a review in tandem has its answer in its instructions alone
+    const fresh = (reason: string): StartRequest => ({ ...request, session: { start: { mode: 'fresh', reason, fromRun: earlier.id }, resume: null, fresh: null, words } })
+    if (inTandem(earlier.args)) return fresh('the review that asked ran in tandem, whose session is never resumed')
+    if (earlier.sessionId === null || earlier.resume === null) return fresh('the run that asked left no session')
+    const target = resumeTarget(earlier, config, earlier.runner === 'hermes' ? await (options.hermes?.() ?? Promise.resolve(hermesUnread)) : hermesUnread, false)
+    if ('unavailable' in target) return fresh(`the runner or model that asked is unavailable: ${target.unavailable}`)
+    const file = await (options.sessionFile?.(earlier.runner, earlier) ?? Promise.resolve(null)).catch(() => null)
+    if (file === null) return fresh('session file not found')
+    if (file.bytes > resumeLimitBytes(config)) return fresh('session too large to resume')
+    const { model: _model, choice: _choice, ...rest } = request
+    return {
+      ...rest,
+      runner: target.runner,
+      ...(target.runner === 'hermes' && target.id !== null ? { model: target.id } : {}),
+      choice: { source: 'resumed', notice: null, id: target.id, provider: target.provider, model: target.model },
+      session: {
+        start: { mode: 'resumed', fromRun: earlier.id, fromSession: earlier.sessionId, runner: target.runner, model: target.model, baseCostUsd: runningTotalOf(earlier) },
+        resume: { sessionId: earlier.sessionId, commit: null },
+        fresh: { request: fresh('resume command failed to start'), posting },
+        words,
+      },
+    }
+  }
+
   // a review-pr start's session (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): it resumes the PR's latest review session, on that session's runner and model, unless the owner chose a fresh one, the session file is gone or too large, or that runner or model cannot run now; each of those starts fresh, exactly as a first review does, and says why. A start with no earlier session is left as it was asked, and records that it started fresh with no earlier review session. The request it returns carries the plan, and never the owner's choice, which is read here alone
   const sessionPlan = async (asked: StartRequest, config: Config, posting: boolean, exclude: number | null = null): Promise<StartRequest> => {
-    const { freshSession, session: _, ...request } = asked
+    const { freshSession, session: _, answers, ...request } = asked
+    if (answers !== undefined) return answerPlan(request, answers, config, posting)
     if (store.folder !== 'runs' || request.command !== 'review-pr' || request.number === undefined) return request
     const fresh = (reason: string, fromRun: number | null): StartRequest => ({ ...request, session: { start: { mode: 'fresh', reason, fromRun }, resume: null, fresh: null } })
     const earlier = earlierSessionOf(options.cache.runsFor(request.repo, request.number), exclude)
@@ -4840,6 +4891,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const dir = join(runsDir, String(run.id))
     // a re-review that resumes an earlier session is sent one message naming this run's invocation, on the resume form of its runner's command line (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session)
     const resumed = request.session?.resume ?? null
+    const told = request.session?.words ?? null
     const context = request.context ?? null
     // a context that no longer holds just before the spawn: no process exists, so the row ends here and whoever asked decides what comes next. A stop asked meanwhile ends it as stopped
     const contextGone = (why: string): T => {
@@ -4850,7 +4902,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const runInvocation = (built: LaunchSpec): Invocation => context !== null
       ? contextInvocation(built, context)
       : resumed === null
-      ? runners[runner].invocation(built)
+      ? told === null ? runners[runner].invocation(built) : invocationWithWords(runner, built, told)
+      : told !== null
+      ? resumeInvocation(runner, built, resumed.sessionId, answeredMessage({ prefix: runner === 'codex' ? '$' : '/', command: built.command, args: built.args, runDir: built.runDir, words: told }))
       : resumeInvocation(runner, built, resumed.sessionId, resumeMessage({ prefix: runner === 'codex' ? '$' : '/', command: built.command, args: built.args, runDir: built.runDir, number: request.number ?? 0, commit: resumed.commit }))
     // whether the spawn itself was reached, so only a resume command that failed to start falls back to a fresh session
     let spawning = false
@@ -5009,7 +5063,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const fallback = resumed !== null && spawning && !closed ? request.session?.fresh ?? null : null
       if (fallback !== null && request.session?.start.mode === 'resumed') {
         const reason = `resume command failed to start: ${clip(messageOf(error), 200)}`
-        const plan: SessionPlan = { start: { mode: 'fresh', reason, fromRun: request.session.start.fromRun }, resume: null, fresh: null }
+        const plan: SessionPlan = { start: { mode: 'fresh', reason, fromRun: request.session.start.fromRun }, resume: null, fresh: null, ...(told === null ? {} : { words: told }) }
         const again: StartRequest = { ...fallback.request, session: plan }
         const freshRunner = again.runner ?? config.agent.runner
         let retried: T | null = null

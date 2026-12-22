@@ -9,6 +9,7 @@ import type { NewRun, Run } from '../src/cache.ts'
 import { defaultConfig, defaultResumeSessionLimitMb, resumeLimitBytes, validateConfig } from '../src/config.ts'
 import type { Config, RunRunner } from '../src/config.ts'
 import { createGh } from '../src/github.ts'
+import { answerRequest } from '../src/answers.ts'
 import { conductorFile, createLauncher, createReviewLine, earlierSessionOf, resumeMessage } from '../src/launcher.ts'
 import type { LauncherFs, SessionFile, StartRequest } from '../src/launcher.ts'
 import type { HermesState } from '../src/openrouter.ts'
@@ -708,5 +709,112 @@ test('a resumed Claude run read again after a server restart records its own cos
     } finally {
       await h.cleanup()
     }
+  }
+})
+
+// the owner's answer to a run that stopped to ask (section 15 of DESIGN.md, Answers)
+
+const asked = { question: 'Which base did you mean?', reply: 'The invented one.', sessionKey: `claude:${earlierSession}` }
+const asking = (h: Harness, patch: Partial<NewRun> = {}): Run => seed(h, { status: 'needsInput', args: ['106', '--no-post'], label: 'Self-review', result: reviewResult({ status: 'needsInput', posted: null, question: asked.question }) as unknown as Run['result'], ...patch })
+const role = (patch: Record<string, unknown>) => ({ role: 'reviewer', id: null, runner: 'claude', provider: 'anthropic', model: 'opus', fallback: false, outcome: null, ...patch })
+const modelsOf = (...roles: Record<string, unknown>[]): Run['models'] => ({ roles: roles.map(role), degraded: false }) as unknown as Run['models']
+const says = (text: string): void => {
+  assert.ok(text.includes(asked.question) && text.includes(asked.reply), text)
+}
+
+test('an answer resumes the session that asked, and not a newer review\'s, on Claude, Codex, and Hermes, with the question, the answer, and the command last', async () => {
+  const cases = [
+    { runner: 'claude', command: 'review-pr', models: modelsOf({ id: 'opus' }) },
+    { runner: 'claude', command: 'review-stack', models: modelsOf({ id: 'opus' }) },
+    { runner: 'codex', command: 'relevancy-pr', models: modelsOf({ role: 'session', id: 'gpt-6.1-sol', runner: 'codex', provider: 'openai', model: 'gpt-6.1-sol' }) },
+    { runner: 'hermes', command: 'review-pr', models: modelsOf({ id: 'kimi-code', runner: 'hermes', provider: 'openrouter', model: 'moonshotai/kimi-k2.7-code' }) },
+  ] as const
+  for (const { runner, command, models } of cases) {
+    const h = await harness({ files: new Map([['asking-session', 100], ['newer-session', 100]]) })
+    try {
+      const earlier = asking(h, { runner, command, models, sessionId: 'asking-session', args: command === 'review-pr' ? ['106', '--no-post'] : ['106'] })
+      seed(h, { sessionId: 'newer-session' })
+      const run = await h.runs.start(answerRequest(earlier, asked, earlierHead))
+      const child = h.launch.children[0]!
+      const { args } = child.request
+      assert.equal(child.request.command, runner)
+      assert.ok(args.includes('asking-session') && args.includes(runner === 'codex' ? 'resume' : '--resume'), args.join(' '))
+      assert.deepEqual([run.command, run.args, run.label, run.runner], [command, earlier.args, 'Self-review', runner])
+      assert.deepEqual(run.sessionStart?.mode === 'resumed' ? [run.sessionStart.fromRun, run.sessionStart.fromSession] : run.sessionStart, [earlier.id, 'asking-session'])
+      assert.equal(run.models?.roles[0]?.model, models!.roles[0]!.model)
+      const text = runner === 'claude' ? sentText(child) : runner === 'codex' ? args.at(-1)! : await readFile(join(h.stateDir, 'runs', String(run.id), 'prompt.txt'), 'utf8')
+      says(text)
+      assert.doesNotMatch(text, /This is a re-review/)
+      assert.ok(text.indexOf(asked.reply) < text.indexOf(`${command} ${earlier.args.join(' ')} --emit-json=${join(h.stateDir, 'runs', String(run.id))}`))
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
+test('an answer whose session cannot be continued starts a new one that is told it, on the runner and model that asked, and keeps the review\'s instructions', async () => {
+  const instructions = { source: 'review' as const, standing: 'Invented standing text', special: null }
+  for (const runner of ['claude', 'codex'] as const) {
+    const h = await harness()
+    try {
+      const earlier = asking(h, { runner, extraInstructions: instructions, args: ['106', '--no-post', '--extra-instructions'], models: runner === 'claude' ? modelsOf({ id: 'opus' }) : modelsOf({ id: 'gpt-6.1-sol', runner, provider: 'openai', model: 'gpt-6.1-sol' }) })
+      const run = await h.runs.start(answerRequest(earlier, asked, earlierHead))
+      const { args } = h.launch.children[0]!.request
+      assert.deepEqual(run.sessionStart, { mode: 'fresh', reason: 'session file not found', fromRun: earlier.id })
+      assert.deepEqual([run.args, run.extraInstructions], [earlier.args, instructions])
+      assert.equal(args[args.indexOf(runner === 'claude' ? '--model' : '-m') + 1], runner === 'claude' ? 'opus' : 'gpt-6.1-sol')
+      if (runner === 'claude') {
+        says(args[args.indexOf('--append-system-prompt') + 1]!)
+        assert.match(sentText(h.launch.children[0]!), /^\/review-pr 106 --no-post --extra-instructions --emit-json=/)
+      } else {
+        says(args.at(-1)!)
+        assert.match(args.at(-1)!, /\$review-pr 106 --no-post --extra-instructions --emit-json=/)
+      }
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
+test('an answer whose resume command cannot start keeps the answer in the new session it falls to', async () => {
+  let calls = 0
+  const h = await harness({
+    files: new Map([[earlierSession, 100]]),
+    wrapSpawn: (spawn) => (request) => {
+      calls += 1
+      if (calls === 1) throw Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' })
+      return spawn(request)
+    },
+  })
+  try {
+    const run = await h.runs.start(answerRequest(asking(h), asked, earlierHead))
+    const { args } = h.launch.children[0]!.request
+    assert.match(freshReason(run) ?? '', /^resume command failed to start/)
+    assert.equal(count(args, '--resume'), 0)
+    says(args[args.indexOf('--append-system-prompt') + 1]!)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('an answer to a review in tandem runs it again on the reviewers it had, each told the answer in the review\'s instructions, and a run that no longer asks takes none', async () => {
+  const h = await harness({ files: new Map([[earlierSession, 100]]) })
+  try {
+    const earlier = asking(h, {
+      args: ['106', '--tandem', '--no-post', '--extra-instructions'], label: 'Tandem self-review', extraInstructions: { source: 'review', standing: 'Invented standing text', special: 'Invented special text' },
+      models: modelsOf({ slot: 1, attempt: 1, id: 'sonnet', model: 'sonnet' }, { slot: 2, attempt: 1, id: 'opus' }, { role: 'consolidator', slot: null, attempt: 1, id: 'opus' }),
+    })
+    const run = await h.runs.start(answerRequest(earlier, asked, earlierHead))
+    assert.equal(h.launch.children[0]!.request.args[0], conductorFile)
+    assert.equal(freshReason(run), 'the review that asked ran in tandem, whose session is never resumed')
+    assert.deepEqual(run.args, earlier.args)
+    assert.deepEqual(run.models?.roles.filter((entry) => entry.role === 'reviewer').map((entry) => entry.model), ['sonnet', 'opus'])
+    const dir = join(h.stateDir, 'runs', String(run.id))
+    for (const file of ['extra-instructions.txt', 'plan.json']) says(await readFile(join(dir, file), 'utf8'))
+    assert.match(await readFile(join(dir, 'extra-instructions.txt'), 'utf8'), /Invented standing text[\s\S]*Invented special text/)
+    const done = seed(h, { number: 113, args: ['113'] })
+    await assert.rejects(h.runs.start(answerRequest(done, asked, earlierHead)), /no longer waits for an answer/)
+  } finally {
+    await h.cleanup()
   }
 })

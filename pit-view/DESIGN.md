@@ -153,6 +153,7 @@ pit-view/
     context.ts           the context rule (section 14, The context rule): which session or document a follow-up starts in, where a session whose directory is gone starts, the delivery that waits for a busy session, and the words for each
     contextroutes.ts     the context rule's routes, registered in server.ts by their table ids: the preview, POST /api/deliver with its instruction check, and the end of a wait
     deliverystore.ts     the deliveries table: what each follow-up session started in, and the ones that wait
+    answers.ts           the owner's answer to a review or a relevancy check that stopped to ask, as the start that delivers it (section 15, Answers)
     router.ts            the fix router (section 15): a pass over the viewer's own open PRs, settling, routing by policy, mark ready, and the owner's Start, answer, and Dismiss
     routerdetect.ts      what the router sees on a PR, pure: conflict, self-review, change request, and failing CI, and whether a self-review recommends approve
     routerjob.ts         one routed fix as a job on the conductor: its time limit, the stall check, and its signs of work
@@ -2427,11 +2428,11 @@ Pure, from the cached PR, its runs, and its latest stored self-review. The viewe
 | `selfReview` | The latest stored self-review read the current head and has findings. One of an older head, or one whose text cannot say, counts for nothing | the report's hash |
 | `changesRequested` | A reviewer's change request stands and no push has answered it since | the ids of the standing reviews |
 | `ci` | Checks fail on the head, counting only each workflow's newest run | empty |
-| `question` | The PR's newest run of the three commands stopped to ask and the PR's head is still the one it left | the run |
+| `question` | A run Pit View started on the PR stopped to ask, whatever its command (a fix, an update, a review of any kind, a relevancy check), nothing newer of its kind has run, and the PR's head is still the one it left or read. `fix-pr`, `fix-ci`, and `update-pr` count as one kind and each other command as its own, so a review's question and a fix's stand beside each other | the run |
 
 - A push made by an Update session, a Fix CI session, or a Fix session on the self-review alone answers no reviewer, so a change request still stands after it.
 - **A record** (`attention` in `work.sqlite`, section 13) is one thing on one head, unique by PR, kind, head, and source, so seeing it again adds nothing. Its states: `open`, `routed` (its fix is starting, waiting, or running), `fixed`, `skipped` (left alone, with the reason), `needsYou`, and `gone`.
-- A record whose condition ends, whose head moves, or whose PR closes is `gone`; a question stays until it is answered or the PR moves on without it. A condition that ended on a head and comes back on the same head opens its record again; a fix that ended well while its condition still shows is not started again on that head.
+- A record whose condition ends, whose head moves, or whose PR closes is `gone`; a question stays until it is answered or the PR moves on without it, though the conflict or the failing CI its fix was started for has gone meanwhile, since its session still waits. A condition that ended on a head and comes back on the same head opens its record again; a fix that ended well while its condition still shows is not started again on that head.
 - A change request that a fix has acted on, or that the owner dismissed, is not taken up again because the head moved.
 - Detection runs whether the router is on or off, and what it sees shows either way.
 
@@ -2456,7 +2457,7 @@ A policy is `auto`, `ask` (Needs you, with Start), or `off` (left alone; Start i
 
 ### The Fix job
 
-A routed run is a job on the conductor (section 8, `src/conductor.ts`) with one step, the fixer; the launcher starts the run and records its end. The conductor wakes every 30 seconds. After 5 minutes with no output and no CPU time in the run's processes it asks the status check whether the run is working, stuck, or asking (section 18, `stallCheck`), and stops one that is stuck or asking. A run past `router.timeoutMinutes` (30 by default) is stopped. A run stopped here counts as failed, and one the owner stops does not.
+A routed fix is a job on the conductor (section 8, `src/conductor.ts`) with one step, the fixer; the launcher starts the run and records its end. The conductor wakes every 30 seconds. After 5 minutes with no output and no CPU time in the run's processes it asks the status check whether the run is working, stuck, or asking (section 18, `stallCheck`), and stops one that is stuck or asking. A run past `router.timeoutMinutes` (30 by default) is stopped. A run stopped here counts as failed, and one the owner stops does not.
 
 ### Settling
 
@@ -2480,7 +2481,11 @@ While the router is on and `router.markReady` is true, a draft is marked ready f
 
 ### Answers
 
-A question is a Needs you card with a reply box. The reply is delivered to the session that asked, ahead of every other session of the PR, as the command that asked with its own arguments (an Update session's `--head` brought to the head now), with the question and the answer put before it as the owner's decision. When that session cannot be continued, the next best context gets both in its appended system prompt. A question from a run the owner started by hand gets the same card. An answer that could not be delivered leaves the question standing and says why. While a question waits, the router starts nothing else on that PR.
+A question is a Needs you card with a reply box. The reply is delivered to the session that asked, ahead of every other session of the PR, as the command that asked with its own arguments (an Update session's `--head` brought to the head now), with the question and the answer put before it as the owner's decision. When that session cannot be continued, the next best context gets both in its appended system prompt. A question from a run the owner started by hand gets the same card.
+
+A review or a relevancy check changes nothing on the branch and does not start through the context rule, so the launcher delivers its answer itself (`src/answers.ts`): the command that asked runs once more, with its own arguments and instructions, resuming that very session as a re-review resumes its own (section 8, Launching runs, Resuming a re-review's session), on the runner and model it ran on, with the question and the answer as its message. When the session's file is gone or too large, or its runner cannot resume, a new session on that runner and model is told both. A review in tandem has no one session to go back to, so it runs again on the reviewers it had, each reading the question and the answer in the review's special instructions. Such a run waits its turn in the review queue, keeps a review's own time limits, and is not one of the fixes `maxRunning` counts.
+
+An answer that could not be delivered leaves the question standing and says why. While a question waits, the router starts nothing else on that PR.
 
 ### The log
 
@@ -2519,7 +2524,7 @@ A named instance such as `dev` is off until told otherwise, so two servers never
 
 A bearer token may read the two GETs and call none of the writes. Without a work store the routes answer 503, and the page has no router button.
 
-**Derived choices**, not the owner's words, each changeable: `maxRunning` and its 2; the owner's Start or answer setting the count of rounds back; a question holding the PR's other fixes; mark ready waiting for a conflict or failing CI, and its three tries; a conflict on another base than the primary one left alone; and the answer going back as the command that asked rather than as plain text.
+**Derived choices**, not the owner's words, each changeable: `maxRunning` and its 2; the owner's Start or answer setting the count of rounds back; a question holding the PR's other fixes; mark ready waiting for a conflict or failing CI, and its three tries; a conflict on another base than the primary one left alone; the answer going back as the command that asked rather than as plain text; and an answer to a review in tandem running the review again.
 
 **What is not covered**: a real fix run, a real GitHub, and the page in a browser were not exercised; the tests use a fake runner, invented PRs, and a fake DOM.
 

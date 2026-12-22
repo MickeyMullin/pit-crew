@@ -76,7 +76,7 @@ export const standsText = (item: RouterItem, router: Pick<RouterView, 'enabled'>
     return router.enabled ? `The router starts its fix when nothing else holds the PR.${last}` : `The router is off, so nothing starts by itself.${last}`
   }
   if (item.reason === 'question') return item.note === null || item.note === 'its session asked a question' ? 'Its session stopped to ask you.' : stop(upper(item.note))
-  if (item.reason === 'failed') return `Its fix failed: ${stop(item.note ?? 'the run says why')}`
+  if (item.reason === 'failed') return `${item.kind === 'question' ? 'The run your answer started failed' : 'Its fix failed'}: ${stop(item.note ?? 'the run says why')}`
   if (item.reason === 'approvedP3') return 'The PR is approved and its self-review has only P3 findings, so nothing is pushed to it. They can be resolved in a new PR.'
   return item.note === null ? 'It is left alone.' : stop(upper(item.note))
 }

@@ -4,9 +4,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { LaunchError } from '../src/launcher.ts'
 import type { RunResultJson } from '../src/launcher.ts'
-import { fixResult, updateResult } from './helpers.ts'
+import { fixResult, relevancyResult, reviewResult, updateResult } from './helpers.ts'
 import { changeRequest, check, head1, head2, head3, quietPr, report, repo, routerWorld, withChecks } from './router-world.ts'
 
+// a Fix CI session's result has a fix's fields but its own schema
+const fixCiResult = (patch: Record<string, unknown> = {}): Record<string, unknown> => fixResult({ schema: 'pit-crew/fix-ci-result@1', command: 'fix-ci', ...patch })
 const json = (value: Record<string, unknown>): RunResultJson => value as unknown as RunResultJson
 
 test('a conflict is routed to update-pr on the head shown, and a self-review of an older head is ignored', async (t) => {
@@ -242,6 +244,98 @@ test('a routed session\'s question becomes a Needs you record, holds the PR\'s o
   assert.deepEqual(sent.request.answer, { question: 'Keep the invented flag?', reply: 'Yes, keep it.', sessionKey: 'claude:session-1' })
   assert.deepEqual(w.states(226)[0], ['conflict', 'routed', null])
   assert.ok(w.lines(226).some(([, decision, , , runId]) => decision === 'replied' && runId === 1))
+})
+
+test('a routed session\'s question outlives what it was fixing: a conflict gone and CI green again on the same head leave it, its reply box, and its way back', async (t) => {
+  const w = await routerWorld(t)
+  const asks = (patch: Record<string, unknown>) => json({ ...patch, status: 'needsInput', head: { sha: head1 }, pushed: null, notPushedReason: 'awaitingAnswer', question: 'Keep the invented flag?' })
+  w.put(await quietPr(301, { mergeable: 'CONFLICTING' }))
+  w.put(withChecks(await quietPr(302), [check('unit', 'FAILURE')]))
+  await w.pass()
+  const [conflict, ci] = [w.runs.find((run) => run.number === 301)!, w.runs.find((run) => run.number === 302)!]
+  await w.end(conflict, { status: 'needsInput', result: asks(updateResult()) })
+  await w.end(ci, { status: 'needsInput', result: asks(fixCiResult()) })
+  // what each was fixing is over, with no push
+  for (const number of [301, 302]) w.put(await quietPr(number))
+  await w.pass()
+  await w.pass()
+  for (const [number, kind, run] of [[301, 'conflict', conflict], [302, 'ci', ci]] as const) {
+    assert.deepEqual(w.states(number), [[kind, 'needsYou', 'question']])
+    const item = w.router.view().items.find((entry) => entry.number === number)!
+    assert.deepEqual([item.canReply, item.question], [true, 'Keep the invented flag?'])
+    await w.router.reply(item.id, 'Yes, keep it.')
+    assert.deepEqual([w.asked.at(-1)!.request.command, w.asked.at(-1)!.request.answer!.sessionKey], [run.command, `claude:${run.sessionId}`])
+    await w.end(w.runs.at(-1)!, { status: 'done', result: json(number === 301 ? updateResult({ head: { sha: head1 }, pushed: null, notPushedReason: 'upToDate' }) : fixCiResult({ head: { sha: head1 }, pushed: null, notPushedReason: 'nothingToFix' })) })
+    assert.deepEqual(w.states(number), [[kind, 'fixed', null]])
+  }
+  // and it still closes when the PR moves on without the answer
+  w.put(await quietPr(303, { mergeable: 'CONFLICTING' }))
+  await w.pass()
+  await w.end(w.runs.at(-1)!, { status: 'needsInput', result: asks(updateResult()) })
+  w.put(await quietPr(303, { headRefOid: head2 }))
+  await w.pass()
+  assert.deepEqual(w.states(303), [['conflict', 'gone', null]])
+})
+
+test('a question from any other command is a Needs you record too: a review of each kind and a relevancy check, each answered by its own command in its own session, whatever ran after it', async (t) => {
+  const w = await routerWorld(t)
+  const commands = [['review-pr', 'Self-review', reviewResult], ['review-stack', 'Stack review', reviewResult], ['relevancy-pr', 'Relevancy check', relevancyResult]] as const
+  for (const [index, [command, label, result]] of commands.entries()) {
+    const number = 310 + index
+    w.put(withChecks(await quietPr(number), [check('unit', 'FAILURE')]))
+    const asking = w.run(number, { command, label, status: 'needsInput', args: [String(number), '--no-post'], result: json(result({ status: 'needsInput', ...(command === 'relevancy-pr' ? { head: { sha: head1 } } : { reviewed: { kind: 'commit', sha: head1 } }), question: `Which base, ${command}?` })) })
+    await w.pass()
+    const item = w.router.view().items.find((entry) => entry.number === number && entry.kind === 'question')!
+    assert.deepEqual([item.state, item.reason, item.question, item.canReply, item.canStart], ['needsYou', 'question', `Which base, ${command}?`, true, false])
+    assert.equal(w.runs.filter((run) => run.number === number).length, 1, 'its CI fix waits for the answer')
+    await w.router.reply(item.id, 'Main.')
+    assert.deepEqual(w.answered.at(-1), { run: asking.id, answer: { question: `Which base, ${command}?`, reply: 'Main.', sessionKey: `claude:${asking.sessionId}` }, head: head1 })
+    const answering = w.runs.at(-1)!
+    assert.deepEqual(w.lines(number).filter(([kind]) => kind === 'question'), [['question', 'needsYou', 'question', null, asking.id], ['question', 'replied', null, null, asking.id], ['question', 'started', null, 'resume', answering.id]])
+    assert.ok(w.watching.every(({ run }) => run.id !== answering.id), 'a review keeps its own time limits')
+    await w.end(answering, { status: 'done', result: json(result({ status: 'done', question: null })) })
+    assert.deepEqual(w.store.ofPr(repo, number).find((record) => record.kind === 'question')!.state, 'fixed')
+    assert.equal(w.asked.at(-1)!.request.command, 'fix-ci', 'and the PR\'s fix goes on')
+    await w.end(w.runs.at(-1)!, { status: 'stopped' })
+  }
+})
+
+test('a review\'s question and a fix\'s stand beside each other; one of an older head, or with a newer run of its command, is not asked', async (t) => {
+  const w = await routerWorld(t)
+  const review = (number: number, sha: string, patch: Record<string, unknown> = {}) => w.run(number, { command: 'review-pr', label: 'Self-review', status: 'needsInput', result: json(reviewResult({ status: 'needsInput', reviewed: { kind: 'commit', sha }, question: 'Review question?' })), ...patch })
+  for (const number of [320, 321, 322]) w.put(await quietPr(number))
+  w.run(320, { status: 'needsInput', result: json(fixResult({ status: 'needsInput', head: { sha: head1 }, pushed: null, notPushedReason: 'awaitingAnswer', question: 'Fix question?' })) })
+  review(320, head1)
+  review(321, head2)
+  review(322, head1)
+  review(322, head1, { status: 'done', result: json(reviewResult({ reviewed: { kind: 'commit', sha: head1 } })) })
+  await w.pass()
+  await w.pass()
+  assert.deepEqual(w.router.view().items.map((item) => [item.number, item.question]), [[320, 'Fix question?'], [320, 'Review question?']])
+  assert.equal(w.router.view().needsYou, 1)
+})
+
+test('an answer to a review that waits in the review queue, or whose server stopped before it was recorded, is followed to its end', async (t) => {
+  const w = await routerWorld(t)
+  w.put(await quietPr(330))
+  const asking = w.run(330, { command: 'review-pr', label: 'Self-review', status: 'needsInput', result: json(reviewResult({ status: 'needsInput', reviewed: null, question: 'Which base?' })) })
+  await w.pass()
+  w.world.queues = true
+  const [record] = w.store.ofPr(repo, 330)
+  await w.router.reply(record!.id, 'Main.')
+  const queued = w.runs.at(-1)!
+  assert.deepEqual([w.store.get(record!.id)!.state, w.router.view().running], ['routed', 0], 'a review is no fix, so it takes no fix\'s place')
+  // as a server that stopped between the start and its record leaves it
+  w.store.update(record!.id, { runId: null })
+  const again = w.make()
+  await again.recover()
+  assert.equal(w.store.get(record!.id)!.runId, queued.id)
+  // and with no run made, the question stands for the run that asked
+  w.runs.pop()
+  w.store.update(record!.id, { runId: null })
+  await again.recover()
+  const after = w.store.get(record!.id)!
+  assert.deepEqual([after.state, after.reason, after.runId], ['needsYou', 'question', asking.id])
 })
 
 test('an answer whose wait ends undelivered leaves the question standing', async (t) => {

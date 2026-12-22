@@ -10,7 +10,7 @@ import type { RouterLogEntry } from '../src/routerstore.ts'
 import { claudeProjectName } from '../src/sessionfiles.ts'
 import { ask, startPlain } from './api-world.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, ok, singlePr, tempDir, updateResult, waitFor } from './helpers.ts'
+import { fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, ok, reviewResult, singlePr, tempDir, updateResult, waitFor } from './helpers.ts'
 import type { openPage1 } from './helpers.ts'
 
 const { repo } = scenario
@@ -35,6 +35,8 @@ const start = async (t: TestContext, { onByDefault = false, router, broken = fal
   const launch = fakeLaunch()
   let ids = 0
   launch.deps.newSessionId = () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`
+  // every session has a small file, as the runners leave them
+  launch.deps.sessionFiles = () => async (_runner, run) => ({ path: `/invented/${run.sessionId}.jsonl`, bytes: 100 })
   const time = fakeTime()
   const spare = await tempDir()
   if (broken) await writeFile(join(spare.dir, 'work.sqlite'), 'invented: not a database, and longer than its header '.repeat(20))
@@ -156,6 +158,25 @@ test('a session\'s question needs the owner; the reply goes back to the session 
   assert.deepEqual((await r.log()).filter((line) => line[1] === 'conflict').slice(-3), [
     [101, 'conflict', 'needsYou', 'question', 'fork', first!.id], [101, 'conflict', 'replied', null, null, first!.id], [101, 'conflict', 'started', null, 'resume', second.id],
   ])
+})
+
+test('a self-review\'s question needs the owner too, and the reply resumes the review\'s own session', async (t) => {
+  const r = await start(t, { router: { enabled: false } })
+  await r.refresh()
+  const first = await r.server.launcher.start({ repo, number: 101, command: 'review-pr', args: ['101', '--no-post'], label: 'Self-review', runner: 'claude' })
+  await r.launch.children[0]!.result(reviewResult({ status: 'needsInput', target: { repo, pr: 101 }, reviewed: { kind: 'commit', sha: head101 }, verdict: null, findings: [], posted: null, notPostedReason: 'noPost', report: null, question: 'Is the invented flag meant to stay?' }))
+  r.launch.children[0]!.exit(0)
+  const settled = await r.server.launcher.settled(first.id)
+  assert.equal(settled.status, 'needsInput', settled.note ?? '')
+  await waitFor(() => r.server.router!.view().needsYou === 1)
+  await r.server.router!.idle()
+  const asked = (await r.of('question'))!
+  assert.deepEqual([asked.question, asked.canReply, asked.runId], ['Is the invented flag meant to stay?', true, first.id])
+  const answer = await r.send('POST', `/api/router/attention/${asked.id}/reply`, { text: 'Yes, it stays.' })
+  assert.equal(answer.status, 200, JSON.stringify(answer.body))
+  const { args } = r.launch.children[1]!.request
+  assert.equal(args[args.indexOf('--resume') + 1], first.sessionId)
+  for (const words of [/Is the invented flag meant to stay\?/, /Yes, it stays\./, /\/review-pr 101 --no-post /]) assert.match(r.messageTo(1), words)
 })
 
 test('the routes are held to the page, say what they want, and answer for a record that is not there', async (t) => {

@@ -89,6 +89,7 @@ import type { DeliverBody } from './contextroutes.ts'
 import { openDeliveryStore } from './deliverystore.ts'
 import type { DeliveryStore } from './deliverystore.ts'
 import { createWriter, sessionPresent } from './handoffwrite.ts'
+import { answerRequest } from './answers.ts'
 import { groupCpuTime } from './conductmain.ts'
 import { createRouter } from './router.ts'
 import type { Router } from './router.ts'
@@ -1444,6 +1445,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       },
       busy: (repo, number) => launcher.busy({ repo, number }),
       deliver: (input) => delivering.deliver({ ...input, viewer: effective().viewer }),
+      answer: (run, answer, head) => launcher.start(answerRequest(run, answer, head)),
       startNewPr: ({ repo, number, head, base, branch, requests }) => launcher.start(resolveP3Request(repo, number, head, base, branch, requests)),
       markReady: async (repo, number) => {
         await actions.run(number, { action: 'markReady', repo })
