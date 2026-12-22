@@ -37,6 +37,7 @@ const laterColumns: Record<string, string[]> = {
   research_runs: ['id', 'repo', 'origin', 'actor', 'runner', 'model', 'status', 'started_at', 'finished_at', 'dir', 'cwd', 'session_id', 'pid', 'pid_started_at', 'lines', 'researched', 'left_over', 'batch_id', 'verdicts', 'summary', 'note'],
   deliveries: ['id', 'repo', 'pr_number', 'command', 'args', 'label', 'request', 'fresh', 'head_sha', 'base', 'viewer', 'actor', 'state', 'waited_at', 'mode', 'session_key', 'parent_key', 'fork_key', 'handoff_id', 'cwd', 'cwd_why', 'passed', 'words', 'base_cost_usd', 'run_id', 'note', 'created_at', 'updated_at', 'runner', 'retry_of', 'answer'],
   router_prs: ['repo', 'pr_number', 'rounds', 'ready_head', 'ready_tries', 'updated_at'],
+  run_starts: ['run_id', 'repo', 'pr_number', 'head_sha', 'base', 'viewer', 'created_at'],
   router_log: ['id', 'repo', 'number', 'title', 'kind', 'decision', 'reason', 'note', 'head', 'mode', 'run_id', 'round', 'at', 'last_at', 'count'],
 }
 

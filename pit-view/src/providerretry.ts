@@ -12,7 +12,7 @@ import type { ProviderProblems } from './providers.ts'
 
 export type ProviderRetryDeps = {
   // null while the work store is not open, where nothing could record that a run was retried
-  deliveries: () => Pick<DeliveryStore, 'ofRun' | 'retryOfRun'> | null
+  deliveries: () => Pick<DeliveryStore, 'ofRun' | 'retryOfRun' | 'startOf'> | null
   deliver: (input: DeliverRequest) => Promise<Delivered>
   // writes a run's note
   annotate: (id: number, note: string) => void
@@ -57,9 +57,6 @@ export const retriedRun = (run: Pick<Run, 'id' | 'step'>, from: RunnerName, fail
   }
 }
 
-// the head a run was pinned to by its own arguments, or null
-const pinnedHead = (args: readonly string[]): string | null => args.find((arg) => arg.startsWith('--head='))?.slice('--head='.length) ?? null
-
 export const createProviderRetry = (deps: ProviderRetryDeps): ProviderRetry => {
   const since = new Date(deps.clock.now()).toISOString()
   const decided = new Set<number>()
@@ -85,12 +82,14 @@ export const createProviderRetry = (deps: ProviderRetryDeps): ProviderRetry => {
     const delivery = deps.deliveries()!.ofRun(run.id)
     const config = deps.config()
     if (repo !== config.repo) return stays(`the repository is now ${config.repo}`)
-    if (delivery !== null && delivery.viewer.toLowerCase() !== config.viewer.toLowerCase()) return stays(`the viewer is now ${config.viewer}`)
+    // a run whose head and base were never recorded could not be told from one whose PR has moved on, so it stays
+    const { headSha, base, viewer } = delivery ?? deps.deliveries()!.startOf(run) ?? { headSha: null, base: null, viewer: null }
+    if (headSha === null || base === null || viewer === null) return stays(`the head and base #${number} had when it started are not on record`)
+    if (viewer.toLowerCase() !== config.viewer.toLowerCase()) return stays(`the viewer is now ${config.viewer}`)
     const problem = (await deps.problems(command, true))[to]
     if (problem !== undefined) return stays(problem)
     // what the run pushed before it stopped moves the head, and the work left is then no longer the work it was started for
     if (!await deps.refresh(repo, number)) return stays(`#${number} could not be read from GitHub`)
-    const [headSha, base] = [delivery?.headSha ?? pinnedHead(args), delivery?.base ?? null]
     const why = deps.moved({ repo, number, headSha, base })
     if (why !== null) return stays(why)
     if (closed) return stays('Pit View was stopping')

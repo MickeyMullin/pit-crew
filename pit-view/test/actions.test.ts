@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { reportHash } from '../src/reports.ts'
@@ -4439,6 +4440,11 @@ test('an approved PR of yours whose latest review names P3s offers them, and Res
     assert.equal(started.status, 200, JSON.stringify(started.body))
     const run = started.body.run as { command: string, args: string[], runner: string, label: string, status: string }
     assert.deepEqual([started.body.number, started.body.action, started.body.started], [102, 'resolveP3', true])
+    // what the approved PR was when it was asked for is on record, which a retry on the other provider is held to
+    const work = new DatabaseSync(join(h.home, '.local', 'state', 'pit-view', 'work.sqlite'), { readOnly: true })
+    const recorded = work.prepare('SELECT repo, pr_number, head_sha, base, viewer FROM run_starts').all().map((entry) => ({ ...entry }))
+    work.close()
+    assert.deepEqual(recorded, [{ repo: scenario.repo, pr_number: 102, head_sha: p3Head, base: 'main', viewer: scenario.viewer }])
     assert.deepEqual([run.command, run.args, run.runner, run.label, run.status], ['fix-pr', ['102', `--head=${p3Head}`, '--new-pr=docs/local-setup-p3', '--new-pr-base=main', '--extra-instructions'], 'codex', 'Resolve P3s', 'running'])
     const child = h.launch.children[0]!
     assert.equal(child.request.command, 'codex')

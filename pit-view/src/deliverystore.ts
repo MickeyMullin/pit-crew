@@ -71,6 +71,9 @@ export type Delivery = Omit<StartedIn, 'runId' | 'runner' | 'mode' | 'words'> & 
   updatedAt: string
 }
 
+// what a PR was when a run on it was asked for, and as whom, for a run that starts through no delivery (Fix CI by hand, Resolve P3s): a retry of it is held to these (section 14 of DESIGN.md, A provider that cannot go on)
+export type RunStart = { headSha: string, base: string, viewer: string }
+
 export type DeliveryStore = {
   // a delivery whose checks have passed; throws when the PR already has one that has not started
   create: (input: NewDelivery) => Delivery
@@ -91,6 +94,8 @@ export type DeliveryStore = {
   baseOf: (runId: number) => { usd: number | null } | null
   // the delivery that took a run's work to the other provider, whatever became of it; there is never a second
   retryOfRun: (runId: number) => Delivery | null
+  recordStart: (run: { id: number, repo: string, number: number }, start: RunStart) => void
+  startOf: (run: { id: number, repo: string, number: number }) => RunStart | null
   // each fork's session key with its parent's, for the scanner to record. A Codex fork's own id is known only once its run has read it, so it is asked for by run
   parents: (sessionKeyOf: (runId: number) => string | null) => ReadonlyMap<string, string>
 }
@@ -177,6 +182,14 @@ export const openDeliveryStore = ({ db, clock }: { db: DatabaseSync, clock: Cloc
       return row === null || (row.mode !== 'resume' && row.mode !== 'fork') ? null : { usd: row.baseCostUsd }
     },
     retryOfRun: (runId) => one('SELECT * FROM deliveries WHERE retry_of = ?', runId),
+    // a run id is the cache's, which counts from 1 again once it is rebuilt, so a later run of the same id replaces the record, and one of another PR is not read
+    recordStart: ({ id, repo, number }, { headSha, base, viewer }) => {
+      db.prepare('INSERT OR REPLACE INTO run_starts (run_id, repo, pr_number, head_sha, base, viewer, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, repo, number, headSha, base, viewer, iso())
+    },
+    startOf: ({ id, repo, number }) => {
+      const row = db.prepare('SELECT * FROM run_starts WHERE run_id = ? AND repo = ? AND pr_number = ?').get(id, repo, number) as Row | undefined
+      return row === undefined ? null : { headSha: str(row.head_sha)!, base: str(row.base)!, viewer: str(row.viewer)! }
+    },
     parents: (sessionKeyOf) => new Map(all('SELECT * FROM deliveries WHERE run_id IS NOT NULL AND parent_key IS NOT NULL').flatMap((row): [string, string][] => {
       const key = row.forkKey ?? sessionKeyOf(row.runId!)
       return key === null ? [] : [[key, row.parentKey!]]

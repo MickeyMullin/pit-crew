@@ -40,7 +40,7 @@ import type { Fetch, SocketFactory } from './dispatch.ts'
 import type { ClosedAnswer } from './derive.ts'
 import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
 import { awaitsCheckedPost, childEnv, chooseStartModel, chooseTandemSecondary, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, pushRunnerText, relevancyPromptOf, resolveP3Request, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
-import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, SessionFile, Spawn, SecondaryChoice, StartChoice, StartKind } from './launcher.ts'
+import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, SessionFile, Spawn, SecondaryChoice, StartChoice, StartKind, StartRequest } from './launcher.ts'
 import { modelsSaveProblem, modelsView, resolveModels } from './models.ts'
 import { createKeyHolder } from './keyholder.ts'
 import type { KeyHolder } from './keyholder.ts'
@@ -894,6 +894,22 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     if (typeof found !== 'string') throw new LaunchError('runnerUnavailable', `${found.problem}. Nothing was started`)
     return found
   }
+  // a start on a PR that is no delivery, with the head and base the PR had when it was asked for, which a retry on the other provider is held to. A record that cannot be written leaves the run as it is, and it is then never retried
+  const startOnPr = async (request: StartRequest & { number: number }, { headSha, base }: { headSha: string, base: string | null }): Promise<Run> => {
+    const { viewer } = effective()
+    const run = await launcher.start(request)
+    try {
+      if (base !== null) deliveries?.recordStart(run, { headSha, base, viewer })
+    } catch (error) {
+      log(`run ${run.id}: cannot record the head and base it started on: ${messageOf(error)}`)
+    }
+    return run
+  }
+  // Resolve P3s: the base recorded is the approved PR's own, not the one the new PR targets
+  const startP3 = async (repo: string, number: number, headSha: string, base: string, branch: string, requests: string): Promise<Run> => {
+    const own = cache.readPr(repo, number)?.pr.baseRefName ?? null
+    return startOnPr({ ...resolveP3Request(repo, number, headSha, base, branch, requests, await providerFor('fix-pr', undefined)), number }, { headSha, base: own })
+  }
   // the PR a start was asked for has closed, moved on, or been retargeted, or null
   const movedOn = ({ repo, number, headSha, base }: Pick<Delivery, 'repo' | 'number' | 'headSha' | 'base'>, since: string): string | null => {
     const pr = cache.readView(repo).open.find((row) => row.number === number)?.pr
@@ -1395,7 +1411,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         // the owner's choice to start fresh, which the launcher reads as it plans the session; a review-pr start without it resumes the PR's latest review session when it can
         ...(freshSession === true && kind !== 'fix' ? { freshSession: true } : {}),
       }, extra)
-      if (kind === 'fixCi') request.runner = await providerFor(option.command, providers.find((name) => name === asked))
+      if (kind === 'fixCi') {
+        const runner = await providerFor(option.command, providers.find((name) => name === asked))
+        return json(res, 200, runView(await startOnPr({ ...request, number, runner }, { headSha: row.pr.headRefOid, base: row.pr.baseRefName })))
+      }
       if (kind === 'fix') return answerDelivered(res, await deliverTo({ request: { ...request, number }, headSha: row.pr.headRefOid, base: row.pr.baseRefName, fresh: freshSession === true }))
       json(res, 200, runView(await launcher.start(request)))
     } catch (error) {
@@ -1424,7 +1443,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       const delivered = await deliverTo({ request: { ...updateRequest(repo, number, headSha, action), number, ...(runner === undefined ? {} : { runner }) }, headSha, base, fresh: freshSession === true })
       return 'waiting' in delivered ? delivered : { run: runView(delivered.run), context: delivered.context }
     },
-    startResolveP3: async (repo, number, headSha, base, branch, requests) => runView(await launcher.start(resolveP3Request(repo, number, headSha, base, branch, requests, await providerFor('fix-pr', undefined)))),
+    startResolveP3: async (repo, number, headSha, base, branch, requests) => runView(await startP3(repo, number, headSha, base, branch, requests)),
     reportsFolder: () => expandHome(effective().reportsDir, home),
     tempFolder: tmpdir(),
     tandemFacts: (run) => reports.runGateFacts(run),
@@ -1484,7 +1503,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       busy: (repo, number) => launcher.busy({ repo, number }),
       deliver: (input) => delivering.deliver({ ...input, viewer: effective().viewer }),
       answer: (run, answer, head) => launcher.start(answerRequest(run, answer, head)),
-      startNewPr: async ({ repo, number, head, base, branch, requests }) => launcher.start(resolveP3Request(repo, number, head, base, branch, requests, await providerFor('fix-pr', undefined))),
+      startNewPr: async ({ repo, number, head, base, branch, requests }) => startP3(repo, number, head, base, branch, requests),
       markReady: async (repo, number) => {
         await actions.run(number, { action: 'markReady', repo })
       },

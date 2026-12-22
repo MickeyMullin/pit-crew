@@ -18,21 +18,25 @@ const head101 = 'e37eacd2ed3b5053796e287306e816198192777d'
 const minute = 60_000
 const sessionId = 'c0000000-0000-4000-8000-000000000101'
 
-const start = async (t: TestContext, { files = {}, broken = false, conflicting = false }: { files?: Record<string, string>, broken?: boolean, conflicting?: boolean } = {}) => {
+const start = async (t: TestContext, { files = {}, broken = false, conflicting = false, failing = false }: { files?: Record<string, string>, broken?: boolean, conflicting?: boolean, failing?: boolean } = {}) => {
   const launch = fakeLaunch()
   let ids = 0
   launch.deps.newSessionId = () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`
   const time = fakeTime()
   const base = fixtureRunner()
   // PR 101's head as a one-PR read answers it, once a test moves it
-  const moved = { head: null as string | null }
+  const moved = { head: null as string | null, base: null as string | null }
   const runner = fakeRunner(async (args) => {
-    if (moved.head !== null && (field(args, 'query') ?? '').includes('query SinglePullRequest')) return ok(JSON.stringify(await singlePr(101, { patch: { headRefOid: moved.head } })))
+    if ((moved.head !== null || moved.base !== null) && (field(args, 'query') ?? '').includes('query SinglePullRequest')) return ok(JSON.stringify(await singlePr(101, { patch: { ...(moved.head === null ? {} : { headRefOid: moved.head }), ...(moved.base === null ? {} : { baseRefName: moved.base }) } })))
     const answer = await base.runner(args)
-    // PR 101 as GitHub lists it while it conflicts
-    if (!conflicting || !(field(args, 'query') ?? '').includes('query OpenPullRequests')) return answer
+    // PR 101 as GitHub lists it while it conflicts, or while a check fails on its head
+    if ((!conflicting && !failing) || !(field(args, 'query') ?? '').includes('query OpenPullRequests')) return answer
     const page = JSON.parse(answer.stdout) as Awaited<ReturnType<typeof openPage1>>
-    for (const pr of page.data.repository!.pullRequests.nodes) if (pr.number === 101) pr.mergeable = 'CONFLICTING'
+    for (const pr of page.data.repository!.pullRequests.nodes) {
+      if (pr.number !== 101) continue
+      if (conflicting) pr.mergeable = 'CONFLICTING'
+      if (failing) for (const check of pr.headCommit.nodes[0]!.commit.statusCheckRollup!.contexts.nodes) if (check.__typename === 'CheckRun' && check.name === 'Unit tests') check.conclusion = 'FAILURE'
+    }
     return ok(JSON.stringify(page))
   })
   // a state folder whose work.sqlite is not a database, so the work store cannot be opened
@@ -275,3 +279,23 @@ test('a Fix session Claude stops at a limit goes on once on Codex by itself, and
   assert.match(r.server.cache.getRun(secondId)!.note!, /^providerLimit: You've hit your usage limit/)
   assert.equal(r.launch.children.length, 2, 'once only')
 })
+
+for (const [what, change, expected] of [
+  ['the PR is as it was', {}, /; run \d+ took its work over on Codex$/],
+  ['its head has moved', { head: 'f'.repeat(40) }, /; not retried on Codex: #101's head moved from e37eacd to fffffff since it started$/],
+  ['its base has changed', { base: 'release' }, /; not retried on Codex: #101 now targets release, not main$/],
+] as const) {
+  test(`a Fix CI started by hand that Claude stops at a limit, when ${what}`, async (t) => {
+    const r = await start(t, { failing: true })
+    const started = await r.send('POST', '/api/prs/101/runs', { repo, viewer, kind: 'fixCi', runner: 'claude' })
+    assert.equal(started.status, 200, JSON.stringify(started.body))
+    Object.assign(r.moved, change)
+    const child = r.launch.children[0]!
+    await child.stream({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: 'You\'ve hit your weekly limit.' })
+    child.exit(1)
+    const note = (): string => r.server.cache.getRun(started.body.id as number)?.note ?? ''
+    await waitFor(() => / on Codex/.test(note()))
+    assert.match(note(), expected)
+    assert.deepEqual(r.launch.children.map((entry) => entry.request.command), 'head' in change || 'base' in change ? ['claude'] : ['claude', 'codex'])
+  })
+}

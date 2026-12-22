@@ -105,7 +105,7 @@ export const migrationList: readonly Migration[] = [
       'CREATE INDEX router_log_time ON router_log (repo, last_at)',
     ].join('; '),
   },
-  // version 13: which provider each follow-up ran on, the run whose work it took over from the other provider, and the answer it carried (section 14 of DESIGN.md, A provider that cannot go on). A run's work is taken over once, which the unique index holds
+  // version 13: which provider each follow-up ran on, the run whose work it took over from the other provider, and the answer it carried, and what the PR was when a run that is no delivery started (section 14 of DESIGN.md, A provider that cannot go on). A run's work is taken over once, which the unique index holds
   {
     from: 12,
     to: 13,
@@ -114,6 +114,7 @@ export const migrationList: readonly Migration[] = [
       'ALTER TABLE deliveries ADD COLUMN retry_of INTEGER',
       'ALTER TABLE deliveries ADD COLUMN answer TEXT',
       'CREATE UNIQUE INDEX deliveries_retry ON deliveries (retry_of)',
+      'CREATE TABLE run_starts (run_id INTEGER PRIMARY KEY, repo TEXT NOT NULL, pr_number INTEGER NOT NULL, head_sha TEXT NOT NULL, base TEXT NOT NULL, viewer TEXT NOT NULL, created_at TEXT NOT NULL)',
     ].join('; '),
   },
 ]

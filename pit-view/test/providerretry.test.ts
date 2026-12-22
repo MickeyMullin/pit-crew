@@ -178,10 +178,11 @@ test('a retry carries the owner\'s answer and the special instructions of the ru
   assert.match(messageOf(w), /Keep the first\./)
 })
 
-test('a Fix CI started by hand, which has no delivery, and an Update session both move, the update held to the head it was pinned to', async (t) => {
-  const pins: (string | null)[] = []
-  const { w, retries } = await setup(t, { moved: ({ headSha }) => { pins.push(headSha); return null } })
+test('a Fix CI started by hand, which has no delivery, and an Update session both move, each held to the head and base its PR had when it started', async (t) => {
+  const pins: (string | null)[][] = []
+  const { w, retries } = await setup(t, { moved: ({ headSha, base }) => { pins.push([headSha, base]); return null } })
   const ci = await stopBy(w, await w.launcher.start({ repo: w.settings.current.repo, number: 101, command: 'fix-ci', args: ['101'], label: 'Fix CI', runner: 'claude' }), claudeLimit)
+  w.store.recordStart(ci, { headSha: head101, base: 'main', viewer: w.settings.current.viewer })
   await retries.decide(ci)
   const moved = w.cache.getRun(w.store.retryOfRun(ci.id)!.runId!)!
   assert.deepEqual([moved.command, moved.runner], ['fix-ci', 'codex'])
@@ -190,7 +191,25 @@ test('a Fix CI started by hand, which has no delivery, and an Update session bot
   const update = await stopBy(w, await start(w, w.resolve()), claudeLimit)
   await retries.decide(update)
   assert.equal(w.cache.getRun(w.store.retryOfRun(update.id)!.runId!)!.command, 'update-pr')
-  assert.deepEqual(pins, [null, head101])
+  assert.deepEqual(pins, [[head101, 'main'], [head101, 'main']])
+})
+
+test('a run with no delivery is not retried when what its PR was at the start is not on record, is another PR\'s, or was another viewer\'s', async (t) => {
+  const { w, world, retries } = await setup(t)
+  const { repo } = w.settings.current
+  const stopped = async (): Promise<Run> => stopBy(w, await w.launcher.start({ repo, number: 101, command: 'fix-ci', args: ['101'], label: 'Fix CI', runner: 'claude' }), claudeLimit)
+  const noteAfter = async (run: Run): Promise<string> => {
+    await retries.decide(run)
+    return w.cache.getRun(run.id)!.note!
+  }
+  assert.match(await noteAfter(await stopped()), /not retried on Codex: the head and base #101 had when it started are not on record$/)
+  const other = await stopped()
+  w.store.recordStart({ ...other, number: 102 }, { headSha: head101, base: 'main', viewer: w.settings.current.viewer })
+  assert.match(await noteAfter(other), /are not on record$/)
+  const theirs = await stopped()
+  w.store.recordStart(theirs, { headSha: head101, base: 'main', viewer: 'sam-tran' })
+  assert.match(await noteAfter(theirs), /not retried on Codex: the viewer is now /)
+  assert.equal(world.delivered.length, 0)
 })
 
 test('nothing is started before the server is up, nor once it is stopping, and a run an earlier server left failed is not waited for', async (t) => {
