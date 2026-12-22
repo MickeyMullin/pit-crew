@@ -2,7 +2,7 @@
 // pnpm intake:sheet's own rules (section 16 of DESIGN.md, The statement of work): its usage, a config with no sheet key or a bad one, --dry-run printing the batch and sending nothing, a refusal shown in the server's words, a server out of reach, a work store that cannot be read, the post's address and token, and the sheet key checked on a read and carried over by a Settings save. Every path, key, and token is invented, and no server is started: the post is a fake
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { ConfigError, defaultConfig, validateConfig } from '../src/config.ts'
@@ -168,6 +168,47 @@ test('a work store that cannot be read stops the import before anything is sent 
     assert.match(broken.err, /^intake-sheet: cannot read ~\/\.local\/state\/pit-view-dev\/work\.sqlite to match lines stored under an earlier key: .+; nothing was sent\n$/)
     assert.equal((await run(home, [file], {}, noPost)).code, 1)
     assert.ok(!existsSync(join(state, 'inbox')))
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a batch the intake would refuse is neither posted nor written into the inbox folder, and the script says why: too many bytes once quoted, encoded, or joined with the plan, or a field over its limit', async () => {
+  const columns = { text: 'Deliverable', detail: 'Detail', weeks: 'Weeks', refs: 'Refs' }
+  const { home, file, cleanup } = await homeWith({ sheet: { sourceId: 'invented-sow', columns, plan: { columns: { text: 'Deliverable', detail: 'Text' } } } })
+  try {
+    const inbox = join(home, '.local', 'state', 'pit-view-dev', 'inbox')
+    const waiting = async (): Promise<string[]> => existsSync(inbox) ? readdir(inbox) : []
+    const plan = join(home, 'invented-plan.csv')
+    const cells = (count: number, cell: string, from = 0): string => Array.from({ length: count }, (_, n) => `Row ${n + from},"${cell}",,\n`).join('')
+    const refused = async (rows: string, why: RegExp, args: string[] = []): Promise<void> => {
+      const csv = `Deliverable,Detail,Weeks,Refs\n${rows}`
+      assert.ok(csv.length < 1024 * 1024)
+      await writeFile(file, csv)
+      for (const [argv, env] of [[[], {}], [[], { PIT_VIEW_TOKEN: 'pv_invented' }], [['--dry-run'], {}]] as [string[], Record<string, string>][]) {
+        const { code, out, err } = await run(home, [file, ...args, ...argv], env, noPost)
+        assert.deepEqual([code, out], [1, ''], err)
+        assert.match(err, why)
+        assert.match(err, /; nothing was sent\n$/)
+      }
+      assert.deepEqual(await waiting(), [])
+    }
+    const tooLarge = /the batch it makes is \d+ bytes, more than the 1048576 the intake takes/
+    // three bytes a letter
+    await refused(cells(40, '\u4e00'.repeat(10_000)), tooLarge)
+    // a line break is two characters in JSON
+    await refused(cells(60, 'a\n'.repeat(8_000)), tooLarge)
+    // each file fits, and the two together do not
+    await writeFile(plan, `Deliverable,Text\n${Array.from({ length: 40 }, (_, n) => `Row ${n},${'p'.repeat(15_000)}\n`).join('')}`)
+    await refused(cells(40, 'short') + cells(40, 's'.repeat(15_000), 40), tooLarge, ['--plan', plan])
+    await refused(`Fine,,,\nLong cell,${'d'.repeat(20_001)},,\n`, /items\[1\]\.detail is longer than 20000 characters \(the row "Long cell"\)/)
+    await refused(`Long weeks,,${'w'.repeat(201)},\n`, /items\[0\]\.weeks is longer than 200 characters \(the row "Long weeks"\)/)
+    await refused(`Many keys,,,${Array.from({ length: 101 }, (_, n) => `PLN-${n + 1}`).join(' ')}\n`, /items\[0\]\.tickets has more than 100 entries \(the row "Many keys"\)/)
+    await refused(Array.from({ length: 5_001 }, (_, n) => `R${n},,,\n`).join(''), /items has more than 5000 entries/)
+    // one at its limits is written
+    await writeFile(file, `Deliverable,Detail,Weeks,Refs\nFits,${'d'.repeat(20_000)},${'w'.repeat(200)},PLN-1\n`)
+    assert.equal((await run(home, [file], {}, noPost)).code, 0)
+    assert.equal((await waiting()).length, 1)
   } finally {
     await cleanup()
   }

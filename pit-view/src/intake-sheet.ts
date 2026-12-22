@@ -7,12 +7,12 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { ConfigError, readConfig, tildePath } from './config.ts'
-import { inboxDir } from './inbox.ts'
+import { inboxDir, maxInboxFile } from './inbox.ts'
 import type { BatchResult } from './intake.ts'
-import { lastSheetRead, payloadShaOf, sheetReadHeader } from './intake.ts'
+import { IntakeError, lastSheetRead, parseBatch, payloadShaOf, sheetReadHeader } from './intake.ts'
 import { resolveRuntime } from './server.ts'
 import { reconcileEarlier, SheetError, sheetBatch, slugOf } from './sheet.ts'
-import type { StoredSheetLine } from './sheet.ts'
+import type { SheetBatch, StoredSheetLine } from './sheet.ts'
 import { readSheetOwners, sheetOwners } from './sheetowner.ts'
 import type { SheetOwners } from './sheetowner.ts'
 import { readNumbered, sheetReadsDir } from './sheetread.ts'
@@ -22,8 +22,23 @@ const usage = 'usage: pnpm intake:sheet <file.csv> [--plan <plan.csv>] [--dry-ru
 
 const example = '"sheet": { "sourceId": "statement-of-work", "title": "Statement of work", "columns": { "text": "Deliverable", "group": "Track", "detail": "Acceptance Criteria", "weeks": "Week(s)", "status": "Status", "evidence": "Evidence", "refs": ["Evidence"] }, "ownGroup": "A" }'
 
-// the largest file read: the batch it makes must fit the server's 1 MiB body and the inbox's 1 MiB file
+// the most characters of a file read, so a whole workbook is refused before it is parsed; whether the batch made from it fits is refusalOf's to say
 const maxCsv = 1024 * 1024
+
+// why the intake would refuse a batch as it is sent, or null when it would take it: its size in bytes, which quoting, letters beyond ASCII, and a plan's text make larger than the files it came from, and the intake's own check of every field. Asked before anything is sent, since a file in the inbox folder is refused only at the next refresh cycle, when nobody is watching
+const refusalOf = (batch: SheetBatch, body: string): string | null => {
+  const bytes = Buffer.byteLength(body)
+  if (bytes > maxInboxFile) return `the batch it makes is ${bytes} bytes, more than the ${maxInboxFile} the intake takes; map fewer columns or shorten the longest cells`
+  try {
+    parseBatch(JSON.parse(body))
+    return null
+  } catch (error) {
+    if (!(error instanceof IntakeError)) throw error
+    const at = /^items\[(\d+)\]/.exec(error.message)?.[1]
+    const row = at === undefined ? undefined : batch.items[Number(at)]
+    return `the intake would refuse the batch it makes: ${error.message}${row === undefined ? '' : ` (the row ${JSON.stringify(row.text.slice(0, 80))})`}`
+  }
+}
 
 export type SheetPost = (url: string, init: { method: 'POST', headers: Record<string, string>, body: string }) => Promise<{ status: number, text: () => Promise<string> }>
 
@@ -188,6 +203,12 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
   } catch (error) {
     return storeFailed(error)
   }
+  const body = JSON.stringify(batch)
+  const refusal = refusalOf(batch, body)
+  if (refusal !== null) {
+    err(`intake-sheet: ${file}${planFile === undefined ? '' : ` with ${planFile}`}: ${refusal}; nothing was sent\n`)
+    return 1
+  }
   const tickets = new Set(batch.items.flatMap((item) => item.tickets ?? []))
   const withNone = batch.items.filter((item) => (item.tickets ?? []).length === 0).length
   const summary = `${plural(batch.items.length, 'row')} read${skipped.length === 0 ? '' : `, ${plural(skipped.length, 'row')} with no text left out (row ${skipped.join(', ')} of the file)`}; ${plural(tickets.size, 'ticket key')} found${config.sheet.columns.refs === undefined ? ' (no refs column is mapped)' : `, ${plural(withNone, 'row')} naming none`}${plan === null ? '' : `; ${plan.matched} of ${plural(plan.deliverables, 'plan deliverable')} matched a row by name and became its detail`}${reconciled === 0 ? '' : `; ${plural(reconciled, 'row')} matched a line stored under an earlier key and will update it in place`}`
@@ -200,7 +221,6 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
     err(`intake-sheet: ${file}: no row has text in the ${JSON.stringify(config.sheet.columns.text)} column, so there is nothing to send (${plural(rows, 'row')} below the header)\n`)
     return 1
   }
-  const body = JSON.stringify(batch)
   const token = env.PIT_VIEW_TOKEN?.trim() ?? ''
   if (token === '') {
     // the inbox folder: written under a dot name and renamed into place, so the server never reads half a file. The name carries when the sheet was read and the batch's hash, so no copy takes the place of another, and the file's own time is when the sheet was read, by which the intake tells an older copy from a newer one
