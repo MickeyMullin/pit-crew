@@ -90,6 +90,8 @@ export const explainStage = (stage: Stage, input: ReasonInput): Explained => {
     case 'building': {
       const drafts = input.prs.filter((pr) => pr.state === 'draft')
       if (drafts.length > 0) return { reason: `Building: ${numbers(drafts)} ${isAre(drafts.length)} still ${drafts.length === 1 ? 'a draft' : 'drafts'}.`, action: open }
+      const fixing = input.attention.find((record) => record.state === 'open' || record.state === 'routed')
+      if (fixing !== undefined) return { reason: `Building: #${fixing.pr} has something to fix: ${attentionWords[fixing.kind] ?? fixing.kind}.`, action: open }
       if (input.branches > 0) return { reason: 'Building: a branch is linked and has no PR yet.', action: open }
       return { reason: 'Building: a session is linked and has no PR yet.', action: open }
     }

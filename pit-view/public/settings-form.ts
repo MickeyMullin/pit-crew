@@ -2,7 +2,7 @@
 // the Settings page's pure logic: config to form and back, the checks made before saving, the
 // server's refusals placed on their fields, people suggestions, and ticket samples
 import type { AutoReviewView } from '../src/autoreview.ts'
-import type { AutoReviewSettings, Config, HomePage, Person, TicketSystem, WeekdayName } from '../src/config.ts'
+import type { AutoReviewSettings, Config, HomePage, Person, RoutedKind, RouterConfig, RouterPolicy, TicketSystem, WeekdayName } from '../src/config.ts'
 import type { BannerKind, NotificationKind } from '../src/notify.ts'
 import type { View } from '../src/poller.ts'
 import type { WorkList } from '../src/work.ts'
@@ -83,7 +83,81 @@ export type Form = {
   workClient: string
   // what the address / shows: the PR page or the Board
   homePage: HomePage
+  // the fix router (section 15 of DESIGN.md): its switch, each kind's policy, and its numbers as typed
+  routerEnabled: RouterSwitch
+  routerConflict: RouterPolicy
+  routerSelfReview: RouterPolicy
+  routerChangesRequested: RouterPolicy
+  routerCi: RouterPolicy
+  routerMarkReady: boolean
+  routerMaxRounds: string
+  routerMaxRunning: string
+  routerTimeoutMinutes: string
 }
+
+// unset is a config that does not say: the app runs the router and every other instance does not
+export type RouterSwitch = 'unset' | 'on' | 'off'
+
+export const routerSwitchChoices: readonly Choice<RouterSwitch>[] = [
+  { value: 'unset', label: 'Default: on in the app, off in other instances' },
+  { value: 'on', label: 'On' },
+  { value: 'off', label: 'Off' },
+]
+export const routerPolicyChoices: readonly Choice<RouterPolicy>[] = [
+  { value: 'auto', label: 'Fix by itself (default)' },
+  { value: 'ask', label: 'Ask me first' },
+  { value: 'off', label: 'Leave alone' },
+]
+
+// the form fields of the kinds' policies
+export const routerPolicyFields = { conflict: 'routerConflict', selfReview: 'routerSelfReview', changesRequested: 'routerChangesRequested', ci: 'routerCi' } as const satisfies Record<RoutedKind, keyof Form>
+const routerKinds = Object.keys(routerPolicyFields) as RoutedKind[]
+
+// the router's defaults and the ranges its numbers take, copies of routerDefaults in src/router.ts and routerRanges in src/config.ts, which a test keeps in step (the page cannot import those modules' code)
+export const routerFormDefaults = { policy: 'auto', markReady: true, maxRounds: 5, maxRunning: 2, timeoutMinutes: 30 } as const
+export const routerLimits = { maxRounds: { min: 1, max: 20 }, maxRunning: { min: 1, max: 10 }, timeoutMinutes: { min: 5, max: 240 } } as const
+export const routerNumberFields = { maxRounds: 'routerMaxRounds', maxRunning: 'routerMaxRunning', timeoutMinutes: 'routerTimeoutMinutes' } as const
+const routerNumbers = Object.keys(routerNumberFields) as (keyof typeof routerNumberFields)[]
+
+const routerForm = (router: RouterConfig): Pick<Form, 'routerEnabled' | 'routerConflict' | 'routerSelfReview' | 'routerChangesRequested' | 'routerCi' | 'routerMarkReady' | 'routerMaxRounds' | 'routerMaxRunning' | 'routerTimeoutMinutes'> => ({
+  routerEnabled: router.enabled === undefined ? 'unset' : router.enabled ? 'on' : 'off',
+  routerConflict: router.policies?.conflict ?? routerFormDefaults.policy,
+  routerSelfReview: router.policies?.selfReview ?? routerFormDefaults.policy,
+  routerChangesRequested: router.policies?.changesRequested ?? routerFormDefaults.policy,
+  routerCi: router.policies?.ci ?? routerFormDefaults.policy,
+  routerMarkReady: router.markReady ?? routerFormDefaults.markReady,
+  routerMaxRounds: String(router.maxRounds ?? routerFormDefaults.maxRounds),
+  routerMaxRunning: String(router.maxRunning ?? routerFormDefaults.maxRunning),
+  routerTimeoutMinutes: String(router.timeoutMinutes ?? routerFormDefaults.timeoutMinutes),
+})
+
+// each key only when the file holds it or it is not at its default, so a config that never had the key is saved as it was
+const routerSetting = (form: Form, base: RouterConfig | undefined): RouterConfig | undefined => {
+  const policies: Partial<Record<RoutedKind, RouterPolicy>> = {}
+  for (const kind of routerKinds) {
+    const policy = form[routerPolicyFields[kind]]
+    if (policy !== routerFormDefaults.policy || base?.policies?.[kind] !== undefined) policies[kind] = policy
+  }
+  const router: RouterConfig = {
+    ...(form.routerEnabled === 'unset' ? {} : { enabled: form.routerEnabled === 'on' }),
+    ...(Object.keys(policies).length === 0 && base?.policies === undefined ? {} : { policies }),
+    ...(form.routerMarkReady !== routerFormDefaults.markReady || base?.markReady !== undefined ? { markReady: form.routerMarkReady } : {}),
+  }
+  for (const key of routerNumbers) {
+    const value = parseWhole(form[routerNumberFields[key]])
+    if (value !== routerFormDefaults[key] || base?.[key] !== undefined) router[key] = value
+  }
+  return base === undefined && Object.keys(router).length === 0 ? undefined : router
+}
+
+const routerErrors = (form: Form): FieldError[] => routerNumbers.flatMap((key): FieldError[] => {
+  const value = parseWhole(form[routerNumberFields[key]])
+  const { min, max } = routerLimits[key]
+  return value >= min && value <= max ? [] : [{ field: routerNumberFields[key], message: `Use a whole number from ${min} to ${max}.` }]
+})
+
+// the server's router paths and the fields they land on
+const routerFields: Readonly<Record<string, string>> = { enabled: 'routerEnabled', markReady: 'routerMarkReady', ...routerNumberFields, ...Object.fromEntries(routerKinds.map((kind) => [`policies.${kind}`, routerPolicyFields[kind]])) }
 
 // the autoReview defaults, a copy of defaultAutoReview in src/autoreview.ts, which a test keeps in step (the page cannot import that module's code)
 export const autoDefaults: AutoReviewSettings = {
@@ -156,6 +230,7 @@ export const toForm = (config: Config, makeId: MakeId): Form => ({
   workProject: config.work?.project ?? '',
   workClient: config.work?.client ?? '',
   homePage: config.homePage ?? 'prs',
+  ...routerForm(config.router ?? {}),
 })
 
 const autoForm = (auto: AutoReviewSettings): Pick<Form, 'autoEnabled' | 'autoInterval' | 'autoDays' | 'autoFrom' | 'autoTo' | 'autoOthers' | 'autoOwn' | 'autoDependabot' | 'autoConcurrency' | 'autoDailyLimit' | 'autoPostOthers' | 'autoPostDependabot'> => ({
@@ -260,7 +335,7 @@ export const defaultWakeSeconds = 30
 export const reviewerTimeoutText = (minutes: number | undefined): string => minutes === undefined ? `${defaultTimeoutMinutes} minutes (the default)` : `${minutes} minute${minutes === 1 ? '' : 's'}`
 export const conductorWakeText = (seconds: number | undefined): string => seconds === undefined ? `${defaultWakeSeconds} seconds (the default)` : `${seconds} seconds`
 
-// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, decision, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, dispatchUrl, and research) are carried over from the config it loaded
+// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, decision, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, dispatchUrl, research, and context) are carried over from the config it loaded
 export const toConfig = (form: Form, base: Config): Config => {
   const config: Config = {
     repo: form.repo.trim(),
@@ -327,6 +402,10 @@ export const toConfig = (form: Form, base: Config): Config => {
   if (base.decision !== undefined) config.decision = { ...base.decision }
   // and the research run's schedule (section 16 of DESIGN.md, Research on register lines), which is set in the file
   if (base.research !== undefined) config.research = { ...base.research, hours: { ...base.research.hours, days: [...base.research.hours.days] } }
+  // and how old a session may be and still be continued (section 14 of DESIGN.md, The context rule)
+  if (base.context !== undefined) config.context = { ...base.context }
+  const router = routerSetting(form, base.router)
+  if (router !== undefined) config.router = router
   return config
 }
 
@@ -486,6 +565,7 @@ export const validateForm = (form: Form): FieldError[] => {
   const overCap = autoCapError(form)
   if (overCap !== null) errors.push(overCap)
   errors.push(...workErrors(form))
+  errors.push(...routerErrors(form))
   return errors
 }
 
@@ -606,6 +686,11 @@ export const serverError = (message: string, form: Form): FieldError => {
   if (auto !== null) {
     const field = autoFields[auto[1] ?? '']
     return field === undefined ? { field: null, message } : { field, message: `${capitalize(auto[2] ?? '')}.` }
+  }
+  const router = /^config\.router\.(policies\.\w+|\w+) (.+)$/.exec(message)
+  if (router !== null) {
+    const field = routerFields[router[1] ?? '']
+    return field === undefined ? { field: null, message } : { field, message: `${capitalize(router[2] ?? '')}.` }
   }
   const match = /^(config|people\[(\d+)\]|tickets\[(\d+)\])\.(\w+) (.+)$/.exec(message)
   if (match === null) return { field: null, message: capitalize(message) }
@@ -880,9 +965,9 @@ export const sourceChoices: Choice<TicketSystem['source']>[] = [
   { value: 'linked-issues', label: 'Issues the PR links' },
 ]
 
-// Reset to defaults: each pane that has defaults, the form fields it resets, and a reset that sets only those to the defaults. Nothing is saved. Repository, Viewing as, and the Clone folder have no useful default and are never reset; nor is the auto-review switch itself, so a reset never turns auto-review on or off
+// Reset to defaults: each pane that has defaults, the form fields it resets, and a reset that sets only those to the defaults. Nothing is saved. Repository, Viewing as, and the Clone folder have no useful default and are never reset; nor are the auto-review and fix router switches themselves, so a reset never turns either on or off
 
-export type ResetPane = 'general' | 'reviews' | 'models' | 'auto-review' | 'notifications'
+export type ResetPane = 'general' | 'reviews' | 'models' | 'auto-review' | 'fix-router' | 'notifications'
 
 // the defaults of the settings outside autoReview that a reset sets, a copy of defaultConfig in src/config.ts, which a test keeps in step (the page cannot import that module's code)
 export const configDefaults: Pick<Config, 'refreshSeconds' | 'idleMinutes' | 'todayStartsAt' | 'density' | 'timeFormat' | 'reportsDir' | 'showAgentColumn' | 'maxConcurrentReviews' | 'selfReviewOverCap' | 'extraReviewInstructions'> = {
@@ -906,6 +991,7 @@ export const paneResetKeys: Readonly<Record<ResetPane, readonly ResetKey[]>> = {
   // the models setting is reset as a whole, below
   models: [],
   'auto-review': ['autoDays', 'autoFrom', 'autoTo', 'autoInterval', 'autoOthers', 'autoOwn', 'autoDependabot', 'autoPostOthers', 'autoPostDependabot', 'autoDailyLimit'],
+  'fix-router': ['routerConflict', 'routerSelfReview', 'routerChangesRequested', 'routerCi', 'routerMarkReady', 'routerMaxRounds', 'routerMaxRunning', 'routerTimeoutMinutes'],
   notifications: ['notifyEnabled', 'notifyKinds', 'notifyToasts'],
 }
 

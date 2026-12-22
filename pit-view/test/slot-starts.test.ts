@@ -720,7 +720,7 @@ test('a tandem start that waits in the review queue runs its picked secondary re
 })
 
 // the Claude-only rule is lifted for the conductor of a review in tandem alone (section 8 of DESIGN.md, Launching runs, Tandem): a Codex or a Hermes first reviewer is accepted when Settings saves the pair, is what the tandem start's confirmation offers, and is what the conductor's plan launches, while a Fix session stays Claude only
-test('a Codex primary and a Hermes primary are each accepted for a review in tandem at the save, in the confirmation, and at the launch, and a Fix session is still Claude only', async () => {
+test('a Codex primary and a Hermes primary are each accepted for a review in tandem at the save, in the confirmation, and at the launch, and a Fix session is still refused on Hermes', async () => {
   const h = await setup({ agent: { runner: 'claude', claudeModel: 'haiku' } }, { hermesKey: true })
   try {
     for (const [primary, runner] of [['gpt-6.1-terra', 'codex'], ['kimi-code', 'hermes']] as const) {
@@ -750,12 +750,10 @@ test('a Codex primary and a Hermes primary are each accepted for a review in tan
       child.exit(0)
       await waitFor(() => h.server.cache.getRun(Number(answer.body.id))?.status !== 'running')
     }
-    // a Fix session is not lifted: Codex and Hermes are refused for it
-    for (const runner of ['codex', 'hermes']) {
-      const fix = await start(h, 104, { kind: 'fix', runner })
-      assert.equal(fix.status, 400, runner)
-      assert.match(String(fix.body.error), /Fix session runs with Claude only/, runner)
-    }
+    // a Fix session is not lifted for Hermes, which has no session the context rule could continue
+    const fix = await start(h, 104, { kind: 'fix', runner: 'hermes' })
+    assert.equal(fix.status, 400)
+    assert.match(String(fix.body.error), /Fix session runs on Claude or Codex/)
   } finally {
     await h.cleanup()
   }

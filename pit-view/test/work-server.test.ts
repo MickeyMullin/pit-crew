@@ -58,7 +58,8 @@ test('the poll cycle reads the project: a PR whose title carries a task\'s ticke
     const retry = list.items.find((item) => item.id === ids.retry)
     assert.equal(retry?.ticketKey, 'ORB-251')
     assert.deepEqual(retry?.prs.map((pr) => [pr.number, pr.state, pr.origin]), [[101, 'open', 'auto']])
-    assert.equal(retry?.stage, 'waitingOnReview')
+    // its PR has a standing change request, which the fix router sees and would work on, so it is not waiting on a reviewer
+    assert.equal(retry?.stage, 'building')
     // a draft PR's item is Building
     const fuzzy = list.items.find((item) => item.id === ids.fuzzy)
     assert.deepEqual(fuzzy?.prs.map((pr) => [pr.number, pr.state]), [[103, 'draft']])
@@ -70,7 +71,7 @@ test('the poll cycle reads the project: a PR whose title carries a task\'s ticke
     assert.equal(list.unlinked.find((pr) => pr.number === 109)?.reason, null)
     assert.equal(list.items.find((item) => item.id === ids.blocked)?.stage, 'blocked')
     // filters
-    assert.deepEqual(body<WorkList>(await ask(server.port, 'GET', '/api/work?stage=building')).items.map((item) => item.id), [ids.fuzzy])
+    assert.deepEqual(body<WorkList>(await ask(server.port, 'GET', '/api/work?stage=building')).items.map((item) => item.id), [ids.retry, ids.fuzzy])
     assert.deepEqual(body<WorkList>(await ask(server.port, 'GET', '/api/work?ticket=orb-251')).items.map((item) => item.id), [ids.retry])
     assert.deepEqual(body<WorkList>(await ask(server.port, 'GET', '/api/work?q=session%20keys')).items.map((item) => item.id), [ids.keysA, ids.keysB])
     assert.equal((await ask(server.port, 'GET', '/api/work?stage=nonsense')).status, 400)

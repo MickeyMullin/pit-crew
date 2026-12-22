@@ -73,6 +73,50 @@ export const migrationList: readonly Migration[] = [
       'CREATE INDEX research_runs_repo ON research_runs (repo, id)',
     ].join('; '),
   },
+  // version 11 (the context rule, section 14 of DESIGN.md): each start of a Fix session, Update branch, or Resolve conflicts, with the context it ran in and why no better one was used, and the ones that wait for a busy session, of which a PR holds at most one
+  {
+    from: 10,
+    to: 11,
+    sql: [
+      'CREATE TABLE deliveries (id INTEGER PRIMARY KEY, repo TEXT NOT NULL, pr_number INTEGER NOT NULL, command TEXT NOT NULL, args TEXT, label TEXT, request TEXT, fresh INTEGER, head_sha TEXT, base TEXT, viewer TEXT, actor TEXT, state TEXT NOT NULL, waited_at TEXT, mode TEXT, session_key TEXT, parent_key TEXT, fork_key TEXT, handoff_id INTEGER, cwd TEXT, cwd_why TEXT, passed TEXT, words TEXT, base_cost_usd REAL, run_id INTEGER, note TEXT, created_at TEXT, updated_at TEXT)',
+      'CREATE UNIQUE INDEX deliveries_run ON deliveries (run_id)',
+      'CREATE INDEX deliveries_pr ON deliveries (repo, pr_number, id)',
+      'CREATE UNIQUE INDEX deliveries_pending ON deliveries (repo, pr_number) WHERE state IN (\'starting\', \'waiting\')',
+    ].join('; '),
+  },
+  // version 12 (the fix router, section 15 of DESIGN.md): what an attention record needs besides version 1's columns (why it stands where it does, what was seen, the question a session asked and the run that asked it, how many of its runs failed, the delivery it waits on, why the router ended its run, when it was routed, and when its condition was last seen gone), each PR's count of automatic rounds and the head last marked ready, and the router log
+  {
+    from: 11,
+    to: 12,
+    sql: [
+      'ALTER TABLE attention ADD COLUMN reason TEXT',
+      'ALTER TABLE attention ADD COLUMN seen TEXT',
+      'ALTER TABLE attention ADD COLUMN question TEXT',
+      'ALTER TABLE attention ADD COLUMN asked_run INTEGER',
+      'ALTER TABLE attention ADD COLUMN failures INTEGER',
+      'ALTER TABLE attention ADD COLUMN delivery_id INTEGER',
+      'ALTER TABLE attention ADD COLUMN stop_why TEXT',
+      'ALTER TABLE attention ADD COLUMN routed_at TEXT',
+      'ALTER TABLE attention ADD COLUMN cleared_at TEXT',
+      'CREATE INDEX attention_state ON attention (repo, state)',
+      'CREATE TABLE router_prs (repo TEXT NOT NULL, pr_number INTEGER NOT NULL, rounds INTEGER NOT NULL DEFAULT 0, ready_head TEXT, ready_tries INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (repo, pr_number))',
+      'CREATE TABLE router_log (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, number INTEGER NOT NULL, title TEXT, kind TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT, note TEXT, head TEXT, mode TEXT, run_id INTEGER, round INTEGER, at TEXT NOT NULL, last_at TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1)',
+      'CREATE INDEX router_log_lane ON router_log (repo, number, kind, id)',
+      'CREATE INDEX router_log_time ON router_log (repo, last_at)',
+    ].join('; '),
+  },
+  // version 13: which provider each follow-up ran on, the run whose work it took over from the other provider, and the answer it carried, and what the PR was when a run that is no delivery started (section 14 of DESIGN.md, A provider that cannot go on). A run's work is taken over once, which the unique index holds
+  {
+    from: 12,
+    to: 13,
+    sql: [
+      'ALTER TABLE deliveries ADD COLUMN runner TEXT',
+      'ALTER TABLE deliveries ADD COLUMN retry_of INTEGER',
+      'ALTER TABLE deliveries ADD COLUMN answer TEXT',
+      'CREATE UNIQUE INDEX deliveries_retry ON deliveries (retry_of)',
+      'CREATE TABLE run_starts (run_id INTEGER PRIMARY KEY, repo TEXT NOT NULL, pr_number INTEGER NOT NULL, head_sha TEXT NOT NULL, base TEXT NOT NULL, viewer TEXT NOT NULL, created_at TEXT NOT NULL)',
+    ].join('; '),
+  },
 ]
 
 export const schemaVersion = 1 + migrationList.length

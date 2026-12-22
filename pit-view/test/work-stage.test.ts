@@ -57,14 +57,14 @@ test('Agents working: a linked session wrote in the last 3 minutes, or a Pit Vie
 test('Waiting on review: an open, non-draft PR with no open attention', () => {
   assert.equal(stageOf(with_({ prs: [pr('open')], links: 1 })), 'waitingOnReview')
   assert.equal(stageOf(with_({ prs: [pr('open')], attention: [{ state: 'fixed' }, { state: 'gone' }, { state: 'skipped' }], links: 1 })), 'waitingOnReview')
-  // open attention holds it back; with nothing else, a ready task with a link is Planned
-  assert.equal(stageOf(with_({ prs: [pr('open')], attention: [{ state: 'open' }], links: 1 })), 'planned')
-  assert.equal(stageOf(with_({ prs: [pr('open')], attention: [{ state: 'routed' }], links: 1 })), 'planned')
+  // open attention holds it back: its work goes on, so it is Building
+  assert.equal(stageOf(with_({ prs: [pr('open')], attention: [{ state: 'open' }], links: 1 })), 'building')
+  assert.equal(stageOf(with_({ prs: [pr('open')], attention: [{ state: 'routed' }], links: 1 })), 'building')
   // it comes before Building
   assert.equal(stageOf(with_({ prs: [pr('open'), pr('draft')], links: 2 })), 'waitingOnReview')
 })
 
-test('Building: a draft PR, or a linked branch or session with no PR yet', () => {
+test('Building: a draft PR, an open PR with something the fix router sees to fix, or a linked branch or session with no PR yet', () => {
   assert.equal(stageOf(with_({ prs: [pr('draft')], links: 1 })), 'building')
   assert.equal(stageOf(with_({ branches: 1, links: 1 })), 'building')
   assert.equal(stageOf(with_({ sessions: [{ lastAt: null, question: false }], links: 1 })), 'building')

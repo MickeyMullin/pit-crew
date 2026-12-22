@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import type { Config } from '../src/config.ts'
 import type { OpenRow } from '../src/derive.ts'
 import type { RawOpenPr } from '../src/github.ts'
-import { claudeOnly, doneText, fixCiMismatch, gitConfigEnv, judge, parseResult } from '../src/launcher.ts'
+import { pushesToPr, doneText, fixCiMismatch, gitConfigEnv, judge, parseResult } from '../src/launcher.ts'
 import type { FixCiResult, RunResultJson } from '../src/launcher.ts'
 import type { Run } from '../src/cache.ts'
 import { isReportName } from '../src/reports.ts'
@@ -254,7 +254,7 @@ test('a fix-ci run settles as a fix does: done needs its report on disk, a stop 
 })
 
 test('fix-ci runs on Claude alone, keeps the repository\'s git hooks as a Fix session does, and names its steps its own way', () => {
-  assert.equal(claudeOnly('fix-ci', ['101']), true)
+  assert.equal(pushesToPr('fix-ci'), true)
   assert.equal(gitConfigEnv('fix-ci').GIT_CONFIG_COUNT, '2')
   assert.equal(gitConfigEnv('fix-ci').GIT_CONFIG_KEY_2, undefined)
   assert.deepEqual(['resolveBase', 'review', 'consolidate', 'writeReport', 'post'].map((step) => stepTitle('fix-ci', step)), ['Resolve', 'Read checks', 'Fix and check', 'Write report', 'Push'])
@@ -327,7 +327,7 @@ const rowIn = (view: View, number: number): OpenRow | undefined =>
 
 const offerText = 'Pushes new commits to fix/webhook-retry on GitHub. It re-runs no check and posts nothing, reports flaky or infrastructure failures and tooling fixes without making them, and stops to ask when a failure needs judgment.'
 
-test('Fix CI is offered on the viewer\'s own PR that shows the CI failing chip, Claude only, and refused everywhere else before anything runs', async () => {
+test('Fix CI is offered on the viewer\'s own PR that shows the CI failing chip, on Claude or Codex, and refused everywhere else before anything runs', async () => {
   const h = await setup({ agent: { runner: 'codex', claudeModel: 'sonnet' } })
   try {
     assert.equal((await send(`${h.base}/api/refresh`, {})).status, 200)
@@ -336,7 +336,7 @@ test('Fix CI is offered on the viewer\'s own PR that shows the CI failing chip, 
     const row = rowIn(view, 101)
     assert.ok(row?.issues.some((issue) => issue.kind === 'ciFailing'), 'the row shows the CI failing chip')
     assert.deepEqual(row?.agent?.starts.find((start) => start.kind === 'fixCi'), {
-      kind: 'fixCi', label: 'Fix CI', button: 'Fix CI', command: 'fix-ci', args: ['101'], runners: ['claude'],
+      kind: 'fixCi', label: 'Fix CI', button: 'Fix CI', command: 'fix-ci', args: ['101'], runners: ['claude', 'codex'],
       posts: { kind: 'push', text: offerText },
       repo: scenario.repo,
       viewer: 'vera-quill',
@@ -354,11 +354,12 @@ test('Fix CI is offered on the viewer\'s own PR that shows the CI failing chip, 
     assert.deepEqual([none.status, none.body.error], [422, 'Fix CI is not offered for #104: no check is failing on its current head'])
     const others = await send(url(109), { repo: scenario.repo, kind: 'fixCi' }, token)
     assert.deepEqual([others.status, others.body.error], [422, 'Fix CI is offered only on your own PRs, and #109 is not yours'])
-    const codex = await send(url(101), { repo: scenario.repo, kind: 'fixCi', runner: 'codex' }, token)
-    assert.deepEqual([codex.status, codex.body.error], [400, 'Fix CI runs with Claude only; send runner claude or leave it out'])
-    // the runner is refused before the offer is read: Codex on a PR that is not offered Fix CI is still the runner's 400, not the offer's 422
-    const codexElsewhere = await send(url(104), { repo: scenario.repo, kind: 'fixCi', runner: 'codex' }, token)
-    assert.deepEqual([codexElsewhere.status, codexElsewhere.body.error], [400, 'Fix CI runs with Claude only; send runner claude or leave it out'])
+    const refusal = 'Fix CI runs on Claude or Codex; send runner claude or codex, or leave it out'
+    const hermes = await send(url(101), { repo: scenario.repo, kind: 'fixCi', runner: 'hermes' }, token)
+    assert.deepEqual([hermes.status, hermes.body.error], [400, refusal])
+    // the runner is refused before the offer is read: Hermes on a PR that is not offered Fix CI is still the runner's 400, not the offer's 422
+    const elsewhere = await send(url(104), { repo: scenario.repo, kind: 'fixCi', runner: 'hermes' }, token)
+    assert.deepEqual([elsewhere.status, elsewhere.body.error], [400, refusal])
     assert.equal((await send(url(101), { repo: scenario.repo, kind: 'fixCi' })).status, 403)
     assert.equal(h.launch.children.length, 0)
   } finally {
@@ -378,15 +379,15 @@ test('the drawer confirms Fix CI with the push warning, the page\'s request star
     assert.ok(ask !== null)
     assert.equal(ask.heading, 'Push CI fixes to fix/webhook-retry?')
     assert.equal(ask.command, '/fix-ci 101')
-    assert.deepEqual(ask.runners.map((runner) => runner.name), ['claude'])
+    assert.deepEqual(ask.runners.map((runner) => runner.name), ['claude', 'codex'])
     assert.equal(ask.effect, offerText)
     assert.equal(ask.effectKind, 'push')
     assert.equal(ask.caution, 'It pushes new commits to fix/webhook-retry on GitHub under your account, and never force-pushes.')
     assert.equal(ask.sources, 'It reads the 1 check failing on head e37eacd and the log of its failed run, fixes only the failures this PR clearly causes, and reports flaky or infrastructure failures and tooling fixes without making them. It re-runs no check.')
     assert.deepEqual([ask.confirm, ask.busy], ['Start Fix CI', 'Starting Fix CI…'])
-    // the request the page sends names no runner, and the server starts fix-ci on Claude whatever the configured runner is
+    // the request names the runner the confirmation shows, whatever the configured one is
     const request = startRequest(101, 'fixCi', 'claude', scenario.repo, scenario.viewer, h.server.token)
-    assert.deepEqual(JSON.parse(request.init.body ?? '{}'), { kind: 'fixCi', repo: scenario.repo, viewer: scenario.viewer })
+    assert.deepEqual(JSON.parse(request.init.body ?? '{}'), { kind: 'fixCi', runner: 'claude', repo: scenario.repo, viewer: scenario.viewer })
     const response = await fetch(`${h.base}${request.url}`, request.init)
     const started = await response.json() as Record<string, unknown>
     assert.equal(response.status, 200)

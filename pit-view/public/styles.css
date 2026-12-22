@@ -722,6 +722,89 @@ button {
   color: var(--blue-fg);
 }
 
+/* the fix router's button, gray while it is off, its popover, which is the auto-review one, and its cards in the drawer's Next Action section */
+
+.router-button[data-router='off'] {
+  color: var(--muted);
+}
+
+.router-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.router-lines {
+  max-height: 220px;
+  overflow-y: auto;
+  padding-left: 0;
+  list-style: none;
+}
+
+.router-lines li + li {
+  margin-top: 6px;
+}
+
+.router-line-detail {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.router-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.router-card-title,
+.router-words p {
+  margin: 0;
+}
+
+.router-card-title {
+  font-size: 13px;
+}
+
+.router-words,
+.router-reply {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.router-reply .button {
+  align-self: flex-start;
+}
+
+.router-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.router-card .confirm-error:empty {
+  display: none;
+}
+
+/* phone width: the popover is as wide as the page, wherever its button lands when the header wraps */
+@media (max-width: 720px) {
+  #router-popover {
+    position: fixed;
+    top: calc(var(--header-height, 56px) + 6px);
+    right: 16px;
+    left: 16px;
+    width: auto;
+  }
+}
+
 /* the notifications area: the header's bell with its count, the panel under it, and the toasts, which stack at the top right below the header, over anything there, and to the left of the panel while it is open */
 
 .notifications {

@@ -70,6 +70,8 @@ export type SessionScannerOptions = {
   config: () => { repo: string, cloneDir?: string | undefined }
   runs: () => readonly RunRef[]
   prs: () => PrRefs
+  // the parent of each session Pit View forked, by the fork's key (src/deliverystore.ts); none when left out
+  parents?: () => ReadonlyMap<string, string>
   clock: Clock
   log: (line: string) => void
   io?: ScanIo
@@ -477,6 +479,7 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     const places = await placesOf(io, home, cloneDir, repo)
     // Pit View's own runs of this repository, by provider and session id; a session several runs resumed belongs to the latest of them, and is linked to all of their PRs
     const runsBySession = new Map<string, RunRef[]>()
+    const parents = options.parents?.() ?? new Map<string, string>()
     for (const run of options.runs()) {
       if (run.repo !== repo || run.sessionId === null || run.sessionId === '') continue
       const key = `${run.runner}:${run.sessionId}`
@@ -512,7 +515,7 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     const stamp = (record: SessionRecord): SessionRecord => {
       const runs = runsBySession.get(record.key)
       if (runs === undefined) return record
-      return { ...record, origin: 'pitview', runId: Math.max(...runs.map((run) => run.id)) }
+      return { ...record, origin: 'pitview', runId: Math.max(...runs.map((run) => run.id)), parentKey: parents.get(record.key) ?? record.parentKey }
     }
 
     // ---- Claude: ~/.claude/projects/<cwd-slug>/<uuid>.jsonl
@@ -756,7 +759,7 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
       const stamped = stamp(record)
       const runs = runsBySession.get(record.key) ?? []
       const linked = linkPrs(stamped, sorted(runs.map((run) => run.number)), refs, worktreeAt(places, record.cwd))
-      if (stamped.origin === record.origin && stamped.runId === record.runId && linked.prVia === record.prVia && sameList(linked.prNumbers, record.prNumbers)) continue
+      if (stamped.origin === record.origin && stamped.runId === record.runId && stamped.parentKey === record.parentKey && linked.prVia === record.prVia && sameList(linked.prNumbers, record.prNumbers)) continue
       write({ ...stamped, ...linked })
     }
     stats.kept = touched.size

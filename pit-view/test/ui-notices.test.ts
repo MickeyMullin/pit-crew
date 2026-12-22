@@ -825,7 +825,7 @@ test('app.ts hands the stream\'s notifications over, reads the list with every v
   assert.match(app, /const loadView = async \(\): Promise<void> => \{\n  void notices\.load\(\)\n/)
   assert.match(app, /if \(patch\.repo !== undefined\) void notices\.load\(\)/)
   assert.ok(app.includes('notices.update()'))
-  assert.ok(app.includes('open: openNotice({ drawer, sweepDrawer, logPanel, seedRuns }),'))
+  assert.ok(app.includes('open: openNotice({ drawer, sweepDrawer, logPanel: logs, seedRuns }),'))
   assert.ok(app.includes('holds: (number) => feed.view !== null && (findOpenRow(feed.view, number) !== undefined || findClosedRow(feed.view, number, page.custom()) !== undefined),'))
   assert.ok(app.includes("window.addEventListener('storage', (event) => notices.storageChanged(event.key))"))
   assert.ok(app.includes('storage: () => window.localStorage,'))

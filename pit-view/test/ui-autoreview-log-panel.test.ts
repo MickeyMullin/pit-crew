@@ -348,8 +348,8 @@ test('the page holds the log as a hidden, labeled panel beside the drawers, and 
   assert.ok(app.includes('logPanel.update()'))
   // the opener returns focus to the same button, whichever drawer it opens
   const opener = readFileSync(new URL('../public/autoreviewlogopen.ts', import.meta.url), 'utf8')
-  assert.ok(opener.includes("sweepDrawer.open({ key: 'auto-review-button' }, { sweepId: link.id, back: { anchor: link.anchor, go: () => backToLog(link.entryId) } })"))
-  assert.ok(opener.includes("drawer.open(link.number, { key: 'auto-review-button', number: link.number }, undefined, { runId: link.id, title: link.title, back: { anchor: link.anchor, go: () => backToLog(link.entryId) } })"))
+  assert.ok(opener.includes("sweepDrawer.open({ key: opener }, { sweepId: link.id, back: { anchor: link.anchor, go: () => backToLog(link.entryId) } })"))
+  assert.ok(opener.includes("drawer.open(link.number, { key: opener, number: link.number }, undefined, { runId: link.id, title: link.title, back: { anchor: link.anchor, go: () => backToLog(link.entryId) } })"))
 })
 
 // the documents and the stylesheet say what the code does, so neither can drift from it unnoticed
