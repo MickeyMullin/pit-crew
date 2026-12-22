@@ -7,6 +7,7 @@
 // Opened from a line of the auto-review log it shows the run that line names, or a note in the card's place while that run is loading, could not be read, or is no longer listed, and a back button to the line left of its heading (DESIGN.md section 8, Drawer; the sweep drawer's is the same button, drawerback.ts)
 import type { ClosedRow, LastReadings, OpenRow } from '../src/derive.ts'
 import type { ReportListing } from '../src/reports.ts'
+import type { RouterView } from '../src/router.ts'
 import { actionBound, actionDoneText, actionOffers, actionRefusalText, actionRequest, closeAsk, p3Ask } from './actionsview.ts'
 import type { ActionConfirmModel, ActionKind, P3Model, PersonChoice } from './actionsview.ts'
 import { clearMarkRequest, postAllowOf, postRequest, refusalText, rereadRequest, retryRequest, startRequest, stopRequest } from './agent.ts'
@@ -30,6 +31,7 @@ import { handoffRows, writeAnswerText, writeHandoffRequest, writeModel } from '.
 import type { HandoffList } from './handoffview.ts'
 import type { ReportPanel } from './reportpanel.ts'
 import { createP3Dialog } from './promptdialog.ts'
+import { createRouterCards } from './routercards.ts'
 import { getJson, sendRun } from './runapi.ts'
 import { safeHref } from './safeurl.ts'
 import { owningLine, sessionsOfPrRoute } from './sessionline.ts'
@@ -57,6 +59,8 @@ export type DrawerOptions = {
   sweepLink: (number: number) => SweepLink | null
   // opens the sweep drawer on that sweep, at this PR's card; this drawer closes
   openSweep: (link: SweepLink) => void
+  // the fix router as the page shows it, whose records for this PR are cards in Next Action; without it there are none
+  router?: () => RouterView | null
 }
 
 export type Drawer = {
@@ -1049,14 +1053,18 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     return button
   }
 
-  const nextPart = (model: DrawerModel, n: number): Keyed | null => model.next.length === 0 ? null : {
+  // what the fix router sees on this PR comes first: a card for each, which starts its fix or takes the answer to its question (routercards.ts)
+  const routerCards = createRouterCards({ token: options.token, router: () => options.router?.() ?? null, say: options.say, changed: () => render() })
+
+  const nextPart = (model: DrawerModel, n: number): Keyed | null => model.next.length === 0 && routerCards.parts(n).length === 0 ? null : {
     key: 'next',
     create: () => h('section', { class: 'drawer-section', 'aria-labelledby': 'drawer-next' }),
     update: (element) => {
       const parts: (Part | Keyed)[] = [
         { key: 'next-heading', sig: 'Next Action', build: () => h('h3', { id: 'drawer-next', class: 'drawer-section-title' }, 'Next Action') },
       ]
-      if (model.nextQuestion !== null) {
+      parts.push(...routerCards.parts(n))
+      if (model.nextQuestion !== null && !routerCards.questions(n).includes(model.nextQuestion)) {
         const question = model.nextQuestion
         parts.push({
           key: 'next-question',
@@ -1064,7 +1072,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           update: (node) => setText(node, question),
         })
       }
-      parts.push({
+      if (model.next.length > 0) parts.push({
         key: 'next-buttons',
         sig: JSON.stringify(model.next),
         build: () => h('div', { class: 'drawer-starts' }, model.next.map((action, index) => h('div', { class: 'drawer-start' }, nextButton(action, index === 0, n)))),

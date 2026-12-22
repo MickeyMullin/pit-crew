@@ -84,6 +84,26 @@ export const migrationList: readonly Migration[] = [
       'CREATE UNIQUE INDEX deliveries_pending ON deliveries (repo, pr_number) WHERE state IN (\'starting\', \'waiting\')',
     ].join('; '),
   },
+  // version 12 (the fix router, section 15 of DESIGN.md): what an attention record needs besides version 1's columns (why it stands where it does, what was seen, the question a session asked, how many of its runs failed, the delivery it waits on, why the router ended its run, when it was routed, and when its condition was last seen gone), each PR's count of automatic rounds and the head last marked ready, and the router log
+  {
+    from: 11,
+    to: 12,
+    sql: [
+      'ALTER TABLE attention ADD COLUMN reason TEXT',
+      'ALTER TABLE attention ADD COLUMN seen TEXT',
+      'ALTER TABLE attention ADD COLUMN question TEXT',
+      'ALTER TABLE attention ADD COLUMN failures INTEGER',
+      'ALTER TABLE attention ADD COLUMN delivery_id INTEGER',
+      'ALTER TABLE attention ADD COLUMN stop_why TEXT',
+      'ALTER TABLE attention ADD COLUMN routed_at TEXT',
+      'ALTER TABLE attention ADD COLUMN cleared_at TEXT',
+      'CREATE INDEX attention_state ON attention (repo, state)',
+      'CREATE TABLE router_prs (repo TEXT NOT NULL, pr_number INTEGER NOT NULL, rounds INTEGER NOT NULL DEFAULT 0, ready_head TEXT, ready_tries INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (repo, pr_number))',
+      'CREATE TABLE router_log (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, number INTEGER NOT NULL, title TEXT, kind TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT, note TEXT, head TEXT, mode TEXT, run_id INTEGER, round INTEGER, at TEXT NOT NULL, last_at TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1)',
+      'CREATE INDEX router_log_lane ON router_log (repo, number, kind, id)',
+      'CREATE INDEX router_log_time ON router_log (repo, last_at)',
+    ].join('; '),
+  },
 ]
 
 export const schemaVersion = 1 + migrationList.length

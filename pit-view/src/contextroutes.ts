@@ -80,6 +80,8 @@ export type ContextRouteDeps = {
   repo: () => string
   // starts what the body asks for behind the same checks as the drawer's own start of it, and answers the request
   start: (res: ServerResponse, body: DeliverBody) => Promise<void>
+  // a wait has been ended
+  stopped?: () => void
   readJson: (req: IncomingMessage) => Promise<unknown>
   json: (res: ServerResponse, status: number, body: unknown) => void
 }
@@ -124,6 +126,7 @@ export const contextHandlers = (deps: ContextRouteDeps): Record<ContextRouteId, 
     deliverStop: guarded((_req, res, _url, match) => {
       const number = positive(match[1] ?? '')
       if (deps.deliverer()?.cancel(deps.repo(), number) !== true) throw new DeliverError(404, `nothing waits to start on #${number}`)
+      deps.stopped?.()
       json(res, 200, { number, stopped: true })
     }),
   }

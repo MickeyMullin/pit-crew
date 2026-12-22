@@ -65,7 +65,8 @@ export const stageOf = (input: StageInput): Stage => {
   if (input.sessions.some((session) => session.lastAt !== null && input.now - Date.parse(session.lastAt) <= agentWindowMs)
     || input.runs.some((run) => run.status === 'running' || run.status === 'queued')) return 'agentsWorking'
   if (prs.some((pr) => pr.state === 'open') && !input.attention.some((record) => openAttention.includes(record.state))) return 'waitingOnReview'
-  if (prs.some((pr) => pr.state === 'draft') || (prs.length === 0 && (input.branches > 0 || input.sessions.length > 0))) return 'building'
+  // past the rule above, an open PR has attention the router is to fix, or is fixing: its work goes on
+  if (prs.some((pr) => pr.state === 'draft' || pr.state === 'open') || (prs.length === 0 && (input.branches > 0 || input.sessions.length > 0))) return 'building'
   if (input.blockers > 0) return 'blocked'
   if (input.ready && input.links === 0) return 'ready'
   return 'planned'

@@ -20,7 +20,7 @@ import { loadInstance, loginAgentText, showInstance, showSignOut, showVersion } 
 import {
   atPaneDefaults, autoCapError, avatarChoices, changeKind, configChannel, configPathText, dayNames, densityChoices, errorId, fieldId, inertPostKinds, inertPostNote, instructionsLine, intervalLegacyNote, intervalOptions, isDirty,
   kindChoices, needsRefresh, nowLine, nowUnsavedNote, postingAsLine, resetPane, scheduleSummary,
-  newPerson, newTicket, notifyChoices, openSuggestions, previewPerson, refreshChoices, sampleTextsFrom, serverError, sourceChoices, ticketSample, timeFormatChoices, homePageChoices,
+  newPerson, newTicket, notifyChoices, openSuggestions, previewPerson, refreshChoices, sampleTextsFrom, serverError, sourceChoices, ticketSample, timeFormatChoices, homePageChoices, routerPolicyChoices, routerPolicyFields, routerSwitchChoices,
   postAskIsStale, postSwitchesToTurnOff, postViewerNeededText, postingAsk, postingLoginOf, postingNeedsViewer, resumeLimitText, reviewerTimeoutText, conductorWakeText, toConfig, todayChoices, toForm, validateForm, wantsPostConfirm, weekdayChoices, workStatusText,
 } from './settings-form.ts'
 import type { AvatarMode, Choice, FieldError, FieldKey, Form, PersonForm, PostConfirmed, PostKind, ResetPane, SampleText, Suggestion, TicketForm, TicketKind } from './settings-form.ts'
@@ -501,7 +501,7 @@ const removeTicket = (id: string): void => {
 
 // the fixed fields
 
-const staticText = ['repo', 'viewer', 'idleMinutes', 'bots', 'reportsDir', 'actionsWorkflows', 'maxConcurrentReviews', 'extraReviewInstructions', 'cloneDir', 'autoFrom', 'autoTo', 'autoConcurrency', 'autoDailyLimit', 'workDispatchUrl', 'workProject', 'workClient'] as const
+const staticText = ['repo', 'viewer', 'idleMinutes', 'bots', 'reportsDir', 'actionsWorkflows', 'maxConcurrentReviews', 'extraReviewInstructions', 'cloneDir', 'autoFrom', 'autoTo', 'autoConcurrency', 'autoDailyLimit', 'workDispatchUrl', 'workProject', 'workClient', 'routerMaxRounds', 'routerMaxRunning', 'routerTimeoutMinutes'] as const
 
 // the auto-review switches that need no question, by form key
 const autoSwitches = ['autoEnabled', 'autoOthers', 'autoOwn', 'autoDependabot'] as const
@@ -522,6 +522,9 @@ const fillStatic = (): void => {
   options(byId<HTMLSelectElement>(fieldId('density')), densityChoices, form.density)
   options(byId<HTMLSelectElement>(fieldId('timeFormat')), timeFormatChoices, form.timeFormat)
   options(byId<HTMLSelectElement>(fieldId('homePage')), homePageChoices, form.homePage)
+  options(byId<HTMLSelectElement>(fieldId('routerEnabled')), routerSwitchChoices, form.routerEnabled)
+  for (const key of Object.values(routerPolicyFields)) options(byId<HTMLSelectElement>(fieldId(key)), routerPolicyChoices, form[key])
+  byId<HTMLInputElement>(fieldId('routerMarkReady')).checked = form.routerMarkReady
   byId<HTMLInputElement>(fieldId('showAgentColumn')).checked = form.showAgentColumn
   byId<HTMLInputElement>(fieldId('selfReviewOverCap')).checked = form.selfReviewOverCap
   byId<HTMLInputElement>(fieldId('notifyEnabled')).checked = form.notifyEnabled
@@ -730,6 +733,26 @@ const bindStatic = (): void => {
     page.form.homePage = home.value === 'board' ? 'board' : 'prs'
     changed()
   })
+  const router = byId<HTMLSelectElement>(fieldId('routerEnabled'))
+  router.addEventListener('change', () => {
+    if (page === null) return
+    page.form.routerEnabled = routerSwitchChoices.find((choice) => choice.value === router.value)?.value ?? 'unset'
+    changed()
+  })
+  for (const key of Object.values(routerPolicyFields)) {
+    const policy = byId<HTMLSelectElement>(fieldId(key))
+    policy.addEventListener('change', () => {
+      if (page === null) return
+      page.form[key] = routerPolicyChoices.find((choice) => choice.value === policy.value)?.value ?? 'auto'
+      changed()
+    })
+  }
+  const ready = byId<HTMLInputElement>(fieldId('routerMarkReady'))
+  ready.addEventListener('change', () => {
+    if (page === null) return
+    page.form.routerMarkReady = ready.checked
+    changed()
+  })
   const notify = byId<HTMLInputElement>(fieldId('notifyEnabled'))
   notify.addEventListener('change', () => {
     if (page === null) return
@@ -776,6 +799,7 @@ const resetFocus: Readonly<Record<ResetPane, () => string>> = {
   reviews: () => fieldId('showAgentColumn'),
   models: () => fieldId('models.slots.review.0'),
   'auto-review': () => fieldId('autoDay.sun'),
+  'fix-router': () => fieldId('routerConflict'),
   notifications: () => fieldId('notifyEnabled'),
 }
 

@@ -196,6 +196,10 @@ test('the event stream registers the client, starts the active cycle and streams
     patches.forEach((patch, index) => assert.equal(patch.version, index + 1))
     assert.equal(patches[0]?.sync?.cycle?.trigger, 'active')
     assert.equal(patches[patches.length - 1]?.sync?.cycle?.state, 'finished')
+    // the fix router looks at what the cycle read, and its page part follows
+    patches.push(await stream.patch())
+    assert.deepEqual(patches[patches.length - 1]?.router?.items.map((item) => [item.number, item.kind, item.state]), [[101, 'changesRequested', 'open']])
+    assert.equal(patches[patches.length - 1]?.router?.enabled, false)
     assert.equal(h.server.clients.size(), 1)
 
     // the cache now answers with everything the patches carried
@@ -315,6 +319,8 @@ test('an idle page counts as paused: no active cycle, no interval, and its first
     assert.deepEqual((await send(`${h.base}/api/clients/tab-1`, 'POST', { visible: true, paused: false, idle: false })).body, { active: true, cycle: 1 })
     await stream.untilCycleEnds()
     await h.server.poller.idle()
+    // what the fix router saw in the cycle
+    assert.equal((await stream.patch()).router?.items.length, 1)
     assert.equal(h.time.pending(), 2, 'the keepalive and the interval timer')
 
     // going idle while visible clears the interval timer and nextCycleAt, as pausing does

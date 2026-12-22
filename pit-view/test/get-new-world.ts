@@ -130,6 +130,7 @@ export const setup = async (config: Partial<Config> = {}): Promise<Harness> => {
   })
   server.poller.refresh('manual')
   await server.poller.idle()
+  await server.router?.idle()
   return {
     server,
     time,

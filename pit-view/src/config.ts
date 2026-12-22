@@ -164,6 +164,27 @@ export type Config = {
   dispatchUrl?: string
   // the scheduled research run on register lines (section 16 of DESIGN.md, Research on register lines); absent means no run is started on a schedule
   research?: ResearchSettings
+  // the fix router (section 15 of DESIGN.md); each key left out, or the whole of it, means its default, which src/router.ts gives
+  router?: RouterConfig
+}
+
+// what the fix router does with each kind of thing that needs work on a PR: start its fix by itself, show it in Needs you with a Start button, or leave it alone
+export const routerPolicies = ['auto', 'ask', 'off'] as const
+export type RouterPolicy = typeof routerPolicies[number]
+// the kinds that have a fix to start, in the order one PR's are taken
+export const routedKinds = ['conflict', 'selfReview', 'changesRequested', 'ci'] as const
+export type RoutedKind = typeof routedKinds[number]
+export type RouterConfig = {
+  enabled?: boolean
+  policies?: Partial<Record<RoutedKind, RouterPolicy>>
+  // whether a draft whose self-review of its current head recommends approve is marked ready
+  markReady?: boolean
+  // automatic rounds one PR may take before it needs the owner
+  maxRounds?: number
+  // fixes the router keeps running at once
+  maxRunning?: number
+  // how long one routed fix may run
+  timeoutMinutes?: number
 }
 
 // maxSessionAgeDays: a session whose file was last written longer ago than this is neither resumed nor forked; absent means defaultMaxSessionAgeDays
@@ -333,7 +354,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'research', 'context',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'research', 'context', 'router',
 ] as const
 
 // the decision setting: an object of confidence, a number above 0 and at most 1, and shadow, true or false, either left out for its default
@@ -380,6 +401,27 @@ const toContext = (value: unknown): ContextSettings => {
   onlyKeys(value, ['maxSessionAgeDays'], 'config.context')
   if (value.maxSessionAgeDays === undefined) return {}
   return { maxSessionAgeDays: wholeIn(value.maxSessionAgeDays, sessionAgeRange, `config.context.maxSessionAgeDays must be a whole number of days from ${sessionAgeRange.min} to ${sessionAgeRange.max}`) }
+}
+
+// the fix router's numbers: rounds per PR, fixes at once, and minutes per fix
+export const routerRanges = { maxRounds: { min: 1, max: 20 }, maxRunning: { min: 1, max: 10 }, timeoutMinutes: { min: 5, max: 240 } } as const
+
+const toRouter = (value: unknown): RouterConfig => {
+  if (!isObject(value)) return fail('config.router must be an object such as { "enabled": true, "policies": { "ci": "ask" } }')
+  onlyKeys(value, ['enabled', 'policies', 'markReady', ...Object.keys(routerRanges)], 'config.router')
+  const router: RouterConfig = {}
+  if (value.enabled !== undefined) router.enabled = bool(value, 'enabled', 'config.router')
+  if (value.policies !== undefined) {
+    const { policies } = value
+    if (!isObject(policies)) return fail('config.router.policies must be an object')
+    onlyKeys(policies, routedKinds, 'config.router.policies')
+    router.policies = Object.fromEntries(routedKinds.filter((kind) => policies[kind] !== undefined).map((kind) => [kind, oneOf(policies, kind, routerPolicies, 'config.router.policies')]))
+  }
+  if (value.markReady !== undefined) router.markReady = bool(value, 'markReady', 'config.router')
+  for (const key of ['maxRounds', 'maxRunning', 'timeoutMinutes'] as const) {
+    if (value[key] !== undefined) router[key] = wholeIn(value[key], routerRanges[key], `config.router.${key} must be a whole number from ${routerRanges[key].min} to ${routerRanges[key].max}`)
+  }
+  return router
 }
 
 export const maxSessionAgeDaysOf = (config: Pick<Config, 'context'>): number => config.context?.maxSessionAgeDays ?? defaultMaxSessionAgeDays
@@ -659,6 +701,7 @@ export const validateConfig = (input: unknown): Config => {
   if (dispatchUrl !== undefined) config.dispatchUrl = dispatchUrl
   if (input.research !== undefined) config.research = toResearch(input.research)
   if (input.context !== undefined) config.context = toContext(input.context)
+  if (input.router !== undefined) config.router = toRouter(input.router)
   return config
 }
 

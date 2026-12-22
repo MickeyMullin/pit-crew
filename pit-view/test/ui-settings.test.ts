@@ -503,7 +503,7 @@ test('the General pane has a labeled time format select with a hint and an error
 
 test('the panes are General, People and tickets, Dashboard, Reviews, Models, Auto-review, Notifications, Keys and status, then Maintenance, in that order, each in the sidebar\'s list, and no old label survives anywhere on the page', async () => {
   const html = await settingsHtml()
-  const names = ['general', 'people', 'dashboard', 'reviews', 'models', 'auto-review', 'notifications', 'status', 'maintenance']
+  const names = ['general', 'people', 'dashboard', 'reviews', 'models', 'auto-review', 'fix-router', 'notifications', 'status', 'maintenance']
   const order = names.map((name) => html.indexOf(`<section id="pane-${name}"`))
   assert.ok(order.every((at, index) => at !== -1 && (index === 0 || at > (order[index - 1] as number))), order.join(','))
   assert.deepEqual(panes.map((pane) => pane.name), names)
@@ -1015,6 +1015,7 @@ test('Reset to defaults sets only its own pane\'s fields to the defaults and lea
     showAgentColumn: true, reportsDir: '~/reports', maxConcurrentReviews: 4, selfReviewOverCap: true, extraReviewInstructions: 'Skip generated files.',
     models: { registry: [], fallback: 'opus' },
     notifications: { enabled: true, kinds: [bannerKinds[0]], toasts: [] },
+    router: { enabled: true, policies: { conflict: 'ask', selfReview: 'off', changesRequested: 'ask', ci: 'off' }, markReady: false, maxRounds: 3, maxRunning: 4, timeoutMinutes: 45 },
   } as Config)
   away.viewer = 'vera-quill'
   const defaults = formOf({ ...sample(), ...configDefaults, autoReview: undefined, notifications: undefined, models: undefined } as Config)
@@ -1037,6 +1038,7 @@ test('Reset to defaults sets only its own pane\'s fields to the defaults and lea
   // the master switch, the repository, people, and tickets are in no reset, and the clone folder is not reset either
   const reset = (Object.keys(paneResetKeys) as (keyof typeof paneResetKeys)[]).reduce((form, pane) => resetPane(form, pane, () => 'id'), away)
   assert.equal(reset.autoEnabled, true)
+  assert.equal(reset.routerEnabled, 'on')
   assert.equal(reset.cloneDir, away.cloneDir)
   assert.equal(reset.repo, away.repo)
   assert.deepEqual(reset.people, away.people)

@@ -501,3 +501,44 @@ test('a start its checks refuse makes no delivery, no worktree, and no pack', as
   await assert.rejects(w.deliverer.deliver(w.fix()), LaunchError)
   assert.deepEqual([w.gitCalls.length, w.packs.length, w.store.list(repo, 101).length], [0, 0, 0])
 })
+
+// the owner's answer to a session's question (section 15 of DESIGN.md, Answers)
+const answered = (w: ContextWorld, sessionKey: string | null) => {
+  const plain = w.fix()
+  return w.fix({ request: { ...plain.request, answer: { question: 'Keep the old limit?', reply: 'No, use the new one.', sessionKey } } })
+}
+
+test('an answer goes back to the session that asked, ahead of a newer one, with the question and the reply before the command', async (t) => {
+  const w = await world(t)
+  const asked = await w.ranSession({}, { writtenAgo: 3 * 60 * minute })
+  // a session Pit View resumed later, which any other delivery takes
+  const newer = await w.ranSession({}, { writtenAgo: 20 * minute })
+  assert.notEqual(newer.run.sessionId, asked.run.sessionId)
+  const run = runOf(await w.deliverer.deliver(answered(w, asked.view.key)))
+  assert.equal(run.sessionId, asked.run.sessionId)
+  assert.equal(w.store.ofRun(run.id)!.mode, 'resume')
+  const message = messageTo(w)
+  for (const words of ['Keep the old limit?', 'No, use the new one.']) assert.ok(message.includes(words), words)
+  assert.ok(message.indexOf('No, use the new one.') < message.indexOf('/fix-pr 101'), 'the command comes last')
+})
+
+test('an answer whose session is gone still arrives: in a new session\'s words, beside its pack', async (t) => {
+  const w = await world(t)
+  runOf(await w.deliverer.deliver(answered(w, 'claude:gone')))
+  const words = onlyChild(w).request.args.at(-1)!
+  assert.match(words, /what Pit View assembled about PR #101/)
+  assert.match(words, /Keep the old limit\?[\s\S]*No, use the new one\./)
+})
+
+test('an answer to a busy session waits for it and arrives whole', async (t) => {
+  const w = await world(t)
+  const asked = await w.ranSession({}, { writtenAgo: 0 })
+  const delivered = await w.deliverer.deliver(answered(w, asked.view.key))
+  assert.ok('waiting' in delivered)
+  assert.equal(delivered.waiting.sessionKey, asked.view.key)
+  await w.touch(asked.run.sessionId!, 10 * minute)
+  w.time.advance(5 * minute)
+  await waitFor(() => w.launch.children.length === 1)
+  await waitFor(() => messageTo(w).includes('/fix-pr 101'))
+  assert.match(messageTo(w), /Keep the old limit\?[\s\S]*No, use the new one\./)
+})

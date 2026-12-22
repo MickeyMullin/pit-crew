@@ -89,6 +89,13 @@ import type { DeliverBody } from './contextroutes.ts'
 import { openDeliveryStore } from './deliverystore.ts'
 import type { DeliveryStore } from './deliverystore.ts'
 import { createWriter, sessionPresent } from './handoffwrite.ts'
+import { groupCpuTime } from './conductmain.ts'
+import { createRouter } from './router.ts'
+import type { Router } from './router.ts'
+import { runCpuTime, watchFix } from './routerjob.ts'
+import { routerHandlers } from './routerroutes.ts'
+import { openRouterStore } from './routerstore.ts'
+import type { RouterStore } from './routerstore.ts'
 import { decisionHandlers, decisionSettingsOf, openRouterKeyReader, storeDecider } from './decisionlog.ts'
 import { haikuCheck } from './decisioncheck.ts'
 import { openWorkStore } from './workstore.ts'
@@ -124,6 +131,8 @@ export type LaunchDeps = {
   sessionFiles?: (hermesProfile: () => string) => (runner: RunRunner, run: Pick<Run, 'id' | 'sessionId' | 'cwd'>) => Promise<SessionFile | null>
   // where a hermes run's launch keys are held across a restart (src/keyholder.ts); none outlives the server when left out, as in the tests' servers. The real one hands them to a holder process of their own
   keyHolder?: KeyHolder
+  // the CPU seconds of one process group, which a routed fix's watch reads (src/routerjob.ts); unknown when left out, as in the tests' servers
+  groupCpuTime?: (pgid: number) => Promise<number | null>
   pollMs?: number
   watchedPollMs?: number
   stopGraceMs?: number
@@ -176,6 +185,8 @@ export type ServerOptions = {
   removeRevocationMarker?: (path: string) => Promise<void>
   // false runs the scheduler without the auto-review log, so a test can show the log changes nothing it decides; on when absent
   autoReviewLog?: boolean
+  // whether the fix router (section 15 of DESIGN.md) runs while the config does not say: on for the app, off for every other instance, so two servers never route the same PR, and off when absent
+  routerOnByDefault?: boolean
   // what GET /api names as the version; package.json's when absent
   version?: string
   // the committed release log whose top entry the header's version label shows; main passes pit-view/release-log.json, and a server started without one shows no label
@@ -213,6 +224,8 @@ export type PitServer = {
   sweeps: SweepMemory
   // auto-review's clock and ticks, which run whether or not a page is open
   scheduler: Scheduler
+  // the fix router; null when the work store could not be opened
+  router: Router | null
   // the auto-review log, in the cache file; null only when a test turned it off
   autoLog: AutoReviewLog | null
   // the stored reports, in the cache file too (section 10 of DESIGN.md, Report storage)
@@ -582,6 +595,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // what each follow-up session started in and the ones that wait (section 14 of DESIGN.md, The context rule), on the same store
   let deliveries: DeliveryStore | null = null
   let deliverer: Deliverer | null = null
+  // the fix router (section 15 of DESIGN.md) and what it keeps, on the same store
+  let routerStore: RouterStore | null = null
+  let router: Router | null = null
   let usage: UsageMonitor | null = null
   let usageOff = ''
   try {
@@ -589,6 +605,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     intake = openIntake({ db: workStore.db, clock })
     handoffs = openHandoffStore({ db: workStore.db, stateDir: options.stateDir, home, clock, log })
     deliveries = openDeliveryStore({ db: workStore.db, clock })
+    routerStore = openRouterStore({ db: workStore.db, clock })
   } catch (error) {
     const reason = messageOf(error)
     workProblem = `the work store cannot be opened: ${reason}`
@@ -742,6 +759,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     cache,
     sweeps,
     autoReview: () => schedulerRef?.view() ?? null,
+    router: () => router?.view() ?? null,
     queueing: () => queueing?.() ?? { review: false, selfReview: false },
     hermes: () => hermesNow,
     runners: runnersHeld,
@@ -775,6 +793,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       void work?.refresh()
       // a delivery that waits for a busy session is looked at with every cycle too
       void deliverer?.retry().catch((error: unknown) => log(`deliveries: ${messageOf(error)}`))
+      // and the fix router looks at what the cycle read
+      routerStore?.prune(logDaysOf(effective()))
+      void router?.check()
     },
     // a refresh of a PR's line or of the page data has read the PRs from GitHub: the posts of unknown outcome it can see the answer to are settled (section 8 of DESIGN.md, Launching runs, Clearing the mark)
     afterRead: (repo, prs, readStartedMs) => settleMarks?.(repo, prs, readStartedMs),
@@ -887,6 +908,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     onChange: (run) => {
       poller.runChanged(run.repo, run.number)
       updates.change(run)
+      if (run.status === 'running') router?.runStarted(run)
       if (schedulerRef === null) recovered.set(`run-${run.id}`, { kind: 'run', session: run })
       else schedulerRef.sessionChanged('run', run)
     },
@@ -901,6 +923,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         if (postChecked !== null && effective().viewer !== '' && awaitsCheckedPost(run)) await postChecked(run.id)
       } finally {
         settling.delete(run.id)
+        void router?.runSettled(run)
       }
     },
     line,
@@ -1398,6 +1421,58 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     },
     log,
   })
+  // the fix router: it reads what is above, starts nothing but through the context rule, and takes up here the fixes a stopped server left running
+  if (routerStore !== null && deliveries !== null && deliverer !== null) {
+    const [delivering, started] = [deliverer, deliveries]
+    // until it is up no page can connect, so what it shows is nothing to send
+    let routerUp = false
+    router = createRouter({
+      store: routerStore,
+      deliveries: started,
+      config: effective,
+      onByDefault: options.routerOnByDefault === true,
+      clock,
+      prs: () => {
+        const view = cache.readView(effective().repo)
+        return view.lastSuccessAt === null ? null : { defaultBranch: view.defaultBranch, open: view.open.map((row) => ({ pr: row.pr, readAt: row.fetchedAt })) }
+      },
+      runsFor: (repo, number) => cache.runsFor(repo, number),
+      run: (id) => cache.getRun(id),
+      report: (repo, number) => {
+        const report = reports.latest(repo, number, ['self'])
+        return report === null ? null : { hash: report.bodyHash, reviewed: report.reviewedOid, findings: report.findings, body: report.body }
+      },
+      busy: (repo, number) => launcher.busy({ repo, number }),
+      deliver: (input) => delivering.deliver({ ...input, viewer: effective().viewer }),
+      startNewPr: ({ repo, number, head, base, branch, requests }) => launcher.start(resolveP3Request(repo, number, head, base, branch, requests)),
+      markReady: async (repo, number) => {
+        await actions.run(number, { action: 'markReady', repo })
+      },
+      refresh: async (repo, number) => (await poller.refreshPr(number, repo)).outcome !== 'failed',
+      watch: (run, settings) => watchFix({
+        launcher,
+        run: (id) => cache.getRun(id),
+        home,
+        clock,
+        timers,
+        cpuTime: options.launch.groupCpuTime === undefined ? async () => null : runCpuTime(options.launch.procs, options.launch.groupCpuTime),
+        decide: decider,
+        check: decisionCheck,
+        log,
+      }, run, settings),
+      changed: () => poller.routerChanged(!routerUp),
+      log,
+    })
+    await router.recover()
+    routerUp = true
+  }
+  // the header's switch, saved as Settings saves it
+  const setRouterEnabled = async (enabled: boolean): Promise<void> => {
+    stored = await saveConfig(options.configPath, { ...stored, router: { ...stored.router, enabled } })
+    log(`router: turned ${enabled ? 'on' : 'off'}`)
+    poller.routerChanged()
+    void router?.check()
+  }
   postChecked = (id) => actions.postChecked(id)
   settleMarks = (repo, prs, readStartedMs) => actions.settleMarks(repo, prs, readStartedMs)
 
@@ -1704,6 +1779,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     launcher.drain()
     scheduler.configChanged()
     research?.configChanged()
+    void router?.check()
     json(res, 200, saved)
   }
 
@@ -2070,7 +2146,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       readJson,
       json,
     }),
-    ...contextHandlers({ store: () => deliveries, deliverer: () => deliverer, noStore: noStoreWords, repo: () => effective().repo, start: startDelivery, readJson, json }),
+    ...contextHandlers({ store: () => deliveries, deliverer: () => deliverer, noStore: noStoreWords, repo: () => effective().repo, start: startDelivery, stopped: () => void router?.check(), readJson, json }),
+    ...routerHandlers({ router: () => router, log: () => ({ days: logDaysOf(effective()), entries: routerStore?.entries(effective().repo, logDaysOf(effective())) ?? [] }), setEnabled: setRouterEnabled, readJson, noBody, json }),
     ...decisionHandlers({ db: () => workStore?.db ?? null, settings: () => decisionSettingsOf(effective()), decider, check: decisionCheck, readKey, readJson, json }),
   }
   const extraHandlers = new Map((options.extraRoutes ?? []).map((route) => [route.entry.id, route.handle]))
@@ -2203,6 +2280,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     poller.stop()
     // no delivery starts again from here, and one being tried ends with the launcher's close
     const delivering = deliverer?.close()
+    // the router starts nothing more; a start it is making ends with the launcher's close
+    const routing = router?.close()
     // both engines stop at once; the cache stays open until the launches and settles they had in flight have written their last
     const engines = Promise.all([launcher.close(), sweepLauncher.close()])
     for (const stream of streams) stream.end()
@@ -2214,6 +2293,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     })
     await engines
     await delivering
+    await routing
     await work?.close()
     await jira?.close()
     await research?.close()
@@ -2226,7 +2306,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     workStore?.close()
   }
 
-  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, autoLog, reports, work, intake, handoffs, token, usage, jira, research, close }
+  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, router, autoLog, reports, work, intake, handoffs, token, usage, jira, research, close }
 }
 
 export type Runtime = { instance: string, port: number, configPath: string, cachePath: string, stateDir: string }
@@ -2283,8 +2363,14 @@ export const main = async (): Promise<void> => {
         runners: () => readRunnerAvailability(systemRunnerProbe(childEnv(process.env, home, 'review-pr'))),
         sessionFiles: (hermesProfile) => sessionFiles(home, hermesProfile),
         keyHolder: createKeyHolder({ stateDir: runtime.stateDir, log }),
+        groupCpuTime: groupCpuTime(async (_ps, args, env) => {
+          const listed = await commandRunner('ps')(args, { env: env as Record<string, string> })
+          if (listed.code !== 0) throw new Error('ps failed')
+          return listed.stdout
+        }),
       },
       deliver: systemDeliver(process.platform, systemExec),
+      routerOnByDefault: runtime.instance === '',
       dispatch: {
         fetch: (url, init) => fetch(url, init),
         socket: (url) => {

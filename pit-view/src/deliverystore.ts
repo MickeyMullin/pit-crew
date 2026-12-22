@@ -13,7 +13,10 @@ export type PassedOver = { mode: Exclude<ContextMode, 'fresh'>, sessionKey: stri
 // starting: its checks are running and no process exists. waiting: its session is busy. started: its run exists, and is named before its process is. ended: it never started a run, and note says why
 export type DeliveryState = 'starting' | 'waiting' | 'started' | 'ended'
 
-export type NewDelivery = { request: StartRequest & { number: number }, headSha: string | null, base: string | null, viewer: string, actor: string, fresh: boolean }
+// the owner's answer to a session that stopped to ask (section 15 of DESIGN.md): the question, the reply, and the session that asked, which the start goes back to before any other
+export type DeliveredAnswer = { question: string, reply: string, sessionKey: string | null }
+
+export type NewDelivery = { request: StartRequest & { number: number, answer?: DeliveredAnswer }, headSha: string | null, base: string | null, viewer: string, actor: string, fresh: boolean }
 
 export type StartedIn = {
   runId: number
@@ -41,7 +44,7 @@ export type Delivery = Omit<StartedIn, 'runId' | 'mode' | 'words'> & {
   args: string[]
   label: string
   // what is started, kept only while the delivery has not started
-  request: (StartRequest & { number: number }) | null
+  request: NewDelivery['request'] | null
   fresh: boolean
   headSha: string | null
   base: string | null
