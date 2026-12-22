@@ -51,7 +51,7 @@ export type Build = {
   note: string | null
   costUsd: number | null
   outbox: OutboxItem[]
-  // the review that follows a finished build: still to be started, then its run or why none was
+  // the review that follows a finished build: whether it is still to be started, its run once there is one, and why there is none, or none yet
   reviewWanted: boolean
   reviewRun: number | null
   reviewNote: string | null
@@ -131,9 +131,9 @@ export const openBuildStore = (db: DatabaseSync): BuildStore => {
 }
 
 // a build as the pages and the API show it: never its brief, its process, or what Dispatch has still to be told in full
-export type BuildView = Omit<Build, 'brief' | 'pid' | 'pidStartedAt' | 'outbox' | 'dispatchUrl' | 'reviewWanted'> & { untold: number }
+export type BuildView = Omit<Build, 'brief' | 'pid' | 'pidStartedAt' | 'outbox' | 'dispatchUrl'> & { untold: number }
 
-export const buildView = ({ brief: _brief, pid: _pid, pidStartedAt: _started, outbox, dispatchUrl: _url, reviewWanted: _wanted, ...shown }: Build): BuildView => ({ ...shown, untold: outbox.length })
+export const buildView = ({ brief: _brief, pid: _pid, pidStartedAt: _started, outbox, dispatchUrl: _url, ...shown }: Build): BuildView => ({ ...shown, untold: outbox.length })
 
 // what the stage, the reason, and the item's page need of the item's newest build
 export type BuildFact = Pick<Build, 'id' | 'runner' | 'model' | 'status' | 'question' | 'note' | 'branch' | 'pr' | 'startedAt'>

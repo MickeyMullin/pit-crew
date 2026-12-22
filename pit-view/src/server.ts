@@ -75,7 +75,7 @@ import type { Research } from './research.ts'
 import { researchHandlers } from './researchroutes.ts'
 import { createBuilds } from './builds.ts'
 import type { Builds } from './builds.ts'
-import { startBuildReview } from './buildreview.ts'
+import { owedReview, startBuildReview } from './buildreview.ts'
 import { buildHandlers } from './buildroutes.ts'
 import { buildCommand } from './build.ts'
 import { createTriage } from './triage.ts'
@@ -1569,12 +1569,18 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         const found = cache.readPr(repo, number)?.pr
         return found === undefined ? null : { branch: found.headRefName, head: found.headRefOid, url: found.url }
       },
-      review: async (repo, number) => {
+      review: async (repo, number, since) => {
         const config = effective()
         if (repo !== config.repo) throw new Error(`the repository is now ${config.repo}`)
-        const pr = cache.readView(repo).open.find((row) => row.number === number)?.pr
-        if (pr === undefined) throw new Error(`#${number} is not an open PR that Pit View has fetched`)
-        return startBuildReview(pr, { config, hermes: await readHermes(), available: await readRunners().catch(() => runnersNow) }, (request) => launcher.start(request))
+        return owedReview({
+          repo,
+          number,
+          since,
+          runs: () => cache.runsFor(repo, number),
+          open: () => cache.readView(repo).open.find((row) => row.number === number)?.pr ?? null,
+          refresh: () => poller.refreshPr(number, repo),
+          start: async (pr) => startBuildReview(pr, { config, hermes: await readHermes(), available: await readRunners().catch(() => runnersNow) }, (request) => launcher.start(request)),
+        })
       },
       cpuTime: cpu === undefined ? async () => null : runCpuTime(options.launch.procs, cpu),
       decide: decider,

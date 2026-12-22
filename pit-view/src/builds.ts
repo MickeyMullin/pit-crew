@@ -7,6 +7,7 @@ import { buildActor, buildAnswerMax, buildArgs, buildCommand, buildHandoffFile, 
 import type { BriefLine, BriefTicket, BuildAnswer, BuildEarlier, BuildPlace, BuildResult } from './build.ts'
 import { buildFact, buildView, openBuildStore } from './buildstore.ts'
 import type { Build, BuildFact, BuildStatus, BuildView, OutboxItem, Unanswered } from './buildstore.ts'
+import type { BuildReview } from './buildreview.ts'
 import { runStep } from './conductor.ts'
 import type { AttemptRecord, Child, ChildExit } from './conductor.ts'
 import { defaultBranchTemplate, expandHome, tildePath } from './config.ts'
@@ -76,8 +77,8 @@ export type BuildsDeps = {
   login: () => Promise<string>
   // one PR read again from GitHub; null when it could not be read
   pr: (repo: string, number: number) => Promise<BuildPr | null>
-  // starts the review that follows a finished build, answering its run
-  review: (repo: string, number: number) => Promise<number>
+  // starts the review that follows a build finished at this time, or finds the one its PR has had since; throws when it cannot start now
+  review: (repo: string, number: number, since: string) => Promise<BuildReview>
   cpuTime: (pid: number) => Promise<number | null>
   decide: () => Decider | undefined
   check: (asked: PointQuestion, state: string) => Promise<string | null>
@@ -303,18 +304,25 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
   // ---- the review that follows ----
 
   const reviewing = new Set<number>()
+  // the review is owed until one has started or the PR is closed. Whatever else stops it, GitHub out of reach, a run in the way, a provider signed out, may pass or be put right, so it is tried again with each cycle
   const startReview = async (id: number): Promise<void> => {
     const row = store.get(id)
     if (row === null || !row.reviewWanted || row.pr === null || reviewing.has(id) || closed) return
     reviewing.add(id)
     try {
-      const run = await deps.review(row.repo, row.pr)
-      store.update(id, { reviewWanted: false, reviewRun: run })
-      log(`builds: build ${id}: review run ${run} started on #${row.pr}`)
+      const review = await deps.review(row.repo, row.pr, row.finishedAt ?? row.startedAt)
+      if ('ended' in review) {
+        store.update(id, { reviewWanted: false, reviewNote: review.ended })
+        log(`builds: build ${id}: no review was started on #${row.pr}: ${review.ended}`)
+        return
+      }
+      store.update(id, { reviewWanted: false, reviewRun: review.run, reviewNote: null })
+      log(`builds: build ${id}: #${row.pr} is in review run ${review.run}`)
     } catch (error) {
-      if (closed) return
-      store.update(id, { reviewWanted: false, reviewNote: messageOf(error) })
-      log(`builds: build ${id}: no review was started on #${row.pr}: ${messageOf(error)}`)
+      const why = messageOf(error)
+      if (closed || why === row.reviewNote) return
+      store.update(id, { reviewNote: why })
+      log(`builds: build ${id}: no review could be started on #${row.pr} yet: ${why}; it is tried again`)
     } finally {
       reviewing.delete(id)
     }
@@ -678,7 +686,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
     return answer.stdout
   }
 
-  // the primary branch as origin names it, fetched now, and a new branch off it in a worktree of its own. A name the clone, origin, or the worktrees folder has already is tried again with -2, -3, and so on
+  // the primary branch as origin names it, fetched now, and a new branch in a worktree of its own, off the commit the build records as its base: another fetch may move the remote-tracking branch at any time. A name the clone, origin, or the worktrees folder has already is tried again with -2, -3, and so on
   const makeWorktree = async (clone: string, repo: string, name: string): Promise<Pick<Build, 'branch' | 'base' | 'baseSha' | 'worktree'>> => {
     const heads = await must(['-C', clone, 'ls-remote', '--symref', 'origin', 'HEAD', 'refs/heads/*'], 'origin cannot be read')
     const base = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(heads)?.[1]
@@ -698,7 +706,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       const branch = index === 1 ? name : `${name}-${index}`
       const path = join(folder, `${repo.split('/')[1]}-${branch.replaceAll('/', '-')}`)
       if (taken.has(branch.toLowerCase()) || (await git(['-C', clone, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0 || await deps.fs.exists(path)) continue
-      await must(['-C', clone, 'worktree', 'add', '--no-track', '-b', branch, path, `refs/remotes/origin/${base}`], 'git worktree add failed')
+      await must(['-C', clone, 'worktree', 'add', '--no-track', '-b', branch, path, baseSha], 'git worktree add failed')
       return { branch, base, baseSha, worktree: tildePath(path, home) }
     }
     throw new Error(`${name} and its ${branchTries - 1} numbered names are all taken`)

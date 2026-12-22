@@ -40,6 +40,8 @@ export type BuildWorld = {
   logs: string[]
   // what the server's git was asked, in order
   asked: string[][]
+  // set to have something happen just before a git command of the server's runs
+  gitHook: { before: ((args: string[]) => Promise<void>) | null }
   // the status checks made, and the word the next is answered with; never a real one
   checks: { count: number, word: string }
   // another server over the same home, as after a restart; the first must be closed
@@ -53,8 +55,10 @@ export const startBuilds = async ({ config = {}, work = {}, runner = fixtureRunn
   const time = fakeTime()
   const real = commandRunner('git')
   const asked: string[][] = []
+  const gitHook: BuildWorld['gitHook'] = { before: null }
   launch.deps.git = async (args, options) => {
     asked.push(args)
+    await gitHook.before?.(args)
     // the clone's origin is a folder here, so what names the repository is answered for it
     if (args.includes('remote')) return { code: 0, stdout: fakeRemotes(scenario.repo), stderr: '' }
     return real(args, { ...options, env: { ...options?.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } })
@@ -85,7 +89,7 @@ export const startBuilds = async ({ config = {}, work = {}, runner = fixtureRunn
     get server () {
       return current
     },
-    home, clone, origin, time, launch, world, logs, asked, checks,
+    home, clone, origin, time, launch, world, logs, asked, gitHook, checks,
     restart: async () => {
       const configDir = join(home, '.config', 'pit-view')
       current = await startServer({

@@ -11,7 +11,7 @@ import { openWorkStore } from '../src/workstore.ts'
 import { ask } from './api-world.ts'
 import { body, briefOf, buildBranch, buildDir, buildPr, buildsOf, buildTitle, constraints, finish, git, handoffText, itemOf, leaveHandoff, page, post, questionResult, resultOf, startBuild, startBuilds, summaryText, told } from './build-world.ts'
 import type { BuildWorld } from './build-world.ts'
-import { waitFor } from './helpers.ts'
+import { fakeRunner, fixtureRunner, waitFor } from './helpers.ts'
 
 const withBuilds = async (options: Parameters<typeof startBuilds>[0], run: (world: BuildWorld) => Promise<void>): Promise<void> => {
   const world = await startBuilds(options)
@@ -562,3 +562,54 @@ test('the review after a build is the plain one when a reviewer of the pair cann
   const [run] = server.cache.runsFor('octo-example/orbit', buildPr)
   assert.deepEqual([run?.command, run?.args], ['review-pr', ['103', '--no-post']])
 }))
+
+for (const way of ['ahead', 'back']) {
+  test(`a build starts at the base it records when another fetch moves the remote-tracking branch ${way} meanwhile`, () => withBuilds({}, async ({ server, home, clone, origin, gitHook, asked }) => {
+    const first = await git(clone, 'rev-parse', 'HEAD')
+    await git(clone, 'commit', '--quiet', '--allow-empty', '-m', 'Second')
+    await git(clone, 'push', '--quiet', 'origin', 'main')
+    const primary = await git(origin, 'rev-parse', 'main')
+    await git(clone, 'commit', '--quiet', '--allow-empty', '-m', 'Third')
+    const moved = way === 'ahead' ? await git(clone, 'rev-parse', 'HEAD') : first
+    // the first command after the base was read
+    gitHook.before = async (args) => {
+      if (args[0] === 'check-ref-format') await git(clone, 'update-ref', 'refs/remotes/origin/main', moved)
+    }
+    const build = await startBuild(server)
+    assert.ok(asked.some((args) => args[0] === 'check-ref-format'))
+    assert.equal(await git(clone, 'rev-parse', 'refs/remotes/origin/main'), moved)
+    assert.equal(build.baseSha, primary)
+    const worktree = join(home, 'agents', 'worktrees', 'orbit-feat-fuzzy-customer-search')
+    assert.equal(await git(worktree, 'rev-parse', 'HEAD'), primary)
+    await assert.rejects(git(worktree, 'rev-parse', '--abbrev-ref', '@{upstream}'))
+  }))
+}
+
+test('a review that cannot start yet stays owed, is tried again with each cycle and after a restart, and starts once', () => {
+  const real = fixtureRunner()
+  let trouble = false
+  const runner = fakeRunner((args) => trouble && args[0] === 'api' && args[1] === 'user' ? { code: 1, stdout: '', stderr: 'invented trouble' } : real.runner(args))
+  return withBuilds({ runner }, async (built) => {
+    const { home, logs } = built
+    const newest = async (): Promise<BuildView> => (await buildsOf(built.server))[0]!
+    const runs = (): number => built.server.cache.runsFor('octo-example/orbit', buildPr).length
+    const build = await startBuild(built.server)
+    trouble = true
+    await finish(built, build.id, resultOf({ handoff: await leaveHandoff(home, build.id) }))
+    await waitFor(() => built.server.builds!.list(1001)[0]!.reviewNote !== null)
+    const waiting = await newest()
+    assert.deepEqual([waiting.status, waiting.reviewWanted, waiting.reviewRun], ['done', true, null])
+    assert.match(waiting.reviewNote!, /cannot confirm which account gh uses/)
+    await built.server.builds!.retry()
+    assert.deepEqual([(await newest()).reviewWanted, runs()], [true, 0])
+    assert.equal(logs.filter((line) => line.includes('no review could be started')).length, 1)
+    await built.server.close()
+    trouble = false
+    await built.restart()
+    await waitFor(() => built.server.builds!.list(1001)[0]!.reviewRun !== null)
+    const started = await newest()
+    assert.deepEqual([started.reviewWanted, started.reviewNote, started.reviewRun], [false, null, built.server.cache.runsFor('octo-example/orbit', buildPr)[0]!.id])
+    await built.server.builds!.retry()
+    assert.equal(runs(), 1)
+  })
+})
