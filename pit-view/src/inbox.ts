@@ -78,6 +78,16 @@ const readPlain = async (path: string): Promise<{ text: string, writtenAt: numbe
   }
 }
 
+// how far ahead of the clock another writer's file may be dated, in milliseconds
+const datedAhead = 60_000
+
+// when the sheet in a file was read: the file's time. A file pnpm intake:sheet wrote carries that same time in its name, and is taken at its word even when the clock has since been set back; any other file dated well ahead of the clock says nothing (undefined), so a wrong date holds up no later file
+const readTime = (name: string, writtenAt: number): number | undefined => {
+  const at = Math.round(writtenAt)
+  const own = /^sheet-.+-(\d+)-[0-9a-f]{12}(?:-\d+)?\.json$/.exec(name)?.[1]
+  return Number(own) === at || at <= Date.now() + datedAhead ? at : undefined
+}
+
 // what one claimed file comes to: imported and moved to done/, or refused and moved to failed/ with its reason; a copy of a sheet older than the one last taken is moved to done/ unimported, the file's time being when its sheet was read. It is read and moved from its claimed path, which no writer uses, so the file moved is the file read. A failure of the store's or the disk's leaves it in processing/, where the next pass takes it up first
 const settle = async (dir: string, path: string, name: string, intake: Intake, log: (line: string) => void): Promise<InboxOutcome> => {
   try {
@@ -96,7 +106,7 @@ const settle = async (dir: string, path: string, name: string, intake: Intake, l
       }
       if (failure === null) {
         try {
-          result = intake.importBatch(body, inboxActor, read.writtenAt)
+          result = intake.importBatch(body, inboxActor, readTime(name, read.writtenAt))
         } catch (error) {
           if (!(error instanceof IntakeError)) throw error
           if (error instanceof OlderSheetError) older = error.message

@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { ConfigError, readConfig, tildePath } from './config.ts'
 import { inboxDir } from './inbox.ts'
 import type { BatchResult } from './intake.ts'
-import { payloadShaOf, sheetReadHeader } from './intake.ts'
+import { lastSheetRead, payloadShaOf, sheetReadHeader } from './intake.ts'
 import { resolveRuntime } from './server.ts'
 import { reconcileEarlier, SheetError, sheetBatch, slugOf } from './sheet.ts'
 import type { StoredSheetLine } from './sheet.ts'
@@ -56,6 +56,17 @@ export const storedSheetLines = (path: string, exists: (path: string) => boolean
     const handed = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'register_keys'").get() === undefined ? [] : db.prepare("SELECT ext_key, number FROM register_keys WHERE source_kind = 'sow'").all().map((row) => [String(row.ext_key), Number(row.number)] as const)
     // a line's own key comes last, since it wins over one handed on, as in the intake
     return { lines, known: new Map([...handed, ...lines.map((line) => [line.key, line.number] as const)]), owners: readSheetOwners(db) }
+  } finally {
+    db.close()
+  }
+}
+
+// when the copy of a sheet the instance last took was read, or 0 when it has none, read without writing
+const storedRead = (path: string, exists: (path: string) => boolean, sourceId: string): number => {
+  if (!exists(path)) return 0
+  const db = new DatabaseSync(path, { readOnly: true })
+  try {
+    return lastSheetRead(db, sourceId) ?? 0
   } finally {
     db.close()
   }
@@ -132,12 +143,24 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
   }
   // the reading's number, by which the intake tells an older copy of the sheet from a newer one; a dry run sends nothing, so it takes none
   const readsDir = sheetReadsDir(runtime.stateDir)
+  const store = workStoreFile(runtime.stateDir)
+  const storeFailed = (error: unknown): number => {
+    err(`intake-sheet: cannot read ${tildePath(store, home)} to match lines stored under an earlier key: ${(error as Error).message}; nothing was sent\n`)
+    return 1
+  }
   let readAt = 0
   let sheets: Awaited<ReturnType<typeof readFiles>>
   if (dryRun) sheets = await readFiles()
   else {
+    // also past the copy last taken, which a batch that came another way may have dated ahead of every number and of a clock set back
+    let taken: number
     try {
-      ({ readAt, value: sheets } = await readNumbered(readsDir, now, readFiles))
+      taken = storedRead(store, exists, config.sheet.sourceId)
+    } catch (error) {
+      return storeFailed(error)
+    }
+    try {
+      ({ readAt, value: sheets } = await readNumbered(readsDir, () => Math.max(now(), taken + 1), readFiles))
     } catch (error) {
       err(`intake-sheet: cannot write into ${tildePath(readsDir, home)}, which says when the sheet was read: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}; nothing was sent\n`)
       return 1
@@ -159,13 +182,11 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
   const { batch, rows, skipped, plan } = made
   // a line stored under an earlier key form is updated in place rather than doubled
   let reconciled: number
-  const store = workStoreFile(runtime.stateDir)
   try {
     const { lines, known, owners } = storedSheetLines(store, exists)
     reconciled = reconcileEarlier(batch, lines, known, owners)
   } catch (error) {
-    err(`intake-sheet: cannot read ${tildePath(store, home)} to match lines stored under an earlier key: ${(error as Error).message}; nothing was sent\n`)
-    return 1
+    return storeFailed(error)
   }
   const tickets = new Set(batch.items.flatMap((item) => item.tickets ?? []))
   const withNone = batch.items.filter((item) => (item.tickets ?? []).length === 0).length

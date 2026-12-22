@@ -26,6 +26,8 @@ const world = async (run: (w: {
   during: (id: string, rows: string[], meanwhile: () => Promise<void>) => Promise<string>
   // the script's clock stops, so every run from here on reads in one millisecond
   stopClock: () => void
+  // the script's clock stands at a time, as before the machine's clock was set back
+  setClock: (at: number) => void
   // a batch put in the inbox folder, or in a folder under it, by name, as written at a time
   put: (name: string, batch: unknown, at: number) => Promise<void>
   // the batches in the inbox folder, or in a folder under it
@@ -73,6 +75,7 @@ const world = async (run: (w: {
       drop: async (id, rows) => { await script(id, rows, [], {}) },
       during: (id, rows, meanwhile) => script(id, rows, [], { PIT_VIEW_TOKEN: token }, meanwhile),
       stopClock: () => { stopped = Date.now() },
+      setClock: (at) => { stopped = at },
       put: async (name, batch, at) => {
         await mkdir(join(inbox, 'processing'), { recursive: true })
         await writeFile(join(inbox, name), JSON.stringify(batch))
@@ -271,5 +274,38 @@ test('copies of a sheet read in one millisecond keep the order they were read in
     await put('processing/by-hand.json', sow('sheet-a', [{ key: 'sheet-a/foo', text: 'Foo', status: 'same time' }]), last)
     await cycle()
     assert.deepEqual(await lines(), [[1, 'Foo', 'newest']])
+  })
+})
+
+test('after the clock is set back by hours, copies of a sheet keep the order they were read in through either door, and the next reading is newer than all of them', async () => {
+  await world(async ({ post, sheet, during, drop, put, cycle, lines, setClock }) => {
+    const item = (status: string): Record<string, unknown> => ({ key: 'sheet-a/foo', text: 'Foo', status })
+    const ahead = Date.now() + 3 * 3_600_000
+    setClock(ahead)
+    await sheet('sheet-a', ['Foo,a1'])
+    setClock(Date.now())
+    // the newer copy is imported before the older one's request arrives
+    await assert.rejects(during('sheet-a', ['Foo,older'], async () => {
+      await drop('sheet-a', ['Foo,newer'])
+      await cycle()
+    }), /\(409\)/)
+    assert.deepEqual(await lines(), [[1, 'Foo', 'newer']])
+    // the newer copy is posted while the older one waits in the folder
+    await drop('sheet-a', ['Foo,waiting'])
+    await sheet('sheet-a', ['Foo,posted'])
+    await cycle()
+    assert.deepEqual(await lines(), [[1, 'Foo', 'posted']])
+    // a batch that says no time comes after them all, and the script's next reading after it
+    await post(sow('sheet-a', [item('no time said')]))
+    assert.deepEqual(await lines(), [[1, 'Foo', 'no time said']])
+    await sheet('sheet-a', ['Foo,read again'])
+    assert.deepEqual(await lines(), [[1, 'Foo', 'read again']])
+    // another writer's file dated far ahead is taken as it arrives, and holds up nothing after it
+    await put('by-hand.json', sow('sheet-a', [item('dated ahead')]), ahead + 9 * 3_600_000)
+    await cycle()
+    assert.deepEqual(await lines(), [[1, 'Foo', 'dated ahead']])
+    await drop('sheet-a', ['Foo,last'])
+    await cycle()
+    assert.deepEqual(await lines(), [[1, 'Foo', 'last']])
   })
 })

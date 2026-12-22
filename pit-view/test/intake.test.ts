@@ -216,7 +216,7 @@ test('a sheet changed back to an earlier version is applied again as the sheet a
   assert.equal(intake.importBatch(meeting([item('standup/1')]), 'cowork').repeat, true)
 }))
 
-test('a copy of a sheet read before the one last taken is refused and changes nothing, whichever arrives first; a repeat is newer too, a time to come is now, and other sources have no such time', () => withIntake((intake, store, time) => {
+test('a copy of a sheet read before the one last taken is refused and changes nothing, whichever arrives first; a repeat is newer too, a time ahead of the clock keeps its order, and other sources have no such time', () => withIntake((intake, store, time) => {
   const sheet = (status: string, id = 'invented-sow'): Batch => ({ schema: 'pit-view/intake@1', source: { kind: 'sow', id }, items: [{ key: `${id}/foo`, text: 'Foo', status }] })
   const start = time.now
   const status = (): unknown => intake.register({}).lines[0]?.status
@@ -238,10 +238,11 @@ test('a copy of a sheet read before the one last taken is refused and changes no
   // an older repeat takes nothing back
   assert.equal(intake.importBatch(sheet('C'), 'sheet', start + 10_000).repeat, true)
   older(sheet('D'), start + 70_000)
-  // a time far ahead counts as now, so it holds up nothing later; one a moment ahead is kept, so the readings of one millisecond stay in order
-  intake.importBatch(sheet('E'), 'sheet', start + 9_000_000)
+  // times ahead of the clock, by a moment or, once the clock was set back, by hours, keep their order
   intake.importBatch(sheet('E2'), 'sheet', time.now + 2)
   older(sheet('E1'), time.now + 1)
+  intake.importBatch(sheet('E4'), 'sheet', start + 9_000_001)
+  older(sheet('E3'), start + 9_000_000)
   // a batch that says no time was read as it arrived, after all of these, though the clock has not moved
   intake.importBatch(sheet('F'), 'sheet')
   assert.equal(status(), 'F')
