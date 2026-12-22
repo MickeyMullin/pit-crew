@@ -465,6 +465,7 @@ for (const refusals of [1, 2]) {
     const ended = await w.launcher.settled(run.id)
     assert.equal(w.launch.children.length, 0)
     assert.deepEqual([ended.status, ended.note], ['failed', 'spawnFailed: spawn claude EACCES'])
+    assert.equal(row.words, 'Tried to start in a new session on Claude with the handoff run 3 wrote at e37eacd, but it did not start.')
   })
 }
 
@@ -488,7 +489,43 @@ for (const broken of [false, true]) {
     assert.equal(spawns, 1)
     assert.equal(run.status, 'stopped')
     assert.equal(w.launcher.busy({ repo, number: 101 }), false)
+    assert.match(w.store.ofRun(run.id)!.words!, broken ? /^Tried to resume the session of run \d+ .*, but it did not start\.$/ : /^Tried to start in a new session on Claude with the handoff .*, but it did not start\.$/)
   })
+}
+
+// the continued session's command never starts, and then the disk refuses the file that holds the new session's context
+for (const stop of [false, true]) {
+  for (const document of ['handoff', 'pack'] as const) {
+    test(`a new session whose setup fails after a continued one could not start ends ${stop ? 'stopped when Stop came during that setup' : 'failed'}, and its record says the ${document} was tried and did not start`, async (t) => {
+      const w = await world(t)
+      await w.ranSession()
+      if (document === 'handoff') w.handoff(5)
+      let spawns = 0
+      w.launch.deps.spawn = () => {
+        spawns += 1
+        return { pid: null, stdin: null, exited: Promise.resolve({ code: null, signal: null, error: 'spawn claude EACCES' }) }
+      }
+      const { writeFile: write } = w.launch.deps.fs
+      w.launch.deps.fs.writeFile = async (path, text) => {
+        if (!path.endsWith('context.md')) return write(path, text)
+        if (stop) assert.equal(w.launcher.stop(w.cache.runningRuns()[0]!.id).status, 'running')
+        throw new Error('invented: ENOSPC')
+      }
+      const delivered = await w.deliverer.deliver(w.fix())
+      const run = runOf(delivered)
+      assert.equal(spawns, 1)
+      assert.deepEqual([run.status, run.note], stop ? ['stopped', null] : ['failed', 'spawnFailed: invented: ENOSPC'])
+      assert.equal(w.cache.getRun(run.id)!.status, run.status)
+      assert.equal(w.launcher.busy({ repo, number: 101 }), false)
+      const row = w.store.ofRun(run.id)!
+      const tried = document === 'handoff'
+        ? 'Tried to start in a new session on Claude with the handoff run 3 wrote at e37eacd, but it did not start.'
+        : 'Tried to start in a new session on Claude with no prior context, only a pack Pit View assembled from the PR, its task, and its stored reports, but it did not start.'
+      assert.deepEqual([row.mode, row.words], [document === 'handoff' ? 'handoff' : 'fresh', tried])
+      assert.match(row.passed.find((entry) => entry.mode === 'resume')!.why, /could not start: spawn claude EACCES/)
+      assert.equal('run' in delivered && delivered.context?.text, tried)
+    })
+  }
 }
 
 test('a start its checks refuse makes no delivery, no worktree, and no pack', async (t) => {

@@ -1225,6 +1225,8 @@ export type ContextLaunch = {
   recheck: () => Promise<string | null>
   // the last look of all, with nothing awaited between it and the spawn, which also records the run's context; a string is why the run must not start
   gate: (run: Pick<Session, 'id' | 'sessionId'>) => string | null
+  // told that the run ended with no process, just before that end is recorded, so a context the gate put on record as the one it started in says that it did not start
+  unstarted?: (run: Pick<Session, 'id' | 'sessionId'>) => void
   // the context to start in instead when the command that continues the session cannot be started; null fails the run as any start does
   fallback: ((why: string) => Promise<ContextLaunch>) | null
 }
@@ -4930,12 +4932,19 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const resumed = request.session?.resume ?? null
     const told = request.session?.words ?? null
     const context = request.context ?? null
-    // a context that no longer holds just before the spawn: no process exists, so the row ends here and whoever asked decides what comes next. A stop asked meanwhile ends it as stopped
-    const contextGone = (why: string): T => {
+    // every end of this launch with no process, but for a start the cap sends back: a stop asked meanwhile ends the run as stopped, whatever else kept it from starting. What its context has on record is put right first, so whoever hears of the end reads a record that is true
+    const endUnstarted = (changes: SweepChanges, what: string): T => {
       const stopAsked = launching.get(run.id) === true
       launching.delete(run.id)
-      return end(run, { status: stopAsked ? 'stopped' : 'skipped', finishedAt: now(), ...(stopAsked ? {} : { note: `contextChanged: ${why}` }) }, stopAsked ? 'stopped before it started' : 'was not started')
+      try {
+        context?.unstarted?.(run)
+      } catch (failure) {
+        log(`${noun} ${run.id}: cannot record that its context did not start: ${messageOf(failure)}`)
+      }
+      return end(run, { ...(stopAsked ? { status: 'stopped' } : changes), finishedAt: now(), ...(modelsOnRow ? { models: null } : {}) }, stopAsked ? 'stopped before it started' : what)
     }
+    // a context that no longer holds just before the spawn: the row ends here and whoever asked decides what comes next
+    const contextGone = (why: string): T => endUnstarted({ status: 'skipped', note: `contextChanged: ${why}` }, 'was not started')
     const runInvocation = (built: LaunchSpec): Invocation => context !== null
       ? contextInvocation(runner, built, context)
       : resumed === null
@@ -5050,10 +5059,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       // the spawn gate, with nothing awaited between this reading and the spawn: a server that closed during the awaits above gets no process, so nothing is watched, polled, or read for this run after the close
       if (closed) throw closedError()
       // a stop asked of a fresh retry before its spawn, during the failed resume's launch or this one's awaits, ends it here with no process, recorded stopped as a launch the cap sends back is; the slot is released where the launch ends, as for that one
-      if (retry && launching.get(run.id) === true) {
-        launching.delete(run.id)
-        return end(run, { status: 'stopped', finishedAt: now() }, 'stopped before it started')
-      }
+      if (retry && launching.get(run.id) === true) return endUnstarted({ status: 'stopped' }, 'stopped before it started')
       // the last thing before the spawn, with nothing awaited between this reading and it: a review or a sweep starts only for the repository and the viewer its start was confirmed for, and only while it still fits, under the config in effect now
       if (admitted !== null) {
         const current = options.config()
@@ -5093,8 +5099,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         stderrPath: join(dir, 'stderr.log'),
         stdin: stdin === null ? 'ignore' : 'pipe',
       })
-      // Node hands back most commands it cannot start as a child with no pid, whose error follows. No process exists, so one that continues a session may wait for that error and fall to its next context below
-      if (child.pid === null && context !== null && context.session !== null && context.fallback !== null) throw new Error((await child.exited).error ?? 'it did not start')
+      // Node hands back most commands it cannot start as a child with no pid, whose error follows. No process exists, so a run in a context may wait for that error: one that continues a session falls to its next context below, and any other ends there as one that did not start
+      if (child.pid === null && context !== null) throw new Error((await child.exited).error ?? 'it did not start')
     } catch (error) {
       // a resume command that failed to start is started again as a fresh session, in the same row and folder, as a first review would be, saying why; the retry writes request.json again, and a stop asked meanwhile ends it before its spawn
       const fallback = resumed !== null && spawning && !closed ? request.session?.fresh ?? null : null
@@ -5134,16 +5140,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         } catch (failure) {
           // no fresh context could be made either, so the start fails as any start does, below
           log(`${noun} ${run.id}: cannot start it in a new session: ${messageOf(failure)}`)
-          // a stop asked while one was being made ends it as stopped, as it would have before the new session's spawn
-          if (launching.get(run.id) === true && !closed) {
-            launching.delete(run.id)
-            return end(run, { status: 'stopped', finishedAt: now() }, 'stopped before it started')
-          }
         }
       }
-      launching.delete(run.id)
       // whatever ended a launch that had not spawned, once the server has closed it records nothing: the row stays as it stands, running, with no pid, for the next server start to settle as serverRestarted, and the caller is refused
       if (closed) {
+        launching.delete(run.id)
         log(`${noun} ${run.id}: not started: the server has closed; its row stays ${run.status} for the next start to settle`)
         throw closedError()
       }
@@ -5152,8 +5153,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         : error instanceof LaunchError ? `${error.code}: ${error.message}`
         : `spawnFailed: ${messageOf(error)}`
       log(`${noun} ${run.id}: cannot start: ${note}`)
-      // a queued review someone awaits ends here, and so does a start whose failure the database refuses to record
-      run = end(run, { status: 'failed', finishedAt: now(), note, ...(modelsOnRow ? { models: null } : {}) }, 'failed to start')
+      // a queued review someone awaits ends here, and so does a start whose failure the database refuses to record. One stopped while it was being set up ends as stopped, and what kept it from starting is only logged
+      run = endUnstarted({ status: 'failed', note }, 'failed to start')
       await prune()
       return run
     }

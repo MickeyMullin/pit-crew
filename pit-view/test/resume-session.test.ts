@@ -656,6 +656,42 @@ test('a stop asked while the fresh retry after a failed resume spawn writes its 
   }
 })
 
+for (const stop of [true, false]) {
+  test(`a fresh retry whose setup fails after a failed resume spawn ends ${stop ? 'stopped when Stop came during that setup' : 'failed'}`, async () => {
+    let calls = 0
+    let onWrite: () => void = () => {}
+    const h = await harness({
+      files: new Map([['codex-thread-4', 100]]),
+      wrapSpawn: () => () => {
+        calls += 1
+        throw Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' })
+      },
+      fs: {
+        writeFile: async (path: string, text: string) => {
+          if (calls === 1 && path.endsWith('request.json')) {
+            onWrite()
+            throw new Error('invented: ENOSPC')
+          }
+          await writeFile(path, text, 'utf8')
+        },
+      },
+    })
+    try {
+      const earlier = seed(h, { runner: 'codex', args: ['106'], sessionId: 'codex-thread-4', resume: 'cd ~/dev/orbit && codex resume codex-thread-4' })
+      onWrite = () => {
+        if (stop) h.runs.stop(h.cache.runsFor(scenario.repo, 106).find((candidate) => candidate.id !== earlier.id)!.id)
+      }
+      const run = await h.runs.start(review(106, { args: ['106'], label: 'Re-review', runner: 'claude' }))
+      assert.equal(calls, 1)
+      const stored = h.cache.getRun(run.id)!
+      assert.deepEqual([stored.status, stored.note, stored.pid], stop ? ['stopped', null, null] : ['failed', 'spawnFailed: invented: ENOSPC', null])
+      assert.match(freshReason(stored) ?? '', /^resume command failed to start: spawn codex ENOENT/)
+    } finally {
+      await h.cleanup()
+    }
+  })
+}
+
 test('a first review records that it started fresh because no earlier review session exists, manual and scheduled alike, with the argv unchanged; a start that is not review-pr records nothing', async () => {
   const h = await harness()
   try {

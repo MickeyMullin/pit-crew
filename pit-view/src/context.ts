@@ -319,21 +319,25 @@ export const sessionWords = (session: SessionView, run: Pick<Run, 'command'> | n
   return `${what}, started ${day === null ? '' : `${day} `}${place}`
 }
 
-export const contextWords = (choice: ContextChoice, tense: 'will' | 'did', deps: Pick<ContextDeps, 'run' | 'timeZone' | 'home'>, extra: { packProblem?: string | null } = {}): string => {
+// tried is a run whose record had said it started so, and whose process then never did
+export const contextWords = (choice: ContextChoice, tense: 'will' | 'did' | 'tried', deps: Pick<ContextDeps, 'run' | 'timeZone' | 'home'>, extra: { packProblem?: string | null } = {}): string => {
   const will = tense === 'will'
   if (choice.mode === 'none') return `Cannot start now: ${choice.why}.`
   const on = providerLabels[choice.runner]
+  const starts = { will: 'Starts', did: 'Started', tried: 'Tried to start' }[tense]
+  const end = tense === 'tried' ? ', but it did not start.' : '.'
   if (choice.mode === 'handoff') {
-    return `${will ? 'Starts' : 'Started'} in a new session on ${on} with the handoff${choice.handoff.runId === null ? '' : ` run ${choice.handoff.runId} wrote`}${choice.handoff.headSha === null ? '' : ` at ${shortSha(choice.handoff.headSha)}`}.`
+    return `${starts} in a new session on ${on} with the handoff${choice.handoff.runId === null ? '' : ` run ${choice.handoff.runId} wrote`}${choice.handoff.headSha === null ? '' : ` at ${shortSha(choice.handoff.headSha)}`}${end}`
   }
   if (choice.mode === 'fresh') {
-    if (extra.packProblem != null) return `Started in a new session on ${on} with no prior context: a pack could not be assembled (${extra.packProblem}).`
-    return `${will ? 'Starts' : 'Started'} in a new session on ${on} with no prior context, only a pack Pit View ${will ? 'assembles' : 'assembled'} from the PR, its task, and its stored reports.`
+    if (extra.packProblem != null) return `${starts} in a new session on ${on} with no prior context: a pack could not be assembled (${extra.packProblem})${end}`
+    return `${starts} in a new session on ${on} with no prior context, only a pack Pit View ${will ? 'assembles' : 'assembled'} from the PR, its task, and its stored reports${end}`
   }
   const named = sessionWords(choice.session, choice.session.runId === null ? null : deps.run(choice.session.runId), deps.timeZone)
   if (choice.mode === 'wait') return `${will ? 'Waits' : 'Waited'} for ${named}: ${choice.why}. It starts once that session is quiet.`
-  const place = choice.place.why === null ? '' : ` It ${will ? 'starts' : 'started'} in ${tildePath(choice.place.cwd, deps.home)}: ${choice.place.why}.`
-  return `${will ? 'Resumes' : 'Resumed'} ${named}${choice.mode === 'fork' ? ', as a fork,' : ''} on ${on}.${place}`
+  const place = choice.place.why === null || tense === 'tried' ? '' : ` It ${will ? 'starts' : 'started'} in ${tildePath(choice.place.cwd, deps.home)}: ${choice.place.why}.`
+  const resumes = { will: 'Resumes', did: 'Resumed', tried: 'Tried to resume' }[tense]
+  return `${resumes} ${named}${choice.mode === 'fork' ? ', as a fork,' : ''} on ${on}${end}${place}`
 }
 
 // what a continued session is told before its command
@@ -479,6 +483,10 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
       })
       log(`PR #${number}: run ${start.id}: ${words}`)
     }
+    // a run that ended with no process is on record only once a gate has passed, this context's or the one it fell from; before that its delivery has not started, and ends or chooses again
+    const unstarted = (tried: string, handoffId: number | null) => (run: { id: number, sessionId: string | null }): void => {
+      if (store.get(row.id)?.state === 'started') record(run, said(tried), handoffId, null)
+    }
     // a delivery that waited is held to the PR it was asked for, at the spawn too
     const moved = (): string | null => {
       const now = store.get(row.id)
@@ -514,6 +522,7 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
           record(run, words, document?.id ?? null, null)
           return null
         },
+        unstarted: unstarted(contextWords(choice, 'tried', deps, { packProblem }), document?.id ?? null),
         fallback: null,
       }
     }
@@ -551,6 +560,8 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
         record(run, words, null, base)
         return null
       },
+      // reached only when no new session could be made in its place
+      unstarted: unstarted(contextWords(choice, 'tried', deps), null),
       fallback: async (why) => {
         const reason = `the command that ${choice.mode === 'fork' ? 'forks' : 'resumes'} it could not start: ${why}`
         const next = await chooseContext(deps, { repo, number, fresh: reason, preview: false, runner, command: input.request.command })
