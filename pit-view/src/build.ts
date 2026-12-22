@@ -1,0 +1,247 @@
+// src/build.ts
+// a build of a work item, the pure half (section 13 of DESIGN.md, Builds): the brief its session is handed, the branch it works on, the model it runs on, its command line, and the strict reading of the result.json it leaves. The runner is src/builds.ts and the rows are src/buildstore.ts
+import type { AgentSettings, Config, RunnerName } from './config.ts'
+import type { SuggestedModel } from './dispatch.ts'
+import { contextInvocation, extraInstructionsFlag, isHttpUrl, runners } from './launcher.ts'
+import type { Invocation, LaunchSpec, Parsed } from './launcher.ts'
+import { resolveModels } from './models.ts'
+import type { ModelEntry } from './models.ts'
+import { otherProvider, providerLabels } from './providers.ts'
+
+export const buildCommand = 'build-item'
+export const buildResultSchema = 'pit-crew/build-result@1'
+// who Dispatch records as holding the task and as writing its notes
+export const buildActor = 'pit-view'
+// the handoff a build writes, in its own run folder
+export const buildHandoffFile = 'HANDOFF.md'
+// the longest answer a question takes, as the router's
+export const buildAnswerMax = 20_000
+
+// ---- the result ----
+
+export type BuildResult = {
+  schema: typeof buildResultSchema
+  command: typeof buildCommand
+  status: 'done' | 'needsInput' | 'failed'
+  branch: string
+  // the draft PR it opened; null when it stopped before one
+  pr: number | null
+  // the handoff document's path; null when it wrote none
+  handoff: string | null
+  summary: string
+  question: string | null
+  error: string | null
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+const filled = (value: unknown): value is string => typeof value === 'string' && value.trim() !== ''
+const resultKeys = ['schema', 'command', 'status', 'branch', 'pr', 'handoff', 'summary', 'question', 'error'] as const
+const summaryMax = 4_000
+
+// result.json as the build left it. branch is the one the build was given: a result that names another is not this build's
+export const parseBuildResult = (text: string, branch: string): Parsed<BuildResult> => {
+  const bad = (error: string): Parsed<BuildResult> => ({ ok: false, error })
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    return bad('result.json is not JSON')
+  }
+  if (!isObject(value)) return bad('result.json is not an object')
+  if (value.schema !== buildResultSchema) return bad(`schema is not ${buildResultSchema}`)
+  if (value.command !== buildCommand) return bad(`command is not ${buildCommand}`)
+  const extra = Object.keys(value).find((key) => !(resultKeys as readonly string[]).includes(key))
+  if (extra !== undefined) return bad(`${extra.slice(0, 60)} is not a field of a build result`)
+  if (value.status !== 'done' && value.status !== 'needsInput' && value.status !== 'failed') return bad('status must be done, needsInput, or failed')
+  if (value.branch !== branch) return bad(`branch must be ${branch}, the branch the build was given`)
+  if (value.pr !== null && (!Number.isSafeInteger(value.pr) || (value.pr as number) < 1)) return bad('pr must be a PR number or null')
+  if (value.handoff !== null && !filled(value.handoff)) return bad('handoff must be a path or null')
+  if (!filled(value.summary) || value.summary.length > summaryMax) return bad(`summary must be text of 1 to ${summaryMax} characters`)
+  if (value.question !== null && !filled(value.question)) return bad('question must be text or null')
+  if (value.error !== null && !filled(value.error)) return bad('error must be text or null')
+  if (value.status === 'done' && value.pr === null) return bad('a done build must name the PR it opened')
+  if (value.status === 'done' && value.handoff === null) return bad('a done build must name its handoff')
+  if ((value.status === 'needsInput') !== (value.question !== null)) return bad('question must be set exactly when status is needsInput')
+  if ((value.status === 'failed') !== (value.error !== null)) return bad('error must be set exactly when status is failed')
+  return { ok: true, value: value as BuildResult }
+}
+
+// ---- the branch ----
+
+const slugMax = 40
+
+// a title as a branch holds it: ASCII, lowercase, words joined by dashes, cut at a word
+export const slugOf = (title: string): string => {
+  const words = title.normalize('NFKD').replace(/[\u0300-\u036f'’]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter((word) => word !== '')
+  let slug = ''
+  for (const word of words) {
+    const next = slug === '' ? word.slice(0, slugMax) : `${slug}-${word}`
+    if (next.length > slugMax) break
+    slug = next
+  }
+  return slug
+}
+
+export type BranchFacts = { id: number, title: string, kind: string | null, ticketKey: string | null, mmdd: string }
+
+// the template filled in: {type} is fix for a bug and feat for anything else, {ticket} the ticket's key as it is written, and {slug} the title, or item-<id> when nothing of the title can be in a branch. A field with nothing to say takes the separators it leaves doubled with it
+export const branchNameOf = (template: string, facts: BranchFacts): string => {
+  const values: Record<string, string> = {
+    type: facts.kind === 'bug' ? 'fix' : 'feat',
+    slug: slugOf(facts.title) || `item-${facts.id}`,
+    mmdd: facts.mmdd,
+    id: String(facts.id),
+    ticket: facts.ticketKey ?? '',
+  }
+  return template.replace(/\{([a-z]+)\}/g, (_match, field: string) => values[field] ?? '')
+    .replace(/[-_.]*\/[-_./]*/g, '/')
+    .replace(/([-_.])[-_.]+/g, '$1')
+    .replace(/^[-_./]+|[-_./]+$/g, '')
+}
+
+// ---- the model ----
+
+// where a build's model came from: the start's own pick, the task's suggested size, the build slot, or the agent settings
+export type BuildModelSource = 'picked' | 'size' | 'slot' | 'agent'
+// model null is Codex's own configured model
+export type BuildModel = { model: string | null, source: BuildModelSource, notice: string | null }
+
+// the model family each of Dispatch's sizes means on each provider, as Dispatch's own board labels them
+export const sizeFamilies: Readonly<Record<RunnerName, Readonly<Record<SuggestedModel, string>>>> = {
+  claude: { small: 'haiku', medium: 'sonnet', large: 'opus', epic: 'fable' },
+  codex: { small: 'luna', medium: 'terra', large: 'sol', epic: 'astra' },
+}
+
+const agentModel = (agent: AgentSettings, runner: RunnerName): string | null => runner === 'claude' ? agent.claudeModel : agent.codexModel ?? null
+
+// the pick wins, then the task's size, then the build slot, then the agent settings. A size is a family: the slot's own model when it is of it, else the registry's first of the provider; Claude takes the family's name as it is, and Codex, which has no such alias, goes on to the slot and says so. A slot on the other provider cannot name a model for this one, so the agent settings do
+export const chooseBuildModel = (config: Pick<Config, 'models' | 'agent'>, runner: RunnerName, size: SuggestedModel | null, picked: string | null = null): BuildModel | { problem: string } => {
+  const { registry, slots } = resolveModels(config.models)
+  const own = (entry: ModelEntry): boolean => entry.runner === runner
+  if (picked !== null) {
+    const entry = registry.find((candidate) => candidate.id === picked)
+    if (entry === undefined) return { problem: `${picked} is not in the model registry` }
+    return own(entry) ? { model: entry.model, source: 'picked', notice: null } : { problem: `${picked} runs on ${entry.runner}, not ${runner}` }
+  }
+  let notice: string | null = null
+  if (size !== null) {
+    const family = sizeFamilies[runner][size]
+    const found = [slots.build, ...registry].find((entry) => own(entry) && entry.model.toLowerCase().split(/[^a-z]+/).includes(family))
+    if (found !== undefined) return { model: found.model, source: 'size', notice: null }
+    if (runner === 'claude') return { model: family, source: 'size', notice: null }
+    notice = `Dispatch suggests a ${size} model, and the registry has no ${providerLabels[runner]} model of that size (${family}).`
+  }
+  if (own(slots.build)) return { model: slots.build.model, source: 'slot', notice }
+  const slotNotice = `The build slot names a model of ${slots.build.runner === otherProvider(runner) ? providerLabels[slots.build.runner] : slots.build.runner}, so ${providerLabels[runner]} runs on the agent settings' model.`
+  return { model: agentModel(config.agent, runner), source: 'agent', notice: notice === null ? slotNotice : `${notice} ${slotNotice}` }
+}
+
+// ---- the brief ----
+
+export type BriefLine = { number: number, sourceKind: string, text: string | null, detail: string | null, sourceUrl: string | null }
+export type BriefTicket = { key: string, summary: string | null, status: string | null, url: string | null }
+export type BriefInput = {
+  task: { id: number, title: string, kind: string | null, body: string, url: string }
+  checklist: readonly { text: string, checked: boolean }[]
+  register: readonly BriefLine[]
+  ticket: BriefTicket | null
+  constraints: string | null
+}
+
+const link = (url: string | null): string => isHttpUrl(url) ? url : 'no link'
+
+// what every session of the build is handed. The task, the register lines, and the ticket are quoted from their sources; the constraints are the owner's own
+export const briefText = ({ task, checklist, register, ticket, constraints }: BriefInput): string => {
+  const lines = [
+    `# Build brief: work item #${task.id}`,
+    '',
+    '## The task',
+    '',
+    `Dispatch task #${task.id}${task.kind === null ? '' : ` (${task.kind})`}: ${task.title}`,
+    task.url,
+    '',
+    task.body.trim() === '' ? '(The task has no body.)' : task.body.trim(),
+    '',
+    '### Checklist',
+    '',
+    ...(checklist.length === 0 ? ['(The task has no checklist.)'] : checklist.map((item) => `- [${item.checked ? 'x' : ' '}] ${item.text}`)),
+    '',
+    '## The ticket',
+    '',
+  ]
+  if (ticket === null) lines.push('(No ticket.)')
+  else lines.push(`${ticket.key}: ${ticket.summary ?? '(its summary is not known here)'}${ticket.status === null ? '' : ` (${ticket.status})`}`, link(ticket.url))
+  lines.push('', '## Register lines', '')
+  if (register.length === 0) lines.push('(No register line is linked.)')
+  for (const line of register) {
+    lines.push(`- Line ${line.number} (${line.sourceKind}, ${link(line.sourceUrl)}): ${line.text ?? '(no text)'}`)
+    if (line.detail !== null && line.detail.trim() !== '') lines.push(...line.detail.trim().split('\n').map((text) => `  ${text}`.trimEnd()))
+  }
+  lines.push('', '## Standing constraints', '', constraints ?? '(None are set.)')
+  return `${lines.join('\n')}\n`
+}
+
+export type BuildPlace = { repo: string, branch: string, base: string, baseSha: string, worktree: string }
+
+// where the last session of the build left off, for one that takes its work up: the handoff it wrote, else what git says of its branch
+export type BuildEarlier = { why: string, handoff: string | null, commits: string | null, changes: string | null }
+export type BuildAnswer = { question: string, answer: string }
+
+const fence = (text: string): string[] => {
+  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((match) => match[0].length))
+  const mark = '`'.repeat(longest + 1)
+  return [mark, text.trimEnd(), mark]
+}
+
+// the file a session reads with --extra-instructions: the brief, then this build's own place, and, for a session that goes on from another, what that one left and the owner's answer
+export const instructionsText = (brief: string, place: BuildPlace, earlier: BuildEarlier | null, answer: BuildAnswer | null): string => {
+  const lines = [
+    brief.trimEnd(),
+    '',
+    '## This build',
+    '',
+    `Repository: ${place.repo}`,
+    `Branch: ${place.branch}`,
+    `Base: ${place.base} at ${place.baseSha}`,
+    `Worktree: ${place.worktree}`,
+  ]
+  if (earlier !== null) {
+    lines.push('', '## Where the last session left off', '', earlier.why, '')
+    if (earlier.handoff !== null) lines.push('Its handoff:', '', ...fence(earlier.handoff))
+    else {
+      lines.push('It wrote no handoff. Its commits on the branch, newest first:', '', ...fence(earlier.commits ?? '(could not be read)'))
+      lines.push('', 'What it left uncommitted in the worktree:', '', ...fence(earlier.changes ?? '(could not be read)'))
+    }
+  }
+  if (answer !== null) lines.push('', '## The owner\'s answer', '', 'The last session stopped with this question:', '', ...fence(answer.question), '', 'The owner answered:', '', ...fence(answer.answer))
+  return `${lines.join('\n')}\n`
+}
+
+// what a session resumed with the owner's answer is told, before its command
+export const answerWords = (answer: string): string => `The owner has answered the question your last run of ${buildCommand} stopped with. The answer:\n\n${answer}\n\nGo on from where you stopped, in the same worktree and on the same branch. The run folder below is new, and its brief ends with your question and this answer.\n`
+
+// ---- the command line ----
+
+export const buildArgs = (dispatchId: number): string[] => [String(dispatchId), extraInstructionsFlag]
+
+// a new session, or the session that asked, resumed under its own id with the answer
+export const buildInvocation = (runner: RunnerName, spec: LaunchSpec, resumed: { sessionId: string, words: string } | null): Invocation =>
+  resumed === null
+    ? runners[runner].invocation(spec)
+    : contextInvocation(runner, spec, { session: { id: resumed.sessionId, fork: false }, words: () => resumed.words, file: null, record: {}, recheck: async () => null, gate: () => null, fallback: null })
+
+// ---- the notes ----
+
+const durationWords = (ms: number): string => {
+  const minutes = Math.max(1, Math.round(ms / 60_000))
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+}
+
+export const startNote = (runner: RunnerName, model: string | null, branch: string, base: string): string =>
+  `Pit View started a build on ${providerLabels[runner]}${model === null ? '' : ` (${model})`}, on branch ${branch} off ${base}.`
+export const doneNote = (runner: RunnerName, pr: number, url: string | null, summary: string, ms: number, session: string | null): string =>
+  `The build on ${providerLabels[runner]} finished in ${durationWords(ms)} and opened draft PR #${pr}${url === null ? '' : ` (${url})`}.\n\n${summary}${session === null ? '' : `\n\nSession: ${session}`}`
+export const questionNote = (runner: RunnerName, question: string): string =>
+  `The build on ${providerLabels[runner]} stopped with a question. Answer it on the work item's page in Pit View.\n\n${question}`
+export const endedNote = (runner: RunnerName, why: string, branch: string | null, released: boolean): string =>
+  `The build on ${providerLabels[runner]} ${why}${branch === null ? '' : ` Its branch ${branch} and its worktree are kept.`}${released ? ' The task is released.' : ''}`

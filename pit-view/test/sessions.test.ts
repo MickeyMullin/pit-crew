@@ -354,6 +354,27 @@ test('a session Pit View forked is recorded with its parent, on a scan that read
   }
 }))
 
+test('a build\'s session is recorded as Pit View\'s own, with no run and the PR the build opened, and a build of another repository claims none', () => withWorld(async (world, stateDir) => {
+  const store = openWorkStore({ stateDir })
+  try {
+    const builds = [{ repo, runner: 'claude', sessionId: id.elsewhere, number: 7 }, { repo, runner: 'claude', sessionId: id.onBranch, number: null }, { repo: 'octo-example/other', runner: 'claude', sessionId: id.inWorktree, number: 9 }]
+    const scanner = (given: typeof builds) => createSessionScanner({ db: store.db, home: world.home, config: () => ({ repo, cloneDir: world.clone }), runs: () => runs, builds: () => given, prs: () => ({ defaultBranch: 'main', prs: [] }), clock, log: () => {}, io: systemScanIo })
+    const read = (session: string) => {
+      const record = scanner(builds).get(repo, `claude:${session}`)
+      return record === null ? null : [record.origin, record.runId, record.prNumbers, record.prVia]
+    }
+    await scanner([]).scan()
+    assert.deepEqual([read(id.elsewhere), read(id.onBranch)], [null, ['discovered', null, [], null]])
+    await scanner(builds).scan()
+    // the build's PR is one of its session's, and a build that has opened none adds none
+    assert.deepEqual([read(id.elsewhere), read(id.onBranch), read(id.inWorktree)], [['pitview', null, [7], 'run'], ['pitview', null, [], null], ['discovered', null, [], null]])
+    // a review run's own session keeps its run
+    assert.deepEqual(read(id.pitview), ['pitview', 31, [9], 'run'])
+  } finally {
+    store.close()
+  }
+}))
+
 test('a file judged another repository\'s is judged again when it becomes one of Pit View\'s runs or the clone is set, and a file that shrank is read again from its start', () => withWorld(async (world, stateDir) => {
   const store = openWorkStore({ stateDir })
   try {

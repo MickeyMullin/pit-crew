@@ -501,7 +501,7 @@ const removeTicket = (id: string): void => {
 
 // the fixed fields
 
-const staticText = ['repo', 'viewer', 'idleMinutes', 'bots', 'reportsDir', 'actionsWorkflows', 'maxConcurrentReviews', 'extraReviewInstructions', 'cloneDir', 'autoFrom', 'autoTo', 'autoConcurrency', 'autoDailyLimit', 'workDispatchUrl', 'workProject', 'workClient', 'routerMaxRounds', 'routerMaxRunning', 'routerTimeoutMinutes'] as const
+const staticText = ['repo', 'viewer', 'idleMinutes', 'bots', 'reportsDir', 'actionsWorkflows', 'maxConcurrentReviews', 'extraReviewInstructions', 'cloneDir', 'autoFrom', 'autoTo', 'autoConcurrency', 'autoDailyLimit', 'workDispatchUrl', 'workProject', 'workClient', 'workConstraints', 'workBranchTemplate', 'routerMaxRounds', 'routerMaxRunning', 'routerTimeoutMinutes'] as const
 
 // the auto-review switches that need no question, by form key
 const autoSwitches = ['autoEnabled', 'autoOthers', 'autoOwn', 'autoDependabot'] as const
@@ -1230,6 +1230,7 @@ const slotRows: readonly { slot: SlotControl['slot'], name: string, usedBy: stri
   { slot: 'sweep', name: 'Sweep', usedBy: 'A Dependabot sweep you start.' },
   { slot: 'autoReviewHuman', name: 'Auto-review, people', usedBy: 'Scheduled reviews of people\'s PRs. Needs two different models, or the run is refused.' },
   { slot: 'autoReviewBot', name: 'Auto-review, bots', usedBy: 'Scheduled Dependabot sweeps.' },
+  { slot: 'build', name: 'Build', usedBy: 'A build of a work item, unless its Dispatch task suggests a model size. A start on the other provider runs on that one\'s agent model.' },
 ]
 
 // the Runs on cell: the runner each of the slot's controls ends on, as the form now reads it

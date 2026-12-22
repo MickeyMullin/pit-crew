@@ -5478,11 +5478,26 @@ tr:focus-within .work-add,
   gap: 6px;
 }
 
-.board-verify-row {
+.board-verify-row,
+.build-start {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+/* the Build panel of a work item's page (section 13 of DESIGN.md, Builds) */
+
+.build-line {
+  overflow-wrap: anywhere;
+}
+
+.build-question,
+.build-answer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
 }
 
 .board-done > summary {

@@ -788,7 +788,8 @@
           "gpt-6.1-terra"
         ],
         "autoReviewBot": "sonnet",
-        "consolidator": "sonnet"
+        "consolidator": "sonnet",
+        "build": "sonnet"
       },
       "warnings": [],
       "hermes": {
@@ -1882,7 +1883,8 @@
           "gpt-6.1-terra"
         ],
         "autoReviewBot": "sonnet",
-        "consolidator": "sonnet"
+        "consolidator": "sonnet",
+        "build": "sonnet"
       },
       "warnings": [],
       "hermes": {
@@ -2964,7 +2966,8 @@
           "gpt-6.1-terra"
         ],
         "autoReviewBot": "sonnet",
-        "consolidator": "sonnet"
+        "consolidator": "sonnet",
+        "build": "sonnet"
       },
       "warnings": [],
       "hermes": {

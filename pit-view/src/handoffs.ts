@@ -33,7 +33,7 @@ export type HandoffRecord = {
   sha256: string
   createdAt: string
   runId: number | null
-  // fix-pr, update-pr, write-handoff, or generate
+  // fix-pr, update-pr, build-item, write-handoff, or generate
   command: string | null
   // the file a session wrote, which later runs overwrite; null for a generated pack
   sourcePath: string | null
@@ -185,6 +185,8 @@ export type NewHandoff = {
   command: string
   sourcePath?: string | null
   actor?: string | null
+  // how the work item's link to it is recorded; left out, a run's handoff is a launch's and any other is by hand
+  origin?: 'manual' | 'launch'
 }
 
 export type HandoffStore = {
@@ -220,7 +222,7 @@ export const openHandoffStore = ({ db, stateDir, home, clock, log }: { db: Datab
     const path = await storeCopy(dir, input.body, sha)
     const dispatchId = workItemOf(input.repo, input.number)
     const at = iso()
-    const origin = input.runId == null ? 'manual' : 'launch'
+    const origin = input.origin ?? (input.runId == null ? 'manual' : 'launch')
     db.exec('BEGIN IMMEDIATE')
     try {
       const inserted = db.prepare(`INSERT INTO handoffs (repo, pr_number, dispatch_id, head_sha, session_key, kind, path, sha256, created_at, run_id, command, source_path, actor)
