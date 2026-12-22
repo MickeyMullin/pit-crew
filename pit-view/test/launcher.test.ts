@@ -18,7 +18,7 @@ import {
   agentCell, childEnv, currentOffers, claudeInvocation, codexInvocation, codexNote, createLauncher, createReviewLine, defaultRun, descendantGroups, doneText, emptyStream, gitConfigEnv,
   emptySteps, fixOfferOf, foldStream, foldSteps, isHttpUrl, isTandemRun, judge, LaunchError, notOffered, parsePs, parseResult, parseStepEvent, procsFrom, remoteNamesRepo,
   modelLabels, noteKind, postRefused, requestText, reviewFits, runners, runView, shellPath, startOptions, stepsOf, systemFs, updateRequest,
-  codexSandboxArgs,
+  codexSandboxArgs, advisoryNote, splitAdvisory, withAdvisory,
 } from '../src/launcher.ts'
 import type { Launcher, LaunchSpec, ReviewResult, RunResultJson, StartRequest, StepEvent } from '../src/launcher.ts'
 import { createPoller } from '../src/poller.ts'
@@ -1070,7 +1070,7 @@ test('an Update session started through the launcher is never a tandem: no --tan
 test('a scheduled tandem whose reviewer stops to ask settles as failed with the question as its reason, and the same stop in a manual tandem stays a stop to ask', async () => {
   const h = await harness()
   try {
-    const stop = reviewResult({ status: 'needsInput', question: 'The secondary failed: consolidate without it?', reviewed: null, verdict: null, findings: [], report: null })
+    const stop = reviewResult({ status: 'needsInput', question: 'The secondary failed: consolidate without it?', reviewed: null, verdict: null, findings: [], posted: null, notPostedReason: 'awaitingAnswer', report: null })
     const scheduled = request(106, { args: ['106', '--tandem', '--no-post'] })
     const queued = h.launcher.queueScheduled(scheduled, join(h.home, 'dev', 'orbit'), { tick: h.cache.createTick(scenario.repo).id, reason: 'new', headOid: 'f00dfacecafebeefdeadbeef0123456789abcdef', posting: false })
     const started = await h.launcher.startScheduled(queued.id, scheduled, { args: scheduled.args, posting: false }, async () => join(h.home, 'agents', 'worktrees', `run-${queued.id}`))
@@ -6083,7 +6083,7 @@ test('any other denial still fails the run as permissionDenied: a guarantee abou
     ['a review that names no report', [deniedPost], askedAboutIt({ report: null }), {}, true],
     ['a report that is not on disk', [deniedPost], askedAboutIt(), {}, false],
     ['a result that says it would never post', [deniedPost], askedAboutIt({ notPostedReason: 'noPost' }), {}, true],
-    ['a result that says the post landed', [deniedPost], reviewResult({ verdict: 'clean', findings: [] }), {}, true],
+    ['a result that says the post landed', [deniedPost], reviewResult({ verdict: 'clean', findings: [], posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-1' } }), {}, true],
   ]
   for (const [name, denials, result, start, reported] of cases) {
     const h = await harness()
@@ -6369,8 +6369,10 @@ test('a run records the hash of the report it finished with, and a re-read recor
   try {
     await h.report(106)
     const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
-    const written = await readFile(reportFile, 'utf8')
     const blocked = await settledWith(h, [deniedPost], askedAboutIt())
+    // the report is hashed as it stands once its ## Findings section is rendered from the run's findings list
+    const written = await readFile(reportFile, 'utf8')
+    assert.equal(written, 'Reviewed commit: `x` @ `f00dfac`\n\n## Findings\n\nNo actionable findings.\n\n---\n')
     assert.equal(blocked.reportHash, sha256(written))
     assert.equal(h.cache.getRun(blocked.id)?.reportHash, sha256(written))
     assert.equal(blocked.postAttemptedAt, null)
@@ -7068,4 +7070,171 @@ test('the Agent cell names Codex as the provider of a new session only while it 
   const config: Config = { ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit' }
   const on = (runner: 'claude' | 'codex', available: Record<string, string> = {}) => agentCell(pr, { ...config, agent: { ...config.agent, runner } }, undefined, undefined, null, null, undefined, [], undefined, undefined, undefined, available).sessionRunner
   assert.deepEqual([on('claude'), on('codex'), on('claude', { claude: 'Claude is not signed in' }), on('codex', { codex: 'Codex is not signed in' })], [undefined, 'codex', 'codex', undefined])
+})
+
+// a single review's findings are the list in its result.json (section 8 of DESIGN.md, Structured findings)
+
+test('a single review\'s stored report has its Findings section rendered from its list, and prose stating a finding the list leaves out is flagged on the run\'s note as an advisory, changing nothing else', async () => {
+  const h = await harness()
+  try {
+    await h.report(106)
+    const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
+    await writeFile(reportFile, 'Reviewed commit: `x` @ `f00dfac`\n\n## Summary\n\n- **P1**\n  - Retry loop never backs off (src/retry.ts)\n\n## Findings\n\n**[P1] Retry loop never backs off**\n\nAs the review wrote it.\n\n## Notes\n\n**[P2] Data loss on retry**\n\n---\n\n- Merge recommendation: fix before merge\n')
+    const run = await settledWith(h, [], reviewResult())
+    assert.equal(run.status, 'done')
+    assert.equal(run.note, 'advisory: The report\'s prose appears to state a finding its findings list does not hold, which Pit View ignored: "**[P2] Data loss on retry**"')
+    assert.equal((run.result as ReviewResult).verdict, 'changesRequested')
+    const written = await readFile(reportFile, 'utf8')
+    assert.ok(written.includes('## Findings\n\n**[P1] Retry loop never backs off**\n\nThe retry loop sleeps a fixed second, so a failing call is retried at full rate.\n\n## Notes'), written)
+    assert.ok(written.endsWith('---\n\n- Merge recommendation: fix before merge\n'), written)
+    assert.equal(run.reportHash, sha256(written))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a single review with no findings and a do not merge recommendation is a finished review, with no advisory', async () => {
+  const h = await harness()
+  try {
+    await h.report(106)
+    const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
+    await writeFile(reportFile, 'Reviewed commit: `x` @ `f00dfac`\n\n## Summary\n\nNo actionable findings.\n\n## Findings\n\nNo actionable findings.\n\n---\n\n- Merge recommendation: do not merge\n')
+    const run = await settledWith(h, [], reviewResult({ verdict: 'clean', findings: [], posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-1' } }))
+    assert.equal(run.status, 'done')
+    assert.equal(run.note, null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a review-pr result with no findings key fails as noResult, and one whose findings are not data fails as badResult, each for the owner to see', async () => {
+  const h = await harness()
+  try {
+    await h.report(106)
+    const missing = reviewResult()
+    delete missing.findings
+    const run = await settledWith(h, [], missing)
+    assert.equal(run.status, 'failed')
+    assert.match(run.note ?? '', /^noResult: result\.json: findings is missing: a review lists its findings in result\.json, \[\] when it found none/)
+  } finally {
+    await h.cleanup()
+  }
+  const again = await harness()
+  try {
+    await again.report(106)
+    const run = await settledWith(again, [], reviewResult({ findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'] }] }))
+    assert.equal(run.status, 'failed')
+    assert.match(run.note ?? '', /^badResult: its findings are not listed as data: findings\[0\]/)
+  } finally {
+    await again.cleanup()
+  }
+})
+
+test('a denied post never lets a findings list that is not data settle as a finished review: the list is judged first', () => {
+  const base = { stopped: false, restarted: false, exit: { code: 0, signal: null, error: null }, reportExists: true, lastEvent: null, postDenied: true, mayPost: true, denials: ['Bash'] }
+  const legacy = [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'] }]
+  const blocked = (findings: unknown) => judge({ ...base, parsed: parseResult(JSON.stringify(reviewResult({ findings, posted: null, notPostedReason: null }))) })
+  const settled = blocked(legacy)
+  assert.equal(settled.status, 'failed')
+  assert.match(settled.note ?? '', /^badResult: its findings are not listed as data: findings\[0\]/)
+  // the same denied post with the list as data stands as a finished review whose post Post it may make
+  const standing = blocked(reviewResult().findings)
+  assert.equal(standing.status, 'done')
+  assert.equal((standing.result as ReviewResult).notPostedReason, 'postBlocked')
+  // and a worker that recorded the refusal itself and stopped to ask is judged the same way
+  const asked = judge({ ...base, denials: [], parsed: parseResult(JSON.stringify(reviewResult({ status: 'needsInput', question: 'Allow the post?', findings: legacy, posted: null, notPostedReason: 'postBlocked' }))) })
+  assert.match(asked.note ?? '', /^badResult: its findings are not listed as data/)
+})
+
+test('a single review gets the findings check script in its folder, and a post it made is judged against what the check passed', async () => {
+  const report = 'Reviewed commit: `x` @ `f00dfac`\n\n## Summary\n\n- **P1**\n  - Retry loop never backs off (src/retry.ts)\n\n## Findings\n\nAs first written.\n'
+  const posted = async (after: (child: ReturnType<typeof fakeLaunch>['children'][number], reportFile: string) => Promise<void>): Promise<Run> => {
+    const h = await harness()
+    try {
+      await h.report(106)
+      const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
+      await writeFile(reportFile, report)
+      const run = await h.launcher.start(request(106))
+      const child = h.launch.children.at(-1)!
+      const script = await readFile(join(child.runDir, 'check-findings.sh'), 'utf8')
+      assert.ok(script.startsWith('#!/bin/sh\n'), script)
+      assert.ok(script.includes('/src/findingscheck.ts\''), script)
+      assert.ok(script.includes(`'${child.runDir}' "$@"`), script)
+      await child.result(reviewResult())
+      await after(child, reportFile)
+      const settled = h.launcher.settled(run.id)
+      child.exit(0)
+      return await settled
+    } finally {
+      await h.cleanup()
+    }
+  }
+  // the check ran before the post, as the prompt has it, and covers the report and the list the run finished with
+  const checked = await posted(async () => {})
+  assert.equal(checked.status, 'done')
+  assert.equal(checked.note, null)
+  const why = (words: string): string => `badResult: it posted a report its findings check did not cover: ${words}, so what was posted may not be the checked findings`
+  // no check at all
+  const unchecked = await posted(async (child) => rm(join(child.runDir, 'findings-check.json')))
+  assert.deepEqual([unchecked.status, unchecked.note], ['failed', why('it ran no passing findings check')])
+  // the report edited after the check passed
+  const edited = await posted(async (_child, reportFile) => writeFile(reportFile, `${await readFile(reportFile, 'utf8')}\nAn edit after the check.\n`))
+  assert.deepEqual([edited.status, edited.note], ['failed', why('the report changed after the check passed')])
+  // a result that lists other findings than the check passed
+  const other = await posted(async (child) => writeFile(join(child.runDir, 'result.json'), JSON.stringify(reviewResult({ findings: [{ ...(reviewResult().findings as object[])[0], priority: 'P2' }] }))))
+  assert.equal(other.status, 'failed')
+  assert.ok(other.note?.startsWith(why('the check passed other findings than its result.json lists')), other.note ?? '')
+})
+
+test('a review in tandem gets no findings check script, since its parts never post their own text', async () => {
+  const h = await harness()
+  try {
+    await h.launcher.start(request(106, { args: ['106', '--tandem'] }))
+    const child = h.launch.children.at(-1)!
+    await assert.rejects(readFile(join(child.runDir, 'check-findings.sh'), 'utf8'))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a review-pr verdict and the form of its post follow from its findings list: a clean verdict beside a listed P1, an approval with a P1, and a request for changes with none each fail as badResult', () => {
+  const base = { stopped: false, restarted: false, exit: { code: 0, signal: null, error: null }, reportExists: true, denials: [], lastEvent: null }
+  const judged = (patch: Record<string, unknown>) => judge({ ...base, parsed: parseResult(JSON.stringify(reviewResult(patch))) })
+  const url = 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-1'
+  assert.deepEqual([judged({ verdict: 'clean', posted: null, notPostedReason: 'noPost' }).status, judged({ verdict: 'clean', posted: null, notPostedReason: 'noPost' }).note], ['failed', 'badResult: its verdict is clean, but its findings list (P1) gives changesRequested'])
+  assert.equal(judged({ verdict: 'changesRequested', posted: { form: 'approve', url } }).note, 'badResult: it posted an approval, but its findings list (P1) requests changes')
+  assert.equal(judged({ verdict: 'clean', findings: [], posted: { form: 'requestChanges', url } }).note, 'badResult: it posted a request for changes, but its findings list (no findings) has no P0, P1, or P2')
+  // a P3 alone is clean, and a comment is a form either verdict may take
+  const p3 = [{ ...(reviewResult().findings as object[])[0], priority: 'P3' }]
+  assert.equal(judged({ verdict: 'clean', findings: p3, posted: { form: 'approve', url } }).status, 'done')
+  assert.equal(judged({ verdict: 'changesRequested', posted: { form: 'comment', url } }).status, 'done')
+  // a run that wrote no report has no verdict to compare
+  assert.equal(judged({ status: 'failed', verdict: null, findings: [], posted: null, notPostedReason: null, report: null, error: 'no PR' }).note, 'no PR')
+})
+
+test('the prose a single review\'s findings check flagged before the post reaches the run\'s note, though rendering removed it from the report', async () => {
+  const h = await harness()
+  try {
+    await h.report(106)
+    const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
+    // a finding stated only in the ## Findings section the run wrote, which the check's rendering replaces
+    await writeFile(reportFile, 'Reviewed commit: `x` @ `f00dfac`\n\n## Summary\n\n- **P1**\n  - Retry loop never backs off (src/retry.ts)\n\n## Findings\n\n**[P1] Retry loop never backs off**\n\nAs first written.\n\n**[P2] Data loss on retry**\n\nStated only here.\n')
+    const run = await settledWith(h, [], reviewResult())
+    assert.ok(!(await readFile(reportFile, 'utf8')).includes('Data loss on retry'))
+    assert.equal(run.status, 'done')
+    assert.equal(run.note, 'advisory: The report\'s prose appears to state a finding its findings list does not hold, which Pit View ignored: "**[P2] Data loss on retry**"')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a judgment\'s own note and the advisory are kept together, and each reader takes them apart again', () => {
+  const advisory = advisoryNote(['Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten'])
+  const joined = withAdvisory('unattendedStop: The record check found a problem', advisory)
+  assert.equal(joined, 'unattendedStop: The record check found a problem · advisory: Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten')
+  assert.deepEqual(splitAdvisory(joined), { note: 'unattendedStop: The record check found a problem', advisory: 'Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten' })
+  assert.deepEqual(splitAdvisory(advisory), { note: null, advisory: 'Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten' })
+  assert.deepEqual(splitAdvisory('noResult: no result.json'), { note: 'noResult: no result.json', advisory: null })
+  assert.equal(withAdvisory(null, advisory), advisory)
+  assert.equal(withAdvisory('noResult: x', null), 'noResult: x')
 })

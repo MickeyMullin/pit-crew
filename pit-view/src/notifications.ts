@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { autoReviewLogDays } from './autoreviewlog.ts'
 import type { Run } from './cache.ts'
 import type { Clock } from './config.ts'
-import { doneText, noteKind } from './launcher.ts'
+import { doneText, noteKind, splitAdvisory } from './launcher.ts'
 import { cleanText, headlineOf } from './notify.ts'
 import type { NotificationKind, NotifyEvent } from './notify.ts'
 import { iso } from './time.ts'
@@ -35,10 +35,14 @@ export type PushedNotification = StoredNotification & { toast: boolean }
 export const runDetail = (run: Pick<Run, 'label' | 'status' | 'result' | 'note' | 'reason' | 'origin' | 'resolvedByHand'>): string => {
   const words = `${run.label} · ${doneText(run, run.reason === 'selfReview')}`
   const result = run.result
+  // the note without its advisory, which is told apart below, whatever the run's status
+  const { note, advisory } = splitAdvisory(run.note)
   let why: string | null = null
   if (run.status === 'needsInput') why = result?.question ?? null
-  else if (run.status === 'failed') why = noteKind(run.note) === null ? run.note : run.note?.replace(/^\w+: /, '') ?? null
+  else if (run.status === 'failed') why = noteKind(note) === null ? note : note?.replace(/^\w+: /, '') ?? null
   else if (result?.schema === 'pit-crew/review-result@1' && result.notPostedReason === 'ghFailed') why = result.error
+  // a finding the review set aside, or prose that appears to state one its list leaves out, leads what else the notification says, so it shows at a glance, a failed or stopped-to-ask run's included
+  if (advisory !== null) return cleanText(`${words}: ${advisory}${why === null || why === '' ? '' : ` · ${why}`}`)
   return cleanText(why === null || why === '' ? words : `${words}: ${why}`)
 }
 

@@ -99,7 +99,7 @@ const ruleLine = /^(?:-{3,}|\*{3,}|_{3,})$/
 // a ## Findings heading, as markerLine gives it, in the plural or the singular (## Finding), and the text after it on its line
 const findingsHeading = /^## Findings?(?![\p{L}\p{N}_])(.*)$/su
 
-// a ## Findings heading line as the legacy parse and the scan read it: the heading written ## Findings, and any text after it on its line, its leading separators (a colon, a dash, and whitespace) removed, read as the section's first line below it
+// a ## Findings heading line as the scan reads it: the heading written ## Findings, and any text after it on its line, its leading separators (a colon, a dash, and whitespace) removed, read as the section's first line below it
 const findingsHeadingLines = (line: string): string[] => {
   const heading = findingsHeading.exec(line)
   if (heading === null) return [line]
@@ -120,18 +120,6 @@ const markerLines = (text: string): Array<{ line: string, indent: number }> => t
   const indent = indentOf(raw)
   return findingsHeadingLines(markerLine(raw)).map((line) => ({ line, indent }))
 })
-
-// the text of a draft's or a report's ## <name> section, up to the next ## heading, or null when it has none
-const sectionOf = (text: string, name: string): string | null => {
-  const start = text.search(new RegExp(`^## ${name}`, 'm'))
-  if (start < 0) return null
-  const rest = text.slice(start).replace(new RegExp(`^## ${name}[^\\n]*\\n?`), '')
-  const next = rest.search(/^## /m)
-  return next < 0 ? rest : rest.slice(0, next)
-}
-
-// the format's finding heading, alone on its line: **[P1] Title**
-const findingHeading = /^\*\*\[(P[0-3])\]\s+(.+?)\*\*\s*$/
 
 // a line's marker core: the line, as markerLine gives it, with its leading run of everything that is neither a letter nor a digit (Markdown punctuation, list markup, brackets of any script, symbols, and combining marks) and any numbered-list prefix (1. or 1)) removed
 const markerCore = (line: string): string => line.replace(/^(?:[^\p{L}\p{N}]|\p{Nd}+[.)])+/u, '')
@@ -163,23 +151,14 @@ export const markerOf = (line: string): { priority: Priority, title: string } | 
   return { priority: `P${bracketed[1]}` as Priority, title: `${line.slice(0, bracketed.index)} ${line.slice(bracketed.index + bracketed[0].length)}` }
 }
 
-export type HeadingFinding = { priority: Priority, summary: string }
-
-// the legacy parse, for a report written before findings were data and for nothing written since: the **[P1] Title** headings of its ## Findings section, each line read as markerLine gives it, in order, up to the next ## heading
-export const legacyFindings = (text: string): HeadingFinding[] => {
-  const section = sectionOf(markerLines(text).map(({ line }) => line).join('\n'), 'Findings')
-  if (section === null) return []
-  return section.split('\n').flatMap((line) => {
-    const match = findingHeading.exec(line)
-    return match === null ? [] : [{ priority: match[1] as Priority, summary: match[2]!.trim().replace(/\\\*/g, '*') }]
-  })
-}
-
 // a line, as markerLine gives it, that only labels a priority, as the Summary's groups do (- **P1**, or - **Priority 1**): not a Markdown heading, and nothing but punctuation after its priority, no title of a finding
 const priorityLabel = (line: string): boolean => !line.startsWith('#') && /^p(?:riority)?[\s:-]*[0-3][^\p{L}\p{N}]*$/iu.test(markerCore(line))
 
 // a title as the scan compares it: escapes and Markdown punctuation dropped, the separators at either end dropped, and its whitespace collapsed, in any case
 const markerKey = (text: string): string => text.replace(/\\(?=[*_`])/g, '').replace(/[*_#`[\]()<>~|]/g, ' ').replace(/^[\s:.–—-]+|[\s:.–—-]+$/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+
+// a trailing parenthesized file list, as review-pr.md has the Summary give each finding, such as (src/a.ts, src/b.ts) or (`a.py`, `b.ts`:12), never arbitrary prose
+const summaryFileList = /\s*\(\s*`?[\w./@+-]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?`?(?:\s*,\s*`?[\w./@+-]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?`?)*\s*\)\s*[*_]*$/
 
 // the indexes of a section's lines, its heading excluded, up to the next ## heading: the first section of that name
 const sectionLines = (lines: readonly string[], name: string): Set<number> => {
@@ -209,7 +188,7 @@ const citedLines = (lines: ReadonlyArray<{ line: string, indent: number }>): Set
 
 const clip = (text: string, length = 120): string => text.length > length ? `${text.slice(0, length)}…` : text
 
-// the lines of a reviewer's own text that appear to state a finding the list does not hold (section 8 of DESIGN.md, Structured findings, Prose that states a finding): every line, in any section and in a fenced block alike, that marks a finding (markerOf), other than a Summary's priority label and the closing notes' Previous findings bullet and the lines nested under it, whose title, once its priority is removed, is not the title of a listed finding at that priority. Each comes once, clipped, in the text's order. A heuristic: it may miss a finding stated in a sentence and may flag a line that is none, so it decides nothing and only informs the owner
+// the lines of a reviewer's own text that appear to state a finding the list does not hold (section 8 of DESIGN.md, Structured findings, Prose that states a finding): every line, in any section and in a fenced block alike, that marks a finding (markerOf), other than a Summary's priority label and the closing notes' Previous findings bullet and the lines nested under it, whose title, once its priority is removed, is not the title of a listed finding at that priority (in the Summary, that title may be followed by its parenthesized file list). Each comes once, clipped, in the text's order. A heuristic: it may miss a finding stated in a sentence and may flag a line that is none, so it decides nothing and only informs the owner
 export const unlistedFindings = (text: string, findings: readonly Pick<Finding, 'priority' | 'summary'>[]): string[] => {
   const entries = markerLines(text)
   const lines = entries.map(({ line }) => line)
@@ -221,6 +200,7 @@ export const unlistedFindings = (text: string, findings: readonly Pick<Finding, 
     if (cited.has(at) || (summary.has(at) && priorityLabel(line))) continue
     const marker = markerOf(line)
     if (marker === null || listed.has(`${marker.priority} ${markerKey(marker.title)}`)) continue
+    if (summary.has(at) && listed.has(`${marker.priority} ${markerKey(marker.title.trimEnd().replace(summaryFileList, ''))}`)) continue
     const shown = clip(line)
     if (!flagged.includes(shown)) flagged.push(shown)
   }
