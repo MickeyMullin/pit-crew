@@ -65,7 +65,8 @@ export const stageOf = (input: StageInput): Stage => {
   if (input.sessions.some((session) => session.lastAt !== null && input.now - Date.parse(session.lastAt) <= agentWindowMs)
     || input.runs.some((run) => run.status === 'running' || run.status === 'queued')) return 'agentsWorking'
   if (prs.some((pr) => pr.state === 'open') && !input.attention.some((record) => openAttention.includes(record.state))) return 'waitingOnReview'
-  if (prs.some((pr) => pr.state === 'draft') || (prs.length === 0 && (input.branches > 0 || input.sessions.length > 0))) return 'building'
+  // past the rule above, an open PR has attention the router is to fix, or is fixing: its work goes on
+  if (prs.some((pr) => pr.state === 'draft' || pr.state === 'open') || (prs.length === 0 && (input.branches > 0 || input.sessions.length > 0))) return 'building'
   if (input.blockers > 0) return 'blocked'
   if (input.ready && input.links === 0) return 'ready'
   return 'planned'
@@ -245,7 +246,8 @@ export type WorkItemView = {
   session?: OwningSession | null
 }
 // a register line linked to the item, as the work item page's Sources shows it (section 16 of DESIGN.md, The Inbox and promotion)
-export type RegisterSource = { number: number, sourceKind: string, text: string | null, sourceUrl: string | null, status: string | null }
+// verdict and evidence are the research run's (section 16 of DESIGN.md, Research on register lines), or whatever a batch last set them to; null when none has
+export type RegisterSource = { number: number, sourceKind: string, text: string | null, sourceUrl: string | null, status: string | null, verdict: string | null, evidence: string | null }
 // registerLines: the linked register lines that are still in the register, set on GET /api/work/{id} only
 export type WorkItemDetail = WorkItemView & { removedLinks: LinkView[], registerLines?: RegisterSource[] }
 
@@ -678,12 +680,14 @@ export const createWork = (deps: WorkDeps): Work => {
     if (row === null) return null
     const view = viewOf(row, linksOf(id), prFacts())
     const numbers = view.links.filter((link) => link.kind === 'register').map((link) => Number(link.ref)).filter((number) => Number.isSafeInteger(number))
-    const registerLines = numbers.length === 0 ? [] : db.prepare(`SELECT number, source_kind, text, source_url, status FROM register WHERE number IN (${numbers.map(() => '?').join(', ')}) ORDER BY number`).all(...numbers).map((line) => ({
+    const registerLines = numbers.length === 0 ? [] : db.prepare(`SELECT number, source_kind, text, source_url, status, verdict, evidence FROM register WHERE number IN (${numbers.map(() => '?').join(', ')}) ORDER BY number`).all(...numbers).map((line) => ({
       number: Number(line.number),
       sourceKind: String(line.source_kind),
       text: line.text === null ? null : String(line.text),
       sourceUrl: line.source_url === null ? null : String(line.source_url),
       status: line.status === null ? null : String(line.status),
+      verdict: line.verdict === null ? null : String(line.verdict),
+      evidence: line.evidence === null ? null : String(line.evidence),
     }))
     return { ...view, registerLines }
   }

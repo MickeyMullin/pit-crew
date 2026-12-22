@@ -333,6 +333,27 @@ test('a line still being written is read again whole once it ends, and a session
   }
 }))
 
+test('a session Pit View forked is recorded with its parent, on a scan that reads no file again, and keeps it', () => withWorld(async (world, stateDir) => {
+  const store = openWorkStore({ stateDir })
+  try {
+    const { io, reads } = counting()
+    const key = `claude:${id.pitview}`
+    await scannerFor(world, store.db, io).scan()
+    const parents = new Map([[key, `claude:${id.named}`]])
+    const scanner = createSessionScanner({ db: store.db, home: world.home, config: () => ({ repo, cloneDir: world.clone }), runs: () => runs, prs: () => refs, parents: () => parents, clock, log: () => {}, io })
+    assert.equal(scanner.get(repo, key)?.parentKey, null)
+    reads.clear()
+    await scanner.scan()
+    assert.equal(reads.size, 0)
+    assert.equal(scanner.get(repo, key)?.parentKey, `claude:${id.named}`)
+    parents.clear()
+    await scanner.scan()
+    assert.equal(scanner.get(repo, key)?.parentKey, `claude:${id.named}`)
+  } finally {
+    store.close()
+  }
+}))
+
 test('a file judged another repository\'s is judged again when it becomes one of Pit View\'s runs or the clone is set, and a file that shrank is read again from its start', () => withWorld(async (world, stateDir) => {
   const store = openWorkStore({ stateDir })
   try {

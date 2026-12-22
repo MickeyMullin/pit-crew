@@ -1,9 +1,9 @@
 // public/autoreviewlog.ts
-// the auto-review log panel (autoreviewlogview.ts says what each line reads): opened with Log in the header's Auto-review menu, a non-modal panel on the right where the drawer sits, its lines fetched when it opens and again when the scheduler's state changes, three labeled filters, and a run link that opens that run's drawer, whose back button shows the log again at that line (restore). Escape and Close shut it and put focus back on the header's Auto-review button
+// the auto-review log panel (autoreviewlogview.ts says what each line reads): opened with Log in the header's Auto-review menu, a non-modal panel on the right where the drawer sits, its lines fetched when it opens and again when the scheduler's state changes, three labeled filters, and a run link that opens that run's drawer, whose back button shows the log again at that line (restore). Escape and Close shut it and put focus back on the header's Auto-review button. The router log (routerlog.ts) is the same panel over another source
 import type { LogEntry } from '../src/autoreviewlog.ts'
 import type { View } from '../src/poller.ts'
 import { entryAnchor, logModel, noFilters } from './autoreviewlogview.ts'
-import type { LogChoice, LogFilters, LogModel, LogRunLink } from './autoreviewlogview.ts'
+import type { LogChoice, LogFilters, LogModel, LogReading, LogRunLink } from './autoreviewlogview.ts'
 import { h, setText, svg } from './dom.ts'
 import { getJson } from './runapi.ts'
 
@@ -18,7 +18,20 @@ export type AutoReviewLogPanel = {
   update: () => void
 }
 
-type Deps = {
+// what a panel shows: the ids its elements start with, its name, where its lines are read, how they are worded, and the part of the view whose change reads them again
+export type LogSource<Entry> = {
+  id: string
+  heading: string
+  name: string
+  url: string
+  model: (entries: readonly Entry[], filters: LogFilters, reading: LogReading) => LogModel
+  anchor: (entryId: number) => string
+  state: (view: View | null) => unknown
+}
+
+const autoReviewSource: LogSource<LogEntry> = { id: 'auto-log', heading: 'Auto-review log', name: 'auto-review log', url: '/api/auto-review/log', model: logModel, anchor: entryAnchor, state: (view) => view?.autoReview ?? null }
+
+export type LogPanelDeps = {
   root: HTMLElement
   nowMs: () => number
   view: () => View | null
@@ -29,27 +42,29 @@ type Deps = {
   returnTo: () => HTMLElement | null
 }
 
-type Load = { state: 'loading' } | { state: 'error' } | { state: 'ready', days: number, entries: LogEntry[] }
+type Load<Entry> = { state: 'loading' } | { state: 'error' } | { state: 'ready', days: number, entries: Entry[] }
 
 const filterKeys = ['pr', 'decision', 'day'] as const
 
-export const createAutoReviewLogPanel = ({ root, nowMs, view, isOpen, openRun, returnTo }: Deps): AutoReviewLogPanel => {
-  let load: Load = { state: 'loading' }
+export const createAutoReviewLogPanel = (deps: LogPanelDeps): AutoReviewLogPanel => createLogPanel(autoReviewSource, deps)
+
+export const createLogPanel = <Entry>(source: LogSource<Entry>, { root, nowMs, view, isOpen, openRun, returnTo }: LogPanelDeps): AutoReviewLogPanel => {
+  let load: Load<Entry> = { state: 'loading' }
   let filters: LogFilters = { ...noFilters }
   let request = 0
-  // the scheduler's state when the log was last read: a change reads it again
+  // the source's state when the log was last read: a change reads it again
   let readFor = ''
   // the entry the back button of a run's drawer asked to land on, until the lines have arrived and it has been looked for once; no scroll position is kept anywhere, since the line's own element is the place
   let landOn: number | null = null
 
-  const heading = h('h2', { id: 'auto-log-heading', class: 'drawer-heading', tabindex: '-1' }, 'Auto-review log')
-  const sub = h('p', { class: 'drawer-pr-sub', id: 'auto-log-summary' })
-  const closeButton = h('button', { type: 'button', class: 'icon-button drawer-close', 'aria-label': 'Close the auto-review log', title: 'Close the auto-review log' },
+  const heading = h('h2', { id: `${source.id}-heading`, class: 'drawer-heading', tabindex: '-1' }, source.heading)
+  const sub = h('p', { class: 'drawer-pr-sub', id: `${source.id}-summary` })
+  const closeButton = h('button', { type: 'button', class: 'icon-button drawer-close', 'aria-label': `Close the ${source.name}`, title: `Close the ${source.name}` },
     svg([['path', { d: 'M6 6l12 12' }], ['path', { d: 'M18 6L6 18' }]], { size: 14, stroke: '2.4' }))
   const selects: Record<typeof filterKeys[number], HTMLSelectElement> = {
-    pr: h('select', { id: 'auto-log-pr', class: 'filter-select' }),
-    decision: h('select', { id: 'auto-log-decision', class: 'filter-select' }),
-    day: h('select', { id: 'auto-log-day', class: 'filter-select' }),
+    pr: h('select', { id: `${source.id}-pr`, class: 'filter-select' }),
+    decision: h('select', { id: `${source.id}-decision`, class: 'filter-select' }),
+    day: h('select', { id: `${source.id}-day`, class: 'filter-select' }),
   }
   const labels: Record<typeof filterKeys[number], string> = { pr: 'PR', decision: 'Decision', day: 'Day' }
   const filterBar = h('div', { class: 'auto-log-filters', role: 'group', 'aria-label': 'Filter the log' },
@@ -65,7 +80,7 @@ export const createAutoReviewLogPanel = ({ root, nowMs, view, isOpen, openRun, r
     body,
     foot)
 
-  const stateKey = (): string => JSON.stringify(view()?.autoReview ?? null)
+  const stateKey = (): string => JSON.stringify(source.state(view()) ?? null)
 
   const fillSelect = (select: HTMLSelectElement, choices: readonly LogChoice[], value: string): void => {
     const sig = JSON.stringify(choices)
@@ -127,14 +142,14 @@ export const createAutoReviewLogPanel = ({ root, nowMs, view, isOpen, openRun, r
       repaint(h('div', {}, h('p', { class: 'auto-note', role: 'alert' }, 'The log could not be loaded.'), retry))
       return
     }
-    const model = logModel(load.entries, filters, { nowMs: nowMs(), days: load.days, isOpen })
+    const model = source.model(load.entries, filters, { nowMs: nowMs(), days: load.days, isOpen })
     setText(sub, model.summary)
     fillSelect(selects.pr, model.prs, filters.pr)
     fillSelect(selects.decision, model.decisions, filters.decision)
     fillSelect(selects.day, model.days, filters.day)
     clear.hidden = !model.filtered
     const lines = model.empty === null
-      ? h('ol', { class: 'auto-log-list', 'aria-labelledby': 'auto-log-heading' }, model.lines.map(lineItem))
+      ? h('ol', { class: 'auto-log-list', 'aria-labelledby': `${source.id}-heading` }, model.lines.map(lineItem))
       : h('p', { class: 'auto-note' }, model.empty)
     repaint(model.filtered ? h('div', { class: 'auto-log-clear' }, clear) : '', lines)
     land()
@@ -145,7 +160,7 @@ export const createAutoReviewLogPanel = ({ root, nowMs, view, isOpen, openRun, r
     if (landOn === null) return
     const wanted = landOn
     landOn = null
-    const line = document.getElementById(entryAnchor(wanted))
+    const line = document.getElementById(source.anchor(wanted))
     if (line === null) return
     line.scrollIntoView({ block: 'center' })
     line.querySelector<HTMLElement>('[data-auto-log-run]')?.focus({ preventScroll: true })
@@ -155,7 +170,7 @@ export const createAutoReviewLogPanel = ({ root, nowMs, view, isOpen, openRun, r
     request += 1
     const mine = request
     readFor = stateKey()
-    const answer = await getJson<{ days: number, entries: LogEntry[] }>('/api/auto-review/log')
+    const answer = await getJson<{ days: number, entries: Entry[] }>(source.url)
     if (mine !== request || root.hidden) return
     load = answer.ok && answer.value !== null ? { state: 'ready', days: answer.value.days, entries: answer.value.entries } : { state: 'error' }
     paint()

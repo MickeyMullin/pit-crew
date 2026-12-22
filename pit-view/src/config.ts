@@ -153,6 +153,8 @@ export type Config = {
   conductorWakeSeconds?: number
   // the largest session file, in megabytes, a re-review resumes; absent means defaultResumeSessionLimitMb
   resumeSessionLimitMb?: number
+  // how a follow-up on a PR picks the session it continues (section 14 of DESIGN.md, The context rule); absent means the defaults
+  context?: ContextSettings
   // work items (section 13 of DESIGN.md): the Dispatch server and the one project whose tasks are this instance's work items; absent means work items are off
   work?: WorkSettings
   // what the address / shows (section 13 of DESIGN.md, The Board): the PR page, or the Board. Absent means prs, so the PR page stays the home page until the owner changes it
@@ -162,7 +164,36 @@ export type Config = {
   // the Dispatch board's address, with no trailing slash: the release notes page links each task
   // to its page there, and pnpm release:entry reads the board from it. Absent means no links
   dispatchUrl?: string
+  // the scheduled research run on register lines (section 16 of DESIGN.md, Research on register lines); absent means no run is started on a schedule
+  research?: ResearchSettings
+  // the fix router (section 15 of DESIGN.md); each key left out, or the whole of it, means its default, which src/router.ts gives
+  router?: RouterConfig
 }
+
+// what the fix router does with each kind of thing that needs work on a PR: start its fix by itself, show it in Needs you with a Start button, or leave it alone
+export const routerPolicies = ['auto', 'ask', 'off'] as const
+export type RouterPolicy = typeof routerPolicies[number]
+// the kinds that have a fix to start, in the order one PR's are taken
+export const routedKinds = ['conflict', 'selfReview', 'changesRequested', 'ci'] as const
+export type RoutedKind = typeof routedKinds[number]
+export type RouterConfig = {
+  enabled?: boolean
+  policies?: Partial<Record<RoutedKind, RouterPolicy>>
+  // whether a draft whose self-review of its current head recommends approve is marked ready
+  markReady?: boolean
+  // automatic rounds one PR may take before it needs the owner
+  maxRounds?: number
+  // fixes the router keeps running at once
+  maxRunning?: number
+  // how long one routed fix may run
+  timeoutMinutes?: number
+}
+
+// maxSessionAgeDays: a session whose file was last written longer ago than this is neither resumed nor forked; absent means defaultMaxSessionAgeDays
+export type ContextSettings = { maxSessionAgeDays?: number }
+
+// when the research run starts by itself: once on each chosen local day, at the first check inside the hours, on the runner named (the agent's default when left out)
+export type ResearchSettings = { enabled: boolean, hours: ActiveHours, runner?: RunnerName }
 
 export const homePages = ['prs', 'board'] as const
 export type HomePage = typeof homePages[number]
@@ -331,7 +362,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'sheet',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'sheet', 'research', 'context', 'router',
 ] as const
 
 // the decision setting: an object of confidence, a number above 0 and at most 1, and shadow, true or false, either left out for its default
@@ -368,6 +399,40 @@ const toResumeLimit = (value: unknown): number =>
 // the limit in bytes, where a megabyte is 1024 × 1024 bytes: a session file of exactly this size still resumes
 export const resumeLimitBytes = (config: Pick<Config, 'resumeSessionLimitMb'>): number =>
   (config.resumeSessionLimitMb ?? defaultResumeSessionLimitMb) * 1024 * 1024
+
+// how old a session may be and still be continued, in whole days: from 1 to 365, and 14 when the key is absent
+export const defaultMaxSessionAgeDays = 14
+export const sessionAgeRange = { min: 1, max: 365 } as const
+
+const toContext = (value: unknown): ContextSettings => {
+  if (!isObject(value)) return fail('config.context must be an object such as { "maxSessionAgeDays": 14 }')
+  onlyKeys(value, ['maxSessionAgeDays'], 'config.context')
+  if (value.maxSessionAgeDays === undefined) return {}
+  return { maxSessionAgeDays: wholeIn(value.maxSessionAgeDays, sessionAgeRange, `config.context.maxSessionAgeDays must be a whole number of days from ${sessionAgeRange.min} to ${sessionAgeRange.max}`) }
+}
+
+// the fix router's numbers: rounds per PR, fixes at once, and minutes per fix
+export const routerRanges = { maxRounds: { min: 1, max: 20 }, maxRunning: { min: 1, max: 10 }, timeoutMinutes: { min: 5, max: 240 } } as const
+
+const toRouter = (value: unknown): RouterConfig => {
+  if (!isObject(value)) return fail('config.router must be an object such as { "enabled": true, "policies": { "ci": "ask" } }')
+  onlyKeys(value, ['enabled', 'policies', 'markReady', ...Object.keys(routerRanges)], 'config.router')
+  const router: RouterConfig = {}
+  if (value.enabled !== undefined) router.enabled = bool(value, 'enabled', 'config.router')
+  if (value.policies !== undefined) {
+    const { policies } = value
+    if (!isObject(policies)) return fail('config.router.policies must be an object')
+    onlyKeys(policies, routedKinds, 'config.router.policies')
+    router.policies = Object.fromEntries(routedKinds.filter((kind) => policies[kind] !== undefined).map((kind) => [kind, oneOf(policies, kind, routerPolicies, 'config.router.policies')]))
+  }
+  if (value.markReady !== undefined) router.markReady = bool(value, 'markReady', 'config.router')
+  for (const key of ['maxRounds', 'maxRunning', 'timeoutMinutes'] as const) {
+    if (value[key] !== undefined) router[key] = wholeIn(value[key], routerRanges[key], `config.router.${key} must be a whole number from ${routerRanges[key].min} to ${routerRanges[key].max}`)
+  }
+  return router
+}
+
+export const maxSessionAgeDaysOf = (config: Pick<Config, 'context'>): number => config.context?.maxSessionAgeDays ?? defaultMaxSessionAgeDays
 
 // the longest project name the work key takes
 export const workProjectMax = 200
@@ -620,8 +685,7 @@ const clockTime = (obj: Record<string, unknown>, key: string, where: string): st
   return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : fail(`${where}.${key} must be a 24-hour time such as 09:00`)
 }
 
-const toActiveHours = (value: unknown): ActiveHours => {
-  const where = 'autoReview.activeHours'
+const toActiveHours = (value: unknown, where = 'autoReview.activeHours'): ActiveHours => {
   if (!isObject(value)) return fail(`${where} must be an object`)
   onlyKeys(value, ['days', 'from', 'to'], where)
   const days = list(value, 'days', where)
@@ -711,7 +775,19 @@ export const validateConfig = (input: unknown): Config => {
   if (input.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = wholeIn(input.conductorWakeSeconds, conductorWakeRange, `config.conductorWakeSeconds must be a whole number of seconds from ${conductorWakeRange.min} to ${conductorWakeRange.max}`)
   const dispatchUrl = input.dispatchUrl === undefined ? undefined : toDispatchUrl(input.dispatchUrl)
   if (dispatchUrl !== undefined) config.dispatchUrl = dispatchUrl
+  if (input.research !== undefined) config.research = toResearch(input.research)
+  if (input.context !== undefined) config.context = toContext(input.context)
+  if (input.router !== undefined) config.router = toRouter(input.router)
   return config
+}
+
+// the research key: enabled and hours are both required, as for autoReview, so nothing falls back to a default that could start a run; runner is claude or codex, the two runners the research run starts on
+const toResearch = (value: unknown): ResearchSettings => {
+  if (!isObject(value)) return fail('config.research must be an object such as { "enabled": true, "hours": { "days": ["mon", "tue", "wed", "thu", "fri"], "from": "10:35", "to": "12:35" } }')
+  onlyKeys(value, ['enabled', 'hours', 'runner'], 'research')
+  const research: ResearchSettings = { enabled: bool(value, 'enabled', 'research'), hours: toActiveHours(value.hours, 'research.hours') }
+  if (value.runner !== undefined) research.runner = value.runner === 'claude' || value.runner === 'codex' ? value.runner : fail('research.runner must be claude or codex')
+  return research
 }
 
 export type LoadOptions = {

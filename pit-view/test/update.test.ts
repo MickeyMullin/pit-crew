@@ -6,7 +6,7 @@ import type { Run } from '../src/cache.ts'
 import { defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import type { RawOpenPr } from '../src/github.ts'
-import { agentCell, claudeOnly, doneText, judge, parseResult, reportPath, updateMismatch, updateRequest } from '../src/launcher.ts'
+import { agentCell, pushesToPr, doneText, judge, parseResult, reportPath, updateMismatch, updateRequest } from '../src/launcher.ts'
 import type { RunResultJson, UpdateResult } from '../src/launcher.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { openPage1, updateHead, updatePushedHead, updateResult, updateUpstream } from './helpers.ts'
@@ -38,11 +38,11 @@ const parsedUpdate = (patch: Record<string, unknown> = {}): UpdateResult => {
 
 const settle = { stopped: false, restarted: false, exit: { code: 0, signal: null, error: null }, denials: [], lastEvent: null }
 
-test('the Update session is update-pr with Claude, carrying the head the confirmation showed, which the command takes as its lease', () => {
+test('the Update session is update-pr, naming no runner and carrying the head the confirmation showed, which the command takes as its lease', () => {
   assert.deepEqual(updateRequest(scenario.repo, 101, updateHead), {
-    repo: scenario.repo, number: 101, command: 'update-pr', args: ['101', `--head=${updateHead}`], label: 'Update branch', runner: 'claude',
+    repo: scenario.repo, number: 101, command: 'update-pr', args: ['101', `--head=${updateHead}`], label: 'Update branch',
   })
-  assert.equal(claudeOnly('update-pr', ['101']), true)
+  assert.equal(pushesToPr('update-pr'), true)
 })
 
 test('an update result is checked against pit-crew/update-result@1: a rebase, a merge, already up to date, a stop to ask, a refused push, an early failure', () => {

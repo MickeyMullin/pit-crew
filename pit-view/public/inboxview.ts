@@ -8,6 +8,7 @@ import { h, newTab } from './dom.ts'
 import { call } from './runapi.ts'
 import type { Answer } from './runapi.ts'
 import { safeHref } from './safeurl.ts'
+import { verdictBlock } from './verdictview.ts'
 
 export const inboxRoute = '/api/inbox'
 
@@ -115,6 +116,7 @@ export const inboxLine = (line: InboxLine, answer: Pick<InboxAnswer, 'work'>, it
     h('p', { class: 'inbox-text' }, line.text ?? h('span', { class: 'muted' }, 'No text.')),
     line.why === null ? null : h('p', { class: 'inbox-why muted' }, `Ranked: ${line.why}`),
     line.detail === null ? null : h('p', { class: 'inbox-detail muted' }, line.detail),
+    verdictBlock(line),
     line.rename === null ? null : h('p', { class: 'inbox-rename', 'data-rename': String(line.rename.number) },
       `Looks like a renamed copy of line #${line.rename.number}: “${line.rename.text ?? ''}”. `,
       h('button', { type: 'button', class: 'button button-small', 'data-merge': String(line.number), 'data-into': String(line.rename.number), disabled: busy }, `Merge into #${line.rename.number}`)),
@@ -130,13 +132,14 @@ const batchHeading = (batch: InboxAnswer['batches'][number]): HTMLElement => {
     ' ', h('span', { class: 'muted' }, `· ${batch.sourceKind}${batch.receivedAt === null ? '' : ` · received ${batch.receivedAt.slice(0, 16).replace('T', ' ')}`} · ${batch.lines.length}`))
 }
 
-// the tab: its heading and counts, the note when Promote and Attach cannot work, today's ranked lines, then every other line by batch, newest first
-export const inboxPage = (answer: InboxAnswer, items: readonly WorkItemView[], state: InboxState): HTMLElement[] => {
+// the tab: its heading and counts, the Research panel when the page has one, the note when Promote and Attach cannot work, today's ranked lines, then every other line by batch, newest first
+export const inboxPage = (answer: InboxAnswer, items: readonly WorkItemView[], state: InboxState, research: HTMLElement | null = null): HTMLElement[] => {
   const line = (each: InboxLine): HTMLElement => inboxLine(each, answer, items, state)
   const empty = answer.counts.waiting === 0
   return [
     h('h1', { class: 'work-page-title' }, 'Inbox', ' ', h('span', { class: 'muted' }, `· ${answer.counts.waiting} waiting`)),
     h('p', { class: 'muted inbox-counts' }, `${answer.counts.linked} on a work item, ${answer.counts.dismissed} dismissed.`),
+    research,
     answer.note === null ? null : h('p', { class: 'work-note', role: 'status' }, answer.note),
     empty ? h('p', { class: 'work-empty muted' }, 'Nothing is waiting: every register line is on a work item or dismissed.') : null,
     answer.today === null || answer.today.lines.length === 0 ? null : h('section', { class: 'inbox-today', 'aria-label': 'Today' },

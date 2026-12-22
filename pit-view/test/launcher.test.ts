@@ -436,7 +436,7 @@ test('each start says which runners it works with and what it does on GitHub', a
   const nothing = { kind: 'nothing', text: 'Posts nothing; writes the report only.' }
   const push = { kind: 'push', text: 'Pushes new commits to feat/sync-status-endpoint on GitHub. It posts no replies or reviews, and stops to ask when a request needs judgment.' }
   const reads = { kind: 'nothing', text: 'Posts nothing and changes nothing: it reads the PR and its base branch and says whether the PR is still needed and whether it needs updates.' }
-  assert.deepEqual(await posts(104), { default: [['claude', 'codex'], nothing], tandem: [['claude', 'codex'], nothing], stack: [['claude', 'codex'], stack], relevancy: [['claude', 'codex'], reads], fix: [['claude'], push] })
+  assert.deepEqual(await posts(104), { default: [['claude', 'codex'], nothing], tandem: [['claude', 'codex'], nothing], stack: [['claude', 'codex'], stack], relevancy: [['claude', 'codex'], reads], fix: [['claude', 'codex'], push] })
   assert.deepEqual((await posts(114)).default, [['claude', 'codex'], { kind: 'autoApprove', text: 'Posts its report to the PR as @vera-quill and may approve the PR automatically.' }])
 })
 
@@ -879,7 +879,7 @@ test('a start checks gh\'s account, spawns Claude in cloneDir with a clean envir
   }
 })
 
-test('a tandem start is no longer Claude only: with Codex configured it runs the conductor as its consolidator, its first reviewer goes on Codex through its choice, another runner for the run itself is refused, and a Fix session stays refused', async () => {
+test('a tandem start is no longer Claude only: with Codex configured it runs the conductor as its consolidator, its first reviewer goes on Codex through its choice, another runner for the run itself is refused', async () => {
   const h = await harness({ config: { agent: { runner: 'codex', claudeModel: 'sonnet' } } })
   try {
     const tandem = request(106, { args: ['106', '--tandem'], label: 'Tandem review' })
@@ -896,7 +896,6 @@ test('a tandem start is no longer Claude only: with Codex configured it runs the
     h.launch.children.at(-1)!.exit(0)
     await h.launcher.settled(picked.id)
     await assert.rejects(h.launcher.start({ ...tandem, runner: 'codex' }), (error: unknown) => error instanceof LaunchError && error.code === 'tandemRunner')
-    await assert.rejects(h.launcher.start(request(106, { command: 'fix-pr', args: ['106'], label: 'Fix', runner: 'codex' })), (error: unknown) => error instanceof LaunchError && error.code === 'fixRunner')
   } finally {
     await h.cleanup()
   }
@@ -2081,6 +2080,34 @@ test('a stop asked while a run is still being launched signals it once it is wat
     await h.cleanup()
   }
 })
+
+for (const [command, args] of [['review-pr', ['106']], ['fix-pr', ['106', '--source=local']]] as const) {
+  test(`a stop asked while a ${command} run is still being launched ends it stopped when its setup then fails, with nothing spawned, and frees its PR`, async () => {
+    const launch = fakeLaunch()
+    let stop: () => void = () => {}
+    launch.deps.fs = {
+      ...launch.deps.fs,
+      mkdir: async () => {
+        stop()
+        throw new Error('invented: ENOSPC')
+      },
+    }
+    const h = await harness({ launch, config: { maxConcurrentReviews: 1 } })
+    try {
+      stop = () => void h.launcher.stop(h.watched[0]!)
+      const run = await h.launcher.start(request(106, { command, args: [...args] }))
+      assert.deepEqual([run.status, run.note], ['stopped', null])
+      assert.equal(h.cache.getRun(run.id)?.status, 'stopped')
+      assert.equal(h.launch.children.length, 0)
+      // the PR and its slot are free: the next start is launched, and fails on the same disk with no stop asked
+      stop = () => {}
+      const next = await h.launcher.start(request(106, { command, args: [...args] }))
+      assert.deepEqual([next.status, next.note], ['failed', 'spawnFailed: invented: ENOSPC'])
+    } finally {
+      await h.cleanup()
+    }
+  })
+}
 
 test('a tandem review counts as one review, and fix and update sessions neither count nor queue', async () => {
   const h = await harness()
@@ -4522,13 +4549,13 @@ const selfReviewRun = (pr: RawOpenPr, patch: Partial<Run> = {}, result: Record<s
   result: reviewResult({ target: { repo: scenario.repo, pr: pr.number }, reviewed: { kind: 'commit', sha: pr.headRefOid }, posted: null, notPostedReason: 'noPost', ...result }) as unknown as RunResultJson, ...patch,
 })
 
-test('a fix start is offered on the viewer\'s own PR when GitHub has a request to act on or a finished self-review for its head has findings, Claude only and without --no-post; never on others\' or bots\' PRs, and never the default', async () => {
+test('a fix start is offered on the viewer\'s own PR when GitHub has a request to act on or a finished self-review for its head has findings, on Claude or Codex and without --no-post; never on others\' or bots\' PRs, and never the default', async () => {
   const config = baseConfig()
   const fixOf = async (number: number, runs: readonly Run[] = [], viewer = config) => startOptions(await prOf(number), viewer, null, false, null, runs).find((option) => option.kind === 'fix')
   // 101 has changes requested: offered with no run at all, and its sources say GitHub is the one
   const remote = await fixOf(101)
   assert.ok(remote !== undefined)
-  assert.deepEqual([remote.label, remote.button, remote.command, remote.args, remote.runners, remote.posts.kind, remote.unavailable], ['Fix session', 'Fix requested changes', 'fix-pr', ['101'], ['claude'], 'push', null])
+  assert.deepEqual([remote.label, remote.button, remote.command, remote.args, remote.runners, remote.posts.kind, remote.unavailable], ['Fix session', 'Fix requested changes', 'fix-pr', ['101'], ['claude', 'codex'], 'push', null])
   assert.deepEqual(remote.fix, { remote: true, selfReview: null, relevancy: null })
   assert.ok(!remote.args.includes('--no-post'))
   assert.equal(notOffered('fix', await prOf(101), config, null), null)
@@ -4707,13 +4734,13 @@ test('a fix run settles from its result: done needs its report on disk, a stop b
   assert.deepEqual([refused.status, refused.note], ['failed', '! [rejected] HEAD -> fix/webhook-retry (non-fast-forward)'])
 })
 
-test('the launcher refuses fix-ci on any runner but Claude itself, whatever the server sent, before anything runs', async () => {
+test('the launcher refuses fix-ci on Hermes and agy itself, whatever the server sent, before anything runs', async () => {
   const h = await harness({ config: { agent: { runner: 'codex', claudeModel: 'sonnet' } } })
   try {
     const fixCi = request(101, { command: 'fix-ci', args: ['101'], label: 'Fix CI' })
-    const refused = (error: unknown): boolean => error instanceof LaunchError && error.code === 'fixRunner' && error.message === 'Fix CI runs with Claude only; send runner claude or leave it out'
-    await assert.rejects(h.launcher.start(fixCi), refused)
-    await assert.rejects(h.launcher.start({ ...fixCi, runner: 'codex' }), refused)
+    const refused = (error: unknown): boolean => error instanceof LaunchError && error.code === 'fixRunner' && error.message === 'Fix CI runs on Claude or Codex; send runner claude or codex, or leave it out'
+    await assert.rejects(h.launcher.start({ ...fixCi, runner: 'hermes' }), refused)
+    await assert.rejects(h.launcher.start({ ...fixCi, runner: 'agy' }), refused)
     assert.equal(h.launch.children.length, 0)
     const run = await h.launcher.start({ ...fixCi, runner: 'claude' })
     assert.deepEqual(h.launch.children[0]!.writes.map((line) => JSON.parse(line).message.content), [`/fix-ci 101 --emit-json=${join(h.stateDir, 'runs', String(run.id))}`])
@@ -4724,13 +4751,13 @@ test('the launcher refuses fix-ci on any runner but Claude itself, whatever the 
   }
 })
 
-test('a fix run starts as fix-pr with Claude only, settles from FIX-<n>.md, and Codex is refused before anything runs', async () => {
+test('a fix run starts as fix-pr, settles from FIX-<n>.md, and Hermes and agy are refused before anything runs', async () => {
   const h = await harness({ config: { agent: { runner: 'codex', claudeModel: 'sonnet' } } })
   try {
     const fix = request(101, { command: 'fix-pr', args: ['101'], label: 'Fix session' })
-    const refused = (error: unknown): boolean => error instanceof LaunchError && error.code === 'fixRunner' && /Fix session runs with Claude only/.test(error.message)
-    await assert.rejects(h.launcher.start(fix), refused)
-    await assert.rejects(h.launcher.start({ ...fix, runner: 'codex' }), refused)
+    const refused = (error: unknown): boolean => error instanceof LaunchError && error.code === 'fixRunner' && /Fix session runs on Claude or Codex/.test(error.message)
+    await assert.rejects(h.launcher.start({ ...fix, runner: 'hermes' }), refused)
+    await assert.rejects(h.launcher.start({ ...fix, runner: 'agy' }), refused)
     assert.equal(h.launch.children.length, 0)
     const run = await h.launcher.start({ ...fix, runner: 'claude' })
     const child = h.launch.children[0]!
@@ -7034,4 +7061,11 @@ test('a start time read while a child was reaped with nothing to hear it is disc
   } finally {
     await h.cleanup()
   }
+})
+
+test('the Agent cell names Codex as the provider of a new session only while it is the one that would run', async () => {
+  const pr = await prOf(101)
+  const config: Config = { ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit' }
+  const on = (runner: 'claude' | 'codex', available: Record<string, string> = {}) => agentCell(pr, { ...config, agent: { ...config.agent, runner } }, undefined, undefined, null, null, undefined, [], undefined, undefined, undefined, available).sessionRunner
+  assert.deepEqual([on('claude'), on('codex'), on('claude', { claude: 'Claude is not signed in' }), on('codex', { codex: 'Codex is not signed in' })], [undefined, 'codex', 'codex', undefined])
 })

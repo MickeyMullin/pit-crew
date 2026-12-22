@@ -86,13 +86,13 @@ test('each work item carries its lane, the reason it is there, and its action; V
     const merged = list.items.find((item) => item.id === ids.merged)!
     assert.deepEqual([merged.stage, merged.lane, merged.reason, merged.action], ['verify', 'verify', 'Every linked PR is merged (#99); check the result, then close the task.', { kind: 'verify' }])
     const open = list.items.find((item) => item.id === ids.open)!
-    assert.deepEqual([open.stage, open.lane, open.reason, open.action], ['waitingOnReview', 'waitingOnReview', '#101 is open and waiting for review.', { kind: 'open' }])
+    assert.deepEqual([open.stage, open.lane, open.reason, open.action], ['building', 'agentsWorking', 'Building: #101 has something to fix: changes requested.', { kind: 'open' }])
 
     // an item not in Verify is refused, and Dispatch is not asked
     const before = world.calls.length
     const early = await ask(server.port, 'POST', `/api/work/${ids.open}/verify`, page(server), '{}')
     assert.equal(early.status, 409)
-    assert.match(body<{ error: string }>(early).error, /is in Waiting on review, not Verify/)
+    assert.match(body<{ error: string }>(early).error, /is in Building, not Verify/)
     assert.equal(world.calls.length, before)
     // bad bodies are refused before Dispatch is asked
     for (const bad of ['[]', '{"note":7}', '{"text":"x"}', JSON.stringify({ note: 'x'.repeat(10_001) })]) {

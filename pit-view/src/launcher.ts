@@ -13,6 +13,9 @@ import type { CiReading } from './derive.ts'
 import type { Stack } from './derive.ts'
 import { fetchViewerLogin, refusedByGitHubWords, viewerPosts } from './github.ts'
 import type { Gh, RawOpenPr, Runner } from './github.ts'
+import { providerFailureKinds, providerFailureOf } from './providerfailure.ts'
+import type { ProviderFailure } from './providerfailure.ts'
+import { providerForNew, providerProblems } from './providers.ts'
 import { runnersUnread } from './runners.ts'
 import type { RunnerAvailability } from './runners.ts'
 import { builtInRegistry, modelRunners, projectModels, resolveModels, roleFor, scanRegistry, slotShapeProblem, tandemPairProblem } from './models.ts'
@@ -1074,10 +1077,11 @@ export const runningTotalOf = (run: Pick<Run, 'costUsd' | 'sessionStart'>): numb
 
 // a run's own cost from the running total its stream reports: the total itself for a run that started its own session, the total less its base for a resumed one, and null when the base is unknown or above the total, so no run records another's cost or a negative one
 export const ownCostOf = (total: number | null, start: SessionStart | null | undefined): number | null => {
-  if (total === null || start?.mode !== 'resumed') return total
-  if (start.baseCostUsd === null || total < start.baseCostUsd) return null
-  return total - start.baseCostUsd
+  return start?.mode === 'resumed' ? costAbove(total, start.baseCostUsd) : total
 }
+
+// the total less what the session had reached before, or null when either is unknown or the total is below it
+export const costAbove = (total: number | null, base: number | null): number | null => total === null || base === null || total < base ? null : total - base
 
 // a session file as the lookup found it: where it is and how many bytes it holds
 export type SessionFile = { path: string, bytes: number }
@@ -1144,6 +1148,16 @@ export const resumeMessage = ({ prefix, command, args, runDir, number, commit }:
   requestText(prefix, command, args, runDir),
 ].join('\n')
 
+// the one user message a session that stopped to ask is sent with the owner's answer (section 15 of DESIGN.md, Answers): the answer, and the command that asked in full, on this run's own folder
+export const answeredMessage = ({ prefix, command, args, runDir, words }: { prefix: '/' | '$', command: string, args: readonly string[], runDir: string, words: string }): string => [
+  words,
+  '',
+  'The --emit-json and --extra-instructions of the earlier invocation do not carry over: write this run\'s results to the run directory below, and apply only the instructions this invocation names. The PR may have moved on since, so read it again.',
+  'Run this invocation:',
+  '',
+  requestText(prefix, command, args, runDir),
+].join('\n')
+
 // the command line that resumes an earlier session for a new run, from the run's own folder: Claude forks it under the new run's own session id, so the earlier session's file is never written; Codex resumes it with the sandbox given as config, since codex exec resume takes no -C, -s, or --add-dir; Hermes resumes it without moving to the folder the earlier session ran in. Each passes the model the resumed run keeps
 export const resumeInvocation = (runner: RunRunner, spec: LaunchSpec, fromSession: string, message: string): Invocation => {
   if (runner === 'claude') {
@@ -1182,6 +1196,62 @@ export const resumeInvocation = (runner: RunRunner, spec: LaunchSpec, fromSessio
     }
   }
   throw new Error('agy has no headless resume form')
+}
+
+// a Codex session forked for a new run: the working root and the sandbox come between exec and fork, and the fork gets an id of its own, which its first event names
+const codexForkInvocation = (spec: LaunchSpec, fromSession: string, message: string): Invocation => ({
+  command: 'codex',
+  args: ['exec', '--json', ...codexModelArgs(spec), '-C', spec.cwd, ...codexSandboxArgs(spec), 'fork', fromSession, `${message}\n\n${codexNote(spec.reportsDir)}`],
+  stdin: null,
+})
+
+// the context a Fix session, Update branch, or Resolve conflicts starts in, chosen by src/context.ts (section 14 of DESIGN.md, The context rule)
+export type ContextLaunch = {
+  // the provider it runs on: the one that wrote the session it continues. Left out, it is the request's own runner, or the configured one
+  runner?: RunnerName
+  // the session it continues: under its own id, or as a fork under the run's own new id; null starts a new session
+  session: { id: string, fork: boolean } | null
+  // what the session is told about its context, given the run's folder: before the command for a continued session, as an appended system prompt for a new one. Null leaves the command line exactly as a start with no context
+  words: ((runDir: string) => string) | null
+  // a file written into the run's folder before the spawn, which the words name
+  file: { name: string, text: string } | null
+  // where the run starts; the clone when left out
+  cwd?: string
+  // recorded on the run's row, only when the work store cannot hold how it started
+  start?: SessionStart
+  // what request.json says of the choice
+  record: Record<string, unknown>
+  // the last look that has to wait for an answer, made once every other wait is over; a string is why the run must not start
+  recheck: () => Promise<string | null>
+  // the last look of all, with nothing awaited between it and the spawn, which also records the run's context; a string is why the run must not start
+  gate: (run: Pick<Session, 'id' | 'sessionId'>) => string | null
+  // told that the run ended with no process, just before that end is recorded, so a context the gate put on record as the one it started in says that it did not start
+  unstarted?: (run: Pick<Session, 'id' | 'sessionId'>) => void
+  // the context to start in instead when the command that continues the session cannot be started; null fails the run as any start does
+  fallback: ((why: string) => Promise<ContextLaunch>) | null
+}
+
+// the command line of a run in its context, on the runner its row names: a session Pit View started is resumed under its own id, so its file goes on; any other is forked; and a new session is the ordinary start, told the words beside its command
+export const contextInvocation = (runner: RunRunner, spec: LaunchSpec, context: ContextLaunch): Invocation => {
+  const words = context.words?.(spec.runDir) ?? null
+  if (context.session === null) return words === null ? runners[runner].invocation(spec) : invocationWithWords(runner, spec, words)
+  const request = requestText(runner === 'codex' ? '$' : '/', spec.command, spec.args, spec.runDir)
+  const message = words === null ? request : `${words}\nRun this invocation:\n\n${request}`
+  if (runner === 'codex') return context.session.fork ? codexForkInvocation(spec, context.session.id, message) : resumeInvocation('codex', spec, context.session.id, message)
+  if (runner !== 'claude') throw new Error(`${runnerWords[runner]} continues no session of this kind`)
+  const forked = resumeInvocation('claude', spec, context.session.id, message)
+  if (context.session.fork) return forked
+  const at = forked.args.indexOf('--fork-session')
+  return { ...forked, args: [...forked.args.slice(0, at), ...forked.args.slice(at + 3)] }
+}
+
+// the command line of a new session that is told something beside its command: Claude in its appended system prompt, so that the command stays the whole message, and any other runner before the command, in the same prompt
+export const invocationWithWords = (runner: RunRunner, spec: LaunchSpec, words: string): Invocation => {
+  const plain = runners[runner].invocation(spec)
+  if (runner === 'claude') return { ...plain, args: [...plain.args, '--append-system-prompt', words] }
+  const request = requestText(runner === 'codex' ? '$' : '/', spec.command, spec.args, spec.runDir)
+  const told = (text: string): string => text.startsWith(request) ? `${words}\n\nRun this invocation:\n\n${text}` : text
+  return { ...plain, args: plain.args.map(told), ...(plain.promptFile === undefined ? {} : { promptFile: { ...plain.promptFile, text: told(plain.promptFile.text) } }) }
 }
 
 // the child's environment, built from scratch: a server started inside an agent session must
@@ -1403,8 +1473,10 @@ export const fixOfferOf = (pr: RawOpenPr, runs: readonly Run[]): FixOffer => {
   }
 }
 
-// the commands that only Claude can run: the fix session, the CI fix, and the update session. A review in tandem runs its reviewers and its consolidator on any runner
-export const claudeOnly = (command: string, _args: readonly string[]): boolean => command === 'fix-pr' || command === 'fix-ci' || command === 'update-pr'
+// the commands that push to a PR's branch: the fix session, the CI fix, and the update session. They run on Claude and Codex alone, since Hermes and agy have no session of theirs the context rule could continue
+export const pushesToPr = (command: string): boolean => command === 'fix-pr' || command === 'fix-ci' || command === 'update-pr'
+export const pushRunners: readonly RunnerName[] = ['claude', 'codex']
+export const pushRunnerText = (what: string): string => `${what} runs on Claude or Codex; send runner claude or codex, or leave it out`
 
 // null when the kind is offered for this PR, otherwise why it is not
 export const notOffered = (kind: StartKind, pr: RawOpenPr, config: Config, stack: Stack | null, runs: readonly Run[] = []): string | null => {
@@ -1565,7 +1637,7 @@ export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null,
   // never --no-post: the push is what it is for; and no --source, so the command's own default (the more recent of the two sources) applies
   if (notOffered('fix', pr, config, stack, runs) === null) {
     options.push({
-      kind: 'fix', label: 'Fix session', button: 'Fix requested changes', command: 'fix-pr', args: [String(pr.number)], runners: ['claude'],
+      kind: 'fix', label: 'Fix session', button: 'Fix requested changes', command: 'fix-pr', args: [String(pr.number)], runners: ['claude', 'codex'],
       posts: {
         kind: 'push',
         text: `Pushes new commits to ${pr.headRefName} on GitHub. It posts no replies or reviews, and stops to ask when a request needs judgment.`,
@@ -1577,10 +1649,10 @@ export const startOptions = (pr: RawOpenPr, config: Config, stack: Stack | null,
       ...replacing,
     })
   }
-  // the CI fix: Claude only, on the viewer's own PR that shows the CI failing chip. Like a Fix session it is never the default, never waits in the review queue, and takes no box
+  // the CI fix: on the viewer's own PR that shows the CI failing chip. Like a Fix session it is never the default, never waits in the review queue, and takes no box
   if (notOffered('fixCi', pr, config, stack, runs) === null) {
     options.push({
-      kind: 'fixCi', label: 'Fix CI', button: 'Fix CI', command: 'fix-ci', args: [String(pr.number)], runners: ['claude'],
+      kind: 'fixCi', label: 'Fix CI', button: 'Fix CI', command: 'fix-ci', args: [String(pr.number)], runners: ['claude', 'codex'],
       posts: {
         kind: 'push',
         text: `Pushes new commits to ${pr.headRefName} on GitHub. It re-runs no check and posts nothing, reports flaky or infrastructure failures and tooling fixes without making them, and stops to ask when a failure needs judgment.`,
@@ -1705,7 +1777,9 @@ export type AgentCell = {
   action: AgentAction
   // what the drawer's Start buttons can start now; the default is the first
   starts: StartOption[]
-  // only while Claude's update-pr command is not installed: why Update branch and Resolve conflicts, which start an Update session on Claude, cannot start (src/commands.ts)
+  // the provider a new Fix, Update, or Resolve P3s session starts on now, present only when it is Codex; one that continues a session runs on that session's (section 14 of DESIGN.md, The context rule)
+  sessionRunner?: 'codex'
+  // only while neither Claude nor Codex can run update-pr (not installed, not signed in, or Claude's command file missing): why Update branch and Resolve conflicts cannot start
   updateRefusal?: string
   // the model each runner will start with, named for the confirmations that ask before a click starts a run; the same configuration the command line is built from
   models: RunnerModels
@@ -1765,7 +1839,7 @@ export type AgentCell = {
   stackRun: { from: number, ownStatus: RunStatus | null } | null
 }
 
-export type FailureKind = 'noResult' | 'noReport' | 'badResult' | 'permissionDenied' | 'serverRestarted' | 'spawnFailed' | 'worktreeFailed'
+export type FailureKind = 'noResult' | 'noReport' | 'badResult' | 'permissionDenied' | 'serverRestarted' | 'spawnFailed' | 'worktreeFailed' | 'providerLimit' | 'modelUnavailable'
 
 const failureTexts: Readonly<Record<FailureKind, string>> = {
   noResult: 'no result',
@@ -1775,6 +1849,8 @@ const failureTexts: Readonly<Record<FailureKind, string>> = {
   serverRestarted: 'server restarted',
   spawnFailed: 'could not start',
   worktreeFailed: 'no worktree',
+  providerLimit: 'provider limit',
+  modelUnavailable: 'model unavailable',
 }
 
 export const noteKind = (note: string | null): FailureKind | null => {
@@ -2253,7 +2329,8 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
     runId: null, runner: null, command: null, args: null, status: null, startedAt: null, lastStepAt: null, step: null,
     steps: emptySteps(), tandem: false, commit: null,
     finishedAt: null, text: null, result: null, question: null, note: null, jumped: false, resolvedByHand: false, firstNote: null, resume: null, costUsd: null, extraInstructions: null, recorded: null, sessionStart: null, origin: null, queuedAt: null, posted: null, postOffer: null, storedOffer: null, clearMark: null, markCleared: null, stackRun: null,
-    ...updateRefusalOf(missing),
+    ...updateRefusalOf(missing, available),
+    ...(providerForNew(null, config.agent.runner, providerProblems(available, missing, 'fix-pr')) === 'codex' ? { sessionRunner: 'codex' as const } : {}),
   }
   const { run, covered } = cellRunOf(ownRun, cover)
   if (run === undefined) return idle
@@ -2308,10 +2385,10 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
   }
 }
 
-// the Update session runs update-pr on Claude alone (updateRequest), so its refusal is Claude's
-const updateRefusalOf = (missing: MissingCommands): Pick<AgentCell, 'updateRefusal'> => {
-  const refused = commandRefusal(missing, 'update-pr', 'claude')
-  return refused === null ? {} : { updateRefusal: refused }
+// the Update session runs on Claude or Codex, so it is refused only while neither can run it, with both reasons
+const updateRefusalOf = (missing: MissingCommands, available: RunnerAvailability): Pick<AgentCell, 'updateRefusal'> => {
+  const claude = available.claude ?? commandRefusal(missing, 'update-pr', 'claude')
+  return claude === null || available.codex === undefined ? {} : { updateRefusal: `${claude}; ${available.codex}` }
 }
 
 // a run as the API serves it: the row, with its five step slots always present and whether it was a tandem review
@@ -2334,9 +2411,11 @@ export type StreamState = {
   sessionId: string | null
   // the newest line, for a noResult note
   lastEvent: string | null
+  // the provider limit or unavailable model the runner last stopped on; cleared when the provider answers again
+  providerFailure: ProviderFailure | null
 }
 
-export const emptyStream = (): StreamState => ({ outstanding: 0, denials: [], deniedPosts: null, costUsd: null, sessionId: null, lastEvent: null })
+export const emptyStream = (): StreamState => ({ outstanding: 0, denials: [], deniedPosts: null, costUsd: null, sessionId: null, lastEvent: null, providerFailure: null })
 
 const finishedTaskStates = new Set(['completed', 'complete', 'done', 'failed', 'error', 'killed', 'stopped', 'cancelled', 'canceled'])
 
@@ -2450,6 +2529,8 @@ export const foldStream = (state: StreamState, line: string, runner?: string): {
   // each runner's session id comes from its own defined event alone (sessionOf in its entry of the runners table), the first that names one, so a Codex thread.started line in a hermes stream, or a hermes result in a Codex one, names no session. An agy run's result event is not Claude's, and its denied_actions are never read, so an agy run is judged by its files alone
   const named = runner !== undefined && runner in runners ? runners[runner as RunRunner].sessionOf(event) : null
   if (named !== null && next.sessionId === null) next.sessionId = named
+  const provider = runner === 'claude' || runner === 'codex' ? providerFailureOf(event, runner) : undefined
+  if (provider !== undefined) next.providerFailure = provider
   if (kind !== 'result') return { state: next, closeStdin: false }
   if (typeof event.total_cost_usd === 'number') next.costUsd = event.total_cost_usd
   // Hermes reports no permission denials, so whatever its result event lists under that name is not one
@@ -2480,6 +2561,8 @@ export type JudgeInput = {
   // an unattended tandem review (a scheduled run): nobody is there to answer a stop-and-ask point, so a stop is the run failing
   unattended?: boolean
   lastEvent: string | null
+  // the provider limit or unavailable model the stream ended on
+  providerFailure?: ProviderFailure | null
 }
 
 export type Judgement = { status: Exclude<RunStatus, 'running'>, note: string | null, result: RunResultJson | null }
@@ -2516,6 +2599,8 @@ export const judge = (input: JudgeInput): Judgement => {
   }
   // a denied tool call never passes silently, whatever result.json says
   if (input.denials.length > 0) return { status: 'failed', note: `permissionDenied: ${[...new Set(input.denials)].join(', ')}`, result }
+  // a run its provider stopped wrote no result, and says so rather than that it has none
+  if (input.parsed === null && input.providerFailure != null) return { status: 'failed', note: `${providerFailureKinds[input.providerFailure.kind]}: ${input.providerFailure.message}`, result: null }
   if (input.parsed === null && input.restarted) return { status: 'failed', note: 'serverRestarted', result: null }
   if (input.parsed === null || !input.parsed.ok) {
     const why = input.parsed === null ? 'no result.json' : input.parsed.error
@@ -3429,18 +3514,27 @@ export type StartRequest = {
   freshSession?: boolean
   // set by the launcher's session plan alone (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): how the run's session starts, the earlier session it resumes and the commit that review reached (null for a fresh start), and the request and leave to post the run falls back to when the resume command fails to start
   session?: SessionPlan
+  // the owner's answer to a run of the PR that stopped to ask (section 15 of DESIGN.md, Answers): that run, whose session this start resumes, and what the session is told. The launcher's session plan alone reads it, and it is never carried further
+  answers?: { runId: number, words: string }
+  // chooses the run's context once every check of the start has passed and while the start holds its PR (section 14 of DESIGN.md, The context rule); a choice that throws starts nothing
+  plan?: () => Promise<ContextLaunch>
+  // the context the plan chose, set by the launcher alone
+  context?: ContextLaunch
+  // the caller's own hold on the PR, which this start passes
+  holdToken?: symbol
 }
 
 // a review-pr start's session plan: what its row records, the session it resumes, and its fresh fallback
-export type SessionPlan = { start: SessionStart, resume: { sessionId: string, commit: string | null } | null, fresh: { request: StartRequest, posting: boolean } | null }
+// words are the owner's answer, on a start that gives one: a resumed session is told them in place of the re-review's message, and a new one beside its command
+export type SessionPlan = { start: SessionStart, resume: { sessionId: string, commit: string | null } | null, fresh: { request: StartRequest, posting: boolean } | null, words?: string }
 
 // the actions that start the Update session, and the label each run carries: Resolve conflicts is the same session, asked for on a conflicting PR
 export type UpdateAction = 'update' | 'resolveConflicts'
 const updateLabels: Readonly<Record<UpdateAction, string>> = { update: 'Update branch', resolveConflicts: 'Resolve conflicts' }
 
-// the Update session (section 9 of DESIGN.md, Direct actions): update-pr with Claude, given the full head SHA the confirmation showed, which the command takes as its lease, so a push made since the confirmation is never overwritten
+// the Update session (section 9 of DESIGN.md, Direct actions): update-pr, given the full head SHA the confirmation showed, which the command takes as its lease, so a push made since the confirmation is never overwritten
 export const updateRequest = (repo: string, number: number, headSha: string, action: UpdateAction = 'update'): StartRequest => ({
-  repo, number, command: 'update-pr', args: [String(number), `--head=${headSha}`], label: updateLabels[action], runner: 'claude',
+  repo, number, command: 'update-pr', args: [String(number), `--head=${headSha}`], label: updateLabels[action],
 })
 
 // the flag that makes a Fix session a Resolve P3s session (section 8 of DESIGN.md, Resolve P3s): fix-pr pushes the named new branch and opens a PR from it to the primary branch, in place of pushing to the PR's own branch
@@ -3455,9 +3549,9 @@ export const newPrBranchOf = (args: readonly string[]): string | null => {
 // the flag that pins the branch a Resolve P3s session's new PR targets to the primary branch the confirmation displayed
 export const newPrBaseFlag = '--new-pr-base'
 
-// a Resolve P3s session: fix-pr on Claude, pinned with --head to the full head SHA and with --new-pr-base to the primary branch the confirmation displayed, so it stops rather than act on a newer head or open its PR against another branch, on a new branch, with the P3 findings as the requests its extra-instructions.txt holds
-export const resolveP3Request = (repo: string, number: number, headSha: string, base: string, branch: string, requests: string): StartRequest =>
-  withExtraInstructions({ repo, number, command: 'fix-pr', args: [String(number), `--head=${headSha}`, `${newPrFlag}=${branch}`, `${newPrBaseFlag}=${base}`], label: resolveP3Label, runner: 'claude' }, { source: 'p3', text: requests })
+// a Resolve P3s session: fix-pr, pinned with --head to the full head SHA and with --new-pr-base to the primary branch the confirmation displayed, so it stops rather than act on a newer head or open its PR against another branch, on a new branch, with the P3 findings as the requests its extra-instructions.txt holds
+export const resolveP3Request = (repo: string, number: number, headSha: string, base: string, branch: string, requests: string, runner?: RunnerName): StartRequest =>
+  withExtraInstructions({ repo, number, ...(runner === undefined ? {} : { runner }), command: 'fix-pr', args: [String(number), `--head=${headSha}`, `${newPrFlag}=${branch}`, `${newPrBaseFlag}=${base}`], label: resolveP3Label }, { source: 'p3', text: requests })
 
 // a map of what holds a slot that tells whoever owns it each time an entry is taken or released, so no path can change the cap's accounting silently
 class Moving<V> extends Map<number, V> {
@@ -3482,7 +3576,7 @@ class Moving<V> extends Map<number, V> {
 }
 
 // the result of reserving a target on the launcher's one-run-per-PR guard for work outside the runs table
-export type HoldResult = { ok: true, release: () => void } | { ok: false, reason: string }
+export type HoldResult = { ok: true, release: () => void, token?: symbol } | { ok: false, reason: string }
 
 export type Launcher<T extends Session = Run> = {
   // identity, clone and one-per-PR checks, then the run directory, request.json and the spawn
@@ -3529,7 +3623,10 @@ export type Launcher<T extends Session = Run> = {
   // whether a start of this target would be refused as busy, a start in progress or an external hold included
   busy: (target: { repo: string, number?: number }) => boolean
   // reserves a target against the one-run-per-PR guard for work outside the runs table (such as Write handoff's fork); refuses when a run, a start in progress, or another hold already owns the target, and answers a single-use release otherwise
-  hold: (target: { repo: string, number?: number }, reason: string) => HoldResult
+  // own is for a caller inside its own start of the target, or one whose start would take a queued auto-review's place: only another hold refuses it
+  hold: (target: { repo: string, number?: number }, reason: string, own?: boolean) => HoldResult
+  // whether a live run is using this session now
+  sessionLive: (sessionId: string, except?: number) => boolean
 }
 
 // what the scheduler records on a row it queues
@@ -3611,6 +3708,8 @@ export type LauncherOptions<T extends Session = Run> = {
   missingCommands?: () => MissingCommands
   // an earlier run's session file, where it is and how many bytes it holds, or null when it cannot be found (src/sessionfiles.ts). None is ever found when left out, so a launcher a test makes never reads a real session
   sessionFile?: (runner: RunRunner, run: Pick<Run, 'id' | 'sessionId' | 'cwd'>) => Promise<SessionFile | null>
+  // the running total an earlier session had reached when this run took it up, for a run whose context is recorded in the work store (src/deliverystore.ts); null for any other run
+  contextBase?: (runId: number) => { usd: number | null } | null
   // whether Hermes can run, read again when a re-review would resume a Hermes session; unread when left out
   hermes?: () => Promise<HermesState>
   // how often a run's files are read when the folder cannot be watched, and the safety
@@ -3817,7 +3916,10 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   const starting = new Set<string>()
   // work outside the runs table (such as Write handoff's fork) holding a target under the one-run-per-PR guard, so neither starts concurrently with the other
   const holds = new Map<string, { token: symbol, reason: string }>()
-  const heldReason = (target: { repo: string, number?: number }): string | null => holds.get(store.key(target))?.reason ?? null
+  const heldReason = (target: { repo: string, number?: number, holdToken?: symbol }): string | null => {
+    const held = holds.get(store.key(target))
+    return held === undefined || held.token === target.holdToken ? null : held.reason
+  }
   // why a run of this request may not be admitted now, or null: a post is in flight for its PR, or for a PR the stack run it asks for covers. Only runs are held; the post is the viewer's explicit write of a finished report, and a newer run would supersede that report between the last check and the write
   const postHeld = (request: StartRequest): string | null => {
     const posts = options.posts
@@ -4013,7 +4115,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         entry.child.stdin.end()
       }
       // the stream reports the session's running total; the row keeps the run's own share of it
-      const cost = ownCostOf(entry.stream.costUsd, 'sessionStart' in run ? run.sessionStart as SessionStart | null : null)
+      const taken = store.schema === null ? options.contextBase?.(run.id) ?? null : null
+      const cost = taken !== null ? costAbove(entry.stream.costUsd, taken.usd) : ownCostOf(entry.stream.costUsd, 'sessionStart' in run ? run.sessionStart as SessionStart | null : null)
       if (cost !== run.costUsd) changes.costUsd = cost
       // a hermes child may name a key as its session; such an id is dropped, so the run has none, as one killed before its last event has none
       if (entry.row.runner === 'hermes' && entry.stream.sessionId !== null && holdsKey(entry.stream.sessionId, await hermesSecrets(entry.id, true))) entry.stream = { ...entry.stream, sessionId: null }
@@ -4035,9 +4138,17 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return tracked(entry.pump)
   }
 
-  // a Codex or agy run in a linked worktree writes the clone's .git and the worktree's own metadata folder (section 10 of DESIGN.md, Codex in a worktree); no other run asks git anything here
-  const gitRootsOf = async (run: Pick<Session, 'runner' | 'worktree'>, config: Config): Promise<readonly string[] | undefined> => {
-    if ((run.runner !== 'codex' && run.runner !== 'agy') || run.worktree === null || config.cloneDir === undefined) return undefined
+  // a Codex or agy run in a linked worktree, or a tandem run in one whose children may include Codex or agy, writes the clone's .git and the worktree's own metadata folder (section 10 of DESIGN.md, Codex in a worktree). So does a Codex run that continues a session outside the clone's top folder, whose .git is a file, another checkout's, or not there at all; no other run asks git anything here
+  const gitRootsOf = async (run: Pick<Session, 'runner' | 'worktree' | 'args' | 'cwd'>, config: Config): Promise<readonly string[] | undefined> => {
+    if (config.cloneDir === undefined) return undefined
+    if (run.worktree === null) {
+      const cwd = expandHome(run.cwd, home)
+      if (run.runner !== 'codex' || resolve(cwd) === resolve(expandHome(config.cloneDir, home))) return undefined
+      const answer = await git(['-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir']).catch(() => null)
+      const found = answer?.code === 0 ? [...new Set(answer.stdout.split('\n').map((line) => line.trim()).filter((line) => line !== ''))] : []
+      return found.length === 0 ? undefined : found
+    }
+    if (run.runner !== 'codex' && run.runner !== 'agy' && !isTandemRun(run.args)) return undefined
     const roots = [join(expandHome(config.cloneDir, home), '.git')]
     const answer = await git(['-C', expandHome(run.worktree, home), 'rev-parse', '--absolute-git-dir']).catch(() => null)
     const metadata = answer?.code === 0 ? answer.stdout.trim() : ''
@@ -4282,6 +4393,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       mayPost: started?.command !== undefined && started.args !== undefined && mayPost(started.command, started.args),
       unattended: started?.origin === 'auto' && started.args !== undefined && isTandemRun(started.args),
       lastEvent,
+      providerFailure: entry.stream.providerFailure,
     }
     let judgement = judge(judgeInput)
     // the end-of-run decision point (section 18 of DESIGN.md): with a decision model set, a run judged done or needsInput from its result goes through the gate on the end of its output, after its logs are cleared of every key. In shadow both the decision model and the Haiku check answer and Haiku's answer is used; with shadow off a confident model answer is used and an unconfident or failed one falls through to the Haiku check. A gate that fails leaves the judgement as it was
@@ -4550,9 +4662,38 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
   }
 
+  // the owner's answer to a run that stopped to ask (section 15 of DESIGN.md, Answers): it resumes that very run's session, on its runner and model, as a re-review resumes the latest, and starts a new session with the answer when that one cannot be continued
+  const answerPlan = async (request: StartRequest, { runId, words }: { runId: number, words: string }, config: Config, posting: boolean): Promise<StartRequest> => {
+    const earlier = options.cache.getRun(runId)
+    if (earlier === null || earlier.repo !== request.repo || earlier.number !== request.number || earlier.status !== 'needsInput') throw new LaunchError('unknownRun', `run ${runId} no longer waits for an answer`)
+    // a conductor has no session to tell, so a review in tandem has its answer in its instructions alone
+    const fresh = (reason: string): StartRequest => ({ ...request, session: { start: { mode: 'fresh', reason, fromRun: earlier.id }, resume: null, fresh: null, words } })
+    if (inTandem(earlier.args)) return fresh('the review that asked ran in tandem, whose session is never resumed')
+    if (earlier.sessionId === null || earlier.resume === null) return fresh('the run that asked left no session')
+    const target = resumeTarget(earlier, config, earlier.runner === 'hermes' ? await (options.hermes?.() ?? Promise.resolve(hermesUnread)) : hermesUnread, false)
+    if ('unavailable' in target) return fresh(`the runner or model that asked is unavailable: ${target.unavailable}`)
+    const file = await (options.sessionFile?.(earlier.runner, earlier) ?? Promise.resolve(null)).catch(() => null)
+    if (file === null) return fresh('session file not found')
+    if (file.bytes > resumeLimitBytes(config)) return fresh('session too large to resume')
+    const { model: _model, choice: _choice, ...rest } = request
+    return {
+      ...rest,
+      runner: target.runner,
+      ...(target.runner === 'hermes' && target.id !== null ? { model: target.id } : {}),
+      choice: { source: 'resumed', notice: null, id: target.id, provider: target.provider, model: target.model },
+      session: {
+        start: { mode: 'resumed', fromRun: earlier.id, fromSession: earlier.sessionId, runner: target.runner, model: target.model, baseCostUsd: runningTotalOf(earlier) },
+        resume: { sessionId: earlier.sessionId, commit: null },
+        fresh: { request: fresh('resume command failed to start'), posting },
+        words,
+      },
+    }
+  }
+
   // a review-pr start's session (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): it resumes the PR's latest review session, on that session's runner and model, unless the owner chose a fresh one, the session file is gone or too large, or that runner or model cannot run now; each of those starts fresh, exactly as a first review does, and says why. A start with no earlier session is left as it was asked, and records that it started fresh with no earlier review session. The request it returns carries the plan, and never the owner's choice, which is read here alone
   const sessionPlan = async (asked: StartRequest, config: Config, posting: boolean, exclude: number | null = null): Promise<StartRequest> => {
-    const { freshSession, session: _, ...request } = asked
+    const { freshSession, session: _, answers, ...request } = asked
+    if (answers !== undefined) return answerPlan(request, answers, config, posting)
     if (store.folder !== 'runs' || request.command !== 'review-pr' || request.number === undefined) return request
     const fresh = (reason: string, fromRun: number | null): StartRequest => ({ ...request, session: { start: { mode: 'fresh', reason, fromRun }, resume: null, fresh: null } })
     const earlier = earlierSessionOf(options.cache.runsFor(request.repo, request.number), exclude)
@@ -4587,7 +4728,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const held = postHeld(request) ?? heldReason(request)
     if (held !== null) throw new LaunchError('busy', held)
     const runner = request.runner ?? config.agent.runner
-    const sessionId = runner === 'claude' ? options.newSessionId() : null
+    // a session resumed under its own id is known before the start, on either provider; a new or a forked one is Pit View's to name on Claude alone
+    const sessionId = request.context?.session?.fork === false ? request.context.session.id : runner === 'claude' ? options.newSessionId() : null
+    const sessionStart = request.session?.start ?? request.context?.start
     return store.create(request, {
       repo: request.repo,
       command: request.command,
@@ -4610,7 +4753,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       resume: null,
       posting: scheduled?.posting ?? mayPost(request.command, request.args),
       ...(jumped ? { jumped } : {}),
-      ...(request.session === undefined ? {} : { sessionStart: request.session.start }),
+      ...(sessionStart === undefined ? {} : { sessionStart }),
       ...(scheduled === null ? {} : {
         origin: 'auto' as const,
         tick: scheduled.tick,
@@ -4787,8 +4930,27 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const dir = join(runsDir, String(run.id))
     // a re-review that resumes an earlier session is sent one message naming this run's invocation, on the resume form of its runner's command line (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session)
     const resumed = request.session?.resume ?? null
-    const runInvocation = (built: LaunchSpec): Invocation => resumed === null
-      ? runners[runner].invocation(built)
+    const told = request.session?.words ?? null
+    const context = request.context ?? null
+    // every end of this launch with no process, but for a start the cap sends back: a stop asked meanwhile ends the run as stopped, whatever else kept it from starting. What its context has on record is put right first, so whoever hears of the end reads a record that is true
+    const endUnstarted = (changes: SweepChanges, what: string): T => {
+      const stopAsked = launching.get(run.id) === true
+      launching.delete(run.id)
+      try {
+        context?.unstarted?.(run)
+      } catch (failure) {
+        log(`${noun} ${run.id}: cannot record that its context did not start: ${messageOf(failure)}`)
+      }
+      return end(run, { ...(stopAsked ? { status: 'stopped' } : changes), finishedAt: now(), ...(modelsOnRow ? { models: null } : {}) }, stopAsked ? 'stopped before it started' : what)
+    }
+    // a context that no longer holds just before the spawn: the row ends here and whoever asked decides what comes next
+    const contextGone = (why: string): T => endUnstarted({ status: 'skipped', note: `contextChanged: ${why}` }, 'was not started')
+    const runInvocation = (built: LaunchSpec): Invocation => context !== null
+      ? contextInvocation(runner, built, context)
+      : resumed === null
+      ? told === null ? runners[runner].invocation(built) : invocationWithWords(runner, built, told)
+      : told !== null
+      ? resumeInvocation(runner, built, resumed.sessionId, answeredMessage({ prefix: runner === 'codex' ? '$' : '/', command: built.command, args: built.args, runDir: built.runDir, words: told }))
       : resumeInvocation(runner, built, resumed.sessionId, resumeMessage({ prefix: runner === 'codex' ? '$' : '/', command: built.command, args: built.args, runDir: built.runDir, number: request.number ?? 0, commit: resumed.commit }))
     // whether the spawn itself was reached, so only a resume command that failed to start falls back to a fresh session
     let spawning = false
@@ -4877,11 +5039,13 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
           ...(extra === null ? {} : { extraInstructions: extra }),
           ...(admitted?.jump === true ? { jumped: true } : {}),
           ...(request.session === undefined ? {} : { sessionStart: request.session.start }),
+          ...(context === null ? {} : { context: context.record }),
         }
         // before the spawn, so a run never carries the flag without its file; a write refused fails the start here. A scheduled run with no text takes away what an earlier pass, or a launch the cap took back, wrote in this folder
         if (extra !== null) await fs.writeFile(join(dir, extraInstructionsFile), `${extraInstructionsText(extra)}\n`)
         else if (scheduledText) await fs.rm(join(dir, extraInstructionsFile))
         if (invocation.promptFile !== undefined) await fs.writeFile(invocation.promptFile.path, `${invocation.promptFile.text}\n`)
+        if (context !== null && context.file !== null) await fs.writeFile(join(dir, context.file.name), context.file.text)
         if (planned !== null) await fs.writeFile(join(dir, 'plan.json'), `${JSON.stringify(planned.plan, null, 2)}\n`)
         await fs.writeFile(join(dir, 'request.json'), `${JSON.stringify({ ...record, pid: null, pidStartedAt: null }, null, 2)}\n`)
       } while (fileTextOf(textNow()) !== fileTextOf(extra))
@@ -4890,13 +5054,12 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         const read = await readKeys()
         launchKeys = { file: 'key' in read.file ? read.file.key : null, env: 'key' in read.env ? read.env.key : null }
       }
+      const moved = await context?.recheck() ?? null
+      if (moved !== null && !closed) return contextGone(moved)
       // the spawn gate, with nothing awaited between this reading and the spawn: a server that closed during the awaits above gets no process, so nothing is watched, polled, or read for this run after the close
       if (closed) throw closedError()
       // a stop asked of a fresh retry before its spawn, during the failed resume's launch or this one's awaits, ends it here with no process, recorded stopped as a launch the cap sends back is; the slot is released where the launch ends, as for that one
-      if (retry && launching.get(run.id) === true) {
-        launching.delete(run.id)
-        return end(run, { status: 'stopped', finishedAt: now() }, 'stopped before it started')
-      }
+      if (retry && launching.get(run.id) === true) return endUnstarted({ status: 'stopped' }, 'stopped before it started')
       // the last thing before the spawn, with nothing awaited between this reading and it: a review or a sweep starts only for the repository and the viewer its start was confirmed for, and only while it still fits, under the config in effect now
       if (admitted !== null) {
         const current = options.config()
@@ -4918,6 +5081,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
           record = { ...record, args, argv: [invocation.command, ...invocation.args] }
         }
       }
+      // the session, its directory, and the PR are looked at once more in the same step as the spawn, and the run's context is on record before its process exists, so a server that stops here never starts it twice
+      const refused = context?.gate(run) ?? null
+      if (refused !== null) return contextGone(refused)
       // the row says the same, with each role's outcome still open, written only now that nothing but the spawn is left: a run the cap took back, or one that failed before this, holds none
       if (store.recordsModels) {
         run = store.update(run.id, { models: { roles: models.roles.map((role) => ({ ...role, outcome: null })), degraded: models.degraded } })
@@ -4933,12 +5099,14 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         stderrPath: join(dir, 'stderr.log'),
         stdin: stdin === null ? 'ignore' : 'pipe',
       })
+      // Node hands back most commands it cannot start as a child with no pid, whose error follows. No process exists, so a run in a context may wait for that error: one that continues a session falls to its next context below, and any other ends there as one that did not start
+      if (child.pid === null && context !== null) throw new Error((await child.exited).error ?? 'it did not start')
     } catch (error) {
       // a resume command that failed to start is started again as a fresh session, in the same row and folder, as a first review would be, saying why; the retry writes request.json again, and a stop asked meanwhile ends it before its spawn
       const fallback = resumed !== null && spawning && !closed ? request.session?.fresh ?? null : null
       if (fallback !== null && request.session?.start.mode === 'resumed') {
         const reason = `resume command failed to start: ${clip(messageOf(error), 200)}`
-        const plan: SessionPlan = { start: { mode: 'fresh', reason, fromRun: request.session.start.fromRun }, resume: null, fresh: null }
+        const plan: SessionPlan = { start: { mode: 'fresh', reason, fromRun: request.session.start.fromRun }, resume: null, fresh: null, ...(told === null ? {} : { words: told }) }
         const again: StartRequest = { ...fallback.request, session: plan }
         const freshRunner = again.runner ?? config.agent.runner
         let retried: T | null = null
@@ -4960,9 +5128,23 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
           return await launchNow(again, config, cwd, retried, admitted, queuedSince, true)
         }
       }
-      launching.delete(run.id)
+      // so is a command that continues a session and cannot be started: the next context in the order, in the same row and folder, under a session id of its own
+      if (context !== null && context.session !== null && context.fallback !== null && spawning && !closed) {
+        const why = clip(messageOf(error), 200)
+        try {
+          const next = await context.fallback(why)
+          const at = next.cwd ?? expandHome(config.cloneDir ?? run.cwd, home)
+          const retried = store.update(run.id, { sessionId: runner === 'claude' ? options.newSessionId() : null, cwd: tildePath(at, home), ...(modelsOnRow ? { models: null } : {}) })
+          log(`${noun} ${run.id}: the command that continues its session could not start: ${why}; starting it in a new session`)
+          return await launchNow({ ...request, context: next }, config, at, retried, admitted, queuedSince, true)
+        } catch (failure) {
+          // no fresh context could be made either, so the start fails as any start does, below
+          log(`${noun} ${run.id}: cannot start it in a new session: ${messageOf(failure)}`)
+        }
+      }
       // whatever ended a launch that had not spawned, once the server has closed it records nothing: the row stays as it stands, running, with no pid, for the next server start to settle as serverRestarted, and the caller is refused
       if (closed) {
+        launching.delete(run.id)
         log(`${noun} ${run.id}: not started: the server has closed; its row stays ${run.status} for the next start to settle`)
         throw closedError()
       }
@@ -4971,8 +5153,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         : error instanceof LaunchError ? `${error.code}: ${error.message}`
         : `spawnFailed: ${messageOf(error)}`
       log(`${noun} ${run.id}: cannot start: ${note}`)
-      // a queued review someone awaits ends here, and so does a start whose failure the database refuses to record
-      run = end(run, { status: 'failed', finishedAt: now(), note, ...(modelsOnRow ? { models: null } : {}) }, 'failed to start')
+      // a queued review someone awaits ends here, and so does a start whose failure the database refuses to record. One stopped while it was being set up ends as stopped, and what kept it from starting is only logged
+      run = endUnstarted({ status: 'failed', note }, 'failed to start')
       await prune()
       return run
     }
@@ -5045,18 +5227,17 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       return asked
     }
     // a command that cannot run under hermes or agy is refused by the check that follows, with its own reason
-    if (claudeOnly(asked.command, asked.args)) return asked
+    if (pushesToPr(asked.command)) return asked
     registryEntry(config, asked.model, runner)
     return asked
   }
 
-  // the fix and update sessions are pinned to Claude; the runner is the one asked for or the configured default, so no caller gets around this
+  // the commands that push to a PR's branch run on Claude and Codex, whose sessions the context rule continues; no caller gets around this
   const runnerRefusal = (request: StartRequest, config: Config): void => {
-    if (claudeOnly(request.command, request.args) && (request.runner ?? config.agent.runner) !== 'claude') {
-      if (request.command === 'update-pr') throw new LaunchError('updateRunner', 'Update session runs with Claude only')
-      if (request.command === 'fix-ci') throw new LaunchError('fixRunner', 'Fix CI runs with Claude only; send runner claude or leave it out')
-      throw new LaunchError('fixRunner', 'Fix session runs with Claude only; send runner claude or leave it out')
-    }
+    const runner = request.runner ?? config.agent.runner
+    if (!pushesToPr(request.command) || (runner !== 'hermes' && runner !== 'agy')) return
+    const what = request.command === 'update-pr' ? 'Update session' : request.command === 'fix-ci' ? 'Fix CI' : 'Fix session'
+    throw new LaunchError(request.command === 'update-pr' ? 'updateRunner' : 'fixRunner', pushRunnerText(what))
   }
 
   // a resumed start's fresh fallback, checked as its start was, or none when it could not start as asked, so a resume command that fails to start then fails as any start does
@@ -5095,7 +5276,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     // a review the owner starts by hand may jump; a sweep is never started past the cap, and a Fix session and an Update session stand in no line, so none of the three jumps
     if (jump === true && !reviewCommands.includes(request.command)) throw new LaunchError('notJumpable', `Start immediately (jump queue) is offered only on a review, a re-review, a self-review, a tandem review, or a stack review, and ${request.command} is not one`)
     runnerRefusal(request, config)
-    checkCommand(request, config)
+    // a start that leaves its provider to the context rule is checked once that has chosen one, below
+    const chooses = request.plan !== undefined && request.runner === undefined
+    if (!chooses) checkCommand(request, config)
     const key = store.key(request)
     // one run per PR (one sweep per repository) in flight, counting a start still between its checks and its row
     // except a run that is only an auto-review run waiting in the scheduler's queue: it holds no slot, and the start takes its place below
@@ -5110,6 +5293,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     try {
       await checkIdentity(config)
       const cloneDir = await checkClone(config)
+      // the context is chosen only now, so a start any check refuses makes no worktree and assembles no pack, and it is chosen while this start holds the PR, so no second start can choose beside it
+      const { plan, ...unplanned } = request
+      const chosen = await plan?.()
+      const placedIn: StartRequest = chosen === undefined ? request : { ...unplanned, ...(chosen.runner === undefined ? {} : { runner: chosen.runner }), context: chosen }
+      if (chooses) checkCommand(placedIn, config)
       // a check made before a wait is stale after it: a start with an earlier one still undecided as its checks end has to wait, so it goes to the queue, which makes its checks again when its turn comes. One with nothing ahead of it waits for nothing here, and spawns on these checks
       const waited = turn?.behind() ?? false
       // the checks may race, and a refusal above never waits, but a fit is decided in the order they arrived, whichever engine took the start
@@ -5125,7 +5313,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         end(queuedAuto, { status: 'skipped', finishedAt: now(), note: supersededNote }, 'was superseded')
       }
       const slot = store.slot(request, current)
-      if (slot === null) return await launch(request, config, request.cwd ?? cloneDir)
+      if (slot === null) return await launch(placedIn, config, placedIn.context?.cwd ?? request.cwd ?? cloneDir)
       // whatever already waits and fits goes first
       line.admit()
       // a new review or sweep starts at once only as the sole eligible start: it did not wait, it has room, and nothing ahead of it waits in the queue or is still being launched
@@ -5701,15 +5889,18 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
 
   const busy = (target: { repo: string, number?: number }): boolean => starting.has(store.key(target)) || store.inFlight(target) || holds.has(store.key(target))
 
-  const hold = (target: { repo: string, number?: number }, reason: string): HoldResult => {
+  const sessionLive = (sessionId: string, except?: number): boolean => store.running().some((run) => run.sessionId === sessionId && run.id !== except)
+
+  const hold = (target: { repo: string, number?: number }, reason: string, own = false): HoldResult => {
     const key = store.key(target)
     const existing = holds.get(key)
     if (existing !== undefined) return { ok: false, reason: existing.reason }
-    if (starting.has(key) || store.inFlight(target)) return { ok: false, reason: store.busyText(target) }
+    if (!own && (starting.has(key) || store.inFlight(target))) return { ok: false, reason: store.busyText(target) }
     const token = Symbol(key)
     holds.set(key, { token, reason })
     return {
       ok: true,
+      token,
       release: () => {
         if (holds.get(key)?.token !== token) return
         holds.delete(key)
@@ -5717,5 +5908,5 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
   }
 
-  return { start, stop, reread, markPost, clearMark, recordPost, recordNotPosted, markRowPost, recordRowPost, recover, drain: line.admit, check: checkAll, settled, queueing: line.queueing, flushed: line.flushed, close, queueScheduled, startScheduled, skipQueued, annotate, resumeInClone, busy, hold }
+  return { start, stop, reread, markPost, clearMark, recordPost, recordNotPosted, markRowPost, recordRowPost, recover, drain: line.admit, check: checkAll, settled, queueing: line.queueing, flushed: line.flushed, close, queueScheduled, startScheduled, skipQueued, annotate, resumeInClone, busy, hold, sessionLive }
 }

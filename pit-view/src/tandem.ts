@@ -144,12 +144,20 @@ const priorityLabel = (line: string): boolean => !line.startsWith('#') && /^p(?:
 // a title as a marker outside ## Findings is compared by: its Markdown punctuation and the separators at either end dropped, and its whitespace collapsed, in any case
 const markerKey = (text: string): string => text.replace(/[*_#`[\]()<>~|]/g, ' ').replace(/^[\s:.–—-]+|[\s:.–—-]+$/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
 
-// whether a line, as markerLine gives it, that marks a finding is one of the findings read from the ## Findings section, such as the Summary's line for it: the same priority, and, once the priority is removed, exactly that finding's title, never a title that only contains it
-const namesRead = (line: string, read: readonly DraftFinding[]): boolean => {
+// a trailing parenthesized file list in ## Summary, such as (src/a.ts, src/b.ts) or (`a.py`, `b.ts`:12), never arbitrary prose
+const summaryFileList = /\s*\(\s*`?[\w./@+-]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?`?(?:\s*,\s*`?[\w./@+-]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?`?)*\s*\)\s*[*_]*$/
+
+// whether a line, as markerLine gives it, that marks a finding is one of the findings read from the ## Findings section, such as the Summary's line for it: the same priority, and, once the priority is removed, exactly that finding's title (or, in ## Summary, that title followed by its trailing parenthesized file list), never a title that only contains it
+const namesRead = (line: string, read: readonly DraftFinding[], inSummary = false): boolean => {
   const marker = markerOf(line)
   if (marker === null) return false
   const title = markerKey(marker.title)
-  return read.some((found) => found.priority === marker.priority && title === markerKey(found.summary))
+  const withoutFiles = inSummary ? markerKey(marker.title.trimEnd().replace(summaryFileList, '')) : null
+  return read.some((found) => {
+    if (found.priority !== marker.priority) return false
+    const expected = markerKey(found.summary)
+    return title === expected || (withoutFiles !== null && withoutFiles === expected)
+  })
 }
 
 // the indexes of a section's lines, its heading excluded, up to the next ## heading: the first section of that name, as sectionOf reads it
@@ -200,7 +208,7 @@ export const draftFindingsProblem = (text: string, verdict: ReviewResult['verdic
   if (unread !== undefined) return `its ## Findings section has a finding heading Pit View cannot read: "${clip(unread, 80)}"; a finding is written **[P1] Title**`
   const read = draftFindings(text)
   const summaryLines = sectionLines(lines, 'Summary')
-  const elsewhere = lines.find((line, at) => !findingsLines.has(at) && !cited.has(at) && (findingHeading.test(line) || (markerOf(line) !== null && !(summaryLines.has(at) && priorityLabel(line)) && !namesRead(line, read))))
+  const elsewhere = lines.find((line, at) => !findingsLines.has(at) && !cited.has(at) && (findingHeading.test(line) || (markerOf(line) !== null && !(summaryLines.has(at) && priorityLabel(line)) && !namesRead(line, read, summaryLines.has(at)))))
   if (elsewhere !== undefined) return `the draft has a finding heading outside its ## Findings section that Pit View did not read: "${clip(elsewhere, 80)}"; every finding is written **[P1] Title** under ## Findings`
   if (read.length > 0) return null
   const notClean = 'its ## Findings section holds no finding Pit View can read, but the draft is not clean'

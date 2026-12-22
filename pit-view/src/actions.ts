@@ -3,7 +3,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Cache, MarkCleared, Run } from './cache.ts'
 import { isHeadNotOnRecord } from './cache.ts'
-import type { Config } from './config.ts'
+import type { Config, RunnerName } from './config.ts'
+import type { StartedContext, WaitingView } from './context.ts'
 import { ciRunning, ciStateOf, deriveIssues, deriveMerge, isBotLogin, isMine, isPrimaryBase, offersMerge, p3OfferFor } from './derive.ts'
 import type { CiReading } from './derive.ts'
 import type { MergeAuthor } from '../public/mergeoffer.ts'
@@ -26,7 +27,8 @@ export const actionNames = ['merge', 'markReady', 'convertToDraft', 'requestRevi
 export type ActionName = typeof actionNames[number]
 
 // every request names the repository the confirmation displayed; a merge also names the full head SHA and the base branch it displayed, an update or a resolveConflicts all of those and the viewer, and a requestReview whether the PR it displayed was a draft, which decides whether it is marked ready first
-type SessionRequest<A extends UpdateAction> = { action: A, repo: string, viewer: string, headSha: string, base: string }
+// freshSession is the owner's Start in a fresh session and runner the provider they held it to, each present only when it is chosen
+type SessionRequest<A extends UpdateAction> = { action: A, repo: string, viewer: string, headSha: string, base: string, freshSession?: true, runner?: RunnerName }
 export type ActionRequest =
   | { action: 'merge', repo: string, headSha: string, base: string }
   | SessionRequest<'update'>
@@ -42,7 +44,11 @@ export type ActionRequest =
 // an update or a resolveConflicts answers once its session has started, with the run. markedReady is set only on a requestReview that took a draft out of draft before requesting the review
 export type ActionResult =
   | { number: number, action: Exclude<ActionName, UpdateAction | 'resolveP3'>, done: true, reviewer?: string, markedReady?: true }
-  | { number: number, action: UpdateAction | 'resolveP3', started: true, run: RunView }
+  | { number: number, action: 'resolveP3', started: true, run: RunView }
+  // with what the session started in
+  | { number: number, action: UpdateAction, started: true, run: RunView, context: StartedContext | null }
+  // the session it goes to is busy, so nothing has started yet
+  | { number: number, action: UpdateAction, started: false, waiting: WaitingView }
 
 // the actions that start the Update session rather than write through gh
 const updateActions: readonly string[] = ['update', 'resolveConflicts'] satisfies UpdateAction[]
@@ -93,7 +99,7 @@ const authorKind = (login: string, config: Config): MergeAuthor => {
   return isBotLogin(login, config) ? 'bot' : 'other'
 }
 
-const usage = 'send { "action": "merge", "repo": "<owner/name shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "update" | "resolveConflicts", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "markReady" | "convertToDraft", "repo": "<owner/name shown>" }, { "action": "requestReview", "repo": "<owner/name shown>", "reviewer": "<login from people>", "draft": <whether the PR shown was a draft> }, { "action": "close", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "runId": <the relevancy check\'s run shown>, "comment": "<the closing comment, optional>" }, or { "action": "resolveP3", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "base": "<primary branch shown>", "branch": "<new branch shown>", "findings": ["<each P3 shown>"] }'
+const usage = 'send { "action": "merge", "repo": "<owner/name shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>" }, { "action": "update" | "resolveConflicts", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "base": "<base branch shown>", "freshSession": true | false, "runner": "claude" | "codex" }, { "action": "markReady" | "convertToDraft", "repo": "<owner/name shown>" }, { "action": "requestReview", "repo": "<owner/name shown>", "reviewer": "<login from people>", "draft": <whether the PR shown was a draft> }, { "action": "close", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "runId": <the relevancy check\'s run shown>, "comment": "<the closing comment, optional>" }, or { "action": "resolveP3", "repo": "<owner/name shown>", "viewer": "<login shown>", "headSha": "<full head SHA shown>", "base": "<primary branch shown>", "branch": "<new branch shown>", "findings": ["<each P3 shown>"] }'
 
 // "a", "a or b", "a, b, or c": the words for a choice among the items
 export const orList = (items: readonly string[]): string =>
@@ -115,7 +121,7 @@ export const cleanComment = (text: string): string =>
 // the body, checked field by field: an unknown field is refused rather than ignored
 export const parseAction = (body: unknown): ActionRequest => {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new ActionError('badRequest', usage)
-  const { action, repo, reviewer, headSha, base, viewer, runId, comment, draft, branch, findings, ...rest } = body as Record<string, unknown>
+  const { action, repo, reviewer, headSha, base, viewer, runId, comment, draft, branch, findings, freshSession, runner, ...rest } = body as Record<string, unknown>
   if (typeof action !== 'string' || !actionNames.includes(action as ActionName)) {
     throw new ActionError('badRequest', `action must be one of ${orList(actionNames)}; ${usage}`)
   }
@@ -127,6 +133,12 @@ export const parseAction = (body: unknown): ActionRequest => {
   // the new branch and the findings are a resolveP3's alone
   if (action !== 'resolveP3' && branch !== undefined) throw new ActionError('badRequest', `${action} takes no branch; ${usage}`)
   if (action !== 'resolveP3' && findings !== undefined) throw new ActionError('badRequest', `${action} takes no findings; ${usage}`)
+  // Start in a fresh session is the Update session's alone
+  if (freshSession !== undefined && !isUpdateAction(action)) throw new ActionError('badRequest', `${action} takes no freshSession; ${usage}`)
+  if (freshSession !== undefined && typeof freshSession !== 'boolean') throw new ActionError('badRequest', `freshSession must be true or false; ${usage}`)
+  // and so is the provider it is held to
+  if (runner !== undefined && !isUpdateAction(action)) throw new ActionError('badRequest', `${action} takes no runner; ${usage}`)
+  if (runner !== undefined && runner !== 'claude' && runner !== 'codex') throw new ActionError('badRequest', `runner must be claude or codex; ${usage}`)
   const extra = Object.keys(rest)[0]
   if (extra !== undefined) throw new ActionError('badRequest', `unknown field ${extra}; ${usage}`)
   if (typeof repo !== 'string' || repo === '') throw new ActionError('badRequest', `${action} needs repo, the repository the confirmation showed; ${usage}`)
@@ -156,7 +168,7 @@ export const parseAction = (body: unknown): ActionRequest => {
     if (typeof viewer !== 'string' || viewer === '') throw new ActionError('badRequest', `${action} needs viewer, the login the confirmation showed; ${usage}`)
     if (typeof headSha !== 'string' || typeof base !== 'string' || base === '') throw new ActionError('badRequest', `${action} needs headSha and base, the head and base branch the confirmation showed; ${usage}`)
     if (!/^[0-9a-f]{40}$/i.test(headSha)) throw new ActionError('badRequest', `headSha must be the full 40-character head SHA the confirmation showed; ${usage}`)
-    return { action, repo, viewer, headSha: headSha.toLowerCase(), base }
+    return { action, repo, viewer, headSha: headSha.toLowerCase(), base, ...(freshSession === true ? { freshSession } : {}), ...(runner === undefined ? {} : { runner }) }
   }
   if (action === 'merge') {
     if (reviewer !== undefined) throw new ActionError('badRequest', `merge takes no reviewer; ${usage}`)
@@ -354,7 +366,7 @@ export type ActionsOptions = {
   // starts the targeted refresh of one PR, in the repository the write used, that is certain to start after the write (the poller's refreshPrAfterWrite); not awaited
   refreshPr: (repo: string, number: number) => Promise<unknown>
   // starts the Update session through the launcher, labeled for the action that asked for it, which makes the identity, clone, and one-run-per-PR checks and throws LaunchError when one refuses
-  startUpdate: (repo: string, number: number, headSha: string, action: UpdateAction) => Promise<RunView>
+  startUpdate: (number: number, request: Extract<ActionRequest, { action: UpdateAction }>) => Promise<{ run: RunView, context: StartedContext | null } | { waiting: WaitingView }>
   // starts a Resolve P3s session through the launcher (resolveP3Request), with the same checks, pinned to the head and the primary branch the confirmation displayed and handed the requests built from the offer
   startResolveP3: (repo: string, number: number, headSha: string, base: string, branch: string, requests: string) => Promise<RunView>
   // the folder reportsDir resolves to, read afresh at every post
@@ -455,9 +467,10 @@ export const createActions = (options: ActionsOptions): Actions => {
     if (inFlight.has(key)) throw new ActionError('busy', `an action on #${number} is already in progress`)
     inFlight.add(key)
     try {
-      const run = await options.startUpdate(repo, number, request.headSha, request.action)
-      log(`PR #${number}: update session ${run.id} started (${request.action})`)
-      return { number, action: request.action, started: true, run }
+      const delivered = await options.startUpdate(number, request)
+      if ('waiting' in delivered) return { number, action: request.action, started: false, waiting: delivered.waiting }
+      log(`PR #${number}: update session ${delivered.run.id} started (${request.action})`)
+      return { number, action: request.action, started: true, ...delivered }
     } finally {
       inFlight.delete(key)
     }

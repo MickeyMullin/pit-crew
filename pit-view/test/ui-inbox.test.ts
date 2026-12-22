@@ -163,7 +163,7 @@ test('the buttons send the routes\' requests with the page\'s token: Promote, At
   }
 })
 
-test('a work item\'s Sources show each linked register line with its source, its text, and its source link, and a line the register no longer has as its ref', () => {
+test('a work item\'s Sources show each linked register line with its source, its text, its source link, and its research verdict and evidence, and a line the register no longer has as its ref', () => {
   const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
   try {
     const item: WorkItemDetail = {
@@ -176,8 +176,8 @@ test('a work item\'s Sources show each linked register line with its source, its
       ],
       removedLinks: [],
       registerLines: [
-        { number: 4, sourceKind: 'meeting', text: 'Explain the <b>invented</b> totals', sourceUrl: 'https://notes.example.test/b#4', status: 'open' },
-        { number: 5, sourceKind: 'sow', text: 'Invented scorecards', sourceUrl: 'javascript:alert(1)', status: 'open' },
+        { number: 4, sourceKind: 'meeting', text: 'Explain the <b>invented</b> totals', sourceUrl: 'https://notes.example.test/b#4', status: 'open', verdict: 'In progress', evidence: 'Invented PR #12 is open; <i>not merged</i>' },
+        { number: 5, sourceKind: 'sow', text: 'Invented scorecards', sourceUrl: 'javascript:alert(1)', status: 'open', verdict: null, evidence: null },
       ],
     }
     const root = browser.document.createElement('main')
@@ -187,9 +187,15 @@ test('a work item\'s Sources show each linked register line with its source, its
     assert.match(four.textContent, /^Register line 4 · meeting · by hand \(pit-view\) · Source/)
     assert.equal(four.querySelector('.work-body')!.textContent, 'Explain the <b>invented</b> totals')
     assert.equal(four.querySelector('a')!.getAttribute('href'), 'https://notes.example.test/b#4')
+    // the research verdict as a chip, and the evidence under it as text
+    assert.equal(four.querySelector('[data-verdict-chip]')!.textContent, 'In progress')
+    assert.match(four.querySelector('[data-verdict-chip]')!.getAttribute('class') ?? '', /tone-blue/)
+    assert.equal(four.querySelector('[data-evidence]')!.textContent, 'Invented PR #12 is open; <i>not merged</i>')
+    assert.equal(four.querySelector('[data-evidence]')!.querySelectorAll('i').length, 0)
     const five = sources.querySelector('[data-register-line="5"]')!
     assert.match(five.textContent, /Register line 5 · sow · by its ticket key/)
     assert.equal(five.querySelectorAll('a').length, 0)
+    assert.equal(five.querySelector('[data-verdict]'), null)
     assert.match(sources.textContent, /Register line 6 by hand/)
     assert.match(sources.textContent, /Ticket INV-4/)
   } finally {

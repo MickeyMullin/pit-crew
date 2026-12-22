@@ -4,8 +4,9 @@ import type { LogRunLink } from './autoreviewlogview.ts'
 import type { Drawer } from './drawer.ts'
 import type { SweepDrawer } from './sweepdrawer.ts'
 
-export const openLoggedRun = ({ drawer, sweepDrawer, seedRuns, backToLog }: { drawer: Pick<Drawer, 'open'>, sweepDrawer: Pick<SweepDrawer, 'open'>, seedRuns: () => void, backToLog: (entryId: number) => void }): (link: LogRunLink) => void => (link) => {
+// opener is the header button the log was opened from
+export const openLoggedRun = ({ drawer, sweepDrawer, seedRuns, backToLog, opener = 'auto-review-button' }: { opener?: string, drawer: Pick<Drawer, 'open'>, sweepDrawer: Pick<SweepDrawer, 'open'>, seedRuns: () => void, backToLog: (entryId: number) => void }): (link: LogRunLink) => void => (link) => {
   seedRuns()
-  if (link.kind === 'sweep') sweepDrawer.open({ key: 'auto-review-button' }, { sweepId: link.id, back: { anchor: link.anchor, go: () => backToLog(link.entryId) } })
-  else if (link.number !== null) drawer.open(link.number, { key: 'auto-review-button', number: link.number }, undefined, { runId: link.id, title: link.title, back: { anchor: link.anchor, go: () => backToLog(link.entryId) } })
+  if (link.kind === 'sweep') sweepDrawer.open({ key: opener }, { sweepId: link.id, back: { anchor: link.anchor, go: () => backToLog(link.entryId) } })
+  else if (link.number !== null) drawer.open(link.number, { key: opener, number: link.number }, undefined, { runId: link.id, title: link.title, back: { anchor: link.anchor, go: () => backToLog(link.entryId) } })
 }

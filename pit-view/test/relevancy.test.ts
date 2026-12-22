@@ -6,7 +6,7 @@ import type { Run } from '../src/cache.ts'
 import { defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import type { RawOpenPr } from '../src/github.ts'
-import { agentCell, claudeOnly, doneText, fixOfferOf, judge, notOffered, parseResult, relevancyCheckOf, relevancyMismatch, relevancyPromptOf, reportPath, startKinds, startOptions } from '../src/launcher.ts'
+import { agentCell, pushesToPr, doneText, fixOfferOf, judge, notOffered, parseResult, relevancyCheckOf, relevancyMismatch, relevancyPromptOf, reportPath, startKinds, startOptions } from '../src/launcher.ts'
 import type { RelevancyResult, RunResultJson } from '../src/launcher.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { fixRequest, fixResult, openPage1, openPage2, relevancyHead, relevancyResult, relevancyUpstream } from './helpers.ts'
@@ -188,7 +188,7 @@ test('Check relevancy is a start of the viewer\'s own PRs alone, on Claude or Co
   })
   assert.notEqual(startOptions(mine, config(), null, false)[0]?.kind, 'relevancy')
   assert.equal(notOffered('relevancy', mine, config(), null), null)
-  assert.equal(claudeOnly('relevancy-pr', ['104']), false)
+  assert.equal(pushesToPr('relevancy-pr'), false)
   for (const number of [113, 114]) {
     const theirs = await prOf(number)
     assert.equal(startOptions(theirs, config(), null, false).some((option) => option.kind === 'relevancy'), false, `#${number}`)
