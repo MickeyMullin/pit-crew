@@ -2336,7 +2336,7 @@ test('a stale jump is the ordinary start, and the server refuses a jump on a Fix
   }
 })
 
-test('Start in a fresh session: the server offers it on a review-pr start of a PR with an earlier review session, passes it to the launcher, and refuses one that is not true or false, or on a start that is not review-pr', async () => {
+test('Start in a fresh session: the server offers it on a review-pr start of a PR with an earlier review session, passes it to the launcher, and refuses one that is not true or false, or on a start that continues no session', async () => {
   const h = await setup({ config: { cloneDir: '~/dev/orbit', maxConcurrentReviews: 3 } })
   try {
     await filled(h)
@@ -2352,9 +2352,9 @@ test('Start in a fresh session: the server offers it on a review-pr start of a P
     const starts = rowIn((await getJson<View>(`${h.base}/api/view`)).body, 106)?.agent?.starts ?? []
     assert.equal(starts.find((start) => start.kind === 'default')?.resumable?.runId, first.id)
     assert.equal((await send(url(106), 'POST', { repo: scenario.repo, kind: 'default', freshSession: 'yes' }, token(h))).status, 400)
-    const fix = await send(url(101), 'POST', { repo: scenario.repo, kind: 'fix', freshSession: true }, token(h))
-    assert.equal(fix.status, 422)
-    assert.match(String(fix.body.error), /Start in a fresh session is offered only on/)
+    const relevancy = await send(url(101), 'POST', { repo: scenario.repo, kind: 'relevancy', freshSession: true }, token(h))
+    assert.equal(relevancy.status, 422)
+    assert.match(String(relevancy.body.error), /Start in a fresh session is offered only on/)
     assert.equal(h.launch.children.length, 0)
     const fresh = await send(url(106), 'POST', { repo: scenario.repo, kind: 'default', freshSession: true }, token(h))
     assert.equal(fresh.status, 200)

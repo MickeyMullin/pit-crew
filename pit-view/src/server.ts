@@ -79,9 +79,15 @@ import { triageHandlers } from './triageroutes.ts'
 import { createJiraReader, jiraFilePath, readJiraFile } from './jira.ts'
 import type { JiraFetch, JiraReader } from './jira.ts'
 import { ticketHandlers } from './ticketroutes.ts'
-import { openHandoffStore, readPlainFile } from './handoffs.ts'
+import { assemblePack, openHandoffStore, readPlainFile } from './handoffs.ts'
 import type { HandoffStore } from './handoffs.ts'
 import { handoffHandlers } from './handoffroutes.ts'
+import { createDeliverer, noStoreWords, startWithoutStore } from './context.ts'
+import type { Delivered, Deliverer, DeliverRequest } from './context.ts'
+import { contextHandlers } from './contextroutes.ts'
+import type { DeliverBody } from './contextroutes.ts'
+import { openDeliveryStore } from './deliverystore.ts'
+import type { DeliveryStore } from './deliverystore.ts'
 import { createWriter, sessionPresent } from './handoffwrite.ts'
 import { decisionHandlers, decisionSettingsOf, openRouterKeyReader, storeDecider } from './decisionlog.ts'
 import { haikuCheck } from './decisioncheck.ts'
@@ -573,12 +579,16 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let intake: Intake | null = null
   // the handoffs (section 14 of DESIGN.md, Handoffs), on the same store
   let handoffs: HandoffStore | null = null
+  // what each follow-up session started in and the ones that wait (section 14 of DESIGN.md, The context rule), on the same store
+  let deliveries: DeliveryStore | null = null
+  let deliverer: Deliverer | null = null
   let usage: UsageMonitor | null = null
   let usageOff = ''
   try {
     workStore = openWorkStore({ stateDir: options.stateDir })
     intake = openIntake({ db: workStore.db, clock })
     handoffs = openHandoffStore({ db: workStore.db, stateDir: options.stateDir, home, clock, log })
+    deliveries = openDeliveryStore({ db: workStore.db, clock })
   } catch (error) {
     const reason = messageOf(error)
     workProblem = `the work store cannot be opened: ${reason}`
@@ -596,6 +606,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       return { repo, cloneDir }
     },
     runs: () => cache.allRuns(),
+    parents: () => deliveries?.parents() ?? new Map(),
     prs: () => {
       const view = cache.readView(effective().repo)
       return { defaultBranch: view.defaultBranch, prs: [...view.open.map((row) => ({ number: row.number, headRef: row.pr.headRefName })), ...(view.closed?.result.prs ?? []).map((pr) => ({ number: pr.number, headRef: pr.headRefName }))] }
@@ -762,6 +773,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       reportSweeper.check(finished.repo)
       // Dispatch is read again and the linked PRs follow the cycle; a failure is recorded on the work items and never reaches the cycle
       void work?.refresh()
+      // a delivery that waits for a busy session is looked at with every cycle too
+      void deliverer?.retry().catch((error: unknown) => log(`deliveries: ${messageOf(error)}`))
     },
     // a refresh of a PR's line or of the page data has read the PRs from GitHub: the posts of unknown outcome it can see the answer to are settled (section 8 of DESIGN.md, Launching runs, Clearing the mark)
     afterRead: (repo, prs, readStartedMs) => settleMarks?.(repo, prs, readStartedMs),
@@ -865,6 +878,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     ...(options.launch.missingCommands === undefined ? {} : { missingCommands: options.launch.missingCommands }),
     ...(options.launch.sessionFiles === undefined ? {} : { sessionFile: options.launch.sessionFiles(() => effective().agent.hermesProfile ?? defaultHermesProfile) }),
     hermes: readHermes,
+    contextBase: (runId) => deliveries?.baseOf(runId) ?? null,
     newSessionId: options.launch.newSessionId,
     onWatch: (run) => {
       poller.runWatched(run)
@@ -913,6 +927,52 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       return handoffs.add({ ...input, kind: 'session', command: 'write-handoff', actor: 'page' })
     },
   })
+  // what a generated pack is assembled from, for Write handoff and the context rule alike
+  const packFrom = {
+    db: () => workStore?.db ?? null,
+    gh,
+    task: async (id: number) => {
+      const settings = effective().work
+      if (settings === undefined) throw new Error('no Dispatch is configured')
+      return createDispatchClient({ baseUrl: settings.dispatchUrl, token: dispatchToken, fetch: (options.dispatch ?? { fetch: noDispatch }).fetch }).getTask(id)
+    },
+    latestReport: (repo: string, number: number, kind: 'review' | 'self' | 'fix') => reports.latest(repo, number, [kind]),
+    clock,
+  }
+  // the context rule: a Fix session, Update branch, and Resolve conflicts go to the session that knows the PR
+  if (workStore !== null && deliveries !== null && handoffs !== null) {
+    const [db, packs] = [workStore.db, handoffs]
+    deliverer = createDeliverer({
+      store: deliveries,
+      launcher,
+      git: options.launch.git,
+      home,
+      clock,
+      timers,
+      timeZone: options.timeZone,
+      config: effective,
+      sessions: async (repo) => (await sessions.list(repo)).sessions,
+      run: (id) => cache.getRun(id),
+      handoffs: packs,
+      pack: async (repo, number, why, actor) => {
+        const pack = await assemblePack({ ...packFrom, db, workItemOf: packs.workItemOf }, repo, number, why)
+        const { id } = await packs.add({ repo, number, headSha: pack.headSha, sessionKey: null, kind: 'generated', body: pack.markdown, command: 'generate', actor })
+        return { id, text: pack.markdown }
+      },
+      prHead: (repo, number) => cache.readPr(repo, number)?.pr.headRefOid ?? null,
+      refresh: async (repo, number) => (await poller.refreshPr(number, repo)).outcome !== 'failed',
+      standing: ({ repo, number, headSha, base }) => {
+        const pr = cache.readView(repo).open.find((row) => row.number === number)?.pr
+        if (pr === undefined) return `#${number} is no longer open`
+        if (headSha !== null && pr.headRefOid.toLowerCase() !== headSha.toLowerCase()) return `#${number}'s head moved from ${headSha.slice(0, 7)} to ${pr.headRefOid.slice(0, 7)} while it waited`
+        return base !== null && pr.baseRefName !== base ? `#${number} now targets ${pr.baseRefName}, not ${base}` : null
+      },
+      log,
+    })
+  }
+  // the one way a Fix session, Update branch, or Resolve conflicts starts
+  const deliverTo = (input: Omit<DeliverRequest, 'viewer' | 'actor'>): Promise<Delivered> =>
+    deliverer === null ? startWithoutStore(launcher, input.request) : deliverer.deliver({ ...input, viewer: effective().viewer, actor: 'page' })
   // the answer the rows are derived from carries the count in flight too, which the jump's confirmation names
   queueing = () => ({ ...launcher.queueing(), running: line.inFlight().length })
   // runs that outlived the last server: watched again, or settled; local only, no GitHub call
@@ -921,6 +981,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   } catch (error) {
     log(`runs: recovery failed: ${messageOf(error)}`)
   }
+  // the deliveries that waited when the last server stopped hold their PRs again, before anything can start on them
+  deliverer?.recover()
 
   // the same for sweeps, from their own table; memory is loaded first and each change that recovery makes lands in it
   const sweepLauncher = createSweepLauncher({
@@ -1140,6 +1202,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     return { runId: runId as number, text }
   }
 
+  // a delivered start's answer: the run with what it started in, or the wait for a busy session
+  const answerDelivered = (res: ServerResponse, delivered: Delivered): void =>
+    'waiting' in delivered ? json(res, 202, delivered) : json(res, 200, { ...runView(delivered.run), context: delivered.context })
+
   // a start from the drawer (section 8 of DESIGN.md): the row's default run, the same review in tandem, a review of its stack, or a relevancy check or a fix session on the viewer's own PR, with the configured runner or the one asked for
   const startRun = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
     const number = prNumber(raw)
@@ -1193,8 +1259,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // the comments check rides on a Self-review alone: the option carries the args it runs with, and no other start has them
     const args = checkComments === true ? option.checkCommentsArgs : option.args
     if (args === undefined) throw new HttpError(422, `Check the latest comments is offered only on a Self-review of your own PR, and this start of #${number} is not one`)
-    // the choice of a fresh session rides on a review-pr start alone, the one command whose re-review resumes a session
-    if (freshSession === true && option.command !== 'review-pr') throw new HttpError(422, `Start in a fresh session is offered only on a review, a re-review, a self-review, or a tandem review of one PR, and this start of #${number} is not one`)
+    // the choice of a fresh session rides on the starts that continue a session: a review-pr start, whose re-review resumes one, and a Fix session, which follows the context rule
+    if (freshSession === true && option.command !== 'review-pr' && kind !== 'fix') throw new HttpError(422, `Start in a fresh session is offered only on a review, a re-review, a self-review, a tandem review of one PR, or a Fix session, and this start of #${number} is not one`)
     // standing and special instructions ride on a review's start of a human-authored PR alone, as the option says, so a Fix session or a Dependabot review takes neither
     if ((standingSent !== undefined || box !== undefined) && option.extraInstructions === undefined) throw new HttpError(422, `Standing and special instructions are offered only on a review, a re-review, a self-review, a tandem review, or a stack review of a human-authored PR, and this start of #${number} is not one`)
     // a manual start runs under the standing instructions its confirmation showed and did not omit, and only while they are still the ones in effect, so the run never takes standing instructions the viewer did not see. No field, or an empty one, is a start without them: its confirmation showed none, or the viewer omitted them
@@ -1252,7 +1318,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // a slot start names its hermes or agy model by registry id, as every hermes or agy start does, and passes a Claude or Codex model through its choice; a review in tandem names every model in its choice and its slots
     const model = tandem ? undefined : choice === null ? askedModel as string | undefined : isRegistryRunner(choice.runner) ? choice.id ?? undefined : undefined
     try {
-      const run = await launcher.start(withExtraInstructions({
+      const request = withExtraInstructions({
         repo: config.repo,
         number,
         command: option.command,
@@ -1267,9 +1333,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         // the launcher reads its own answer again as it decides the start, so a jump whose start would no longer wait is the ordinary start, and one on a Fix session is refused
         ...(jump === true ? { jump: true } : {}),
         // the owner's choice to start fresh, which the launcher reads as it plans the session; a review-pr start without it resumes the PR's latest review session when it can
-        ...(freshSession === true ? { freshSession: true } : {}),
-      }, extra))
-      json(res, 200, runView(run))
+        ...(freshSession === true && kind !== 'fix' ? { freshSession: true } : {}),
+      }, extra)
+      if (kind === 'fix') return answerDelivered(res, await deliverTo({ request: { ...request, number }, headSha: row.pr.headRefOid, base: row.pr.baseRefName, fresh: freshSession === true }))
+      json(res, 200, runView(await launcher.start(request)))
     } catch (error) {
       launchFailure(error)
     }
@@ -1292,7 +1359,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     ...(options.postFiles === undefined ? {} : { postFiles: options.postFiles }),
     config: effective,
     refreshPr: (repo, number) => poller.refreshPrAfterWrite(repo, number),
-    startUpdate: async (repo, number, headSha, action) => runView(await launcher.start(updateRequest(repo, number, headSha, action))),
+    startUpdate: async (number, { repo, headSha, base, action, freshSession }) => {
+      const delivered = await deliverTo({ request: { ...updateRequest(repo, number, headSha, action), number }, headSha, base, fresh: freshSession === true })
+      return 'waiting' in delivered ? delivered : { run: runView(delivered.run), context: delivered.context }
+    },
     startResolveP3: async (repo, number, headSha, base, branch, requests) => runView(await launcher.start(resolveP3Request(repo, number, headSha, base, branch, requests))),
     reportsFolder: () => expandHome(effective().reportsDir, home),
     tempFolder: tmpdir(),
@@ -1332,16 +1402,36 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   settleMarks = (repo, prs, readStartedMs) => actions.settleMarks(repo, prs, readStartedMs)
 
   // a direct action on the viewer's own PR (section 9 of DESIGN.md); answers once gh has finished, while the PR's refresh runs on and its row arrives as a patch
-  const prAction = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => {
-    const number = prNumber(raw)
-    const body = await readJson(req)
+  const runAction = async (res: ServerResponse, number: number, body: unknown): Promise<void> => {
     try {
-      json(res, 200, await actions.run(number, body))
+      const result = await actions.run(number, body)
+      json(res, 'waiting' in result ? 202 : 200, result)
     } catch (error) {
       // an update's session start was refused by the launcher's own checks, with a run start's statuses
       if (error instanceof LaunchError) launchFailure(error)
       if (!(error instanceof ActionError)) throw error
       json(res, actionStatus[error.code], { error: error.message, ...(error.errorKind === null ? {} : { errorKind: error.errorKind }) })
+    }
+  }
+
+  const prAction = async (req: IncomingMessage, res: ServerResponse, raw: string): Promise<void> => runAction(res, prNumber(raw), await readJson(req))
+
+  // POST /api/deliver: an update-pr instruction is the Update branch action itself, and a fix-pr one is held to what a Fix session's start is, and to the head and base the caller saw
+  const startDelivery = async (res: ServerResponse, { number, instruction, repo, viewer, headSha, base, fresh }: DeliverBody): Promise<void> => {
+    if (instruction.command === 'update-pr') return runAction(res, number, { action: 'update', repo, viewer, headSha, base, freshSession: fresh })
+    const config = effective()
+    if (repo !== config.repo) throw new HttpError(409, `the repository is now ${config.repo}, not ${repo}; nothing was started`)
+    staleViewer(viewer, config.viewer)
+    const row = cache.readView(config.repo).open.find((entry) => entry.number === number)
+    if (row === undefined) throw new HttpError(422, `#${number} is not an open PR in ${config.repo} that Pit View has fetched`)
+    const runs = cache.runsFor(config.repo, number)
+    const refusal = notOffered('fix', row.pr, config, markedStack(row.pr), runs) ?? fixNeedsPrompt(row.pr, runs)
+    if (refusal !== null) throw new HttpError(422, refusal)
+    if (headSha !== row.pr.headRefOid.toLowerCase() || base !== row.pr.baseRefName) throw new HttpError(409, `#${number} changed since you saw it (${base !== row.pr.baseRefName ? `it now targets ${row.pr.baseRefName}, not ${base}` : 'it has new commits'}); nothing was started`)
+    try {
+      answerDelivered(res, await deliverTo({ request: { repo, number, command: 'fix-pr', args: instruction.args, label: 'Fix session', runner: 'claude' }, headSha, base, fresh }))
+    } catch (error) {
+      launchFailure(error)
     }
   }
 
@@ -1970,17 +2060,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       repo: () => effective().repo,
       prHead: (number) => poller.openRows().find((row) => row.number === number)?.headSha ?? cache.readPr(effective().repo, number)?.pr.headRefOid ?? null,
       sessions: async () => (await sessions.list(effective().repo)).sessions,
-      pack: {
-        db: () => workStore?.db ?? null,
-        gh,
-        task: async (id) => {
-          const settings = effective().work
-          if (settings === undefined) throw new Error('no Dispatch is configured')
-          return createDispatchClient({ baseUrl: settings.dispatchUrl, token: dispatchToken, fetch: (options.dispatch ?? { fetch: noDispatch }).fetch }).getTask(id)
-        },
-        latestReport: (repo, number, kind) => reports.latest(repo, number, [kind]),
-        clock,
-      },
+      pack: packFrom,
       fork: () => {
         const config = effective()
         return { claudeModel: config.agent.claudeModel, ...(config.agent.codexModel === undefined ? {} : { codexModel: config.agent.codexModel }) }
@@ -1990,6 +2070,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       readJson,
       json,
     }),
+    ...contextHandlers({ store: () => deliveries, deliverer: () => deliverer, noStore: noStoreWords, repo: () => effective().repo, start: startDelivery, readJson, json }),
     ...decisionHandlers({ db: () => workStore?.db ?? null, settings: () => decisionSettingsOf(effective()), decider, check: decisionCheck, readKey, readJson, json }),
   }
   const extraHandlers = new Map((options.extraRoutes ?? []).map((route) => [route.entry.id, route.handle]))
@@ -2120,6 +2201,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const close = async (): Promise<void> => {
     scheduler.stop()
     poller.stop()
+    // no delivery starts again from here, and one being tried ends with the launcher's close
+    const delivering = deliverer?.close()
     // both engines stop at once; the cache stays open until the launches and settles they had in flight have written their last
     const engines = Promise.all([launcher.close(), sweepLauncher.close()])
     for (const stream of streams) stream.end()
@@ -2130,6 +2213,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       server.closeAllConnections()
     })
     await engines
+    await delivering
     await work?.close()
     await jira?.close()
     await research?.close()

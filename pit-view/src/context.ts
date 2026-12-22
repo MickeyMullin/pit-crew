@@ -211,7 +211,7 @@ const busyNow = (deps: Pick<ContextDeps, 'clock' | 'launcher'>, session: Session
 }
 
 // the context for one start. preview only looks: it makes no worktree
-export const chooseContext = async (deps: ContextDeps, { repo, number, command, fresh, preview }: { repo: string, number: number, command: string, fresh: string | null, preview: boolean }): Promise<ContextChoice> => {
+export const chooseContext = async (deps: ContextDeps, { repo, number, fresh, preview }: { repo: string, number: number, fresh: string | null, preview: boolean }): Promise<ContextChoice> => {
   const passed: PassedOver[] = []
   const config = deps.config()
   const continued = async (): Promise<ContextChoice | null> => {
@@ -236,7 +236,7 @@ export const chooseContext = async (deps: ContextDeps, { repo, number, command, 
           passed.push({ mode, sessionKey: session.key, why })
         }
         if (session.provider !== 'claude') {
-          skip(`a ${session.provider === 'codex' ? 'Codex' : 'Hermes'} session cannot run ${command}`)
+          skip(`a ${session.provider === 'codex' ? 'Codex' : 'Hermes'} session cannot run fix-pr or update-pr`)
           continue
         }
         const did = session.runId === null ? null : deps.run(session.runId)?.command ?? null
@@ -332,7 +332,17 @@ const documentWords = (kind: 'handoff' | 'pack', number: number, writtenAt: stri
 
 export type DeliverRequest = Omit<NewDelivery, 'request'> & { request: StartRequest & { number: number } }
 export type WaitingView = { id: number, label: string, since: string, sessionKey: string | null, text: string }
-export type Delivered = { run: Run, context: { mode: ContextMode, text: string } | null } | { waiting: WaitingView }
+export type StartedContext = { mode: ContextMode, text: string }
+// context is null for a run that ended before its process was started
+export type Delivered = { run: Run, context: StartedContext | null } | { waiting: WaitingView }
+
+// a start while the work store is not open: today's start, which nothing can record a context for
+export const noStoreWords = 'Starts in a new session with no prior context: the work store is not open.'
+export const startWithoutStore = async (launcher: Pick<Launcher, 'start'>, request: StartRequest): Promise<Delivered> => {
+  const reason = 'no prior context: the work store is not open'
+  const run = await launcher.start({ ...request, context: { session: null, words: null, file: null, start: { mode: 'fresh', reason, fromRun: null }, record: { mode: 'fresh', why: reason }, recheck: async () => null, gate: () => null, fallback: null } })
+  return { run, context: { mode: 'fresh', text: `Started in a new session with ${reason}.` } }
+}
 
 export type ContextPreview = {
   mode: ContextMode | 'wait'
@@ -348,7 +358,7 @@ export type Deliverer = {
   // starts the request in the best context there is, or leaves it waiting for a busy session; throws LaunchError as the launcher's start does
   deliver: (input: DeliverRequest) => Promise<Delivered>
   // what a start would do now, changing nothing: with the owner's Start in a fresh session, and without it
-  preview: (repo: string, number: number, command: string) => Promise<{ choice: ContextPreview, fresh: ContextPreview }>
+  preview: (repo: string, number: number) => Promise<{ choice: ContextPreview, fresh: ContextPreview }>
   waiting: (repo: string, number: number) => WaitingView | null
   // ends a PR's wait, starting nothing; false when nothing waits
   cancel: (repo: string, number: number) => boolean
@@ -493,7 +503,7 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
       },
       fallback: async (why) => {
         const reason = `the command that ${choice.mode === 'fork' ? 'forks' : 'resumes'} it could not start: ${why}`
-        const next = await chooseContext(deps, { repo, number, command: row.command, fresh: reason, preview: false })
+        const next = await chooseContext(deps, { repo, number, fresh: reason, preview: false })
         if (next.mode !== 'handoff' && next.mode !== 'fresh') throw new Error('no fresh context')
         // what was passed over before, this session among it, and then what the fresh choice passed over of handoffs
         return launchOf(attempt, row, next, [...passed, { mode: choice.mode, sessionKey: session.key, why: reason }, ...next.passed.filter((entry) => entry.mode === 'handoff')], actor)
@@ -516,7 +526,7 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
           ...(attempt.row === null || releases.get(attempt.row.id)?.token === undefined ? {} : { holdToken: releases.get(attempt.row.id)!.token! }),
           plan: async () => {
             const row = attempt.row ??= store.create(input)
-            const choice = await chooseContext(deps, { repo: request.repo, number, command: request.command, fresh: why, preview: false })
+            const choice = await chooseContext(deps, { repo: request.repo, number, fresh: why, preview: false })
             if (choice.mode === 'wait') {
               waitOn(row, choice.session, choice.why, choice.passed)
               attempt.waited = true
@@ -608,8 +618,8 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
     return pass
   }
 
-  const previewOf = async (repo: string, number: number, command: string, fresh: string | null): Promise<ContextPreview> => {
-    const choice = await chooseContext(deps, { repo, number, command, fresh, preview: true })
+  const previewOf = async (repo: string, number: number, fresh: string | null): Promise<ContextPreview> => {
+    const choice = await chooseContext(deps, { repo, number, fresh, preview: true })
     return {
       mode: choice.mode,
       text: contextWords(choice, 'will', deps),
@@ -628,7 +638,7 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
         arm()
       }
     },
-    preview: async (repo, number, command) => ({ choice: await previewOf(repo, number, command, null), fresh: await previewOf(repo, number, command, 'a fresh session was chosen') }),
+    preview: async (repo, number) => ({ choice: await previewOf(repo, number, null), fresh: await previewOf(repo, number, 'a fresh session was chosen') }),
     waiting: (repo, number) => {
       const row = store.waitingFor(repo, number)
       return row === null ? null : viewOf(row)
