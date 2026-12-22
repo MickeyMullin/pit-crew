@@ -36,7 +36,7 @@ test('the check reads only whether a regular file is at ~/.claude/commands/<comm
   const temp = await tempDir()
   try {
     const home = temp.dir
-    assert.deepEqual(claudeCommands, ['review-pr', 'review-stack', 'review-dependabot', 'review-dependabot-sweep', 'relevancy-pr', 'fix-pr', 'fix-ci', 'update-pr', 'research-items'])
+    assert.deepEqual(claudeCommands, ['review-pr', 'review-stack', 'review-dependabot', 'review-dependabot-sweep', 'relevancy-pr', 'fix-pr', 'fix-ci', 'update-pr', 'research-items', 'build-item'])
     assert.equal(claudeCommandFile('/home/tester', 'update-pr'), '/home/tester/.claude/commands/update-pr.md')
     // nothing installed: every command is missing
     assert.deepEqual([...readMissingCommands(home, isRegularFile)], claudeCommands)
@@ -48,7 +48,7 @@ test('the check reads only whether a regular file is at ~/.claude/commands/<comm
     await symlink(join(home, 'elsewhere.md'), join(folder, 'fix-pr.md'))
     await mkdir(join(folder, 'update-pr.md'))
     await symlink(join(home, 'gone.md'), join(folder, 'review-stack.md'))
-    assert.deepEqual([...readMissingCommands(home, isRegularFile)], ['review-stack', 'review-dependabot', 'review-dependabot-sweep', 'relevancy-pr', 'fix-ci', 'update-pr', 'research-items'])
+    assert.deepEqual([...readMissingCommands(home, isRegularFile)], ['review-stack', 'review-dependabot', 'review-dependabot-sweep', 'relevancy-pr', 'fix-ci', 'update-pr', 'research-items', 'build-item'])
     // installing the rest, the dangling link's target included, leaves the folder at update-pr.md, which is still no command
     for (const command of claudeCommands.filter((name) => name !== 'update-pr')) await writeFile(join(folder, `${command}.md`), '')
     assert.deepEqual([...readMissingCommands(home, isRegularFile)], ['update-pr'])

@@ -131,9 +131,11 @@ export const headlineOf = (kind: NotificationKind): string => headlines[kind]
 
 const maxText = 200
 
-// control characters out, whitespace collapsed, length bounded
+// control characters out and whitespace collapsed; cleanText bounds the length too
+export const flatText = (text: string): string => text.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replace(/\s+/g, ' ').trim()
+
 export const cleanText = (text: string): string => {
-  const flat = text.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replace(/\s+/g, ' ').trim()
+  const flat = flatText(text)
   return flat.length > maxText ? `${flat.slice(0, maxText - 1)}…` : flat
 }
 

@@ -38,6 +38,8 @@ export type SessionRecord = {
 
 // what a scan is told of Pit View's own runs: a session whose id is one of these is recorded as origin pitview
 export type RunRef = { id: number, repo: string, runner: string, sessionId: string | null, number: number }
+// the same of a build of a work item (section 13 of DESIGN.md, Builds), which is no run of the cache: its session is Pit View's own, with no run id, and number is the PR it opened, null while there is none
+export type BuildRef = { repo: string, runner: string, sessionId: string | null, number: number | null }
 // the PRs a session may be linked to, open and recently closed, with the repository's primary branch, which never links one
 export type PrRefs = { defaultBranch: string | null, prs: readonly { number: number, headRef: string }[] }
 
@@ -69,6 +71,8 @@ export type SessionScannerOptions = {
   home: string
   config: () => { repo: string, cloneDir?: string | undefined }
   runs: () => readonly RunRef[]
+  // the sessions of the builds of work items; none when left out
+  builds?: () => readonly BuildRef[]
   prs: () => PrRefs
   // the parent of each session Pit View forked, by the fork's key (src/deliverystore.ts); none when left out
   parents?: () => ReadonlyMap<string, string>
@@ -478,9 +482,9 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     if (repo === '') return stats
     const places = await placesOf(io, home, cloneDir, repo)
     // Pit View's own runs of this repository, by provider and session id; a session several runs resumed belongs to the latest of them, and is linked to all of their PRs
-    const runsBySession = new Map<string, RunRef[]>()
+    const runsBySession = new Map<string, (BuildRef & { id: number | null })[]>()
     const parents = options.parents?.() ?? new Map<string, string>()
-    for (const run of options.runs()) {
+    for (const run of [...options.runs(), ...(options.builds?.() ?? []).map((build) => ({ ...build, id: null }))]) {
       if (run.repo !== repo || run.sessionId === null || run.sessionId === '') continue
       const key = `${run.runner}:${run.sessionId}`
       runsBySession.set(key, [...(runsBySession.get(key) ?? []), run])
@@ -515,7 +519,8 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     const stamp = (record: SessionRecord): SessionRecord => {
       const runs = runsBySession.get(record.key)
       if (runs === undefined) return record
-      return { ...record, origin: 'pitview', runId: Math.max(...runs.map((run) => run.id)), parentKey: parents.get(record.key) ?? record.parentKey }
+      const ids = runs.map((run) => run.id).filter((id) => id !== null)
+      return { ...record, origin: 'pitview', runId: ids.length === 0 ? null : Math.max(...ids), parentKey: parents.get(record.key) ?? record.parentKey }
     }
 
     // ---- Claude: ~/.claude/projects/<cwd-slug>/<uuid>.jsonl
@@ -758,7 +763,7 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
       const record = toRecord(row)
       const stamped = stamp(record)
       const runs = runsBySession.get(record.key) ?? []
-      const linked = linkPrs(stamped, sorted(runs.map((run) => run.number)), refs, worktreeAt(places, record.cwd))
+      const linked = linkPrs(stamped, sorted(runs.map((run) => run.number).filter((number) => number !== null)), refs, worktreeAt(places, record.cwd))
       if (stamped.origin === record.origin && stamped.runId === record.runId && stamped.parentKey === record.parentKey && linked.prVia === record.prVia && sameList(linked.prNumbers, record.prNumbers)) continue
       write({ ...stamped, ...linked })
     }

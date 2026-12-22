@@ -200,7 +200,8 @@ export type HomePage = typeof homePages[number]
 
 // where work items come from: Dispatch's base URL, http or https with no credentials, query, or fragment, and the project's name as Dispatch stores it
 // client: the Dispatch client code every task Pit View makes in the project is filed under (Promote and Create work item); absent means none is sent
-export type WorkSettings = { dispatchUrl: string, project: string, client?: string }
+// constraints: the project's standing constraints, handed to every build in its brief; absent means none. branchTemplate: how a build's branch is named; absent means defaultBranchTemplate (section 13 of DESIGN.md, Builds)
+export type WorkSettings = { dispatchUrl: string, project: string, client?: string, constraints?: string, branchTemplate?: string }
 
 // which column of the statement of work's sheet holds what (section 16 of DESIGN.md, The statement of work): text is required; refs are the columns whose free text holds ticket keys and PR numbers. sourceId names the sheet as a source, so every import of it is one source document; ownGroup is the group the Plans tab opens on
 export type SheetColumns = { text: string, group?: string, detail?: string, weeks?: string, status?: string, evidence?: string, refs?: string[] }
@@ -438,6 +439,21 @@ export const maxSessionAgeDaysOf = (config: Pick<Config, 'context'>): number => 
 export const workProjectMax = 200
 // the longest client code the work key takes, Dispatch's own limit
 export const workClientMax = 200
+// the longest standing constraints the work key takes, and the longest branch template
+export const workConstraintsMax = 10_000
+export const branchTemplateMax = 100
+export const defaultBranchTemplate = '{type}/{slug}-{mmdd}'
+export const branchFields = ['type', 'slug', 'mmdd', 'id', 'ticket'] as const
+
+// why a branch template is refused, finishing a sentence that names it, or null when it is fine. git judges the branch each build makes from it as well. The page keeps the same rule in public/settings-form.ts, which a test keeps in step
+export const branchTemplateProblem = (value: string): string | null => {
+  if (value.length > branchTemplateMax) return `must be at most ${branchTemplateMax} characters`
+  const unknown = [...value.matchAll(/\{([^{}]*)\}/g)].find((match) => !(branchFields as readonly string[]).includes(match[1] ?? ''))
+  if (unknown !== undefined) return `must use only {type}, {slug}, {mmdd}, {id}, and {ticket}, not ${unknown[0]}`
+  if (!/\{(?:slug|id)\}/.test(value)) return 'must hold {slug} or {id}, so two work items never get one branch'
+  const plain = value.replace(/\{[^{}]*\}/g, 'x')
+  return /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(plain) && !/\.\.|\/\/|\/\.|[./]$|\.lock(?:\/|$)/.test(plain) ? null : 'must make a valid branch name: letters, digits, and . _ - /, starting with a letter or digit'
+}
 
 // why a Dispatch base URL is refused, finishing a sentence that names it, or null when it is fine. The page keeps the same rule in public/settings-form.ts, which a test keeps in step
 export const dispatchUrlProblem = (value: string): string | null => {
@@ -456,7 +472,7 @@ export const dispatchUrlProblem = (value: string): string | null => {
 // a present key carries both values; an empty pair is left out by the page, so it never reaches here
 const toWork = (value: unknown): WorkSettings => {
   if (!isObject(value)) return fail('config.work must be an object such as { "dispatchUrl": "http://127.0.0.1:4200", "project": "Example" }')
-  onlyKeys(value, ['dispatchUrl', 'project', 'client'], 'work')
+  onlyKeys(value, ['dispatchUrl', 'project', 'client', 'constraints', 'branchTemplate'], 'work')
   const dispatchUrl = str(value, 'dispatchUrl', 'work').trim().replace(/\/+$/, '')
   const urlProblem = dispatchUrlProblem(dispatchUrl)
   if (urlProblem !== null) fail(`work.dispatchUrl ${urlProblem}`)
@@ -464,11 +480,16 @@ const toWork = (value: unknown): WorkSettings => {
   if (project === '') fail('work.project must name the Dispatch project whose tasks are work items')
   if ([...project].length > workProjectMax) fail(`work.project must be at most ${workProjectMax} characters`)
   if (/[\u0000-\u001f\u007f]/.test(project)) fail('work.project must be plain text, with no control characters')
-  if (value.client === undefined) return { dispatchUrl, project }
-  const client = str(value, 'client', 'work').trim()
+  const client = value.client === undefined ? '' : str(value, 'client', 'work').trim()
   if ([...client].length > workClientMax) fail(`work.client must be at most ${workClientMax} characters`)
   if (/[\u0000-\u001f\u007f]/.test(client)) fail('work.client must be plain text, with no control characters')
-  return client === '' ? { dispatchUrl, project } : { dispatchUrl, project, client }
+  const constraints = value.constraints === undefined ? '' : str(value, 'constraints', 'work').replace(/\r\n?/g, '\n').trim()
+  if (constraints.length > workConstraintsMax) fail(`work.constraints must be at most ${workConstraintsMax} characters`)
+  if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(constraints)) fail('work.constraints must be plain text, with no control characters but line breaks and tabs')
+  const branchTemplate = value.branchTemplate === undefined ? '' : str(value, 'branchTemplate', 'work').trim()
+  const templateProblem = branchTemplate === '' ? null : branchTemplateProblem(branchTemplate)
+  if (templateProblem !== null) fail(`work.branchTemplate ${templateProblem}`)
+  return { dispatchUrl, project, ...(client === '' ? {} : { client }), ...(constraints === '' ? {} : { constraints }), ...(branchTemplate === '' ? {} : { branchTemplate }) }
 }
 
 // a line of plain text of at most max characters, or the reason it is not

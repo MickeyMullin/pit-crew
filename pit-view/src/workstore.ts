@@ -117,6 +117,16 @@ export const migrationList: readonly Migration[] = [
       'CREATE TABLE run_starts (run_id INTEGER PRIMARY KEY, repo TEXT NOT NULL, pr_number INTEGER NOT NULL, head_sha TEXT NOT NULL, base TEXT NOT NULL, viewer TEXT NOT NULL, created_at TEXT NOT NULL)',
     ].join('; '),
   },
+  // version 14: the builds of work items (section 13 of DESIGN.md, Builds), one row per session: a start, the one retry on the other provider, or the session an answer went to, each naming the row it continues. brief is what every session of the build is handed, outbox what Dispatch has still to be told
+  {
+    from: 13,
+    to: 14,
+    sql: [
+      'CREATE TABLE builds (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, dispatch_url TEXT NOT NULL, dispatch_id INTEGER NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL, continues INTEGER, runner TEXT NOT NULL, model TEXT, model_source TEXT, model_notice TEXT, size TEXT, status TEXT NOT NULL, branch TEXT, base TEXT, base_sha TEXT, worktree TEXT, dir TEXT, brief TEXT, session_id TEXT, pid INTEGER, pid_started_at TEXT, started_at TEXT NOT NULL, finished_at TEXT, pr_number INTEGER, summary TEXT, question TEXT, answer TEXT, note TEXT, cost_usd REAL, outbox TEXT, review_wanted INTEGER NOT NULL DEFAULT 0, review_run INTEGER, review_note TEXT)',
+      'CREATE INDEX builds_item ON builds (dispatch_id, id)',
+      'CREATE INDEX builds_status ON builds (status)',
+    ].join('; '),
+  },
 ]
 
 export const schemaVersion = 1 + migrationList.length

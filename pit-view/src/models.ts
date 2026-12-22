@@ -25,8 +25,8 @@ export const builtInRegistry: readonly ModelEntry[] = [
 // the pinned fallback: a reviewer that fails is retried once on it, and its cost is bounded by the quotas that gate unattended auto-reviews
 export const builtInFallbackId = 'kimi-code'
 
-// consolidator is the model that merges a review in tandem's drafts into its one report (section 8 of DESIGN.md, Launching runs, Tandem)
-export const slotNames = ['review', 'stack', 'sweep', 'autoReviewHuman', 'autoReviewBot', 'consolidator'] as const
+// consolidator is the model that merges a review in tandem's drafts into its one report (section 8 of DESIGN.md, Launching runs, Tandem); build is the model a build of a work item runs on when its Dispatch task suggests no size (section 13 of DESIGN.md, Builds)
+export const slotNames = ['review', 'stack', 'sweep', 'autoReviewHuman', 'autoReviewBot', 'consolidator', 'build'] as const
 export type SlotName = typeof slotNames[number]
 
 // review and autoReviewHuman hold a pair (primary, then secondary); the others hold one model
@@ -120,7 +120,7 @@ const shapesOf = (raw: unknown): SlotShapes => {
 // why the slot as stored cannot be read, or null when it is unset or of a shape a start reads (whether the id it names is in the registry is the start's own question). Reads what projectModels kept beside a projection, or the raw setting itself
 export const slotShapeProblem = (models: unknown, slot: SlotName): string | null => shapesOf(models)[slot] ?? null
 
-// the setting reduced to the shapes it holds, a strict allowlist that builds a new value and copies nothing it was not told to: `registry` is a list of entries that are objects, each with only the four entry fields, each a string of at most 200 characters; `fallback` is a string; `slots` is an object with only the five slot names, each a string id or, for a pair slot, a pair of two string ids. A value of any other shape is dropped, and a setting that is not a plain object at all (a list, a string, a number, a boolean, null, or a function) projects to the empty setting, which means the built-in models. Applied on every read and every save, so nothing else the file or a request carries is ever stored or served
+// the setting reduced to the shapes it holds, a strict allowlist that builds a new value and copies nothing it was not told to: `registry` is a list of entries that are objects, each with only the four entry fields, each a string of at most 200 characters; `fallback` is a string; `slots` is an object with only the seven slot names, each a string id or, for a pair slot, a pair of two string ids. A value of any other shape is dropped, and a setting that is not a plain object at all (a list, a string, a number, a boolean, null, or a function) projects to the empty setting, which means the built-in models. Applied on every read and every save, so nothing else the file or a request carries is ever stored or served
 export const projectModels = (raw: unknown): Record<string, unknown> => {
   const projected: Record<string, unknown> = {}
   // not enumerable, so no JSON, spread, or comparison of the projection carries it
@@ -185,7 +185,7 @@ const shapeProblem = (raw: Record<string, unknown>): string | null => {
     if (slug !== null) return `models.decision: ${slug}`
   }
   if (raw.slots === undefined) return null
-  if (!isObject(raw.slots)) return 'models.slots must be an object with the slot names review, stack, sweep, autoReviewHuman, autoReviewBot, and consolidator'
+  if (!isObject(raw.slots)) return 'models.slots must be an object with the slot names review, stack, sweep, autoReviewHuman, autoReviewBot, consolidator, and build'
   for (const slot of slotNames) {
     const value = raw.slots[slot]
     if (value === undefined || isText(value)) continue

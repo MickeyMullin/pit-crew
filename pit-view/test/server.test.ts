@@ -558,7 +558,7 @@ test('GET /api/models serves the effective registry, the pinned fallback, each s
     assert.equal(first.status, 200)
     assert.deepEqual(first.body.registry.map((entry) => entry.id), ['sonnet', 'opus', 'gpt-6.1-terra', 'gpt-6.1-sol', 'deepseek-flash', 'kimi-code', 'qwen-coder-flash', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium'])
     assert.equal(first.body.fallback.id, 'kimi-code')
-    assert.deepEqual(first.body.slots, { review: ['sonnet', 'gpt-6.1-terra'], stack: 'sonnet', sweep: 'sonnet', autoReviewHuman: ['sonnet', 'gpt-6.1-terra'], autoReviewBot: 'sonnet', consolidator: 'sonnet' })
+    assert.deepEqual(first.body.slots, { review: ['sonnet', 'gpt-6.1-terra'], stack: 'sonnet', sweep: 'sonnet', autoReviewHuman: ['sonnet', 'gpt-6.1-terra'], autoReviewBot: 'sonnet', consolidator: 'sonnet', build: 'sonnet' })
     assert.deepEqual(first.body.warnings, [])
     const { body: stored } = await getJson<Config>(`${h.base}/api/config`)
     assert.equal((await saveConfigAs(h.server, { ...stored, models: { slots: { stack: 'ghost', review: ['opus', 'gpt-6.1-sol'] } } })).status, 200)

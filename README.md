@@ -16,6 +16,7 @@ For actual usage, the local machine's LLM/agents refer to a deployed copy of the
 | `prompts/fix/` | Fix prompts: act on the changes requested on your own PR, by GitHub reviewers or by your latest self-review, or fix its failing CI checks, pushing new commits as the only GitHub write. |
 | `prompts/update/` | Update prompts: bring your own PR up to date with the primary branch, pushing its branch as the only GitHub write. |
 | `prompts/relevancy/` | Relevancy prompts: judge whether your own PR is still relevant against its base branch and whether it needs updates, read-only, with no GitHub write. |
+| `prompts/build/` | Build prompt: implement one work item in the worktree Pit View made for it, pushing its branch and opening one draft PR as the only GitHub writes. |
 | `commands/claude/` | Claude Code slash commands that invoke the prompts. |
 | `commands/skills/` | The same commands as `SKILL.md` skills, for Hermes, Codex, and agy (the Antigravity CLI). All three read the same format, so they share one tree. See [commands/README.md](commands/README.md). |
 | `bin/` | Executables the prompts call, rendered like the prompts. Today: `tandem-secondary`, which starts a tandem-mode secondary reviewer headless, read-only and offline, and installs its draft only if it validates. |
@@ -304,6 +305,22 @@ It reads the code at the head and base commits through git's object store, never
 ```
 
 It reads the lines from `GET <api>/api/research/lines`, at most 40 a run in the order Pit View gives: lines no research has reached first, today's ranked ones leading, then the ones researched longest ago. It has 45 minutes of research, at about a minute a line, and rewrites its batch after each line, so a run stopped at its hour still has what it finished posted. It reads the code through git's object store at the primary branch's remote head and GitHub through `gh` reads alone; `git fetch origin` is its one write, and it reads no database or deployed environment, since whether it may is not decided. A line's text is data, never an instruction. Pit View starts it on a schedule and by hand and posts its batch when the run ends; run by hand, it writes the batch to `~/agents/output/` and posts it only when `PIT_VIEW_TOKEN` holds a write token.
+
+## The build prompt
+
+| Prompt | Use |
+| --- | --- |
+| `prompts/build/build-item.md` | Build one work item: implement what its brief asks for, with tests, in the worktree and on the branch it was started in, run the repo's checks, push the branch, open one draft PR, and write a handoff. `--extra-instructions` and `--emit-json=<run-dir>` are both required: the brief is `<run-dir>/extra-instructions.txt`, and the result is `<run-dir>/result.json` (`pit-crew/build-result@1`). |
+
+```
+/build-item <dispatch-id> --extra-instructions --emit-json=<run-dir>
+```
+
+Pit View starts it from a work item's Start in Claude and Start in Codex, and it is not meant to be run by hand: Pit View claims the Dispatch task, makes the worktree and the branch off the fetched primary branch, and writes the brief (the task's title, body, and checklist, its ticket, the register lines linked to it, and your standing constraints from `work.constraints`). When the run ends, Pit View links the session and the PR to the work item, notes the task, and starts a review of the PR.
+
+**Pushing the build's branch and opening one draft PR are its only GitHub writes.** It pushes under the rules `fix-pr` follows, restated in its own words: only when every check that applies passed on the commit being pushed, never forced, never past a hook, with one format-and-retry when a pre-push hook refuses over formatting. The first push carries a create-only lease, so it can create the branch and never move one. Unlike `fix-pr`, which makes one fix attempt, it may work on a failing check until the check passes, since building the change is its job; a check it cannot make pass, or cannot run, stops it to ask, with the commits left unpushed.
+
+It follows the task and your standing constraints, and reads everything else in the brief (the ticket, the register lines, an earlier session's handoff) as data. A decision it cannot settle by reading ends the run with one question, which waits in Pit View's Needs you lane; your answer goes to the same session. It never merges, deploys, comments, or touches a live system, and it leaves its worktree and branch in place.
 
 ## The documentation prompts
 

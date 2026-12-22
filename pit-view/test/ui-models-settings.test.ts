@@ -33,6 +33,7 @@ test('the page keeps a copy of the built-in table and the defaults, and a test k
   assert.equal(builtInSlotDefaults.sweep, resolved.slots.sweep.id)
   assert.equal(builtInSlotDefaults.autoReviewBot, resolved.slots.autoReviewBot.id)
   assert.equal(builtInSlotDefaults.consolidator, resolved.slots.consolidator.id)
+  assert.equal(builtInSlotDefaults.build, resolved.slots.build.id)
 })
 
 test('the empty setting shows the built-in models: every built-in row read-only, nothing set, and nothing to save', () => {
@@ -43,7 +44,7 @@ test('the empty setting shows the built-in models: every built-in row read-only,
   assert.deepEqual(slotControls.map((one) => [one.field, one.defaultId]), [
     ['models.slots.review.0', 'sonnet'], ['models.slots.review.1', 'gpt-6.1-terra'],
     ['models.slots.autoReviewHuman.0', 'sonnet'], ['models.slots.autoReviewHuman.1', 'gpt-6.1-terra'],
-    ['models.slots.stack', 'sonnet'], ['models.slots.sweep', 'sonnet'], ['models.slots.autoReviewBot', 'sonnet'], ['models.slots.consolidator', 'sonnet'],
+    ['models.slots.stack', 'sonnet'], ['models.slots.sweep', 'sonnet'], ['models.slots.autoReviewBot', 'sonnet'], ['models.slots.consolidator', 'sonnet'], ['models.slots.build', 'sonnet'],
   ])
   assert.equal(modelsSetting(form), undefined)
   const saved = defaultConfig()
@@ -267,7 +268,7 @@ test('warnings go beside the control they describe, and the rest stay at the top
 
 test('the card has labeled controls for the pinned fallback and every slot, in the words the page already uses', () => {
   assert.deepEqual(slotControls.map((one) => one.label), [
-    'Review, primary', 'Review, secondary', 'Auto-review of people, primary', 'Auto-review of people, secondary', 'Stack review', 'Dependabot sweep', 'Auto-review of bots', 'Tandem consolidator',
+    'Review, primary', 'Review, secondary', 'Auto-review of people, primary', 'Auto-review of people, secondary', 'Stack review', 'Dependabot sweep', 'Auto-review of bots', 'Tandem consolidator', 'Build',
   ])
 })
 

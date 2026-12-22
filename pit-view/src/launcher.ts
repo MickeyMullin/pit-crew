@@ -8,6 +8,10 @@ import { fileURLToPath } from 'node:url'
 import type { Cache, KeyWarning, MarkCleared, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, SessionStart, Sweep, SweepChanges, SweepRowReport } from './cache.ts'
 import { defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, registryRunners, resumeLimitBytes, tildePath } from './config.ts'
 import type { AgentSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
+import { listVerdict, structuredFindingsProblem, unlistedFindings, unlistedWords, withRenderedFindings } from './findings.ts'
+import type { StructuredFinding } from './findings.ts'
+import { findingsCheckFile, findingsCheckSchema, findingsCheckScript, findingsCheckScriptText, sha256Of } from './findingscheck.ts'
+import type { FindingsCheckRecord } from './findingscheck.ts'
 import { ciStateOf, failingChecksOf, hasStandingChangeRequest, isBotLogin, isMine, markedStack, markedStackMembers, viewerReview } from './derive.ts'
 import type { CiReading } from './derive.ts'
 import type { Stack } from './derive.ts'
@@ -53,7 +57,8 @@ export type StepEvent = { at: string, step: StepName, state: StepState, note: st
 
 export type ResultStatus = 'done' | 'failed' | 'needsInput'
 export type Priority = 'P0' | 'P1' | 'P2' | 'P3'
-export type Finding = { priority: Priority, summary: string, files: string[] }
+// a finding as result.json lists it. A review-pr run lists each one as data, with file (the path it is chiefly about, or null for one about the PR as a whole), line (the first line it cites there, or null), and body (its explanation in Markdown), from which Pit View renders the report's ## Findings section (src/findings.ts); a result written before findings were data has none of the three
+export type Finding = { priority: Priority, summary: string, files: string[], file?: string | null, line?: number | null, body?: string }
 export type PostForm = 'approve' | 'requestChanges' | 'comment'
 // head is the full SHA of the head a post from Pit View went onto, which it records beside the form and the URL; a post a reviewer made itself names none, having gone onto the commit it reviewed (section 10 of DESIGN.md, Posting, One post per PR and head)
 export type Posted = { form: PostForm, url: string, head?: string }
@@ -322,6 +327,8 @@ const checkPosted = (posted: unknown): void => {
 }
 
 const checkReview = (value: Record<string, unknown>): void => {
+  // a review with no findings list is a list missing, never a review that found nothing
+  check('findings' in value, 'findings is missing: a review lists its findings in result.json, [] when it found none')
   for (const field of reviewFields) check(field in value, `${field} is missing`)
   check(['review-pr', 'review-stack', 'review-dependabot'].includes(value.command as string), 'command must be review-pr, review-stack or review-dependabot')
   checkStatus(value)
@@ -1268,7 +1275,7 @@ const gitCredentialEnv = {
 } as const
 
 // the commands whose sessions keep the repository's git hooks: they commit and push on the owner's behalf with prompts that never pass --no-verify, so the repository's own checks, a pre-push one included, are meant to run. The Resolve conflicts button runs update-pr, so it is here too. Nothing else belongs in this list: a command that is not exactly one of these runs no hook, so one nobody thought of never keeps them
-export const hooksKeptCommands: readonly string[] = ['fix-pr', 'fix-ci', 'update-pr']
+export const hooksKeptCommands: readonly string[] = ['fix-pr', 'fix-ci', 'update-pr', 'build-item']
 
 // a run's git config, written by the launcher and read by git after every config file, so no clone, global, or system setting overrides it: the credential pair for every run, and a third entry that points core.hooksPath at nothing for every run that does not keep its hooks. A hook in a directory a PR can write would otherwise run as the owner during a review's git commands, possibly before anything has read the PR (section 10 of DESIGN.md, Worktrees, Hooks)
 export const gitConfigEnv = (command: string): Readonly<Record<string, string>> =>
@@ -1851,6 +1858,28 @@ const failureTexts: Readonly<Record<FailureKind, string>> = {
   worktreeFailed: 'no worktree',
   providerLimit: 'provider limit',
   modelUnavailable: 'model unavailable',
+}
+
+// a finished run's note for what the owner must see though it changes no outcome (section 8 of DESIGN.md, Structured findings): each finding set aside, and prose that appears to state a finding the list leaves out, after advisory:, which no failure note starts with; null when there is none
+export const advisoryPrefix = 'advisory: '
+// a run's note that also has an advisory: the judgment's own note, then this, then the advisory's lines, so a failure or a stop keeps its kind first and the owner still sees each finding set aside and each flag (section 8 of DESIGN.md, Structured findings)
+export const advisoryJoin = ' · advisory: '
+
+// the judgment's note and the advisory together, neither dropped for the other
+export const withAdvisory = (note: string | null, advisory: string | null): string | null =>
+  note === null ? advisory : advisory === null ? note : `${note}${advisoryJoin}${advisory.slice(advisoryPrefix.length)}`
+
+// a run's note taken apart again: the judgment's note and the advisory's lines, each null when absent
+export const splitAdvisory = (note: string | null): { note: string | null, advisory: string | null } => {
+  if (note === null) return { note: null, advisory: null }
+  if (note.startsWith(advisoryPrefix)) return { note: null, advisory: note.slice(advisoryPrefix.length) }
+  const at = note.indexOf(advisoryJoin)
+  return at < 0 ? { note, advisory: null } : { note: note.slice(0, at), advisory: note.slice(at + advisoryJoin.length) }
+}
+
+export const advisoryNote = (lines: readonly string[]): string | null => {
+  // never cut: a cut could leave out a finding set aside, which the owner must see
+  return lines.length === 0 ? null : `${advisoryPrefix}${lines.join(' · ')}`
 }
 
 export const noteKind = (note: string | null): FailureKind | null => {
@@ -2560,6 +2589,8 @@ export type JudgeInput = {
   mayPost?: boolean
   // an unattended tandem review (a scheduled run): nobody is there to answer a stop-and-ask point, so a stop is the run failing
   unattended?: boolean
+  // why a single review's post was not of the report and the list its findings check passed (src/findingscheck.ts); null or absent when it posted nothing or the check covers what it posted
+  uncheckedPost?: string | null
   lastEvent: string | null
   // the provider limit or unavailable model the stream ended on
   providerFailure?: ProviderFailure | null
@@ -2579,8 +2610,24 @@ const blockedPost = (value: RunResultJson, reportExists: boolean | null): Review
   return { ...value, status: 'done', notPostedReason: 'postBlocked', question: null }
 }
 
+// a review-pr run lists its findings as data (src/findings.ts), a single run and a review in tandem alike; one written as before is not read for its findings from the report's prose. Null when the list is data, and for every other result
+// The verdict and the form of a landed post follow from the list too: a verdict other than the list's, an approval with a P0, P1, or P2 listed, and a request for changes with none, are each a problem, so a run never keeps a clean verdict beside a listed P1
+const findingsListProblem = (value: RunResultJson): string | null => {
+  if (value.schema !== 'pit-crew/review-result@1' || value.command !== 'review-pr') return null
+  const problem = structuredFindingsProblem(value.findings)
+  if (problem !== null) return `its findings are not listed as data: ${problem}`
+  const verdict = listVerdict(value.findings)
+  const counted = value.findings.length === 0 ? 'no findings' : value.findings.map((found) => found.priority).join(', ')
+  if (value.verdict !== null && value.verdict !== verdict) return `its verdict is ${value.verdict}, but its findings list (${counted}) gives ${verdict}`
+  if (value.posted?.form === 'approve' && verdict !== 'clean') return `it posted an approval, but its findings list (${counted}) requests changes`
+  if (value.posted?.form === 'requestChanges' && verdict !== 'changesRequested') return `it posted a request for changes, but its findings list (${counted}) has no P0, P1, or P2`
+  return null
+}
+
 // the consistency check of a result's own schema, or null for a schema that has none
 const resultMismatch = (value: RunResultJson): string | null => {
+  const unlisted = findingsListProblem(value)
+  if (unlisted !== null) return unlisted
   if (value.schema === 'pit-crew/fix-result@1') return fixMismatch(value)
   if (value.schema === 'pit-crew/fix-ci-result@1') return fixCiMismatch(value)
   if (value.schema === 'pit-crew/update-result@1') return updateMismatch(value)
@@ -2592,6 +2639,11 @@ export const judge = (input: JudgeInput): Judgement => {
   const result = input.parsed?.ok === true ? input.parsed.value : null
   if (input.stopped) return { status: 'stopped', note: null, result }
   if (input.exit?.error != null) return { status: 'failed', note: `spawnFailed: ${input.exit.error}`, result }
+  // a findings list that is not data fails the run before anything else reads the result, a denied post's standing included, so a malformed list is never settled as a finished review
+  const unlisted = result === null ? null : findingsListProblem(result)
+  if (unlisted !== null) return { status: 'failed', note: `badResult: ${unlisted}`, result }
+  // a single review that posted anything but the report and the list its findings check passed fails, though the post landed, so the owner sees it
+  if (input.uncheckedPost != null) return { status: 'failed', note: `badResult: ${input.uncheckedPost}`, result }
   // a denied post leaves a finished review standing, but only on a run allowed to post, and only when the post is all that was denied
   if (input.denials.length > 0 && input.postDenied === true && input.mayPost === true && input.parsed?.ok === true) {
     const blocked = blockedPost(input.parsed.value, input.reportExists)
@@ -4336,6 +4388,81 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return { reportHash: text === null ? null : reportHash(text) }
   }
 
+  // a single review's report with its ## Findings section rendered from the list its result.json holds (section 8 of DESIGN.md, Structured findings), written back in place only when it is a regular file inside the reports folder and the list is data; answers the flag for prose that appears to state a finding the list leaves out, which changes nothing else
+  const renderedReport = async (value: RunResultJson, id: number, named: string | null, secrets: readonly string[], checked: readonly string[]): Promise<string[]> => {
+    // the lines the findings check flagged before the run posted, from the report as the run wrote it, then any the report still holds: each once, in a single flag
+    const flag = (lines: readonly string[]): string[] => {
+      const unique = [...new Set(lines)]
+      if (unique.length === 0) return []
+      // the flag goes to the server's log at once, as a review in tandem's goes to its log, and to the run's note; a hermes child's text may hold a key
+      const words = keyless(unlistedWords('The report', unique), secrets)
+      log(`${noun} ${id}: ${words}`)
+      return [words]
+    }
+    if (value.schema !== 'pit-crew/review-result@1' || named === null || structuredFindingsProblem(value.findings) !== null) return flag(checked)
+    const path = expandHome(named, home)
+    if (!await inReports(path)) return flag(checked)
+    const findings = value.findings as StructuredFinding[]
+    try {
+      const text = await fs.readFile(path)
+      if (text === null) return flag(checked)
+      const rendered = withRenderedFindings(text, findings)
+      if (rendered !== text) await fs.replaceFile(path, rendered)
+      return flag([...checked, ...unlistedFindings(text, findings)])
+    } catch (error) {
+      // an error from the filesystem names the path, which a hermes child may have put a key in
+      log(`${noun} ${id}: cannot render the report's findings from its list: ${keyless(messageOf(error), secrets)}`)
+      return [...flag(checked), 'the report\'s ## Findings section could not be rendered from its findings list, so the report is as the review wrote it']
+    }
+  }
+
+  // the lines of prose a single review's findings check flagged, from its record, when the record is readable and is of the report the result names: the check scanned the report as the run wrote it, before rendering removed any finding stated only in the old ## Findings section, so these reach the run's note though the report no longer holds them
+  const checkedIgnored = async (entry: Live, named: string | null): Promise<string[]> => {
+    if (named === null) return []
+    const text = await ownText(join(entry.dir, findingsCheckFile))
+    if (text === null) return []
+    try {
+      const record = JSON.parse(text) as Partial<FindingsCheckRecord>
+      if (record.schema !== findingsCheckSchema || record.report !== resolve(expandHome(named, home)) || !Array.isArray(record.ignored)) return []
+      return record.ignored.filter((line): line is string => typeof line === 'string').map((line) => line.length > 121 ? `${line.slice(0, 120)}…` : line)
+    } catch {
+      return []
+    }
+  }
+
+  // why a single review's landed post was not of what its findings check passed, or null: the check's record must be there, list exactly the findings the result lists, and hold the hash of the report the result names as it stands now. A run started before the launcher wrote the check script, which no check could cover, is not judged by it
+  const postCheckProblem = async (value: RunResultJson, entry: Live, named: string | null): Promise<string | null> => {
+    if (value.schema !== 'pit-crew/review-result@1' || value.posted === null) return null
+    if (!await fs.exists(join(entry.dir, findingsCheckScript)).catch(() => false)) return null
+    const why = (words: string): string => `it posted a report its findings check did not cover: ${words}, so what was posted may not be the checked findings`
+    const text = await ownText(join(entry.dir, findingsCheckFile))
+    if (text === null) return why('it ran no passing findings check')
+    let record: Partial<FindingsCheckRecord>
+    try {
+      record = JSON.parse(text) as Partial<FindingsCheckRecord>
+    } catch {
+      return why(`${findingsCheckFile} cannot be read`)
+    }
+    if (record.schema !== findingsCheckSchema || typeof record.sha256 !== 'string' || typeof record.report !== 'string') return why(`${findingsCheckFile} is not a findings check's record`)
+    if (JSON.stringify(record.findings) !== JSON.stringify(value.findings)) return why('the check passed other findings than its result.json lists')
+    if (named === null || resolve(expandHome(named, home)) !== record.report) return why('the check passed another report than its result.json names')
+    const report = await fs.readFile(record.report).catch(() => null)
+    if (report === null || sha256Of(report) !== record.sha256) return why('the report changed after the check passed')
+    return null
+  }
+
+  // what a review in tandem's conductor left for the owner to see: each finding set aside and each prose flag, from its conductor.json; none from one written before it kept them
+  const conductedAdvisories = async (entry: Live): Promise<string[]> => {
+    const text = await ownText(join(entry.dir, 'conductor.json'))
+    if (text === null) return []
+    try {
+      const record = JSON.parse(text) as Partial<ConductorRecord>
+      return Array.isArray(record.advisories) ? record.advisories.filter((line): line is string => typeof line === 'string') : []
+    } catch {
+      return []
+    }
+  }
+
   const settle = (entry: Live, exit: Exit | null, restarted: boolean): Promise<T | null> => tracked(settleNow(entry, exit, restarted))
 
   const settleNow = async (entry: Live, exit: Exit | null, restarted: boolean): Promise<T | null> => {
@@ -4370,13 +4497,24 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       if (wrong !== null) parsed = { ok: false, error: wrong }
     }
     let reportExists: boolean | null = null
+    let uncheckedPost: string | null = null
     let finished: SweepChanges = {}
+    // what the owner must see though it changes no outcome: a finding set aside, or prose that appears to state a finding the list does not hold
+    const advisories: string[] = []
     // any status: a blocked post leaves a finished review whose worker may have stopped to ask or failed over it
     if (parsed?.ok === true) {
       const path = reportPath(parsed.value)
       const hermes = entry.row.runner === 'hermes'
       const named = hermes ? written ?? path : path
       if (named !== null) reportExists = await fs.exists(expandHome(named, home)).catch(() => false)
+      // a single review's report has its ## Findings section rendered from its findings list before it is hashed and stored, so the report is the list; a review in tandem's conductor rendered its own
+      // a hermes child may have named a file whose name held a key, which is never opened here, as it is never hashed
+      const renderable = !hermes || named === path
+      const single = store.schema === null && started?.command === 'review-pr' && started.args !== undefined && !isTandemRun(started.args)
+      // read before Pit View renders the report itself, so the report is judged as the run left it
+      // a result that names no report that exists fails as noReport, which says more
+      if (single && reportExists === true) uncheckedPost = await postCheckProblem(parsed.value, entry, named)
+      if (renderable && reportExists === true && single) advisories.push(...await renderedReport(parsed.value, entry.id, named, secrets, await checkedIgnored(entry, named)))
       // a sweep this server did not watch from its launch to its end has no snapshot to go by; a result whose rows carry report digests needs none
       finished = await finishedReport(parsed.value, entry.id, secrets, hermes, named, started as Partial<Session> | null, restarted || entry.child === null ? null : entry.reviewed, entry.models)
     }
@@ -4392,6 +4530,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       postDenied: entry.stream.deniedPosts?.every((pr) => pr === (started as Partial<Run> | undefined)?.number) ?? false,
       mayPost: started?.command !== undefined && started.args !== undefined && mayPost(started.command, started.args),
       unattended: started?.origin === 'auto' && started.args !== undefined && isTandemRun(started.args),
+      uncheckedPost,
       lastEvent,
       providerFailure: entry.stream.providerFailure,
     }
@@ -4410,6 +4549,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
     // a review in tandem records each role as it ended, on its row and in request.json
     const conducted = store.schema === null && store.recordsModels && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args) ? await conductedModels(entry) : null
+    if (store.schema === null && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args)) advisories.push(...await conductedAdvisories(entry))
     if (conducted !== null) {
       const requestText = await ownText(join(entry.dir, 'request.json'))
       const requestRecord = requestText === null ? null : JSON.parse(requestText) as Record<string, unknown>
@@ -4438,7 +4578,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (entry.stdinOpen && entry.child?.stdin != null) entry.child.stdin.end()
     entry.stdinOpen = false
     // the process has ended, so the run ends here even when the database refuses the write: whoever awaits it is woken and its slot is freed
-    const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: judgement.note ?? launchNote, ...finished, ...resume, ...keySession, ...keySteps, ...keyWarnings, ...(conducted === null ? {} : { models: conducted }), finishedAt: now() }, `settled as ${judgement.status}`)
+    const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: withAdvisory(judgement.note ?? launchNote, advisoryNote(advisories)), ...finished, ...resume, ...keySession, ...keySteps, ...keyWarnings, ...(conducted === null ? {} : { models: conducted }), finishedAt: now() }, `settled as ${judgement.status}`)
     warnings.delete(entry.id)
     heldKeys.delete(entry.id)
     askedHolder.delete(entry.id)
@@ -4915,6 +5055,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const secrets = await hermesSecrets(entry.id, true)
       const folders = record.roles.map((role) => role.role === 'consolidator' ? join(entry.dir, 'consolidator') : join(entry.dir, 'reviewers', `${role.slot}-${role.attempt}`))
       for (const folder of new Set(folders)) await clearLogs({ dir: folder, id: entry.id }, secrets, ['stderr.log', 'stream.jsonl', 'result.json', 'events.jsonl', 'draft.md', 'consolidation.json'])
+      // the conductor's own files quote a part's prose where it appears to state a finding its list leaves out, so they are cleared too, before the advisories are read from them
+      await clearLogs(entry, secrets, ['stream.jsonl', 'events.jsonl', 'conductor.json'])
     }
     return { roles, degraded: record.degraded === true }
   }
@@ -5047,6 +5189,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         if (invocation.promptFile !== undefined) await fs.writeFile(invocation.promptFile.path, `${invocation.promptFile.text}\n`)
         if (context !== null && context.file !== null) await fs.writeFile(join(dir, context.file.name), context.file.text)
         if (planned !== null) await fs.writeFile(join(dir, 'plan.json'), `${JSON.stringify(planned.plan, null, 2)}\n`)
+        // a single review checks its findings list with Pit View before any post, through this script (section 8 of DESIGN.md, Structured findings, The check before a single run posts); a review in tandem's parts never post their own text
+        if (planned === null && run.command === 'review-pr') await fs.writeFile(join(dir, findingsCheckScript), findingsCheckScriptText(process.execPath, dir))
         await fs.writeFile(join(dir, 'request.json'), `${JSON.stringify({ ...record, pid: null, pidStartedAt: null }, null, 2)}\n`)
       } while (fileTextOf(textNow()) !== fileTextOf(extra))
       // a review in tandem with a hermes reviewer, fallback, or consolidator clears their files with the keys read now as well, as a hermes run does

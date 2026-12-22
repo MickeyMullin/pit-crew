@@ -172,3 +172,42 @@ test('with work items off, no item is shown, read, or linked, whatever the store
   assert.throws(() => service.removeLink(task.id, link.id, 'pit-view'), off)
   await assert.rejects(service.create({ title: 'Invented' }, 'pit-view'), off)
 }))
+
+test('a build\'s links: made as launch links in its own repository, a PR taken over from an automatic link and never from one made by hand, and taken back only while they are the build\'s own', () => world(async ({ dispatch, service }) => {
+  dispatch.add({ title: 'Invented first' })
+  dispatch.add({ title: 'Invented second' })
+  await service.refresh()
+  const [first, second] = service.list().items.map((item) => item.id).sort() as [number, number]
+  const linksOf = (id: number): string[] => service.item(id)!.links.map((link) => `${link.kind} ${link.ref} ${link.origin}`).sort()
+  assert.equal(service.launchLink(first, { repo, kind: 'branch', ref: 'feat/invented' }), null)
+  assert.equal(service.launchLink(first, { repo, kind: 'session', ref: 'claude:s-1' }), null)
+  assert.equal(service.launchLink(first, { repo, kind: 'pr', ref: '7' }), null)
+  // made twice, it is one link
+  assert.equal(service.launchLink(first, { repo, kind: 'pr', ref: '7' }), null)
+  assert.deepEqual(linksOf(first), ['branch feat/invented launch', `pr ${repo}#7 launch`, 'session claude:s-1 launch'])
+  // a PR another item holds by hand, or by its own build, stays there
+  service.addLink(second, { kind: 'pr', ref: '8' }, 'tester')
+  assert.equal(service.launchLink(first, { repo, kind: 'pr', ref: '8' }), `PR #8 is already linked to work item #${second}`)
+  assert.equal(service.launchLink(second, { repo, kind: 'pr', ref: '7' }), `PR #7 is already linked to work item #${first}`)
+  assert.deepEqual(linksOf(second), [`pr ${repo}#8 manual`])
+  // a link made by hand keeps its origin when a build makes it too, and is not taken back
+  service.addLink(second, { kind: 'branch', ref: 'feat/by-hand' }, 'tester')
+  assert.equal(service.launchLink(second, { repo, kind: 'branch', ref: 'feat/by-hand' }), null)
+  service.dropLaunchLinks(second, [{ kind: 'branch', ref: 'feat/by-hand' }])
+  assert.deepEqual(linksOf(second), ['branch feat/by-hand manual', `pr ${repo}#8 manual`])
+  service.dropLaunchLinks(first, [{ kind: 'branch', ref: 'feat/invented' }, { kind: 'session', ref: 'claude:s-1' }])
+  assert.deepEqual(linksOf(first), [`pr ${repo}#7 launch`])
+}))
+
+test('a PR an automatic link put on another item moves to the item whose build opened it', () => world(async ({ dispatch, service, open }) => {
+  dispatch.add({ title: 'Invented first', externalTicket: { system: 'jira', key: 'INV-1', url: null } })
+  dispatch.add({ title: 'Invented second' })
+  open.push({ number: 7, title: 'Invented change', url: 'https://github.example.test/7', headRef: 'feat/invented', tickets: ['INV-1'], state: 'draft', approvedMergeable: false })
+  await service.refresh()
+  const [first, second] = service.list().items.map((item) => item.id).sort() as [number, number]
+  assert.deepEqual(service.item(first)!.links.map((link) => [link.ref, link.origin]), [[`${repo}#7`, 'auto']])
+  assert.equal(service.launchLink(second, { repo, kind: 'pr', ref: '7' }), null)
+  await service.refresh()
+  assert.deepEqual(service.item(first)!.links, [])
+  assert.deepEqual(service.item(second)!.links.map((link) => [link.ref, link.origin]), [[`${repo}#7`, 'launch']])
+}))

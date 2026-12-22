@@ -252,6 +252,22 @@
               </div>
             </div>
             <div class="field setting">
+              <label for="f-workConstraints">Build constraints</label>
+              <div class="setting-control">
+                <textarea id="f-workConstraints" class="input" rows="5" spellcheck="false" autocomplete="off" aria-describedby="f-workConstraints-hint"></textarea>
+                <p id="f-workConstraints-hint" class="hint">What every build of a work item is held to, handed over in its brief: how a PR title ends, what a commit may say, what needs your explicit yes. At most 10,000 characters. Leave it empty for none.</p>
+                <p id="f-workConstraints-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-workBranchTemplate">Build branch name</label>
+              <div class="setting-control">
+                <input id="f-workBranchTemplate" class="input mono" type="text" autocomplete="off" spellcheck="false" placeholder="{type}/{slug}-{mmdd}" aria-describedby="f-workBranchTemplate-hint">
+                <p id="f-workBranchTemplate-hint" class="hint">How a build names its branch: {type} is fix for a bug and feat for anything else, {slug} comes from the title, {mmdd} is the day, {id} is the Dispatch task, and {ticket} is the ticket key. Leave it empty for {type}/{slug}-{mmdd}.</p>
+                <p id="f-workBranchTemplate-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
               <label for="f-homePage">Home page</label>
               <div class="setting-control">
                 <select id="f-homePage" class="input" aria-describedby="f-homePage-hint"></select>

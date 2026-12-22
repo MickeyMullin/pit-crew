@@ -81,6 +81,9 @@ export type Form = {
   workProject: string
   // the Dispatch client code the tasks Pit View makes are filed under; empty means none
   workClient: string
+  // the standing constraints and the branch template of a build, empty for none and for the default (section 13 of DESIGN.md, Builds)
+  workConstraints: string
+  workBranchTemplate: string
   // what the address / shows: the PR page or the Board
   homePage: HomePage
   // the fix router (section 15 of DESIGN.md): its switch, each kind's policy, and its numbers as typed
@@ -229,6 +232,8 @@ export const toForm = (config: Config, makeId: MakeId): Form => ({
   workDispatchUrl: config.work?.dispatchUrl ?? '',
   workProject: config.work?.project ?? '',
   workClient: config.work?.client ?? '',
+  workConstraints: config.work?.constraints ?? '',
+  workBranchTemplate: config.work?.branchTemplate ?? '',
   homePage: config.homePage ?? 'prs',
   ...routerForm(config.router ?? {}),
 })
@@ -394,7 +399,9 @@ export const toConfig = (form: Form, base: Config): Config => {
   const dispatchUrl = form.workDispatchUrl.trim().replace(/\/+$/, '')
   const project = form.workProject.trim()
   const client = form.workClient.trim()
-  if (dispatchUrl !== '' || project !== '') config.work = { dispatchUrl, project, ...(client === '' ? {} : { client }) }
+  const constraints = form.workConstraints.replace(/\r\n?/g, '\n').trim()
+  const branchTemplate = form.workBranchTemplate.trim()
+  if (dispatchUrl !== '' || project !== '') config.work = { dispatchUrl, project, ...(client === '' ? {} : { client }), ...(constraints === '' ? {} : { constraints }), ...(branchTemplate === '' ? {} : { branchTemplate }) }
   if (base.dispatchUrl !== undefined) config.dispatchUrl = base.dispatchUrl
   // the PR page, the default, leaves the key out unless the file holds one
   if (form.homePage !== 'prs' || base.homePage !== undefined) config.homePage = form.homePage
@@ -521,12 +528,28 @@ export const workStatusText = (list: Pick<WorkList, 'dispatch' | 'items'>): stri
   return `Read from Dispatch: ${list.items.length === 1 ? '1 work item' : `${list.items.length} work items`} in ${dispatch.project ?? 'the project'}.`
 }
 
+// the same rule as branchTemplateProblem in src/config.ts, which a test keeps in step (the page cannot import that module's code); the words are the page's
+export const branchTemplateError = (text: string): string | null => {
+  const value = text.trim()
+  if (value === '') return null
+  if (value.length > 100) return 'Use at most 100 characters.'
+  const unknown = [...value.matchAll(/\{([^{}]*)\}/g)].find((match) => !['type', 'slug', 'mmdd', 'id', 'ticket'].includes(match[1] ?? ''))
+  if (unknown !== undefined) return `Use only {type}, {slug}, {mmdd}, {id}, and {ticket}, not ${unknown[0]}.`
+  if (!/\{(?:slug|id)\}/.test(value)) return 'Include {slug} or {id}, so two work items never get one branch.'
+  const plain = value.replace(/\{[^{}]*\}/g, 'x')
+  return /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(plain) && !/\.\.|\/\/|\/\.|[./]$|\.lock(?:\/|$)/.test(plain) ? null : 'Make a valid branch name: letters, digits, and . _ - /, starting with a letter or digit.'
+}
+
 // both or neither: one alone is refused, and the address is checked as the server checks it
-const workErrors = (form: Pick<Form, 'workDispatchUrl' | 'workProject' | 'workClient'>): FieldError[] => {
+const workErrors = (form: Pick<Form, 'workDispatchUrl' | 'workProject' | 'workClient' | 'workConstraints' | 'workBranchTemplate'>): FieldError[] => {
   const url = form.workDispatchUrl.trim()
   const project = form.workProject.trim()
   const client = form.workClient.trim()
-  if (url === '' && project === '') return client === '' ? [] : [{ field: 'workClient', message: 'A client code goes with a Dispatch address and project; clear it, or give both.' }]
+  if (url === '' && project === '') {
+    return ([['workClient', client, 'A client code goes'], ['workConstraints', form.workConstraints.trim(), 'Constraints go'], ['workBranchTemplate', form.workBranchTemplate.trim(), 'A branch template goes']] as const)
+      .filter(([, value]) => value !== '')
+      .map(([field, , what]) => ({ field, message: `${what} with a Dispatch address and project; clear it, or give both.` }))
+  }
   const errors: FieldError[] = []
   if (url === '') errors.push({ field: 'workDispatchUrl', message: 'Give Dispatch\'s address too, or clear the project to turn work items off.' })
   else {
@@ -536,6 +559,9 @@ const workErrors = (form: Pick<Form, 'workDispatchUrl' | 'workProject' | 'workCl
   if (project === '') errors.push({ field: 'workProject', message: 'Name the Dispatch project too, or clear the address to turn work items off.' })
   else if ([...project].length > 200) errors.push({ field: 'workProject', message: 'Use at most 200 characters.' })
   if ([...client].length > 200) errors.push({ field: 'workClient', message: 'Use at most 200 characters.' })
+  if (form.workConstraints.trim().length > 10_000) errors.push({ field: 'workConstraints', message: 'Use at most 10,000 characters.' })
+  const template = branchTemplateError(form.workBranchTemplate)
+  if (template !== null) errors.push({ field: 'workBranchTemplate', message: template })
   return errors
 }
 
@@ -682,8 +708,8 @@ const capitalize = (text: string): string => text === '' ? text : `${text[0]!.to
 export const serverError = (message: string, form: Form): FieldError => {
   // a refusal of the registry, the fallback, or a slot (src/models.ts, modelsSaveProblem), placed on its control
   if (/^models[.\s]/.test(message)) return modelsServerError(message, form.models)
-  const work = /^work\.(dispatchUrl|project|client) (.+)$/.exec(message)
-  if (work !== null) return { field: work[1] === 'project' ? 'workProject' : work[1] === 'client' ? 'workClient' : 'workDispatchUrl', message: `${capitalize(work[2] ?? '')}.` }
+  const work = /^work\.(dispatchUrl|project|client|constraints|branchTemplate) (.+)$/.exec(message)
+  if (work !== null) return { field: `work${capitalize(work[1] ?? '')}`, message: `${capitalize(work[2] ?? '')}.` }
   const auto = /^autoReview\.((?:activeHours|post)\.\w+|\w+) (.+)$/.exec(message)
   if (auto !== null) {
     const field = autoFields[auto[1] ?? '']

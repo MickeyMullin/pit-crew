@@ -1,6 +1,8 @@
 // src/board.ts
 // the Board (section 13 of DESIGN.md, The Board): which lane each stage is shown in, the reason a work item is in its stage, said in words from the same facts the stage was found from, and the one primary action its card offers. Pure: the facts come in, the words and the action go out
+import type { BuildFact } from './buildstore.ts'
 import type { RunStatus } from './cache.ts'
+import { providerLabels } from './providers.ts'
 import type { PrState, Stage } from './work.ts'
 
 // the Board's lanes, in the order the page draws them; Done is drawn collapsed
@@ -20,8 +22,8 @@ export const laneOfStage: Readonly<Record<Stage, Lane>> = {
   planned: 'readyToStart',
 }
 
-// the card's one primary action: open the PR's drawer to merge it, open the PR's drawer to answer what waits there, close the task once checked, or open the item's page
-export type CardAction = { kind: 'merge', pr: number } | { kind: 'reply', pr: number | null } | { kind: 'verify' } | { kind: 'open' }
+// the card's one primary action: open the PR's drawer to merge it, open the PR's drawer to answer what waits there (with no PR, the item's page, where a build's question is answered), close the task once checked, start a build in Claude or Codex, or open the item's page
+export type CardAction = { kind: 'merge', pr: number } | { kind: 'reply', pr: number | null } | { kind: 'verify' } | { kind: 'start' } | { kind: 'open' }
 
 // the facts the stage was found from, with the PR each one is about, so the reason can name it
 export type ReasonInput = {
@@ -36,7 +38,24 @@ export type ReasonInput = {
   // active links of every kind, and of the kinds named
   links: number
   linkKinds: readonly string[]
+  // the item's newest build (section 13 of DESIGN.md, Builds); null or absent with none
+  build?: BuildFact | null
   now: number
+}
+
+// an item a build can start on: Dispatch marks it ready and nothing has started on it. Links to register lines, tickets, and handoffs are what it is about, not work on it, so an item promoted from the Inbox starts though its stage is Planned
+export const canStart = (stage: Stage, input: Pick<ReasonInput, 'ready' | 'prs' | 'sessions' | 'branches'>): boolean =>
+  (stage === 'ready' || stage === 'planned') && input.ready && input.prs.length === 0 && input.sessions.length === 0 && input.branches === 0
+
+const clip = (text: string, length = 240): string => {
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line.length > length ? `${line.slice(0, length - 1)}…` : line
+}
+
+// what an earlier build that came to nothing adds to the reason of an item that can start again
+const lastBuildWords = (build: BuildFact | null | undefined): string => {
+  if (build == null || (build.status !== 'failed' && build.status !== 'stopped')) return ''
+  return ` The last build, on ${providerLabels[build.runner]}, ${build.status === 'stopped' ? 'was stopped' : 'failed'}${build.note === null ? '.' : `: ${clip(build.note)}`}`
 }
 
 export type Explained = { reason: string, action: CardAction }
@@ -72,12 +91,14 @@ export const explainStage = (stage: Stage, input: ReasonInput): Explained => {
       if (asked !== undefined) return { reason: `A fix on #${asked.pr} needs you: ${attentionWords[asked.kind] ?? asked.kind}.`, action: { kind: 'reply', pr: asked.pr } }
       const waiting = input.runs.find((run) => run.status === 'needsInput')
       if (waiting !== undefined) return { reason: `A Pit View run on #${waiting.pr} is waiting for your answer.`, action: { kind: 'reply', pr: waiting.pr } }
+      if (input.build?.status === 'needsInput') return { reason: `The build on ${providerLabels[input.build.runner]} stopped with a question: ${clip(input.build.question ?? '')}`, action: { kind: 'reply', pr: null } }
       if (input.sessions.some((session) => session.question)) return { reason: 'A linked session stopped with a question.', action: { kind: 'reply', pr: input.prs.find((pr) => pr.state === 'open' || pr.state === 'draft')?.number ?? null } }
       const approved = input.prs.find((pr) => pr.state === 'open' && pr.approvedMergeable)
       if (approved !== undefined) return { reason: `#${approved.number} is approved and ready to merge.`, action: { kind: 'merge', pr: approved.number } }
       return { reason: 'Something on it needs you.', action: open }
     }
     case 'agentsWorking': {
+      if (input.build?.status === 'running') return { reason: `A build on ${providerLabels[input.build.runner]} is running, started ${ageWords(input.build.startedAt, input.now)}.`, action: open }
       const running = input.runs.find((run) => run.status === 'running') ?? input.runs.find((run) => run.status === 'queued')
       if (running !== undefined) return { reason: `A Pit View run on #${running.pr} is ${running.status === 'running' ? 'running' : 'queued'}.`, action: open }
       const latest = input.sessions.map((session) => session.lastAt).filter((at): at is string => at !== null).sort().at(-1)
@@ -98,13 +119,13 @@ export const explainStage = (stage: Stage, input: ReasonInput): Explained => {
     case 'blocked':
       return { reason: `Blocked: ${input.blockers.join('; ')}.`, action: open }
     case 'ready':
-      return { reason: 'Dispatch marks it ready, and nothing is linked or started yet.', action: open }
+      return { reason: `Dispatch marks it ready, and nothing is linked or started yet.${lastBuildWords(input.build)}`, action: { kind: 'start' } }
     case 'planned': {
       if (!input.ready) return { reason: 'Planned: Dispatch does not mark it ready, so it waits for you to look first.', action: open }
       const unmerged = input.prs.filter((pr) => pr.state === 'closed' || pr.state === 'unknown')
       if (unmerged.length > 0) return { reason: `Planned: ${numbers(unmerged)} ${unmerged.length === 1 ? 'was' : 'were'} closed without a merge seen, and nothing is open.`, action: open }
       const kinds = [...new Set(input.linkKinds)].map((kind) => kindWords[kind] ?? kind)
-      return { reason: `Planned: ${kinds.length === 0 ? 'something' : kinds.join(' and ')} ${kinds.length > 1 ? 'are' : 'is'} linked, and no work has started.`, action: open }
+      return { reason: `Planned: ${kinds.length === 0 ? 'something' : kinds.join(' and ')} ${kinds.length > 1 ? 'are' : 'is'} linked, and no work has started.${lastBuildWords(input.build)}`, action: canStart(stage, input) ? { kind: 'start' } : open }
     }
   }
 }

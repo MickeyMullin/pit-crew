@@ -4,7 +4,7 @@ import { open, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Run } from './cache.ts'
 import { runStep } from './conductor.ts'
-import type { Child, ConductorSettings } from './conductor.ts'
+import type { AttemptWatch, Child, ConductorSettings } from './conductor.ts'
 import { expandHome } from './config.ts'
 import type { Clock } from './config.ts'
 import { stallQuestion } from './decisions.ts'
@@ -58,6 +58,31 @@ const readTail = async (path: string, length: number): Promise<string> => {
 
 const sizeOf = (path: string): Promise<number> => stat(path).then((found) => found.size, () => 0)
 
+// a reading of a run's folder and processes that changes while it works
+export const runActivity = async (dir: string, cpu: number | null): Promise<string> => {
+  const sizes = await Promise.all(['stream.jsonl', 'stderr.log', 'events.jsonl'].map((name) => sizeOf(join(dir, name))))
+  return `${sizes.reduce((sum, size) => sum + size, 0)}:${cpu ?? '-'}`
+}
+
+// the status check of a run that has gone quiet: the decision model when there is one, else the short check, on the end of what it wrote
+export const stallAnswer = async (deps: Pick<FixJobDeps, 'decide' | 'check'>, subject: string, dir: string, watch: AttemptWatch): Promise<string> => {
+  const tail = await readTail(join(dir, 'stream.jsonl'), 3000)
+  if (watch.settled()) return 'unknown'
+  const state = tail === '' ? '(it has written no output at all)' : tail
+  const existing = async (): Promise<string> => await deps.check(stallQuestion, state) ?? 'unknown'
+  const decide = deps.decide()
+  if (decide === undefined) return existing()
+  return decide({
+    point: 'stallCheck',
+    subject,
+    state,
+    asked: stallQuestion,
+    existing,
+    labelOf: (label) => label === 'unknown' ? null : label,
+    fromModel: (label) => label,
+  })
+}
+
 // watches one run to its end. giveUp is told why just before the run is stopped, so its end is recorded as the router's doing and not the owner's; the promise resolves once the run has ended
 export const watchFix = async (deps: FixJobDeps, run: Run, { timeoutMs, giveUp }: { timeoutMs: number, giveUp: (why: string) => void }): Promise<void> => {
   const { launcher, clock, timers, log } = deps
@@ -86,31 +111,14 @@ export const watchFix = async (deps: FixJobDeps, run: Run, { timeoutMs, giveUp }
     timers,
     spawn: () => child,
     activity: async () => {
-      const [sizes, pid] = [await Promise.all(['stream.jsonl', 'stderr.log', 'events.jsonl'].map((name) => sizeOf(join(dir, name)))), deps.run(run.id)?.pid ?? null]
-      const cpu = pid === null ? null : await deps.cpuTime(pid)
-      return `${sizes.reduce((sum, size) => sum + size, 0)}:${cpu ?? '-'}`
+      const pid = deps.run(run.id)?.pid ?? null
+      return runActivity(dir, pid === null ? null : await deps.cpuTime(pid))
     },
     judge: async () => {
       const ended = deps.run(run.id)
       return ended?.status === 'done' || ended?.status === 'needsInput' ? { ok: true } : { ok: false, end: 'failed', detail: ended?.note ?? ended?.status ?? 'its record is gone' }
     },
-    statusCheck: async (_step, _launch, watch) => {
-      const tail = await readTail(join(dir, 'stream.jsonl'), 3000)
-      if (watch.settled()) return 'unknown'
-      const state = tail === '' ? '(it has written no output at all)' : tail
-      const existing = async (): Promise<string> => await deps.check(stallQuestion, state) ?? 'unknown'
-      const decide = deps.decide()
-      if (decide === undefined) return existing()
-      return decide({
-        point: 'stallCheck',
-        subject: `${run.repo}#${run.number} run ${run.id}`,
-        state,
-        asked: stallQuestion,
-        existing,
-        labelOf: (label) => label === 'unknown' ? null : label,
-        fromModel: (label) => label,
-      })
-    },
+    statusCheck: (_step, _launch, watch) => stallAnswer(deps, `${run.repo}#${run.number} run ${run.id}`, dir, watch),
     onEvent: (event) => {
       if (event.kind !== 'statusChecked') return
       status = event.answer === 'stuck' ? 'it stalled: a status check found it stuck' : event.answer === 'asking' ? 'it stalled: a status check found it waiting for an answer' : null

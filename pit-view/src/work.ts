@@ -6,6 +6,7 @@ import type { Clock, Config, WorkSettings } from './config.ts'
 import type { ClosedRow, OpenRow } from './derive.ts'
 import { explainStage, laneOfStage } from './board.ts'
 import type { CardAction, Lane } from './board.ts'
+import type { BuildFact } from './buildstore.ts'
 import { DispatchError } from './dispatch.ts'
 import type { ChecklistItem, DispatchBlocker, DispatchClient, DispatchNote, DispatchStatus, DispatchTask, Follower } from './dispatch.ts'
 import type { OwningSession } from './sessionlines.ts'
@@ -47,6 +48,8 @@ export type StageInput = {
   branches: number
   // active links of every kind, register lines and tickets included
   links: number
+  // the item's newest build (section 13 of DESIGN.md, Builds); null or absent with none
+  build?: Pick<BuildFact, 'status'> | null
   now: number
 }
 
@@ -61,9 +64,11 @@ export const stageOf = (input: StageInput): Stage => {
   if (input.attention.some((record) => record.state === 'needsYou')
     || input.sessions.some((session) => session.question)
     || input.runs.some((run) => run.status === 'needsInput')
+    || input.build?.status === 'needsInput'
     || prs.some((pr) => pr.state === 'open' && pr.approvedMergeable)) return 'needsYou'
   if (input.sessions.some((session) => session.lastAt !== null && input.now - Date.parse(session.lastAt) <= agentWindowMs)
-    || input.runs.some((run) => run.status === 'running' || run.status === 'queued')) return 'agentsWorking'
+    || input.runs.some((run) => run.status === 'running' || run.status === 'queued')
+    || input.build?.status === 'running') return 'agentsWorking'
   if (prs.some((pr) => pr.state === 'open') && !input.attention.some((record) => openAttention.includes(record.state))) return 'waitingOnReview'
   // past the rule above, an open PR has attention the router is to fix, or is fixing: its work goes on
   if (prs.some((pr) => pr.state === 'draft' || pr.state === 'open') || (prs.length === 0 && (input.branches > 0 || input.sessions.length > 0))) return 'building'
@@ -244,6 +249,8 @@ export type WorkItemView = {
   fetchedAt: string | null
   // the owning session and its last line (src/sessionlines.ts), set by the server on GET /api/work and GET /api/work/{id} from the session scanners; null when no session is on the item, absent where the server does not set it
   session?: OwningSession | null
+  // the item's newest build (section 13 of DESIGN.md, Builds); absent with none
+  build?: BuildFact
 }
 // a register line linked to the item, as the work item page's Sources shows it (section 16 of DESIGN.md, The Inbox and promotion)
 // verdict and evidence are the research run's (section 16 of DESIGN.md, Research on register lines), or whatever a batch last set them to; null when none has
@@ -296,6 +303,8 @@ export type WorkDeps = {
   runsFor: (repo: string, number: number) => readonly { id?: number, status: RunStatus }[]
   // one Pit View run by its id, for deriving a linked session's question state
   runById?: (id: number) => { status: RunStatus } | null
+  // the item's newest build, or null
+  build?: (dispatchId: number) => BuildFact | null
   // called once the PRs have followed a read of Dispatch, and after a work item is made: the Inbox attaches register lines by ticket key here (src/triage.ts)
   afterSync?: () => void
 }
@@ -319,6 +328,10 @@ export type Work = {
   // Verify on the Board: closes the Dispatch task of an item in Verify, with a note saying so and the owner's own words when given, then answers the item as it then is
   verify: (id: number, input: unknown, actor: string) => Promise<WorkItemDetail>
   status: () => DispatchState
+  // a link a build makes (section 13 of DESIGN.md, Builds), of origin launch, in the build's own repository whatever the settings are now; answers why it could not be made, or null. A PR auto-linked to another item moves to this one, and one linked elsewhere by hand stays there
+  launchLink: (id: number, link: { repo: string, kind: 'pr' | 'session' | 'branch', ref: string }) => string | null
+  // takes back the links a build made that came to nothing; a link made by hand stays
+  dropLaunchLinks: (id: number, links: readonly { kind: 'session' | 'branch', ref: string }[]) => void
   // the work items of the settings in effect, with only what linking by ticket key needs; none while work items are off
   ticketItems: () => { id: number, ticketKey: string | null, status: DispatchStatus }[]
   // the work settings may have changed: the follower starts over for the new ones, a read begun under the old ones is dropped, and nothing is read until the next refresh
@@ -593,6 +606,7 @@ export const createWork = (deps: WorkDeps): Work => {
         if (!keptSet.has(run) && typeof run.id === 'number') supersededRunIds.add(run.id)
       }
     }
+    const build = deps.build?.(item.dispatchId) ?? null
     const known = {
       ready: item.ready,
       prs: prs.map((pr) => ({ number: pr.number, state: pr.state, approvedMergeable: facts.get(pr.number)?.approvedMergeable ?? false })),
@@ -604,6 +618,7 @@ export const createWork = (deps: WorkDeps): Work => {
         return { lastAt: row.last_at === null ? null : String(row.last_at), question: sessionNeedsYou.has(key) || runNeedsInput }
       }),
       runs: relevantRuns,
+      build,
       branches: active.filter((link) => link.kind === 'branch').length,
       links: active.length,
       now: clock.now(),
@@ -634,6 +649,7 @@ export const createWork = (deps: WorkDeps): Work => {
       links: active.map(linkView),
       updatedAt: item.updatedAt,
       fetchedAt: item.fetchedAt,
+      ...(build === null ? {} : { build }),
       removedLinks: own.filter((link) => link.removedAt !== null).map(linkView),
     }
   }
@@ -836,6 +852,33 @@ export const createWork = (deps: WorkDeps): Work => {
     return linkView(linkOf(db.prepare('SELECT * FROM links WHERE id = ?').get(linkId) as Record<string, unknown>))
   }
 
+  const launchLink: Work['launchLink'] = (id, { repo: ownRepo, kind, ref: given }) => {
+    const ref = kind === 'pr' ? prRef(ownRepo, Number(given)) : given
+    const problem = transaction((): string | null => {
+      if (kind === 'pr') {
+        for (const other of links().filter((link) => link.kind === 'pr' && link.ref === ref && link.removedAt === null && link.dispatchId !== id)) {
+          if (other.origin !== 'auto') return `PR #${given} is already linked to work item #${other.dispatchId}`
+          db.prepare('DELETE FROM links WHERE id = ?').run(other.id)
+        }
+      }
+      db.prepare(`INSERT INTO links (dispatch_id, kind, ref, origin, actor, created_at, removed_at) VALUES (?, ?, ?, 'launch', 'pit-view', ?, NULL)
+        ON CONFLICT (dispatch_id, kind, ref) DO UPDATE SET origin = CASE WHEN origin = 'manual' AND removed_at IS NULL THEN 'manual' ELSE 'launch' END, removed_at = NULL`).run(id, kind, ref, iso())
+      return null
+    })
+    if (problem === null && kind === 'pr') {
+      try {
+        syncPrs()
+      } catch (error) {
+        log(`work: ${messageOf(error)}`)
+      }
+    }
+    return problem
+  }
+
+  const dropLaunchLinks: Work['dropLaunchLinks'] = (id, dropped) => {
+    for (const { kind, ref } of dropped) db.prepare('DELETE FROM links WHERE dispatch_id = ? AND kind = ? AND ref = ? AND origin = \'launch\'').run(id, kind, ref)
+  }
+
   // a Dispatch refusal or failure as the routes answer it: Dispatch's 404 as 404, anything else as 502
   const fromDispatch = (error: unknown): never => {
     if (error instanceof DispatchError) throw new WorkError(error.status === 404 ? 404 : 502, error.message)
@@ -961,6 +1004,8 @@ export const createWork = (deps: WorkDeps): Work => {
     checkItem,
     verify,
     status,
+    launchLink,
+    dropLaunchLinks,
     ticketItems: () => items().map((row) => ({ id: row.dispatchId, ticketKey: row.ticketKey, status: row.status })),
     configChanged,
     close: async () => {
