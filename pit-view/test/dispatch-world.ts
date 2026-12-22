@@ -22,6 +22,8 @@ export type FakeTask = {
   claimedSession?: string | null
   suggestedModel?: 'small' | 'medium' | 'large' | 'epic' | null
   updatedAt: string
+  // every claim made, as Dispatch's log keeps them
+  claims: { actor: string, session: string | null }[]
   notes: { text: string, actor: string, at?: string }[]
   checklist: { id: number, text: string, position: number, checked: boolean, checkedAt: string | null, checkedBy: string | null }[]
   actor?: string
@@ -37,8 +39,9 @@ export type FakeDispatch = {
   down: boolean
   // set to answer every call with this status and error
   failWith: { status: number, error: string } | null
-  // set to have the next claim made and its answer lost: 'down' drops the connection and leaves Dispatch down, and a status answers with that status and nothing of the task
-  loseClaim: 'down' | number | null
+  // set to have the next claim made and its answer lost: 'down' drops the connection and leaves Dispatch down, and a status answers with that status and nothing of the task. 'late' times out with the claim not made yet, and landClaim makes it; 'refused' never connects
+  loseClaim: 'down' | 'late' | 'refused' | number | null
+  landClaim: () => void
   add: (patch: Partial<FakeTask> & { title: string }) => FakeTask
 }
 
@@ -53,6 +56,9 @@ export const fakeDispatch = (): FakeDispatch => {
     down: false,
     failWith: null,
     loseClaim: null,
+    landClaim: () => {
+      throw new Error('no claim is on its way')
+    },
     add: (patch) => {
       const task: FakeTask = {
         id: nextId++,
@@ -66,6 +72,7 @@ export const fakeDispatch = (): FakeDispatch => {
         readiness: { ready: true, blockers: [] },
         claimedBy: null,
         updatedAt: '2026-10-26T12:00:00.000Z',
+        claims: [],
         notes: [],
         checklist: [],
         ...patch,
@@ -82,10 +89,11 @@ export const fakeDispatch = (): FakeDispatch => {
       if (world.failWith !== null) return answer(world.failWith.status, { error: world.failWith.error })
       if (`${parsed.protocol}//${parsed.host}` !== fakeDispatchUrl) return answer(404, { error: 'Not found' })
       const path = parsed.pathname
-      const view = ({ notes: _notes, actor: _actor, ...task }: FakeTask): Omit<FakeTask, 'notes' | 'actor'> => task
-      // the event log Dispatch sends with one task: a created event, then each note in the order written
+      const view = ({ notes: _notes, claims: _claims, actor: _actor, ...task }: FakeTask): Omit<FakeTask, 'notes' | 'claims' | 'actor'> => task
+      // the event log Dispatch sends with one task: a created event, the claims, then each note in the order written
       const events = (task: FakeTask): unknown[] => [
         { id: task.id * 100, taskId: task.id, kind: 'created', detail: { origin: 'api' }, createdAt: '2026-10-20T09:00:00.000Z' },
+        ...task.claims.map((claim, index) => ({ id: task.id * 100 + 50 + index, taskId: task.id, kind: 'claimed', detail: { actor: claim.actor, ...(claim.session === null ? {} : { session: claim.session }) }, createdAt: '2026-10-26T12:00:00.000Z' })),
         ...task.notes.map((note, index) => ({ id: task.id * 100 + index + 1, taskId: task.id, kind: 'note', detail: { text: note.text, actor: note.actor }, createdAt: note.at ?? '2026-10-26T12:00:00.000Z' })),
       ]
       const checklistPath = /^\/api\/tasks\/(\d+)\/checklist\/(\d+)$/.exec(parsed.pathname)
@@ -121,14 +129,24 @@ export const fakeDispatch = (): FakeDispatch => {
       if (init.method === 'POST' && action === '/claim') {
         // the holder may claim again, which replaces its model and session
         if (task.claimedBy !== null && task.claimedBy !== body?.actor) return answer(409, { error: 'Task already claimed', claimedBy: task.claimedBy, claimedAt: null, claimedModel: null, claimedSession: null })
-        task.claimedBy = String(body?.actor)
-        task.claimedModel = (body?.model as string | undefined) ?? null
-        task.claimedSession = (body?.session as string | undefined) ?? null
+        const make = (): void => {
+          if (task.claimedBy !== null && task.claimedBy !== body?.actor) return
+          task.claimedBy = String(body?.actor)
+          task.claimedModel = (body?.model as string | undefined) ?? null
+          task.claimedSession = (body?.session as string | undefined) ?? null
+          task.claims.push({ actor: task.claimedBy, session: task.claimedSession })
+        }
         const lost = world.loseClaim
         world.loseClaim = null
+        if (lost === 'refused') throw refused()
+        if (lost === 'late') {
+          world.landClaim = make
+          throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+        }
+        make()
         if (lost === 'down') {
           world.down = true
-          throw refused()
+          throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) })
         }
         if (lost !== null) return answer(lost, { error: 'Invented trouble' })
         return answer(200, view(task))

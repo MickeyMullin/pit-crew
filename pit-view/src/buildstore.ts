@@ -10,8 +10,8 @@ export type BuildKind = 'start' | 'retry' | 'answer'
 // answered: it asked, and the session its answer went to goes on
 export type BuildStatus = 'running' | 'needsInput' | 'answered' | 'done' | 'failed' | 'stopped'
 
-// one thing to tell Dispatch, kept until it has been told
-export type OutboxItem = { op: 'note', text: string } | { op: 'claim', model?: string, session?: string } | { op: 'release' }
+// one thing to tell Dispatch, kept until it has been told. A claim is unsure once it was sent and no answer came. settle: such a claim of a build that has ended, by the session it was made with, kept until Dispatch shows it was made and it is given back
+export type OutboxItem = { op: 'note', text: string } | { op: 'claim', model?: string, session?: string, unsure?: true } | { op: 'release' } | { op: 'settle', session: string }
 
 export type Build = {
   id: number

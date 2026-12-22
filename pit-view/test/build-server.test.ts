@@ -252,7 +252,7 @@ test('a claim Dispatch took before the connection failed is given back once Disp
   world.loseClaim = 'down'
   const answer = await post(server, '/api/work/1001/start', claude)
   assert.equal(answer.status, 502)
-  assert.match(answer.body, /cannot be reached.*Nothing was started\. In case Dispatch took the claim, the task is released once it answers/)
+  assert.match(answer.body, /cannot be reached.*Nothing was started\. In case Dispatch takes the claim, the task is released once it shows it/)
   assert.equal(launch.children.length, 0)
   assert.ok(!asked.some((args) => args.includes('add')))
   // the claim stands, and the row is what remembers to give it back
@@ -261,7 +261,7 @@ test('a claim Dispatch took before the connection failed is given back once Disp
   const [kept] = await buildsOf(server)
   assert.equal(kept?.status, 'failed')
   assert.match(kept?.note ?? '', /^startFailed: the claim was not confirmed: /)
-  assert.equal(kept?.untold, 1)
+  assert.equal(kept?.untold, 2)
   world.down = false
   await server.builds!.retry()
   assert.equal(task.claimedBy, null)
@@ -287,6 +287,113 @@ test('a claim answered with a server error, a timeout, or something unreadable i
   assert.equal(task.claimedBy, 'invented-agent')
   assert.equal((await buildsOf(server))[0]?.untold, 0)
   assert.equal(launch.children.length, 0)
+}))
+
+for (const runner of ['claude', 'codex']) {
+  test(`a claim that takes effect after its release is given back as well (${runner})`, () => withBuilds({}, async ({ server, world, logs }) => {
+    const task = world.tasks.get(1001)!
+    world.loseClaim = 'late'
+    assert.equal((await post(server, '/api/work/1001/start', { runner })).status, 502)
+    await server.builds!.retry()
+    await server.builds!.retry()
+    // the release found nothing to undo, and the claim is still waited for
+    assert.ok(world.calls.some((call) => call.path.endsWith('/release')))
+    assert.equal((await buildsOf(server))[0]?.untold, 1)
+    world.landClaim()
+    assert.equal(task.claimedBy, 'pit-view')
+    await server.builds!.retry()
+    assert.equal(task.claimedBy, null)
+    assert.equal((await buildsOf(server))[0]?.untold, 0)
+    assert.ok(logs.some((line) => /the claim Dispatch never answered was made, and is given back/.test(line)))
+  }))
+}
+
+test('a claim still waited for outlives a restart, leaves a later build its claim, and is given back once that build has ended', () => withBuilds({}, async (built) => {
+  const { world } = built
+  const task = world.tasks.get(1001)!
+  world.loseClaim = 'late'
+  assert.equal((await post(built.server, '/api/work/1001/start', claude)).status, 502)
+  await built.server.builds!.retry()
+  await built.server.close()
+  const server = await built.restart()
+  await server.work?.refresh()
+  const later = await startBuild(server)
+  await server.builds!.retry()
+  assert.equal(task.claimedBy, 'pit-view')
+  assert.equal(task.claimedSession, later.sessionId)
+  await finish(built, later.id, resultOf({ status: 'failed', pr: null, error: 'An invented failure.' }))
+  await server.builds!.retry()
+  assert.equal(task.claimedBy, null)
+  assert.equal((await buildsOf(server))[1]?.untold, 1)
+  world.landClaim()
+  await server.builds!.retry()
+  assert.equal(task.claimedBy, null)
+  assert.equal((await buildsOf(server))[1]?.untold, 0)
+}))
+
+test('a claim that takes effect while a later build runs takes nothing from that build', () => withBuilds({}, async (built) => {
+  const { server, world } = built
+  const task = world.tasks.get(1001)!
+  world.loseClaim = 'late'
+  assert.equal((await post(server, '/api/work/1001/start', claude)).status, 502)
+  const later = await startBuild(server)
+  world.landClaim()
+  await server.builds!.retry()
+  assert.equal(task.claimedBy, 'pit-view')
+  assert.equal((await buildsOf(server))[1]?.untold, 1)
+  await finish(built, later.id, resultOf({ status: 'failed', pr: null, error: 'An invented failure.' }))
+  await server.builds!.retry()
+  assert.equal(task.claimedBy, null)
+  assert.deepEqual((await buildsOf(server)).map((build) => build.untold), [0, 0])
+}))
+
+test('a claim still waited for ends with a later build that keeps the task, or with the task itself', () => withBuilds({}, async (built) => {
+  const { server, world } = built
+  const task = world.tasks.get(1001)!
+  world.loseClaim = 'late'
+  assert.equal((await post(server, '/api/work/1001/start', claude)).status, 502)
+  await server.builds!.retry()
+  task.status = 'done'
+  await server.builds!.retry()
+  assert.equal((await buildsOf(server))[0]?.untold, 0)
+  task.status = 'open'
+  world.loseClaim = 'late'
+  assert.equal((await post(server, '/api/work/1001/start', claude)).status, 502)
+  const later = await startBuild(server)
+  assert.equal((await finish(built, later.id, resultOf({ handoff: await leaveHandoff(built.home, later.id) }))).status, 'done')
+  await server.builds!.retry()
+  assert.equal((await buildsOf(server))[1]?.untold, 0)
+  assert.equal(task.claimedBy, 'pit-view')
+}))
+
+test('a claim that never reached Dispatch leaves no build', () => withBuilds({}, async ({ server, world }) => {
+  world.loseClaim = 'refused'
+  const answer = await post(server, '/api/work/1001/start', claude)
+  assert.equal(answer.status, 502)
+  assert.match(answer.body, /cannot be reached.*Nothing was started"/)
+  assert.deepEqual(await buildsOf(server), [])
+}))
+
+test('a later claim no answer came to is given back when it takes effect after the build has ended', () => withBuilds({}, async (built) => {
+  const { server, world, launch } = built
+  const task = world.tasks.get(1001)!
+  const build = await startBuild(server, { runner: 'codex' })
+  await told(server, world, 1)
+  world.loseClaim = 'late'
+  await launch.children[0]!.stream({ type: 'thread.started', thread_id: 'invented-thread-1' })
+  await server.builds!.check()
+  await waitFor(() => world.loseClaim === null)
+  world.down = true
+  await finish(built, build.id, resultOf({ status: 'failed', pr: null, error: 'An invented failure.' }))
+  world.down = false
+  await server.builds!.retry()
+  assert.equal(task.claimedBy, null)
+  assert.equal((await buildsOf(server))[0]?.untold, 1)
+  world.landClaim()
+  assert.equal(task.claimedBy, 'pit-view')
+  await server.builds!.retry()
+  assert.equal(task.claimedBy, null)
+  assert.equal((await buildsOf(server))[0]?.untold, 0)
 }))
 
 test('a start whose session cannot be spawned releases the task and takes its empty worktree and branch away again', () => withBuilds({}, async ({ server, home, clone, launch, world }) => {
@@ -349,12 +456,17 @@ test('a build that ended while the server was down is settled at the next start,
   // a row with no session, as a server that stopped after the claim leaves
   world.add({ title: 'Another invented task', claimedBy: 'pit-view' })
   const store = openWorkStore({ stateDir: join(built.home, '.local', 'state', 'pit-view') })
-  store.db.exec(`INSERT INTO builds (repo, dispatch_url, dispatch_id, actor, kind, runner, status, started_at) VALUES ('octo-example/orbit', 'http://dispatch.example.test:4200', 1002, 'pit-view', 'start', 'claude', 'running', '2026-10-26T14:00:00.000Z')`)
+  store.db.exec(`INSERT INTO builds (repo, dispatch_url, dispatch_id, actor, kind, runner, status, session_id, started_at) VALUES ('octo-example/orbit', 'http://dispatch.example.test:4200', 1002, 'pit-view', 'start', 'claude', 'running', 's-invented', '2026-10-26T14:00:00.000Z')`)
   store.close()
   const server = await built.restart()
   assert.equal((await server.builds!.settled(build.id)).status, 'needsInput')
   assert.match((await server.builds!.settled(build.id + 1)).note!, /^startFailed: the server stopped while the build was starting/)
   await waitFor(() => world.tasks.get(1002)!.claimedBy === null)
+  // the claim it had sent may take effect only now
+  await server.builds!.retry()
+  Object.assign(world.tasks.get(1002)!, { claimedBy: 'pit-view', claims: [{ actor: 'pit-view', session: 's-invented' }] })
+  await server.builds!.retry()
+  assert.equal(world.tasks.get(1002)!.claimedBy, null)
 }))
 
 test('what Dispatch could not be told is told once it answers, in order', () => withBuilds({}, async (built) => {
