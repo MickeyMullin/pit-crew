@@ -96,8 +96,8 @@ export type RegisterFilter = { source?: string, status?: string, dismissed?: boo
 
 export type Intake = {
   // stores a batch, or answers the stored result of the same one; actor is who sent it: a token's name, page, or inbox
-  // readAt is when the caller read the sheet a sow batch was made from, in milliseconds, and now when it is not said; no other source uses it
-  importBatch: (body: unknown, actor: string, readAt?: number) => BatchResult
+  // readAt is when the caller read the sheet a sow batch was made from, in milliseconds, and now when it is not said; no other source uses it. doubted says that time may be wrong, being well ahead of the clock, so it can only show the copy to be older
+  importBatch: (body: unknown, actor: string, readAt?: number, doubted?: boolean) => BatchResult
   listBatches: (limit: number) => BatchSummary[]
   register: (filter: RegisterFilter) => { lines: RegisterLine[], today: { batch: number, items: { rank: number, number: number, why: string | null }[] } | null }
   patchLine: (number: number, body: unknown, actor: string) => RegisterLine
@@ -364,7 +364,7 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
     return Number(result.lastInsertRowid)
   }
 
-  const importBatch = (body: unknown, actor: string, readAt?: number): BatchResult => {
+  const importBatch = (body: unknown, actor: string, readAt?: number, doubted = false): BatchResult => {
     const batch = parseBatch(body)
     const sha = payloadShaOf(body)
     const { kind } = batch.source
@@ -375,9 +375,10 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
       const seen = kind !== 'sow' ? known : newest !== undefined && shaOfStored(String(newest.payload_sha)) === sha ? newest : undefined
       const storedSha = known !== undefined && newest !== undefined ? resentSha(sha, Number(newest.id)) : sha
       if (kind === 'sow') {
-        // copies of one sheet arrive through two doors and in any order, so the time each was read says which is newer, never the order they came in. A repeat is noted too, since it says the sheet is still so. A time said is taken as said however far ahead of the clock it is, since after the clock is set back the readings go on from the last one's number. A batch that does not say was read as it arrived, after everything taken so far
+        // copies of one sheet arrive through two doors and in any order, so the time each was read says which is newer, never the order they came in. A repeat is noted too, since it says the sheet is still so. A time said is taken as said however far ahead of the clock it is, since after the clock is set back the readings go on from the last one's number. A batch that does not say was read as it arrived, after everything taken so far, and so was one whose time is doubted, unless that time is no later than the last one's: then it is older by its own word, and must not undo the newer copy
         const last = lastSheetRead(db, batch.source.id)
-        const read = readAt === undefined ? Math.max(clock.now(), last === null ? 0 : last + 1) : Math.round(readAt)
+        const said = readAt === undefined ? null : Math.round(readAt)
+        const read = said === null || (doubted && (last === null || said > last)) ? Math.max(clock.now(), last === null ? 0 : last + 1) : said
         const at = new Date(read).toISOString()
         // pnpm intake:sheet gives no two readings one time, so a different copy with the very time of the one last taken cannot be shown to be newer, and the one taken stands
         if (seen === undefined && last !== null && read <= last) throw new OlderSheetError(`this copy of the sheet ${JSON.stringify(batch.source.id)} was read at ${at}, not after the one last taken (${new Date(last).toISOString()}), so it is not imported`)

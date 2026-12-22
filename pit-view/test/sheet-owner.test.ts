@@ -300,6 +300,10 @@ test('after the clock is set back by hours, copies of a sheet keep the order the
     assert.deepEqual(await lines(), [[1, 'Foo', 'no time said']])
     await sheet('sheet-a', ['Foo,read again'])
     assert.deepEqual(await lines(), [[1, 'Foo', 'read again']])
+    // another writer's file written before the clock was set back, and before the copy last taken was read, does not undo it
+    await put('by-hand-older.json', sow('sheet-a', [item('older by hand')]), ahead - 1)
+    await cycle()
+    assert.deepEqual(await lines(), [[1, 'Foo', 'read again']])
     // another writer's file dated far ahead is taken as it arrives, and holds up nothing after it
     await put('by-hand.json', sow('sheet-a', [item('dated ahead')]), ahead + 9 * 3_600_000)
     await cycle()
