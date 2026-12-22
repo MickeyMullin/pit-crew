@@ -1,5 +1,5 @@
 // test/plans.test.ts
-// the Plans tab's data, pure (section 16 of DESIGN.md, The Plans tab): a line belongs to the document of the batch that first brought it, in the newest batch's order, with the work items behind it through active links only; a line with none is marked, a dismissed one is not, and none is marked while the work items are unknown; the statement of work leads; and the milestone view follows the parent chain through the read copy. Every line, task, and key is invented
+// the Plans tab's data, pure (section 16 of DESIGN.md, The Plans tab): a line belongs to the document of the newest batch of its own kind that sent it, in the newest batch's order, with the work items behind it through active links only; a line with none is marked, a dismissed one is not, and none is marked while the work items are unknown; the statement of work leads; and the milestone view follows the parent chain through the read copy. Every line, task, and key is invented
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { RegisterLine } from '../src/intake.ts'

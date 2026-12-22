@@ -119,6 +119,21 @@ test('a key is an earlier form of a row\'s when it is the bare slug, the slug wi
   for (const key of ['invented-sow/foo', 'foo~2', 'foo-bar', 'foo-', 'foo-2a', 'sow/foo-bar', 'food', 'sow/sow/foo']) assert.equal(isEarlierKey(key, 'foo'), false, key)
 })
 
+test('a batch made by hand cut a long slug at 60 characters, so that key is an earlier form of the whole slug, and its line is updated in place; a bare key cut there, or one cut elsewhere, is not', () => {
+  const name = 'Invented depot labels with every route and driver printed on both sides'
+  const slug = slugOf(name)
+  const cut = slug.slice(0, 60)
+  assert.ok(slug.length > 60)
+  for (const key of [`sow/${cut}`, `sow/${cut}-2`, `sow/${slug}`]) assert.equal(isEarlierKey(key, slug), true, key)
+  for (const key of [cut, `sow/${slug.slice(0, 50)}`, `sow/${cut}x`]) assert.equal(isEarlierKey(key, slug), false, key)
+  // a cut that falls on a hyphen, kept or dropped
+  const hyphen = `${'a'.repeat(59)}-tail`
+  for (const key of [`sow/${'a'.repeat(59)}-`, `sow/${'a'.repeat(59)}`]) assert.equal(isEarlierKey(key, hyphen), true, key)
+  const { batch } = sheetBatch(`Deliverable\n${name}\n`, { sourceId: 'invented-sow', columns: { text: 'Deliverable' } })
+  assert.equal(reconcileEarlier(batch, [{ number: 6, key: `sow/${cut}`, text: name, mergedInto: null }], new Map(), sheetOwners([], new Map())), 1)
+  assert.deepEqual(batch.items.map((item) => [item.key, item.number]), [[`invented-sow/${slug}`, 6]])
+})
+
 test('a row whose key is not on file is sent with the number of the line of its name stored under an earlier key, the nth row of a name taking the nth such line, and a merged copy, a line of this form, or a key on file is never matched', () => {
   const { batch } = sheetBatch('Deliverable,Status\nFoo,first\nBar,new\nFoo,second\nFoo,third\nBaz,kept\nQux,known\n', { sourceId: 'invented-sow', columns: { text: 'Deliverable', status: 'Status' } })
   const lines = [

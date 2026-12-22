@@ -242,11 +242,17 @@ export const sheetBatch = (csv: string, settings: SheetSettings, planCsv?: strin
 // a sow line as the work store holds it, for reconcileEarlier
 export type StoredSheetLine = { number: number, key: string, text: string | null, mergedInto: number | null }
 
-// whether a stored key is an earlier form of a row's key: the bare slug, the slug with -2, -3 for a repeated name (both from builds before keys led with the source id), or either after sow/ (the form of a batch made by hand from the sheet), and never a key of this form, which leads with a source id and a slash
+// where a batch made by hand from the sheet cut its slugs
+const handSlug = 60
+
+// whether a stored key is an earlier form of a row's key: the bare slug, the slug with -2, -3 for a repeated name (both from builds before keys led with the source id), or either after sow/ (the form of a batch made by hand from the sheet, which cut a longer slug at 60 characters), and never a key of this form, which leads with a source id and a slash
 export const isEarlierKey = (key: string, slug: string): boolean => {
-  const rest = key.startsWith('sow/') ? key.slice('sow/'.length) : key
-  // a slug is only letters, digits, and hyphens, so it is compared as text
-  return rest === slug || (rest.startsWith(`${slug}-`) && /^\d+$/.test(rest.slice(slug.length + 1)))
+  const byHand = key.startsWith('sow/')
+  const rest = byHand ? key.slice('sow/'.length) : key
+  const cut = slug.slice(0, handSlug)
+  // a slug is only letters, digits, and hyphens, so it is compared as text; a cut that fell on a hyphen may have kept it or dropped it
+  const forms = byHand ? [slug, cut, cut.replace(/-+$/, '')] : [slug]
+  return forms.some((form) => rest === form || (rest.startsWith(`${form}-`) && /^\d+$/.test(rest.slice(form.length + 1))))
 }
 
 // the rows whose key is not on file and that are a line this sheet took, or may take, under an earlier key form. First the line the sheet's own batches last named by that very key (owners, from the stored batches), wherever a merge has since put it. Then, for the rest, the line of the same name, as slugs, whose key is an earlier form of the row's and which no other sheet has taken, the nth row of a name taking that name's nth such line by number. Each such row is sent with the line's number, so the intake updates the line in place, with its number and links, rather than making a second line, and no line is given to two rows of a batch. known is every sow key the store answers to, a line's own and those a merge handed it, each with its line. Returns how many rows were matched
