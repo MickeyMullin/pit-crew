@@ -11,7 +11,8 @@ import type { RouterView } from '../src/router.ts'
 import { actionBound, actionDoneText, actionOffers, actionRefusalText, actionRequest, closeAsk, p3Ask } from './actionsview.ts'
 import type { ActionConfirmModel, ActionKind, P3Model, PersonChoice } from './actionsview.ts'
 import { clearMarkRequest, postAllowOf, postRequest, refusalText, rereadRequest, retryRequest, startRequest, stopRequest } from './agent.ts'
-import { answeredContext, contextFresh, contextLine, followsContext, isWaiting, stopWaitRequest, waitNotice, withContexts } from './contextview.ts'
+import { answeredContext, contextFresh, contextLine, followsContext, isWaiting, providerDetail, providerPicks, stopWaitRequest, waitNotice, withContexts, withProvider } from './contextview.ts'
+import type { ProviderPick } from './contextview.ts'
 import type { ContextAnswer, ContextState } from './contextview.ts'
 import type { AgentCell, FixPromptAsk, PostForm, RunView, StartKind } from './agent.ts'
 import { copyText, tickTimers, timerLine } from './agentcell.ts'
@@ -269,11 +270,26 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       paintConfirm()
     })
     return h('span', {},
-      h('span', { class: 'confirm-detail', 'data-confirm': 'context' }, contextLine(context, contextIsFresh()).text),
-      h('span', { class: 'muted confirm-detail', 'data-confirm': 'context-passed' }, contextLine(context, contextIsFresh()).passed.join(' ')),
+      h('span', { class: 'confirm-detail', 'data-confirm': 'context' }, contextLine(context, contextIsFresh(), contextProvider()).text),
+      h('span', { class: 'muted confirm-detail', 'data-confirm': 'context-passed' }, contextLine(context, contextIsFresh(), contextProvider()).passed.join(' ')),
       h('label', { class: 'confirm-runner' }, input, contextFresh.label),
       h('span', { id: 'drawer-context-detail', class: 'muted confirm-detail' }, contextFresh.detail))
   }
+  // which provider it may run on: whichever wrote the session that knows the PR, or one the owner picks for this start alone. A pick draws the confirmation again, whose command, model, Session line, and refusal follow it
+  const providerBlock = (): HTMLElement => h('span', {},
+    h('span', { class: 'confirm-runners', role: 'radiogroup', 'aria-label': 'Runner', 'aria-describedby': 'drawer-provider-detail' },
+      providerPicks.map((pick) => {
+        const input = h('input', { type: 'radio', name: 'drawer-provider', value: pick.value, checked: pick.value === (contextProvider() ?? ''), 'data-focus-key': `confirm-provider:${pick.value}` })
+        input.addEventListener('change', () => {
+          if (!input.checked || (confirm?.type !== 'start' && confirm?.type !== 'action')) return
+          const { provider: _, ...rest } = confirm
+          confirm = pick.value === '' ? rest : { ...rest, provider: pick.value }
+          render()
+        })
+        return h('label', { class: 'confirm-runner' }, input, pick.label)
+      })),
+    h('span', { id: 'drawer-provider-detail', class: 'muted confirm-detail' }, providerDetail))
+  const contextProvider = (): ProviderPick | undefined => confirm?.type === 'start' || confirm?.type === 'action' ? confirm.provider : undefined
   const contextIsFresh = (): boolean => (confirm?.type === 'start' || confirm?.type === 'action') && confirm.freshSession === true
 
   // a review's standing instructions: the note that they are set, their text as written, and the checkbox that leaves them out of this start alone. Ticking it only repaints the command, as the Comments box does
@@ -347,7 +363,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   const startConfirmBlock = (ask: StartConfirmModel): HTMLElement => {
     const command = h('code', { class: 'confirm-command mono', 'data-confirm': 'command' }, ask.command)
-    const runner: Node | string = ask.runners.length === 1
+    const runner: Node | string = confirm?.type === 'start' && followsContext(confirm.kind)
+      ? providerBlock()
+      : ask.runners.length === 1
       ? ask.runnerLabel
       : h('span', { class: 'confirm-runners', role: 'radiogroup', 'aria-labelledby': 'drawer-runner-term' },
         ask.runners.map((choice) => {
@@ -486,7 +504,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         ['New PR targets', h('code', { class: 'mono' }, ask.p3.base)] as [string, Node],
         ['P3 findings', h('ol', { class: 'drawer-p3-findings' }, ask.p3.findings.map((finding) => h('li', {}, finding)))] as [string, Node],
       ]),
-      ...(ask.session === null ? [] : [['Runner', ask.session.runner] as [string, string], ['Model', ask.session.model] as [string, string]]),
+      ...(ask.session === null ? [] : [['Runner', followsContext(ask.action) ? providerBlock() : ask.session.runner] as [string, Node | string], ['Model', h('span', { 'data-confirm': 'action-model' }, ask.session.model)] as [string, Node]]),
       ...(followsContext(ask.action) ? [['Session', contextBlock()] as [string, Node]] : []),
       ['On GitHub', h('span', { 'data-confirm': 'effect' }, ask.effect)],
     ])
@@ -568,12 +586,19 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const contextBox = root.querySelector<HTMLInputElement>('input[name="drawer-context-fresh"]')
     if (contextText !== null && contextBox !== null) {
       const fresh = contextIsFresh()
-      const line = contextLine(context, fresh)
+      const line = contextLine(context, fresh, contextProvider())
       setText(contextText, line.text)
       const passed = root.querySelector<HTMLElement>('[data-confirm="context-passed"]')
       if (passed !== null) setText(passed, line.passed.join(' '))
       if (contextBox.checked !== fresh) contextBox.checked = fresh
       contextBox.disabled = busy
+      const actionModel = root.querySelector<HTMLElement>('[data-confirm="action-model"]')
+      if (actionModel !== null && model?.actionAsk?.session != null) setText(actionModel, model.actionAsk.session.model)
+      for (const input of root.querySelectorAll<HTMLInputElement>('input[name="drawer-provider"]')) {
+        const wanted = input.value === (contextProvider() ?? '')
+        if (input.checked !== wanted) input.checked = wanted
+        input.disabled = busy
+      }
     }
     const comments = root.querySelector<HTMLInputElement>('input[name="drawer-comments"]')
     if (comments !== null) {
@@ -805,8 +830,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     // a pick the options no longer offer is dropped here as the confirmation drops it, so what is sent is what was shown
     const sent = settledStart(option, cell.action.runner, asked.runner, asked.model)
     const second = settledSecondary(option, asked.secondary)
-    // a start on Claude whose command is not installed is never sent, whatever reached Start
-    if (sent.runner === 'claude' && option.commandMissing !== undefined) return
+    // a start its confirmation refuses (Claude's command not installed, or no provider that can run now) is never sent, whatever reached Start
+    if (followsContext(asked.kind) ? (current()?.confirm?.refusal ?? null) !== null : sent.runner === 'claude' && option.commandMissing !== undefined) return
     // nor is a review in tandem whose second reviewer cannot run, as the confirmation says
     if (secondaryBlocked(option, second) !== null) return
     // nor one on a runner that cannot run now, unless it resumes a session, which runs on that session's runner
@@ -814,7 +839,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     busy = true
     error = ''
     paintConfirm()
-    const answer = await sendRun(startRequest(n, asked.kind, sent.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt, sent.model, standingInstructionsSent(asked, option), asked.freshSession === true && (option.resumable !== undefined || followsContext(asked.kind)), second))
+    const answer = await sendRun(startRequest(n, asked.kind, sent.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt, sent.model, standingInstructionsSent(asked, option), asked.freshSession === true && (option.resumable !== undefined || followsContext(asked.kind)), second, asked.provider))
     busy = false
     if (n !== number) return
     if (answer.ok) {
@@ -1654,7 +1679,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const current = (): DrawerModel | null => {
     if (number === null || last === null) return null
     const cell = latest()
-    return withContexts(drawerModel({ row: cell === last.agent ? last : { ...last, agent: cell }, open: options.rowOf(number) !== undefined, runs, reports, confirm, people: people ?? [], asked: askedRun(shownCell(), runs, shown, number), closed: closed === null ? null : { row: closed, last: held, nowMs: options.nowMs() }, olderRun: cell !== shownCell() }), context, cell?.runId ?? null)
+    return withContexts(withProvider(drawerModel({ row: cell === last.agent ? last : { ...last, agent: cell }, open: options.rowOf(number) !== undefined, runs, reports, confirm, people: people ?? [], asked: askedRun(shownCell(), runs, shown, number), closed: closed === null ? null : { row: closed, last: held, nowMs: options.nowMs() }, olderRun: cell !== shownCell() }), context, confirm, cell), context, cell?.runId ?? null)
   }
 
   const render = (): void => {

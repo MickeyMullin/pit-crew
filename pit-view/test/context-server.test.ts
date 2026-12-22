@@ -84,14 +84,14 @@ test('the preview says what a start would do, in the plan\'s words, and starts a
   const r = await start(t)
   await r.session(10 * minute)
   const before = await r.context()
-  assert.equal(before.choice.text, 'Resumes the session that opened this PR, started Oct 14 in the desktop app, as a fork.')
+  assert.equal(before.choice.text, 'Resumes the session that opened this PR, started Oct 14 in the desktop app, as a fork, on Claude.')
   assert.equal(before.choice.mode, 'fork')
-  assert.match(before.fresh.text, /^Starts in a new session with no prior context, only a pack/)
+  assert.match(before.fresh.text, /^Starts in a new session on Claude with no prior context, only a pack/)
   assert.deepEqual([before.waiting, before.ended, before.starts, r.launch.children.length], [null, null, [], 0])
 
   const started = await r.send('POST', '/api/prs/101/runs', { repo, viewer, kind: 'fix' })
   assert.equal(started.status, 200, JSON.stringify(started.body))
-  assert.deepEqual(started.body.context, { mode: 'fork', text: 'Resumed the session that opened this PR, started Oct 14 in the desktop app, as a fork.' })
+  assert.deepEqual(started.body.context, { mode: 'fork', text: 'Resumed the session that opened this PR, started Oct 14 in the desktop app, as a fork, on Claude.' })
   const { args } = r.launch.children[0]!.request
   assert.equal(args[args.indexOf('--resume') + 1], sessionId)
   assert.ok(args.includes('--fork-session'))
@@ -222,3 +222,56 @@ for (const action of ['update', 'resolveConflicts']) {
     assert.equal(r.launch.children.length, 1)
   })
 }
+
+test('a Fix session is started on Codex when the start names it, passing over the Claude session, and its run row records the runner', async (t) => {
+  const r = await start(t)
+  await r.session(10 * minute)
+  const { status, body } = await r.send('POST', '/api/prs/101/runs', { repo, viewer, kind: 'fix', runner: 'codex' })
+  assert.equal(status, 200, JSON.stringify(body))
+  assert.equal(r.server.cache.runsFor(repo, 101)[0]!.runner, 'codex')
+  const { command, args } = r.launch.children[0]!.request
+  assert.deepEqual([command, args[0]], ['codex', 'exec'])
+  assert.match(args.at(-1)!, /\$fix-pr 101 --emit-json=/)
+  const [entry] = (await r.context()).starts
+  assert.deepEqual([entry!.runner, entry!.mode, entry!.retryOf], ['codex', 'fresh', null])
+  assert.match(entry!.passed.find(({ sessionKey }) => sessionKey === `claude:${sessionId}`)!.why, /only through a handoff/)
+})
+
+test('Update branch and POST /api/deliver take a runner, Claude or Codex alone', async (t) => {
+  const r = await start(t)
+  await r.session(10 * minute)
+  for (const runner of ['hermes', 'agy', 7, null]) {
+    assert.equal((await r.send('POST', '/api/prs/101/actions', update({ runner }))).status, 400, String(runner))
+    assert.equal((await r.send('POST', '/api/deliver', delivery({ runner }))).status, 400, String(runner))
+  }
+  assert.equal((await r.send('POST', '/api/prs/101/actions', { action: 'markReady', repo, runner: 'codex' })).status, 400)
+  assert.equal(r.launch.children.length, 0)
+  const { status, body } = await r.send('POST', '/api/deliver', delivery({ runner: 'codex' }))
+  assert.equal(status, 200, JSON.stringify(body))
+  assert.match(r.launch.children[0]!.request.args.at(-1)!, new RegExp(`\\$update-pr 101 --head=${head101} `))
+})
+
+test('a Fix session Claude stops at a limit goes on once on Codex by itself, and the drawer\'s data says which provider did the work', async (t) => {
+  const r = await start(t)
+  await r.session(10 * minute)
+  const started = await r.send('POST', '/api/prs/101/runs', { repo, viewer, kind: 'fix' })
+  assert.equal(started.status, 200, JSON.stringify(started.body))
+  const limited = r.launch.children[0]!
+  await limited.stream({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: 'You\'ve hit your weekly limit.' })
+  limited.exit(1)
+  await waitFor(() => r.launch.children.length === 2)
+  const second = r.launch.children[1]!
+  assert.equal(second.request.command, 'codex')
+  await waitFor(() => /took its work over on Codex$/.test(r.server.cache.getRun(started.body.id as number)?.note ?? ''))
+  await second.stream({ type: 'thread.started', thread_id: 'invented-thread' }, { type: 'turn.failed', error: { message: 'You\'ve hit your usage limit.' } })
+  second.exit(1)
+  const secondId = r.server.cache.runsFor(repo, 101).find((run) => run.runner === 'codex')!.id
+  await r.server.launcher.settled(secondId)
+  await r.server.poller.idle()
+  const { starts } = await r.context()
+  const retry = starts.find((entry) => entry.runId === secondId)!
+  assert.deepEqual([retry.runner, retry.retryOf], ['codex', started.body.id])
+  assert.match(retry.text, /^Run \d+ on Claude stopped at a provider limit \(You've hit your weekly limit\), so its work moved to Codex\. Started in a new session on Codex/)
+  assert.match(r.server.cache.getRun(secondId)!.note!, /^providerLimit: You've hit your usage limit/)
+  assert.equal(r.launch.children.length, 2, 'once only')
+})

@@ -509,3 +509,28 @@ test('the page is refused a Start on a head that moved, and on a repository that
   await assert.rejects(w.router.start(record!.id), /the repository is now octo-example\/other/)
   assert.equal(w.asked.length, 0)
 })
+
+test('a run its provider stopped is not a failed fix: the record waits while its retry is decided, then follows the run that took its work over, in the same round', async (t) => {
+  const w = await routerWorld(t)
+  w.put(await quietPr(231, { mergeable: 'CONFLICTING' }))
+  await w.pass()
+  const [first] = w.runs
+  w.world.retried = (run) => run.id === first!.id ? 'deciding' : null
+  await w.end(first!, { status: 'failed', note: 'providerLimit: invented' })
+  await w.pass()
+  assert.deepEqual([w.states(231), w.runs.length], [[['conflict', 'routed', null]], 1], 'nothing is decided of it yet')
+
+  // the retry, started outside the router on the other provider
+  const { request, ...rest } = w.asked[0]!
+  const row = w.deliveries.create({ ...rest, request, viewer: 'invented', retry: { run: first!.id, said: 'Invented.', told: 'Invented.' } })
+  const second = w.begin(row.id)
+  w.world.retried = (run) => run.id === first!.id ? w.deliveries.get(row.id) : null
+  await w.router.runSettled(first!)
+  await w.router.idle()
+  assert.deepEqual([w.states(231), w.store.ofPr(repo, 231)[0]!.runId, w.runs.length], [[['conflict', 'routed', null]], second.id, 2])
+  assert.equal(w.watching.at(-1)!.run.id, second.id)
+  await w.end(second, { status: 'done', result: w.pushed(second, head1, head2) })
+  assert.deepEqual(w.states(231), [['conflict', 'fixed', null]])
+  assert.equal(w.lines(231).some(([, decision]) => decision === 'failed'), false)
+  assert.equal(w.store.rounds(repo, 231).rounds, 1)
+})

@@ -1472,8 +1472,8 @@ const withClone: Partial<Config> = { cloneDir: '~/dev/orbit' }
 
 const userCalls = (runner: FakeRunner): number => runner.calls.filter((call) => call.args[0] === 'api' && call.args[1] === 'user').length
 
-test('an update starts update-pr with Claude in an agent session, bound to the head it showed, and its settled run reads the PR again as a patch', async () => {
-  // the configured runner is Codex: an update session is Claude's all the same
+test('an update starts update-pr on the configured runner in an agent session, bound to the head it showed, and its settled run reads the PR again as a patch', async () => {
+  // the configured runner is Codex, and no session knows the PR, so a new Codex session it is
   const h = await setup({ config: { ...withClone, agent: { runner: 'codex', claudeModel: 'sonnet' } } })
   const stream = await collectPatches(h.base)
   try {
@@ -1483,10 +1483,10 @@ test('an update starts update-pr with Claude in an agent session, bound to the h
     assert.equal(started.status, 200, JSON.stringify(started.body))
     const run = started.body.run as { id: number, command: string, args: string[], runner: string, label: string, status: string }
     assert.deepEqual([started.body.number, started.body.action, started.body.started], [101, 'update', true])
-    assert.deepEqual([run.command, run.args, run.runner, run.label, run.status], ['update-pr', ['101', `--head=${body.headSha}`], 'claude', 'Update branch', 'running'])
+    assert.deepEqual([run.command, run.args, run.runner, run.label, run.status], ['update-pr', ['101', `--head=${body.headSha}`], 'codex', 'Update branch', 'running'])
     const child = h.launch.children[0]!
-    assert.equal(child.request.command, 'claude')
-    assert.match(JSON.parse(child.writes[0]!).message.content as string, new RegExp(`^/update-pr 101 --head=${body.headSha} --emit-json=\\S+$`))
+    assert.equal(child.request.command, 'codex')
+    assert.match(child.request.args.at(-1)!, new RegExp(`\\$update-pr 101 --head=${body.headSha} --emit-json=\\S+\n\nNote: `))
     // an Update session keeps the repository's git hooks, so its push runs a pre-push check
     assert.equal(child.request.env.GIT_CONFIG_COUNT, '2')
     assert.equal(child.request.env.GIT_CONFIG_KEY_2, undefined)
@@ -1525,7 +1525,7 @@ test('an update needs the full binding the confirmation showed, and a request th
     const { viewer: _viewer, ...noViewer } = body
     const { headSha: _headSha, ...noHead } = body
     const { base: _base, ...noBase } = body
-    for (const bad of [noViewer, noHead, noBase, { ...body, headSha: body.headSha.slice(0, 7) }, { ...body, viewer: '' }, { ...body, reviewer: 'sam-tran' }, { ...body, runner: 'codex' }]) {
+    for (const bad of [noViewer, noHead, noBase, { ...body, headSha: body.headSha.slice(0, 7) }, { ...body, viewer: '' }, { ...body, reviewer: 'sam-tran' }, { ...body, runner: 'hermes' }, { ...body, runner: 'agy' }]) {
       assert.equal((await act(h, 101, bad)).status, 400, JSON.stringify(bad))
     }
     // the other actions take no viewer
@@ -1609,13 +1609,13 @@ test('an update is refused on a PR that does not target the primary branch, with
 
 const resolveBody = async (number: number): Promise<{ action: 'resolveConflicts', viewer: string, headSha: string, base: string }> => ({ ...(await updateBody(number)), action: 'resolveConflicts' })
 
-test('Resolve conflicts starts the Update session, update-pr with Claude bound to the head it showed, labeled Resolve conflicts, and its settled run reads the PR again as a patch', async () => {
+test('Resolve conflicts starts the Update session, update-pr on the provider the owner picked, bound to the head it showed, labeled Resolve conflicts, and its settled run reads the PR again as a patch', async () => {
   const h = await setup({ config: { ...withClone, agent: { runner: 'codex', claudeModel: 'sonnet' } }, runner: ghWorld({ mergeable: { 101: 'CONFLICTING' } }) })
   const stream = await collectPatches(h.base)
   try {
     await filled(h)
     assert.ok((await rowOf(h, 101))?.issues.some((issue) => issue.kind === 'conflicts'))
-    const body = await resolveBody(101)
+    const body = { ...await resolveBody(101), runner: 'claude' }
     const started = await act(h, 101, body)
     assert.equal(started.status, 200, JSON.stringify(started.body))
     const run = started.body.run as { id: number, command: string, args: string[], runner: string, label: string, status: string }
@@ -1681,7 +1681,7 @@ test('Resolve conflicts is refused, starting nothing, on a PR the cache does not
     const body = await resolveBody(101)
     const { viewer: _viewer, ...noViewer } = body
     const { headSha: _headSha, ...noHead } = body
-    for (const bad of [noViewer, noHead, { ...body, headSha: body.headSha.slice(0, 7) }, { ...body, reviewer: 'sam-tran' }, { ...body, runner: 'codex' }, { ...body, method: 'merge' }, { ...body, force: true }]) {
+    for (const bad of [noViewer, noHead, { ...body, headSha: body.headSha.slice(0, 7) }, { ...body, reviewer: 'sam-tran' }, { ...body, runner: 'hermes' }, { ...body, method: 'merge' }, { ...body, force: true }]) {
       assert.equal((await act(h, 101, bad)).status, 400, JSON.stringify(bad))
     }
     assert.equal((await act(h, 101, body, { Origin: '' })).status, 403)
@@ -4427,7 +4427,7 @@ const p3World = (reviews: Record<string, unknown>[], comments: Record<string, un
 const p3Request = (over: Record<string, unknown> = {}): Record<string, unknown> =>
   ({ action: 'resolveP3', viewer: scenario.viewer, headSha: p3Head, base: 'main', branch: 'docs/local-setup-p3', findings: p3Findings, ...over })
 
-test('an approved PR of yours whose latest review names P3s offers them, and Resolve P3s starts fix-pr on a new branch with Claude, handing it the findings', async () => {
+test('an approved PR of yours whose latest review names P3s offers them, and Resolve P3s starts fix-pr on a new branch with the configured runner, handing it the findings', async () => {
   const h = await setup({ config: { ...withClone, agent: { runner: 'codex', claudeModel: 'sonnet' } }, runner: p3World([p3Review(p3Body)]) })
   try {
     await filled(h)
@@ -4439,10 +4439,10 @@ test('an approved PR of yours whose latest review names P3s offers them, and Res
     assert.equal(started.status, 200, JSON.stringify(started.body))
     const run = started.body.run as { command: string, args: string[], runner: string, label: string, status: string }
     assert.deepEqual([started.body.number, started.body.action, started.body.started], [102, 'resolveP3', true])
-    assert.deepEqual([run.command, run.args, run.runner, run.label, run.status], ['fix-pr', ['102', `--head=${p3Head}`, '--new-pr=docs/local-setup-p3', '--new-pr-base=main', '--extra-instructions'], 'claude', 'Resolve P3s', 'running'])
+    assert.deepEqual([run.command, run.args, run.runner, run.label, run.status], ['fix-pr', ['102', `--head=${p3Head}`, '--new-pr=docs/local-setup-p3', '--new-pr-base=main', '--extra-instructions'], 'codex', 'Resolve P3s', 'running'])
     const child = h.launch.children[0]!
-    assert.equal(child.request.command, 'claude')
-    assert.match(JSON.parse(child.writes[0]!).message.content as string, new RegExp(`^/fix-pr 102 --head=${p3Head} --new-pr=docs/local-setup-p3 --new-pr-base=main --extra-instructions --emit-json=\\S+$`))
+    assert.equal(child.request.command, 'codex')
+    assert.match(child.request.args.at(-1)!, new RegExp(`^\\$fix-pr 102 --head=${p3Head} --new-pr=docs/local-setup-p3 --new-pr-base=main --extra-instructions --emit-json=\\S+\n\nNote: `))
     const handed = await readFile(join(child.runDir, 'extra-instructions.txt'), 'utf8')
     assert.match(handed, /^The P3 findings from sam-tran's approving review of #102, https:\/\/github\.com\/octo-example\/orbit\/pull\/102#pullrequestreview-7102:\n\n1\. The setup guide names the seed flag twice\n2\. The invented port check misses the empty case\n$/)
     // Pit View itself writes nothing to GitHub, and a second start while the run is in flight starts nothing

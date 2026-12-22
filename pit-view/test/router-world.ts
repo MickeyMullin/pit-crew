@@ -5,7 +5,7 @@ import { defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import type { Delivered } from '../src/context.ts'
 import { openDeliveryStore } from '../src/deliverystore.ts'
-import type { DeliveredAnswer, NewDelivery } from '../src/deliverystore.ts'
+import type { DeliveredAnswer, Delivery, NewDelivery } from '../src/deliverystore.ts'
 import type { RawCheckContext, RawOpenPr, RawReview } from '../src/github.ts'
 import type { RunResultJson } from '../src/launcher.ts'
 import { createRouter } from '../src/router.ts'
@@ -59,7 +59,7 @@ export const routerWorld = async (t: { after: (run: () => Promise<void>) => void
   const refreshed: number[] = []
   const watching: { run: Run, timeoutMs: number, giveUp: (why: string) => void }[] = []
   const logs: string[] = []
-  const world = { busySession: false, queues: false, refuse: null as Error | null, readyRefusal: null as Error | null }
+  const world = { busySession: false, queues: false, refuse: null as Error | null, readyRefusal: null as Error | null, retried: (_run: Run): 'deciding' | Delivery | null => null }
   const iso = (): string => new Date(time.clock.now()).toISOString()
 
   const run = (number: number, patch: Partial<Run> = {}): Run => {
@@ -80,6 +80,7 @@ export const routerWorld = async (t: { after: (run: () => Promise<void>) => void
       prs: () => ({ defaultBranch: 'main', open: [...prs.values()] }),
       runsFor: (_repo, number) => runs.filter((entry) => entry.number === number),
       run: (id) => runs.find((entry) => entry.id === id) ?? null,
+      retried: (target) => world.retried(target),
       report: (_repo, number) => reports.get(number) ?? null,
       busy: (_repo, number) => runs.some((entry) => entry.number === number && entry.status === 'running') || deliveries.waitingFor(repo, number) !== null,
       deliver: async (input): Promise<Delivered> => {
@@ -125,7 +126,7 @@ export const routerWorld = async (t: { after: (run: () => Promise<void>) => void
     const row = deliveries.get(deliveryId)!
     const { request } = row
     const made = run(row.number, { command: row.command, args: row.args, label: row.label, ...(request?.extraInstructions === undefined ? {} : { extraInstructions: request.extraInstructions }) })
-    deliveries.start(deliveryId, { runId: made.id, mode: 'resume', sessionKey: 'claude:owner', parentKey: null, forkKey: null, handoffId: null, cwd: null, cwdWhy: null, passed: [], words: 'Resumed the session of run 1.', baseCostUsd: null })
+    deliveries.start(deliveryId, { runId: made.id, runner: 'claude', mode: 'resume', sessionKey: 'claude:owner', parentKey: null, forkKey: null, handoffId: null, cwd: null, cwdWhy: null, passed: [], words: 'Resumed the session of run 1.', baseCostUsd: null })
     return made
   }
   const router = make()

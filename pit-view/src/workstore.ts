@@ -105,6 +105,17 @@ export const migrationList: readonly Migration[] = [
       'CREATE INDEX router_log_time ON router_log (repo, last_at)',
     ].join('; '),
   },
+  // version 13: which provider each follow-up ran on, the run whose work it took over from the other provider, and the answer it carried (section 14 of DESIGN.md, A provider that cannot go on). A run's work is taken over once, which the unique index holds
+  {
+    from: 12,
+    to: 13,
+    sql: [
+      'ALTER TABLE deliveries ADD COLUMN runner TEXT',
+      'ALTER TABLE deliveries ADD COLUMN retry_of INTEGER',
+      'ALTER TABLE deliveries ADD COLUMN answer TEXT',
+      'CREATE UNIQUE INDEX deliveries_retry ON deliveries (retry_of)',
+    ].join('; '),
+  },
 ]
 
 export const schemaVersion = 1 + migrationList.length

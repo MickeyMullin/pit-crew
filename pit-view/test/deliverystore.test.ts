@@ -50,14 +50,14 @@ test('one PR holds one delivery that has not started, and a started or ended one
   const store = openDeliveryStore({ db: work.db, clock })
   const made = store.create(update)
   assert.throws(() => store.create(update), /UNIQUE/)
-  store.start(made.id, { runId: 7, mode: 'fork', sessionKey: 'claude:aaaa', parentKey: 'claude:aaaa', forkKey: 'claude:bbbb', handoffId: null, cwd: '~/dev/orbit', cwdWhy: null, passed: [{ mode: 'resume', sessionKey: null, why: 'none is linked' }], words: 'Forked it', baseCostUsd: null })
+  store.start(made.id, { runId: 7, runner: 'claude', mode: 'fork', sessionKey: 'claude:aaaa', parentKey: 'claude:aaaa', forkKey: 'claude:bbbb', handoffId: null, cwd: '~/dev/orbit', cwdWhy: null, passed: [{ mode: 'resume', sessionKey: null, why: 'none is linked' }], words: 'Forked it', baseCostUsd: null })
   const next = store.create(update)
   store.end(next.id, 'the head moved')
   store.create(update)
   assert.equal(store.pending().length, 1)
   const started = store.ofRun(7)
   assert.deepEqual([started?.mode, started?.parentKey, started?.forkKey, started?.cwd, started?.passed], ['fork', 'claude:aaaa', 'claude:bbbb', '~/dev/orbit', [{ mode: 'resume', sessionKey: null, why: 'none is linked' }]])
-  assert.deepEqual([...store.parents()], [['claude:bbbb', 'claude:aaaa']])
+  assert.deepEqual([...store.parents(() => null)], [['claude:bbbb', 'claude:aaaa']])
   // the request holds what the owner's click carried, and nothing needs it once the run has it
   assert.equal(started?.request, null)
   work.close()
@@ -68,7 +68,7 @@ test('a run whose session was taken up from an earlier one answers the running t
   const store = openDeliveryStore({ db: work.db, clock })
   const started = (runId: number, mode: 'resume' | 'fork' | 'fresh', baseCostUsd: number | null): void => {
     const made = store.create(update)
-    store.start(made.id, { runId, mode, sessionKey: null, parentKey: null, forkKey: null, handoffId: null, cwd: null, cwdWhy: null, passed: [], words: '', baseCostUsd })
+    store.start(made.id, { runId, runner: 'claude', mode, sessionKey: null, parentKey: null, forkKey: null, handoffId: null, cwd: null, cwdWhy: null, passed: [], words: '', baseCostUsd })
   }
   started(1, 'resume', 1.25)
   started(2, 'fork', null)

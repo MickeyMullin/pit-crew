@@ -21,7 +21,7 @@ export type Loadable<T> = { state: 'loading' } | { state: 'error', message: stri
 // what the drawer is asking about: a start waiting for its Start, a stop waiting for its Stop, or a direct action on the PR waiting for its confirmation
 export type Confirm =
   // model is the registry id the confirmation's model picker names for this run alone, undefined while none is picked. checkComments is the Self-review's box, omitStanding the checkbox that leaves the standing instructions out of this start (unchecked until clicked), extraOn the checkbox of a review's Special instructions box (unchecked until clicked), and extraText what was typed in that box, undefined until then; freshSession is the Start in a fresh session box of a start that would resume an earlier session (unchecked until clicked): all five live here, so they last as long as this confirmation and no longer, and none is ever stored. fixPrompt is set only on a Fix session asked for from the relevancy check's prompt, which it hands over. secondary is the runner and registry id a review in tandem's Secondary reviewer picker names for this run alone, undefined while it shows the review pair's own secondary
-  | { type: 'start', kind: StartKind, runner: RunRunner, model?: string, checkComments?: boolean, omitStanding?: boolean, extraOn?: boolean, extraText?: string, fixPrompt?: FixPromptAsk, freshSession?: boolean, secondary?: SecondaryAsk }
+  | { type: 'start', kind: StartKind, runner: RunRunner, model?: string, checkComments?: boolean, omitStanding?: boolean, extraOn?: boolean, extraText?: string, fixPrompt?: FixPromptAsk, freshSession?: boolean, secondary?: SecondaryAsk, provider?: RunnerName }
   | { type: 'stop', andOpen: boolean, runId: number }
   // a re-read of the latest run's result, with everything its confirmation showed
   | { type: 'reread', runId: number, repo: string, viewer: string, headSha: string, baseRef: string }
@@ -874,6 +874,8 @@ const failureWords: Readonly<Record<string, string>> = {
   permissionDenied: 'A tool call was denied, so the run was failed rather than left half done',
   serverRestarted: 'Pit View restarted while the run was going and could not tell how it ended',
   spawnFailed: 'The runner could not be started',
+  providerLimit: 'The provider stopped the run at a usage limit',
+  modelUnavailable: 'The provider said the run\'s model is not available',
 }
 
 export const noteText = (note: string | null): string | null => {
@@ -1271,6 +1273,8 @@ const failureShort: Readonly<Record<string, string>> = {
   permissionDenied: 'permission denied',
   serverRestarted: 'server restarted',
   spawnFailed: 'could not start',
+  providerLimit: 'provider limit',
+  modelUnavailable: 'model unavailable',
 }
 
 // a finished fix's text, a client copy of the server's (section 8, the fix-result@1 table)

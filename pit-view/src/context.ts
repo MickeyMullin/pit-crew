@@ -1,18 +1,21 @@
 // src/context.ts
-// the context rule (section 14 of DESIGN.md, The context rule): a Fix session, Update branch, or Resolve conflicts is delivered to the session that knows the PR when there is one. deliver resumes a session Pit View started, else forks one it did not start, else starts a new session with the PR's handoff, else a new one with a generated pack, and records which, where, and why each better one was passed over. A busy session is waited for, never written to and never passed over
+// the context rule (section 14 of DESIGN.md, The context rule): a Fix session, Update branch, or Resolve conflicts is delivered to the session that knows the PR when there is one, on the provider that wrote it. deliver resumes a session Pit View started, else forks one it did not start, else starts a new session with the PR's handoff, else a new one with a generated pack, and records which, where, and why each better one was passed over. A busy session is waited for, never written to and never passed over
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { expandHome, maxSessionAgeDaysOf, tildePath } from './config.ts'
-import type { Clock, Config } from './config.ts'
+import type { Clock, Config, RunnerName } from './config.ts'
 import type { Run } from './cache.ts'
-import type { ContextMode, DeliveredAnswer, Delivery, DeliveryStore, NewDelivery, PassedOver } from './deliverystore.ts'
+import { readCodexOpening } from './codexopening.ts'
+import type { ContextMode, DeliveredAnswer, Delivery, DeliveryStore, NewDelivery, PassedOver, RetriedRun } from './deliverystore.ts'
 import type { Runner } from './github.ts'
 import type { HandoffRecord } from './handoffs.ts'
 import { shortSha } from './handoffs.ts'
 import { gitConfigEnv, LaunchError, remoteNamesRepo, runningTotalOf } from './launcher.ts'
 import type { ContextLaunch, Launcher, StartRequest } from './launcher.ts'
 import type { Timers } from './poller.ts'
+import { providerForNew, providerLabels, providerOfKey, providers, providerSkip } from './providers.ts'
+import type { ProviderProblems } from './providers.ts'
 import type { SessionView } from './sessions.ts'
 import { startedInOf } from './sessionlines.ts'
 
@@ -168,17 +171,22 @@ export const placeFor = async (deps: PlaceDeps, session: Pick<SessionView, 'cwd'
 export const workCommands: readonly string[] = ['fix-pr', 'fix-ci', 'update-pr']
 const runWords: Readonly<Record<string, string>> = { 'fix-pr': 'Fix session', 'fix-ci': 'Fix CI', 'update-pr': 'Update session' }
 
-type Continued = { mode: 'resume' | 'fork', session: SessionView, file: string, place: Place, passed: PassedOver[] }
+// runner is the provider it runs on: a continued session's own, never another
+type Continued = { mode: 'resume' | 'fork', runner: RunnerName, session: SessionView, file: string, place: Place, passed: PassedOver[] }
 export type ContextChoice =
   | Continued
-  | { mode: 'wait', session: SessionView, why: string, passed: PassedOver[] }
-  | { mode: 'handoff', handoff: HandoffRecord, text: string, passed: PassedOver[] }
-  | { mode: 'fresh', passed: PassedOver[] }
+  | { mode: 'wait', runner: RunnerName, session: SessionView, why: string, passed: PassedOver[] }
+  | { mode: 'handoff', runner: RunnerName, handoff: HandoffRecord, text: string, passed: PassedOver[] }
+  | { mode: 'fresh', runner: RunnerName, passed: PassedOver[] }
+  // no provider it may run on can run now
+  | { mode: 'none', runner: null, why: string, passed: PassedOver[] }
 
 export type ContextDeps = {
   store: DeliveryStore
   launcher: Pick<Launcher, 'start' | 'hold' | 'sessionLive'>
   git: Runner
+  // why a provider cannot run a command now; now asks for a reading made at this moment, and a command of null is one not known yet
+  problems: (command: string | null, now: boolean) => Promise<ProviderProblems>
   home: string
   clock: Clock
   timers: Timers
@@ -206,14 +214,15 @@ const newestFirst = (sessions: readonly SessionView[]): SessionView[] => [...ses
 
 // why a session is busy now, or null. Read from its file and from the live runs in one step, so it can be the last thing before a spawn
 const busyNow = (deps: Pick<ContextDeps, 'clock' | 'launcher'>, session: SessionView, file: string, except?: number): string | null => {
-  if (session.provider === 'claude' && deps.launcher.sessionLive(session.sessionId, except)) return 'one of Pit View\'s runs is using it'
+  if (deps.launcher.sessionLive(session.sessionId, except)) return 'one of Pit View\'s runs is using it'
   return deps.clock.now() - statSync(file).mtimeMs < busyMs ? 'it wrote to its file in the last 2 minutes' : null
 }
 
-// the context for one start. preview only looks: it makes no worktree. asked is the session an answer goes back to, tried before every other
-export const chooseContext = async (deps: ContextDeps, { repo, number, fresh, preview, asked = null }: { repo: string, number: number, fresh: string | null, preview: boolean, asked?: string | null }): Promise<ContextChoice> => {
+// the context for one start. preview only looks: it makes no worktree. asked is the session an answer goes back to, tried before every other. runner is the provider the start is held to, or null for whichever wrote the session that knows the PR
+export const chooseContext = async (deps: ContextDeps, { repo, number, fresh, preview, asked = null, runner = null, command = null }: { repo: string, number: number, fresh: string | null, preview: boolean, asked?: string | null, runner?: RunnerName | null, command?: string | null }): Promise<ContextChoice> => {
   const passed: PassedOver[] = []
   const config = deps.config()
+  const problems = await deps.problems(command, !preview)
   const continued = async (): Promise<ContextChoice | null> => {
     if (fresh !== null) {
       passed.push({ mode: 'resume', sessionKey: null, why: fresh }, { mode: 'fork', sessionKey: null, why: fresh })
@@ -236,8 +245,10 @@ export const chooseContext = async (deps: ContextDeps, { repo, number, fresh, pr
         const skip = (why: string): void => {
           passed.push({ mode, sessionKey: session.key, why })
         }
-        if (session.provider !== 'claude') {
-          skip(`a ${session.provider === 'codex' ? 'Codex' : 'Hermes'} session cannot run fix-pr or update-pr`)
+        const { provider } = session
+        const foreign = providerSkip(provider, runner, problems)
+        if (foreign !== null || provider === 'hermes') {
+          skip(foreign ?? '')
           continue
         }
         const did = session.runId === null ? null : deps.run(session.runId)?.command ?? null
@@ -255,30 +266,38 @@ export const chooseContext = async (deps: ContextDeps, { repo, number, fresh, pr
           skip(`its file was last written more than ${days} ${days === 1 ? 'day' : 'days'} ago`)
           continue
         }
+        const opening = mode === 'fork' && provider === 'codex' ? await readCodexOpening(file) : null
+        if (opening !== null) {
+          skip(opening)
+          continue
+        }
         // before anything is made for it, so a busy session costs no worktree
         const busy = busyNow(deps, session, file)
-        if (busy !== null) return { mode: 'wait', session, why: busy, passed }
+        if (busy !== null) return { mode: 'wait', runner: provider, session, why: busy, passed }
         const place = await placeFor({ git: deps.git, home: deps.home, repo, cloneDir: config.cloneDir }, session, preview)
         if ('none' in place) {
           skip(place.none)
           continue
         }
-        return { mode, session, file, place, passed }
+        return { mode, runner: provider, session, file, place, passed }
       }
     }
     return null
   }
   const found = await continued()
   if (found !== null) return found
+  // an answer that cannot go back to its session stays with the provider that asked
+  const on = providerForNew(runner, providerOfKey(asked) ?? config.agent.runner, problems)
+  if (typeof on !== 'string') return { mode: 'none', runner: null, why: on.problem, passed }
   // a session's own document only: a pack is made again each time, since what it is made from moves on
   const documents = deps.handoffs.list(repo, number).filter((record) => record.kind === 'session')
   if (documents.length === 0) passed.push({ mode: 'handoff', sessionKey: null, why: 'no session has written a handoff for this PR' })
   for (const record of documents) {
     const read = await deps.handoffs.read(record.id).catch((error: unknown) => ({ record, problem: messageOf(error) }))
-    if (read !== null && 'text' in read) return { mode: 'handoff', handoff: record, text: read.text, passed }
+    if (read !== null && 'text' in read) return { mode: 'handoff', runner: on, handoff: record, text: read.text, passed }
     passed.push({ mode: 'handoff', sessionKey: record.sessionKey, why: `handoff ${record.id} cannot be read: ${read === null ? 'it is gone' : read.problem}` })
   }
-  return { mode: 'fresh', passed }
+  return { mode: 'fresh', runner: on, passed }
 }
 
 // ---- in words
@@ -302,17 +321,19 @@ export const sessionWords = (session: SessionView, run: Pick<Run, 'command'> | n
 
 export const contextWords = (choice: ContextChoice, tense: 'will' | 'did', deps: Pick<ContextDeps, 'run' | 'timeZone' | 'home'>, extra: { packProblem?: string | null } = {}): string => {
   const will = tense === 'will'
+  if (choice.mode === 'none') return `Cannot start now: ${choice.why}.`
+  const on = providerLabels[choice.runner]
   if (choice.mode === 'handoff') {
-    return `${will ? 'Starts' : 'Started'} in a new session with the handoff${choice.handoff.runId === null ? '' : ` run ${choice.handoff.runId} wrote`}${choice.handoff.headSha === null ? '' : ` at ${shortSha(choice.handoff.headSha)}`}.`
+    return `${will ? 'Starts' : 'Started'} in a new session on ${on} with the handoff${choice.handoff.runId === null ? '' : ` run ${choice.handoff.runId} wrote`}${choice.handoff.headSha === null ? '' : ` at ${shortSha(choice.handoff.headSha)}`}.`
   }
   if (choice.mode === 'fresh') {
-    if (extra.packProblem != null) return `Started in a new session with no prior context: a pack could not be assembled (${extra.packProblem}).`
-    return `${will ? 'Starts' : 'Started'} in a new session with no prior context, only a pack Pit View ${will ? 'assembles' : 'assembled'} from the PR, its task, and its stored reports.`
+    if (extra.packProblem != null) return `Started in a new session on ${on} with no prior context: a pack could not be assembled (${extra.packProblem}).`
+    return `${will ? 'Starts' : 'Started'} in a new session on ${on} with no prior context, only a pack Pit View ${will ? 'assembles' : 'assembled'} from the PR, its task, and its stored reports.`
   }
   const named = sessionWords(choice.session, choice.session.runId === null ? null : deps.run(choice.session.runId), deps.timeZone)
   if (choice.mode === 'wait') return `${will ? 'Waits' : 'Waited'} for ${named}: ${choice.why}. It starts once that session is quiet.`
   const place = choice.place.why === null ? '' : ` It ${will ? 'starts' : 'started'} in ${tildePath(choice.place.cwd, deps.home)}: ${choice.place.why}.`
-  return `${will ? 'Resumes' : 'Resumed'} ${named}${choice.mode === 'fork' ? ', as a fork' : ''}.${place}`
+  return `${will ? 'Resumes' : 'Resumed'} ${named}${choice.mode === 'fork' ? ', as a fork,' : ''} on ${on}.${place}`
 }
 
 // what a continued session is told before its command
@@ -337,8 +358,11 @@ export const answerWords = ({ question, reply }: DeliveredAnswer): string => [
   'Take the answer as the owner\'s decision on that question and carry it out. Every other rule of the command still holds.',
 ].join('\n\n')
 
-const withAnswer = (words: ((runDir: string) => string) | null, answer: DeliveredAnswer | undefined): ((runDir: string) => string) | null =>
-  answer === undefined ? words : (runDir) => [...(words === null ? [] : [words(runDir)]), answerWords(answer)].join('\n\n')
+// what the start's own request adds to the words of its context: the run whose work it takes over, and the owner's answer
+const withMore = (words: ((runDir: string) => string) | null, { retry, request: { answer } }: { retry?: RetriedRun, request: { answer?: DeliveredAnswer } }): ((runDir: string) => string) | null => {
+  const more = [...(retry === undefined ? [] : [retry.told]), ...(answer === undefined ? [] : [answerWords(answer)])]
+  return more.length === 0 ? words : (runDir) => [...(words === null ? [] : [words(runDir)]), ...more].join('\n\n')
+}
 
 // ---- deliver
 
@@ -357,20 +381,25 @@ export const startWithoutStore = async (launcher: Pick<Launcher, 'start'>, reque
 }
 
 export type ContextPreview = {
-  mode: ContextMode | 'wait'
+  mode: ContextMode | 'wait' | 'none'
   text: string
   sessionKey: string | null
   // where it would start, and why that is not the session's own directory
   cwd: string | null
   cwdWhy: string | null
   passed: PassedOver[]
+  // the provider it would run on, or null when none can run now
+  runner: RunnerName | null
 }
+
+// what a start would do now: chosen by the context rule, and with the owner's Start in a fresh session
+export type ContextPreviews = { choice: ContextPreview, fresh: ContextPreview }
 
 export type Deliverer = {
   // starts the request in the best context there is, or leaves it waiting for a busy session; throws LaunchError as the launcher's start does
   deliver: (input: DeliverRequest) => Promise<Delivered>
-  // what a start would do now, changing nothing: with the owner's Start in a fresh session, and without it
-  preview: (repo: string, number: number) => Promise<{ choice: ContextPreview, fresh: ContextPreview }>
+  // what a start would do now, changing nothing: left to the context rule, and held to each provider
+  preview: (repo: string, number: number) => Promise<ContextPreviews & { on: Record<RunnerName, ContextPreviews> }>
   waiting: (repo: string, number: number) => WaitingView | null
   // ends a PR's wait, starting nothing; false when nothing waits
   cancel: (repo: string, number: number) => boolean
@@ -426,17 +455,21 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
   type Attempt = { row: Delivery | null, changed: string | null, waited: boolean }
 
   // the launch of a choice: the command line's session, words, and file, and the last looks before the spawn
-  const launchOf = async (attempt: Attempt, row: Delivery, choice: Exclude<ContextChoice, { mode: 'wait' }>, passed: readonly PassedOver[], actor: string, answer: DeliveredAnswer | undefined): Promise<ContextLaunch> => {
+  const launchOf = async (attempt: Attempt, row: Delivery, choice: Exclude<ContextChoice, { mode: 'wait' | 'none' }>, passed: readonly PassedOver[], input: DeliverRequest): Promise<ContextLaunch> => {
     const { repo, number } = row
+    const { runner } = choice
+    const said = (words: string): string => input.retry === undefined ? words : `${input.retry.said} ${words}`
     const head = deps.prHead(repo, number)
     const record = (start: { id: number, sessionId: string | null }, words: string, handoffId: number | null, baseCostUsd: number | null): void => {
       const session = choice.mode === 'resume' || choice.mode === 'fork' ? choice.session : null
       store.start(row.id, {
         runId: start.id,
+        runner,
         mode: choice.mode,
         sessionKey: session?.key ?? (choice.mode === 'handoff' ? choice.handoff.sessionKey : null),
         parentKey: choice.mode === 'fork' ? choice.session.key : null,
-        forkKey: choice.mode === 'fork' && start.sessionId !== null ? `claude:${start.sessionId}` : null,
+        // a Codex fork's id is its own to give, once it runs
+        forkKey: choice.mode === 'fork' && start.sessionId !== null ? `${runner}:${start.sessionId}` : null,
         handoffId,
         cwd: 'place' in choice ? tildePath(choice.place.cwd, deps.home) : deps.config().cloneDir ?? null,
         cwdWhy: 'place' in choice ? choice.place.why : null,
@@ -461,18 +494,19 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
       let packProblem: string | null = null
       if (choice.mode === 'fresh') {
         const why = passed.find((entry) => entry.mode !== 'handoff')?.why ?? 'there is no earlier session or handoff'
-        document = await deps.pack(repo, number, why, actor).catch((error: unknown) => {
+        document = await deps.pack(repo, number, why, input.actor).catch((error: unknown) => {
           packProblem = messageOf(error)
           log(`PR #${number}: no pack for its session: ${packProblem}`)
           return null
         })
       }
-      const words = contextWords(choice, 'did', deps, { packProblem })
+      const words = said(contextWords(choice, 'did', deps, { packProblem }))
       return {
+        runner,
         session: null,
-        words: withAnswer(document === null ? null : documentWords(choice.mode === 'handoff' ? 'handoff' : 'pack', number, choice.mode === 'handoff' ? choice.handoff.headSha : null, head), answer),
+        words: withMore(document === null ? null : documentWords(choice.mode === 'handoff' ? 'handoff' : 'pack', number, choice.mode === 'handoff' ? choice.handoff.headSha : null, head), input),
         file: document === null ? null : { name: contextFileName, text: document.text },
-        record: { mode: choice.mode, handoff: document?.id ?? null, passed },
+        record: { mode: choice.mode, handoff: document?.id ?? null, passed, ...(input.retry === undefined ? {} : { retryOf: input.retry.run }) },
         recheck: async () => null,
         gate: (run) => {
           const why = moved()
@@ -484,14 +518,15 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
       }
     }
     const { session, place, file } = choice
-    const words = contextWords(choice, 'did', deps)
+    const words = said(contextWords(choice, 'did', deps))
     // the running total of a run's own session is on record; a session started elsewhere names none, so its fork's cost is not known
     const earlier = choice.mode === 'resume' && session.runId !== null ? deps.run(session.runId) : null
     const earlierBase = earlier === null ? null : store.baseOf(earlier.id)
     const base = earlier === null ? null : earlierBase === null ? runningTotalOf(earlier) : earlier.costUsd === null || earlierBase.usd === null ? null : earlier.costUsd + earlierBase.usd
     return {
+      runner,
       session: { id: session.sessionId, fork: choice.mode === 'fork' },
-      words: withAnswer(() => continuedWords(number, head), answer),
+      words: withMore(() => continuedWords(number, head), input),
       file: null,
       cwd: place.cwd,
       record: { mode: choice.mode, session: session.key, cwd: tildePath(place.cwd, deps.home), cwdWhy: place.why, passed },
@@ -518,10 +553,10 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
       },
       fallback: async (why) => {
         const reason = `the command that ${choice.mode === 'fork' ? 'forks' : 'resumes'} it could not start: ${why}`
-        const next = await chooseContext(deps, { repo, number, fresh: reason, preview: false })
+        const next = await chooseContext(deps, { repo, number, fresh: reason, preview: false, runner, command: input.request.command })
         if (next.mode !== 'handoff' && next.mode !== 'fresh') throw new Error('no fresh context')
         // what was passed over before, this session among it, and then what the fresh choice passed over of handoffs
-        return launchOf(attempt, row, next, [...passed, { mode: choice.mode, sessionKey: session.key, why: reason }, ...next.passed.filter((entry) => entry.mode === 'handoff')], actor, answer)
+        return launchOf(attempt, row, next, [...passed, { mode: choice.mode, sessionKey: session.key, why: reason }, ...next.passed.filter((entry) => entry.mode === 'handoff')], input)
       },
     }
   }
@@ -533,7 +568,7 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
     const attempt: Attempt = { row: existing, changed: null, waited: false }
     for (let tries = 1; ; tries++) {
       attempt.changed = null
-      const why = input.fresh ? 'a fresh session was chosen' : tries === chooseLimit ? `what was chosen kept changing before the start: ${attempt.row?.note ?? ''}` : null
+      const why = input.retry !== undefined ? input.retry.said : input.fresh ? 'a fresh session was chosen' : tries === chooseLimit ? `what was chosen kept changing before the start: ${attempt.row?.note ?? ''}` : null
       let started: Run
       try {
         started = await launcher.start({
@@ -541,13 +576,14 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
           ...(attempt.row === null || releases.get(attempt.row.id)?.token === undefined ? {} : { holdToken: releases.get(attempt.row.id)!.token! }),
           plan: async () => {
             const row = attempt.row ??= store.create(input)
-            const choice = await chooseContext(deps, { repo: request.repo, number, fresh: why, preview: false, asked: answer?.sessionKey ?? null })
+            const choice = await chooseContext(deps, { repo: request.repo, number, fresh: why, preview: false, asked: answer?.sessionKey ?? null, runner: providers.find((name) => name === request.runner) ?? null, command: request.command })
+            if (choice.mode === 'none') throw new LaunchError('runnerUnavailable', `${choice.why}. Nothing was started`)
             if (choice.mode === 'wait') {
               waitOn(row, choice.session, choice.why, choice.passed)
               attempt.waited = true
               throw new WaitError(choice.why)
             }
-            return launchOf(attempt, row, choice, choice.passed, input.actor, answer)
+            return launchOf(attempt, row, choice, choice.passed, input)
           },
         })
       } catch (error) {
@@ -638,10 +674,11 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
     return pass
   }
 
-  const previewOf = async (repo: string, number: number, fresh: string | null): Promise<ContextPreview> => {
-    const choice = await chooseContext(deps, { repo, number, fresh, preview: true })
+  const previewOf = async (repo: string, number: number, fresh: string | null, runner: RunnerName | null): Promise<ContextPreview> => {
+    const choice = await chooseContext(deps, { repo, number, fresh, preview: true, runner })
     return {
       mode: choice.mode,
+      runner: choice.runner,
       text: contextWords(choice, 'will', deps),
       sessionKey: 'session' in choice ? choice.session.key : null,
       cwd: 'place' in choice ? tildePath(choice.place.cwd, deps.home) : null,
@@ -658,7 +695,10 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
         arm()
       }
     },
-    preview: async (repo, number) => ({ choice: await previewOf(repo, number, null), fresh: await previewOf(repo, number, 'a fresh session was chosen') }),
+    preview: async (repo, number) => {
+      const both = async (runner: RunnerName | null): Promise<ContextPreviews> => ({ choice: await previewOf(repo, number, null, runner), fresh: await previewOf(repo, number, 'a fresh session was chosen', runner) })
+      return { ...await both(null), on: { claude: await both('claude'), codex: await both('codex') } }
+    },
     waiting: (repo, number) => {
       const row = store.waitingFor(repo, number)
       return row === null ? null : viewOf(row)

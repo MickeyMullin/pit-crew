@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { openCache } from '../src/cache.ts'
 import type { Run } from '../src/cache.ts'
 import { defaultConfig } from '../src/config.ts'
-import type { Config } from '../src/config.ts'
+import type { Config, RunnerName } from '../src/config.ts'
 import { createDeliverer } from '../src/context.ts'
 import type { ContextDeps, DeliverRequest, Deliverer } from '../src/context.ts'
 import { openDeliveryStore } from '../src/deliverystore.ts'
@@ -17,6 +17,7 @@ import type { Runner } from '../src/github.ts'
 import type { HandoffRecord } from '../src/handoffs.ts'
 import { createLauncher, createReviewLine, updateRequest } from '../src/launcher.ts'
 import type { Launcher } from '../src/launcher.ts'
+import type { ProviderProblems } from '../src/providers.ts'
 import type { SessionView } from '../src/sessions.ts'
 import { openWorkStore } from '../src/workstore.ts'
 import { scenario } from './fixtures/scenario.ts'
@@ -63,7 +64,7 @@ export const contextWorld = async ({ config = {} }: { config?: Partial<Config> }
   const sessions: SessionView[] = []
   const handoffs: { record: HandoffRecord, text: string | null }[] = []
   const packs: string[] = []
-  const world = { head: head101 as string | null, standing: null as string | null, packProblem: null as string | null, refreshes: 0, refreshOk: true }
+  const world = { head: head101 as string | null, standing: null as string | null, packProblem: null as string | null, refreshes: 0, refreshOk: true, problems: {} as ProviderProblems }
   const logs: string[] = []
   let work = openWorkStore({ stateDir })
   const made: { launcher: Launcher, deliverer: Deliverer }[] = []
@@ -78,7 +79,7 @@ export const contextWorld = async ({ config = {} }: { config?: Partial<Config> }
       line: createReviewLine({ config: () => settings.current, timers: time.timers }),
     })
     const deps: ContextDeps = {
-      store, launcher, git: runGit, home, clock: time.clock, timers: time.timers, timeZone: scenario.timeZone, config: () => settings.current,
+      store, launcher, git: runGit, problems: async () => world.problems, home, clock: time.clock, timers: time.timers, timeZone: scenario.timeZone, config: () => settings.current,
       sessions: async () => sessions, run: (id) => cache.getRun(id),
       handoffs: {
         list: () => handoffs.map((entry) => entry.record),
@@ -124,21 +125,32 @@ export const contextWorld = async ({ config = {} }: { config?: Partial<Config> }
     const at = new Date(time.clock.now() - writtenAgo)
     await utimes(claude.file(id), at, at)
   }
+  // the same, written by Codex: its rollout names what opened it
+  const codexSession = async (id: string, patch: Partial<SessionView> = {}, { opening = 'Invented request', source = 'vscode' as unknown, writtenAgo = 60 * minute } = {}): Promise<SessionView> => {
+    const view = await session(id, { key: `codex:${id}`, provider: 'codex', entrypoint: 'Codex Desktop', ...patch }, writtenAgo)
+    await writeFile(claude.file(id), [
+      { type: 'session_meta', payload: { id, source } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: opening }] } },
+    ].map((entry) => `${JSON.stringify(entry)}\n`).join(''))
+    await touch(id, writtenAgo)
+    return view
+  }
   // a finished run of Pit View's with its session
-  const ranSession = async (patch: Partial<SessionView> = {}, { writtenAgo = 60 * minute, command = 'fix-pr', cost = 1.5 }: { writtenAgo?: number, command?: string, cost?: number } = {}): Promise<{ run: Run, view: SessionView }> => {
-    const started = await first.launcher.start({ repo, number: 101, command, args: ['101'], label: 'Fix session', runner: 'claude' })
+  const ranSession = async (patch: Partial<SessionView> = {}, { writtenAgo = 60 * minute, command = 'fix-pr', cost = 1.5, runner = 'claude' }: { writtenAgo?: number, command?: string, cost?: number, runner?: RunnerName } = {}): Promise<{ run: Run, view: SessionView }> => {
+    const started = await first.launcher.start({ repo, number: 101, command, args: ['101'], label: 'Fix session', runner })
     const child = launch.children.at(-1)!
-    await child.stream({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: cost, session_id: started.sessionId, result: 'done' })
+    await child.stream(runner === 'codex' ? { type: 'thread.started', thread_id: `invented-thread-${started.id}` } : { type: 'result', subtype: 'success', is_error: false, total_cost_usd: cost, session_id: started.sessionId, result: 'done' })
     await child.result(fixResult())
     child.exit(0)
     const run = await first.launcher.settled(started.id)
     launch.children.length = 0
-    return { run, view: await session(run.sessionId!, { origin: 'pitview', runId: run.id, entrypoint: 'sdk-cli', prVia: 'run', ...patch }, writtenAgo) }
+    const own: Partial<SessionView> = { origin: 'pitview', runId: run.id, prVia: 'run', ...patch }
+    return { run, view: runner === 'codex' ? await codexSession(run.sessionId!, { entrypoint: 'codex_exec', ...own }, { writtenAgo }) : await session(run.sessionId!, { entrypoint: 'sdk-cli', ...own }, writtenAgo) }
   }
   const handoff = (id: number, text: string | null = `# Invented handoff ${id}\n`, patch: Partial<HandoffRecord> = {}): void => {
     handoffs.unshift({ text, record: { id, repo, prNumber: 101, dispatchId: null, headSha: head101, sessionKey: 'claude:earlier', kind: 'session', path: '~/x.md', sha256: 'x', createdAt: '2026-10-20T00:00:00.000Z', runId: 3, command: 'fix-pr', sourcePath: null, actor: null, ...patch } })
   }
-  const fix = (patch: Partial<DeliverRequest> = {}): DeliverRequest => ({ request: { repo, number: 101, command: 'fix-pr', args: ['101', '--source=local'], label: 'Fix session', runner: 'claude' }, headSha: head101, base: 'main', viewer: scenario.viewer, actor: 'page', fresh: false, ...patch })
+  const fix = (patch: Partial<DeliverRequest> = {}): DeliverRequest => ({ request: { repo, number: 101, command: 'fix-pr', args: ['101', '--source=local'], label: 'Fix session' }, headSha: head101, base: 'main', viewer: scenario.viewer, actor: 'page', fresh: false, ...patch })
   const resolve = (patch: Partial<DeliverRequest> = {}): DeliverRequest => fix({ request: updateRequest(repo, 101, head101, 'resolveConflicts') as DeliverRequest['request'], ...patch })
   // a worktree of the branch, as a session's own directory was
   const worktree = (name: string, branch = branch101): string => {
@@ -148,7 +160,7 @@ export const contextWorld = async ({ config = {} }: { config?: Partial<Config> }
   }
 
   return {
-    ...first, home, clone, trees, stateDir, time, settings, cache, launch, sessions, handoffs, packs, world, logs, gitCalls, before, session, touch, ranSession, handoff, fix, resolve, worktree,
+    ...first, home, clone, trees, stateDir, time, settings, cache, launch, sessions, handoffs, packs, world, logs, gitCalls, before, session, codexSession, touch, ranSession, handoff, fix, resolve, worktree,
     file: claude.file,
     exists: existsSync,
     // the server stopped and started again over the same files

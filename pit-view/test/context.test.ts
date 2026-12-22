@@ -51,7 +51,7 @@ test('a session Pit View started is resumed under its own id: --resume and no --
   assert.match(messageTo(w), new RegExp(`head is now ${head101}`))
   const row = w.store.ofRun(run.id)!
   assert.deepEqual([row.mode, row.sessionKey, row.parentKey, row.cwd, row.cwdWhy, row.passed], ['resume', view.key, null, '~/dev/orbit', null, []])
-  assert.equal(row.words, `Resumed the session of run ${earlier.id} (Fix session), started Oct 14 by Pit View.`)
+  assert.equal(row.words, `Resumed the session of run ${earlier.id} (Fix session), started Oct 14 by Pit View on Claude.`)
 })
 
 test('a session started elsewhere is forked under a new id and recorded with its parent, and the next delivery resumes the fork plainly', async (t) => {
@@ -64,9 +64,9 @@ test('a session started elsewhere is forked under a new id and recorded with its
   assert.match(messageTo(w), new RegExp(`\\n/update-pr 101 --head=${head101} --emit-json=`))
   const row = w.store.ofRun(first.id)!
   assert.deepEqual([row.mode, row.sessionKey, row.parentKey, row.forkKey], ['fork', parent.key, parent.key, `claude:${first.sessionId}`])
-  assert.equal(row.words, 'Resumed the session that opened this PR, started Oct 14 in the desktop app, as a fork.')
+  assert.equal(row.words, 'Resumed the session that opened this PR, started Oct 14 in the desktop app, as a fork, on Claude.')
   assert.deepEqual(row.passed.map((entry) => [entry.mode, entry.why]), [['resume', 'no session Pit View started is linked to this PR']])
-  assert.deepEqual([...w.store.parents()], [[`claude:${first.sessionId}`, parent.key]])
+  assert.deepEqual([...w.store.parents(() => null)], [[`claude:${first.sessionId}`, parent.key]])
 
   child.exit(0)
   await w.launcher.settled(first.id)
@@ -93,7 +93,7 @@ test('with no session, a new one is given the PR\'s newest session handoff: the 
   assert.equal(await readFile(join(child.runDir, 'context.md'), 'utf8'), '# Invented handoff 5\n')
   const row = w.store.ofRun(run.id)!
   assert.deepEqual([row.mode, row.handoffId, row.sessionKey], ['handoff', 5, 'claude:earlier'])
-  assert.equal(row.words, 'Started in a new session with the handoff run 3 wrote at e37eacd.')
+  assert.equal(row.words, 'Started in a new session on Claude with the handoff run 3 wrote at e37eacd.')
   assert.deepEqual(row.passed.map((entry) => entry.mode), ['resume', 'fork'])
 })
 
@@ -106,7 +106,7 @@ test('with no session and no handoff, a new one is given a generated pack and sa
   assert.match(words, /what Pit View assembled about PR #101/)
   const row = w.store.ofRun(run.id)!
   assert.deepEqual([row.mode, row.handoffId], ['fresh', 91])
-  assert.match(row.words!, /^Started in a new session with no prior context, only a pack/)
+  assert.match(row.words!, /^Started in a new session on Claude with no prior context, only a pack/)
   assert.deepEqual(row.passed.map((entry) => entry.mode), ['resume', 'fork', 'handoff'])
   onlyChild(w).exit(0)
   await w.launcher.settled(run.id)
@@ -129,11 +129,10 @@ test('Start in a fresh session resumes and forks nothing, and is still given the
   assert.deepEqual(row.passed, [{ mode: 'resume', sessionKey: null, why: 'a fresh session was chosen' }, { mode: 'fork', sessionKey: null, why: 'a fresh session was chosen' }])
 })
 
-test('a session too old, of another provider, of a review, or with no file left is passed over with the reason, and the age is the setting\'s', async (t) => {
+test('a session too old, of Hermes, of a review, or with no file left is passed over with the reason, and the age is the setting\'s', async (t) => {
   const w = await world(t, { config: { context: { maxSessionAgeDays: 3 } } })
   await w.ranSession({}, { command: 'review-pr' })
   await w.session('old', {}, 3 * day + minute)
-  await w.session('codex', { provider: 'codex', key: 'codex:codex' })
   await w.session('hermes', { provider: 'hermes', key: 'hermes:hermes' })
   await w.session('gone', { file: { path: '~/.claude/projects/invented/none.jsonl', size: 1 } })
   const run = runOf(await w.deliverer.deliver(w.fix()))
@@ -142,8 +141,7 @@ test('a session too old, of another provider, of a review, or with no file left 
   const whys = new Map(row.passed.map((entry) => [entry.sessionKey, `${entry.mode}: ${entry.why}`]))
   assert.match([...whys.values()][0]!, /^resume: it is the session of a review-pr run/)
   assert.equal(whys.get('claude:old'), 'fork: its file was last written more than 3 days ago')
-  assert.equal(whys.get('codex:codex'), 'fork: a Codex session cannot run fix-pr or update-pr')
-  assert.equal(whys.get('hermes:hermes'), 'fork: a Hermes session cannot run fix-pr or update-pr')
+  assert.equal(whys.get('hermes:hermes'), 'fork: a Hermes session cannot run fix-pr, fix-ci, or update-pr')
   assert.equal(whys.get('claude:gone'), 'fork: its session file is gone')
 })
 

@@ -2,6 +2,7 @@
 // what the drawer shows of the context rule (section 14 of DESIGN.md, The context rule): the Session line and the Start in a fresh session box of a Fix session's, Update branch's, and Resolve conflicts' confirmations, what each sends, the notice of a delivery that waits with its Stop waiting, and what each run started in. Invented data only
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import type { ContextPreview, ContextPreviews } from '../src/context.ts'
 import type { ContextAnswer } from '../src/contextroutes.ts'
 import { defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
@@ -16,6 +17,7 @@ import { startRequest } from '../public/agent.ts'
 import type { AgentCell } from '../public/agent.ts'
 import { contextLine, waitNotice } from '../public/contextview.ts'
 import { createDrawer } from '../public/drawer.ts'
+import { noteText } from '../public/drawerview.ts'
 import { installFakeBrowser, press, tick } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
 import { scenario } from './fixtures/scenario.ts'
@@ -24,13 +26,18 @@ import { openPage1, openPage2 } from './helpers.ts'
 const config: Config = { ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit' }
 const nodes: readonly RawOpenPr[] = [...(await openPage1()).data.repository!.pullRequests.nodes, ...(await openPage2()).data.repository!.pullRequests.nodes]
 const pr101 = nodes.find((node) => node.number === 101)!
-const forkText = 'Resumes the session that opened this PR, started Dec 14 in the desktop app, as a fork.'
-const packText = 'Starts in a new session with no prior context, only a pack Pit View assembles from the PR, its task, and its stored reports.'
+const forkText = 'Resumes the session that opened this PR, started Dec 14 in the desktop app, as a fork, on Claude.'
+const packText = 'Starts in a new session on Claude with no prior context, only a pack Pit View assembles from the PR, its task, and its stored reports.'
+
+const shown: ContextPreviews = {
+  choice: { runner: 'claude', mode: 'fork', text: forkText, sessionKey: 'claude:a', cwd: '~/dev/orbit', cwdWhy: null, passed: [{ mode: 'resume', sessionKey: null, why: 'no session Pit View started is linked to this PR' }, { mode: 'fork', sessionKey: 'claude:b', why: 'its session file is gone' }] },
+  fresh: { runner: 'claude', mode: 'fresh', text: packText, sessionKey: null, cwd: null, cwdWhy: null, passed: [] },
+}
+const handoffText = 'Starts in a new session on Codex with the handoff run 3 wrote at e37eacd.'
+const onCodex: ContextPreview = { runner: 'codex', mode: 'handoff', text: handoffText, sessionKey: null, cwd: null, cwdWhy: null, passed: [{ mode: 'fork', sessionKey: 'claude:a', why: 'it is a Claude session and this start runs on Codex' }] }
 
 const answerWith = (patch: Partial<ContextAnswer> = {}): ContextAnswer => ({
-  number: 101,
-  choice: { mode: 'fork', text: forkText, sessionKey: 'claude:a', cwd: '~/dev/orbit', cwdWhy: null, passed: [{ mode: 'resume', sessionKey: null, why: 'no session Pit View started is linked to this PR' }, { mode: 'fork', sessionKey: 'claude:b', why: 'its session file is gone' }] },
-  fresh: { mode: 'fresh', text: packText, sessionKey: null, cwd: null, cwdWhy: null, passed: [] },
+  number: 101, ...shown, on: { claude: shown, codex: { choice: onCodex, fresh: onCodex } },
   waiting: null, ended: null, starts: [], ...patch,
 })
 const waiting = { id: 3, label: 'Update branch', since: '2026-12-20T10:00:00.000Z', sessionKey: 'claude:a', text: 'Update branch waits for claude:a: it wrote to its file in the last 2 minutes. It starts once that session is quiet.' }
@@ -139,8 +146,8 @@ test('a delivery that waits is shown with Stop waiting, which ends it, and one t
 
 test('a run\'s card and its line say what the run really started in', () => {
   const run = fixRun()
-  const text = 'Resumed the session that opened this PR, started Dec 14 in the desktop app, as a fork.'
-  const starts: ContextAnswer['starts'] = [{ runId: run.id, mode: 'fork', text, sessionKey: 'claude:a', parentKey: 'claude:a', cwd: '~/dev/orbit', cwdWhy: null, passed: [] }]
+  const text = 'Resumed the session that opened this PR, started Dec 14 in the desktop app, as a fork, on Claude.'
+  const starts: ContextAnswer['starts'] = [{ runner: 'claude', retryOf: null, runId: run.id, mode: 'fork', text, sessionKey: 'claude:a', parentKey: 'claude:a', cwd: '~/dev/orbit', cwdWhy: null, passed: [] }]
   return withDrawer({ current: answerWith({ starts }) }, { status: 200, body: {} }, async ({ root }) => {
     assert.ok((root.textContent ?? '').includes(text))
   }, [run])
@@ -155,4 +162,61 @@ test('the pure words: the requests, a wait\'s answer, and a state not read yet',
   assert.equal(actionDoneText(101, ask, [], { text: waiting.text, waits: true }), `#101: ${waiting.text}`)
   assert.equal(contextLine({ state: 'loading' }, false).text, 'Reading which session it would start in…')
   assert.equal(waitNotice({ state: 'ready', answer: answerWith() }), null)
+})
+
+test('the Runner choice holds a Fix session to a provider: the command, the model, and the Session line follow it, and the request names it', () => withDrawer({ current: answerWith() }, { status: 200, body: { id: 9 } }, async ({ root, sent, key, text }) => {
+  press(key('start:fix')!)
+  await settle()
+  const picks = () => root.querySelectorAll('input[name="drawer-provider"]') as unknown as FakeElement[]
+  assert.deepEqual(picks().map((input) => [input.getAttribute('value'), input.checked]), [['', true], ['claude', false], ['codex', false]])
+  assert.match(text('command'), /^\/fix-pr 101/)
+  tick(picks()[2]!)
+  assert.match(text('command'), /^\$fix-pr 101/)
+  assert.equal(text('context'), handoffText)
+  assert.equal(text('context-passed'), 'Not forked: claude:a, since it is a Claude session and this start runs on Codex.')
+  press(key('confirm-go')!)
+  await settle()
+  assert.deepEqual([sent[0]!.body!.kind, sent[0]!.body!.runner], ['fix', 'codex'])
+}))
+
+test('left to the context rule, the confirmation shows the provider the preview names, and the request names none', () => withDrawer({ current: answerWith({ choice: onCodex }) }, { status: 200, body: { id: 9 } }, async ({ sent, key, text }) => {
+  press(key('action:update')!)
+  await settle()
+  assert.equal(text('action-model'), config.agent.codexModel ?? text('action-model'))
+  assert.notEqual(text('action-model'), config.agent.claudeModel)
+  assert.equal(text('context'), handoffText)
+  press(key('confirm-go')!)
+  await settle()
+  assert.equal('runner' in sent[0]!.body!, false)
+}))
+
+test('Update branch held to a provider sends it, and a preview in which no provider can run refuses the start', async () => {
+  await withDrawer({ current: answerWith() }, { status: 200, body: { id: 9 } }, async ({ root, sent, key }) => {
+    press(key('action:update')!)
+    await settle()
+    tick((root.querySelectorAll('input[name="drawer-provider"]') as unknown as FakeElement[])[2]!)
+    press(key('confirm-go')!)
+    await settle()
+    assert.deepEqual([sent[0]!.body!.action, sent[0]!.body!.runner], ['update', 'codex'])
+  })
+  const none: ContextPreview = { ...onCodex, runner: null, mode: 'none', text: 'Cannot start now: Claude is out; Codex is out.' }
+  await withDrawer({ current: answerWith({ choice: none, fresh: none }) }, { status: 200, body: { id: 9 } }, async ({ sent, key, text }) => {
+    press(key('start:fix')!)
+    await settle()
+    assert.equal(text('context'), none.text)
+    assert.equal(text('refusal'), none.text)
+    assert.equal(key('confirm-go')!.disabled, true)
+    press(key('confirm-go')!)
+    await settle()
+    assert.deepEqual(sent, [])
+    press(key('confirm-cancel')!)
+    press(key('action:update')!)
+    await settle()
+    assert.equal(key('confirm-go')!.disabled, true)
+  })
+})
+
+test('a run its provider stopped says so in the drawer\'s words, with what became of its work', () => {
+  assert.equal(noteText('providerLimit: You\'ve hit your weekly limit; run 8 took its work over on Codex'), 'The provider stopped the run at a usage limit: You\'ve hit your weekly limit; run 8 took its work over on Codex')
+  assert.match(noteText('modelUnavailable: Invented')!, /model is not available: Invented/)
 })

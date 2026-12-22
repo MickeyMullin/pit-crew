@@ -135,8 +135,8 @@ const cases: Case[] = [
   { name: 'a self-review in tandem', number: 104, kind: 'tandem', go: 'Start', after: ['confirm-primary-runner', 'confirm-primary-model', 'confirm-secondary-runner', 'confirm-secondary-model', 'confirm-extra-on'] },
   { name: 'a stack review', number: 111, kind: 'stack', stack: { position: 2, size: 3 }, go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
   { name: 'a relevancy check', number: 104, kind: 'relevancy', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex'] },
-  { name: 'a Fix session', number: 101, kind: 'fix', go: 'Start fix session', after: ['confirm-context-fresh'], busy: 'Starting fix session…' },
-  { name: 'a Fix CI start', number: 101, kind: 'fixCi', go: 'Start Fix CI', after: [], busy: 'Starting Fix CI…', failing: true },
+  { name: 'a Fix session', number: 101, kind: 'fix', go: 'Start fix session', after: ['confirm-provider:', 'confirm-provider:claude', 'confirm-provider:codex', 'confirm-context-fresh'], busy: 'Starting fix session…' },
+  { name: 'a Fix CI start', number: 101, kind: 'fixCi', go: 'Start Fix CI', after: ['confirm-runner:claude', 'confirm-runner:codex'], busy: 'Starting Fix CI…', failing: true },
 ]
 
 // the PR with its Unit tests check failed on its head, as the CI failing chip reads it

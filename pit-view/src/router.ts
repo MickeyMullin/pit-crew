@@ -5,6 +5,7 @@ import { extraInstructionsProblem, normalizeExtraInstructions, routedKinds } fro
 import type { Config, Clock, RoutedKind, RouterPolicy } from './config.ts'
 import { workCommands } from './context.ts'
 import type { Delivered } from './context.ts'
+import { sessionKeyOf } from './providers.ts'
 import type { DeliveredAnswer, Delivery, NewDelivery } from './deliverystore.ts'
 import { isApprovedForMerge, isPrimaryBase } from './derive.ts'
 import type { RawOpenPr } from './github.ts'
@@ -49,6 +50,8 @@ export type RouterDeps = {
   prs: () => { defaultBranch: string | null, open: readonly RouterPr[] } | null
   runsFor: (repo: string, number: number) => readonly Run[]
   run: (id: number) => Run | null
+  // what became of a run its provider stopped (src/providerretry.ts): not decided yet, the delivery that took its work to the other provider, or null when it stays failed
+  retried: (run: Run) => 'deciding' | Delivery | null
   // the PR's latest stored self-review
   report: (repo: string, number: number) => SelfReport | null
   // whether anything runs, starts, or waits on the PR
@@ -139,8 +142,8 @@ const reconsidered: readonly (AttentionReason | null)[] = ['ask', 'cap', 'off', 
 
 const fixArgs = (kind: RoutedKind, repo: string, number: number, head: string): StartRequest & { number: number } => {
   if (kind === 'conflict') return { ...updateRequest(repo, number, head, 'resolveConflicts'), number }
-  if (kind === 'ci') return { repo, number, command: 'fix-ci', args: [String(number)], label: 'Fix CI', runner: 'claude' }
-  return { repo, number, command: 'fix-pr', args: [String(number), `--source=${kind === 'selfReview' ? 'local' : 'remote'}`], label: 'Fix session', runner: 'claude' }
+  if (kind === 'ci') return { repo, number, command: 'fix-ci', args: [String(number)], label: 'Fix CI' }
+  return { repo, number, command: 'fix-pr', args: [String(number), `--source=${kind === 'selfReview' ? 'local' : 'remote'}`], label: 'Fix session' }
 }
 
 // a done run that pushed nothing because it could not is a fix that failed
@@ -212,7 +215,7 @@ export const createRouter = (deps: RouterDeps): Router => {
     const mode = delivery?.mode ?? (sessionStart?.mode === 'resumed' ? 'resume' : 'fresh')
     const words = delivery?.words ?? (sessionStart == null ? null : sessionStart.mode === 'resumed' ? `Resumed the session of run ${sessionStart.fromRun}.` : `Started in a new session: ${sessionStart.reason}.`)
     if (automatic) store.setRounds(record.repo, record.number, { rounds: record.round! })
-    const next = change(record, { runId: run.id, mode, sessionKey: run.sessionId === null ? delivery?.sessionKey ?? null : `claude:${run.sessionId}`, note: words })
+    const next = change(record, { runId: run.id, mode, sessionKey: sessionKeyOf(run) ?? delivery?.sessionKey ?? null, note: words })
     say(next, { decision: automatic ? 'routed' : 'started', reason: null, mode, runId: run.id, round: next.round, note: words })
     follow(next, run)
     return next
@@ -243,6 +246,10 @@ export const createRouter = (deps: RouterDeps): Router => {
       follow(record, run)
       return record
     }
+    const retry = run === null ? null : deps.retried(run)
+    if (retry === 'deciding') return record
+    // its provider stopped it and the other took the work over, in the same round: that run is this record's from here, and the one that stopped is no failure of the fix
+    if (retry !== null) return settle(change(record, { deliveryId: retry.id, runId: null, stopWhy: null }))
     const ending: Ending = run === null ? { end: 'failed', note: 'its run is no longer on record' } : endingOf(run)
     const base = { mode: record.mode, runId: record.runId, round: record.round }
     if (ending.end === 'asked') {
@@ -320,7 +327,7 @@ export const createRouter = (deps: RouterDeps): Router => {
     }
     for (const asker of askers) {
       if (records.some((record) => record.askedRunId === asker.id)) continue
-      const record = store.add({ repo, number: pr.number, kind: 'question', head: pr.headRefOid.toLowerCase(), sourceRef: `run-${asker.id}`, seen: `run ${asker.id} (${asker.label}) stopped to ask`, state: 'needsYou', reason: 'question', question: questionOf(asker), askedRunId: asker.id, runId: asker.id, sessionKey: asker.sessionId === null ? null : `claude:${asker.sessionId}` })
+      const record = store.add({ repo, number: pr.number, kind: 'question', head: pr.headRefOid.toLowerCase(), sourceRef: `run-${asker.id}`, seen: `run ${asker.id} (${asker.label}) stopped to ask`, state: 'needsYou', reason: 'question', question: questionOf(asker), askedRunId: asker.id, runId: asker.id, sessionKey: sessionKeyOf(asker) })
       say(record, { decision: 'needsYou', reason: 'question', runId: asker.id, note: record.question })
     }
   }
@@ -554,11 +561,11 @@ export const createRouter = (deps: RouterDeps): Router => {
     const { record, entry: { pr } } = standing(id)
     const asked = record.askedRunId === null ? null : deps.run(record.askedRunId)
     if (record.state !== 'needsYou' || record.reason !== 'question' || asked === null) throw new RouterError(409, 'no question waits for an answer there')
-    const answer: DeliveredAnswer = { question: record.question ?? '', reply: words, sessionKey: asked.sessionId === null ? null : `claude:${asked.sessionId}` }
+    const answer: DeliveredAnswer = { question: record.question ?? '', reply: words, sessionKey: sessionKeyOf(asked) }
     const { extraInstructions } = asked
     const request: NewDelivery['request'] | (() => Promise<Run>) = !worksOnPr(asked) ? () => deps.answer(asked, answer, pr.headRefOid) : {
       // the command that asked, once more, on the PR as it is now
-      repo: record.repo, number: pr.number, command: asked.command, label: asked.label, runner: 'claude',
+      repo: record.repo, number: pr.number, command: asked.command, label: asked.label,
       args: asked.args.map((arg) => asked.command === 'update-pr' && arg.startsWith('--head=') ? `--head=${pr.headRefOid}` : arg),
       ...(extraInstructions === null ? {} : { extraInstructions }),
       answer,
