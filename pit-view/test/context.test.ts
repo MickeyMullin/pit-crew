@@ -359,6 +359,32 @@ test('a head that moved during a wait ends it with the reason and starts nothing
   assert.equal(w.store.list(repo, 101)[0]!.note, 'you stopped the wait')
 })
 
+for (const busyAgain of [false, true]) {
+  test(`Stop waiting while the delivery is being tried again starts nothing and frees the PR${busyAgain ? ', though its session is busy again by then' : ''}`, async (t) => {
+    const w = await world(t)
+    await w.session('desktop-1', {}, minute)
+    waitOf(await w.deliverer.deliver(w.fix()))
+    await w.touch('desktop-1', 10 * minute)
+    const stopped: boolean[] = []
+    w.before.current = async (args) => {
+      if (stopped.length > 0 || !args.includes('rev-parse')) return
+      stopped.push(w.deliverer.cancel(repo, 101))
+      if (busyAgain) await w.touch('desktop-1', 0)
+    }
+    await w.deliverer.retry()
+    assert.deepEqual(stopped, [true])
+    assert.equal(w.launch.children.length, 0)
+    const row = w.store.list(repo, 101)[0]!
+    assert.deepEqual([row.state, row.note], ['ended', 'you stopped the wait'])
+    assert.equal(w.deliverer.waiting(repo, 101), null)
+    assert.equal(w.launcher.busy({ repo, number: 101 }), false)
+    w.before.current = null
+    await w.touch('desktop-1', 10 * minute)
+    await w.deliverer.retry()
+    assert.equal(w.launch.children.length, 0)
+  })
+}
+
 test('a wait goes on while GitHub cannot be read, and ends when the repository or the viewer changed', async (t) => {
   const w = await world(t)
   await w.session('desktop-1', {}, minute)

@@ -11,14 +11,14 @@ import type { RunView } from '../src/launcher.ts'
 import { claudeProjectName } from '../src/sessionfiles.ts'
 import { ask, startPlain } from './api-world.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, ok, singlePr, tempDir, waitFor } from './helpers.ts'
+import { fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, ok, openPage1, singlePr, tempDir, waitFor } from './helpers.ts'
 
 const { repo, viewer } = scenario
 const head101 = 'e37eacd2ed3b5053796e287306e816198192777d'
 const minute = 60_000
 const sessionId = 'c0000000-0000-4000-8000-000000000101'
 
-const start = async (t: TestContext, { files = {}, broken = false }: { files?: Record<string, string>, broken?: boolean } = {}) => {
+const start = async (t: TestContext, { files = {}, broken = false, conflicting = false }: { files?: Record<string, string>, broken?: boolean, conflicting?: boolean } = {}) => {
   const launch = fakeLaunch()
   let ids = 0
   launch.deps.newSessionId = () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`
@@ -28,7 +28,12 @@ const start = async (t: TestContext, { files = {}, broken = false }: { files?: R
   const moved = { head: null as string | null }
   const runner = fakeRunner(async (args) => {
     if (moved.head !== null && (field(args, 'query') ?? '').includes('query SinglePullRequest')) return ok(JSON.stringify(await singlePr(101, { patch: { headRefOid: moved.head } })))
-    return base.runner(args)
+    const answer = await base.runner(args)
+    // PR 101 as GitHub lists it while it conflicts
+    if (!conflicting || !(field(args, 'query') ?? '').includes('query OpenPullRequests')) return answer
+    const page = JSON.parse(answer.stdout) as Awaited<ReturnType<typeof openPage1>>
+    for (const pr of page.data.repository!.pullRequests.nodes) if (pr.number === 101) pr.mergeable = 'CONFLICTING'
+    return ok(JSON.stringify(page))
   })
   // a state folder whose work.sqlite is not a database, so the work store cannot be opened
   const spare = await tempDir()
@@ -103,6 +108,19 @@ test('Update branch in a fresh session forks nothing; the action answers with wh
   assert.equal(status, 200, JSON.stringify(body))
   assert.equal((body.context as { mode: string }).mode, 'fresh')
   assert.ok(!r.launch.children[0]!.request.args.includes('--resume'))
+})
+
+test('Resolve conflicts goes to the session that knows the PR, and to a new one when a fresh session is chosen', async (t) => {
+  for (const fresh of [false, true]) {
+    const r = await start(t, { conflicting: true })
+    await r.session(10 * minute)
+    const { status, body } = await r.send('POST', '/api/prs/101/actions', update({ action: 'resolveConflicts', ...(fresh ? { freshSession: true } : {}) }))
+    assert.equal(status, 200, JSON.stringify(body))
+    assert.equal((body.run as RunView).label, 'Resolve conflicts')
+    assert.equal((body.context as { mode: string }).mode, fresh ? 'fresh' : 'fork')
+    assert.equal(r.launch.children[0]!.request.args.includes('--fork-session'), !fresh)
+    assert.deepEqual((await r.context()).starts.map((entry) => entry.mode), [fresh ? 'fresh' : 'fork'])
+  }
 })
 
 test('POST /api/deliver to a busy session answers 202 and waits, holding the PR; then it starts once, with the head it was asked for', async (t) => {
@@ -194,3 +212,13 @@ test('with a work store that cannot be opened, the three buttons start as before
   assert.ok(!args.includes('--resume') && !args.includes('--append-system-prompt'))
   assert.equal((body as unknown as RunView).sessionStart?.mode, 'fresh')
 })
+
+for (const action of ['update', 'resolveConflicts']) {
+  test(`with a work store that cannot be opened, ${action} starts once and says it had no prior context`, async (t) => {
+    const r = await start(t, { broken: true, conflicting: true })
+    const { status, body } = await r.send('POST', '/api/prs/101/actions', update({ action }))
+    assert.equal(status, 200, JSON.stringify(body))
+    assert.deepEqual(body.context, { mode: 'fresh', text: 'Started in a new session with no prior context: the work store is not open.' })
+    assert.equal(r.launch.children.length, 1)
+  })
+}

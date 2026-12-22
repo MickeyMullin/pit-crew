@@ -136,7 +136,7 @@ export const openDeliveryStore = ({ db, clock }: { db: DatabaseSync, clock: Cloc
     get,
     wait: (id, { sessionKey, why, passed }) => {
       const at = iso()
-      db.prepare('UPDATE deliveries SET state = \'waiting\', waited_at = COALESCE(waited_at, ?), session_key = ?, note = ?, passed = ?, updated_at = ? WHERE id = ?').run(at, sessionKey, why, JSON.stringify(passed), at, id)
+      db.prepare('UPDATE deliveries SET state = \'waiting\', waited_at = COALESCE(waited_at, ?), session_key = ?, note = ?, passed = ?, updated_at = ? WHERE id = ? AND state <> \'ended\'').run(at, sessionKey, why, JSON.stringify(passed), at, id)
     },
     retry: (id) => {
       db.prepare('UPDATE deliveries SET state = \'starting\', updated_at = ? WHERE id = ? AND state = \'waiting\'').run(iso(), id)

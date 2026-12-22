@@ -404,6 +404,8 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
   }
 
   const waitOn = (row: Delivery, session: SessionView, why: string, passed: readonly PassedOver[]): void => {
+    // a wait the owner stopped while it was being tried again stays ended, and holds nothing
+    if (store.get(row.id)?.state === 'ended') return
     store.wait(row.id, { sessionKey: session.key, why, passed })
     holdFor(row)
     log(`PR #${row.number}: ${row.label} waits for ${session.key}: ${why}`)
@@ -435,6 +437,7 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
     // a delivery that waited is held to the PR it was asked for, at the spawn too
     const moved = (): string | null => {
       const now = store.get(row.id)
+      if (now?.state === 'ended') return now.note ?? 'its wait was ended'
       return now === null || now.waitedAt === null ? null : deps.standing(now)
     }
     const changed = (why: string): string => {
@@ -547,6 +550,10 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
       const row = attempt.row!
       if (attempt.waited) return { waiting: viewOf(store.get(row.id)!) }
       const now = store.get(row.id)!
+      if (now.state === 'ended') {
+        letGo(row.id)
+        return { run: started, context: null }
+      }
       if (now.state !== 'started') {
         const standing = now.waitedAt === null ? null : deps.standing(now)
         if (attempt.changed !== null && started.status === 'skipped' && standing === null && tries < chooseLimit) {
@@ -576,6 +583,7 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
   }
 
   const finish = (row: Delivery, why: string): void => {
+    if (store.get(row.id)?.state === 'ended') return letGo(row.id)
     store.end(row.id, why)
     letGo(row.id)
     log(`PR #${row.number}: ${row.label} stopped waiting: ${why}`)
@@ -644,8 +652,9 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
       return row === null ? null : viewOf(row)
     },
     cancel: (repo, number) => {
-      const row = store.waitingFor(repo, number)
-      if (row === null) return false
+      // one being tried again has no process yet, and its last look before the spawn sees that it ended
+      const row = store.pending().find((entry) => entry.repo === repo && entry.number === number && entry.waitedAt !== null)
+      if (row === undefined) return false
       finish(row, 'you stopped the wait')
       return true
     },
@@ -669,4 +678,3 @@ export const createDeliverer = (deps: ContextDeps): Deliverer => {
     },
   }
 }
-
