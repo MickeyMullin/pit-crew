@@ -24,6 +24,8 @@ const world = async (run: (w: {
   drop: (id: string, rows: string[]) => Promise<void>
   // a sheet sent through the port, with something done after its request is made and before it is answered
   during: (id: string, rows: string[], meanwhile: () => Promise<void>) => Promise<string>
+  // the script's clock stops, so every run from here on reads in one millisecond
+  stopClock: () => void
   // a batch put in the inbox folder, or in a folder under it, by name, as written at a time
   put: (name: string, batch: unknown, at: number) => Promise<void>
   // the batches in the inbox folder, or in a folder under it
@@ -36,6 +38,7 @@ const world = async (run: (w: {
   // the real clock, since which copy of a sheet is newer is told by file times and the script's own
   const { server, home, cleanup } = await startPlain({ files: { 'tokens.json': tokensFile }, extra: { clock: { now: () => Date.now() } } })
   const configFile = join(home, '.config', 'pit-view', 'config.json')
+  let stopped: number | null = null
   const inbox = join(home, '.local', 'state', 'pit-view', 'inbox')
   const script = async (id: string, rows: string[], argv: string[], env: Record<string, string>, meanwhile?: () => Promise<void>): Promise<string> => {
     const config = JSON.parse(await readFile(configFile, 'utf8')) as Record<string, unknown>
@@ -44,7 +47,7 @@ const world = async (run: (w: {
     await writeFile(file, `Deliverable,Status\n${rows.join('\n')}\n`)
     let out = ''
     let err = ''
-    const code = await intakeSheet({ argv: [file, ...argv], home, env: { PIT_VIEW_PORT: String(server.port), ...env }, out: (text) => { out += text }, err: (text) => { err += text }, post: async (url, init) => {
+    const code = await intakeSheet({ argv: [file, ...argv], home, env: { PIT_VIEW_PORT: String(server.port), ...env }, now: () => stopped ?? Date.now(), out: (text) => { out += text }, err: (text) => { err += text }, post: async (url, init) => {
       await meanwhile?.()
       const response = await fetch(url, init)
       const answer = await response.text()
@@ -69,6 +72,7 @@ const world = async (run: (w: {
       },
       drop: async (id, rows) => { await script(id, rows, [], {}) },
       during: (id, rows, meanwhile) => script(id, rows, [], { PIT_VIEW_TOKEN: token }, meanwhile),
+      stopClock: () => { stopped = Date.now() },
       put: async (name, batch, at) => {
         await mkdir(join(inbox, 'processing'), { recursive: true })
         await writeFile(join(inbox, name), JSON.stringify(batch))
@@ -240,7 +244,32 @@ test('a newer copy written into the inbox folder while an older one is being pos
     await assert.rejects(during('sheet-a', ['Foo,older still'], async () => {
       await drop('sheet-a', ['Foo,newest'])
       await cycle()
-    }), /Pit View refused the batch \(409\): this copy of the sheet "sheet-a" was read at .*, before the one last taken/)
+    }), /Pit View refused the batch \(409\): this copy of the sheet "sheet-a" was read at .*, not after the one last taken/)
+    assert.deepEqual(await lines(), [[1, 'Foo', 'newest']])
+  })
+})
+
+test('copies of a sheet read in one millisecond keep the order they were read in, waiting, claimed, or posted', async () => {
+  await world(async ({ sheet, during, drop, put, cycle, lines, waiting, stopClock }) => {
+    stopClock()
+    await sheet('sheet-a', ['Foo,a1'])
+    for (const status of ['a2', 'a3', 'a4', 'a5', 'a6']) await drop('sheet-a', [`Foo,${status}`])
+    await sheet('sheet-a', ['Foo,posted'])
+    await cycle()
+    assert.deepEqual(await lines(), [[1, 'Foo', 'posted']])
+    // the newer copy waits while the older one is posted
+    await during('sheet-a', ['Foo,older'], () => drop('sheet-a', ['Foo,newer']))
+    await cycle()
+    assert.deepEqual(await lines(), [[1, 'Foo', 'newer']])
+    await assert.rejects(during('sheet-a', ['Foo,older still'], async () => {
+      await drop('sheet-a', ['Foo,newest'])
+      await cycle()
+    }), /\(409\)/)
+    assert.deepEqual(await lines(), [[1, 'Foo', 'newest']])
+    // a file with the very time of the one last taken, from another writer, does not take its place
+    const last = Math.max(...(await waiting('done')).map((name) => Number(/-(\d{13})-/.exec(name)?.[1] ?? 0)))
+    await put('processing/by-hand.json', sow('sheet-a', [{ key: 'sheet-a/foo', text: 'Foo', status: 'same time' }]), last)
+    await cycle()
     assert.deepEqual(await lines(), [[1, 'Foo', 'newest']])
   })
 })

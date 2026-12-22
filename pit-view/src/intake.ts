@@ -9,6 +9,9 @@ export const intakeSchema = 'pit-view/intake@1'
 export const sourceKinds = ['meeting', 'sow', 'jira', 'research', 'planner'] as const
 export type SourceKind = typeof sourceKinds[number]
 
+// how far ahead of the clock a sheet's reading may say it was, in milliseconds: readings in one millisecond are numbered on from it, so a time may be a little ahead
+const readAhead = 60_000
+
 // the request header that says when the sheet a sow batch was made from was read
 export const sheetReadHeader = 'x-pit-view-sheet-read-at'
 
@@ -22,7 +25,7 @@ export class IntakeError extends Error {
   }
 }
 
-// a copy of a sheet read before the one last taken, which would undo it: nothing was written
+// a copy of a sheet not read after the one last taken, which would undo it: nothing was written
 export class OlderSheetError extends IntakeError {
   override name = 'OlderSheetError'
   constructor (message: string) {
@@ -368,10 +371,13 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
       const seen = kind !== 'sow' ? known : newest !== undefined && shaOfStored(String(newest.payload_sha)) === sha ? newest : undefined
       const storedSha = known !== undefined && newest !== undefined ? resentSha(sha, Number(newest.id)) : sha
       if (kind === 'sow') {
-        // copies of one sheet arrive through two doors and in any order, so the time each was read says which is newer, never the order they came in. A repeat is noted too, since it says the sheet is still so. A sheet last taken before these times were kept counts from when its batch arrived, and a time still to come counts as now
-        const at = new Date(Math.min(Math.round(readAt ?? clock.now()), clock.now())).toISOString()
+        // copies of one sheet arrive through two doors and in any order, so the time each was read says which is newer, never the order they came in. A repeat is noted too, since it says the sheet is still so. A sheet last taken before these times were kept counts from when its batch arrived. A batch that does not say, or says a time well ahead of the clock, was read as it arrived, after everything taken so far
         const last = text(lastRead.get(batch.source.id)?.read_at ?? newest?.received_at)
-        if (seen === undefined && last !== null && at < last) throw new OlderSheetError(`this copy of the sheet ${JSON.stringify(batch.source.id)} was read at ${at}, before the one last taken (${last}), so it is not imported`)
+        const arrived = clock.now()
+        const said = readAt === undefined || readAt > arrived + readAhead ? undefined : Math.round(readAt)
+        const at = new Date(said ?? Math.max(arrived, last === null ? 0 : Date.parse(last) + 1)).toISOString()
+        // pnpm intake:sheet gives no two readings one time, so a different copy with the very time of the one last taken cannot be shown to be newer, and the one taken stands
+        if (seen === undefined && last !== null && at <= last) throw new OlderSheetError(`this copy of the sheet ${JSON.stringify(batch.source.id)} was read at ${at}, not after the one last taken (${last}), so it is not imported`)
         noteRead.run(batch.source.id, at)
       }
       if (seen !== undefined) return { ...JSON.parse(String(seen.result)) as Omit<BatchResult, 'repeat'>, repeat: true }

@@ -15,6 +15,7 @@ import { reconcileEarlier, SheetError, sheetBatch, slugOf } from './sheet.ts'
 import type { StoredSheetLine } from './sheet.ts'
 import { readSheetOwners, sheetOwners } from './sheetowner.ts'
 import type { SheetOwners } from './sheetowner.ts'
+import { readNumbered, sheetReadsDir } from './sheetread.ts'
 import { workStoreFile } from './workstore.ts'
 
 const usage = 'usage: pnpm intake:sheet <file.csv> [--plan <plan.csv>] [--dry-run]'
@@ -110,36 +111,43 @@ export const intakeSheet = async ({ argv, home, env, out, err, post, read = (pat
     err(`intake-sheet: ${shownConfig} has no sheet key, which says which column holds what; add one such as\n  ${example}\n`)
     return 2
   }
-  // taken before the file is read, so of two runs the one that read the sheet later is the newer, whichever sends first
-  const readAt = now()
-  let csv: string
-  try {
-    csv = await read(file)
-  } catch (error) {
-    err(`intake-sheet: cannot read ${file}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}\n`)
-    return 1
-  }
-  if (csv.length > maxCsv) {
-    err(`intake-sheet: ${file} is larger than 1 MiB; download the one tab, not the whole workbook\n`)
-    return 1
-  }
   if (planFile !== undefined && config.sheet.plan === undefined) {
     err(`intake-sheet: --plan was given, but the sheet key in ${shownConfig} has no plan mapping; add one such as\n  "plan": { "columns": { "text": "Deliverable", "detail": ["Deliverable Detail", "Acceptance Criteria"] } }\n`)
     return 2
   }
-  let planCsv: string | undefined
-  if (planFile !== undefined) {
-    try {
-      planCsv = await read(planFile)
-    } catch (error) {
-      err(`intake-sheet: cannot read ${planFile}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}\n`)
-      return 1
+  // the files as read, or why they cannot be
+  const readFiles = async (): Promise<{ csv: string, planCsv: string | undefined } | { failed: string }> => {
+    const texts: string[] = []
+    for (const path of planFile === undefined ? [file] : [file, planFile]) {
+      let content: string
+      try {
+        content = await read(path)
+      } catch (error) {
+        return { failed: `cannot read ${path}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}` }
+      }
+      if (content.length > maxCsv) return { failed: `${path} is larger than 1 MiB; download the one tab, not the whole workbook` }
+      texts.push(content)
     }
-    if (planCsv.length > maxCsv) {
-      err(`intake-sheet: ${planFile} is larger than 1 MiB; download the one tab, not the whole workbook\n`)
+    return { csv: texts[0] as string, planCsv: texts[1] }
+  }
+  // the reading's number, by which the intake tells an older copy of the sheet from a newer one; a dry run sends nothing, so it takes none
+  const readsDir = sheetReadsDir(runtime.stateDir)
+  let readAt = 0
+  let sheets: Awaited<ReturnType<typeof readFiles>>
+  if (dryRun) sheets = await readFiles()
+  else {
+    try {
+      ({ readAt, value: sheets } = await readNumbered(readsDir, now, readFiles))
+    } catch (error) {
+      err(`intake-sheet: cannot write into ${tildePath(readsDir, home)}, which says when the sheet was read: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}; nothing was sent\n`)
       return 1
     }
   }
+  if ('failed' in sheets) {
+    err(`intake-sheet: ${sheets.failed}\n`)
+    return 1
+  }
+  const { csv, planCsv } = sheets
   let made: ReturnType<typeof sheetBatch>
   try {
     made = sheetBatch(csv, config.sheet, planCsv)

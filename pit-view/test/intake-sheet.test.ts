@@ -59,6 +59,8 @@ test('--dry-run prints the batch and what was found, and sends nothing; a column
     assert.deepEqual(batch.source, { kind: 'sow', id: 'invented-sow' })
     assert.deepEqual(batch.items.map((item) => [item.key, item.tickets, item.prs]), [['invented-sow/invented-route-planner', ['PLN-11', 'PLN-12'], [45]], ['invented-sow/invented-depot-labels-phase-2', ['PLN-21'], [46]], ['invented-sow/invented-driver-handoff', [], []], ['invented-sow/invented-route-planner~2', [], []]])
     assert.equal(dry.err, 'intake-sheet: 4 rows read, 1 row with no text left out (row 6 of the file); 3 ticket keys found, 2 rows naming none; nothing was sent (--dry-run)\n')
+    // it takes no number either, so it writes nothing at all
+    assert.equal(existsSync(join(home, '.local')), false)
     await writeFile(file, 'Name,Track\nx,A\n')
     const lacking = await run(home, [file], { PIT_VIEW_TOKEN: 'pv_invented' }, noPost)
     assert.equal(lacking.code, 1)

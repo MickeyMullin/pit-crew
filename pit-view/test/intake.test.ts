@@ -222,12 +222,14 @@ test('a copy of a sheet read before the one last taken is refused and changes no
   const status = (): unknown => intake.register({}).lines[0]?.status
   const older = (body: Batch, readAt: number): void => {
     const before = everything(store)
-    assert.throws(() => intake.importBatch(body, 'inbox', readAt), (error: unknown) => error instanceof OlderSheetError && error.status === 409 && /before the one last taken/.test(error.message))
+    assert.throws(() => intake.importBatch(body, 'inbox', readAt), (error: unknown) => error instanceof OlderSheetError && error.status === 409 && /not after the one last taken/.test(error.message))
     assert.equal(everything(store), before)
   }
   time.now = start + 100_000
   intake.importBatch(sheet('B'), 'sheet', start + 50_000)
   older(sheet('A'), start + 49_999)
+  // of two different copies with one time, the one taken stands, whichever door the other comes through
+  older(sheet('A'), start + 50_000)
   // arrived after B did, though read before B arrived: the time read is what counts
   assert.equal(intake.importBatch(sheet('C'), 'sheet', start + 60_000).repeat, false)
   // C read again later is a repeat, and D, read between the two, is older than what is known
@@ -236,9 +238,11 @@ test('a copy of a sheet read before the one last taken is refused and changes no
   // an older repeat takes nothing back
   assert.equal(intake.importBatch(sheet('C'), 'sheet', start + 10_000).repeat, true)
   older(sheet('D'), start + 70_000)
-  // a time still to come counts as now, so it holds up nothing later
+  // a time far ahead counts as now, so it holds up nothing later; one a moment ahead is kept, so the readings of one millisecond stay in order
   intake.importBatch(sheet('E'), 'sheet', start + 9_000_000)
-  time.now += 1_000
+  intake.importBatch(sheet('E2'), 'sheet', time.now + 2)
+  older(sheet('E1'), time.now + 1)
+  // a batch that says no time was read as it arrived, after all of these, though the clock has not moved
   intake.importBatch(sheet('F'), 'sheet')
   assert.equal(status(), 'F')
   // another sheet has its own time
@@ -246,7 +250,7 @@ test('a copy of a sheet read before the one last taken is refused and changes no
   // a sheet last taken before the times were kept counts from when its batch arrived
   store.db.exec('DELETE FROM sheet_reads')
   older(sheet('A'), time.now - 1)
-  intake.importBatch(sheet('G'), 'sheet', time.now)
+  intake.importBatch(sheet('G'), 'sheet', time.now + 1)
   assert.equal(status(), 'G')
   intake.importBatch(meeting([item('standup/1')]), 'cowork')
   assert.equal(intake.importBatch(meeting([item('standup/1', { status: 'done' })]), 'cowork', start).repeat, false)
