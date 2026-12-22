@@ -2,6 +2,7 @@
 // the fix router (section 15 of DESIGN.md): what it starts, what it leaves alone and why, when it needs the owner, and what its log says of each. Every PR, run, and report is invented
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import type { Run } from '../src/cache.ts'
 import { LaunchError } from '../src/launcher.ts'
 import type { RunResultJson } from '../src/launcher.ts'
 import { fixResult, relevancyResult, reviewResult, updateResult } from './helpers.ts'
@@ -336,6 +337,55 @@ test('an answer to a review that waits in the review queue, or whose server stop
   await again.recover()
   const after = w.store.get(record!.id)!
   assert.deepEqual([after.state, after.reason, after.runId], ['needsYou', 'question', asking.id])
+})
+
+test('an answer whose run fails, is stopped, or could not push leaves the question to be answered again, for a review, a relevancy check, a fix by hand, and a routed fix alike', async (t) => {
+  const w = await routerWorld(t)
+  const cases = [
+    ['review-pr', (patch: Record<string, unknown>) => reviewResult({ reviewed: { kind: 'commit', sha: head1 }, ...patch })],
+    ['relevancy-pr', (patch: Record<string, unknown>) => relevancyResult({ head: { sha: head1 }, ...patch })],
+    ['fix-pr', (patch: Record<string, unknown>) => fixResult({ head: { sha: head1 }, pushed: null, ...patch })],
+    ['update-pr', (patch: Record<string, unknown>) => updateResult({ head: { sha: head1 }, pushed: null, ...patch })],
+  ] as const
+  for (const [index, [command, result]] of cases.entries()) {
+    const number = 340 + index
+    const routed = command === 'update-pr'
+    w.put(await quietPr(number, routed ? { mergeable: 'CONFLICTING' } : {}))
+    if (!routed) w.run(number, { command, args: [String(number)], status: 'needsInput', result: json(result({ status: 'needsInput', question: 'Which one?' })) })
+    await w.pass()
+    const asking = w.runs.at(-1)!
+    if (routed) await w.end(asking, { status: 'needsInput', result: json(result({ status: 'needsInput', question: 'Which one?' })) })
+    const card = () => w.router.view().items.find((item) => item.number === number)!
+    const { id } = card()
+    const ends: [Partial<Run>, RegExp, string][] = [
+      [{ status: 'failed', note: 'noResult: exit 1' }, /run your answer started failed: noResult: exit 1; answer again/, 'failed'],
+      [{ status: 'stopped' }, /you stopped the run your answer started/, 'stopped'],
+      ...(routed || command === 'fix-pr' ? [[{ status: 'done', result: json(result({ status: 'done', notPushedReason: 'checksFailed' })) }, /its checks failed/, 'failed']] as [Partial<Run>, RegExp, string][] : []),
+    ]
+    for (const [end, words, decision] of ends) {
+      await w.router.reply(id, 'The first.')
+      const answering = w.runs.at(-1)!
+      assert.notEqual(answering.id, asking.id)
+      await w.pass()
+      assert.equal(w.store.get(id)!.state, 'routed', 'a pass while it runs changes nothing')
+      await w.end(answering, end)
+      // and it is still there after the next cycles
+      await w.pass()
+      await w.pass()
+      const item = card()
+      assert.deepEqual([item.id, item.state, item.reason, item.question, item.canReply, item.runId], [id, 'needsYou', 'question', 'Which one?', true, asking.id], `${command} ${decision}`)
+      assert.match(item.note!, words)
+      assert.ok(w.lines(number).some((line) => line[1] === decision && line[4] === answering.id), 'the log has the end')
+    }
+    // the next answer goes to the run that asked, and its good end closes the question
+    await w.router.reply(id, 'The second.')
+    if (command === 'fix-pr' || routed) assert.deepEqual(w.asked.at(-1)!.request.answer, { question: 'Which one?', reply: 'The second.', sessionKey: `claude:${asking.sessionId}` })
+    else assert.deepEqual([w.answered.at(-1)!.run, w.answered.at(-1)!.answer.reply], [asking.id, 'The second.'])
+    await w.end(w.runs.at(-1)!, { status: 'done', result: json(result({ status: 'done', question: null, ...(routed ? { notPushedReason: 'upToDate' } : command === 'fix-pr' ? { notPushedReason: 'nothingToFix' } : {}) })) })
+    await w.pass()
+    assert.equal(w.store.get(id)!.state, 'fixed')
+    assert.equal(w.router.view().items.filter((item) => item.number === number && item.canReply).length, 0)
+  }
 })
 
 test('an answer whose wait ends undelivered leaves the question standing', async (t) => {

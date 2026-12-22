@@ -177,6 +177,20 @@ test('a self-review\'s question needs the owner too, and the reply resumes the r
   const { args } = r.launch.children[1]!.request
   assert.equal(args[args.indexOf('--resume') + 1], first.sessionId)
   for (const words of [/Is the invented flag meant to stay\?/, /Yes, it stays\./, /\/review-pr 101 --no-post /]) assert.match(r.messageTo(1), words)
+
+  // that run dies with no result: the question is back, and a second answer goes to the same session
+  const second = r.server.cache.runsFor(repo, 101).find((run) => run.id !== first.id)!
+  r.launch.children[1]!.exit(1)
+  assert.equal((await r.server.launcher.settled(second.id)).status, 'failed')
+  await waitFor(() => r.server.router!.view().needsYou === 1)
+  await r.server.router!.idle()
+  const back = (await r.of('question'))!
+  assert.deepEqual([back.id, back.question, back.canReply, back.runId], [asked.id, 'Is the invented flag meant to stay?', true, first.id])
+  const retry = await r.send('POST', `/api/router/attention/${asked.id}/reply`, { text: 'Yes, keep it.' })
+  assert.equal(retry.status, 200, JSON.stringify(retry.body))
+  const again = r.launch.children[2]!.request.args
+  assert.equal(again[again.indexOf('--resume') + 1], first.sessionId)
+  assert.match(r.messageTo(2), /Yes, keep it\./)
 })
 
 test('the routes are held to the page, say what they want, and answer for a record that is not there', async (t) => {

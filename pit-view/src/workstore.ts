@@ -84,7 +84,7 @@ export const migrationList: readonly Migration[] = [
       'CREATE UNIQUE INDEX deliveries_pending ON deliveries (repo, pr_number) WHERE state IN (\'starting\', \'waiting\')',
     ].join('; '),
   },
-  // version 12 (the fix router, section 15 of DESIGN.md): what an attention record needs besides version 1's columns (why it stands where it does, what was seen, the question a session asked, how many of its runs failed, the delivery it waits on, why the router ended its run, when it was routed, and when its condition was last seen gone), each PR's count of automatic rounds and the head last marked ready, and the router log
+  // version 12 (the fix router, section 15 of DESIGN.md): what an attention record needs besides version 1's columns (why it stands where it does, what was seen, the question a session asked and the run that asked it, how many of its runs failed, the delivery it waits on, why the router ended its run, when it was routed, and when its condition was last seen gone), each PR's count of automatic rounds and the head last marked ready, and the router log
   {
     from: 11,
     to: 12,
@@ -92,6 +92,7 @@ export const migrationList: readonly Migration[] = [
       'ALTER TABLE attention ADD COLUMN reason TEXT',
       'ALTER TABLE attention ADD COLUMN seen TEXT',
       'ALTER TABLE attention ADD COLUMN question TEXT',
+      'ALTER TABLE attention ADD COLUMN asked_run INTEGER',
       'ALTER TABLE attention ADD COLUMN failures INTEGER',
       'ALTER TABLE attention ADD COLUMN delivery_id INTEGER',
       'ALTER TABLE attention ADD COLUMN stop_why TEXT',

@@ -59,6 +59,9 @@ test('a card offers what the server would take: Start by its kind, a new PR for 
   assert.equal(cardOf(item({ state: 'needsYou', reason: 'failed', note: 'its push failed' }), on).stands, 'Its fix failed: its push failed.')
   const asks = cardOf(question(), on)
   assert.deepEqual([asks.start, asks.canReply, asks.question], [null, true, 'Keep the old retry limit?'])
+  // an answer whose run failed is asked for again, and the card says why
+  const again = cardOf(question({ kind: 'question', note: 'the run your answer started failed: noResult; answer again to go on' }), on)
+  assert.deepEqual([again.canReply, again.question, again.stands], [true, 'Keep the old retry limit?', 'The run your answer started failed: noResult; answer again to go on.'])
   const running = cardOf(item({ state: 'routed', runId: 3, canStart: false }), on)
   assert.deepEqual([running.start, running.canDismiss, running.canReply], [null, false, false])
   // a push dismisses an approval, and the card says so; the new PR leaves it alone

@@ -29,6 +29,8 @@ export type Attention = {
   // what became of it, in words
   note: string | null
   question: string | null
+  // the run that asked it, which stays while the runs of its answers come and go
+  askedRunId: number | null
   // the automatic round its latest fix was, null for one the owner started
   round: number | null
   failures: number
@@ -45,7 +47,7 @@ export type Attention = {
   updatedAt: string
 }
 
-export type AttentionChanges = Partial<Pick<Attention, 'state' | 'reason' | 'seen' | 'note' | 'question' | 'round' | 'failures' | 'mode' | 'runId' | 'deliveryId' | 'sessionKey' | 'stopWhy' | 'routedAt' | 'clearedAt'>>
+export type AttentionChanges = Partial<Pick<Attention, 'state' | 'reason' | 'seen' | 'note' | 'question' | 'askedRunId' | 'round' | 'failures' | 'mode' | 'runId' | 'deliveryId' | 'sessionKey' | 'stopWhy' | 'routedAt' | 'clearedAt'>>
 export type NewAttention = Pick<Attention, 'repo' | 'number' | 'kind' | 'head' | 'sourceRef' | 'seen'> & AttentionChanges
 
 export type PrRounds = { rounds: number, readyHead: string | null, readyTries: number }
@@ -115,6 +117,7 @@ const toAttention = (row: Row): Attention => ({
   seen: text(row.seen),
   note: text(row.note),
   question: text(row.question),
+  askedRunId: whole(row.asked_run),
   round: whole(row.round),
   failures: whole(row.failures) ?? 0,
   mode: text(row.mode) as ContextMode | null,
@@ -147,7 +150,7 @@ const toEntry = (row: Row): RouterLogEntry => ({
 })
 
 const columns: Readonly<Record<keyof AttentionChanges, string>> = {
-  state: 'state', reason: 'reason', seen: 'seen', note: 'note', question: 'question', round: 'round', failures: 'failures', mode: 'mode', runId: 'run_id',
+  state: 'state', reason: 'reason', seen: 'seen', note: 'note', question: 'question', askedRunId: 'asked_run', round: 'round', failures: 'failures', mode: 'mode', runId: 'run_id',
   deliveryId: 'delivery_id', sessionKey: 'session_key', stopWhy: 'stop_why', routedAt: 'routed_at', clearedAt: 'cleared_at',
 }
 

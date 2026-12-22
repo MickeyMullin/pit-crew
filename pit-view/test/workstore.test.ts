@@ -70,7 +70,7 @@ const addedColumns: Record<string, string[]> = {
   work_items: ['project', 'dispatch_url'],
   links: ['actor'],
   handoffs: ['run_id', 'command', 'source_path', 'actor'],
-  attention: ['reason', 'seen', 'question', 'failures', 'delivery_id', 'stop_why', 'routed_at', 'cleared_at'],
+  attention: ['reason', 'seen', 'question', 'asked_run', 'failures', 'delivery_id', 'stop_why', 'routed_at', 'cleared_at'],
 }
 // the tables a later version's migration added: version 3's decision log, version 4's usage readings, version 5's session files, and version 6's pr_states
 const addedTables: Record<string, string[]> = {

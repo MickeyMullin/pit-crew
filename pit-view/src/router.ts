@@ -227,15 +227,13 @@ export const createRouter = (deps: RouterDeps): Router => {
       if (delivery !== null && (delivery.state === 'waiting' || delivery.state === 'starting')) return record.deliveryId === null ? change(record, { deliveryId: delivery.id }) : record
       const run = delivery?.runId == null ? null : deps.run(delivery.runId)
       if (run !== null) return settle(begun(record, run))
-      // an answer to a review is no delivery: the run it became, when the server stopped before that was written, or else the run that asked
-      const asker = record.question === null || delivery !== null ? null : deps.runsFor(record.repo, record.number).filter((entry) => !worksOnPr(entry) && entry.status === 'needsInput' && questionOf(entry) === record.question).reduce<Run | null>((best, entry) => best === null || entry.id > best.id ? entry : best, null)
-      const became = asker === null ? null : deps.runsFor(record.repo, record.number).find((entry) => entry.sessionStart?.fromRun === asker.id && record.routedAt !== null && entry.startedAt >= record.routedAt) ?? null
+      // an answer to a review is no delivery: the run it became, when the server stopped before that was written
+      const became = record.question === null || delivery !== null ? null : deps.runsFor(record.repo, record.number).find((entry) => entry.sessionStart?.fromRun === record.askedRunId && record.routedAt !== null && entry.startedAt >= record.routedAt) ?? null
       if (became !== null) return settle(begun(record, became))
       const why = delivery?.note ?? 'it never started'
       const stopped = why === 'you stopped the wait'
       const next = change(record, record.question !== null
-        // the wait held the PR, so its newest work is still the run that asked
-        ? { state: 'needsYou', reason: 'question', note: `your answer was not delivered: ${why}`, deliveryId: null, runId: (asker ?? latestWork(deps.runsFor(record.repo, record.number)))?.id ?? null }
+        ? { state: 'needsYou', reason: 'question', note: `your answer was not delivered: ${why}`, deliveryId: null, runId: record.askedRunId }
         : stopped ? { state: 'skipped', reason: 'stopped', note: why, deliveryId: null } : { state: 'open', reason: null, note: why, deliveryId: null })
       say(next, { decision: 'skipped', reason: stopped ? 'stopped' : 'waitEnded' satisfies RouterSkip, note: why })
       return next
@@ -248,8 +246,17 @@ export const createRouter = (deps: RouterDeps): Router => {
     const ending: Ending = run === null ? { end: 'failed', note: 'its run is no longer on record' } : endingOf(run)
     const base = { mode: record.mode, runId: record.runId, round: record.round }
     if (ending.end === 'asked') {
-      const next = change(record, { state: 'needsYou', reason: 'question', question: questionOf(run!), note: ending.note })
+      const next = change(record, { state: 'needsYou', reason: 'question', question: questionOf(run!), askedRunId: run!.id, note: ending.note })
       say(next, { ...base, decision: 'needsYou', reason: 'question', note: next.question })
+      return next
+    }
+    if (ending.end !== 'fixed' && record.question !== null) {
+      // the run an answer started did not carry it out, so the question stands for the run that asked, and can be answered again
+      const stopped = ending.end === 'stopped' && record.stopWhy === null
+      const why = record.stopWhy ?? ending.note
+      say(record, { ...base, decision: stopped ? 'stopped' : 'failed', note: why })
+      const next = change(record, { state: 'needsYou', reason: 'question', note: `${stopped ? 'you stopped the run your answer started' : `the run your answer started failed: ${why}`}; answer again to go on`, runId: record.askedRunId, deliveryId: null, stopWhy: null })
+      say(next, { decision: 'needsYou', reason: 'question', runId: next.runId, note: next.note })
       return next
     }
     if (ending.end === 'stopped' && record.stopWhy === null) {
@@ -265,7 +272,7 @@ export const createRouter = (deps: RouterDeps): Router => {
     const note = record.stopWhy ?? ending.note
     const failures = record.failures + 1
     say(record, { ...base, decision: 'failed', note })
-    // one the owner started, or answered, is theirs to start again
+    // one the owner started is theirs to start again
     if (failures < failureLimit && record.round !== null) return change(record, { state: 'open', reason: null, note, failures, stopWhy: null })
     const next = change(record, { state: 'needsYou', reason: 'failed', question: null, note, failures, stopWhy: null })
     say(next, { ...base, decision: 'needsYou', reason: 'failed', note })
@@ -278,13 +285,11 @@ export const createRouter = (deps: RouterDeps): Router => {
     say(change(record, { state: 'gone', reason: null, note }), { decision: 'gone', note })
   }
 
-  // the PR's newest piece of work, whoever started it
-  const latestWork = (runs: readonly Run[]): Run | null => runs.filter(worksOnPr).reduce<Run | null>((best, run) => best === null || run.id > best.id ? run : best, null)
-
-  // the runs that stopped to ask and have had nothing after them: the newest of the PR's work, and the newest of each other command, since a review is no answer to a fix's question, nor a fix to a review's
+  // the runs whose question still stands: the PR's work is one line and each other command its own, since a review is no answer to a fix's question, nor a fix to a review's, and a question stands until a newer run of its line ends well or asks its own. One that is still going, failed, or was stopped has settled nothing
   const askingRuns = (runs: readonly Run[]): Run[] => {
     const newest = new Map<string, Run>()
     for (const run of runs) {
+      if (!['fixed', 'asked'].includes(endingOf(run).end)) continue
       const line = worksOnPr(run) ? 'work' : run.command
       if ((newest.get(line)?.id ?? 0) < run.id) newest.set(line, run)
     }
@@ -306,16 +311,16 @@ export const createRouter = (deps: RouterDeps): Router => {
       return left === null || short(left) === short(pr.headRefOid)
     })
     for (const record of records) {
-      if (record.state !== 'needsYou' || record.reason !== 'question' || askers.some((run) => run.id === record.runId)) continue
-      const run = record.runId === null ? null : deps.run(record.runId)
+      if (record.state !== 'needsYou' || record.reason !== 'question' || askers.some((run) => run.id === record.askedRunId)) continue
+      const run = record.askedRunId === null ? null : deps.run(record.askedRunId)
       if (run?.status === 'done') {
         const next = change(record, { state: 'fixed', reason: null, question: null, note: doneText(run, false) })
         say(next, { decision: 'fixed', mode: next.mode, runId: next.runId, round: next.round, note: next.note })
       } else gone(record, 'the PR has moved on since the question')
     }
     for (const asker of askers) {
-      if (records.some((record) => record.runId === asker.id)) continue
-      const record = store.add({ repo, number: pr.number, kind: 'question', head: pr.headRefOid.toLowerCase(), sourceRef: `run-${asker.id}`, seen: `run ${asker.id} (${asker.label}) stopped to ask`, state: 'needsYou', reason: 'question', question: questionOf(asker), runId: asker.id, sessionKey: asker.sessionId === null ? null : `claude:${asker.sessionId}` })
+      if (records.some((record) => record.askedRunId === asker.id)) continue
+      const record = store.add({ repo, number: pr.number, kind: 'question', head: pr.headRefOid.toLowerCase(), sourceRef: `run-${asker.id}`, seen: `run ${asker.id} (${asker.label}) stopped to ask`, state: 'needsYou', reason: 'question', question: questionOf(asker), askedRunId: asker.id, runId: asker.id, sessionKey: asker.sessionId === null ? null : `claude:${asker.sessionId}` })
       say(record, { decision: 'needsYou', reason: 'question', runId: asker.id, note: record.question })
     }
   }
@@ -341,7 +346,7 @@ export const createRouter = (deps: RouterDeps): Router => {
       return
     }
     if (matching.state === 'gone' || matching.clearedAt !== null) {
-      const next = change(matching, { state: 'open', reason: null, seen: found.seen, note: null, question: null, failures: 0, runId: null, deliveryId: null, clearedAt: null })
+      const next = change(matching, { state: 'open', reason: null, seen: found.seen, note: null, question: null, askedRunId: null, failures: 0, runId: null, deliveryId: null, clearedAt: null })
       say(next, { decision: 'detected', note: found.seen })
     } else if (matching.seen !== found.seen) change(matching, { seen: found.seen })
   }
@@ -547,7 +552,7 @@ export const createRouter = (deps: RouterDeps): Router => {
     if (problem !== null) throw new RouterError(400, `the answer ${problem}`)
     if (words === '') throw new RouterError(400, 'the answer is empty')
     const { record, entry: { pr } } = standing(id)
-    const asked = record.runId === null ? null : deps.run(record.runId)
+    const asked = record.askedRunId === null ? null : deps.run(record.askedRunId)
     if (record.state !== 'needsYou' || record.reason !== 'question' || asked === null) throw new RouterError(409, 'no question waits for an answer there')
     const answer: DeliveredAnswer = { question: record.question ?? '', reply: words, sessionKey: asked.sessionId === null ? null : `claude:${asked.sessionId}` }
     const { extraInstructions } = asked
