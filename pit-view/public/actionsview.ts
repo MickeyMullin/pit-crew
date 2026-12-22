@@ -18,7 +18,7 @@ export type PersonChoice = { login: string, alias: string }
 
 // repo and viewer are the repository and the login the page showed when the action was asked; every request carries the repository back, and an update, a resolveConflicts, or a close the viewer too, since its session pushes, or the close posts, as the viewer. headSha and baseRef are what the row showed when the action was asked, in full, and a merge, an update, or a resolveConflicts request carries them, a close the head alone; the other actions have nothing more of the row to be bound to. runId and comment are a close's alone: the relevancy check the confirmation showed, and what its comment box holds, which starts as the check's reason. draft is a review request's alone: whether the PR was a draft when the action was asked, which its text and its request follow, since a draft is marked ready before the review is requested
 // branch and findings are a resolveP3's alone: the new branch and the P3 findings the confirmation showed, with baseRef the primary branch its PR targets
-export type ActionConfirm = { type: 'action', action: ActionKind, repo: string, viewer: string, reviewer: string, headSha: string, baseRef: string, runId?: number, comment?: string, draft?: boolean, branch?: string, findings?: string[] }
+export type ActionConfirm = { type: 'action', action: ActionKind, repo: string, viewer: string, reviewer: string, headSha: string, baseRef: string, runId?: number, comment?: string, draft?: boolean, branch?: string, findings?: string[], freshSession?: boolean }
 
 // reason is set only on an offer that cannot be taken now, whose button is shown disabled with it: Update branch and Resolve conflicts while Claude's update-pr command is not installed
 export type ActionOffer = { action: ActionKind, text: string, reason?: string }
@@ -345,7 +345,7 @@ export const actionRequest = (number: number, ask: ActionConfirm, token: string)
         : ask.action === 'merge'
           ? { action: ask.action, repo: ask.repo, headSha: ask.headSha, base: ask.baseRef }
           : startsUpdate(ask.action)
-            ? { action: ask.action, repo: ask.repo, viewer: ask.viewer, headSha: ask.headSha, base: ask.baseRef }
+            ? { action: ask.action, repo: ask.repo, viewer: ask.viewer, headSha: ask.headSha, base: ask.baseRef, ...(ask.freshSession === true ? { freshSession: true } : {}) }
             : { action: ask.action, repo: ask.repo }),
   },
 })
@@ -358,10 +358,13 @@ export const actionRefusalText = (status: number, error: string | null): string 
 }
 
 // The row refresh decides whether the REST request merged immediately or was refused by branch rules, so this acknowledgment never claims a merge happened before that evidence arrives.
-export const actionDoneText = (number: number, ask: ActionConfirm, people: readonly PersonChoice[]): string => {
+// started is what the server says an Update session started in, or the wait it went into
+export const actionDoneText = (number: number, ask: ActionConfirm, people: readonly PersonChoice[], started: { text: string, waits: boolean } | null = null): string => {
+  if (started?.waits === true) return `#${number}: ${started.text}`
+  const inWhat = started === null ? '' : ` ${started.text}`
   // the session has only started; its outcome arrives on the row, and the PR is read again once it ends
-  if (ask.action === 'update') return `#${number}: update session started. The row is refreshed when it ends.`
-  if (ask.action === 'resolveConflicts') return `#${number}: session to resolve conflicts started. The row is refreshed when it ends.`
+  if (ask.action === 'update') return `#${number}: update session started.${inWhat} The row is refreshed when it ends.`
+  if (ask.action === 'resolveConflicts') return `#${number}: session to resolve conflicts started.${inWhat} The row is refreshed when it ends.`
   if (ask.action === 'close') return `#${number}: closed without merging. The row is refreshing.`
   if (ask.action === 'resolveP3') return `#${number}: Resolve P3s session started on ${ask.branch ?? 'a new branch'}. Its new PR shows on the run's card once it is open.`
   const done = ask.action === 'merge'

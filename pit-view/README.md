@@ -30,6 +30,8 @@ The tandem review is the first Start for a review, a re-review, and a self-revie
 
 A re-review, by hand or by auto-review, resumes the PR's latest review session on that session's runner and model, and tells it to treat its earlier verdict as unverified and review the whole diff fresh. It starts fresh instead, and the drawer says why, when the session file is gone or larger than `resumeSessionLimitMb` (a whole number of megabytes from 1 to 1024, 6 by default, set in the config file), when that runner or model cannot run now, or when you check "Start in a fresh session" on the confirmation. DESIGN.md, section 8, Launching runs, Resuming a re-review's session, has the rules.
 
+Fix session, Update branch, and Resolve conflicts go to the session that knows the PR: Pit View's own session is resumed, one you started in the desktop app or a terminal is forked, and with neither a new session is given the PR's handoff or a pack Pit View assembles. The confirmation says which, and "Start in a fresh session" there resumes and forks nothing. When that session is busy, the work waits for it, across a restart too, and the drawer shows Stop waiting. A session whose file was last written more than `maxSessionAgeDays` ago (in `context` in the config file, a whole number from 1 to 365, 14 by default) is passed over. DESIGN.md, section 14, The context rule, has the rules.
+
 ## Posting a review
 
 Pit View grants a review run no permission to post. A run's post goes through or is refused under your own Claude Code settings and auto mode's classifier. When the classifier refuses it, the run reads "review done, post not made," and you post the saved report with the drawer's confirmed Post it button. DESIGN.md, section 8, has the rules.

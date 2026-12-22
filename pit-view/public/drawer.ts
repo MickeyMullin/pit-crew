@@ -10,6 +10,8 @@ import type { ReportListing } from '../src/reports.ts'
 import { actionBound, actionDoneText, actionOffers, actionRefusalText, actionRequest, closeAsk, p3Ask } from './actionsview.ts'
 import type { ActionConfirmModel, ActionKind, P3Model, PersonChoice } from './actionsview.ts'
 import { clearMarkRequest, postAllowOf, postRequest, refusalText, rereadRequest, retryRequest, startRequest, stopRequest } from './agent.ts'
+import { answeredContext, contextFresh, contextLine, followsContext, isWaiting, stopWaitRequest, waitNotice, withContexts } from './contextview.ts'
+import type { ContextAnswer, ContextState } from './contextview.ts'
 import type { AgentCell, FixPromptAsk, PostForm, RunView, StartKind } from './agent.ts'
 import { copyText, tickTimers, timerLine } from './agentcell.ts'
 import { copyPromptButton } from './copyreport.ts'
@@ -118,6 +120,12 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   let handoffs: { state: 'loading' } | { state: 'error', message: string } | { state: 'ready', list: HandoffList } = { state: 'loading' }
   let handoffsRequest = 0
   let handoffPoll: ReturnType<typeof setTimeout> | undefined
+  // what the context rule says of the PR (section 14 of DESIGN.md, The context rule)
+  let context: ContextState = { state: 'loading' }
+  let contextRequest = 0
+  let contextPoll: ReturnType<typeof setTimeout> | undefined
+  let stoppingWait = false
+  let waitError = ''
   let handoffBusy = false
   let handoffNote = ''
   // the PR's owning session, the newest linked to it (section 14 of DESIGN.md, The Sessions tab and session lines); read with the reports
@@ -248,6 +256,22 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       h('span', { id: 'drawer-fresh-session-detail', class: 'muted confirm-detail' }, box.detail))
   }
 
+  // what a Fix session, Update branch, or Resolve conflicts would start in, why the sessions before it are passed over, and the box that starts it fresh for this one start. What it says is read again when the confirmation opens and painted without a rebuild
+  const contextBlock = (): HTMLElement => {
+    const input = h('input', { type: 'checkbox', name: 'drawer-context-fresh', 'data-focus-key': 'confirm-context-fresh', 'aria-describedby': 'drawer-context-detail', checked: contextIsFresh() })
+    input.addEventListener('change', () => {
+      if (confirm?.type !== 'start' && confirm?.type !== 'action') return
+      confirm = { ...confirm, freshSession: input.checked }
+      paintConfirm()
+    })
+    return h('span', {},
+      h('span', { class: 'confirm-detail', 'data-confirm': 'context' }, contextLine(context, contextIsFresh()).text),
+      h('span', { class: 'muted confirm-detail', 'data-confirm': 'context-passed' }, contextLine(context, contextIsFresh()).passed.join(' ')),
+      h('label', { class: 'confirm-runner' }, input, contextFresh.label),
+      h('span', { id: 'drawer-context-detail', class: 'muted confirm-detail' }, contextFresh.detail))
+  }
+  const contextIsFresh = (): boolean => (confirm?.type === 'start' || confirm?.type === 'action') && confirm.freshSession === true
+
   // a review's standing instructions: the note that they are set, their text as written, and the checkbox that leaves them out of this start alone. Ticking it only repaints the command, as the Comments box does
   const standingBlock = (standing: NonNullable<StartConfirmModel['standing']>): HTMLElement => {
     const omit = h('input', { type: 'checkbox', name: 'drawer-standing-omit', 'data-focus-key': 'confirm-standing-omit', 'aria-describedby': 'drawer-standing-detail', checked: standing.omit.checked })
@@ -373,7 +397,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       ['Secondary reviewer', reviewerPicker('secondary', 'Secondary reviewer', ask.reviewers.secondary)],
     ]
     const modelFact: Node = ask.secondary === null ? h('span', { 'data-confirm': 'model' }, ask.model) : h('span', {}, h('span', { 'data-confirm': 'model' }, ask.model), h('br'), h('span', { 'data-confirm': 'secondary' }, ask.secondary))
-    const list = facts([['Command', command], ...(ask.reviewers === null ? [['Runner', runner] as [string, Node]] : []), ['Model', modelFact], ...(ask.reviewers !== null ? reviewerRows : picker === null ? [] : [['Pick a model', picker] as [string, Node]]), ...(ask.freshBox === null || ask.session === null ? [] : [['Session', freshBlock(ask.session, ask.freshBox)] as [string, Node]]), ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.standing === null ? [] : [[ask.standing.label, standingBlock(ask.standing)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
+    const list = facts([['Command', command], ...(ask.reviewers === null ? [['Runner', runner] as [string, Node]] : []), ['Model', modelFact], ...(ask.reviewers !== null ? reviewerRows : picker === null ? [] : [['Pick a model', picker] as [string, Node]]), ...(ask.freshBox === null || ask.session === null ? [] : [['Session', freshBlock(ask.session, ask.freshBox)] as [string, Node]]), ...(confirm?.type === 'start' && followsContext(confirm.kind) ? [['Session', contextBlock()] as [string, Node]] : []), ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.standing === null ? [] : [[ask.standing.label, standingBlock(ask.standing)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
     if (ask.reviewers === null) list.querySelector('dt:nth-of-type(2)')?.setAttribute('id', 'drawer-runner-term')
     // a start that pushes is told apart from a review's by its caution treatment, a plain line
     // about the push, and a Start that names the session
@@ -459,6 +483,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         ['P3 findings', h('ol', { class: 'drawer-p3-findings' }, ask.p3.findings.map((finding) => h('li', {}, finding)))] as [string, Node],
       ]),
       ...(ask.session === null ? [] : [['Runner', ask.session.runner] as [string, string], ['Model', ask.session.model] as [string, string]]),
+      ...(followsContext(ask.action) ? [['Session', contextBlock()] as [string, Node]] : []),
       ['On GitHub', h('span', { 'data-confirm': 'effect' }, ask.effect)],
     ])
     if (picker !== null) list.querySelector('dt')?.setAttribute('id', 'drawer-reviewer-term')
@@ -535,6 +560,17 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       if (freshBox.checked !== wanted) freshBox.checked = wanted
       freshBox.disabled = busy
     }
+    const contextText = root.querySelector<HTMLElement>('[data-confirm="context"]')
+    const contextBox = root.querySelector<HTMLInputElement>('input[name="drawer-context-fresh"]')
+    if (contextText !== null && contextBox !== null) {
+      const fresh = contextIsFresh()
+      const line = contextLine(context, fresh)
+      setText(contextText, line.text)
+      const passed = root.querySelector<HTMLElement>('[data-confirm="context-passed"]')
+      if (passed !== null) setText(passed, line.passed.join(' '))
+      if (contextBox.checked !== fresh) contextBox.checked = fresh
+      contextBox.disabled = busy
+    }
     const comments = root.querySelector<HTMLInputElement>('input[name="drawer-comments"]')
     if (comments !== null) {
       const wanted = model?.confirm?.commentsCheck?.checked === true
@@ -606,6 +642,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (option === undefined || option.unavailable !== null || options.rowOf(number ?? 0) === undefined) return
     confirm = { type: 'start', kind, runner: defaultRunner(option, cell.action.runner), ...(fixPrompt === undefined ? {} : { fixPrompt }) }
     confirmFrom = from ?? (fixPrompt === undefined ? `start:${kind}` : 'relevancy-fix')
+    if (followsContext(kind)) void loadContext()
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
@@ -642,6 +679,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       confirm = ask
     } else confirm = { type: 'action', action, repo: options.repo(), viewer: options.viewer(), reviewer: '', headSha: row.headSha, baseRef: row.baseRef, ...(action === 'requestReview' ? { draft: row.merge.state === 'draft' } : {}) }
     confirmFrom = from ?? `action:${action}`
+    if (followsContext(action)) void loadContext()
     error = ''
     render()
     byKey('confirm-cancel')?.focus({ preventScroll: true })
@@ -667,8 +705,10 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       confirm = null
       confirmFrom = null
       error = ''
-      actionNote = actionDoneText(n, sent, people ?? [])
+      const started = answeredContext(answer.value)
+      actionNote = actionDoneText(n, sent, people ?? [], started === null ? null : { text: started, waits: isWaiting(answer.value) })
       options.say(actionNote)
+      if (followsContext(asked.action)) void loadContext()
       render()
       focusKey(from ?? `action:${asked.action}`)
       return
@@ -770,13 +810,18 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     busy = true
     error = ''
     paintConfirm()
-    const answer = await sendRun(startRequest(n, asked.kind, sent.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt, sent.model, standingInstructionsSent(asked, option), asked.freshSession === true && option.resumable !== undefined, second))
+    const answer = await sendRun(startRequest(n, asked.kind, sent.runner, option.repo, option.viewer, options.token, commentsCheckOn(asked, option), specialInstructionsSent(asked, option), jump && option.jump !== undefined, asked.fixPrompt, sent.model, standingInstructionsSent(asked, option), asked.freshSession === true && (option.resumable !== undefined || followsContext(asked.kind)), second))
     busy = false
     if (n !== number) return
     if (answer.ok) {
       confirm = null
       confirmFrom = null
       error = ''
+      const started = followsContext(asked.kind) ? answeredContext(answer.value) : null
+      if (started !== null) {
+        actionNote = `#${n}: ${started}`
+        options.say(actionNote)
+      }
       render()
       // the confirmation is gone; the heading holds focus until the run's card appears, and the
       // page's live region says the run started
@@ -1522,6 +1567,17 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     return { key: 'owner', sig: `${session.key}\n${line.getAttribute('title') ?? ''}\n${line.textContent ?? ''}`, build: () => section('owner', 'Session', owningLine(session, options.nowMs())) }
   }
 
+  // a delivery that waits for a busy session, with the button that ends the wait, or the last one that waited and did not start, with why
+  const waitPart = (notice: { text: string, stop: boolean }): Part => ({
+    key: 'context-wait',
+    sig: JSON.stringify([notice, stoppingWait, waitError]),
+    build: () => {
+      const stop = notice.stop ? h('button', { type: 'button', class: 'button button-small', 'data-focus-key': 'context-stop', disabled: stoppingWait }, 'Stop waiting') : null
+      stop?.addEventListener('click', () => void stopWait())
+      return h('div', { class: 'drawer-note', role: 'status', 'data-context-wait': '' }, h('p', {}, notice.text), stop, waitError === '' ? null : h('p', { class: 'warn-text', role: 'alert' }, waitError))
+    },
+  })
+
   // the PR's handoffs, each opening in the report panel with its note when it was written at an older head, and Write handoff on an open PR
   const handoffsPart = (writable: boolean): Part => {
     const list = handoffs.state === 'ready' ? handoffs.list : null
@@ -1590,7 +1646,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const current = (): DrawerModel | null => {
     if (number === null || last === null) return null
     const cell = latest()
-    return drawerModel({ row: cell === last.agent ? last : { ...last, agent: cell }, open: options.rowOf(number) !== undefined, runs, reports, confirm, people: people ?? [], asked: askedRun(shownCell(), runs, shown, number), closed: closed === null ? null : { row: closed, last: held, nowMs: options.nowMs() }, olderRun: cell !== shownCell() })
+    return withContexts(drawerModel({ row: cell === last.agent ? last : { ...last, agent: cell }, open: options.rowOf(number) !== undefined, runs, reports, confirm, people: people ?? [], asked: askedRun(shownCell(), runs, shown, number), closed: closed === null ? null : { row: closed, last: held, nowMs: options.nowMs() }, olderRun: cell !== shownCell() }), context, cell?.runId ?? null)
   }
 
   const render = (): void => {
@@ -1619,6 +1675,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (next !== null) items.push(next)
     if (model.gone !== null) items.push(goneNote(model.gone))
     if (owner.state === 'ready' && owner.session !== null) items.push(ownerPart(owner.session))
+    const waits = waitNotice(context)
+    if (waits !== null && model.closed === null) items.push(waitPart(waits))
     if (model.closed === null) items.push(startPart(model))
     else items.push(closedPart(model.closed))
     const actions = actionsPart(model)
@@ -1653,6 +1711,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const loadRuns = async (): Promise<void> => {
     const n = number
     if (n === null) return
+    void loadContext()
     runsRequest += 1
     const mine = runsRequest
     const answer = await getJson<RunView[]>(`/api/prs/${n}/runs`)
@@ -1694,6 +1753,34 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     // a failed read shows no line rather than a wrong one, and keeps a line already read
     if (answer.ok && Array.isArray(answer.value?.sessions)) owner = { state: 'ready', session: answer.value.sessions[0] ?? null }
     render()
+  }
+
+  // what a Fix session, Update branch, or Resolve conflicts would start in, what waits, and what each run ran in: read for the viewer's own open PRs alone, which are the ones that offer them, and again every few seconds while a delivery waits
+  const loadContext = async (): Promise<void> => {
+    const n = number
+    if (n === null || options.rowOf(n)?.section !== 'mine') return
+    contextRequest += 1
+    const mine = contextRequest
+    clearTimeout(contextPoll)
+    const answer = await getJson<ContextAnswer>(`/api/prs/${n}/context`)
+    if (mine !== contextRequest || n !== number) return
+    context = answer.ok && answer.value !== null && Array.isArray(answer.value.starts) ? { state: 'ready', answer: answer.value } : { state: 'error' }
+    if (context.state === 'ready' && context.answer.waiting !== null) contextPoll = setTimeout(() => void loadContext(), 10_000)
+    render()
+  }
+
+  const stopWait = async (): Promise<void> => {
+    const n = number
+    if (n === null || stoppingWait) return
+    stoppingWait = true
+    waitError = ''
+    render()
+    const answer = await sendRun(stopWaitRequest(n, options.token))
+    if (n !== number) return
+    stoppingWait = false
+    // nothing left to stop is no failure: it started or ended meanwhile, and the read says which
+    waitError = answer.ok || answer.status === 404 ? '' : actionRefusalText(answer.status, answer.error)
+    await loadContext()
   }
 
   const loadHandoffs = async (): Promise<void> => {
@@ -1878,6 +1965,11 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       clearTimeout(handoffPoll)
       handoffBusy = false
       handoffNote = ''
+      context = { state: 'loading' }
+      contextRequest += 1
+      clearTimeout(contextPoll)
+      stoppingWait = false
+      waitError = ''
       closed = null
       lastRequest += 1
       if (shut !== undefined) showClosed(shut)
@@ -1902,6 +1994,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const n = number
     if (n === null) return
     p3Dialog.close()
+    clearTimeout(contextPoll)
     clearTimeout(handoffPoll)
     handoffsRequest += 1
     number = null

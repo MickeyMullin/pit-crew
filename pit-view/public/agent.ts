@@ -207,7 +207,7 @@ export const fixStart = (cell: Pick<AgentCell, 'starts'> | null): StartOption | 
 // the requests: both carry the token this page was served with
 export const tokenHeader = 'X-Pit-View-Token'
 
-export type RunRequest = { url: string, init: { method: 'POST', headers: Record<string, string>, body?: string } }
+export type RunRequest = { url: string, init: { method: 'POST' | 'DELETE', headers: Record<string, string>, body?: string } }
 
 // a Fix session and a Fix CI start name no runner: each runs with Claude only, which the server picks. A start also names the repository and viewer the confirmation showed, so the server refuses it when either is no longer the one in effect. The comments check and the jump are named only when they are on, the standing instructions only when the confirmation showed them and they were not omitted, the special instructions only when they were typed and checked, a model only when the confirmation's picker names one, a Fix session's relevancy prompt only when it was started from the prompt, and a review in tandem's secondary reviewer only when its confirmation picked one for this run, so every other start's body stays as it was
 export type FixPromptAsk = { runId: number, text: string }
@@ -218,7 +218,7 @@ export const startRequest = (number: number, kind: StartKind, runner: RunRunner,
   init: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [tokenHeader]: token },
-    body: JSON.stringify(kind === 'fixCi' ? { kind, repo, viewer } : kind === 'fix' ? { kind, repo, viewer, ...(fixPrompt === undefined ? {} : { fixPrompt: { runId: fixPrompt.runId, text: fixPrompt.text } }) } : { kind, runner, repo, viewer, ...(model === undefined ? {} : { model }), ...(checkComments ? { checkComments } : {}), ...(standingInstructions === undefined ? {} : { standingInstructions }), ...(extraInstructions === undefined ? {} : { extraInstructions }), ...(jump ? { jump } : {}), ...(freshSession ? { freshSession } : {}), ...(kind === 'tandem' && secondary !== undefined ? { secondary: { runner: secondary.runner, model: secondary.model } } : {}) }),
+    body: JSON.stringify(kind === 'fixCi' ? { kind, repo, viewer } : kind === 'fix' ? { kind, repo, viewer, ...(fixPrompt === undefined ? {} : { fixPrompt: { runId: fixPrompt.runId, text: fixPrompt.text } }), ...(freshSession ? { freshSession } : {}) } : { kind, runner, repo, viewer, ...(model === undefined ? {} : { model }), ...(checkComments ? { checkComments } : {}), ...(standingInstructions === undefined ? {} : { standingInstructions }), ...(extraInstructions === undefined ? {} : { extraInstructions }), ...(jump ? { jump } : {}), ...(freshSession ? { freshSession } : {}), ...(kind === 'tandem' && secondary !== undefined ? { secondary: { runner: secondary.runner, model: secondary.model } } : {}) }),
   },
 })
 
