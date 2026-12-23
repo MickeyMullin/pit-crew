@@ -234,7 +234,7 @@ test('a session\'s work item is the one it is linked to as a session, else the f
 
 test('the filters: days, a PR, a work item, and unlinked, each narrowing; anything else is refused', () => {
   const now = Date.parse('2026-11-15T12:00:00.000Z')
-  const listing = (key: string, over: Partial<SessionListing>): SessionListing => ({ ...view({ key, provider: 'claude', sessionId: key }), startedIn: 'Claude', resume: null, workItem: null, lastLine: null, ...over })
+  const listing = (key: string, over: Partial<SessionListing>): SessionListing => ({ ...view({ key, provider: 'claude', sessionId: key }), startedIn: 'Claude', resume: null, workItem: null, lastLine: null, heldPrs: [], ...over })
   const item = itemOf(5, { prs: [prLink(101)] })
   const workItem = { id: 5, title: item.title, ticketKey: null, stage: item.stage, stageLabel: item.stageLabel }
   const all = [
@@ -366,6 +366,10 @@ test('on a started server: the Sessions tab\'s read lists the last 14 days with 
     assert.deepEqual(onPr.prNumbers, [101])
     assert.deepEqual([onPr.workItem?.id, onPr.workItem?.ticketKey], [retry, 'ORB-251'])
     assert.equal(onPr.startedIn, 'Desktop app')
+    // what the cache holds of each linked PR, which the Sessions tab opens a drawer on
+    assert.deepEqual(onPr.heldPrs.map((pr) => pr.number), [101])
+    assert.ok((onPr.heldPrs[0]?.title ?? '') !== '')
+    assert.deepEqual(listed.sessions[1]!.heldPrs, [])
     assert.equal(onPr.resume, `cd ~/dev/orbit && claude --resume ${ids.onPr} --fork-session`)
     assert.deepEqual(onPr.lastLine, { text: 'Pushed the invented retry fix.', at: '2026-10-26T13:00:00.000Z' })
     const free = listed.sessions[1]!

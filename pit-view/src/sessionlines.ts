@@ -14,7 +14,10 @@ export type LastLine = { text: string, at: string | null }
 export type SessionWorkItem = { id: number, title: string, ticketKey: string | null, stage: Stage, stageLabel: string }
 
 // a session as GET /api/sessions answers it: its row, and what this module adds
-export type SessionListing = SessionView & { startedIn: string, resume: string | null, workItem: SessionWorkItem | null, lastLine: LastLine | null }
+export type SessionListing = SessionView & { startedIn: string, resume: string | null, workItem: SessionWorkItem | null, lastLine: LastLine | null, heldPrs: HeldPr[] }
+
+// one of a session's PRs that Pit View holds details of, so a drawer can open on it
+export type HeldPr = { number: number, title: string }
 
 // the owning session of a work item or a PR, as its card, page, and drawer show it
 export type OwningSession = { key: string, provider: Provider, title: string | null, startedIn: string, lastAt: string | null, lastLine: LastLine | null }
@@ -343,13 +346,17 @@ export const pageOfSessions = <T>(sessions: readonly T[], asked: number, size: n
   return { total: sessions.length, page, pages, size, sessions: sessions.slice((page - 1) * size, page * size) }
 }
 
-// one session's listing: its row with where it started, its resume command, its work item, and its last line
-export const listingOf = async (session: SessionView, { items, lines, runResume }: { items: readonly ItemLinks[], lines: SessionLines, runResume: (runId: number) => string | null }): Promise<SessionListing> => ({
+// one session's listing: its row with where it started, its resume command, its work item, its last line, and those of its PRs heldTitle knows
+export const listingOf = async (session: SessionView, { items, lines, runResume, heldTitle }: { items: readonly ItemLinks[], lines: SessionLines, runResume: (runId: number) => string | null, heldTitle: (number: number) => string | null }): Promise<SessionListing> => ({
   ...session,
   startedIn: startedInOf(session),
   resume: resumeOf(session, session.runId === null ? null : runResume(session.runId)),
   workItem: workItemOf(session, items),
   lastLine: await lines.lineOf(session),
+  heldPrs: session.prNumbers.flatMap((number) => {
+    const title = heldTitle(number)
+    return title === null ? [] : [{ number, title }]
+  }),
 })
 
 // a work item's owning session as its card and page show it: the newest of the sessions on it

@@ -164,8 +164,8 @@ test('the drawer lists every source under Reports, opens a stored report by its 
 const pageOf = (patch: Partial<ReportPage> = {}): ReportPage => ({ repo: 'octo-example/orbit', total: 2, page: 1, pages: 1, size: 50, entries: [tandem, { ...disk, prState: 'closed' }], ...patch })
 
 test('the route carries only the filters set, the count says which entries are shown, and a PR filter that is no number is said, not asked', () => {
-  assert.equal(reportsRoute(noFilter(), 1), '/api/reports')
-  assert.equal(reportsRoute({ ...noFilter(), q: ' retry & back ', kind: 'self', tandem: 'false' }, 3), '/api/reports?q=retry+%26+back&kind=self&tandem=false&page=3')
+  assert.equal(reportsRoute(noFilter(), 1, 25), '/api/reports?size=25')
+  assert.equal(reportsRoute({ ...noFilter(), q: ' retry & back ', kind: 'self', tandem: 'false' }, 3, 50), '/api/reports?q=retry+%26+back&kind=self&tandem=false&page=3&size=50')
   assert.deepEqual([countText(pageOf({ total: 0, entries: [] })), countText(pageOf({ total: 1 })), countText(pageOf({ total: 123, page: 3, pages: 3 }))], ['No reports', '1 report', '101 to 102 of 123 reports'])
   assert.deepEqual([prProblem(noFilter()), prProblem({ ...noFilter(), pr: '#101' })], [null, null])
   assert.match(prProblem({ ...noFilter(), pr: 'abc' }) ?? '', /takes a PR number/)
@@ -195,7 +195,7 @@ type Page = { browser: FakeBrowser, asked: string[], by: (selector: string) => F
 
 let imports = 0
 // the real page script on the real page's markup, with its timers held: typing's wait runs when a test says so, and so does the 30 second poll
-const withPage = async (serve: (url: URL) => Promise<Response> | Response, check: (page: Page) => Promise<void>): Promise<void> => {
+const withPage = async (serve: (url: URL) => Promise<Response> | Response, check: (page: Page) => Promise<void>, stored: Record<string, string> = {}): Promise<void> => {
   const asked: string[] = []
   const browser = installFakeBrowser((async (input: string) => {
     const url = new URL(String(input), 'http://page.test')
@@ -203,6 +203,7 @@ const withPage = async (serve: (url: URL) => Promise<Response> | Response, check
     asked.push(`${url.pathname}${url.search}`)
     return serve(url)
   }) as typeof fetch)
+  Object.assign(browser.window, { localStorage: { getItem: (key: string) => stored[key] ?? null, setItem: (key: string, value: string) => { stored[key] = value } } })
   const saved = ['setTimeout', 'clearTimeout', 'setInterval', 'HTMLInputElement', 'HTMLSelectElement', 'MutationObserver', 'getComputedStyle'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const)
   const put = (name: string, value: unknown): void => { Object.defineProperty(globalThis, name, { value, configurable: true, writable: true }) }
   const tagged = (tag: string): object => ({ [Symbol.hasInstance]: (value: unknown) => (value as FakeElement | null)?.tagName?.toLowerCase() === tag })
@@ -250,7 +251,7 @@ const withPage = async (serve: (url: URL) => Promise<Response> | Response, check
 
 test('the Reports page reads its first page, asks again as a filter changes, and pages through the answer from page 1 after a new filter', async () => {
   await withPage((url) => answer(200, pageOf({ total: 120, pages: 3, page: Number(url.searchParams.get('page') ?? 1) })), async (page) => {
-    assert.deepEqual(page.asked, ['/api/reports'])
+    assert.deepEqual(page.asked, ['/api/reports?size=25'])
     assert.equal(page.by('[data-tab="reports"]').getAttribute('aria-current'), 'page')
     press(page.by('[data-focus-key="reports-next"]'))
     await settle()
@@ -261,10 +262,10 @@ test('the Reports page reads its first page, asks again as a filter changes, and
     page.set('q', 'retry back')
     page.runTimers()
     await settle()
-    assert.deepEqual(page.asked.slice(1), ['/api/reports?page=2', '/api/reports?kind=self', '/api/reports?q=retry+back&kind=self'])
+    assert.deepEqual(page.asked.slice(1), ['/api/reports?page=2&size=25', '/api/reports?kind=self&size=25', '/api/reports?q=retry+back&kind=self&size=25'])
     press(page.by('[data-reports-clear]'))
     await settle()
-    assert.equal(page.asked.at(-1), '/api/reports')
+    assert.equal(page.asked.at(-1), '/api/reports?size=25')
     assert.equal(page.by('[data-reports-filter="q"]').value, '')
   })
 })
@@ -281,9 +282,9 @@ test('a poll that answers while a search is being typed never undoes it: the fie
     // the poll's answer, to the filter before it, comes back on page 3
     held[0]!(answer(200, pageOf({ total: 120, pages: 3, page: 3 })))
     await settle()
-    assert.doesNotMatch(page.by('#reports-list').textContent, /Page 3 of 3/)
+    assert.doesNotMatch(page.by('.pager').textContent, /Page 3 of 3/)
     page.runTimers()
-    assert.equal(page.asked.at(-1), '/api/reports?q=invoices')
+    assert.equal(page.asked.at(-1), '/api/reports?q=invoices&size=25')
     // two reads overlap: the later one's answer stands, however late the earlier one's is
     page.set('q', 'invoices pdf')
     page.runTimers()
@@ -356,4 +357,31 @@ test('the Reports page is a link in the left panel and a line of the portrait\'s
   const added = [...styles.matchAll(/\n\.(?:report-source|report-reviewer[\w-]*|reports-[\w-]+|report-kind|report-pr|report-written)[^{]*\{([^}]*)\}/g)].map((match) => match[1] ?? '').join('')
   assert.ok(added.length > 0)
   assert.doesNotMatch(added, /#[0-9a-f]{3,8}\b|rgb|hsl/i)
+})
+
+test('the Reports page has a page size picker at the bottom, 25 by default, remembers the choice, and stays on the rows it showed', async () => {
+  const stored: Record<string, string> = {}
+  await withPage((url) => answer(200, pageOf({ total: 120, pages: Math.ceil(120 / Number(url.searchParams.get('size'))), size: Number(url.searchParams.get('size')), page: Number(url.searchParams.get('page') ?? 1) })), async (page) => {
+    const select = page.by('[data-focus-key="reports-size"]')
+    assert.equal(select.value, '25')
+    press(page.by('[data-focus-key="reports-next"]'))
+    await settle()
+    press(page.by('[data-focus-key="reports-next"]'))
+    await settle()
+    select.value = '10'
+    select.dispatch('change')
+    // the old pages' Next does nothing until the new size is answered
+    press(page.by('[data-focus-key="reports-next"]'))
+    await settle()
+    assert.equal(page.asked.at(-1), '/api/reports?page=6&size=10')
+    assert.equal(stored['pit-view.page-size.reports'], '10')
+    assert.equal(page.by('[data-focus-key="reports-size"]'), select)
+    select.value = '100'
+    select.dispatch('change')
+    await settle()
+    assert.equal(page.asked.at(-1), '/api/reports?size=100')
+  }, stored)
+  await withPage((url) => answer(200, pageOf({ size: Number(url.searchParams.get('size')) })), async (page) => {
+    assert.deepEqual(page.asked, ['/api/reports?size=10'])
+  }, { 'pit-view.page-size.reports': '10' })
 })

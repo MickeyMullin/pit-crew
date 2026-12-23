@@ -65,13 +65,17 @@ export type DrawerOptions = {
   openSweep: (link: SweepLink) => void
   // the fix router as the page shows it, whose records for this PR are cards in Next Action; without it there are none
   router?: () => RouterView | null
+  // a part of the page's own at the top of the drawer for this PR, such as the Sessions tab's switcher between a session's PRs; rebuilt only when sig changes
+  switcher?: (number: number) => { sig: string, build: () => HTMLElement } | null
+  // the drawer has closed, by any way
+  closed?: () => void
 }
 
 export type Drawer = {
   // ask, when given, opens that start's confirmation at once (the banner's Fix session), if the
   // PR offers it and it can run now; otherwise the drawer opens as usual and says why. 'merge' (the Agent cell's Merge button) asks the Squash and merge confirmation the same way, when the row offers it
-  // show, when given, opens the card of that run, whether or not it is the PR's newest, and opens a PR that is no longer open on it, under the title given (the auto-review log's run links). With back, the drawer shows a back button left of its heading, a link to that anchor in the log, which closes the drawer and calls go; a drawer opened any other way has none
-  open: (number: number, opener: Opener, ask?: StartKind | 'merge', show?: { runId: number, title: string | null, back?: { anchor: string, go: () => void } }) => void
+  // show, when given, opens a PR that is no longer open, under the title given, and, with a runId, the card of that run, whether or not it is the PR's newest (the auto-review log's run links). With back, the drawer shows a back button left of its heading, a link to that anchor in the log, which closes the drawer and calls go; a drawer opened any other way has none
+  open: (number: number, opener: Opener, ask?: StartKind | 'merge', show?: { runId?: number, title: string | null, back?: { anchor: string, go: () => void } }) => void
   close: () => void
   // after every draw: take the live row, refetch what changed, bring the elements up to date
   update: () => void
@@ -1797,7 +1801,10 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     setText(authorLine, model.header.author)
     setText(refsLine, model.header.refs)
 
-    const items: (Part | Keyed)[] = [...kept].map(([kind, held]) => keptPart(kind, held))
+    const items: (Part | Keyed)[] = []
+    const switcher = options.switcher?.(number) ?? null
+    if (switcher !== null) items.push({ key: 'switcher', sig: switcher.sig, build: switcher.build })
+    items.push(...[...kept].map(([kind, held]) => keptPart(kind, held)))
     const next = nextPart(model, number)
     if (next !== null) items.push(next)
     if (model.gone !== null) items.push(goneNote(model.gone))
@@ -2096,6 +2103,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       goneRunning = false
       runsRequest += 1
       reportsRequest += 1
+      options.closed?.()
     },
     // the prompt dialog is topmost while it is open, then a confirmation, which goes only when nothing in it would be lost
     escape: () => {
@@ -2160,7 +2168,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     render()
   }
 
-  const open = (n: number, from: Opener, ask?: StartKind | 'merge', show?: { runId: number, title: string | null, back?: { anchor: string, go: () => void } }): void => {
+  const open = (n: number, from: Opener, ask?: StartKind | 'merge', show?: { runId?: number, title: string | null, back?: { anchor: string, go: () => void } }): void => {
     // a PR that is no longer open opens for a run the log named, or read-only from its Closed row
     const live = options.rowOf(n)
     const shut = live === undefined && show === undefined ? options.closedOf?.(n) : undefined

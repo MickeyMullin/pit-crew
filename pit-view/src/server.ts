@@ -2294,7 +2294,12 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const withSessions = async <T extends WorkItemView>(items: readonly T[], all: Awaited<ReturnType<typeof sessionsNow>>): Promise<T[]> =>
     Promise.all(items.map(async (item) => ({ ...item, session: await owningSessionOf(all, item, sessionLines) })))
   const runResume = (runId: number): string | null => cache.getRun(runId)?.resume ?? null
-  // GET /api/sessions: the sessions, each with where it started, its resume command, its work item, and its last line, narrowed by the query's filters and search, and one page of them when a page is asked for
+  // the title of a PR the cache holds, open or closed, or null for one it holds nothing of; the cache is read once for one answer
+  const heldTitles = (): (number: number) => string | null => {
+    const facts = entryPrs(effective().repo)
+    return (number) => facts(number).title
+  }
+  // GET /api/sessions: the sessions, each with where it started, its resume command, its work item, its last line, and those of its PRs the cache holds, narrowed by the query's filters and search, and one page of them when a page is asked for
   const listSessions = async (res: ServerResponse, url: URL): Promise<void> => {
     const filters = sessionFiltersOf(url.searchParams)
     if ('error' in filters) throw new HttpError(400, filters.error)
@@ -2305,7 +2310,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const found = await searchSessions(kept, filters.words ?? [], sessionLines)
     // a caller that asks for no page gets every match
     const answered = filters.page === undefined ? { sessions: found } : pageOfSessions(found, filters.page, filters.size ?? sessionPageSize)
-    const listings = await Promise.all(answered.sessions.map((session) => listingOf(session, { items, lines: sessionLines, runResume })))
+    const heldTitle = heldTitles()
+    const listings = await Promise.all(answered.sessions.map((session) => listingOf(session, { items, lines: sessionLines, runResume, heldTitle })))
     json(res, 200, { ...listed, ...answered, sessions: listings })
   }
 
@@ -2364,7 +2370,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     session: async (_req, res, _url, match) => {
       const found = await sessionsAnswer(() => sessions.get(effective().repo, decodedKey(match[1] ?? '')))
       if (found === null) throw new HttpError(404, 'no such session')
-      json(res, 200, await listingOf(found, { items: sessionItems(), lines: sessionLines, runResume }))
+      json(res, 200, await listingOf(found, { items: sessionItems(), lines: sessionLines, runResume, heldTitle: heldTitles() }))
     },
     models: async (_req, res) => {
       const hermes = await readHermes()

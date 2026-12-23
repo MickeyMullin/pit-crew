@@ -5804,13 +5804,64 @@ tr:focus-within .work-add,
   white-space: nowrap;
 }
 
-.reports-pager,
-.sessions-pager {
+/* the pager under a paged table (public/pager.ts) */
+.pager {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 8px 20px;
   margin-top: 16px;
+}
+
+.pager[hidden],
+.pager-turns[hidden] {
+  display: none;
+}
+
+.pager-turns,
+.pager-per {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.pager-per {
+  gap: 6px;
+}
+
+.pager-size {
+  width: auto;
+}
+
+/* a session's row that opens a drawer, and the drawer's switcher between a session's PRs */
+.sessions-table tr[data-pr] {
+  cursor: pointer;
+}
+
+.session-open {
+  margin-right: 8px;
+}
+
+.pr-switcher-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pr-switcher-select {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+}
+
+.pr-switcher-count,
+.pr-switcher-others {
+  margin: 4px 0 0;
+}
+
+.pr-switcher-others {
+  overflow-wrap: anywhere;
 }
 
 /* no drawer is on this page, so the report panel sits at the right edge */

@@ -1,5 +1,5 @@
 // public/sessionsview.ts
-// the Sessions tab's filters, table, and pager, as elements made from GET /api/sessions?days=14&page=<n>, and the address that keeps the filters and the page (section 14 of DESIGN.md, The Sessions tab and session lines). Pure but for the elements: every control carries a data attribute that public/sessionspage.ts acts on, the filter bar is made once and kept, so a redraw of the list never touches a field being typed in, and every string from a session is set as text, never as HTML
+// the Sessions tab's filters, table, and drawer's PR switcher, as elements made from GET /api/sessions?days=14&page=<n>&size=<m>, and the address that keeps the filters, the page, and the open drawer (section 14 of DESIGN.md, The Sessions tab and session lines). Pure but for the elements: every control carries a data attribute that public/sessionspage.ts acts on, the filter bar is made once and kept, so a redraw of the list never touches a field being typed in, and every string from a session is set as text, never as HTML
 import type { SessionListing, SessionListPage } from '../src/sessionlines.ts'
 import { h, newTab } from './dom.ts'
 import { formatAge, plural } from './format.ts'
@@ -40,24 +40,30 @@ const queryOf = (filter: SessionsFilter): [string, string][] => Object.entries(f
   return text === '' ? [] : [[name, text]]
 })
 
-export const sessionsRoute = (filter: SessionsFilter, page: number): string =>
-  `/api/sessions?${new URLSearchParams([['days', String(sessionWindowDays)], ...queryOf(filter), ['page', String(page)]])}`
+export const sessionsRoute = (filter: SessionsFilter, page: number, size: number): string =>
+  `/api/sessions?${new URLSearchParams([['days', String(sessionWindowDays)], ...queryOf(filter), ['page', String(page)], ['size', String(size)]])}`
 
-// the page's own address with its filters, and its page past the first
-export const sessionsAddress = (filter: SessionsFilter, page: number): string => {
-  const query = new URLSearchParams([...queryOf(filter), ...page > 1 ? [['page', String(page)]] : []]).toString()
+// the drawer that is open: its PR, and the session it was opened from, empty when none
+export type OpenDrawer = { number: number, session: string }
+
+// the page's own address with its filters, its page past the first, and the open drawer
+export const sessionsAddress = (filter: SessionsFilter, page: number, open: OpenDrawer | null = null): string => {
+  const drawer: [string, string][] = open === null ? [] : [['open', String(open.number)], ...open.session === '' ? [] : [['session', open.session] as [string, string]]]
+  const query = new URLSearchParams([...queryOf(filter), ...page > 1 ? [['page', String(page)]] : [], ...drawer]).toString()
   return query === '' ? '/sessions' : `/sessions?${query}`
 }
 
 // the filters and the page an address names; a choice that is none of its filter's, and a page that is no page, are left out, since the bar could not show them
-export const addressFilter = (search: string): { filter: SessionsFilter, page: number } => {
+export const addressFilter = (search: string): { filter: SessionsFilter, page: number, open?: OpenDrawer } => {
   const query = new URLSearchParams(search)
   const filter = noFilter()
   for (const name of ['q', 'pr', 'work'] as const) filter[name] = query.get(name) ?? ''
   for (const { name, options } of filterChoices) filter[name] = options.find(([value]) => value === query.get(name))?.[0] ?? ''
   if (query.get('unlinked') === 'true') filter.unlinked = 'true'
   const page = query.get('page') ?? ''
-  return { filter, page: /^[1-9]\d{0,5}$/.test(page) ? Number(page) : 1 }
+  const number = query.get('open') ?? ''
+  const open = /^[1-9]\d{0,8}$/.test(number) ? { open: { number: Number(number), session: query.get('session') ?? '' } } : {}
+  return { filter, page: /^[1-9]\d{0,5}$/.test(page) ? Number(page) : 1, ...open }
 }
 
 export const filterBar = (filter: SessionsFilter): HTMLElement => {
@@ -87,13 +93,26 @@ export const isUnlinkedSession = (session: Pick<SessionListing, 'prNumbers' | 'w
 // a PR's address on GitHub; null when the repository is not an owner and a name
 export const githubPull = (repo: string, number: number): string | null => /^[\w.-]+\/[\w.-]+$/.test(repo) ? `https://github.com/${repo}/pull/${number}` : null
 
+// the PR a session's row opens: the newest Pit View holds details of, or null when it holds none
+export const drawerPr = (session: Pick<SessionListing, 'heldPrs'>): number | null => session.heldPrs.length === 0 ? null : Math.max(...session.heldPrs.map((pr) => pr.number))
+
+// the focus key of the row's Open button, which focus goes back to when the drawer closes
+export const openerKey = (session: string): string => `session-open:${session}`
+
+const prLink = (repo: string, number: number, attrs: Record<string, string> = {}): HTMLElement => {
+  const href = githubPull(repo, number)
+  return href === null ? h('span', { class: 'mono' }, `#${number}`) : h('a', { ...newTab, class: 'mono', href, ...attrs }, `#${number}`)
+}
+
 const prCell = (session: SessionListing, repo: string): HTMLElement => {
   if (session.prNumbers.length === 0) return h('td', { class: 'muted' }, 'none')
-  return h('td', { class: 'session-prs' }, session.prNumbers.flatMap((number, index) => {
-    const href = githubPull(repo, number)
-    const link = href === null ? h('span', { class: 'mono' }, `#${number}`) : h('a', { ...newTab, class: 'mono', href, 'data-focus-key': `pr:${session.key}:${number}` }, `#${number}`)
-    return index === 0 ? [link] : [', ', link]
-  }))
+  const number = drawerPr(session)
+  return h('td', { class: 'session-prs' },
+    number === null ? null : h('button', { type: 'button', class: 'button button-small session-open', 'data-open-pr': number, 'data-focus-key': openerKey(session.key), 'aria-label': `Open the drawer for #${number}` }, 'Open'),
+    session.prNumbers.flatMap((each, index) => {
+      const link = prLink(repo, each, { 'data-focus-key': `pr:${session.key}:${each}` })
+      return index === 0 ? [link] : [', ', link]
+    }))
 }
 
 const workCell = (session: SessionListing): HTMLElement => {
@@ -106,7 +125,8 @@ const workCell = (session: SessionListing): HTMLElement => {
 
 // one session's row; its title is the session's own, else its id
 export const sessionRow = (session: SessionListing, repo: string, nowMs: number): HTMLElement =>
-  h('tr', { 'data-session': session.key },
+  // data-pr and data-table mark a row that opens a drawer, which the press handling leaves to the row (plainRowOf in drawerview.ts)
+  h('tr', { 'data-session': session.key, 'data-pr': drawerPr(session), 'data-table': drawerPr(session) === null ? null : 'sessions' },
     h('td', {}, providerLabels[session.provider]),
     h('td', {}, session.startedIn),
     h('td', { class: 'session-main' },
@@ -130,13 +150,33 @@ export const countText = (page: SessionListPage): string => {
   return page.pages === 1 ? plural(page.total, 'session', 'sessions') : `${from} to ${from + page.sessions.length - 1} of ${plural(page.total, 'session', 'sessions')}`
 }
 
-const pager = (page: SessionListPage): HTMLElement =>
-  h('nav', { class: 'sessions-pager', 'aria-label': 'Pages of sessions' },
-    h('button', { type: 'button', class: 'button button-small', 'data-sessions-page': page.page - 1, 'data-focus-key': 'sessions-previous', disabled: page.page <= 1 }, 'Previous'),
-    h('span', { class: 'muted' }, `Page ${page.page} of ${page.pages}`),
-    h('button', { type: 'button', class: 'button button-small', 'data-sessions-page': page.page + 1, 'data-focus-key': 'sessions-next', disabled: page.page >= page.pages }, 'Next'))
+// the switcher at the top of the drawer of a session with several PRs: those Pit View holds in a list, with Previous and Next, and the others as links to GitHub
+export const prSwitcher = (session: Pick<SessionListing, 'prNumbers' | 'heldPrs'>, current: number, repo: string, go: (number: number, key: string) => void): HTMLElement => {
+  const held = session.heldPrs.toSorted((a, b) => a.number - b.number)
+  const at = held.findIndex((pr) => pr.number === current)
+  const step = (text: string, key: string, label: string, to: number): HTMLElement => {
+    const target = held[to]
+    const button = h('button', { type: 'button', class: 'button button-small', 'data-focus-key': key, 'aria-label': label, title: label, disabled: target === undefined }, text)
+    if (target !== undefined) button.addEventListener('click', () => go(target.number, key))
+    return button
+  }
+  const select = h('select', { class: 'input pr-switcher-select', 'data-focus-key': 'switch-pr', 'aria-label': 'PR of this session' },
+    held.map((pr) => h('option', { value: pr.number }, `#${pr.number} ${pr.title}`)))
+  select.value = String(current)
+  select.addEventListener('change', () => {
+    const picked = Number(select.value)
+    // the list reads as what the drawer shows until it shows another, which may be refused
+    select.value = String(current)
+    go(picked, 'switch-pr')
+  })
+  const others = session.prNumbers.filter((number) => !held.some((pr) => pr.number === number))
+  return h('div', { class: 'pr-switcher', role: 'group', 'aria-label': 'This session\'s pull requests' },
+    h('div', { class: 'pr-switcher-row' }, step('Previous', 'switch-previous', 'Previous PR of this session', at - 1), select, step('Next', 'switch-next', 'Next PR of this session', at + 1)),
+    h('p', { class: 'muted pr-switcher-count' }, `${at + 1} of ${held.length} ${others.length === 0 ? 'in this session' : 'that Pit View holds'}`),
+    others.length === 0 ? null : h('p', { class: 'muted pr-switcher-others' }, 'Only on GitHub: ', others.flatMap((number, index) => index === 0 ? [prLink(repo, number)] : [', ', prLink(repo, number)])))
+}
 
-// the list under the filter bar: the count, the table, and the pager. A read that failed keeps the list last read, with why above it
+// the list under the filter bar: the count and the table; the pager under it is the page's own (pager.ts). A read that failed keeps the list last read, with why above it
 export const sessionsList = (page: SessionListPage | null, problem: string, filter: SessionsFilter, nowMs: number): HTMLElement[] => {
   const failed = problem === '' ? [] : [h('p', { class: 'load-state', role: 'alert' }, problem)]
   if (page === null) return failed.length > 0 ? failed : [h('p', { class: 'load-state', role: 'status' }, 'Loading the sessions…')]
@@ -146,6 +186,5 @@ export const sessionsList = (page: SessionListPage | null, problem: string, filt
     page.sessions.length === 0
       ? h('p', { class: 'work-empty muted' }, isFiltered(filter) ? `No session of the last ${sessionWindowDays} days matches these filters.` : `No session in the last ${sessionWindowDays} days.`)
       : sessionsTable(page.sessions, page.repo, nowMs),
-    ...page.pages === 1 ? [] : [pager(page)],
   ]
 }

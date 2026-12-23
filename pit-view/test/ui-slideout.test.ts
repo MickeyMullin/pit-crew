@@ -561,7 +561,7 @@ const read = (name: string): string => readFileSync(join(publicDir, name), 'utf8
 
 test('every page with a slide-out mounts the shared handlers once, after everything else that takes Escape, and has none of its own', () => {
   const pages = readdirSync(publicDir).filter((name) => name.endsWith('.html') && /<aside [^>]*class="(drawer|report-panel)/.test(read(name)))
-  assert.deepEqual(pages, ['board.html', 'index.html', 'reports.html', 'work.html'])
+  assert.deepEqual(pages, ['board.html', 'index.html', 'reports.html', 'sessions.html', 'work.html'])
   for (const page of pages) {
     const script = /<script type="module" src="\/?([\w-]+)\.(?:ts|js)"/.exec(read(page))?.[1]
     const source = read(`${script}.ts`)

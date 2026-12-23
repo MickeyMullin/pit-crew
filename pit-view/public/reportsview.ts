@@ -1,5 +1,5 @@
 // public/reportsview.ts
-// the Reports page's filters, table, and pager, as elements made from GET /api/reports (section 14 of DESIGN.md, The Reports page). Pure but for the elements: every control carries a data attribute that public/reportspage.ts acts on. The filter bar is made once and kept, so a redraw of the list never touches a field being typed in
+// the Reports page's filters and table, as elements made from GET /api/reports (section 14 of DESIGN.md, The Reports page). Pure but for the elements: every control carries a data attribute that public/reportspage.ts acts on. The filter bar is made once and kept, so a redraw of the list never touches a field being typed in
 import type { ReportPage } from '../src/reportlist.ts'
 import { h, newTab } from './dom.ts'
 import { plural } from './format.ts'
@@ -28,12 +28,12 @@ export const filterChoices: readonly Choice[] = [
 export const prProblem = (filter: ReportsFilter): string | null =>
   filter.pr.trim() === '' || /^#?[1-9]\d{0,8}$/.test(filter.pr.trim()) ? null : 'The PR filter takes a PR number, such as 101.'
 
-export const reportsRoute = (filter: ReportsFilter, page: number): string => {
+export const reportsRoute = (filter: ReportsFilter, page: number, size: number): string => {
   const query = new URLSearchParams()
   for (const [name, value] of Object.entries(filter)) if (value.trim() !== '') query.set(name, value.trim())
   if (page > 1) query.set('page', String(page))
-  const text = query.toString()
-  return text === '' ? '/api/reports' : `/api/reports?${text}`
+  query.set('size', String(size))
+  return `/api/reports?${query}`
 }
 
 export const filterBar = (filter: ReportsFilter): HTMLElement => {
@@ -87,14 +87,7 @@ export const countText = (page: ReportPage): string => {
   return page.pages === 1 ? plural(page.total, 'report', 'reports') : `${from} to ${from + page.entries.length - 1} of ${plural(page.total, 'report', 'reports')}`
 }
 
-const pager = (page: ReportPage): HTMLElement | null => page.pages === 1
-  ? null
-  : h('nav', { class: 'reports-pager', 'aria-label': 'Pages of reports' },
-    h('button', { type: 'button', class: 'button button-small', 'data-reports-page': page.page - 1, 'data-focus-key': 'reports-previous', disabled: page.page <= 1 }, 'Previous'),
-    h('span', { class: 'muted' }, `Page ${page.page} of ${page.pages}`),
-    h('button', { type: 'button', class: 'button button-small', 'data-reports-page': page.page + 1, 'data-focus-key': 'reports-next', disabled: page.page >= page.pages }, 'Next'))
-
-// the list under the filter bar: the count, the table, and the pager. An answer that failed keeps the list last read, with why above it
+// the list under the filter bar: the count and the table; the pager under it is the page's own (pager.ts). An answer that failed keeps the list last read, with why above it
 export const reportsList = (page: ReportPage | null, problem: string, filter: ReportsFilter, nowMs: number, open: OpenReport): HTMLElement[] => {
   const failed = problem === '' ? [] : [h('p', { class: 'load-state', role: 'alert' }, problem)]
   if (page === null) return failed.length > 0 ? failed : [h('p', { class: 'load-state', role: 'status' }, 'Loading the reports…')]
@@ -106,6 +99,5 @@ export const reportsList = (page: ReportPage | null, problem: string, filter: Re
       : h('div', { class: 'card' }, h('div', { class: 'table-box' }, h('table', { class: 'work-table reports-table', 'aria-label': 'Reports' },
         h('thead', {}, h('tr', {}, columns.map((label) => h('th', { scope: 'col' }, label)))),
         h('tbody', {}, page.entries.flatMap((entry) => entryRows(entryRow(entry), page.repo, nowMs, open)))))),
-    ...[pager(page)].filter((element) => element !== null),
   ]
 }
