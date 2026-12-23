@@ -67,6 +67,19 @@ test('an export older than what is stored leaves it as it is, and its assignees 
   }
 })
 
+test('a batch\'s Updated that names no offset is read in the zone the server was started with', async () => {
+  const { server, cleanup } = await startPlain({ extra: { timeZone: 'Pacific/Kiritimati' } })
+  try {
+    assert.equal((await ask(server.port, 'POST', importPath, { ...page(server), ...csv }, jiraExport([{ key: 'ABC-12', status: 'Done', updated: '2026-12-21T23:00:00Z' }]))).status, 201)
+    // noon there is 22:00 UTC the day before, so the batch is the older; read in UTC or in any zone behind it, it would be the newer
+    const batch = { schema: 'pit-view/intake@1', source: { kind: 'jira', id: 'invented' }, tickets: [{ key: 'ABC-12', status: 'To Do', updated: '2026-12-22T12:00' }] }
+    assert.equal((await ask(server.port, 'POST', '/api/intake/batches', page(server), JSON.stringify(batch))).status, 201)
+    assert.deepEqual(body<TicketsAnswer>(await ask(server.port, 'GET', '/api/tickets')).tickets.map((ticket) => ticket.status), ['Done'])
+  } finally {
+    await cleanup()
+  }
+})
+
 test('an export of several megabytes, 500 rows of long descriptions, imports', async () => {
   const { server, cleanup } = await startPlain()
   try {
