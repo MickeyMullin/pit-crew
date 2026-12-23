@@ -195,8 +195,12 @@ export const mountSidebar = (doc: Document, current: TabKey): Sidebar => {
 
   // every other page reads the work list for itself and draws the count with it
   if (current === 'settings' || current === 'release-notes') {
+    // reads overlap when the page comes back into view during one, so only the newest begun is shown
+    let begun = 0
     const count = async (): Promise<void> => {
+      const read = ++begun
       const answer = await readWorkList()
+      if (read !== begun) return
       if (answer.ok) drawWorkCount(doc, answer.value)
       // no work list to count; any other failed read leaves what the last one showed
       else if (answer.status === 503 || answer.status === 404) drawWorkCount(doc, null)

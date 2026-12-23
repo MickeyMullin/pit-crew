@@ -311,6 +311,29 @@ test('on Settings and Release notes a work list that later answers 503 or 404 ta
   }
 })
 
+test('on Settings and Release notes a slower, older work read never draws over a newer one', async () => {
+  for (const [page, current] of [['settings.html', 'settings'], ['release-notes.html', 'release-notes']] as const) {
+    const held: ((response: Response) => void)[] = []
+    const browser = installFakeBrowser((async (url: string) => url === '/api/work' ? await new Promise<Response>((resolve) => held.push(resolve)) : new Response('{}', { status: 404 })) as unknown as typeof fetch)
+    try {
+      browser.document.loadPage(read(page))
+      mountSidebar(browser.document as unknown as Document, current)
+      browser.document.body.dispatch('visibilitychange')
+      await settle()
+      assert.equal(held.length, 2, page)
+      held[1]!(new Response('{"error":"no work list"}', { status: 503 }))
+      await settle()
+      held[0]!(new Response(JSON.stringify(listOf('ok', ['open'])), { status: 200 }))
+      await settle()
+      await settle()
+      assert.equal(browser.document.querySelector('a[data-tab="work"] .site-nav-count')?.hidden ?? true, true, page)
+    } finally {
+      await settle()
+      browser.restore()
+    }
+  }
+})
+
 test('each page\'s early script folds the layout before first paint exactly as sidebar.ts reads the stored choice', () => {
   const memory = (value: string | null) => () => ({ getItem: (key: string) => key === navKey ? value : null, setItem: () => undefined, removeItem: () => undefined })
   const refusing = (): never => { throw new Error('SecurityError') }
