@@ -371,7 +371,7 @@ test('the sweep: the confirmation opens with Cancel then Start sweep first, left
     const confirm = (): FakeElement | null => root.querySelector('.confirm')
     const byKey = (key: string): FakeElement | null => root.querySelector(`[data-focus-key="${key}"]`)
     const row = assertActionsFirst(confirm() as FakeElement, 'Start sweep', fake.document)
-    assert.deepEqual(controlsIn(confirm() as FakeElement).slice(2).map(keyOf), ['sweep-runner:claude', 'sweep-runner:codex', 'sweep-model'])
+    assert.deepEqual(controlsIn(confirm() as FakeElement).slice(2).map(keyOf), ['copy-command', 'sweep-runner:claude', 'sweep-runner:codex', 'sweep-model'])
     // its pinned row's height is measured onto the confirmation, as in the PR drawer
     resize(watches, row, 47.2)
     assert.equal(confirm()?.style.getPropertyValue('--confirm-actions-height'), '48px')

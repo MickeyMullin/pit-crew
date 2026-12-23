@@ -2210,6 +2210,11 @@ button.agent:hover {
   vertical-align: middle;
 }
 
+/* one alone on its line, under a list, starts where the list does */
+.copy-line > .copy-inline {
+  margin-left: 0;
+}
+
 /* the textarea copyText selects when the clipboard is refused; never seen */
 .copy-buffer {
   position: fixed;

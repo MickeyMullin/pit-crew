@@ -2,6 +2,7 @@
 // the Dependabot sweep drawer: a non-modal panel on the right for the repository's sweeps, not for one PR. It starts a sweep behind an inline confirmation, shows the queued, running, waiting, and finished card of the sweep it is on (the whole sweep-result@1: counts, one card per PR, the merge order, and the summary's path), offers the post button on a PR's card when the offers that come with the sweeps hold one for that PR's stored report, whether or not the PR has a row on the page (section 10 of DESIGN.md, Posting), and lists the earlier sweeps. It reads the sweeps from the page's feed on every draw, so a patch updates it in place. sweepview.ts says what every part reads; this file makes the elements, keeps the confirmation's state, and moves focus
 // Opened from a sweep line of the auto-review log it shows a back button to that line left of its heading, the Agent drawer's button (drawerback.ts; DESIGN.md section 8, Drawer and Sweeps)
 import { copyText, tickTimers, timerLine } from './agentcell.ts'
+import { copyTextButton, listText } from './copyreport.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import { drawerBackButton } from './drawerback.ts'
 import type { Keyed, Part } from './dom.ts'
@@ -157,6 +158,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
 
   const startConfirmBlock = (view: SweepsView, asked: Extract<Confirm, { type: 'start' }>): HTMLElement => {
     const model = sweepConfirmModel(view.start, asked.runner, asked.model)
+    const command = h('code', { class: 'confirm-command mono', 'data-confirm': 'command' }, model.command)
     confirmedRepo = model.repo
     confirmedViewer = model.viewer
     const runner: Node | string = model.runners.length === 1
@@ -182,7 +184,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     })
     const list = facts([
       ['Repository', model.repo],
-      ['Command', h('code', { class: 'confirm-command mono', 'data-confirm': 'command' }, model.command)],
+      ['Command', h('span', {}, command, copyTextButton('command', () => command.textContent ?? '', 'copy-command', options.say))],
       ['Runner', runner], ['Model', h('span', { 'data-confirm': 'model' }, model.model)],
       ['Pick a model', picker],
       ['Runs', model.serial],
@@ -493,7 +495,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
         parts.push({
           key: 'note',
           sig: JSON.stringify(note),
-          build: () => h('p', { class: 'drawer-run-note' }, h('span', { class: 'drawer-label' }, `${note.label}: `), note.note),
+          build: () => h('p', { class: 'drawer-run-note' }, h('span', { class: 'drawer-label' }, `${note.label}: `), note.note, copyTextButton('note', note.note, 'copy-run-note', options.say)),
         })
       }
       model.keyWarnings.forEach((warning, index) => parts.push({
@@ -534,7 +536,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
       const waiting = sweepWaitingModel(sweep)
       return h('section', { class: 'drawer-section drawer-card drawer-waiting', 'aria-labelledby': 'sweep-waiting-title' },
         h('h3', { id: 'sweep-waiting-title', class: 'drawer-section-title' }, 'Waiting for your answer'),
-        h('p', { class: 'drawer-question' }, waiting.question),
+        h('p', { class: 'drawer-question' }, waiting.question, copyTextButton('question', waiting.question, 'copy-question', options.say)),
         resumeBlock(waiting.resume))
     },
   })
@@ -561,7 +563,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
       h('h4', { id: 'sweep-confirm-heading', class: 'confirm-heading' }, model.heading),
       h('p', { class: 'confirm-title' }, model.title),
       model.headMoved === null ? null : h('p', { class: 'confirm-moved', 'data-sweep-moved': '' }, model.headMoved),
-      facts([['Report', model.report], ['Command', model.command], ['On GitHub', model.effect], ['CI', model.ci], ['Bound to', model.bound]]),
+      facts([['Report', model.report], ['Command', h('span', {}, model.command, copyTextButton('command', model.command, 'copy-command', options.say))], ['On GitHub', model.effect], ['CI', model.ci], ['Bound to', model.bound]]),
       errorLine(),
       confirmActions(model.confirm, 'primary', () => void doPost()))
   }
@@ -593,10 +595,11 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
         postChip(row),
         row.reused ? tag('Reused', 'gray') : null,
         row.escalation === null ? null : tag('Escalated', 'amber')),
-      row.escalation === null ? null : h('p', { class: 'sweep-row-note' }, h('span', { class: 'drawer-label' }, 'Escalation: '), row.escalation),
+      row.escalation === null ? null : h('p', { class: 'sweep-row-note' }, h('span', { class: 'drawer-label' }, 'Escalation: '), row.escalation, copyTextButton(`escalation for #${row.number}`, row.escalation, `copy-escalation:${row.number}`, options.say)),
       row.findings.length === 0 ? null : h('ul', { class: 'sweep-findings' },
         row.findings.map((finding) => h('li', {}, tag(finding.priority, finding.tone), ' ', finding.summary))),
-      row.notes === '' ? null : h('p', { class: 'sweep-row-note' }, row.notes),
+      row.findings.length === 0 ? null : h('p', { class: 'sweep-row-note copy-line' }, copyTextButton(`findings for #${row.number}`, listText(row.findings.map((finding) => `${finding.priority} ${finding.summary}`)), `copy-findings:${row.number}`, options.say)),
+      row.notes === '' ? null : h('p', { class: 'sweep-row-note' }, row.notes, copyTextButton(`notes for #${row.number}`, row.notes, `copy-notes:${row.number}`, options.say)),
       row.report === null ? null : h('p', { class: 'sweep-row-report' },
         row.report.name === null
           ? h('code', { class: 'mono' }, row.report.path)
@@ -627,7 +630,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
           model.finishedAt === null ? null : h('span', { class: 'drawer-meta' }, ' · ', ageSpan(model.finishedAt, 'finished ', options.nowMs())),
           h('span', { class: 'drawer-meta' }, ` · ${model.runnerLabel}`),
           model.cost === null ? null : h('span', { class: 'drawer-meta' }, ` · ${model.cost}`)),
-        model.note === null ? null : h('p', { class: 'drawer-note' }, model.note),
+        model.note === null ? null : h('p', { class: 'drawer-note' }, model.note, copyTextButton('note', model.note, 'copy-result-note', options.say)),
         model.keyWarnings.map((warning) => h('p', { class: 'drawer-notice', 'data-key-warning': '' }, h('span', { class: 'drawer-label' }, 'Key warning: '), warning)),
         model.empty ? h('p', { class: 'muted', role: 'status' }, 'Nothing to sweep: no open Dependabot PRs were found, so nothing was reviewed or posted.') : null,
         model.counts === null ? null : h('dl', { class: 'sweep-counts' },
@@ -638,7 +641,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
           h('p', { class: 'drawer-label' }, 'Summary'),
           h('code', { class: 'confirm-command mono drawer-command', tabindex: '0', 'data-summary-path': '' }, model.summaryPath),
           copyButton('Copy the summary path', model.summaryPath, 'Summary path copied', 'copy-summary')),
-        order === null ? null : h('div', { class: 'sweep-merge' }, h('p', { class: 'drawer-label' }, 'Merge order and actions'), order),
+        order === null ? null : h('div', { class: 'sweep-merge' }, h('p', { class: 'drawer-label' }, 'Merge order and actions', copyTextButton('merge order', listText(model.order.map((step) => [step.action, step.prs.map((number) => `#${number}`).join(', ')].filter((part) => part !== '').join(' ')), true), 'copy-merge-order', options.say)), order),
         model.rows.length === 0 ? null : h('div', { class: 'sweep-rows' },
           h('p', { class: 'drawer-label' }, `Pull requests · ${model.rows.length}`),
           h('ul', { class: 'drawer-list sweep-row-list' }, model.rows.map((row) => rowCard(row, sweep)))),
