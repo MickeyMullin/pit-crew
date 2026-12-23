@@ -1,9 +1,9 @@
 // test/plans.test.ts
-// the Plans tab's data, pure (section 16 of DESIGN.md, The Plans tab): a line belongs to the document of the newest batch of its own kind that sent it, in the newest batch's order, with the work items behind it through active links only; a line with none is marked, a dismissed one is not, and none is marked while the work items are unknown; the statement of work leads; and the milestone view follows the parent chain through the read copy. Every line, task, and key is invented
+// the Plans tab's data, pure (section 16 of DESIGN.md, The Plans tab): a line belongs to the document of the newest batch of its own kind that sent it, in the newest batch's order, with the work items behind it through active links only; a line with none is marked, a dismissed one is not, and none is marked while the work items are unknown; ticket keys carry their address in Jira, in the Tickets column and inside the stated text; the statement of work leads; and the milestone view follows the parent chain through the read copy. Every line, task, and key is invented
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { RegisterLine } from '../src/intake.ts'
-import { planDocuments, planMilestones, plansNote, plansOf } from '../src/plans.ts'
+import { planDocuments, planMilestones, plansNote, plansOf, textLinks } from '../src/plans.ts'
 import type { PlanBatch } from '../src/plans.ts'
 import type { LinkView, WorkItemView } from '../src/work.ts'
 
@@ -127,4 +127,35 @@ test('the answer says why the rows cannot be marked: work items off, or not read
   assert.equal(plansNote('ok', true), null)
   const answer = plansOf({ lines: [], batches: [], items: null, work: 'off', ownGroup: 'A' })
   assert.deepEqual([answer.documents, answer.milestones, answer.ownGroup], [[], [], 'A'])
+})
+
+const site = 'https://example.atlassian.net/jira/browse'
+const linkOf = (key: string): string => `${site}/${key}`
+// the pieces of a text its links cover, with where each leads
+const linked = (text: string | null, links: readonly { at: number, length: number, url: string }[]): string[][] => links.map((one) => [(text ?? '').slice(one.at, one.at + one.length), one.url])
+
+test('a key in a stated text is found by the sheet\'s ticket pattern, or as one of the line\'s own keys in any case, each time it stands and only as a whole key', () => {
+  const text = 'ABC-12 done, abc-12 again (ABC-123), phase-2, and XABC-12'
+  assert.deepEqual(linked(text, textLinks(text, ['ABC-12'], linkOf)), [['ABC-12', `${site}/ABC-12`], ['abc-12', `${site}/ABC-12`], ['ABC-123', `${site}/ABC-123`], ['XABC-12', `${site}/XABC-12`]])
+  // the sheet's own pattern replaces the default, and the line's keys still count beside it
+  assert.deepEqual(linked(text, textLinks(text, ['ABC-12'], linkOf, 'ABC-\\d{3}')), [['ABC-12', `${site}/ABC-12`], ['abc-12', `${site}/ABC-12`], ['ABC-123', `${site}/ABC-123`]])
+  // a pattern that takes the space around a key links the key alone
+  assert.deepEqual(linked('see ABC-12 now', textLinks('see ABC-12 now', [], linkOf, '\\s[A-Z]+-\\d+\\s')), [['ABC-12', `${site}/ABC-12`]])
+  // a key is text, never a pattern of its own
+  assert.deepEqual(textLinks('ABCx12', ['ABC.12'], linkOf), [])
+  assert.deepEqual(textLinks(null, ['ABC-12'], linkOf), [])
+  assert.deepEqual(textLinks(text, ['ABC-12'], () => null), [])
+})
+
+test('each line carries the addresses of its ticket keys and of the keys inside its stated status and evidence, and none with no site', () => {
+  const evidence = 'ABC-12 done Oct 2\nthen ABC-34'
+  const lines = [lineOf(1, { tickets: ['ABC-12'], status: 'Blocked by ABC-56', evidence }), lineOf(2, { status: null })]
+  const input = { lines, batches: [batch(1)], items: [] }
+  const rows = planDocuments({ ...input, linkOf })[0]!.rows
+  assert.deepEqual(rows[0]!.links.tickets, { 'ABC-12': `${site}/ABC-12` })
+  assert.deepEqual(linked(rows[0]!.stated.status, rows[0]!.links.status), [['ABC-56', `${site}/ABC-56`]])
+  assert.deepEqual(linked(rows[0]!.stated.evidence, rows[0]!.links.evidence), [['ABC-12', `${site}/ABC-12`], ['ABC-34', `${site}/ABC-34`]])
+  assert.deepEqual(rows[0]!.stated, { status: 'Blocked by ABC-56', evidence })
+  assert.deepEqual(rows[1]!.links, { tickets: {}, status: [], evidence: [] })
+  assert.deepEqual(planDocuments(input)[0]!.rows[0]!.links, { tickets: {}, status: [], evidence: [] })
 })

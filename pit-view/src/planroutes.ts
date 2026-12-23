@@ -6,6 +6,7 @@ import type { Handler } from './api.ts'
 import type { Intake } from './intake.ts'
 import { plansOf } from './plans.ts'
 import type { PlanBatch, PlansAnswer } from './plans.ts'
+import { ticketLinkOf } from './tickets.ts'
 import type { Work } from './work.ts'
 
 export type PlanRouteDeps = {
@@ -15,6 +16,10 @@ export type PlanRouteDeps = {
   work: () => Work | null
   // the group the statement of work opens on, from config.json's sheet.ownGroup
   ownGroup: () => string | null
+  // the enabled Jira ticket systems of the config in effect, whose link template addresses a ticket key, and its repository
+  links: () => { systems: readonly { baseUrl: string, linkTemplate: string }[], repo: string }
+  // the sheet's own pattern for ticket keys, from config.json's sheet.ticketPattern, or undefined for the default
+  ticketPattern: () => string | undefined
   json: (res: ServerResponse, status: number, body: unknown) => void
 }
 
@@ -52,7 +57,7 @@ export const planBatches = (db: DatabaseSync): PlanBatch[] => {
   })
 }
 
-export const plansAnswer = ({ intake, db, work, ownGroup }: Omit<PlanRouteDeps, 'json'>): PlansAnswer | null => {
+export const plansAnswer = ({ intake, db, work, ownGroup, links, ticketPattern }: Omit<PlanRouteDeps, 'json'>): PlansAnswer | null => {
   const store = intake()
   const database = db()
   if (store === null || database === null) return null
@@ -60,7 +65,8 @@ export const plansAnswer = ({ intake, db, work, ownGroup }: Omit<PlanRouteDeps, 
   const state = list?.dispatch.state ?? 'off'
   // the work items are known once Dispatch has been read; while they are off or unread, no row is said to have nothing behind it
   const known = list !== null && state !== 'off' && state !== 'unread'
-  const answer = plansOf({ lines: store.register({}).lines, batches: planBatches(database), items: known ? list.items : null, work: state, ownGroup: ownGroup() })
+  const { systems, repo } = links()
+  const answer = plansOf({ lines: store.register({}).lines, batches: planBatches(database), items: known ? list.items : null, work: state, ownGroup: ownGroup(), linkOf: (key) => ticketLinkOf(key, null, null, systems, repo), ticketPattern: ticketPattern() })
   // a failed read keeps the items as last read, and the work list says since when
   return state === 'failed' && answer.note === null ? { ...answer, note: list?.note ?? null } : answer
 }
