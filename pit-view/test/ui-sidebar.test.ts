@@ -278,6 +278,39 @@ test('Settings and Release notes, which read no work list of their own, read it 
   }
 })
 
+test('on Settings and Release notes a work list that later answers 503 or 404 takes the count away, and any other failed read leaves the last count', async () => {
+  for (const [page, current] of [['settings.html', 'settings'], ['release-notes.html', 'release-notes']] as const) {
+    let status = 200
+    const browser = installFakeBrowser((async (url: string) => {
+      if (url !== '/api/work') return new Response('{}', { status: 404 })
+      if (status === 0) throw new TypeError('no answer')
+      return new Response(JSON.stringify(status === 200 ? listOf('ok', ['open']) : { error: 'no work list' }), { status })
+    }) as unknown as typeof fetch)
+    try {
+      browser.document.loadPage(read(page))
+      mountSidebar(browser.document as unknown as Document, current)
+      const answer = async (next: number): Promise<unknown[]> => {
+        status = next
+        browser.document.body.dispatch('visibilitychange')
+        await settle()
+        await settle()
+        const part = (name: string): FakeElement | null => browser.document.querySelector(`a[data-tab="work"] .${name}`)
+        return [part('site-nav-count')?.hidden, part('site-nav-count')?.textContent, part('site-nav-said')?.textContent]
+      }
+      const shown = [false, '1', ', 1 open']
+      for (const gone of [503, 404]) {
+        assert.deepEqual(await answer(200), shown, page)
+        assert.deepEqual(await answer(500), shown, `${page} 500`)
+        assert.deepEqual(await answer(0), shown, `${page} with no answer`)
+        assert.deepEqual(await answer(gone), [true, '', ''], `${page} ${gone}`)
+      }
+    } finally {
+      await settle()
+      browser.restore()
+    }
+  }
+})
+
 test('each page\'s early script folds the layout before first paint exactly as sidebar.ts reads the stored choice', () => {
   const memory = (value: string | null) => () => ({ getItem: (key: string) => key === navKey ? value : null, setItem: () => undefined, removeItem: () => undefined })
   const refusing = (): never => { throw new Error('SecurityError') }

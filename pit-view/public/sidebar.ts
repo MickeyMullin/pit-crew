@@ -198,6 +198,8 @@ export const mountSidebar = (doc: Document, current: TabKey): Sidebar => {
     const count = async (): Promise<void> => {
       const answer = await readWorkList()
       if (answer.ok) drawWorkCount(doc, answer.value)
+      // no work list to count; any other failed read leaves what the last one showed
+      else if (answer.status === 503 || answer.status === 404) drawWorkCount(doc, null)
     }
     doc.addEventListener('visibilitychange', () => {
       if (doc.visibilityState !== 'hidden') void count()
