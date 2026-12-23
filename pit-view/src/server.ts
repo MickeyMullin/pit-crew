@@ -2382,14 +2382,12 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       json(res, 200, await keyView())
     },
     usage: (_req, res) => json(res, 200, usage?.view() ?? unavailableUsageView(usageOff, clock.now())),
-    // the release notes page's data: the committed log as it is on disk now, the release this start
-    // is running (marked on the page), and the board's address for the task links when the config
-    // carries one; a read, no token
+    // the release notes page's data: the committed log as it is on disk now, the release this start is running (marked on the page), and the board's address for the task links: dispatchUrl, else work.dispatchUrl, else none; a read, no token
     releaseNotes: async (_req, res) => {
       const { log: notes, problem } = options.releaseLogPath === undefined
         ? { log: null, problem: 'this server was started without a release log' }
         : await readReleaseLog(options.releaseLogPath)
-      json(res, 200, { running: running.release, dispatchUrl: effective().dispatchUrl ?? null, entries: notes?.entries ?? [], problem })
+      json(res, 200, { running: running.release, dispatchUrl: effective().dispatchUrl ?? effective().work?.dispatchUrl ?? null, entries: notes?.entries ?? [], problem })
     },
     configRead: (_req, res) => json(res, 200, stored),
     configSave: (req, res) => putConfig(req, res),

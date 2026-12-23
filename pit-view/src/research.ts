@@ -347,6 +347,8 @@ export type ResearchView = {
   blocked: string | null
   running: ResearchRun | null
   runs: ResearchRun[]
+  // what a run started now would be: its runner and model, the open lines there are, how many of them it takes at most, and when it is stopped
+  will: { runner: RunnerName, model: string | null, openLines: number, linesPerRun: number, stopAfterMinutes: number }
 }
 
 export type Research = {
@@ -404,6 +406,8 @@ export const createResearch = (deps: ResearchDeps): Research => {
   const openLines = (): number => deps.intake.register({ status: 'open', dismissed: false }).lines.length
 
   const runnerOf = (config: Config): RunnerName => config.research?.runner ?? config.agent.runner
+  // the model the run's command line names: null for Codex with none set, which then uses its own default
+  const modelOf = (config: Config): string | null => runnerOf(config) === 'claude' ? config.agent.claudeModel : config.agent.codexModel ?? null
 
   // why a start would be refused now, with the status the route answers
   const refusal = (): ResearchRefused | null => {
@@ -514,7 +518,7 @@ export const createResearch = (deps: ResearchDeps): Research => {
     const config = deps.config()
     const cloneDir = config.cloneDir!
     const runner = runnerOf(config)
-    const model = runner === 'claude' ? config.agent.claudeModel : config.agent.codexModel ?? null
+    const model = modelOf(config)
     const lines = openLines()
     const run = store.create({ repo: config.repo, origin, actor, runner, model, cwd: cloneDir, lines })
     // with no open line there is nothing to research, so no session is started for it
@@ -693,6 +697,7 @@ export const createResearch = (deps: ResearchDeps): Research => {
         blocked: refusal()?.message ?? null,
         running: runs.find((run) => run.status === 'running') ?? null,
         runs,
+        will: { runner: runnerOf(config), model: modelOf(config), openLines: openLines(), linesPerRun: researchLinesPerRun, stopAfterMinutes: Math.round(timeoutMs / minute) },
       }
     },
     queue: () => {

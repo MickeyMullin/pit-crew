@@ -1339,6 +1339,20 @@ test('each served page carries the release log\'s top version and its key in met
   }
 })
 
+test('GET /api/release-notes answers work.dispatchUrl as the board\'s address when dispatchUrl is unset, and dispatchUrl over it when both are set', async () => {
+  const work = { dispatchUrl: 'http://127.0.0.1:4200', project: 'Example' }
+  const address = async (config: Record<string, unknown>): Promise<unknown> => {
+    const h = await setup({ config })
+    try {
+      return (await (await fetch(`${h.base}/api/release-notes`)).json() as { dispatchUrl: unknown }).dispatchUrl
+    } finally {
+      await h.cleanup()
+    }
+  }
+  assert.equal(await address({ work }), 'http://127.0.0.1:4200')
+  assert.equal(await address({ work, dispatchUrl: 'https://board.example.test' }), 'https://board.example.test')
+})
+
 test('GET /api/release-notes answers the log as it is on disk, the release this start runs, and the board\'s address only when the config names one', async () => {
   const task = { id: 7, title: 'Invented task 7', date: '2026-12-15', summary: 'Adds the invented thing.' }
   const two = serializeReleaseLog({ entries: [
