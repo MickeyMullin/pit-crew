@@ -715,28 +715,27 @@ test('a redraw that changes nothing leaves the scrolled list as it is, and one d
   })
 })
 
-test('opening a target closes the other panels, opens its drawer with focus to come back to the bell, and waits while a request is on its way', () => {
+test('opening a target closes the other panels, opens its drawer with focus to come back to the bell, and waits while one of them must stay', () => {
   const calls: unknown[][] = []
-  const state = { drawerBusy: false, sweepBusy: false }
+  let stays = false
   const open = openNotice({
-    drawer: { open: (...args: unknown[]) => void calls.push(['open', ...args]), busy: () => state.drawerBusy } as never,
-    sweepDrawer: { close: () => void calls.push(['sweep']), busy: () => state.sweepBusy } as never,
-    logPanel: { close: () => void calls.push(['log']) },
+    drawer: { open: (...args: unknown[]) => void calls.push(['open', ...args]) } as never,
+    makeWay: () => {
+      if (!stays) calls.push(['way'])
+      return !stays
+    },
     seedRuns: () => void calls.push(['seed']),
   })
   assert.equal(open({ kind: 'run', number: 106, runId: 41, title: null }), true)
-  assert.deepEqual(calls, [['seed'], ['sweep'], ['log'], ['open', 106, { key: 'notifications-button', number: 106 }, undefined, { runId: 41, title: null }]])
+  assert.deepEqual(calls, [['way'], ['seed'], ['open', 106, { key: 'notifications-button', number: 106 }, undefined, { runId: 41, title: null }]])
   calls.length = 0
   assert.equal(open({ kind: 'drawer', number: 104 }), true)
   assert.deepEqual(calls.at(-1), ['open', 104, { key: 'notifications-button', number: 104 }])
   calls.length = 0
   // the link itself goes to GitHub; no drawer moves
   assert.equal(open({ kind: 'github' }), true)
-  for (const busy of ['drawerBusy', 'sweepBusy'] as const) {
-    state[busy] = true
-    assert.equal(open({ kind: 'drawer', number: 104 }), false)
-    state[busy] = false
-  }
+  stays = true
+  assert.equal(open({ kind: 'drawer', number: 104 }), false)
   assert.deepEqual(calls, [])
 })
 
@@ -825,7 +824,7 @@ test('app.ts hands the stream\'s notifications over, reads the list with every v
   assert.match(app, /const loadView = async \(\): Promise<void> => \{\n  void notices\.load\(\)\n/)
   assert.match(app, /if \(patch\.repo !== undefined\) void notices\.load\(\)/)
   assert.ok(app.includes('notices.update()'))
-  assert.ok(app.includes('open: openNotice({ drawer, sweepDrawer, logPanel: logs, seedRuns }),'))
+  assert.ok(app.includes("open: openNotice({ drawer, makeWay: () => slides.makeWay('drawer'), seedRuns }),"))
   assert.ok(app.includes('holds: (number) => feed.view !== null && (findOpenRow(feed.view, number) !== undefined || findClosedRow(feed.view, number, page.custom()) !== undefined),'))
   assert.ok(app.includes("window.addEventListener('storage', (event) => notices.storageChanged(event.key))"))
   assert.ok(app.includes('storage: () => window.localStorage,'))
@@ -834,8 +833,8 @@ test('app.ts hands the stream\'s notifications over, reads the list with every v
 test('the panel\'s Escape is heard before the page\'s own, which leaves a handled one alone', () => {
   const app = read('app.ts')
   const made = app.indexOf('const notices = createNotices({')
-  assert.ok(made >= 0 && made < app.indexOf("// Escape closes what is topmost"))
-  assert.ok(app.includes("if (event.key !== 'Escape' || event.defaultPrevented) return"))
+  assert.ok(made >= 0 && made < app.indexOf('mountSlideOuts(document)'))
+  assert.ok(read('slideout.ts').includes("if (event.key !== 'Escape' || event.defaultPrevented) return"))
 })
 
 test('the Settings card says its switch is the desktop banners\' and that the bell works without them', () => {

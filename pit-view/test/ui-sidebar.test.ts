@@ -217,8 +217,9 @@ test('in the open drawer Escape closes the account menu first, then the drawer',
 })
 
 test('a page behind the open drawer leaves an Escape the drawer took alone', () => {
-  // each page's own Escape listener hears the same key after the panel's
-  for (const name of ['app.ts', 'boardpage.ts', 'workpage.ts', 'reportspage.ts']) assert.match(read(name), /if \(event\.key !== 'Escape' \|\| event\.defaultPrevented/, name)
+  // each page's Escape listener, the slide-outs' shared one, hears the same key after the panel's
+  assert.match(read('slideout.ts'), /if \(event\.key !== 'Escape' \|\| event\.defaultPrevented/)
+  for (const name of ['app.ts', 'boardpage.ts', 'workpage.ts', 'reportspage.ts']) assert.ok(read(name).indexOf('mountSidebar(document') < read(name).indexOf('mountSlideOuts(document)'), name)
 })
 
 test('the panel holds the brand, the repository, the theme toggle, and the account, filled from the instance on every page, and from the page\'s own view once it has one', async () => {
@@ -367,9 +368,9 @@ test('the stylesheet leaves the panel\'s width beside every page, a rail\'s when
   assert.match(rule('\n.sidebar'), /position: fixed;[\s\S]*width: var\(--nav-space\);/)
   assert.match(rule('.sidebar-overlay'), /width: var\(--sidebar-width\);\s*max-width: 85vw;/)
   // over the drawers and the toasts, under the skip link; at rest over the header and under the drawers, which cover it at phone width
-  const layer = (body: string): number => Number(/z-index: (\d+);/.exec(body)?.[1])
+  const layer = (body: string): number => Number(/z-index: (?:calc\()?(\d+)/.exec(body)?.[1])
   assert.ok(layer(rule('.toasts')) < layer(rule('.sidebar-backdrop')) && layer(rule('.sidebar-backdrop')) < layer(rule('.sidebar-overlay')) && layer(rule('.sidebar-overlay')) < layer(rule('.skip-link')))
-  assert.ok(layer(rule('\n.site-header')) < layer(rule('\n.sidebar')) && layer(rule('\n.sidebar')) < layer(rule('\n.drawer')))
+  assert.ok(layer(rule('\n.site-header')) < layer(rule('\n.sidebar')) && layer(rule('\n.sidebar')) < layer(rule('\n.report-panel')))
   // the header's phone-width popovers start beside the rail, not under it
   assert.equal(css.split('left: calc(var(--nav-space) + 16px);').length, 3)
 })

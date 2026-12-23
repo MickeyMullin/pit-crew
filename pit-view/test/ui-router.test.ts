@@ -283,7 +283,7 @@ test('the log filters by PR, decision, and day, and its panel opens a run and re
     await settle()
     assert.equal(reads, 2)
     press(root.querySelector('[data-auto-log-run]')!)
-    assert.deepEqual([opened, panel.isOpen()], [[12], false])
+    assert.deepEqual([opened, panel.isOpen()], [[12], true], 'the drawer opens over the log')
   } finally {
     fake.restore()
   }
@@ -297,5 +297,5 @@ test('the page holds the button beside Auto-review and the log beside the drawer
   assert.ok(html.indexOf('id="auto-review"') < html.indexOf('id="router"') && html.indexOf('id="router"') < html.indexOf('id="notifications"'))
   for (const id of ['router', 'router-button', 'router-count', 'router-popover', 'router-log']) assert.equal(html.split(`id="${id}"`).length, 2, id)
   const app = read('app.ts')
-  for (const line of ['routerMenu.update()', 'routerLog.update()', 'router: () => feed.view?.router ?? null,', "opener: 'router-button'"]) assert.ok(app.includes(line), line)
+  for (const line of ['routerMenu.update()', 'routerLog.update()', 'router: () => feed.view?.router ?? null,', 'openRun: openLoggedRun({ drawer, sweepDrawer, seedRuns, backToLog: (entryId) => routerLog.restore(entryId) }),']) assert.ok(app.includes(line), line)
 })

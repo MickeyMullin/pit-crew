@@ -13,6 +13,7 @@ import { sweepStartOf, sweepView } from '../src/sweeps.ts'
 import type { SweepsView } from '../src/sweeps.ts'
 import { createDrawer } from '../public/drawer.ts'
 import { setTimeFormat } from '../public/format.ts'
+import { slideOutsOf } from '../public/slideout.ts'
 import { createSweepDrawer } from '../public/sweepdrawer.ts'
 import { installFakeBrowser, press } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
@@ -143,6 +144,8 @@ const withPages = async (check: (page: Page) => Promise<void>, served: Served = 
   }
 }
 
+const slides = (page: Page): ReturnType<typeof slideOutsOf> => slideOutsOf(page.document as unknown as Document)
+
 const resultText = (root: FakeElement): string => root.querySelector('.drawer-result-text')?.textContent ?? ''
 const linkOf = (root: FakeElement, run: number, kind: 'run' | 'sweep' = 'run'): FakeElement => {
   const link = root.querySelector(`button[data-auto-log-run="${kind}-${run}"]`)
@@ -156,7 +159,8 @@ test('the link of the older of a PR\'s two runs opens the drawer on that run, no
     await settle()
     press(linkOf(panelRoot, 41))
     await settle()
-    assert.equal(panelRoot.hidden, true)
+    // the drawer opens over the log, which stays open under it, covered
+    assert.deepEqual([panelRoot.hidden, panelRoot.getAttribute('data-covered')], [false, ''])
     assert.equal(drawer.isOpen(), true)
     assert.equal(drawer.number(), 106)
     // the older run failed with no result; the newer one is clean
@@ -178,7 +182,8 @@ test('a closed PR\'s run link opens a drawer on that run, which says the PR is n
     await settle()
     press(linkOf(panelRoot, 40))
     await settle()
-    assert.equal(panelRoot.hidden, true)
+    // the drawer opens over the log, which stays open under it, covered
+    assert.deepEqual([panelRoot.hidden, panelRoot.getAttribute('data-covered')], [false, ''])
     assert.equal(drawer.isOpen(), true)
     assert.equal(drawer.number(), 99)
     assert.match(drawerRoot.textContent, /Agent for #99/)
@@ -424,25 +429,28 @@ test('a drawer opened any other way shows no back button and no gap for one, and
   })
 })
 
-test('Escape and Close still close a drawer opened from the log and return focus to the header\'s Auto-review button, the back button being an extra way and not the only one', async () => {
+test('Escape and Close still close a drawer opened from the log and show the log under it, focus back on the run link pressed, the back button being an extra way and not the only one', async () => {
   await withPages(async (page) => {
     const { panelRoot, drawerRoot, panel, drawer, header } = page
     panel.open()
     await settle()
     press(linkOf(panelRoot, 41))
     await settle()
-    assert.equal(drawer.escape(), true)
+    assert.equal(slides(page).escape(), true)
     assert.equal(drawer.isOpen(), false)
-    assert.equal(drawerRoot.hidden, true)
-    assert.equal(page.document.activeElement?.getAttribute('data-focus-key'), header.getAttribute('data-focus-key'))
-    // the close button does the same, and the log is not shown by either
-    panel.open()
-    await settle()
+    assert.deepEqual([drawerRoot.hidden, panelRoot.hidden, panelRoot.getAttribute('data-covered')], [true, false, null])
+    assert.equal(focusedKey(page), 'line-12')
+    // the close button does the same
     press(linkOf(panelRoot, 41))
     await settle()
     drawerRoot.querySelector('.drawer-close')?.dispatch('click')
     assert.equal(drawer.isOpen(), false)
+    assert.equal(panelRoot.hidden, false)
+    assert.equal(focusedKey(page), 'line-12')
+    // the next Escape closes the log, to the header's button
+    assert.equal(slides(page).escape(), true)
     assert.equal(panelRoot.hidden, true)
+    assert.equal(page.document.activeElement?.getAttribute('data-focus-key'), header.getAttribute('data-focus-key'))
   })
 })
 
@@ -565,8 +573,9 @@ test('a sweep drawer closed after a trip from the log and opened again another w
     press(linkOf(panelRoot, 5, 'sweep'))
     await settle()
     const stale = sweepBackOf(sweepRoot)
-    assert.equal(sweepDrawer.escape(), true)
-    // the closed drawer keeps nothing of the log's line: its back button, were it pressed, leads nowhere and shows no log
+    assert.equal(slides(page).escape(), true)
+    // the closed drawer keeps nothing of the log's line: its back button, were it pressed, leads nowhere, and the log stays closed
+    panel.close()
     assert.equal(panelRoot.hidden, true)
     stale?.dispatch('click')
     await settle()
@@ -577,24 +586,23 @@ test('a sweep drawer closed after a trip from the log and opened again another w
   })
 })
 
-test('Escape and Close still close a sweep drawer opened from the log and return focus to the header\'s Auto-review button, the back button being an extra way and not the only one', async () => {
+test('Escape and Close still close a sweep drawer opened from the log and show the log under it, focus back on the sweep link pressed, the back button being an extra way and not the only one', async () => {
   await withPages(async (page) => {
     const { panelRoot, sweepRoot, panel, sweepDrawer, header } = page
     panel.open()
     await settle()
     press(linkOf(panelRoot, 5, 'sweep'))
     await settle()
-    assert.equal(sweepDrawer.escape(), true)
+    assert.equal(slides(page).escape(), true)
     assert.equal(sweepDrawer.isOpen(), false)
-    assert.equal(sweepRoot.hidden, true)
-    assert.equal(page.document.activeElement?.getAttribute('data-focus-key'), header.getAttribute('data-focus-key'))
-    panel.open()
-    await settle()
+    assert.deepEqual([sweepRoot.hidden, panelRoot.hidden], [true, false])
+    assert.equal(focusedKey(page), 'line-15')
     press(linkOf(panelRoot, 5, 'sweep'))
     await settle()
     sweepRoot.querySelector('.drawer-close')?.dispatch('click')
-    assert.equal(sweepDrawer.isOpen(), false)
-    assert.equal(panelRoot.hidden, true)
+    assert.deepEqual([sweepDrawer.isOpen(), panelRoot.hidden], [false, false])
+    assert.equal(focusedKey(page), 'line-15')
+    panel.close(true)
     assert.equal(page.document.activeElement?.getAttribute('data-focus-key'), header.getAttribute('data-focus-key'))
   })
 })

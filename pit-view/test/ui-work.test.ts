@@ -359,6 +359,34 @@ test('when creating made the work item but attaching the PR failed, pressing the
   }
 })
 
+test('text typed in the Create work item panel keeps it open against Escape, a press outside, and another PR\'s button, and it says so; as offered it closes, and Cancel discards the text', () => {
+  const browser = installFakeBrowser((async () => new Response('[]')) as typeof fetch)
+  try {
+    const doc = browser.document
+    const popover = createWorkPopover(doc as unknown as Document)
+    const anchor = doc.createElement('button')
+    doc.body.appendChild(anchor)
+    const open = (number = 109): void => popover.open(anchor as unknown as HTMLElement, { token: 'page-token', pr: { number, title: 'Invented unlinked change', tickets: [] }, items: [itemOf()], mode: 'create', done: () => undefined })
+    const title = () => doc.querySelector('.work-popover')!.querySelector('input')!
+    for (const act of [() => doc.body.dispatch('keydown', { key: 'Escape' }), () => doc.body.dispatch('pointerdown')]) {
+      open()
+      act()
+      assert.equal(popover.isOpen(), false, 'nothing typed')
+    }
+    open()
+    typeInto(title(), 'A better title')
+    for (const act of [() => doc.body.dispatch('keydown', { key: 'Escape' }), () => doc.body.dispatch('pointerdown'), () => open(110)]) {
+      act()
+      assert.equal(title().value, 'A better title')
+      assert.equal(doc.querySelector('.work-form-status')!.textContent, 'Not closed: the text you typed has not been sent. Cancel discards it.')
+    }
+    press(doc.querySelector('[data-work-cancel]')!)
+    assert.equal(popover.isOpen(), false)
+  } finally {
+    browser.restore()
+  }
+})
+
 test('the work page\'s timer reads an item\'s Dispatch task again with the item, unless a checklist change is on its way; a reload after a change made on the page reads the list and the item', () => {
   assert.deepEqual(routeOf('/work'), { kind: 'list' })
   assert.deepEqual(routeOf('/work/1301/'), { kind: 'item', id: 1301 })

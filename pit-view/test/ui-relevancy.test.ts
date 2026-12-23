@@ -13,7 +13,10 @@ import { agentCell } from '../src/launcher.ts'
 import type { AgentCell, RunResultJson } from '../src/launcher.ts'
 import { actionConfirmModel, actionDoneText, actionHolds, actionOffers, actionRequest, closeAsk } from '../public/actionsview.ts'
 import { cellModel, doneTone, startRequest, stepTitle } from '../public/agent.ts'
+import { createDrawer } from '../public/drawer.ts'
 import { cardKind, confirmHolds, extraLines, resultModel, runText, startConfirmModel, startsModel, summaryOf } from '../public/drawerview.ts'
+import { slideOutsOf } from '../public/slideout.ts'
+import { installFakeBrowser, press, typeInto } from './fake-dom.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { openPage1, openPage2, relevancyHead, relevancyResult } from './helpers.ts'
 
@@ -197,4 +200,44 @@ test('drawer.ts draws the block from the model and wires its controls to the rea
   assert.match(source, /h\('textarea', \{ id: 'drawer-close-comment', name: 'drawer-close-comment'/)
   assert.match(source, /confirm = \{ \.\.\.confirm, comment: input\.value \}/)
   assert.match(source, /closeAsk\(row, options\.repo\(\), options\.viewer\(\)\)/)
+})
+
+test('an edited closing comment keeps the drawer open on Escape and a press outside, and says so; the check\'s own words hold nothing back', async () => {
+  const row = await rowWith(irrelevant)
+  const fake = installFakeBrowser((async () => new Response('[]', { status: 200 })) as typeof fetch)
+  try {
+    const doc = fake.document
+    const root = doc.createElement('aside')
+    root.hidden = true
+    doc.body.append(root)
+    const slides = slideOutsOf(doc as unknown as Document)
+    const drawer = createDrawer({
+      root: root as unknown as HTMLElement, token: 'token-1', nowMs: () => Date.parse('2026-11-20T15:00:00Z'), rowOf: () => ({ ...row, reviewers: [] }), repo: () => scenario.repo, viewer: () => scenario.viewer, say: () => undefined,
+      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
+    })
+    const ask = async (): Promise<void> => {
+      drawer.open(104, { key: 'agent-open:104', number: 104 })
+      press(root.querySelector('[data-focus-key="action:close"]')!)
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    const box = () => doc.getElementById('drawer-close-comment')
+    await ask()
+    assert.equal(box()?.value, reason)
+    slides.escape()
+    assert.deepEqual([box() === null, drawer.isOpen()], [true, true], 'as prefilled, Escape cancels the confirmation')
+    await ask()
+    typeInto(box()!, `${reason} Thanks all.`)
+    for (const act of [slides.escape, () => slides.press(null)]) {
+      act()
+      assert.equal(box()?.value, `${reason} Thanks all.`)
+      assert.equal(doc.getElementById('drawer-error')?.textContent, 'Not closed: the text you typed has not been sent. Cancel discards it.')
+      typeInto(box()!, `${reason} Thanks all.`)
+      assert.equal(doc.getElementById('drawer-error')?.textContent, '')
+    }
+    typeInto(box()!, reason)
+    slides.press(null)
+    assert.equal(drawer.isOpen(), false)
+  } finally {
+    fake.restore()
+  }
 })

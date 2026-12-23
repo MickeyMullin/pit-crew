@@ -2,12 +2,11 @@
 // a click on a PR's row opens its drawer, a Closed row's read-only, and closes the drawer that already shows that PR (section 6 of DESIGN.md, Columns, Row click). Enter and Space on a focused Closed row, which has no Agent button, open and close it as a click does, once for each press: the repeats of a held key are ignored. The links and controls in a row keep their own clicks and keys, and a drag that selects text in the row opens and closes nothing. One listener on the document serves every row, so a redraw never loses it
 import type { Drawer } from './drawer.ts'
 import { plainRowOf } from './drawerview.ts'
-import type { SweepDrawer } from './sweepdrawer.ts'
 
 export type RowClickOptions = {
-  drawer: Pick<Drawer, 'open' | 'close' | 'number' | 'form' | 'busy'>
-  sweepDrawer: Pick<SweepDrawer, 'close' | 'busy'>
-  logPanel: { close: () => void }
+  drawer: Pick<Drawer, 'open' | 'close' | 'number' | 'form'>
+  // closes every other slide-out (slideout.ts, makeWay); false while one must stay, and then a row does nothing
+  makeWay: () => boolean
   // notes the runs the page already shows, so opening the drawer announces none of them
   seedRuns: () => void
 }
@@ -17,23 +16,20 @@ const selectsTextIn = (row: Node): boolean => {
   return selection !== null && !selection.isCollapsed && selection.containsNode(row, true)
 }
 
-export const mountRowClicks = ({ drawer, sweepDrawer, logPanel, seedRuns }: RowClickOptions): void => {
+export const mountRowClicks = ({ drawer, makeWay, seedRuns }: RowClickOptions): void => {
   // whether the drawer already shows what this row opens. A drawer in its no-longer-open form does not yet show what that PR's Closed row opens, the read-only form
   const shows = (row: HTMLElement): boolean => drawer.number() === Number(row.dataset.pr) && !(row.dataset.table === 'closed' && drawer.form() === 'gone')
 
   const openRow = (row: HTMLElement): void => {
     const number = Number(row.dataset.pr)
     seedRuns()
-    // the PR drawer and the sweep drawer never show together, nor either with the log
-    sweepDrawer.close()
-    logPanel.close()
     drawer.open(number, { key: row.dataset.table === 'closed' ? `closed-row:${number}` : `agent-open:${number}`, number })
   }
 
   // what a click on a row does, and Enter or Space on a Closed one
   const toggleRow = (row: HTMLElement): void => {
-    // a drawer whose request is on its way keeps its place, as it does against a press outside
-    if (drawer.busy() || sweepDrawer.busy()) return
+    // a drawer whose request is on its way, or that holds text not sent, keeps its place, as it does against a press outside
+    if (!makeWay()) return
     if (shows(row)) drawer.close()
     else openRow(row)
   }

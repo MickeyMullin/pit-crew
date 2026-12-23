@@ -21,7 +21,7 @@ import { drawerBackButton } from './drawerback.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import {
-  runnerBlocked, secondaryBlocked, askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, primaryRunnerPick, refetchKeys, reportListKey, secondaryPick, settledSecondary, settledStart,
+  runnerBlocked, secondaryBlocked, askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, pickModel, primaryRunnerPick, refetchKeys, reportListKey, secondaryPick, settledSecondary, settledStart,
   nextKey, rereadBound, resumeReadyText, returnSelector,
 } from './drawerview.ts'
 import type { PostAllow } from './agent.ts'
@@ -40,6 +40,7 @@ import { safeHref } from './safeurl.ts'
 import { owningLine, sessionsOfPrRoute } from './sessionline.ts'
 import type { SessionListing } from '../src/sessionlines.ts'
 import { keepFocusClear, trackBarHeight } from './sticky.ts'
+import { slideOutsOf } from './slideout.ts'
 import type { SweepLink } from './sweepview.ts'
 
 export type DrawerOptions = {
@@ -60,7 +61,7 @@ export type DrawerOptions = {
   reports: ReportPanel
   // the Dependabot sweep this PR is in at its current head, read from the sweeps' rows; null for a PR in none, which shows no link
   sweepLink: (number: number) => SweepLink | null
-  // opens the sweep drawer on that sweep, at this PR's card; this drawer closes
+  // opens the sweep drawer on that sweep, at this PR's card, over this drawer
   openSweep: (link: SweepLink) => void
   // the fix router as the page shows it, whose records for this PR are cards in Next Action; without it there are none
   router?: () => RouterView | null
@@ -78,16 +79,15 @@ export type Drawer = {
   number: () => number | null
   // what it shows: an open PR, a PR that left the open tables while the drawer was on it or that the log named, or the read-only form of a Closed row; null when it is closed
   form: () => 'open' | 'gone' | 'closed' | null
-  // Escape: closes what is topmost; false when there is nothing to close
-  escape: () => boolean
-  // a press on the page: closes the drawer when the press starts outside it and its report panel, off the controls that open a drawer, and with no request on its way; false otherwise
-  outside: (where: { inPanel: boolean, opener: boolean }) => boolean
   // whether a request of this drawer's is on its way
   busy: () => boolean
   // focus the control with this data-focus-key, or the heading when it is gone; without force
   // only while focus is inside the drawer or on nothing, so a page's field in use keeps it
   focusKey: (key: string | null, force?: boolean) => void
 }
+
+// why Escape or a press outside left a confirmation open
+const keptText = 'Not closed: the text you typed has not been sent. Cancel discards it.'
 
 const ageSpan = (iso: string, prefix: string, nowMs: number): HTMLSpanElement =>
   h('span', { class: 'drawer-age', 'data-age': iso, 'data-age-prefix': prefix }, `${prefix}${formatSince(iso, nowMs)}`)
@@ -116,7 +116,6 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   let number: number | null = null
   let last: OpenRow | null = null
-  let opener: Opener | null = null
   let runs: Loadable<RunView> = { state: 'loading' }
   // the run the auto-review log asked to see, or null for the PR's newest
   let shown: number | null = null
@@ -158,6 +157,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   let actionNote = ''
   // a direct action that could not even be asked (the people could not be read)
   let actionFail = ''
+  // the closing comment as its box opened, so an edit of it is told from the check's own words
+  let commentWas = ''
   // the control to give focus back to when a confirmation is canceled
   let confirmFrom: string | null = null
   // a stop was accepted and the run has not settled yet; and whether to show the session then
@@ -324,6 +325,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     input.addEventListener('input', () => {
       if (confirm?.type !== 'start') return
       confirm = { ...confirm, extraText: input.value }
+      if (error === keptText) error = ''
       paintConfirm()
     })
     return h('span', {}, label, input, h('span', { id: 'drawer-extra-detail', class: 'muted confirm-detail' }, box.detail))
@@ -493,6 +495,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     input.addEventListener('input', () => {
       if (confirm?.type !== 'action') return
       confirm = { ...confirm, comment: input.value }
+      if (error !== keptText) return
+      error = ''
+      paintConfirm()
     })
     return h('span', {}, input, h('span', { id: 'drawer-close-comment-detail', class: 'muted confirm-detail' }, box.detail))
   }
@@ -711,6 +716,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       const ask = closeAsk(row, options.repo(), options.viewer())
       if (ask === null) return
       confirm = ask
+      commentWas = ask.comment ?? ''
     } else if (action === 'resolveP3') {
       const ask = p3Ask(row, options.repo(), options.viewer())
       if (ask === null) return
@@ -1956,6 +1962,53 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     error = ''
   }
 
+  // what the owner typed in the open confirmation and has not sent: special instructions, hidden box or not, or an edited closing comment
+  const unsent = (): boolean =>
+    confirm?.type === 'start' ? (confirm.extraText ?? '').trim() !== ''
+      : confirm?.type === 'action' && confirm.action === 'close' && (confirm.comment ?? '').trim() !== '' && confirm.comment !== commentWas
+
+  const slideOut = slideOutsOf(document).create({
+    root,
+    heading,
+    closed: () => {
+      p3Dialog.close()
+      clearTimeout(contextPoll)
+      clearTimeout(handoffPoll)
+      handoffsRequest += 1
+      number = null
+      last = null
+      closed = null
+      lastRequest += 1
+      shown = null
+      back = null
+      backButton.show(null)
+      confirm = null
+      busy = false
+      actionNote = ''
+      actionFail = ''
+      stopping = null
+      openAfterStop = false
+      clearTimeout(poll)
+      goneRunning = false
+      runsRequest += 1
+      reportsRequest += 1
+    },
+    // the prompt dialog is topmost while it is open, then a confirmation, which goes only when nothing in it would be lost
+    escape: () => {
+      if (p3Dialog.isOpen()) p3Dialog.close()
+      else if (confirm !== null && !busy && !unsent()) cancelConfirm()
+      else return false
+      return true
+    },
+    busy: () => number !== null && busy,
+    unsent,
+    keep: () => {
+      error = keptText
+      paintConfirm()
+    },
+  })
+  const close = (): void => slideOut.close()
+
   const update = (): void => {
     if (number === null) return
     const live = options.rowOf(number)
@@ -2009,11 +2062,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const row = live ?? (shut === undefined ? named : closedDrawerRow(shut, null))
     if (row === undefined) return
     p3Dialog.close()
-    opener = from
     shown = show?.runId ?? null
     back = show?.back ?? null
     if (number !== n) {
-      if (number !== null) options.reports.close()
       number = n
       last = row
       runs = { state: 'loading' }
@@ -2055,45 +2106,14 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       lastRequest += 1
       last = row
     }
-    root.hidden = false
-    update()
-    heading.focus({ preventScroll: true })
+    slideOut.open((scope) => {
+      const selector = returnSelector(from, n, (candidate) => scope.querySelector(candidate) !== null)
+      return selector === null ? null : scope.querySelector<HTMLElement>(selector)
+    }, update)
     // a start that cannot run now opens no confirmation: the drawer shows its reason instead
     if (ask === 'merge') {
       if (!busy && actionOffers(row, true).some((offer) => offer.action === 'merge')) void askAction('merge')
     } else if (ask !== undefined && !busy) askStart(ask)
-  }
-
-  const close = (): void => {
-    const n = number
-    if (n === null) return
-    p3Dialog.close()
-    clearTimeout(contextPoll)
-    clearTimeout(handoffPoll)
-    handoffsRequest += 1
-    number = null
-    last = null
-    closed = null
-    lastRequest += 1
-    shown = null
-    back = null
-    backButton.show(null)
-    confirm = null
-    busy = false
-    actionNote = ''
-    actionFail = ''
-    stopping = null
-    openAfterStop = false
-    clearTimeout(poll)
-    goneRunning = false
-    runsRequest += 1
-    reportsRequest += 1
-    // the report panel closes with the drawer; its own focus return is not wanted
-    root.hidden = true
-    options.reports.close()
-    const selector = returnSelector(opener, n, (candidate) => document.querySelector(candidate) !== null)
-    opener = null
-    if (selector !== null) document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })
   }
 
   closeButton.addEventListener('click', close)
@@ -2105,24 +2125,6 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     isOpen: () => number !== null,
     number: () => number,
     form: () => number === null ? null : closed !== null ? 'closed' : options.rowOf(number) === undefined ? 'gone' : 'open',
-    escape: () => {
-      // the prompt dialog is topmost while it is open
-      if (p3Dialog.isOpen()) {
-        p3Dialog.close()
-        return true
-      }
-      const target = escapeTarget({ report: options.reports.isOpen(), confirm: confirm !== null, busy, drawer: number !== null })
-      if (target === 'report') options.reports.close()
-      else if (target === 'confirm') cancelConfirm()
-      else if (target === 'drawer') close()
-      else return false
-      return true
-    },
-    outside: (where) => {
-      if (number === null || !outsidePressCloses({ ...where, busy })) return false
-      close()
-      return true
-    },
     busy: () => number !== null && busy,
     focusKey,
   }

@@ -5,11 +5,12 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createDrawer } from '../public/drawer.ts'
-import { closedDrawerRow, closeOnOutsidePress, drawerModel, latestCell } from '../public/drawerview.ts'
+import { closedDrawerRow, drawerModel, latestCell } from '../public/drawerview.ts'
 import type { Loadable } from '../public/drawerview.ts'
 import { formatCached, setTimeFormat } from '../public/format.ts'
 import type { RunView } from '../public/agent.ts'
 import { mountRowClicks } from '../public/rowclick.ts'
+import { slideOutsOf } from '../public/slideout.ts'
 import { createSweepDrawer } from '../public/sweepdrawer.ts'
 import { findClosedRow } from '../public/state.ts'
 import { renderTable } from '../public/tables.ts'
@@ -178,7 +179,7 @@ const withPage = async (range: 'today' | 'yesterday', served: Served, check: (pa
       repo: () => scenario.repo, viewer: () => scenario.viewer, say: () => undefined, reports, sweepLink: () => null, openSweep: () => undefined,
     })
     const sweepDrawer = createSweepDrawer({ root: sweepRoot as unknown as HTMLElement, token: 'token-1', nowMs: () => nowMs, sweeps: () => null, say: () => undefined, reports })
-    mountRowClicks({ drawer, sweepDrawer, logPanel: { close: () => undefined }, seedRuns: () => undefined })
+    mountRowClicks({ drawer, makeWay: () => slideOutsOf(document).makeWay('drawer'), seedRuns: () => undefined })
     const row = (number: number): FakeElement => {
       const found = doc.querySelector(`tr[data-pr="${number}"][data-table="closed"]`)
       assert.ok(found, `a Closed row for #${number}`)
@@ -260,7 +261,7 @@ test('a last reading that could not be loaded says so, and Try again reads it ag
 })
 
 test('the click rules are the open rows\' rules: links keep theirs, a selection opens and closes nothing, and another row switches it', async () => {
-  await withPage('yesterday', {}, async ({ row, drawer, sweepDrawer, document, asked }) => {
+  await withPage('yesterday', {}, async ({ row, drawer, document, asked }) => {
     for (const link of row(97).querySelectorAll('a[href]')) press(link)
     assert.equal(drawer.isOpen(), false)
     document.getSelection = () => ({ isCollapsed: false, containsNode: () => true })
@@ -280,20 +281,20 @@ test('the click rules are the open rows\' rules: links keep theirs, a selection 
     press(row(97))
     assert.equal(drawer.number(), 97)
     document.getSelection = () => null
-    assert.equal(closeOnOutsidePress([drawer, sweepDrawer], row(95) as unknown as Element), false)
+    assert.equal(slideOutsOf(document as unknown as Document).press(row(95) as unknown as Element), false)
     press(row(95))
     assert.equal(drawer.number(), 95)
-    assert.equal(closeOnOutsidePress([drawer, sweepDrawer], row(95).querySelector('a[href]') as unknown as Element), true)
+    assert.equal(slideOutsOf(document as unknown as Document).press(row(95).querySelector('a[href]') as unknown as Element), true)
   })
 })
 
 for (const [range, number] of [['today', 100], ['yesterday', 97]] as const) {
   test(`a second click on a Closed row (${range}) closes its read-only drawer and returns focus to the row, asking nothing more`, async () => {
-    await withPage(range, {}, async ({ row, root, drawer, sweepDrawer, document, asked }) => {
+    await withPage(range, {}, async ({ row, root, drawer, document, asked }) => {
       press(row(number))
       await settle()
       const reads = asked.length
-      assert.equal(closeOnOutsidePress([drawer, sweepDrawer], row(number) as unknown as Element), false)
+      assert.equal(slideOutsOf(document as unknown as Document).press(row(number) as unknown as Element), false)
       press(row(number))
       await settle()
       assert.deepEqual([drawer.number(), root.hidden, asked.length], [null, true, reads])

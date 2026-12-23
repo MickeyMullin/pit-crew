@@ -13,6 +13,7 @@ import { sweepStartOf } from '../src/sweeps.ts'
 import type { SweepsView } from '../src/sweeps.ts'
 import type { AgentCell } from '../public/agent.ts'
 import { createDrawer } from '../public/drawer.ts'
+import { slideOutsOf } from '../public/slideout.ts'
 import { createSweepDrawer } from '../public/sweepdrawer.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { installFakeBrowser, press } from './fake-dom.ts'
@@ -21,6 +22,7 @@ import { openPage1, openPage2 } from './helpers.ts'
 
 type Sent = { url: string, method: string, body: Record<string, unknown> | null }
 
+const slides = (doc: unknown): ReturnType<typeof slideOutsOf> => slideOutsOf(doc as Document)
 const answer = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 const settle = async (): Promise<void> => {
   for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve))
@@ -282,9 +284,9 @@ for (const item of cases) {
       press(page.byKey(`start:${item.kind}`) as FakeElement)
       assertActionsFirst(page.confirm() as FakeElement, item.go, page.document)
       // a press inside the drawer closes nothing; Escape closes the confirmation first
-      assert.equal(page.drawer.outside({ inPanel: true, opener: false }), false)
+      assert.equal(slides(page.document).press(page.confirm() as unknown as Element), false)
       assert.ok(page.confirm() !== null)
-      assert.equal(page.drawer.escape(), true)
+      assert.equal(slides(page.document).escape(), true)
       assert.equal(page.confirm(), null)
       assert.equal(page.drawer.isOpen(), true)
       assert.equal(page.document.activeElement?.getAttribute('data-focus-key'), `start:${item.kind}`)
@@ -297,8 +299,8 @@ for (const item of cases) {
       assert.equal((page.byKey('confirm-cancel') as FakeElement).disabled, true)
       assert.equal(go.disabled, true)
       assert.equal(go.textContent, item.busy ?? 'Starting…')
-      assert.equal(page.drawer.escape(), false)
-      assert.equal(page.drawer.outside({ inPanel: false, opener: false }), false)
+      assert.equal(slides(page.document).escape(), false)
+      assert.equal(slides(page.document).press(null), false)
       assert.ok(page.confirm() !== null)
       assert.deepEqual(posts(page.sent).map((request) => [request.url, request.body?.kind]), [[`/api/prs/${item.number}/runs`, item.kind]])
       page.release()
@@ -397,8 +399,8 @@ test('the sweep: the confirmation opens with Cancel then Start sweep first, left
     assert.equal(confirm(), null)
     press(byKey('sweep-run') as FakeElement)
     assertActionsFirst(confirm() as FakeElement, 'Start sweep', fake.document)
-    assert.equal(drawer.outside({ inPanel: true, opener: false }), false)
-    assert.equal(drawer.escape(), true)
+    assert.equal(slides(fake.document).press(confirm() as unknown as Element), false)
+    assert.equal(slides(fake.document).escape(), true)
     assert.equal(confirm(), null)
     assert.equal(drawer.isOpen(), true)
     assert.deepEqual(posts(sent), [])
@@ -408,7 +410,7 @@ test('the sweep: the confirmation opens with Cancel then Start sweep first, left
     await settle()
     assert.equal((byKey('confirm-cancel') as FakeElement).disabled, true)
     assert.equal((byKey('confirm-go') as FakeElement).disabled, true)
-    assert.equal(drawer.escape(), false)
+    assert.equal(slides(fake.document).escape(), false)
     assert.deepEqual(posts(sent).map((request) => request.url), ['/api/sweeps'])
     release()
     await settle()

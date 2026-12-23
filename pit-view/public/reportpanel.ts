@@ -1,14 +1,13 @@
 // public/reportpanel.ts
-// the report side panel: one report fetched from the server, shown Rendered (the server's
-// sanitized HTML in a sandboxed iframe whose document reportview.ts builds) or Raw (the Markdown
-// as text in a <pre>). It sits to the left of the drawer at desktop widths and over it at phone
-// width (styles.css); Escape and the focus return are handled by the page and the drawer
+// the report side panel: one report fetched from the server, shown Rendered (the server's sanitized HTML in a sandboxed iframe whose document reportview.ts builds) or Raw (the Markdown as text in a <pre>). It sits to the left of the drawer at desktop widths and over it at phone width (styles.css); Escape, a press outside, and the focus return are the shared slide-out's (slideout.ts)
 import { copyReportButton } from './copyreport.ts'
+import { focusKeySelector } from './drawerview.ts'
 import { formatSince } from './format.ts'
 import { h, setText, svg } from './dom.ts'
 import { getJson } from './runapi.ts'
 import { modeButtons, reportDocument, reportError, reportSandbox, reportSub, reportUrl, themeSources } from './reportview.ts'
 import type { ReportMode, ReportSource, ReportTheme } from './reportview.ts'
+import { slideOutsOf } from './slideout.ts'
 
 // a handoff (GET /api/handoffs/<id>) is shown the same way, with its note when it was written at an older head than the PR's now
 export type ReportData = { name: string, modifiedAt: string, html: string, raw: string, note?: string | null }
@@ -18,14 +17,12 @@ type Load = { state: 'idle' } | { state: 'loading' } | { state: 'error', message
 export type ReportPanelOptions = {
   root: HTMLElement
   nowMs: () => number
-  // the panel closed: put focus back on the control that opened it
-  onClosed: (returnKey: string | null) => void
   // the page's polite live region
   say: (text: string) => void
 }
 
 export type ReportPanel = {
-  // the report of this name in the reports folder; with a stored report's id, that stored report, and the name only titles it
+  // returnKey is the focus key of the control that opened it, which has focus again when the panel closes. The report of this name in the reports folder; with a stored report's id, that stored report, and the name only titles it
   open: (name: string, returnKey: string | null, storedId?: number | null) => void
   // a stored handoff, rendered as a report is (section 14 of DESIGN.md, Handoffs)
   openHandoff: (id: number, title: string, returnKey: string | null) => void
@@ -84,6 +81,21 @@ export const createReportPanel = (options: ReportPanelOptions): ReportPanel => {
     h('div', { class: 'report-bar' }, segmented, copySlot),
     body,
     foot)
+
+  const slideOut = slideOutsOf(document).create({
+    root,
+    heading,
+    beside: true,
+    closed: () => {
+      request += 1
+      name = null
+      source = null
+      returnKey = null
+      load = { state: 'idle' }
+      delete root.dataset.open
+      body.replaceChildren()
+    },
+  })
 
   const paintModes = (): void => {
     segmented.replaceChildren(...modeButtons(mode).map((button) => {
@@ -156,19 +168,18 @@ export const createReportPanel = (options: ReportPanelOptions): ReportPanel => {
   const show = (from: ReportSource, wanted: string, back: string | null): void => {
     request += 1
     const mine = request
-    const wasOpen = !root.hidden
+    const wasOpen = slideOut.isOpen()
     name = wanted
     source = from
     returnKey = back
     load = { state: 'loading' }
-    root.hidden = false
     root.dataset.open = 'true'
-    paintModes()
-    paintHead()
-    paintBody()
-    // opened by the owner's click: focus goes to the heading, and a second report replacing the
-    // first is said, since nothing else about the panel changes
-    heading.focus({ preventScroll: true })
+    slideOut.open((scope) => back === null ? null : scope.querySelector<HTMLElement>(focusKeySelector(back)), () => {
+      paintModes()
+      paintHead()
+      paintBody()
+    })
+    // a second report replacing the first is said, since nothing else about the panel changes
     if (wasOpen) options.say(`${wanted} opened in the report panel`)
     void getJson<ReportData>(reportUrl(from)).then((answer) => {
       if (mine !== request || name === null) return
@@ -180,29 +191,9 @@ export const createReportPanel = (options: ReportPanelOptions): ReportPanel => {
     })
   }
 
-  const shut = (): void => {
-    if (root.hidden) return
-    request += 1
-    const back = returnKey
-    name = null
-    source = null
-    returnKey = null
-    load = { state: 'idle' }
-    root.hidden = true
-    delete root.dataset.open
-    body.replaceChildren()
-    options.onClosed(back)
-  }
-
+  const shut = (): void => slideOut.close()
   close.addEventListener('click', shut)
   foot.querySelector('button')?.addEventListener('click', shut)
-  // Escape on anything in the panel closes it, and only it: the drawer behind stays open
-  root.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return
-    event.preventDefault()
-    event.stopPropagation()
-    shut()
-  })
 
   // the iframe's document holds the colors it was built with, so a change of theme rebuilds it:
   // the header's toggle changes the root's color-scheme, and System follows the operating system
@@ -226,7 +217,7 @@ export const createReportPanel = (options: ReportPanelOptions): ReportPanel => {
     open,
     openHandoff: (id, title, back) => show({ kind: 'handoff', id }, title, back),
     close: shut,
-    isOpen: () => !root.hidden,
+    isOpen: slideOut.isOpen,
     refresh: () => {
       if (!root.hidden && load.state === 'ready') setText(sub, reportSub(load.report.modifiedAt, age))
     },

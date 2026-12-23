@@ -448,7 +448,7 @@ button {
   left: 0;
 }
 
-/* the top bar: pinned to the top of the window on every page. Layers, lowest first: the page, the header (10), the left panel (11, or 21 while its account menu is open), the agent drawer (12), the report panel (13), the hover card (20), the toasts (25), the left panel open as a drawer (28, over its backdrop at 27), and the skip link (30). The panels sit under the hover card on purpose: a card from a row they do not cover may overlap their edge, and it is gone as soon as the pointer leaves */
+/* the top bar: pinned to the top of the window on every page. Layers, lowest first: the page, the header (10), the left panel (11, or 21 while its account menu is open), the slide-outs (12 and up, in the order they opened, public/slideout.ts), the hover card (20), the toasts (25), the left panel open as a drawer (28, over its backdrop at 27), and the skip link (30). The slide-outs sit under the hover card on purpose: a card from a row they do not cover may overlap their edge, and it is gone as soon as the pointer leaves */
 
 .site-header {
   position: sticky;
@@ -2703,6 +2703,7 @@ button.agent:hover {
   position: fixed;
   top: var(--header-height, 56px);
   bottom: 0;
+  z-index: calc(12 + var(--layer, 0));
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -2714,14 +2715,12 @@ button.agent:hover {
 
 .drawer {
   right: 0;
-  z-index: 12;
   width: min(440px, 100vw);
   animation: panel-in 0.16s ease-out;
 }
 
 .report-panel {
   right: min(440px, 100vw);
-  z-index: 13;
   width: min(560px, calc(100vw - 440px));
   animation: panel-in 0.16s ease-out;
 }
@@ -2729,6 +2728,12 @@ button.agent:hover {
 .drawer[hidden],
 .report-panel[hidden] {
   display: none;
+}
+
+/* one with another over it in the same place (public/slideout.ts): out of sight and out of the tab order, with its scroll kept */
+.drawer[data-covered],
+.report-panel[data-covered] {
+  visibility: hidden;
 }
 
 @keyframes panel-in {

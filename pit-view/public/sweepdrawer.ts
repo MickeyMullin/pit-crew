@@ -6,13 +6,14 @@ import { copyTextButton, listText } from './copyreport.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import { drawerBackButton } from './drawerback.ts'
 import type { Keyed, Part } from './dom.ts'
-import { focusKeySelector, mayMoveFocus, escapeTarget, outsidePressCloses, pickModel } from './drawerview.ts'
+import { focusKeySelector, mayMoveFocus, pickModel } from './drawerview.ts'
 import { formatDuration, formatSince } from './format.ts'
 import type { ReportPanel } from './reportpanel.ts'
 import { sendRun } from './runapi.ts'
 import { postAllowOf, refusalText } from './agent.ts'
 import type { PostAllow, PostForm } from './agent.ts'
 import { safeHref } from './safeurl.ts'
+import { slideOutsOf } from './slideout.ts'
 import { keepFocusClear, trackBarHeight } from './sticky.ts'
 import {
   defaultSweepRunner, settledSweepStart, shownSweep, sweepCards, sweepConfirmModel, sweepConfirmSignature, sweepList, sweepListSignature, sweepQueuedModel, sweepRefusal, sweepResultModel, sweepRunningModel, sweepStartRequest,
@@ -38,6 +39,8 @@ export type SweepDrawerOptions = {
   sweeps: () => SweepsView | null
   say: (text: string) => void
   reports: ReportPanel
+  // opens a PR's drawer over this one, for a PR the page holds; left out where there is none to open
+  openPr?: { holds: (number: number) => boolean, open: (number: number, key: string) => void }
 }
 
 export type SweepDrawer = {
@@ -46,9 +49,6 @@ export type SweepDrawer = {
   close: () => void
   update: () => void
   isOpen: () => boolean
-  escape: () => boolean
-  // a press on the page: closes the drawer when the press starts outside it and its report panel, off the controls that open a drawer, and with no request on its way; false otherwise
-  outside: (where: { inPanel: boolean, opener: boolean }) => boolean
   // whether a request of this drawer's is on its way
   busy: () => boolean
   focusKey: (key: string | null, force?: boolean) => void
@@ -80,8 +80,6 @@ export const updateSweepAges = (root: ParentNode, nowMs: number): void => {
 export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
   const { root } = options
 
-  let isOpen = false
-  let opener: SweepOpener | null = null
   // the sweep shown: null follows the newest
   let shownId: number | null = null
   // the PR whose card is marked and whether it is still to be scrolled to
@@ -580,6 +578,16 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     }))
   }
 
+  // the way to the PR's own drawer, over this one; the number beside it stays a link to GitHub
+  const prButton = (number: number): HTMLElement | null => {
+    const openPr = options.openPr
+    if (openPr === undefined || !openPr.holds(number)) return null
+    const key = `sweep-pr:${number}`
+    const button = h('button', { type: 'button', class: 'button button-small', 'aria-label': `Open the drawer of #${number}`, title: `Open the drawer of #${number}`, 'data-focus-key': key }, 'Open PR')
+    button.addEventListener('click', () => openPr.open(number, key))
+    return button
+  }
+
   const rowCard = (row: SweepRowModel, sweep: SweepView): HTMLElement => {
     const href = safeHref(row.url)
     const target = marked === row.number
@@ -587,7 +595,8 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
       h('div', { class: 'sweep-row-head' },
         href === null ? h('span', { class: 'mono' }, `#${row.number}`) : h('a', { ...newTab, class: 'pr-link mono', href }, `#${row.number}`),
         h('span', { class: 'sweep-row-title' }, row.title),
-        h('code', { class: 'mono sweep-row-head-sha', title: 'Head the sweep read' }, row.head)),
+        h('code', { class: 'mono sweep-row-head-sha', title: 'Head the sweep read' }, row.head),
+        prButton(row.number)),
       row.bump === '' ? null : h('p', { class: 'sweep-row-bump' }, row.bump),
       h('p', { class: 'sweep-row-chips' },
         row.recommendation === null ? null : tag(row.recommendation.text, row.recommendation.tone),
@@ -612,7 +621,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
   const resultCard = (sweep: SweepView): Part => ({
     key: 'result',
     // the scroll to a marked card is not in the signature: it must not rebuild the card, which would drop focus. The rows' offers and a post's confirmation are, so a changed offer redraws its buttons; a confirmation it no longer matches has already been dropped
-    sig: JSON.stringify([sweep, marked, (sweep.result?.rows ?? []).map((row) => offerOf(row.number)), confirm?.type === 'post' ? confirm : null]),
+    sig: JSON.stringify([sweep, marked, (sweep.result?.rows ?? []).map((row) => [offerOf(row.number), options.openPr?.holds(row.number) === true]), confirm?.type === 'post' ? confirm : null]),
     build: () => {
       const model = sweepResultModel(sweep)
       const order = model.order.length === 0 ? null : h('ol', { class: 'sweep-order' },
@@ -740,8 +749,31 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     postAllow = null
   }
 
+  const slideOut = slideOutsOf(document).create({
+    root,
+    heading,
+    closed: () => {
+      back = null
+      backButton.show(null)
+      confirm = null
+      postAllow = null
+      busy = false
+      stopping = null
+      marked = null
+      scrollPending = false
+    },
+    // a confirmation closes before the drawer
+    escape: () => {
+      if (confirm === null || busy) return false
+      cancelConfirm()
+      return true
+    },
+    busy: () => busy,
+  })
+  const close = (): void => slideOut.close()
+
   const update = (): void => {
-    if (!isOpen) return
+    if (!slideOut.isOpen()) return
     const view = sweeps()
     if (view === null) return
     // a sweep that was stopping has settled
@@ -758,10 +790,8 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
   }
 
   const open = (from: SweepOpener | null, show: { sweepId?: number, pr?: number, ask?: boolean, back?: SweepBack } = {}): void => {
-    opener = from
     back = show.back ?? null
-    if (!isOpen) {
-      isOpen = true
+    if (!slideOut.isOpen()) {
       confirm = null
       confirmFrom = null
       postAllow = null
@@ -773,29 +803,9 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     shownId = show.sweepId ?? null
     marked = show.pr ?? null
     scrollPending = show.pr !== undefined
-    root.hidden = false
-    update()
-    heading.focus({ preventScroll: true })
+    slideOut.open((scope) => from === null ? null : scope.querySelector<HTMLElement>(focusKeySelector(from.key)), update)
     if (show.ask === true && !busy) askStart()
     if (scrollPending) render()
-  }
-
-  const close = (): void => {
-    if (!isOpen) return
-    isOpen = false
-    back = null
-    backButton.show(null)
-    confirm = null
-    postAllow = null
-    busy = false
-    stopping = null
-    marked = null
-    scrollPending = false
-    root.hidden = true
-    options.reports.close()
-    const returnTo = opener
-    opener = null
-    if (returnTo !== null) document.querySelector<HTMLElement>(focusKeySelector(returnTo.key))?.focus({ preventScroll: true })
   }
 
   closeButton.addEventListener('click', close)
@@ -804,21 +814,8 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     open,
     close,
     update,
-    isOpen: () => isOpen,
-    escape: () => {
-      const target = escapeTarget({ report: options.reports.isOpen(), confirm: confirm !== null, busy, drawer: isOpen })
-      if (target === 'report') options.reports.close()
-      else if (target === 'confirm') cancelConfirm()
-      else if (target === 'drawer') close()
-      else return false
-      return true
-    },
-    outside: (where) => {
-      if (!isOpen || !outsidePressCloses({ ...where, busy })) return false
-      close()
-      return true
-    },
-    busy: () => isOpen && busy,
+    isOpen: slideOut.isOpen,
+    busy: () => slideOut.isOpen() && busy,
     focusKey,
   }
 }

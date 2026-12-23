@@ -158,7 +158,7 @@ const withPanel = async (answer: (url: string) => Response | Promise<Response>, 
     fake.document.body.appendChild(root)
     // the page ships the panel hidden
     root.hidden = true
-    const panel = createReportPanel({ root: root as unknown as HTMLElement, nowMs: () => Date.parse('2026-10-28T15:00:00Z'), onClosed: () => undefined, say: (text) => said.push(text) })
+    const panel = createReportPanel({ root: root as unknown as HTMLElement, nowMs: () => Date.parse('2026-10-28T15:00:00Z'), say: (text) => said.push(text) })
     const buttons = (): FakeElement[] => root.querySelectorAll('button').filter((button) => (button.getAttribute('aria-label') ?? '').startsWith('Copy '))
     await check({
       buttons,

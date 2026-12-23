@@ -7,7 +7,6 @@ import { boardPage } from './boardview.ts'
 import type { BoardState } from './boardview.ts'
 import { byId, h } from './dom.ts'
 import { createDrawer } from './drawer.ts'
-import { closeOnOutsidePress, escapeApplies } from './drawerview.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
 import { drawWorkCount } from './nav.ts'
 import { createQueueLogPanel } from './queuelog.ts'
@@ -16,6 +15,7 @@ import { createReportPanel } from './reportpanel.ts'
 import { getJson, readToken } from './runapi.ts'
 import { findClosedRow, findOpenRow } from './state.ts'
 import { mountSidebar } from './sidebar.ts'
+import { mountSlideOuts, slideOutsOf } from './slideout.ts'
 import { mountStickyHeader } from './sticky.ts'
 import type { BuildRunner } from './buildview.ts'
 import { failText, readWorkList, startBuild, verifyItem } from './workapi.ts'
@@ -82,7 +82,6 @@ const reload = async (): Promise<void> => {
 const reportPanel = createReportPanel({
   root: byId('report-panel'),
   nowMs: () => Date.now(),
-  onClosed: (key) => drawer.focusKey(key, true),
   say,
 })
 const drawer = createDrawer({
@@ -99,7 +98,7 @@ const drawer = createDrawer({
   openSweep: () => {},
 })
 
-// the header's work queue button and the queue log, as on the PR page; the log and the drawer never show together
+// the header's work queue button and the queue log, as on the PR page
 const queueLog = createQueueLogPanel({
   root: byId('queue-log'),
   nowMs: () => Date.now(),
@@ -119,8 +118,7 @@ const queueMenu = createQueueMenu({
     void reload()
   },
   onLog: () => {
-    drawer.close()
-    queueLog.open()
+    if (slideOutsOf(document).makeWay('queue-log')) queueLog.open()
   },
   say,
 })
@@ -195,8 +193,8 @@ main.addEventListener('click', (event) => {
   const open = target.closest<HTMLElement>('[data-open-pr]')
   if (open !== null) {
     const number = Number(open.dataset.openPr)
-    if (drawer.number() === number && drawer.isOpen()) return drawer.close()
-    queueLog.close()
+    if (!slideOutsOf(document).makeWay('drawer')) return
+    if (drawer.number() === number) return drawer.close()
     drawer.open(number, { key: `board-pr:${number}`, number })
     void loadView()
     return
@@ -240,20 +238,8 @@ main.addEventListener('toggle', (event) => {
   if (target?.classList.contains('board-done') === true) state.doneOpen = target.open
 }, { capture: true })
 
-// Escape closes the drawer, and a press outside it closes it, as on the PR page
-document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.defaultPrevented || popover.isOpen()) return
-  const target = event.target instanceof Element ? event.target : null
-  const applies = escapeApplies({ tag: target?.tagName ?? '', editable: target instanceof HTMLElement && target.isContentEditable, inPanel: target?.closest('#drawer, #report-panel') != null })
-  if (applies && drawer.escape()) event.preventDefault()
-})
-document.addEventListener('pointerdown', (event) => {
-  if (!drawer.isOpen()) return
-  const target = event.target instanceof Element ? event.target : null
-  if (target?.closest('[data-open-pr]') != null) return
-  closeOnOutsidePress([drawer], target)
-}, { capture: true })
-
+// Escape and a press outside, for every slide-out on the page; last, so what opens over them takes Escape first
+mountSlideOuts(document)
 mountStickyHeader(byId('site-header'))
 draw()
 void loadTimeFormat()

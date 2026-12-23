@@ -3,7 +3,6 @@
 import type { ReportPage } from '../src/reportlist.ts'
 import type { WorkList } from '../src/work.ts'
 import { byId, h } from './dom.ts'
-import { escapeApplies } from './drawerview.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
 import { drawWorkCount } from './nav.ts'
 import { createReportPanel } from './reportpanel.ts'
@@ -13,6 +12,7 @@ import type { FilterName } from './reportsview.ts'
 import { getJson } from './runapi.ts'
 import { focusedKey, latestReads, refocus } from './sessionline.ts'
 import { mountSidebar } from './sidebar.ts'
+import { mountSlideOuts } from './slideout.ts'
 import { mountStickyHeader } from './sticky.ts'
 import { failText, readWorkList } from './workapi.ts'
 
@@ -42,7 +42,7 @@ const list = h('div', { id: 'reports-list' })
 const bar = h('div', {}, filterBar(filter))
 main.replaceChildren(bar, list)
 
-const panel = createReportPanel({ root: byId('report-panel'), nowMs: () => Date.now(), onClosed: (key) => refocus(main, key), say })
+const panel = createReportPanel({ root: byId('report-panel'), nowMs: () => Date.now(), say })
 const open: OpenReport = (opens, key) => panel.open(opens.name, key, opens.storedId)
 
 const draw = (): void => {
@@ -117,14 +117,8 @@ main.addEventListener('click', (event) => {
   void reload(true)
 })
 
-// Escape closes the report panel, wherever focus is but a field of the page
-document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.defaultPrevented || !panel.isOpen()) return
-  const target = event.target instanceof Element ? event.target : null
-  if (!escapeApplies({ tag: target?.tagName ?? '', editable: target instanceof HTMLElement && target.isContentEditable, inPanel: target?.closest('#report-panel') != null })) return
-  event.preventDefault()
-  panel.close()
-})
+// Escape and a press outside, for the report panel
+mountSlideOuts(document)
 
 const loadTimeFormat = async (): Promise<void> => {
   const config = await getJson<{ timeFormat?: unknown }>('/api/config')

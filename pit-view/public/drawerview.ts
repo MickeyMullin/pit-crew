@@ -1961,34 +1961,15 @@ export const focusKeySelector = (key: string): string => `[data-focus-key="${quo
 // in elsewhere keeps it
 export const mayMoveFocus = (where: { insideDrawer: boolean, onBody: boolean }): boolean => where.insideDrawer || where.onBody
 
-// whether the page's Escape handler acts on a key event: always inside the panels (a radio in the
-// confirmation is still the drawer's), never in a text field of the page behind, whose Escape
-// clears or reverts it
+// whether the shared Escape handler (public/slideout.ts) acts on a key event: always inside the panels (a radio in the confirmation is still the drawer's), never in a text field of the page behind, whose Escape clears or reverts it
 export const escapeApplies = (target: { tag: string, editable: boolean, inPanel: boolean }): boolean => {
   if (target.inPanel) return true
   const tag = target.tag.toLowerCase()
   return !(target.editable || tag === 'input' || tag === 'textarea' || tag === 'select')
 }
 
-// what Escape closes, topmost first: the report panel, then a confirmation waiting in the
-// drawer (never while its request is on its way), then the drawer itself
-export type EscapeState = { report: boolean, confirm: boolean, busy: boolean, drawer: boolean }
-
-export const escapeTarget = (state: EscapeState): 'report' | 'confirm' | 'drawer' | null => {
-  if (state.report) return 'report'
-  if (state.busy) return null
-  if (state.confirm) return 'confirm'
-  return state.drawer ? 'drawer' : null
-}
-
-// a press outside the drawer closes it, as Escape's last step does. A press inside the drawer or its report panel is the drawer's own, and a press on a control that opens a drawer switches this one to that row instead of closing and reopening it. Nothing closes while a request is on its way, as for Escape, so a Start in progress keeps its confirmation on screen
-export type OutsidePressState = { inPanel: boolean, opener: boolean, busy: boolean }
-
-export const outsidePressCloses = (press: OutsidePressState): boolean => !press.inPanel && !press.opener && !press.busy
-
-// the one page-level handler for a press outside a drawer, shared by the PR drawer and the sweep drawer: it asks whichever drawer is open and returns whether one closed. The panel selector names every surface whose press is a drawer's own, so a press in either drawer, a confirmation included, or in the report panel closes nothing
+// what a press or a click landed on, as far as these ask of it
 export type PressTarget = { closest: (selector: string) => unknown }
-export type OutsideDrawer = { isOpen: () => boolean, outside: (where: { inPanel: boolean, opener: boolean }) => boolean }
 
 // a PR's row in one of the tables, and what inside a row keeps its own click
 export const prRowSelector = 'tr[data-pr][data-table]'
@@ -1998,17 +1979,5 @@ export const rowControlSelector = 'a[href], button, input, select, textarea, lab
 export const plainRowOf = <E = unknown>(target: PressTarget): E | null =>
   target.closest(rowControlSelector) === null ? target.closest(prRowSelector) as E | null : null
 
-export const drawerPanelSelector = '#drawer, #sweep-drawer, #report-panel'
-
-export const closeOnOutsidePress = (drawers: readonly OutsideDrawer[], target: PressTarget | null): boolean => {
-  const where = {
-    inPanel: target !== null && target.closest(drawerPanelSelector) !== null,
-    opener: target !== null && (target.closest(drawerOpenerSelector) !== null || plainRowOf(target) !== null),
-  }
-  let closed = false
-  for (const open of drawers) if (open.isOpen() && open.outside(where)) closed = true
-  return closed
-}
-
-// the page's controls whose click opens a drawer: another row's Agent cell, the changes-requested banner's Open agent and Fix session buttons, a sweep's broom or status, a notification's button in the panel, and anything in a toast, so dismissing one leaves the drawer open
-export const drawerOpenerSelector = 'button[data-agent="open"][data-pr], button[data-open-agent], button[data-fix-session], button[data-sweep], button[data-notice-open], #toasts'
+// the page's controls whose click opens a slide-out: another row's Agent cell, the changes-requested banner's Open agent and Fix session buttons, a sweep's broom or status, a PR on the Board or a work item's page, a report's Open, a notification's button in the panel, and anything in a toast, so dismissing one leaves the drawer open
+export const drawerOpenerSelector = 'button[data-agent="open"][data-pr], button[data-open-agent], button[data-fix-session], button[data-sweep], button[data-open-pr], button[data-open-report], button[data-notice-open], #toasts'

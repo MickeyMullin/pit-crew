@@ -4,7 +4,6 @@ import type { View } from '../src/poller.ts'
 import type { WorkItemDetail, WorkList, WorkTask } from '../src/work.ts'
 import { byId, h } from './dom.ts'
 import { createDrawer } from './drawer.ts'
-import { closeOnOutsidePress, escapeApplies } from './drawerview.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
 import { drawWorkCount } from './nav.ts'
 import { createReportPanel } from './reportpanel.ts'
@@ -12,6 +11,7 @@ import { createChecklistChanges } from './serial.ts'
 import { getJson, readToken } from './runapi.ts'
 import { findClosedRow, findOpenRow } from './state.ts'
 import { mountSidebar } from './sidebar.ts'
+import { mountSlideOuts, slideOutsOf } from './slideout.ts'
 import { mountStickyHeader } from './sticky.ts'
 import { emptyBuildPanel } from './buildview.ts'
 import type { BuildRunner } from './buildview.ts'
@@ -176,7 +176,6 @@ const reload = async (periodic = false): Promise<void> => {
 const reportPanel = createReportPanel({
   root: byId('report-panel'),
   nowMs: () => Date.now(),
-  onClosed: (key) => drawer.focusKey(key, true),
   say,
 })
 const drawer = createDrawer({
@@ -267,7 +266,8 @@ main.addEventListener('click', (event) => {
   const open = target.closest<HTMLElement>('[data-open-pr]')
   if (open !== null) {
     const number = Number(open.dataset.openPr)
-    if (drawer.number() === number && drawer.isOpen()) return drawer.close()
+    if (!slideOutsOf(document).makeWay('drawer')) return
+    if (drawer.number() === number) return drawer.close()
     drawer.open(number, { key: `work-pr:${number}`, number })
     return
   }
@@ -336,20 +336,8 @@ main.addEventListener('submit', (event) => {
   })
 })
 
-// Escape closes the drawer, and a press outside it closes it, as on the PR page
-document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.defaultPrevented || popover.isOpen()) return
-  const target = event.target instanceof Element ? event.target : null
-  const applies = escapeApplies({ tag: target?.tagName ?? '', editable: target instanceof HTMLElement && target.isContentEditable, inPanel: target?.closest('#drawer, #report-panel') != null })
-  if (applies && drawer.escape()) event.preventDefault()
-})
-document.addEventListener('pointerdown', (event) => {
-  if (!drawer.isOpen()) return
-  const target = event.target instanceof Element ? event.target : null
-  if (target?.closest('[data-open-pr]') != null) return
-  closeOnOutsidePress([drawer], target)
-}, { capture: true })
-
+// Escape and a press outside, for every slide-out on the page; last, so what opens over them takes Escape first
+mountSlideOuts(document)
 mountStickyHeader(byId('site-header'))
 draw()
 void loadTimeFormat()
