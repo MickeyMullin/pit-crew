@@ -662,6 +662,95 @@
           </div>
         </section>
       </section>
+      <section id="pane-work-queue" class="pane" data-pane="work-queue" aria-labelledby="pane-work-queue-heading">
+        <div class="pane-head">
+          <h2 id="pane-work-queue-heading" class="pane-title" tabindex="-1">Work queue</h2>
+          <button id="reset-work-queue" type="button" class="link-button pane-reset" aria-label="Reset Work queue to defaults">Reset to defaults</button>
+        </div>
+        <p class="pane-lede">Starts your Ready work items as builds, in the Today order and then by Dispatch priority. It takes only tasks that are automatic in Dispatch and have no PR or session, and never one whose last build failed, asked a question, or was stopped. The Work queue button in the header turns it on for a while, runs the list once, and opens its log.</p>
+        <section id="queue-switch-group" class="group" aria-labelledby="queue-switch-group-heading">
+          <h3 id="queue-switch-group-heading" class="group-heading">Work queue</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <span class="field-label">Queue</span>
+              <div class="setting-control">
+                <label class="check">
+                  <input id="f-queueEnabled" type="checkbox" aria-describedby="f-queueEnabled-hint queue-until">
+                  <strong>Start ready items automatically</strong>
+                </label>
+                <p id="f-queueEnabled-hint" class="hint">Off by default. Turned on here it stays on until you turn it off; the header can turn it on until the window closes or for 2 hours.</p>
+                <p id="queue-until" class="hint" hidden></p>
+                <p id="f-queueEnabled-error" class="field-error" hidden></p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="queue-hours-group" class="group" aria-labelledby="queue-hours-group-heading" aria-describedby="queue-summary">
+          <h3 id="queue-hours-group-heading" class="group-heading">Active hours</h3>
+          <div class="group-body">
+            <fieldset id="f-queueDays" class="field setting plain-fieldset">
+              <legend class="field-label">Days</legend>
+              <div class="setting-control">
+                <div id="queue-days" class="day-chips"></div>
+                <p id="f-queueDays-error" class="field-error" hidden></p>
+              </div>
+            </fieldset>
+            <div class="field setting">
+              <span class="field-label" id="queue-window-label">Hours</span>
+              <div class="setting-control">
+                <div class="time-range" role="group" aria-labelledby="queue-window-label">
+                  <span aria-hidden="true">from</span>
+                  <label class="sr-only" for="f-queueFrom">Hours, from</label>
+                  <input id="f-queueFrom" class="input mono" type="time" autocomplete="off">
+                  <span aria-hidden="true">to</span>
+                  <label class="sr-only" for="f-queueTo">Hours, until</label>
+                  <input id="f-queueTo" class="input mono" type="time" autocomplete="off">
+                </div>
+                <p id="f-queueFrom-error" class="field-error" hidden></p>
+                <p id="f-queueTo-error" class="field-error" hidden></p>
+                <p id="queue-summary" class="hint"></p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="queue-limits-group" class="group" aria-labelledby="queue-limits-group-heading">
+          <h3 id="queue-limits-group-heading" class="group-heading">Limits</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <label for="f-queueDailyLimit">Builds a day</label>
+              <div class="setting-control">
+                <div class="inline-unit"><input id="f-queueDailyLimit" class="input mono input-number" type="number" inputmode="numeric" min="0" step="1" autocomplete="off" aria-describedby="f-queueDailyLimit-hint"><span class="unit" aria-hidden="true">builds</span></div>
+                <p id="f-queueDailyLimit-hint" class="hint">Builds the queue starts in one day, 4 by default. The ones you start yourself don't count. 0 means no limit.</p>
+                <p id="f-queueDailyLimit-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-queueMaxBuilds">Builds at once</label>
+              <div class="setting-control">
+                <div class="inline-unit"><input id="f-queueMaxBuilds" class="input mono input-number" type="number" inputmode="numeric" min="1" max="10" step="1" autocomplete="off" aria-describedby="f-queueMaxBuilds-hint"><span class="unit" aria-hidden="true">builds</span></div>
+                <p id="f-queueMaxBuilds-hint" class="hint">It starts nothing while this many builds are running, yours included, 2 by default.</p>
+                <p id="f-queueMaxBuilds-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-queueRunners">Providers</label>
+              <div class="setting-control">
+                <select id="f-queueRunners" class="input" aria-describedby="f-queueRunners-hint"></select>
+                <p id="f-queueRunners-hint" class="hint">Each build goes to the first one that has room in its week and can run it.</p>
+                <p id="f-queueRunners-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-queueUsageGuard">Usage guard</label>
+              <div class="setting-control">
+                <div class="inline-unit"><input id="f-queueUsageGuard" class="input mono input-number" type="number" inputmode="numeric" min="0" max="100" step="1" autocomplete="off" aria-describedby="f-queueUsageGuard-hint"><span class="unit" aria-hidden="true">points</span></div>
+                <p id="f-queueUsageGuard-hint" class="hint">A provider is skipped while its weekly usage is more than this many points ahead of pace, 10 by default, and always above 90 percent.</p>
+                <p id="f-queueUsageGuard-error" class="field-error" hidden></p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
       <section id="pane-notifications" class="pane" data-pane="notifications" aria-labelledby="pane-notifications-heading">
         <div class="pane-head">
           <h2 id="pane-notifications-heading" class="pane-title" tabindex="-1">Notifications</h2>

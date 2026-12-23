@@ -24,6 +24,8 @@ export type DispatchTask = {
   updatedAt: string | null
   // the size of model Dispatch suggests for the task; absent when it suggests none
   suggestedModel?: SuggestedModel
+  // its place in Dispatch's own ranking, the lowest first; absent when Dispatch sent none
+  priority?: number
   // the task's checklist in its own order, present only when Dispatch sent one (a single task's read does; a project's list may not)
   checklist?: DispatchCheckItem[]
 }
@@ -147,6 +149,7 @@ export const parseTask = (value: unknown): DispatchTask | null => {
     readiness: { ready: readiness.ready === true, blockers },
     updatedAt: text(value.updatedAt),
     ...(suggestedModels.includes(value.suggestedModel as SuggestedModel) ? { suggestedModel: value.suggestedModel as SuggestedModel } : {}),
+    ...(whole(value.priority) === null ? {} : { priority: value.priority as number }),
     ...Array.isArray(value.checklist) ? { checklist: checklistOf(value.checklist) } : {},
   }
 }

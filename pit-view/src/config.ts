@@ -168,6 +168,25 @@ export type Config = {
   research?: ResearchSettings
   // the fix router (section 15 of DESIGN.md); each key left out, or the whole of it, means its default, which src/router.ts gives
   router?: RouterConfig
+  // the work queue (section 20 of DESIGN.md); absent means off, with the defaults of defaultQueue
+  queue?: QueueSettings
+}
+
+// the queue key: which work items' builds Pit View starts by itself, and when. A read fills what is left out from defaultQueue, so in memory it always carries every part
+export type QueueSettings = {
+  // the master switch, also in the header
+  enabled: boolean
+  // when this switch-on ends, ISO 8601: from then on the switch is off. Absent means it stays on until it is turned off, and it is kept only while the switch is on
+  until?: string
+  activeHours: ActiveHours
+  // builds the queue starts in one local day; 0 means no limit
+  dailyLimit: number
+  // builds running at once, whoever started them
+  maxBuilds: number
+  // the providers it may use, in the order it tries them
+  runners: RunnerName[]
+  // points of weekly usage ahead of pace past which a provider is skipped
+  usageGuard: number
 }
 
 // what the fix router does with each kind of thing that needs work on a PR: start its fix by itself, show it in Needs you with a Start button, or leave it alone
@@ -363,7 +382,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'sheet', 'research', 'context', 'router',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'sheet', 'research', 'context', 'router', 'queue',
 ] as const
 
 // the decision setting: an object of confidence, a number above 0 and at most 1, and shadow, true or false, either left out for its default
@@ -431,6 +450,44 @@ const toRouter = (value: unknown): RouterConfig => {
     if (value[key] !== undefined) router[key] = wholeIn(value[key], routerRanges[key], `config.router.${key} must be a whole number from ${routerRanges[key].min} to ${routerRanges[key].max}`)
   }
   return router
+}
+
+// the work queue's numbers that have a range: builds at once, and the points ahead of pace
+export const queueRanges = { maxBuilds: { min: 1, max: 10 }, usageGuard: { min: 0, max: 100 } } as const
+
+export const defaultQueue = (): QueueSettings => ({
+  enabled: false,
+  activeHours: { days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '08:00', to: '18:00' },
+  dailyLimit: 4,
+  maxBuilds: 2,
+  runners: ['claude', 'codex'],
+  usageGuard: 10,
+})
+
+// each part may be left out for its default, and the default of enabled is off, so nothing left out can start a build
+const toQueue = (value: unknown): QueueSettings => {
+  const where = 'config.queue'
+  if (!isObject(value)) return fail(`${where} must be an object such as { "enabled": true, "maxBuilds": 2 }`)
+  onlyKeys(value, ['enabled', 'until', 'activeHours', 'dailyLimit', 'maxBuilds', 'runners', 'usageGuard'], where)
+  const queue = defaultQueue()
+  if (value.enabled !== undefined) queue.enabled = bool(value, 'enabled', where)
+  if (value.until !== undefined) {
+    const at = typeof value.until === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value.until) ? Date.parse(value.until) : NaN
+    if (Number.isNaN(at)) fail(`${where}.until must be an instant such as 2026-01-05T18:00:00Z`)
+    // the end of a switch-on that is not there says nothing
+    if (queue.enabled) queue.until = new Date(at).toISOString()
+  }
+  if (value.activeHours !== undefined) queue.activeHours = toActiveHours(value.activeHours, `${where}.activeHours`)
+  if (value.dailyLimit !== undefined) queue.dailyLimit = isDailyLimit(value.dailyLimit) ? value.dailyLimit : fail(`${where}.dailyLimit must be a whole number of 0 or more`)
+  for (const key of ['maxBuilds', 'usageGuard'] as const) {
+    if (value[key] !== undefined) queue[key] = wholeIn(value[key], queueRanges[key], `${where}.${key} must be a whole number from ${queueRanges[key].min} to ${queueRanges[key].max}`)
+  }
+  if (value.runners !== undefined) {
+    const { runners } = value
+    if (!Array.isArray(runners) || runners.length === 0 || runners.some((runner) => !runnerNames.includes(runner as RunnerName)) || new Set(runners).size !== runners.length) return fail(`${where}.runners must list claude, codex, or both, each once, in the order to try them`)
+    queue.runners = runners as RunnerName[]
+  }
+  return queue
 }
 
 export const maxSessionAgeDaysOf = (config: Pick<Config, 'context'>): number => config.context?.maxSessionAgeDays ?? defaultMaxSessionAgeDays
@@ -799,6 +856,7 @@ export const validateConfig = (input: unknown): Config => {
   if (input.research !== undefined) config.research = toResearch(input.research)
   if (input.context !== undefined) config.context = toContext(input.context)
   if (input.router !== undefined) config.router = toRouter(input.router)
+  if (input.queue !== undefined) config.queue = toQueue(input.queue)
   return config
 }
 

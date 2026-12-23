@@ -1,5 +1,5 @@
 // public/autoreviewlog.ts
-// the auto-review log panel (autoreviewlogview.ts says what each line reads): opened with Log in the header's Auto-review menu, a non-modal panel on the right where the drawer sits, its lines fetched when it opens and again when the scheduler's state changes, three labeled filters, and a run link that opens that run's drawer, whose back button shows the log again at that line (restore). Escape and Close shut it and put focus back on the header's Auto-review button. The router log (routerlog.ts) is the same panel over another source
+// the auto-review log panel (autoreviewlogview.ts says what each line reads): opened with Log in the header's Auto-review menu, a non-modal panel on the right where the drawer sits, its lines fetched when it opens and again when the scheduler's state changes, three labeled filters, and a run link that opens that run's drawer, whose back button shows the log again at that line (restore). Escape and Close shut it and put focus back on the header's Auto-review button. The router log (routerlog.ts) and the queue log (queuelog.ts) are the same panel over other sources
 import type { LogEntry } from '../src/autoreviewlog.ts'
 import type { View } from '../src/poller.ts'
 import { entryAnchor, logModel, noFilters } from './autoreviewlogview.ts'
@@ -23,6 +23,8 @@ export type LogSource<Entry> = {
   id: string
   heading: string
   name: string
+  // the first filter's label: PR when left out
+  subject?: string
   url: string
   model: (entries: readonly Entry[], filters: LogFilters, reading: LogReading) => LogModel
   anchor: (entryId: number) => string
@@ -66,7 +68,7 @@ export const createLogPanel = <Entry>(source: LogSource<Entry>, { root, nowMs, v
     decision: h('select', { id: `${source.id}-decision`, class: 'filter-select' }),
     day: h('select', { id: `${source.id}-day`, class: 'filter-select' }),
   }
-  const labels: Record<typeof filterKeys[number], string> = { pr: 'PR', decision: 'Decision', day: 'Day' }
+  const labels: Record<typeof filterKeys[number], string> = { pr: source.subject ?? 'PR', decision: 'Decision', day: 'Day' }
   const filterBar = h('div', { class: 'auto-log-filters', role: 'group', 'aria-label': 'Filter the log' },
     filterKeys.map((key) => h('div', { class: 'auto-log-filter' }, h('label', { for: selects[key].id }, labels[key]), selects[key])))
   const clear = h('button', { type: 'button', class: 'button button-small', 'data-auto-log-key': 'clear' }, 'Clear filters')
@@ -107,7 +109,7 @@ export const createLogPanel = <Entry>(source: LogSource<Entry>, { root, nowMs, v
     return h('li', { id: line.anchor, class: 'auto-log-line' },
       h('div', { class: 'auto-log-meta' },
         h('span', { class: 'mono auto-log-when' }, line.when),
-        h('strong', { class: 'auto-log-subject' }, line.subject),
+        h('strong', { class: 'auto-log-subject' }, line.item == null ? line.subject : h('a', { href: `/work/${line.item}`, 'data-auto-log-key': `subject-${line.id}` }, line.subject)),
         line.title === null ? null : h('span', { class: 'auto-log-title', title: line.title }, line.title)),
       h('div', { class: `auto-log-text${line.tone === 'warn' ? ' auto-warn' : ''}` }, line.text),
       h('div', { class: 'auto-log-details' },

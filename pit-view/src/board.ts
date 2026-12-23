@@ -95,6 +95,7 @@ export const explainStage = (stage: Stage, input: ReasonInput): Explained => {
       if (input.sessions.some((session) => session.question)) return { reason: 'A linked session stopped with a question.', action: { kind: 'reply', pr: input.prs.find((pr) => pr.state === 'open' || pr.state === 'draft')?.number ?? null } }
       const approved = input.prs.find((pr) => pr.state === 'open' && pr.approvedMergeable)
       if (approved !== undefined) return { reason: `#${approved.number} is approved and ready to merge.`, action: { kind: 'merge', pr: approved.number } }
+      if (input.build?.status === 'failed') return { reason: lastBuildWords(input.build).trim(), action: { kind: 'start' } }
       return { reason: 'Something on it needs you.', action: open }
     }
     case 'agentsWorking': {

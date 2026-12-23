@@ -2,13 +2,13 @@
 // the Settings page's pure logic: config to form and back, the checks made before saving, the
 // server's refusals placed on their fields, people suggestions, and ticket samples
 import type { AutoReviewView } from '../src/autoreview.ts'
-import type { AutoReviewSettings, Config, HomePage, Person, RoutedKind, RouterConfig, RouterPolicy, TicketSystem, WeekdayName } from '../src/config.ts'
+import type { AutoReviewSettings, Config, HomePage, Person, QueueSettings, RoutedKind, RouterConfig, RouterPolicy, RunnerName, TicketSystem, WeekdayName } from '../src/config.ts'
 import type { BannerKind, NotificationKind } from '../src/notify.ts'
 import type { View } from '../src/poller.ts'
 import type { WorkList } from '../src/work.ts'
 import { indicatorWords } from './autoreviewbar.ts'
 import type { Reading } from './autoreviewbar.ts'
-import { formatClock, formatWallClock } from './format.ts'
+import { formatCached, formatClock, formatWallClock } from './format.ts'
 import { modelsErrors, modelsServerError, modelsSetting, toModelsForm } from './models-form.ts'
 import type { ModelsForm } from './models-form.ts'
 
@@ -96,6 +96,15 @@ export type Form = {
   routerMaxRounds: string
   routerMaxRunning: string
   routerTimeoutMinutes: string
+  // the work queue (section 20 of DESIGN.md): its switch, its hours as auto-review's are kept, its numbers as typed, and the providers in the order it tries them, joined by commas
+  queueEnabled: boolean
+  queueDays: WeekdayName[]
+  queueFrom: string
+  queueTo: string
+  queueDailyLimit: string
+  queueMaxBuilds: string
+  queueRunners: string
+  queueUsageGuard: string
 }
 
 // unset is a config that does not say: the app runs the router and every other instance does not
@@ -161,6 +170,94 @@ const routerErrors = (form: Form): FieldError[] => routerNumbers.flatMap((key): 
 
 // the server's router paths and the fields they land on
 const routerFields: Readonly<Record<string, string>> = { enabled: 'routerEnabled', markReady: 'routerMarkReady', ...routerNumberFields, ...Object.fromEntries(routerKinds.map((kind) => [`policies.${kind}`, routerPolicyFields[kind]])) }
+
+// the work queue's defaults and the ranges its numbers take, copies of defaultQueue and queueRanges in src/config.ts, which a test keeps in step (the page cannot import that module's code)
+export const queueFormDefaults: QueueSettings = {
+  enabled: false,
+  activeHours: { days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '08:00', to: '18:00' },
+  dailyLimit: 4,
+  maxBuilds: 2,
+  runners: ['claude', 'codex'],
+  usageGuard: 10,
+}
+export const queueLimits = { maxBuilds: { min: 1, max: 10 }, usageGuard: { min: 0, max: 100 } } as const
+export const queueRunnerChoices: readonly Choice<string>[] = [
+  { value: 'claude,codex', label: 'Claude, then Codex (default)' },
+  { value: 'codex,claude', label: 'Codex, then Claude' },
+  { value: 'claude', label: 'Claude only' },
+  { value: 'codex', label: 'Codex only' },
+]
+
+const queueForm = (queue: QueueSettings): Pick<Form, 'queueEnabled' | 'queueDays' | 'queueFrom' | 'queueTo' | 'queueDailyLimit' | 'queueMaxBuilds' | 'queueRunners' | 'queueUsageGuard'> => ({
+  queueEnabled: queue.enabled,
+  queueDays: inWeekOrder(queue.activeHours.days),
+  queueFrom: queue.activeHours.from,
+  queueTo: queue.activeHours.to,
+  queueDailyLimit: String(queue.dailyLimit),
+  queueMaxBuilds: String(queue.maxBuilds),
+  queueRunners: queue.runners.join(','),
+  queueUsageGuard: String(queue.usageGuard),
+})
+
+// left out when the file has none and everything is at its default. The end of a switch-on is the header's to choose: it is kept while the switch stays on, and a switch turned on here has none
+const queueSetting = (form: Form, base: QueueSettings | undefined): QueueSettings | undefined => {
+  const queue: QueueSettings = {
+    enabled: form.queueEnabled,
+    ...(form.queueEnabled && base?.enabled === true && base.until !== undefined ? { until: base.until } : {}),
+    activeHours: { days: inWeekOrder(form.queueDays), from: form.queueFrom.trim(), to: form.queueTo.trim() },
+    dailyLimit: parseWhole(form.queueDailyLimit),
+    maxBuilds: parseWhole(form.queueMaxBuilds),
+    runners: form.queueRunners.split(',') as RunnerName[],
+    usageGuard: parseWhole(form.queueUsageGuard),
+  }
+  return base === undefined && JSON.stringify(queue) === JSON.stringify(queueFormDefaults) ? undefined : queue
+}
+
+// the header's switch may have been turned since the page was read, by the owner in another tab or by its own end: a save that leaves the switch alone keeps it as the server has it now, so it never undoes that
+export const keepQueueSwitch = (config: Config, form: Pick<Form, 'queueEnabled'>, saved: Config, now: Config): Config => {
+  if (form.queueEnabled !== (saved.queue?.enabled ?? false)) return config
+  const rest = config.queue ?? now.queue
+  if (rest === undefined) return config
+  const { until: _until, ...queue } = rest
+  const until = now.queue?.enabled === true ? now.queue.until : undefined
+  return { ...config, queue: { ...queue, enabled: now.queue?.enabled ?? false, ...(until === undefined ? {} : { until }) } }
+}
+
+const queueErrors = (form: Form): FieldError[] => {
+  const errors: FieldError[] = []
+  if (form.queueDays.length === 0) errors.push({ field: 'queueDays', message: 'Choose at least one day.' })
+  const [from, to] = [form.queueFrom.trim(), form.queueTo.trim()]
+  if (!clockPattern.test(from)) errors.push({ field: 'queueFrom', message: 'Use a 24-hour time such as 09:00.' })
+  if (!clockPattern.test(to)) errors.push({ field: 'queueTo', message: 'Use a 24-hour time such as 09:00.' })
+  else if (clockPattern.test(from) && from >= to) errors.push({ field: 'queueTo', message: 'Must be after the start time.' })
+  const daily = parseWhole(form.queueDailyLimit)
+  if (!(Number.isSafeInteger(daily) && daily >= 0)) errors.push({ field: 'queueDailyLimit', message: 'Use a whole number of 0 or more.' })
+  for (const [key, field] of [['maxBuilds', 'queueMaxBuilds'], ['usageGuard', 'queueUsageGuard']] as const) {
+    const value = parseWhole(form[field])
+    const { min, max } = queueLimits[key]
+    if (!(value >= min && value <= max)) errors.push({ field, message: `Use a whole number from ${min} to ${max}.` })
+  }
+  return errors
+}
+
+// the server's queue paths and the fields they land on
+const queueFields: Readonly<Record<string, string>> = {
+  enabled: 'queueEnabled', 'activeHours.days': 'queueDays', 'activeHours.from': 'queueFrom', 'activeHours.to': 'queueTo',
+  dailyLimit: 'queueDailyLimit', maxBuilds: 'queueMaxBuilds', runners: 'queueRunners', usageGuard: 'queueUsageGuard',
+}
+
+// what the switch's saved end says under it; null when it has none
+export const queueUntilText = (form: Pick<Form, 'queueEnabled'>, saved: Config, nowMs: number): string | null => {
+  const until = saved.queue?.enabled === true ? saved.queue.until : undefined
+  if (!form.queueEnabled || until === undefined) return null
+  return Date.parse(until) <= nowMs ? 'The time it was on until has come, so it is off.' : `On until ${formatCached(until, nowMs)}, as chosen in the header. It turns itself off then.`
+}
+
+export const queueSummary = (form: Pick<Form, 'queueDays' | 'queueFrom' | 'queueTo'>, timeZone: string): string => {
+  const [from, to] = [form.queueFrom.trim(), form.queueTo.trim()]
+  if (form.queueDays.length === 0 || !clockPattern.test(from) || !clockPattern.test(to) || from >= to) return 'Fix the hours above to see when builds start.'
+  return `Starts builds ${dayWords(form.queueDays)}, from ${formatWallClock(from)} until ${formatWallClock(to)}, in this computer's time zone (${timeZone}). A build that is running then finishes.`
+}
 
 // the autoReview defaults, a copy of defaultAutoReview in src/autoreview.ts, which a test keeps in step (the page cannot import that module's code)
 export const autoDefaults: AutoReviewSettings = {
@@ -236,6 +333,7 @@ export const toForm = (config: Config, makeId: MakeId): Form => ({
   workBranchTemplate: config.work?.branchTemplate ?? '',
   homePage: config.homePage ?? 'prs',
   ...routerForm(config.router ?? {}),
+  ...queueForm(config.queue ?? queueFormDefaults),
 })
 
 const autoForm = (auto: AutoReviewSettings): Pick<Form, 'autoEnabled' | 'autoInterval' | 'autoDays' | 'autoFrom' | 'autoTo' | 'autoOthers' | 'autoOwn' | 'autoDependabot' | 'autoConcurrency' | 'autoDailyLimit' | 'autoPostOthers' | 'autoPostDependabot'> => ({
@@ -415,6 +513,8 @@ export const toConfig = (form: Form, base: Config): Config => {
   if (base.context !== undefined) config.context = { ...base.context }
   const router = routerSetting(form, base.router)
   if (router !== undefined) config.router = router
+  const queue = queueSetting(form, base.queue)
+  if (queue !== undefined) config.queue = queue
   return config
 }
 
@@ -594,6 +694,7 @@ export const validateForm = (form: Form): FieldError[] => {
   if (overCap !== null) errors.push(overCap)
   errors.push(...workErrors(form))
   errors.push(...routerErrors(form))
+  errors.push(...queueErrors(form))
   return errors
 }
 
@@ -719,6 +820,11 @@ export const serverError = (message: string, form: Form): FieldError => {
   if (router !== null) {
     const field = routerFields[router[1] ?? '']
     return field === undefined ? { field: null, message } : { field, message: `${capitalize(router[2] ?? '')}.` }
+  }
+  const queue = /^config\.queue\.(activeHours\.\w+|\w+) (.+)$/.exec(message)
+  if (queue !== null) {
+    const field = queueFields[queue[1] ?? '']
+    return field === undefined ? { field: null, message } : { field, message: `${capitalize(queue[2] ?? '')}.` }
   }
   const match = /^(config|people\[(\d+)\]|tickets\[(\d+)\])\.(\w+) (.+)$/.exec(message)
   if (match === null) return { field: null, message: capitalize(message) }
@@ -993,9 +1099,9 @@ export const sourceChoices: Choice<TicketSystem['source']>[] = [
   { value: 'linked-issues', label: 'Issues the PR links' },
 ]
 
-// Reset to defaults: each pane that has defaults, the form fields it resets, and a reset that sets only those to the defaults. Nothing is saved. Repository, Viewing as, and the Clone folder have no useful default and are never reset; nor are the auto-review and fix router switches themselves, so a reset never turns either on or off
+// Reset to defaults: each pane that has defaults, the form fields it resets, and a reset that sets only those to the defaults. Nothing is saved. Repository, Viewing as, and the Clone folder have no useful default and are never reset; nor are the auto-review, fix router, and work queue switches themselves, so a reset never turns one on or off
 
-export type ResetPane = 'general' | 'reviews' | 'models' | 'auto-review' | 'fix-router' | 'notifications'
+export type ResetPane = 'general' | 'reviews' | 'models' | 'auto-review' | 'fix-router' | 'work-queue' | 'notifications'
 
 // the defaults of the settings outside autoReview that a reset sets, a copy of defaultConfig in src/config.ts, which a test keeps in step (the page cannot import that module's code)
 export const configDefaults: Pick<Config, 'refreshSeconds' | 'idleMinutes' | 'todayStartsAt' | 'density' | 'timeFormat' | 'reportsDir' | 'showAgentColumn' | 'maxConcurrentReviews' | 'selfReviewOverCap' | 'extraReviewInstructions'> = {
@@ -1020,6 +1126,7 @@ export const paneResetKeys: Readonly<Record<ResetPane, readonly ResetKey[]>> = {
   models: [],
   'auto-review': ['autoDays', 'autoFrom', 'autoTo', 'autoInterval', 'autoOthers', 'autoOwn', 'autoDependabot', 'autoPostOthers', 'autoPostDependabot', 'autoDailyLimit'],
   'fix-router': ['routerConflict', 'routerSelfReview', 'routerChangesRequested', 'routerCi', 'routerMarkReady', 'routerMaxRounds', 'routerMaxRunning', 'routerTimeoutMinutes'],
+  'work-queue': ['queueDays', 'queueFrom', 'queueTo', 'queueDailyLimit', 'queueMaxBuilds', 'queueRunners', 'queueUsageGuard'],
   notifications: ['notifyEnabled', 'notifyKinds', 'notifyToasts'],
 }
 
@@ -1038,7 +1145,7 @@ const copied = <T>(value: T): T => Array.isArray(value) ? [...value] as T : valu
 // a copy with the pane's fields at the defaults; the shipped defaults have posting off, so a reset can never turn posting on
 export const resetPane = (form: Form, pane: ResetPane, makeId: MakeId): Form => {
   const defaults = defaultForm(makeId)
-  const next: Form = { ...form, autoDays: [...form.autoDays], notifyKinds: [...form.notifyKinds], notifyToasts: [...form.notifyToasts] }
+  const next: Form = { ...form, autoDays: [...form.autoDays], queueDays: [...form.queueDays], notifyKinds: [...form.notifyKinds], notifyToasts: [...form.notifyToasts] }
   for (const key of paneResetKeys[pane]) Object.assign(next, { [key]: copied(defaults[key]) })
   // the decision model has no control on the pane, so a reset of the pane keeps it as it was stored
   const decision = form.models.original.decision

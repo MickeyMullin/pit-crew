@@ -43,9 +43,12 @@ const branchTries = 50
 export class BuildRefused extends Error {
   override name = 'BuildRefused'
   status: number
-  constructor (status: number, message: string) {
+  // whether a start of any other item would be refused for the same reason: the clone, gh's login, Dispatch out of reach
+  everyItem: boolean
+  constructor (status: number, message: string, everyItem = false) {
     super(message)
     this.status = status
+    this.everyItem = everyItem
   }
 }
 
@@ -83,12 +86,17 @@ export type BuildsDeps = {
   decide: () => Decider | undefined
   check: (asked: PointQuestion, state: string) => Promise<string | null>
   log: (line: string) => void
+  // a build has ended, or stopped with a question; what it came to is stored by then
+  onEnd?: () => void
   timeoutMs?: number
   pollMs?: number
 }
 
+// what a start that is not the owner's own asks last: why the task, as Dispatch has it now, may not be started, or null. Asked once the task has been read, and again in the turn that claims it, where no other build can start meanwhile
+export type StartCheck = (detail: TaskDetail) => string | null
+
 export type Builds = {
-  start: (dispatchId: number, input: unknown, actor: string) => Promise<BuildView>
+  start: (dispatchId: number, input: unknown, actor: string, mayStart?: StartCheck) => Promise<BuildView>
   // the owner's answer to a build that stopped with a question
   answer: (buildId: number, input: unknown, actor: string) => Promise<BuildView>
   // ends a running build, or gives up on one that waits for an answer
@@ -99,6 +107,8 @@ export type Builds = {
   fact: (dispatchId: number) => BuildFact | null
   // every session a build ran in, for the session scanners
   sessions: () => ReturnType<ReturnType<typeof openBuildStore>['sessions']>
+  // how many builds are running, whichever items they are of
+  running: () => number
   // tells Dispatch what it has not been told, and starts the reviews still owed
   retry: () => Promise<void>
   // the builds a stopped server left running are watched again
@@ -355,6 +365,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
     log(`builds: build ${id} of work item #${row.dispatchId} ${row.status}${row.note === null ? '' : `: ${row.note.slice(0, 300)}`}`)
     for (const waiter of waiters.get(id) ?? []) waiter(row)
     waiters.delete(id)
+    deps.onEnd?.()
   }
 
   // a build that came to nothing gives the item back: with no PR the task is released and the links it made go, so the item can start again. With one the work goes on from the PR, so both stay
@@ -675,11 +686,11 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
   // ---- the worktree ----
 
   const cloneFor = async (config: Config): Promise<string> => {
-    if (config.cloneDir === undefined) throw new BuildRefused(409, `set cloneDir in the config to your local clone of ${config.repo} before starting a build`)
+    if (config.cloneDir === undefined) throw new BuildRefused(409, `set cloneDir in the config to your local clone of ${config.repo} before starting a build`, true)
     const dir = expandHome(config.cloneDir, home)
     const remotes = await git(['-C', dir, 'remote', '-v']).catch((error: unknown) => ({ code: 1, stdout: '', stderr: messageOf(error) }))
-    if (remotes.code !== 0) throw new BuildRefused(409, `cloneDir ${config.cloneDir} is not a git clone: ${firstLine(remotes.stderr)}`)
-    if (!remoteNamesRepo(remotes.stdout, config.repo)) throw new BuildRefused(409, `cloneDir ${config.cloneDir} has no remote for ${config.repo}`)
+    if (remotes.code !== 0) throw new BuildRefused(409, `cloneDir ${config.cloneDir} is not a git clone: ${firstLine(remotes.stderr)}`, true)
+    if (!remoteNamesRepo(remotes.stdout, config.repo)) throw new BuildRefused(409, `cloneDir ${config.cloneDir} has no remote for ${config.repo}`, true)
     return dir
   }
 
@@ -745,16 +756,16 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
   }
 
   const dispatchRefusal = (error: unknown): BuildRefused => {
-    if (!(error instanceof DispatchError)) return new BuildRefused(502, messageOf(error))
+    if (!(error instanceof DispatchError)) return new BuildRefused(502, messageOf(error), true)
     const status = error.status === 404 ? 404 : error.kind === 'status' && error.status !== null && error.status < 500 && error.status !== 401 ? 409 : 502
-    return new BuildRefused(status, `${error.message}. Nothing was started`)
+    return new BuildRefused(status, `${error.message}. Nothing was started`, status === 502)
   }
 
   const open = (): void => {
-    if (closed) throw new BuildRefused(503, 'the server is closing')
+    if (closed) throw new BuildRefused(503, 'the server is closing', true)
   }
 
-  const start = async (dispatchId: number, input: unknown, actor: string): Promise<BuildView> => {
+  const start = async (dispatchId: number, input: unknown, actor: string, mayStart?: StartCheck): Promise<BuildView> => {
     open()
     const usage = 'send { "runner": "claude" | "codex", "model"?: "a registry id of that runner" }'
     if (!isObject(input)) throw new BuildRefused(400, usage)
@@ -775,9 +786,9 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       const problem = (await deps.problems())[runner]
       if (problem !== undefined) throw new BuildRefused(409, `${problem}. Nothing was started`)
       const login = await deps.login().catch((error: unknown) => {
-        throw new BuildRefused(502, `gh's login cannot be read: ${messageOf(error)}. Nothing was started`)
+        throw new BuildRefused(502, `gh's login cannot be read: ${messageOf(error)}. Nothing was started`, true)
       })
-      if (login.toLowerCase() !== config.viewer.toLowerCase()) throw new BuildRefused(409, `gh is signed in as ${login || 'nobody'}, but the viewer is ${config.viewer}; switch with gh auth switch before starting a build`)
+      if (login.toLowerCase() !== config.viewer.toLowerCase()) throw new BuildRefused(409, `gh is signed in as ${login || 'nobody'}, but the viewer is ${config.viewer}; switch with gh auth switch before starting a build`, true)
       const client = deps.client(dispatchUrl)
       // the task as Dispatch has it now, not as the last cycle read it
       const detail = await client.readTask(dispatchId).catch((error: unknown) => {
@@ -786,6 +797,11 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       if (detail === null) throw new BuildRefused(404, `Dispatch has no task ${dispatchId}`)
       const { task, checklist } = detail
       if (task.status !== 'open' || !task.readiness.ready) throw new BuildRefused(409, `Dispatch does not have task ${dispatchId} ready now${task.readiness.blockers.length === 0 ? '' : `: ${task.readiness.blockers.map((blocker) => blocker.reason ?? blocker.title ?? blocker.code).join('; ')}`}. Nothing was started`)
+      const permitted = (): void => {
+        const refusal = mayStart?.(detail) ?? null
+        if (refusal !== null) throw new BuildRefused(409, `${refusal}. Nothing was started`)
+      }
+      permitted()
       const size = task.suggestedModel ?? null
       const model = chooseBuildModel(config, runner, size, picked ?? null)
       if ('problem' in model) throw new BuildRefused(422, `${model.problem}. Nothing was started`)
@@ -796,6 +812,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       // the row is made in the turn that claims, so whatever comes after it, a release above all, sees this build. It is there before the claim, so a server that stops between the two gives the task back at its next start
       const { row, failure } = await inTurn(async () => {
         open()
+        permitted()
         const made = store.create({ repo: config.repo, dispatchUrl, dispatchId, actor, kind: 'start', continues: null, runner, model: model.model, modelSource: model.source, modelNotice: model.notice, size, startedAt: iso(), brief, sessionId: newSession(runner) })
         const failed = await sendClaim(made, { model: model.model, session: claimSession(made, made.sessionId), only: true }).then(() => null, (error: unknown) => ({ error }))
         return { row: made, failure: failed }
@@ -808,7 +825,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
         }
         // the claim may be held all the same, or be made yet, so the row stays to give it back: released now, and again once Dispatch shows it was made, for which its record stays too. A release of a claim never made, or of someone else's, changes nothing
         giveUp(row.id, 'failed', `startFailed: the claim was not confirmed: ${messageOf(error)}`, {}, false)
-        throw new BuildRefused(502, `${messageOf(error)}. Nothing was started. In case Dispatch takes the claim, the task is released once it shows it`)
+        throw new BuildRefused(502, `${messageOf(error)}. Nothing was started. In case Dispatch takes the claim, the task is released once it shows it`, true)
       }
       try {
         const local = localDateOf(clock.now(), deps.timeZone)
@@ -820,7 +837,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
         const why = messageOf(error)
         await unmake(clone, store.get(row.id)!)
         giveUp(row.id, 'failed', `startFailed: ${why}`, {}, false)
-        throw new BuildRefused(closed ? 503 : 500, `the build could not be started: ${why}. The task is released`)
+        throw new BuildRefused(closed ? 503 : 500, `the build could not be started: ${why}. The task is released`, true)
       }
       void flush()
       return buildView(store.get(row.id)!)
@@ -950,6 +967,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       return row === null ? null : buildFact(row)
     },
     sessions: () => store.sessions(),
+    running: () => store.running().length,
     retry,
     recover,
     check,

@@ -85,6 +85,12 @@
     </button>
     <div id="router-popover" class="auto-review-popover" role="dialog" aria-label="Fix router" hidden></div>
   </div>
+  <div id="queue" class="auto-review" hidden>
+    <button id="queue-button" type="button" class="icon-button auto-review-button queue-button" data-queue="off" aria-label="Work queue" title="Work queue" aria-expanded="false" aria-haspopup="dialog" aria-controls="queue-popover" data-focus-key="queue-button">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 6h10"></path><path d="M4 12h7"></path><path d="M4 18h7"></path><path d="M15 11.5v7l5.5-3.5z"></path></svg>
+    </button>
+    <div id="queue-popover" class="auto-review-popover" role="dialog" aria-label="Work queue" hidden></div>
+  </div>
   <div id="notifications" class="notifications">
     <button id="notifications-button" type="button" class="icon-button notifications-button" aria-label="Notifications" title="Notifications" aria-expanded="false" aria-haspopup="dialog" aria-controls="notifications-panel" data-focus-key="notifications-button">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7"></path><path d="M10 20a2 2 0 0 0 4 0"></path></svg>
@@ -215,6 +221,7 @@
 <aside id="sweep-drawer" class="drawer sweep-drawer" role="dialog" aria-modal="false" aria-labelledby="sweep-drawer-heading" hidden></aside>
 <aside id="auto-log" class="drawer auto-log" role="dialog" aria-modal="false" aria-labelledby="auto-log-heading" hidden></aside>
 <aside id="router-log" class="drawer auto-log" role="dialog" aria-modal="false" aria-labelledby="router-log-heading" hidden></aside>
+<aside id="queue-log" class="drawer auto-log" role="dialog" aria-modal="false" aria-labelledby="queue-log-heading" hidden></aside>
 <aside id="report-panel" class="report-panel" role="dialog" aria-modal="false" aria-labelledby="report-heading" hidden></aside>
 <div id="toasts" class="toasts" role="status" aria-label="New notifications"></div>
 <footer id="usage-strip" class="usage-strip" aria-label="Usage meters" hidden></footer>

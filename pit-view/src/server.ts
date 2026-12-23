@@ -31,7 +31,7 @@ import { createSessionLines, filterSessions, listingOf, owningSessionOf, session
 import type { ItemLinks } from './sessionlines.ts'
 import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
-import type { Clock, Config, RunnerName, RunRunner } from './config.ts'
+import type { Clock, Config, QueueSettings, RunnerName, RunRunner } from './config.ts'
 import { closedSearchLimited, commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError } from './github.ts'
 import type { RawClosedPr, RawOpenPr, Runner } from './github.ts'
 import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
@@ -106,6 +106,11 @@ import { runCpuTime, watchFix } from './routerjob.ts'
 import { routerHandlers } from './routerroutes.ts'
 import { openRouterStore } from './routerstore.ts'
 import type { RouterStore } from './routerstore.ts'
+import { createQueue, queueFreshMs, QueueRefused, queueSettingsOf, settledQueue, untilOf } from './queue.ts'
+import type { Queue, QueueSpan, QueueView } from './queue.ts'
+import { queueHandlers } from './queueroutes.ts'
+import { openQueueStore, queueActor } from './queuestore.ts'
+import type { QueueStore } from './queuestore.ts'
 import { decisionHandlers, decisionSettingsOf, openRouterKeyReader, storeDecider } from './decisionlog.ts'
 import { haikuCheck } from './decisioncheck.ts'
 import { openWorkStore } from './workstore.ts'
@@ -256,6 +261,8 @@ export type PitServer = {
   research: Research | null
   // the builds of work items (section 13 of DESIGN.md, Builds); null when the work store could not be opened
   builds: Builds | null
+  // the work queue (section 20 of DESIGN.md); null when the work store could not be opened
+  queue: Queue | null
   // closes the streams, fails a running cycle, stops watching runs (which keep going), stops
   // listening and closes the cache
   close: () => Promise<void>
@@ -545,6 +552,13 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let stored = await readConfig(options.configPath)
   let ghLogin = stored.viewer === '' ? await localLogin(runner) : ''
   const effective = (): Config => ({ ...stored, viewer: stored.viewer === '' ? ghLogin : stored.viewer })
+  // everything that writes the config runs here, one at a time, so a write made from what the config held is never made from what another write has just replaced
+  let configTurn: Promise<unknown> = Promise.resolve()
+  const inConfigTurn = <T>(step: () => Promise<T>): Promise<T> => {
+    const mine = configTurn.then(step)
+    configTurn = mine.catch(() => {})
+    return mine
+  }
   // whether a Hermes model can be chosen now: read at startup, at every start of a slot, at every read of the models and the key routes, and after every save, and held for the Agent cells, which are built without waiting on a file (section 8 of DESIGN.md, Launching runs, Model)
   let hermesNow: HermesState = hermesUnread
   const readHermes = async (): Promise<HermesState> => {
@@ -612,6 +626,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // the fix router (section 15 of DESIGN.md) and what it keeps, on the same store
   let routerStore: RouterStore | null = null
   let router: Router | null = null
+  let queue: Queue | null = null
+  let queueStore: QueueStore | null = null
+  // null while work items are off: there is nothing to queue then
+  const queueView = (): QueueView | null => queue === null || effective().work === undefined ? null : queue.view()
   let usage: UsageMonitor | null = null
   let usageOff = ''
   try {
@@ -778,6 +796,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     sweeps,
     autoReview: () => schedulerRef?.view() ?? null,
     router: () => router?.view() ?? null,
+    queue: () => queueView(),
     queueing: () => queueing?.() ?? { review: false, selfReview: false },
     hermes: () => hermesNow,
     runners: runnersHeld,
@@ -816,6 +835,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       // and the fix router looks at what the cycle read
       routerStore?.prune(logDaysOf(effective()))
       void router?.check()
+      queueStore?.prune(logDaysOf(effective()))
     },
     // a refresh of a PR's line or of the page data has read the PRs from GitHub: the posts of unknown outcome it can see the answer to are settled (section 8 of DESIGN.md, Launching runs, Clearing the mark)
     afterRead: (repo, prs, readStartedMs) => settleMarks?.(repo, prs, readStartedMs),
@@ -845,7 +865,11 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       runsFor: (repo, number) => cache.runsFor(repo, number),
       runById: (id) => cache.getRun(id),
       build: (id) => builds?.fact(id) ?? null,
-      afterSync: attachLines,
+      afterSync: () => {
+        attachLines()
+        // the work items have just been read, so the queue looks at them
+        void queue?.check()
+      },
     })
     if (intake !== null) triage = createTriage({ db, intake, work: () => work, clock, log })
   }
@@ -1588,14 +1612,74 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       decide: decider,
       check: decisionCheck,
       log,
+      onEnd: () => void queue?.check(),
     })
     // the builds a stopped server left running are watched again, and what was still owed is done
     await builds.recover()
     void builds.retry().catch((error: unknown) => log(`builds: ${messageOf(error)}`))
   }
+  // saves the queue's part of the config as it is when its turn comes; null changes nothing
+  const changeQueue = async (change: (now: QueueSettings) => QueueSettings | null): Promise<void> => {
+    const changed = await inConfigTurn(async () => {
+      const next = change(queueSettingsOf(stored))
+      if (next !== null) stored = await saveConfig(options.configPath, { ...stored, queue: next })
+      return next !== null
+    })
+    if (changed) queue?.configChanged()
+  }
+  const turnQueue = async (to: { enabled: false } | { enabled: true, span: QueueSpan }): Promise<void> => changeQueue(({ until: _until, ...rest }) => {
+    if (!to.enabled) return { ...rest, enabled: false }
+    const until = untilOf(to.span, rest.activeHours, clock.now(), options.timeZone)
+    if (to.span === 'window' && until === null) throw new QueueRefused(409, 'its active hours never open; change them in Settings, Work queue')
+    return { ...rest, enabled: true, ...(until === null ? {} : { until: iso(until) }) }
+  })
+  // the work queue: it starts builds of its own accord, so it begins once what a stopped server left running is known
+  if (workStore !== null && work !== null && builds !== null) {
+    const [items, building] = [work, builds]
+    queueStore = openQueueStore({ db: workStore.db, clock })
+    queue = createQueue({
+      store: queueStore,
+      config: effective,
+      items: () => items.list().items,
+      unread: () => {
+        const { state, error } = items.status()
+        return state === 'ok' ? null : error ?? 'Dispatch has not been read since Pit View started'
+      },
+      refresh: async () => {
+        const { repo } = effective()
+        const recent = (): boolean => {
+          const at = cache.readView(repo).lastSuccessAt
+          return at !== null && clock.now() - Date.parse(at) <= queueFreshMs
+        }
+        if (cache.runningCycle() !== null || !recent()) {
+          if (poller.refresh('autoReview').cycle === null) return false
+          await poller.idle()
+          if (cache.latestCycle(repo)?.state !== 'finished') return false
+          // the cycle's own read of Dispatch, joined
+          await items.refresh()
+        }
+        return effective().repo === repo
+      },
+      running: () => building.running(),
+      start: (dispatchId, runner, check) => building.start(dispatchId, { runner }, queueActor, check),
+      problems: () => providersNow(buildCommand, true),
+      usage: () => usage?.view() ?? null,
+      turnOff: (until) => changeQueue((now) => now.enabled && now.until === until ? settledQueue(now, clock.now()) : null),
+      clock,
+      timers,
+      timeZone: options.timeZone,
+      log,
+      changed: () => poller.queueChanged(),
+    })
+    // no page can have connected yet, so what they load holds this already
+    poller.queueChanged(true)
+    void queue.check()
+  }
   // the header's switch, saved as Settings saves it
   const setRouterEnabled = async (enabled: boolean): Promise<void> => {
-    stored = await saveConfig(options.configPath, { ...stored, router: { ...stored.router, enabled } })
+    await inConfigTurn(async () => {
+      stored = await saveConfig(options.configPath, { ...stored, router: { ...stored.router, enabled } })
+    })
     log(`router: turned ${enabled ? 'on' : 'off'}`)
     poller.routerChanged()
     void router?.check()
@@ -1870,6 +1954,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const putConfig = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const body = await readJson(req)
     let saved: Config
+    let before = effective()
     try {
       const checked = validateConfig(body)
       // a save refuses what a read tolerates: Concurrent auto-reviews above the review cap
@@ -1878,17 +1963,22 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       // and a registry entry with a bad id, runner, provider, or model slug, or a credential-like field, which only the raw request still carries: validateConfig has already dropped it from the clean copy
       const unsound = modelsSaveProblem((body as { models?: unknown }).models)
       if (unsound !== null) throw new ConfigError(unsound)
-      saved = await saveConfig(options.configPath, checked)
+      saved = await inConfigTurn(async () => {
+        // a page that was loaded while the queue was on for a while must not turn it on again once that has ended
+        if (checked.queue !== undefined) checked.queue = settledQueue(checked.queue, clock.now())
+        const written = await saveConfig(options.configPath, checked)
+        before = effective()
+        stored = written
+        // the lookup below can leave the viewer unresolved for as long as it takes, and can end on the login the viewer had before, so the change is noted before it
+        poller.identityChanged()
+        return written
+      })
     } catch (error) {
       if (error instanceof ConfigError) return json(res, 400, { error: error.message })
       throw error
     }
-    const before = effective()
-    stored = saved
     // a save may name another Hermes profile; the cells follow once its .env is read
     void readHermes().catch((error: unknown) => log(`hermes: cannot read the profile: ${messageOf(error)}`))
-    // the lookup below can leave the viewer unresolved for as long as it takes, and can end on the login the viewer had before, so the change is noted before it
-    poller.identityChanged()
     if (stored.viewer === '' && ghLogin === '') ghLogin = await localLogin(runner)
     // a new viewer ends every session through the proxy, and a change back does not bring them back
     if (before.viewer.toLowerCase() !== effective().viewer.toLowerCase()) {
@@ -1907,6 +1997,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     scheduler.configChanged()
     research?.configChanged()
     void router?.check()
+    queue?.configChanged()
     json(res, 200, saved)
   }
 
@@ -2278,6 +2369,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     }),
     ...contextHandlers({ store: () => deliveries, deliverer: () => deliverer, noStore: noStoreWords, runner: () => effective().agent.runner, repo: () => effective().repo, start: startDelivery, stopped: () => void router?.check(), readJson, json }),
     ...routerHandlers({ router: () => router, log: () => ({ days: logDaysOf(effective()), entries: routerStore?.entries(effective().repo, logDaysOf(effective())) ?? [] }), setEnabled: setRouterEnabled, readJson, noBody, json }),
+    ...queueHandlers({ queue: () => queue, view: queueView, log: () => ({ days: logDaysOf(effective()), entries: queueStore?.entries(effective().repo, logDaysOf(effective())) ?? [] }), turn: turnQueue, readJson, noBody, json }),
     ...decisionHandlers({ db: () => workStore?.db ?? null, settings: () => decisionSettingsOf(effective()), decider, check: decisionCheck, readKey, readJson, json }),
   }
   const extraHandlers = new Map((options.extraRoutes ?? []).map((route) => [route.entry.id, route.handle]))
@@ -2414,6 +2506,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const retrying = retries.close()
     // the router starts nothing more; a start it is making ends with the launcher's close
     const routing = router?.close()
+    // nor does the queue; a build it is starting ends with the builds' close
+    const queueClosing = queue?.close()
     // a build's session keeps going for the next start to find; what is being settled or told ends first
     const building = builds?.close()
     // both engines stop at once; the cache stays open until the launches and settles they had in flight have written their last
@@ -2430,6 +2524,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     await retrying
     await routing
     await building
+    await queueClosing
     await work?.close()
     await jira?.close()
     await research?.close()
@@ -2442,7 +2537,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     workStore?.close()
   }
 
-  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, router, autoLog, reports, work, intake, handoffs, token, usage, jira, research, builds, close }
+  return { port, url: `http://${host}:${port}`, poller, clients, cache, launcher, posts, sweepLauncher, sweeps, scheduler, router, autoLog, reports, work, intake, handoffs, token, usage, jira, research, builds, queue, close }
 }
 
 export type Runtime = { instance: string, port: number, configPath: string, cachePath: string, stateDir: string }

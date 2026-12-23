@@ -18,9 +18,9 @@ import type { Shape } from './dom.ts'
 import { browserTimeZone, formatClock, parseTimeFormat, setTimeFormat } from './format.ts'
 import { loadInstance, loginAgentText, showInstance, showSignOut, showVersion } from './instance.ts'
 import {
-  atPaneDefaults, autoCapError, avatarChoices, changeKind, configChannel, configPathText, dayNames, densityChoices, errorId, fieldId, inertPostKinds, inertPostNote, instructionsLine, intervalLegacyNote, intervalOptions, isDirty,
+  atPaneDefaults, autoCapError, avatarChoices, changeKind, configChannel, configPathText, dayNames, densityChoices, errorId, fieldId, inertPostKinds, inertPostNote, instructionsLine, intervalLegacyNote, intervalOptions, isDirty, keepQueueSwitch,
   kindChoices, needsRefresh, nowLine, nowUnsavedNote, postingAsLine, resetPane, scheduleSummary,
-  newPerson, newTicket, notifyChoices, openSuggestions, previewPerson, refreshChoices, sampleTextsFrom, serverError, sourceChoices, ticketSample, timeFormatChoices, homePageChoices, routerPolicyChoices, routerPolicyFields, routerSwitchChoices,
+  newPerson, newTicket, notifyChoices, openSuggestions, previewPerson, queueRunnerChoices, queueSummary, queueUntilText, refreshChoices, sampleTextsFrom, serverError, sourceChoices, ticketSample, timeFormatChoices, homePageChoices, routerPolicyChoices, routerPolicyFields, routerSwitchChoices,
   postAskIsStale, postSwitchesToTurnOff, postViewerNeededText, postingAsk, postingLoginOf, postingNeedsViewer, resumeLimitText, reviewerTimeoutText, conductorWakeText, toConfig, todayChoices, toForm, validateForm, wantsPostConfirm, weekdayChoices, workStatusText,
 } from './settings-form.ts'
 import type { AvatarMode, Choice, FieldError, FieldKey, Form, PersonForm, PostConfirmed, PostKind, ResetPane, SampleText, Suggestion, TicketForm, TicketKind } from './settings-form.ts'
@@ -501,7 +501,7 @@ const removeTicket = (id: string): void => {
 
 // the fixed fields
 
-const staticText = ['repo', 'viewer', 'idleMinutes', 'bots', 'reportsDir', 'actionsWorkflows', 'maxConcurrentReviews', 'extraReviewInstructions', 'cloneDir', 'autoFrom', 'autoTo', 'autoConcurrency', 'autoDailyLimit', 'workDispatchUrl', 'workProject', 'workClient', 'workConstraints', 'workBranchTemplate', 'routerMaxRounds', 'routerMaxRunning', 'routerTimeoutMinutes'] as const
+const staticText = ['repo', 'viewer', 'idleMinutes', 'bots', 'reportsDir', 'actionsWorkflows', 'maxConcurrentReviews', 'extraReviewInstructions', 'cloneDir', 'autoFrom', 'autoTo', 'autoConcurrency', 'autoDailyLimit', 'workDispatchUrl', 'workProject', 'workClient', 'workConstraints', 'workBranchTemplate', 'routerMaxRounds', 'routerMaxRunning', 'routerTimeoutMinutes', 'queueFrom', 'queueTo', 'queueDailyLimit', 'queueMaxBuilds', 'queueUsageGuard'] as const
 
 // the auto-review switches that need no question, by form key
 const autoSwitches = ['autoEnabled', 'autoOthers', 'autoOwn', 'autoDependabot'] as const
@@ -510,6 +510,24 @@ const postSwitches: readonly { kind: PostKind, key: 'autoPostOthers' | 'autoPost
   { kind: 'others', key: 'autoPostOthers' },
   { kind: 'dependabot', key: 'autoPostDependabot' },
 ]
+
+// a week of day chips over one of the form's lists of days
+const fillDays = (id: string, name: string, key: 'autoDays' | 'queueDays'): void => {
+  if (page === null) return
+  const { form } = page
+  byId(id).replaceChildren(...weekdayChoices.map((day) => {
+    const box = h('input', { id: fieldId(`${name}.${day.value}`), type: 'checkbox' })
+    box.checked = form[key].includes(day.value)
+    box.addEventListener('change', () => {
+      if (page === null) return
+      const without = page.form[key].filter((chosen) => chosen !== day.value)
+      page.form[key] = box.checked ? [...without, day.value] : without
+      changed()
+    })
+    box.setAttribute('aria-label', dayNames[day.value])
+    return h('label', { class: 'day-chip' }, box, day.label)
+  }))
+}
 
 const fillStatic = (): void => {
   if (page === null) return
@@ -525,23 +543,15 @@ const fillStatic = (): void => {
   options(byId<HTMLSelectElement>(fieldId('routerEnabled')), routerSwitchChoices, form.routerEnabled)
   for (const key of Object.values(routerPolicyFields)) options(byId<HTMLSelectElement>(fieldId(key)), routerPolicyChoices, form[key])
   byId<HTMLInputElement>(fieldId('routerMarkReady')).checked = form.routerMarkReady
+  byId<HTMLInputElement>(fieldId('queueEnabled')).checked = form.queueEnabled
+  options(byId<HTMLSelectElement>(fieldId('queueRunners')), queueRunnerChoices, form.queueRunners)
   byId<HTMLInputElement>(fieldId('showAgentColumn')).checked = form.showAgentColumn
   byId<HTMLInputElement>(fieldId('selfReviewOverCap')).checked = form.selfReviewOverCap
   byId<HTMLInputElement>(fieldId('notifyEnabled')).checked = form.notifyEnabled
   for (const key of autoSwitches) byId<HTMLInputElement>(fieldId(key)).checked = form[key]
   for (const { key } of postSwitches) byId<HTMLInputElement>(fieldId(key)).checked = form[key]
-  byId('auto-days').replaceChildren(...weekdayChoices.map((day) => {
-    const box = h('input', { id: fieldId(`autoDay.${day.value}`), type: 'checkbox' })
-    box.checked = form.autoDays.includes(day.value)
-    box.addEventListener('change', () => {
-      if (page === null) return
-      const without = page.form.autoDays.filter((chosen) => chosen !== day.value)
-      page.form.autoDays = box.checked ? [...without, day.value] : without
-      changed()
-    })
-    box.setAttribute('aria-label', dayNames[day.value])
-    return h('label', { class: 'day-chip' }, box, day.label)
-  }))
+  fillDays('auto-days', 'autoDay', 'autoDays')
+  fillDays('queue-days', 'queueDay', 'queueDays')
   showPostAsk()
   byId('notify-kinds').replaceChildren(...notifyChoices.map((choice) => {
     const id = fieldId(`notifyKind.${choice.kind}`)
@@ -753,6 +763,18 @@ const bindStatic = (): void => {
     page.form.routerMarkReady = ready.checked
     changed()
   })
+  const queue = byId<HTMLInputElement>(fieldId('queueEnabled'))
+  queue.addEventListener('change', () => {
+    if (page === null) return
+    page.form.queueEnabled = queue.checked
+    changed()
+  })
+  const runners = byId<HTMLSelectElement>(fieldId('queueRunners'))
+  runners.addEventListener('change', () => {
+    if (page === null) return
+    page.form.queueRunners = queueRunnerChoices.find((choice) => choice.value === runners.value)?.value ?? 'claude,codex'
+    changed()
+  })
   const notify = byId<HTMLInputElement>(fieldId('notifyEnabled'))
   notify.addEventListener('change', () => {
     if (page === null) return
@@ -800,6 +822,7 @@ const resetFocus: Readonly<Record<ResetPane, () => string>> = {
   models: () => fieldId('models.slots.review.0'),
   'auto-review': () => fieldId('autoDay.sun'),
   'fix-router': () => fieldId('routerConflict'),
+  'work-queue': () => fieldId('queueDay.sun'),
   notifications: () => fieldId('notifyEnabled'),
 }
 
@@ -845,6 +868,10 @@ const showAuto = (): void => {
   setText(unsaved, nowUnsavedNote)
   unsaved.hidden = !isDirty(form, page.saved)
   setText(byId('schedule-summary'), scheduleSummary(form, browserTimeZone()))
+  setText(byId('queue-summary'), queueSummary(form, browserTimeZone()))
+  const until = queueUntilText(form, page.saved, Date.now())
+  setText(byId('queue-until'), until ?? '')
+  byId('queue-until').hidden = until === null
   const select = byId<HTMLSelectElement>(fieldId('autoInterval'))
   const legacy = byId('f-autoInterval-legacy')
   const note = intervalLegacyNote(form.autoInterval)
@@ -1044,10 +1071,10 @@ const save = async (): Promise<void> => {
     setStatus('No changes to save.')
     return
   }
-  const config = toConfig(current.form, current.saved)
   current.saving = true
   setStatus('Saving…')
   try {
+    const config = keepQueueSwitch(toConfig(current.form, current.saved), current.form, current.saved, await getJson<Config>('/api/config'))
     const response = await fetch('/api/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', [tokenHeader]: readToken(document) },

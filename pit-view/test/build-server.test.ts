@@ -194,8 +194,8 @@ test('a build that fails with no PR releases the task and gives the item back, w
   assert.deepEqual([failed.status, failed.note], ['failed', 'The invented tests could not be run.'])
   await waitFor(() => world.tasks.get(1001)!.claimedBy === null)
   const item = await itemOf(server)
-  assert.deepEqual([item.stage, item.action, item.links], ['ready', { kind: 'start' }, []])
-  assert.match(item.reason, /The last build, on Claude, failed: The invented tests could not be run\.$/)
+  assert.deepEqual([item.stage, item.action, item.links], ['needsYou', { kind: 'start' }, []])
+  assert.match(item.reason, /^The last build, on Claude, failed: The invented tests could not be run\.$/)
   // what it made is kept
   assert.ok(await exists(join(home, 'agents', 'worktrees', 'orbit-feat-fuzzy-customer-search')))
   const again = await startBuild(server)

@@ -15,10 +15,10 @@ const settingsHtml = readFileSync(new URL('../public/settings.html', import.meta
 
 // the pure rules
 
-test('the panes are ten, in sidebar order, with Reviews, Models, Auto-review, and Fix router under Agent', () => {
+test('the panes are eleven, in sidebar order, with Reviews, Models, Auto-review, Fix router, and Work queue under Agent', () => {
   assert.deepEqual(panes.map((pane) => [pane.name, pane.title, pane.group]), [
     ['general', 'General', null], ['people', 'People and tickets', null], ['dashboard', 'Dashboard', null],
-    ['reviews', 'Reviews', 'Agent'], ['models', 'Models', 'Agent'], ['auto-review', 'Auto-review', 'Agent'], ['fix-router', 'Fix router', 'Agent'],
+    ['reviews', 'Reviews', 'Agent'], ['models', 'Models', 'Agent'], ['auto-review', 'Auto-review', 'Agent'], ['fix-router', 'Fix router', 'Agent'], ['work-queue', 'Work queue', 'Agent'],
     ['notifications', 'Notifications', null], ['status', 'Keys and status', null], ['maintenance', 'Maintenance', null],
   ])
   assert.equal(defaultPane, 'general')
@@ -64,7 +64,7 @@ test('every link into Settings the app writes uses a pane route, never an old ca
       for (const match of text.matchAll(/settings\.html#([A-Za-z0-9/_-]+)/g)) found.push(`${name}#${match[1] ?? ''}`)
     }
   }
-  assert.deepEqual(found.sort(), ['autoreviewmenu.ts#auto-review', 'index.html#general/f-repo', 'routermenu.ts#fix-router', 'workflowsection.ts#dashboard/f-actionsWorkflows'])
+  assert.deepEqual(found.sort(), ['autoreviewmenu.ts#auto-review', 'index.html#general/f-repo', 'queuemenu.ts#work-queue', 'routermenu.ts#fix-router', 'workflowsection.ts#dashboard/f-actionsWorkflows'])
   for (const link of found) {
     const hash = link.slice(link.indexOf('#'))
     // a route that reads back as written is a pane route; an old anchor reads back as the pane it maps to
@@ -238,11 +238,11 @@ test('the page opens on General with the sidebar and the phone\'s select listing
     assert.equal(page.q('.nav-link[data-pane="general"]')?.getAttribute('aria-current'), 'page')
     assert.equal(page.q('.nav-link[data-pane="models"]')?.getAttribute('aria-current'), null)
     const links = page.by('settings-nav-list').querySelectorAll('.nav-link')
-    assert.deepEqual(links.map((link) => link.dataset.pane), ['general', 'people', 'dashboard', 'reviews', 'models', 'auto-review', 'fix-router', 'notifications', 'status', 'maintenance'])
+    assert.deepEqual(links.map((link) => link.dataset.pane), ['general', 'people', 'dashboard', 'reviews', 'models', 'auto-review', 'fix-router', 'work-queue', 'notifications', 'status', 'maintenance'])
     // a screen reader hears the group with the pane's name
     assert.equal(page.q('.nav-link[data-pane="models"] .nav-name')?.textContent, 'Agent: Models')
     assert.deepEqual(page.by('settings-nav-list').querySelectorAll('.nav-group').map((item) => item.textContent), ['Agent'])
-    assert.deepEqual(page.by('settings-pane-select').querySelectorAll('option').map((option) => option.textContent), ['General', 'People and tickets', 'Dashboard', 'Reviews', 'Models', 'Auto-review', 'Fix router', 'Notifications', 'Keys and status', 'Maintenance'])
+    assert.deepEqual(page.by('settings-pane-select').querySelectorAll('option').map((option) => option.textContent), ['General', 'People and tickets', 'Dashboard', 'Reviews', 'Models', 'Auto-review', 'Fix router', 'Work queue', 'Notifications', 'Keys and status', 'Maintenance'])
     assert.equal(page.by('settings-pane-select').value, 'general')
     assert.equal(page.by('save-bar').hidden, true)
     // the address names no pane until one is picked, and a first load moves no focus
@@ -449,7 +449,7 @@ test('a More button shows and hides the rest of its hint, and says which it will
 
 test('each pane\'s Reset to defaults is disabled at its defaults and named by its pane; General, People, Dashboard, Keys and status, and Maintenance reset nothing they should not', async () => {
   await withPage(stored(), async (page) => {
-    for (const pane of ['general', 'reviews', 'models', 'auto-review', 'fix-router', 'notifications']) assert.equal(page.by(`reset-${pane}`).disabled, true, pane)
+    for (const pane of ['general', 'reviews', 'models', 'auto-review', 'fix-router', 'work-queue', 'notifications']) assert.equal(page.by(`reset-${pane}`).disabled, true, pane)
     assert.equal(page.by('reset-general').getAttribute('aria-label'), 'Reset General to defaults')
     tick(page.by('f-showAgentColumn'))
     assert.equal(page.by('reset-reviews').disabled, false)

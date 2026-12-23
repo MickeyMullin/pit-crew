@@ -1,6 +1,7 @@
 // public/boardpage.ts
-// the Board (board.html, served at /board, and at / when the homePage setting is board; section 13 of DESIGN.md, The Board). GET /api/work is read at load, after every change made here, and every 30 seconds while the page is in view and nothing on it is being typed in. A card's Merge or Reply opens the PR page's own drawer, fed by GET /api/view, read at load and every 10 seconds while the drawer is open; Verify closes the Dispatch task with a note; the unlinked PRs take Create work item and Attach as on the Work tab
+// the Board (board.html, served at /board, and at / when the homePage setting is board; section 13 of DESIGN.md, The Board). GET /api/work is read at load, after every change made here, and every 30 seconds while the page is in view and nothing on it is being typed in. A card's Merge or Reply opens the PR page's own drawer, fed by GET /api/view, read at load and every 10 seconds while the drawer is open; Verify closes the Dispatch task with a note; the header's Work queue button is the PR page's, over GET /api/queue, read with the list; the unlinked PRs take Create work item and Attach as on the Work tab
 import type { View } from '../src/poller.ts'
+import type { QueueView } from '../src/queue.ts'
 import type { WorkList } from '../src/work.ts'
 import { boardPage } from './boardview.ts'
 import type { BoardState } from './boardview.ts'
@@ -10,6 +11,8 @@ import { closeOnOutsidePress, escapeApplies } from './drawerview.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
 import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
 import { drawNav } from './nav.ts'
+import { createQueueLogPanel } from './queuelog.ts'
+import { createQueueMenu } from './queuemenu.ts'
 import { createReportPanel } from './reportpanel.ts'
 import { getJson, readToken } from './runapi.ts'
 import { findClosedRow, findOpenRow } from './state.ts'
@@ -48,7 +51,21 @@ const draw = (): void => {
   main.replaceChildren(...boardPage(list, state, Date.now()))
 }
 
+// the work queue (section 20 of DESIGN.md), read with the list; one that could not be read stays as it was. Only the newest read is kept, so a slow one never puts an older switch back
+let queue: QueueView | null = null
+let queueRead = 0
+const loadQueue = async (): Promise<void> => {
+  queueRead += 1
+  const mine = queueRead
+  const answer = await getJson<QueueView | null>('/api/queue')
+  if (mine !== queueRead || (!answer.ok && answer.status !== 503)) return
+  queue = answer.ok ? answer.value : null
+  queueMenu.update()
+  queueLog.update()
+}
+
 const reload = async (): Promise<void> => {
+  void loadQueue()
   const answer = await readWorkList()
   if (answer.ok) {
     list = answer.value
@@ -80,6 +97,32 @@ const drawer = createDrawer({
   reports: reportPanel,
   sweepLink: () => null,
   openSweep: () => {},
+})
+
+// the header's work queue button and the queue log, as on the PR page; the log and the drawer never show together
+const queueLog = createQueueLogPanel({
+  root: byId('queue-log'),
+  nowMs: () => Date.now(),
+  queue: () => queue,
+  returnTo: () => document.getElementById('queue-button'),
+})
+const queueMenu = createQueueMenu({
+  root: byId('queue'),
+  button: byId<HTMLButtonElement>('queue-button'),
+  popover: byId('queue-popover'),
+  token,
+  nowMs: () => Date.now(),
+  queue: () => queue,
+  // the cards too: a run of the queue moves the items it started
+  changed: async () => {
+    await loadQueue()
+    void reload()
+  },
+  onLog: () => {
+    drawer.close()
+    queueLog.open()
+  },
+  say,
 })
 
 const loadView = async (): Promise<void> => {
@@ -153,6 +196,7 @@ main.addEventListener('click', (event) => {
   if (open !== null) {
     const number = Number(open.dataset.openPr)
     if (drawer.number() === number && drawer.isOpen()) return drawer.close()
+    queueLog.close()
     drawer.open(number, { key: `board-pr:${number}`, number })
     void loadView()
     return

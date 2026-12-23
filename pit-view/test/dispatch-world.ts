@@ -21,6 +21,8 @@ export type FakeTask = {
   claimedModel?: string | null
   claimedSession?: string | null
   suggestedModel?: 'small' | 'medium' | 'large' | 'epic' | null
+  // its place in Dispatch's ranking, the lowest first
+  priority?: number
   updatedAt: string
   // every claim made, as Dispatch's log keeps them
   claims: { actor: string, session: string | null }[]

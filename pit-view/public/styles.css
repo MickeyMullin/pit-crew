@@ -794,8 +794,22 @@ button {
   display: none;
 }
 
+/* the work queue's button and popover share the ones above; its button is gray while it is off or outside its hours */
+
+.queue-button[data-queue='off'],
+.queue-button[data-queue='resting'] {
+  color: var(--muted);
+}
+
+.queue-spans {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 /* phone width: the popover is as wide as the page, wherever its button lands when the header wraps */
 @media (max-width: 720px) {
+  #queue-popover,
   #router-popover {
     position: fixed;
     top: calc(var(--header-height, 56px) + 6px);

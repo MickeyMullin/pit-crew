@@ -26,6 +26,8 @@ import { createPage } from './page.ts'
 import { mountPrWork } from './prwork.ts'
 import { slashApplies } from './pagesearch.ts'
 import { createReportPanel } from './reportpanel.ts'
+import { createQueueLogPanel } from './queuelog.ts'
+import { createQueueMenu } from './queuemenu.ts'
 import { createRouterLogPanel } from './routerlog.ts'
 import { createRouterMenu } from './routermenu.ts'
 import type { Settings, UiState } from './render.ts'
@@ -204,11 +206,13 @@ const page = createPage({
         accountMenu.update()
         autoReviewMenu.update()
         routerMenu.update()
+        queueMenu.update()
         notices.update()
         drawer.update()
         sweepDrawer.update()
         logPanel.update()
         routerLog.update()
+        queueLog.update()
         reportPanel.refresh()
       } catch (error) {
         console.error('pit-view: the agent drawer could not update', error)
@@ -435,6 +439,7 @@ const autoReviewMenu = createAutoReviewMenu({
     drawer.close()
     sweepDrawer.close()
     routerLog.close()
+    queueLog.close()
     logPanel.open()
   },
 })
@@ -451,6 +456,7 @@ const routerMenu = createRouterMenu({
     drawer.close()
     sweepDrawer.close()
     logPanel.close()
+    queueLog.close()
     routerLog.open()
   },
   openPr: (number) => {
@@ -459,6 +465,25 @@ const routerMenu = createRouterMenu({
     logs.close()
     drawer.open(number, { key: 'router-button', number })
   },
+})
+
+// the header's work queue button (section 20 of DESIGN.md): its switch, what it would start, Run queue, and the way to the queue log; hidden while work items are off
+const queueMenu = createQueueMenu({
+  root: byId('queue'),
+  button: byId<HTMLButtonElement>('queue-button'),
+  popover: byId('queue-popover'),
+  token: readToken(document),
+  nowMs,
+  queue: () => feed.view?.queue ?? null,
+  // the feed brings what a press changed
+  changed: () => {},
+  onLog: () => {
+    drawer.close()
+    sweepDrawer.close()
+    logs.close()
+    queueLog.open()
+  },
+  say,
 })
 
 // the sweep drawer is the repository's, not one PR's: the bot group's Run sweep and status open it, and so does the broom beside a Dependabot PR's agent button. It and the PR drawer never show together
@@ -490,11 +515,19 @@ const routerLog = createRouterLogPanel({
   openRun: openLoggedRun({ drawer, sweepDrawer, seedRuns, backToLog: (entryId) => routerLog.restore(entryId), opener: 'router-button' }),
   returnTo: () => document.getElementById('router-button'),
 })
-// whatever takes their place closes both
+// the queue log: the same panel over what the work queue started and left
+const queueLog = createQueueLogPanel({
+  root: byId('queue-log'),
+  nowMs,
+  queue: () => feed.view?.queue ?? null,
+  returnTo: () => document.getElementById('queue-button'),
+})
+// whatever takes their place closes all three
 const logs = {
   close: (): void => {
     logPanel.close()
     routerLog.close()
+    queueLog.close()
   },
 }
 

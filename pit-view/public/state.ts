@@ -82,6 +82,7 @@ export const applyPatch = (view: View, patch: Patch): View => {
     // sent whole, null included, only when it changed; absent leaves the page's own
     autoReview: patch.autoReview === undefined ? view.autoReview : patch.autoReview,
     router: patch.router === undefined ? view.router : patch.router,
+    ...(patch.queue === undefined ? {} : { queue: patch.queue }),
     closed: patch.closed ?? view.closed,
     // sent whole when a sweep or its start text changed
     sweeps: patch.sweeps ?? view.sweeps,

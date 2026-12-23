@@ -129,6 +129,18 @@ export const migrationList: readonly Migration[] = [
   },
   // version 15: when each statement of work was last read, by its source id, so a copy of the sheet read before the one last taken never undoes it (section 16 of DESIGN.md, Idempotency)
   { from: 14, to: 15, sql: 'CREATE TABLE sheet_reads (source_id TEXT PRIMARY KEY, read_at TEXT NOT NULL)' },
+  // version 16 (the work queue, section 20 of DESIGN.md): what the queue asks of each Dispatch task, whether it may be started without the owner and its place in Dispatch's ranking, and the queue log, one line per start and per stretch of the same skip
+  {
+    from: 15,
+    to: 16,
+    sql: [
+      'ALTER TABLE work_items ADD COLUMN execution_policy TEXT',
+      'ALTER TABLE work_items ADD COLUMN priority INTEGER',
+      'CREATE TABLE queue_log (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, dispatch_id INTEGER, title TEXT, decision TEXT NOT NULL, reason TEXT, note TEXT, runner TEXT, model TEXT, build_id INTEGER, at TEXT NOT NULL, last_at TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1)',
+      'CREATE INDEX queue_log_item ON queue_log (repo, dispatch_id, id)',
+      'CREATE INDEX queue_log_time ON queue_log (repo, last_at)',
+    ].join('; '),
+  },
 ]
 
 export const schemaVersion = 1 + migrationList.length
