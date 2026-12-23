@@ -46,7 +46,7 @@ export type QueueStore = {
   prune: (days: number) => number
   // each work item's best place in today's ranking (the newest batch that has one), through the register lines linked to it
   ranks: () => Map<number, number>
-  // the builds the queue has started from an instant on, each counted once however many sessions it took
+  // the builds the queue has started from an instant on, each counted once however many sessions it took. One whose claim or worktree failed never had a process and counts for nothing; one still being started counts, so two starts at once cannot pass the daily limit
   startedSince: (ms: number) => number
 }
 
@@ -100,6 +100,6 @@ export const openQueueStore = ({ db, clock, ceiling = queueLogCeiling }: { db: D
     prune: (days) => Number(db.prepare('DELETE FROM queue_log WHERE last_at < ?').run(iso(clock.now() - days * day)).changes),
     ranks: () => new Map(all(`SELECT l.dispatch_id, MIN(t.rank) AS rank FROM today t JOIN links l ON l.kind = 'register' AND l.removed_at IS NULL AND CAST(l.ref AS INTEGER) = t.number
       WHERE t.batch_id = (SELECT MAX(batch_id) FROM today) GROUP BY l.dispatch_id`).map((row) => [Number(row.dispatch_id), Number(row.rank)])),
-    startedSince: (ms) => Number(db.prepare('SELECT COUNT(*) AS count FROM builds WHERE actor = ? AND kind = \'start\' AND started_at >= ?').get(queueActor, new Date(ms).toISOString())?.count ?? 0),
+    startedSince: (ms) => Number(db.prepare('SELECT COUNT(*) AS count FROM builds WHERE actor = ? AND kind = \'start\' AND started_at >= ? AND (pid IS NOT NULL OR status = \'running\')').get(queueActor, new Date(ms).toISOString())?.count ?? 0),
   }
 }

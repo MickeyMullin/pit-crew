@@ -108,6 +108,9 @@ const startQueue = async (t: TestContext, { queue = {}, items = [], now = monday
     // awaited in every start, before the last check
     gate: null as (() => Promise<void>) | null,
     refreshes: 0,
+    pressed: [] as boolean[],
+    // what the read finds
+    onRefresh: null as (() => void) | null,
     asked: [] as [number, RunnerName][],
     turnedOff: [] as string[],
     failSave: false,
@@ -120,8 +123,10 @@ const startQueue = async (t: TestContext, { queue = {}, items = [], now = monday
     config: () => world.config,
     items: () => world.items,
     unread: () => world.unread,
-    refresh: async () => {
+    refresh: async (press) => {
       world.refreshes += 1
+      world.pressed.push(press)
+      world.onRefresh?.()
       return world.fresh
     },
     running,
@@ -134,6 +139,7 @@ const startQueue = async (t: TestContext, { queue = {}, items = [], now = monday
       const error = (world.refuse.get(id) ?? world.refuse.get(0))?.(runner) ?? null
       if (error !== null) throw error
       const row = builds.create({ repo: 'octo-example/orbit', dispatchUrl: 'http://dispatch.example.test', dispatchId: id, actor: queueActor, kind: 'start', continues: null, runner, model: 'sonnet', modelSource: 'slot', modelNotice: null, size: null, startedAt: new Date(time.clock.now()).toISOString() } as Parameters<typeof builds.create>[0])
+      builds.update(row.id, { pid: 1000 + id })
       world.items = world.items.map((item) => item.id === id ? { ...item, action: { kind: 'open' }, build: buildFact('running') } : item)
       return row as unknown as Awaited<ReturnType<QueueDeps['start']>>
     },
@@ -252,7 +258,7 @@ test('the daily limit stops a start with its reason, counts only the queue\'s ow
   // the owner's own start of the day, and a queue start of the day before, count for nothing
   for (const [id, actor, startedAt] of [[91, 'pit-view', monday], [92, queueActor, '2026-10-26T03:59:59.000Z']] as const) {
     const row = q.world.builds.create({ repo: 'octo-example/orbit', dispatchUrl: 'http://dispatch.example.test', dispatchId: id, actor, kind: 'start', continues: null, runner: 'claude', model: null, modelSource: 'slot', modelNotice: null, size: null, startedAt } as Parameters<typeof q.world.builds.create>[0])
-    q.world.builds.update(row.id, { status: 'done' })
+    q.world.builds.update(row.id, { status: 'done', pid: 41 })
   }
   await q.queue.check()
   assert.deepEqual(q.started(), [1, 2])
@@ -390,6 +396,43 @@ test('two passes never overlap: a look asked for meanwhile is one more pass afte
   assert.deepEqual((await run).started, [])
   assert.deepEqual(q.started(), [1])
   assert.equal(q.world.asked.length, 1)
+})
+
+test('a start that failed before its process began counts for nothing toward the daily limit; one under way counts', async (t) => {
+  const q = await startQueue(t, { items: [itemOf(1), itemOf(2)], queue: { dailyLimit: 2, maxBuilds: 10 } })
+  const row = (id: number) => q.world.builds.create({ repo: 'octo-example/orbit', dispatchUrl: 'http://dispatch.example.test', dispatchId: id, actor: queueActor, kind: 'start', continues: null, runner: 'claude', model: null, modelSource: 'slot', modelNotice: null, size: null, startedAt: monday } as Parameters<typeof q.world.builds.create>[0])
+  const since = (): number => q.world.store.startedSince(at(monday))
+  const made = [row(91), row(92), row(93)]
+  assert.equal(since(), 3, 'each is being started')
+  for (const each of made) q.world.builds.update(each.id, { status: 'failed' })
+  assert.equal(since(), 0)
+  await q.queue.check()
+  assert.deepEqual(q.started(), [1, 2])
+  // one that ran and then failed did start
+  q.end(1, 'failed')
+  assert.equal(since(), 2)
+})
+
+test('an empty list is read again before it is taken as empty, by itself and by Run queue, so an item that has become ready is started', async (t) => {
+  const q = await startQueue(t, { items: [] })
+  await q.queue.check()
+  assert.deepEqual([q.world.refreshes, q.started()], [1, []])
+  q.world.onRefresh = () => {
+    q.world.items = [itemOf(1), itemOf(2, { executionPolicy: 'manual' })]
+  }
+  q.world.time.advance(queueTickMs)
+  await waitFor(() => q.started().length === 1)
+  assert.deepEqual(q.lines(), [[2, 'skipped', 'manual'], [1, 'started', null]], 'what the read found is what the log is about')
+
+  const pressed = await startQueue(t, { items: [], queue: { enabled: false } })
+  pressed.world.onRefresh = () => {
+    pressed.world.items = [itemOf(3)]
+  }
+  assert.deepEqual((await pressed.queue.runOnce()).started.map((build) => build.id), [3])
+  assert.deepEqual(pressed.world.pressed, [true])
+  // off, it reads nothing by itself
+  await pressed.queue.check()
+  assert.equal(pressed.world.refreshes, 1)
 })
 
 test('nothing starts on a list that may be old: neither the PRs nor Dispatch unread', async (t) => {

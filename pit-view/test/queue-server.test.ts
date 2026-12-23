@@ -166,6 +166,32 @@ test('Run queue starts the list once with the switch off, and the page\'s view c
   assert.deepEqual([shown?.state, shown?.running, shown?.startedToday], ['off', 1, 1])
 })
 
+test('with an empty list, a task made ready in Dispatch since the last read is found by the queue itself, and by Run queue however recent that read is', async (t) => {
+  const blocked = { ready: false, blockers: [{ code: 'dependency', taskId: 9, title: null, state: null, reason: 'waits on another' }] }
+  for (const press of [false, true]) {
+    const { built, view, turn } = await start(t, { task: { readiness: blocked } })
+    if (press) {
+      // a page has just been refreshed, so the PRs are not read again
+      built.server.poller.refresh('manual')
+      await built.server.poller.idle()
+    }
+    await built.server.work!.refresh()
+    assert.equal((await view()).waiting, 0)
+    built.world.tasks.get(1001)!.readiness = { ready: true, blockers: [] }
+    assert.equal((await (press ? post(built.server, '/api/queue/run') : turn({ enabled: true }))).status, 200)
+    await eventually(async () => (await newest(built, 1001))?.status === 'running')
+  }
+})
+
+test('a start whose claim fails takes nothing from the daily limit', async (t) => {
+  const { built, view } = await start(t)
+  built.world.loseClaim = 500
+  const run = body<QueueRun>(await post(built.server, '/api/queue/run'))
+  assert.deepEqual([run.started, run.skipped.map((skip) => skip.why)], [[], ['refused']])
+  assert.equal((await newest(built, 1001))?.status, 'failed')
+  assert.equal((await view()).startedToday, 0)
+})
+
 test('the switch refuses what it does not know, every write needs the page\'s token and Origin, and with work items off there is no queue to run', async (t) => {
   const { built, turn } = await start(t)
   for (const sent of [{}, { enabled: 'yes' }, { enabled: true, span: 'forever' }, { enabled: false, span: 'window' }, { enabled: true, extra: 1 }, []]) assert.equal((await turn(sent)).status, 400, JSON.stringify(sent))

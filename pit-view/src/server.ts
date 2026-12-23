@@ -1645,7 +1645,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         const { state, error } = items.status()
         return state === 'ok' ? null : error ?? 'Dispatch has not been read since Pit View started'
       },
-      refresh: async () => {
+      refresh: async (press) => {
         const { repo } = effective()
         const recent = (): boolean => {
           const at = cache.readView(repo).lastSuccessAt
@@ -1656,6 +1656,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
           await poller.idle()
           if (cache.latestCycle(repo)?.state !== 'finished') return false
           // the cycle's own read of Dispatch, joined
+          await items.refresh()
+        } else if (press) {
+          // the PRs are recent enough, but the owner asks for the list as it is now, which Dispatch answers in one request
           await items.refresh()
         }
         return effective().repo === repo

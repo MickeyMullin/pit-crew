@@ -138,8 +138,8 @@ export type QueueDeps = {
   items: () => WorkItemView[]
   // null when Dispatch's last read worked, else why the items may be out of date
   unread: () => string | null
-  // reads the PRs, and Dispatch after them, again when the last read is not recent; false when the PRs could not be read
-  refresh: () => Promise<boolean>
+  // reads the PRs, and Dispatch after them, again when the last read is not recent; a press of Run queue reads Dispatch again in any case. False when the PRs could not be read
+  refresh: (press: boolean) => Promise<boolean>
   // how many builds are running
   running: () => number
   start: (dispatchId: number, runner: RunnerName, check: StartCheck) => Promise<BuildView>
@@ -236,11 +236,9 @@ export const createQueue = (deps: QueueDeps): Queue => {
         if (next.length > 0) skip('outsideHours', `${next.length} ${next.length === 1 ? 'item waits' : 'items wait'}`)
         return run
       }
-      for (const { item, why } of held) skip(why, null, item)
-      if (next.length === 0) return run
       if (now === null) {
-        // what is linked is looked at afresh before anything starts, since with no page open nothing else has read it
-        if (!await deps.refresh()) {
+        // the list and what is linked are looked at afresh before anything starts, an empty list too: with no page open nothing else reads them, so an item that has become ready since would never be seen
+        if (!await deps.refresh(once)) {
           skip('prsUnread', 'GitHub could not be read, so a PR opened since may have been missed')
           return run
         }
@@ -249,9 +247,13 @@ export const createQueue = (deps: QueueDeps): Queue => {
           skip('dispatchUnread', unread)
           return run
         }
-        next = list().next
+        // turned off meanwhile
+        if (shut(once)?.why === 'off') return run
+        ;({ next, held } = list())
       }
-      const problems = now === null && next.length > 0 ? await deps.problems() : {}
+      for (const { item, why } of held) skip(why, null, item)
+      if (next.length === 0) return run
+      const problems = now === null ? await deps.problems() : {}
       const told = new Set<RunnerName>()
       const tried = new Set<number>()
       for (;;) {
