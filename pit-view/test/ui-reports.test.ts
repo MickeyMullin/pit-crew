@@ -322,6 +322,29 @@ test('Open on the page shows the stored report read-only in the report panel, wi
   })
 })
 
+test('on the Reports page a press on another Open switches the report panel to that report, a press outside closes it, and Escape does too, each with focus back on the Open pressed', async () => {
+  await withPage(() => answer(200, pageOf({ entries: [tandem, { ...tandem, key: 'database:30', id: 30, name: 'PR-102.md' }] })), async (page) => {
+    const { document } = page.browser
+    const other = '[data-focus-key="report:database:30"]'
+    press(page.by('[data-focus-key="report:database:20"]'))
+    await settle()
+    // the press itself, before its click, closes nothing
+    page.by(other).dispatch('pointerdown')
+    assert.equal(page.by('#report-panel').hidden, false)
+    press(page.by(other))
+    await settle()
+    assert.equal(page.by('#report-heading').textContent, 'PR-102.md')
+    document.body.dispatch('pointerdown')
+    assert.equal(page.by('#report-panel').hidden, true)
+    assert.equal(document.activeElement, page.by(other))
+    press(page.by(other))
+    await settle()
+    document.body.dispatch('keydown', { key: 'Escape' })
+    assert.equal(page.by('#report-panel').hidden, true)
+    assert.equal(document.activeElement, page.by(other))
+  })
+})
+
 // ---- where it is linked, and its styles ----
 
 test('the Reports page is a link in the left panel and a line of the portrait\'s menu, and its panel sits at the page\'s edge in tokens both themes have', async () => {
