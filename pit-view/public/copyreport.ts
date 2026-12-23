@@ -1,6 +1,6 @@
 // public/copyreport.ts
-// the Copy report button: a two-square icon that puts one report's raw Markdown on the clipboard; it lives in the report panel only. The Copy prompt button beside a relevancy check's prompt in the drawer is the same icon, and copies the text it is given exactly as shown.
-// It reads the report from the route Open used (GET /api/reports/<name>, or GET /api/stored-reports/<id> for a stored report; both read-only) and copies its `raw` field untouched, through the drawer's one clipboard helper (copyText). An unreadable or refused report copies nothing and says why. A fresh read whose text differs from the text the panel loaded copies nothing and says the report changed
+// the report panel's Copy button: a two-square icon that puts the raw Markdown of the document the panel shows on the clipboard, named Copy report, or Copy handoff for a handoff; it lives in the report panel only. The Copy prompt button beside a relevancy check's prompt in the drawer is the same icon, and copies the text it is given exactly as shown.
+// It reads the report from the route Open used (GET /api/reports/<name>, GET /api/stored-reports/<id> for a stored report, or GET /api/handoffs/<id> for a handoff; all read-only) and copies its `raw` field untouched, through the drawer's one clipboard helper (copyText). An unreadable or refused document copies nothing and says why. A fresh read whose text differs from the text the panel loaded copies nothing and says it changed
 import { copyText } from './agentcell.ts'
 import { h, svg } from './dom.ts'
 import { getJson } from './runapi.ts'
@@ -15,9 +15,10 @@ const squares = (): SVGSVGElement => svg([
 const check = (): SVGSVGElement => svg([['path', { d: 'M5 12.5l4.5 4.5L19 7.5' }]], { size: 14, stroke: '2.4' })
 
 // the button's name, its tooltip, and what it says is fixed; `key` is the focus key the drawer's redraws restore focus by
-// `loaded` is the text the panel showed, or null when there is none to compare with
-export const copyReportButton = (name: string, source: ReportSource, key: string, say: (text: string) => void, loaded: () => string | null): HTMLButtonElement => {
-  const button = h('button', { type: 'button', class: 'button button-small copy-report', 'aria-label': 'Copy report', title: 'Copy report', 'data-focus-key': key }, squares())
+// `loaded` is the text the panel showed when it made the button, so a document opened while a copy is still reading is never compared with it
+export const copyReportButton = (name: string, source: ReportSource, key: string, say: (text: string) => void, loaded: string): HTMLButtonElement => {
+  const noun = source.kind === 'handoff' ? 'handoff' : 'report'
+  const button = h('button', { type: 'button', class: 'button button-small copy-report', 'aria-label': `Copy ${noun}`, title: `Copy ${noun}`, 'data-focus-key': key }, squares())
   let busy = false
   // one revert timer per button: a later success restarts it
   let revert: ReturnType<typeof setTimeout> | undefined
@@ -28,11 +29,10 @@ export const copyReportButton = (name: string, source: ReportSource, key: string
       try {
         const answer = await getJson<{ raw: string }>(reportUrl(source))
         if (!answer.ok || answer.value === null || typeof answer.value.raw !== 'string') {
-          say(`Could not copy: ${reportError(name, answer.status, answer.ok ? null : answer.error, source.kind === 'stored')}`)
+          say(`Could not copy: ${reportError(name, answer.status, answer.ok ? null : answer.error, source.kind)}`)
           return
         }
-        const seen = loaded()
-        if (seen !== null && answer.value.raw !== seen) {
+        if (answer.value.raw !== loaded) {
           say(`Could not copy ${name}: it changed since it was shown. Open it again to see the current text.`)
           return
         }
@@ -40,7 +40,7 @@ export const copyReportButton = (name: string, source: ReportSource, key: string
           say(`Could not copy ${name}: the browser refused the clipboard.`)
           return
         }
-        say('Report copied')
+        say(source.kind === 'handoff' ? 'Handoff copied' : 'Report copied')
         button.setAttribute('data-copied', 'true')
         button.replaceChildren(check())
         clearTimeout(revert)

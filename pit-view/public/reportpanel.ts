@@ -13,9 +13,6 @@ import type { ReportMode, ReportSource, ReportTheme } from './reportview.ts'
 // a handoff (GET /api/handoffs/<id>) is shown the same way, with its note when it was written at an older head than the PR's now
 export type ReportData = { name: string, modifiedAt: string, html: string, raw: string, note?: string | null }
 
-// what the panel shows: a report by its file name or its stored id, or a handoff by its id
-type Source = ReportSource | { kind: 'handoff', id: number }
-
 type Load = { state: 'idle' } | { state: 'loading' } | { state: 'error', message: string } | { state: 'ready', report: ReportData }
 
 export type ReportPanelOptions = {
@@ -61,7 +58,7 @@ export const createReportPanel = (options: ReportPanelOptions): ReportPanel => {
   // kept in memory only: a reload starts on Rendered
   let mode: ReportMode = 'rendered'
   let name: string | null = null
-  let source: Source | null = null
+  let source: ReportSource | null = null
   let returnKey: string | null = null
   let load: Load = { state: 'idle' }
   let request = 0
@@ -71,7 +68,7 @@ export const createReportPanel = (options: ReportPanelOptions): ReportPanel => {
   const close = h('button', { type: 'button', class: 'icon-button report-close', 'aria-label': 'Close report', title: 'Close report' },
     svg([['path', { d: 'M6 6l12 12' }], ['path', { d: 'M18 6L6 18' }]], { size: 14, stroke: '2.4' }))
   const segmented = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Report view' })
-  // the Copy report button, once the report has loaded; it reads the report again through the route Open uses
+  // the Copy button, once the report or handoff has loaded; it reads the document again through the route it was opened from
   const copySlot = h('span', { class: 'report-copy' })
   let copyFor: string | null = null
   const body = h('div', { class: 'report-body' })
@@ -146,18 +143,17 @@ export const createReportPanel = (options: ReportPanelOptions): ReportPanel => {
   const paintHead = (): void => {
     setText(heading, name ?? '')
     setText(sub, load.state === 'ready' ? reportSub(load.report.modifiedAt, age) : '')
-    // Copy report reads the report again through its own route, so a handoff has none
-    const from = load.state === 'ready' && source !== null && source.kind !== 'handoff' ? source : null
-    const wanted = from === null ? null : reportUrl(from)
+    // every kind of document the panel shows has the button, once there is a text to copy
+    const wanted = load.state === 'ready' && source !== null ? reportUrl(source) : null
     if (wanted === copyFor) return
     copyFor = wanted
-    copySlot.replaceChildren(...(from === null ? [] : [copyReportButton(name ?? '', from, 'copy-panel-report', options.say, () => load.state === 'ready' ? load.report.raw : null)]))
+    copySlot.replaceChildren(...(load.state === 'ready' && source !== null ? [copyReportButton(name ?? '', source, 'copy-panel-report', options.say, load.report.raw)] : []))
   }
 
   const open = (wanted: string, back: string | null, storedId: number | null = null): void =>
     show(storedId === null ? { kind: 'report', name: wanted } : { kind: 'stored', id: storedId }, wanted, back)
 
-  const show = (from: Source, wanted: string, back: string | null): void => {
+  const show = (from: ReportSource, wanted: string, back: string | null): void => {
     request += 1
     const mine = request
     const wasOpen = !root.hidden
@@ -174,12 +170,11 @@ export const createReportPanel = (options: ReportPanelOptions): ReportPanel => {
     // first is said, since nothing else about the panel changes
     heading.focus({ preventScroll: true })
     if (wasOpen) options.say(`${wanted} opened in the report panel`)
-    const url = from.kind === 'handoff' ? `/api/handoffs/${from.id}` : reportUrl(from)
-    void getJson<ReportData>(url).then((answer) => {
+    void getJson<ReportData>(reportUrl(from)).then((answer) => {
       if (mine !== request || name === null) return
       load = answer.ok && answer.value !== null
         ? { state: 'ready', report: answer.value }
-        : { state: 'error', message: from.kind === 'handoff' && answer.status === 404 ? `${wanted} is not stored in Pit View.` : reportError(wanted, answer.status, answer.ok ? null : answer.error, from.kind === 'stored') }
+        : { state: 'error', message: reportError(wanted, answer.status, answer.ok ? null : answer.error, from.kind) }
       paintHead()
       paintBody()
     })
