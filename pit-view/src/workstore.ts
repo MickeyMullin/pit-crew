@@ -141,6 +141,16 @@ export const migrationList: readonly Migration[] = [
       'CREATE INDEX queue_log_time ON queue_log (repo, last_at)',
     ].join('; '),
   },
+  // version 17 (the CSV import, section 16 of DESIGN.md): each import of a Jira export, the import that last held each ticket, and the name the export gives the viewer, one row
+  {
+    from: 16,
+    to: 17,
+    sql: [
+      'CREATE TABLE csv_imports (id INTEGER PRIMARY KEY AUTOINCREMENT, imported_at TEXT NOT NULL, actor TEXT, tickets INTEGER NOT NULL)',
+      'CREATE TABLE csv_tickets (key TEXT PRIMARY KEY, import_id INTEGER NOT NULL)',
+      'CREATE TABLE csv_viewer (id INTEGER PRIMARY KEY, name TEXT NOT NULL)',
+    ].join('; '),
+  },
 ]
 
 export const schemaVersion = 1 + migrationList.length

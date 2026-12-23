@@ -98,7 +98,7 @@ export class JiraError extends Error {
 }
 
 const text = (value: unknown): string | null => typeof value === 'string' && value !== '' ? value : null
-const ticketKey = /^[A-Z][A-Z0-9_]*-\d+$/
+export const ticketKey = /^[A-Z][A-Z0-9_]*-\d+$/
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
 

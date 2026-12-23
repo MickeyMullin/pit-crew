@@ -1,11 +1,14 @@
 // src/ticketroutes.ts
-// GET /api/tickets (section 16 of DESIGN.md, The Tickets tab): the stored tickets with whether each is the viewer's, its PRs and work items, and its mismatch flags, beside where they came from and how old they are. A read only: nothing here writes to Jira, Dispatch, or GitHub
-import type { ServerResponse } from 'node:http'
+// the Tickets tab's routes (section 16 of DESIGN.md, The Tickets tab and The CSV import): GET /api/tickets, the stored tickets with whether each is the viewer's, its PRs and work items, and its mismatch flags, beside where they came from and how old they are; a CSV exported from Jira in; and the name that export gives the viewer. The two writes go to the work store alone: nothing here writes to Jira, Dispatch, or GitHub
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Handler } from './api.ts'
+import type { Clock } from './config.ts'
 import type { Intake } from './intake.ts'
+import { actorName } from './intakeroutes.ts'
 import { jiraRecord } from './jira.ts'
 import type { JiraReader, JiraState } from './jira.ts'
+import { csvState, importTickets, parseExport, setCsvViewer, TicketImportError, viewerNameOf } from './ticketimport.ts'
 import { snapshotAtOf, ticketRows, viewerNames } from './tickets.ts'
 import type { TicketsAnswer, TicketWorkInput } from './tickets.ts'
 import type { PrFact, Work } from './work.ts'
@@ -20,6 +23,12 @@ export type TicketRouteDeps = {
   prs: () => readonly PrFact[]
   // the enabled Jira ticket systems of the config in effect, whose link template addresses a ticket that came with no url, and its repository
   links: () => { systems: readonly { baseUrl: string, linkTemplate: string }[], repo: string }
+  clock: Clock
+  // the machine's zone, which a time in an export that names none is read in
+  timeZone: string
+  // the request's CSV as text, or the refusal of another content type, a file over the limit, or one that is not UTF-8
+  readCsv: (req: IncomingMessage) => Promise<string>
+  readJson: (req: IncomingMessage) => Promise<unknown>
   json: (res: ServerResponse, status: number, body: unknown) => void
 }
 
@@ -32,7 +41,7 @@ export const batchesWithTicketsAt = (db: DatabaseSync): string | null => {
   return row?.at === null || row?.at === undefined ? null : String(row.at)
 }
 
-export const ticketsAnswer = ({ intake, db, work, jira, prs, links }: Omit<TicketRouteDeps, 'json'>): TicketsAnswer | null => {
+export const ticketsAnswer = ({ intake, db, work, jira, prs, links }: Pick<TicketRouteDeps, 'intake' | 'db' | 'work' | 'jira' | 'prs' | 'links'>): TicketsAnswer | null => {
   const store = intake()
   const database = db()
   if (store === null || database === null) return null
@@ -42,19 +51,50 @@ export const ticketsAnswer = ({ intake, db, work, jira, prs, links }: Omit<Ticke
   const known = list !== null && list.dispatch.state !== 'off' && list.dispatch.state !== 'unread'
   const items: TicketWorkInput[] | null = known ? list.items.map((item) => ({ id: item.id, title: item.title, ticketKey: item.ticketKey, stage: item.stage, stageLabel: item.stageLabel, links: item.links, prs: item.prs })) : null
   const record = jiraRecord(database)
+  const csv = csvState(database)
   return {
     jira: jira()?.state() ?? noReader,
     snapshotAt: snapshotAtOf(tickets, batchesWithTicketsAt(database)),
     jiraReadAt: record?.readAt ?? null,
+    csv: csv.latest,
+    viewerName: csv.viewer,
+    viewerKnown: (record?.displayName ?? null) !== null,
     workItems: known ? 'known' : 'unknown',
-    tickets: ticketRows({ tickets, items, prs: prs(), viewer: viewerNames(record), jira: record, linkSystems: links().systems, repo: links().repo }),
+    tickets: ticketRows({ tickets, items, prs: prs(), viewer: viewerNames(record, csv.viewer), jira: record, missing: csv.missing, linkSystems: links().systems, repo: links().repo }),
   }
 }
 
-export const ticketHandlers = (deps: TicketRouteDeps): { tickets: Handler } => ({
-  tickets: (_req, res) => {
-    const answer = ticketsAnswer(deps)
-    if (answer === null) return deps.json(res, 503, { error: "the work store is not open; the server's log says why" })
-    deps.json(res, 200, answer)
-  },
-})
+const noStore = { error: "the work store is not open; the server's log says why" }
+
+export type TicketRouteId = 'tickets' | 'ticketsImport' | 'ticketsViewer'
+
+export const ticketHandlers = (deps: TicketRouteDeps): Record<TicketRouteId, Handler> => {
+  // a write to the work store, a refusal of what was sent answered as 400 with its reason
+  const writing = (run: (db: DatabaseSync, ...args: Parameters<Handler>) => Promise<void>): Handler => async (...args) => {
+    const [, res] = args
+    const db = deps.db()
+    if (db === null) return deps.json(res, 503, noStore)
+    try {
+      await run(db, ...args)
+    } catch (error) {
+      if (!(error instanceof TicketImportError)) throw error
+      deps.json(res, 400, { error: error.message })
+    }
+  }
+  return {
+    tickets: (_req, res) => {
+      const answer = ticketsAnswer(deps)
+      if (answer === null) return deps.json(res, 503, noStore)
+      deps.json(res, 200, answer)
+    },
+    ticketsImport: writing(async (db, req, res, _url, _match, { actor }) => {
+      const tickets = parseExport(await deps.readCsv(req), deps.timeZone)
+      deps.json(res, 201, importTickets({ db, clock: deps.clock, tickets, actor: actorName(actor) }))
+    }),
+    ticketsViewer: writing(async (db, req, res) => {
+      const name = viewerNameOf(await deps.readJson(req))
+      setCsvViewer(db, name)
+      deps.json(res, 200, { name })
+    }),
+  }
+}

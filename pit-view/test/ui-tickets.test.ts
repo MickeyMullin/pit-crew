@@ -1,5 +1,5 @@
 // test/ui-tickets.test.ts
-// the Tickets tab on the fake document (section 16 of DESIGN.md, The Tickets tab): the line that says where the tickets came from and how old they are, with no jira.json and with it; the Needs attention group above the rest, each flag under its ticket; a link out to Jira only through the URL check; the viewer's tickets or everyone's; and no control that writes. Every key, name, and link is invented, and this is the fake document, not a browser
+// the Tickets tab on the fake document (section 16 of DESIGN.md, The Tickets tab): the line that says where the tickets came from and how old they are, with no jira.json and with it; the Needs attention group above the rest, each flag under its ticket; a link out to Jira only through the URL check; the viewer's tickets or everyone's; and no control that writes but Import CSV, whose own tests are in ui-ticketimport.test.ts. Every key, name, and link is invented, and this is the fake document, not a browser
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { JiraState } from '../src/jira.ts'
@@ -16,7 +16,7 @@ const off: JiraState = { state: 'off', site: null, error: null, lastAttemptAt: '
 const row = (key: string, over: Partial<TicketRow> = {}): TicketRow => {
   const base = {
     key, summary: `Invented ${key}`, status: 'In Progress', statusCategory: 'indeterminate', assignee: 'viewer', parent: null, url: `https://tickets.example.test/browse/${key}`, updated: '2026-12-16T09:00:00.000Z',
-    fetchedAt: '2026-12-16T09:00:00.000Z', source: 'meeting', mine: true, done: false, prs: [], workItems: [], flags: [], ...over,
+    fetchedAt: '2026-12-16T09:00:00.000Z', source: 'meeting', mine: true, done: false, prs: [], workItems: [], flags: [], notInLatestImport: false, ...over,
   }
   return { ...base, link: over.link !== undefined ? over.link : base.url }
 }
@@ -25,6 +25,9 @@ const answer: TicketsAnswer = {
   jira: off,
   snapshotAt: '2026-12-16T09:00:00.000Z',
   jiraReadAt: null,
+  csv: null,
+  viewerName: null,
+  viewerKnown: false,
   workItems: 'known',
   tickets: [
     row('ORB-1', { prs: [{ number: 101, title: 'Invented PR', url: 'https://github.com/octo-example/orbit/pull/101', state: 'merged' }], workItems: [{ id: 11, title: 'Invented item', stage: 'verify', stageLabel: 'Verify' }], flags: [{ kind: 'mergedNotDone', text: '#101 is merged, but the ticket is still In Progress.' }] }),
@@ -37,14 +40,14 @@ const answer: TicketsAnswer = {
 test('the tab names where the tickets came from and how old they are: the snapshot with no jira.json, Jira when read, the reason when it could not be', () => {
   assert.equal(ticketsRoute, '/api/tickets')
   assert.equal(sourceLine(answer, now).text, 'From the intake snapshot, received 3h ago. Jira is not read directly until jira.json is made beside config.json.')
-  assert.equal(sourceLine({ ...answer, snapshotAt: null }, now).text, 'No ticket has arrived yet: none came in an intake batch, and Jira is not read directly until jira.json is made beside config.json.')
+  assert.equal(sourceLine({ ...answer, snapshotAt: null }, now).text, 'No ticket has arrived yet: none came in an intake batch or a CSV import, and Jira is not read directly until jira.json is made beside config.json.')
   const ok: JiraState = { ...off, state: 'ok', site: 'https://tickets.example.test', lastSuccessAt: '2026-12-16T11:58:00.000Z', count: 3, complete: true }
   assert.deepEqual(sourceLine({ ...answer, jira: ok, jiraReadAt: '2026-12-16T11:58:00.000Z' }, now), { text: 'Read from Jira at https://tickets.example.test 2m ago, at each refresh.', problem: false })
   const failed: JiraState = { ...off, state: 'failed', site: 'https://tickets.example.test', error: 'Jira refused GET /rest/api/3/myself (401); check the email and token in jira.json' }
   assert.deepEqual(sourceLine({ ...answer, jira: failed, jiraReadAt: '2026-12-16T10:00:00.000Z' }, now), { text: 'Jira could not be read: Jira refused GET /rest/api/3/myself (401); check the email and token in jira.json. Shown as last read from Jira, read 2h ago and the intake snapshot, received 3h ago.', problem: true })
 })
 
-test('Needs attention stands above the rest with each flag under its ticket; a ticket links out to Jira only through the URL check, and nothing on the tab writes', () => {
+test('Needs attention stands above the rest with each flag under its ticket; a ticket links out to Jira only through the URL check, and nothing on the tab writes to Jira', () => {
   const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
   try {
     assert.ok(navTabs.some((tab) => tab.key === 'tickets' && tab.path === 'tickets'))
@@ -69,8 +72,8 @@ test('Needs attention stands above the rest with each flag under its ticket; a t
     const unsafe = groups[1]!.querySelector('tr[data-ticket]')!
     assert.equal(unsafe.querySelectorAll('a').length, 0)
     assert.match(unsafe.textContent, /<b>Invented<\/b> markup/)
-    // the only control is the filter: no button, form, or other input
-    assert.equal(root.querySelectorAll('button').length, 0)
+    // the only controls are the filter and Import CSV: no other button, form, or input
+    assert.deepEqual(root.querySelectorAll('button').map((button) => button.textContent), ['Import CSV'])
     assert.equal(root.querySelectorAll('form').length, 0)
     assert.deepEqual(root.querySelectorAll('input').map((input) => input.getAttribute('data-tickets-everyone')), [''])
   } finally {
