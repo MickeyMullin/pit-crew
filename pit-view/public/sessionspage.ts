@@ -29,6 +29,8 @@ const say = (text: string): void => {
 const opened = addressFilter(window.location.search)
 const filter = opened.filter
 let wanted = opened.page
+// set from a changed filter until its answer is drawn: the pager on screen still counts the old filter's pages
+let outdated = false
 let answer: SessionListPage | null = null
 let problem = ''
 let work: WorkList | null = null
@@ -71,6 +73,7 @@ const reload = async (announce = false): Promise<void> => {
   if (!latest() || sessionsRoute(filter, wanted) !== route) return
   if (sessions.ok && Array.isArray(sessions.value?.sessions)) {
     answer = sessions.value
+    outdated = false
     // the server answers the last page for one past it
     wanted = answer.page
     keepAddress()
@@ -88,6 +91,7 @@ const changed = (name: FilterName, value: string, wait: number): void => {
   if (filter[name] === value) return
   filter[name] = value
   wanted = 1
+  outdated = true
   clearTimeout(typing)
   typing = setTimeout(() => void reload(true), wait)
 }
@@ -116,6 +120,7 @@ main.addEventListener('click', (event) => {
   if (target?.closest('[data-sessions-clear]') != null) {
     Object.assign(filter, noFilter())
     wanted = 1
+    outdated = true
     clearTimeout(typing)
     bar.replaceChildren(filterBar(filter))
     bar.querySelector<HTMLElement>('[data-sessions-filter]')?.focus()
@@ -123,7 +128,7 @@ main.addEventListener('click', (event) => {
     return
   }
   const button = target?.closest('[data-sessions-page]') ?? null
-  if (button === null || button.getAttribute('disabled') !== null) return
+  if (button === null || outdated || button.getAttribute('disabled') !== null) return
   wanted = Math.max(1, Number(button.getAttribute('data-sessions-page')))
   clearTimeout(typing)
   void reload(true)

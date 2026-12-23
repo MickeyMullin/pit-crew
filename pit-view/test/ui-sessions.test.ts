@@ -458,6 +458,23 @@ test('a read that answers while a search is typed leaves the search box and its 
   })
 })
 
+test('the pager of an answer to an older filter does nothing, so a changed filter is read from its first page', async () => {
+  await withPage('', threePages, async (page) => {
+    await settle()
+    page.set('q', 'invented')
+    const before = page.asked.length
+    press(page.by('[data-focus-key="sessions-next"]'))
+    await settle()
+    assert.equal(page.asked.length, before)
+    page.runTimers()
+    await settle()
+    assert.deepEqual(page.asked.slice(before), ['?days=14&q=invented&page=1'])
+    press(page.by('[data-focus-key="sessions-next"]'))
+    await settle()
+    assert.equal(page.asked.at(-1), '?days=14&q=invented&page=2')
+  })
+})
+
 test('Next on the way to the last page leaves focus on Previous, a failed read keeps the list, and a number that is none asks nothing', async () => {
   let status = 200
   await withPage('?page=2', (url) => status === 200 ? threePages(url) : respond(status, { error: 'the work store cannot be opened' }), async (page) => {
