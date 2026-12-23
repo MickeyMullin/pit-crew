@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { IntakeError, OlderSheetError, openIntake, payloadShaOf } from '../src/intake.ts'
 import type { Intake } from '../src/intake.ts'
+import { createTriage } from '../src/triage.ts'
 import { openWorkStore } from '../src/workstore.ts'
 import type { WorkStore } from '../src/workstore.ts'
 import { tempDir } from './helpers.ts'
@@ -87,7 +88,7 @@ test('an item with a number updates that line, a known key updates its line, a f
   assert.deepEqual(next.added, [3])
   const [one, two, three] = intake.register({}).lines
   assert.equal(one?.status, 'done')
-  assert.equal(one?.evidence, null, 'a null clears the field')
+  assert.equal(one?.statedEvidence, null, 'a null clears the field')
   assert.equal(one?.text, 'Invented line s/1')
   assert.equal(one?.group, 'Invented track')
   assert.equal(one?.detail, 'Invented acceptance')
@@ -97,10 +98,55 @@ test('an item with a number updates that line, a known key updates its line, a f
   assert.deepEqual([one?.firstBatch, one?.lastBatch], [1, 2])
   // updated by number, the line keeps its own key and source
   assert.equal(two?.key, 's/2')
-  assert.equal(two?.verdict, 'invented verdict')
+  assert.deepEqual([two?.statedVerdict, two?.statedEvidence, two?.verdict, two?.evidence], ['invented verdict', 'invented evidence', null, null], 'a meeting states a verdict; only research finds one')
   assert.equal(three?.weeks, '5')
   assert.equal(three?.status, 'open', 'a new line with no status is open')
   assert.equal(three?.sourceUrl, null, 'a batch with no source link gives a new line none')
+}))
+
+const sheetOf = (items: Record<string, unknown>[]): Batch => ({ schema: 'pit-view/intake@1', source: { kind: 'sow', id: 'invented-sow' }, items })
+const researchOf = (id: string, items: Record<string, unknown>[]): Batch => ({ schema: 'pit-view/intake@1', source: { kind: 'research', id }, items })
+const findingsIn = (intake: Intake): unknown[] => intake.register({}).lines.map((line) => [line.number, line.verdict, line.evidence, line.statedVerdict, line.statedEvidence])
+
+test('a changed sheet imported after a research run leaves the verdict and its evidence as they were, and a research run leaves what the sheet states', () => withIntake((intake, _store, time) => {
+  const send = (batch: Batch): void => {
+    time.now += 60_000
+    intake.importBatch(batch, 'cowork')
+  }
+  send(sheetOf([{ key: 'invented-a', text: 'Invented a', evidence: 'PLN-1 open' }, { key: 'invented-b', text: 'Invented b', evidence: 'PLN-2 open' }]))
+  send(researchOf('run-1', [{ key: 'research/1', number: 1, verdict: 'In progress', evidence: 'Invented PR #1 is open' }]))
+  assert.deepEqual(findingsIn(intake), [[1, 'In progress', 'Invented PR #1 is open', null, 'PLN-1 open'], [2, null, null, null, 'PLN-2 open']])
+  // the sheet's cells change: one gets new text and one is emptied, and a sender that spells every field out sends a null verdict too
+  send(sheetOf([{ key: 'invented-a', text: 'Invented a', verdict: null, evidence: 'PLN-1 done' }, { key: 'invented-b', text: 'Invented b', evidence: null }]))
+  assert.deepEqual(findingsIn(intake), [[1, 'In progress', 'Invented PR #1 is open', null, 'PLN-1 done'], [2, null, null, null, null]])
+  send(sheetOf([{ key: 'invented-a', text: 'Invented a', evidence: null }, { key: 'invented-b', text: 'Invented b', evidence: null }]))
+  assert.deepEqual(findingsIn(intake)[0], [1, 'In progress', 'Invented PR #1 is open', null, null])
+  // a research batch replaces its pair whole, so no verdict is left with evidence it does not rest on; one that gives neither leaves both
+  send(researchOf('run-2', [{ key: 'research/1', number: 1, verdict: 'Done' }]))
+  assert.deepEqual(findingsIn(intake)[0], [1, 'Done', null, null, null])
+  send(researchOf('run-3', [{ key: 'research/1', number: 1, evidence: 'Invented note' }]))
+  assert.deepEqual(findingsIn(intake)[0], [1, null, 'Invented note', null, null])
+  send(researchOf('run-4', [{ key: 'research/1', number: 1 }]))
+  assert.deepEqual(findingsIn(intake)[0], [1, null, 'Invented note', null, null])
+}))
+
+test('merging a renamed copy hands on what its source states field by field, and its research verdict and evidence only together', () => withIntake((intake, store, time) => {
+  const clock = { now: () => time.now }
+  const triage = createTriage({ db: store.db, intake, work: () => null, clock, log: () => {} })
+  intake.importBatch(sheetOf([
+    { key: 'old-1', evidence: 'PLN-1 open' }, { key: 'copy-1', evidence: null },
+    { key: 'old-2', evidence: 'PLN-2 open' }, { key: 'copy-2', evidence: 'PLN-2 done' },
+  ]), 'cowork')
+  // line 4, the second copy, has a verdict with no evidence, which must not take the older line's
+  intake.importBatch(researchOf('run-1', [
+    { key: 'research/1', number: 1, verdict: 'Done', evidence: 'Invented finding 1' },
+    { key: 'research/3', number: 3, verdict: 'Done', evidence: 'Invented finding 3' },
+    { key: 'research/4', number: 4, verdict: 'Not started' },
+  ]), 'cowork')
+  triage.merge(2, { into: 1 }, 'viewer')
+  triage.merge(4, { into: 3 }, 'viewer')
+  const rows = findingsIn(intake)
+  assert.deepEqual([rows[0], rows[2]], [[1, 'Done', 'Invented finding 1', null, 'PLN-1 open'], [3, 'Not started', null, null, 'PLN-2 done']])
 }))
 
 test('an item whose number and key name two different lines is refused, and nothing of the batch is written', () => withIntake((intake, store) => {
@@ -165,7 +211,7 @@ test('text in a batch is stored and answered as given: markup and commands are d
   intake.importBatch(meeting([item('a', { text: hostile, evidence: hostile, group: hostile })]), 'cowork')
   const [line] = intake.register({}).lines
   assert.equal(line?.text, hostile)
-  assert.equal(line?.evidence, hostile)
+  assert.equal(line?.statedEvidence, hostile)
   assert.equal(line?.group, hostile)
 }))
 

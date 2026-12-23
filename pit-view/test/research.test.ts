@@ -126,7 +126,7 @@ test('the research setting: enabled and hours required, runner claude or codex, 
   assert.throws(() => validateConfig({ ...base, research: { enabled: true, hours: { ...hours, from: '13:00' } } }), /research\.hours\.from must be before to/)
 })
 
-const line = (number: number): RegisterLine => ({ number, sourceKind: 'meeting', key: `invented/${number}`, text: `Invented line ${number}`, owner: null, askedBy: null, due: null, status: 'open', verdict: null, evidence: null, sourceUrl: null, group: null, detail: null, weeks: null, tickets: [], prs: [], firstBatch: 1, lastBatch: 1, dismissedAt: null, dismissedWhy: null, dismissedBy: null, mergedInto: null })
+const line = (number: number): RegisterLine => ({ number, sourceKind: 'meeting', key: `invented/${number}`, text: `Invented line ${number}`, owner: null, askedBy: null, due: null, status: 'open', verdict: null, evidence: null, statedVerdict: null, statedEvidence: null, sourceUrl: null, group: null, detail: null, weeks: null, tickets: [], prs: [], firstBatch: 1, lastBatch: 1, dismissedAt: null, dismissedWhy: null, dismissedBy: null, mergedInto: null })
 
 test('a run takes the lines no research has reached first, ranked ones leading, then the ones researched longest ago, so every open line is reached in turn', () => {
   const open = [1, 2, 3, 4, 5, 6].map(line)

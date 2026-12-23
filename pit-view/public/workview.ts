@@ -8,7 +8,7 @@ import type { Tone } from './cells.ts'
 import { h, newTab } from './dom.ts'
 import { formatDayClock } from './format.ts'
 import { safeHref } from './safeurl.ts'
-import { verdictBlock } from './verdictview.ts'
+import { statedBlock, verdictBlock } from './verdictview.ts'
 import { lineAge, lineText, providerLabels, resumeCommand, sessionLine } from './sessionline.ts'
 import type { SessionListing } from '../src/sessionlines.ts'
 
@@ -160,7 +160,7 @@ const linkList = (links: readonly LinkView[], label: (link: LinkView) => string,
   links.length === 0 ? h('p', { class: 'muted' }, empty) : h('ul', { class: 'work-links' }, links.map((link) => h('li', { 'data-link': link.id }, label(link), ' ', h('span', { class: 'muted' }, linkedHow(link)))))
 
 const sourceLabel = (link: LinkView): string => link.kind === 'register' ? `Register line ${link.ref}` : link.kind === 'ticket' ? `Ticket ${link.ref}` : `${link.kind} ${link.ref}`
-// the Sources panel: each linked register line with its source kind, its text, its source link when it has an http or https one (section 16, The Inbox and promotion), and its research verdict and evidence when it has them (section 16, Research on register lines), then the tickets, as their refs
+// the Sources panel: each linked register line with its source kind, its text, its source link when it has an http or https one (section 16, The Inbox and promotion), what its source states, and its research verdict and evidence, each when it has them (section 16, Two writers of a verdict), then the tickets, as their refs
 const sourcesList = (item: WorkItemDetail, links: readonly LinkView[]): HTMLElement => {
   if (links.length === 0) return h('p', { class: 'muted' }, 'No register line or ticket is linked.')
   return h('ul', { class: 'work-links' }, links.map((link) => {
@@ -170,6 +170,7 @@ const sourcesList = (item: WorkItemDetail, links: readonly LinkView[]): HTMLElem
     return h('li', { 'data-link': link.id, 'data-register-line': line.number },
       h('div', {}, `Register line ${line.number}`, h('span', { class: 'muted' }, ` · ${line.sourceKind} · ${link.origin === 'auto' ? 'by its ticket key' : linkedHow(link)}`), href === null ? null : [' · ', h('a', { ...newTab, href }, 'Source')]),
       line.text === null ? null : h('div', { class: 'work-body' }, line.text),
+      statedBlock(line),
       verdictBlock(line))
   }))
 }

@@ -124,6 +124,14 @@ test('a research run over invented lines reads them from the API and posts one b
     const detail = body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${item.id}`))
     assert.deepEqual(detail.registerLines?.map((line) => [line.number, line.verdict, line.evidence]), [[1, ...verdicts[1]!]])
 
+    // the source changes what it states after the run: its words show as its own, and the verdicts keep the evidence they rest on
+    const changed = { ...meeting, source: { ...meeting.source, id: 'invented-standup-1-changed' }, items: [1, 2].map((number) => ({ key: `invented-standup-1/${number}`, verdict: null, evidence: `Invented source words ${number}` })) }
+    assert.equal((await ask(server.port, 'POST', '/api/intake/batches', page(server), JSON.stringify(changed))).status, 201)
+    const inboxAfter = body<InboxAnswer>(await ask(server.port, 'GET', '/api/inbox')).batches.flatMap((batch) => batch.lines).find((line) => line.number === 2)
+    assert.deepEqual([inboxAfter?.verdict, inboxAfter?.evidence, inboxAfter?.statedVerdict, inboxAfter?.statedEvidence], [...verdicts[2]!, null, 'Invented source words 2'])
+    const detailAfter = body<WorkItemDetail>(await ask(server.port, 'GET', `/api/work/${item.id}`))
+    assert.deepEqual(detailAfter.registerLines?.map((line) => [line.number, line.verdict, line.evidence, line.statedVerdict, line.statedEvidence]), [[1, ...verdicts[1]!, null, 'Invented source words 1']])
+
     const view = body<ResearchView>(await ask(server.port, 'GET', '/api/research'))
     assert.deepEqual([view.running, view.runs.map((each) => [each.id, each.status, each.batch])], [null, [[run.id, 'done', ended.batch]]])
   } finally {

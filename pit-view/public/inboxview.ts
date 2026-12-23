@@ -8,7 +8,7 @@ import { h, newTab } from './dom.ts'
 import { call } from './runapi.ts'
 import type { Answer } from './runapi.ts'
 import { safeHref } from './safeurl.ts'
-import { verdictBlock } from './verdictview.ts'
+import { statedBlock, verdictBlock } from './verdictview.ts'
 
 export const inboxRoute = '/api/inbox'
 
@@ -116,6 +116,7 @@ export const inboxLine = (line: InboxLine, answer: Pick<InboxAnswer, 'work'>, it
     h('p', { class: 'inbox-text' }, line.text ?? h('span', { class: 'muted' }, 'No text.')),
     line.why === null ? null : h('p', { class: 'inbox-why muted' }, `Ranked: ${line.why}`),
     line.detail === null ? null : h('p', { class: 'inbox-detail muted' }, line.detail),
+    statedBlock(line),
     verdictBlock(line),
     line.rename === null ? null : h('p', { class: 'inbox-rename', 'data-rename': String(line.rename.number) },
       `Looks like a renamed copy of line #${line.rename.number}: “${line.rename.text ?? ''}”. `,

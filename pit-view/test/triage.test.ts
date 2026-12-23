@@ -6,7 +6,7 @@ import type { RegisterLine } from '../src/intake.ts'
 import { planTicketAttach, promoteBody, promoteTitle, renameCandidate, renameThreshold, similarity, ticketOffer, wordsOf } from '../src/triage.ts'
 
 const lineOf = (number: number, over: Partial<RegisterLine> = {}): RegisterLine => ({
-  number, sourceKind: 'sow', key: `invented-${number}`, text: null, owner: null, askedBy: null, due: null, status: 'open', verdict: null, evidence: null, sourceUrl: null,
+  number, sourceKind: 'sow', key: `invented-${number}`, text: null, owner: null, askedBy: null, due: null, status: 'open', verdict: null, evidence: null, statedVerdict: null, statedEvidence: null, sourceUrl: null,
   group: null, detail: null, weeks: null, tickets: [], prs: [], firstBatch: 1, lastBatch: 1, dismissedAt: null, dismissedWhy: null, dismissedBy: null, mergedInto: null, ...over,
 })
 

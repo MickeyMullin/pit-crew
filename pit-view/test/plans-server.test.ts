@@ -76,7 +76,7 @@ test('a sheet posted by pnpm intake:sheet carries the mapped fields and the keys
       [4, 'invented-sow/invented-route-planner~2', 'Invented route planner', 'B', '6', [], []],
     ])
     assert.equal(lines[0]?.detail, 'Plans load in under a second;\nevery stop has a time window')
-    assert.deepEqual([lines[2]?.status, lines[2]?.evidence], ['No ticket', 'Waiting on the vendor.\n\nNothing filed yet'])
+    assert.deepEqual([lines[2]?.status, lines[2]?.statedEvidence], ['No ticket', 'Waiting on the vendor.\n\nNothing filed yet'])
 
     // the rows with ticket keys attached to the work items carrying them, with no click
     const items = new Map(body<WorkList>(await ask(server.port, 'GET', '/api/work')).items.map((item) => [item.id, item]))

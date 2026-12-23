@@ -5706,7 +5706,7 @@ tr:focus-within .work-add,
   overflow-wrap: anywhere;
 }
 
-/* a register line's research verdict and its evidence (section 16 of DESIGN.md, Research on register lines), on the Inbox and a work item's Sources */
+/* what a register line's source states, and its research verdict and evidence (section 16 of DESIGN.md, Two writers of a verdict), on the Inbox and a work item's Sources */
 .verdict {
   margin: 6px 0;
 }

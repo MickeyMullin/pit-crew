@@ -260,8 +260,8 @@ export type WorkItemView = {
   priority?: number | null
 }
 // a register line linked to the item, as the work item page's Sources shows it (section 16 of DESIGN.md, The Inbox and promotion)
-// verdict and evidence are the research run's (section 16 of DESIGN.md, Research on register lines), or whatever a batch last set them to; null when none has
-export type RegisterSource = { number: number, sourceKind: string, text: string | null, sourceUrl: string | null, status: string | null, verdict: string | null, evidence: string | null }
+// verdict and evidence are what research found, statedVerdict and statedEvidence what the line's source says (section 16 of DESIGN.md, Two writers of a verdict); null when neither has said
+export type RegisterSource = { number: number, sourceKind: string, text: string | null, sourceUrl: string | null, status: string | null, verdict: string | null, evidence: string | null, statedVerdict: string | null, statedEvidence: string | null }
 // registerLines: the linked register lines that are still in the register, set on GET /api/work/{id} only
 export type WorkItemDetail = WorkItemView & { removedLinks: LinkView[], registerLines?: RegisterSource[] }
 
@@ -705,14 +705,16 @@ export const createWork = (deps: WorkDeps): Work => {
     if (row === null) return null
     const view = viewOf(row, linksOf(id), prFacts())
     const numbers = view.links.filter((link) => link.kind === 'register').map((link) => Number(link.ref)).filter((number) => Number.isSafeInteger(number))
-    const registerLines = numbers.length === 0 ? [] : db.prepare(`SELECT number, source_kind, text, source_url, status, verdict, evidence FROM register WHERE number IN (${numbers.map(() => '?').join(', ')}) ORDER BY number`).all(...numbers).map((line) => ({
+    const registerLines = numbers.length === 0 ? [] : db.prepare(`SELECT number, source_kind, text, source_url, status, research_verdict, research_evidence, stated_verdict, stated_evidence FROM register WHERE number IN (${numbers.map(() => '?').join(', ')}) ORDER BY number`).all(...numbers).map((line) => ({
       number: Number(line.number),
       sourceKind: String(line.source_kind),
       text: line.text === null ? null : String(line.text),
       sourceUrl: line.source_url === null ? null : String(line.source_url),
       status: line.status === null ? null : String(line.status),
-      verdict: line.verdict === null ? null : String(line.verdict),
-      evidence: line.evidence === null ? null : String(line.evidence),
+      verdict: line.research_verdict === null ? null : String(line.research_verdict),
+      evidence: line.research_evidence === null ? null : String(line.research_evidence),
+      statedVerdict: line.stated_verdict === null ? null : String(line.stated_verdict),
+      statedEvidence: line.stated_evidence === null ? null : String(line.stated_evidence),
     }))
     return { ...view, registerLines }
   }

@@ -344,14 +344,16 @@ export const createTriage = ({ db, intake, work, clock, log }: TriageDeps): Tria
       const onItem = onItems.get(number)?.[0]
       if (onItem !== undefined) throw new IntakeError(`register line ${number} is on work item #${onItem}; only a line waiting in the Inbox merges as a renamed copy`, 409)
       if (older.mergedInto !== null) throw new IntakeError(`register line ${into} was merged into line ${older.mergedInto}; merge into that line instead`, 409)
-      // the older line takes the copy's key, so the next batch that sends it updates the older line, and the copy's fields where it has them. Its own former key, and every key handed to the copy before, still name it, so a sheet that goes back to the old name, or a source that keeps sending it, updates the older line rather than making a second one
+      // the older line takes the copy's key, so the next batch that sends it updates the older line, and the copy's fields where it has them, its research verdict and evidence as one, so neither stands with the other line's. Its own former key, and every key handed to the copy before, still name it, so a sheet that goes back to the old name, or a source that keeps sending it, updates the older line rather than making a second one
       db.prepare('UPDATE register SET ext_key = ? WHERE number = ?').run(`merged:${number}:${copy.key}`, number)
       db.prepare('DELETE FROM register_keys WHERE source_kind = ? AND ext_key = ?').run(older.sourceKind, copy.key)
       db.prepare('UPDATE register_keys SET number = ? WHERE number = ?').run(into, number)
       db.prepare('INSERT OR REPLACE INTO register_keys (source_kind, ext_key, number, created_at) VALUES (?, ?, ?, ?)').run(older.sourceKind, older.key, into, iso())
       db.prepare(`UPDATE register SET ext_key = ?,
         text = COALESCE(c.text, register.text), owner = COALESCE(c.owner, register.owner), asked_by = COALESCE(c.asked_by, register.asked_by), due = COALESCE(c.due, register.due),
-        status = COALESCE(c.status, register.status), verdict = COALESCE(c.verdict, register.verdict), evidence = COALESCE(c.evidence, register.evidence), source_url = COALESCE(c.source_url, register.source_url),
+        status = COALESCE(c.status, register.status), stated_verdict = COALESCE(c.stated_verdict, register.stated_verdict), stated_evidence = COALESCE(c.stated_evidence, register.stated_evidence), source_url = COALESCE(c.source_url, register.source_url),
+        research_verdict = CASE WHEN COALESCE(c.research_verdict, c.research_evidence) IS NULL THEN register.research_verdict ELSE c.research_verdict END,
+        research_evidence = CASE WHEN COALESCE(c.research_verdict, c.research_evidence) IS NULL THEN register.research_evidence ELSE c.research_evidence END,
         group_name = COALESCE(c.group_name, register.group_name), detail = COALESCE(c.detail, register.detail), weeks = COALESCE(c.weeks, register.weeks),
         tickets = COALESCE(c.tickets, register.tickets), prs = COALESCE(c.prs, register.prs), last_batch = MAX(COALESCE(c.last_batch, 0), COALESCE(register.last_batch, 0))
         FROM (SELECT * FROM register WHERE number = ?) AS c WHERE register.number = ?`).run(copy.key, number, into)

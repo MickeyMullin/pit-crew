@@ -1,5 +1,5 @@
 // public/verdictview.ts
-// a register line's research verdict and its evidence (section 16 of DESIGN.md, Research on register lines), as the Inbox's lines and a work item's Sources show it; and the Inbox's Research panel, made from GET /api/research, with Run research now. Pure but for the elements and the one request: every string a run or a batch wrote is set as text, never as HTML
+// a register line's evidence as the Inbox's lines and a work item's Sources show it: what its source states and, apart, its research verdict with the evidence it rests on (section 16 of DESIGN.md, Two writers of a verdict and Research on register lines); and the Inbox's Research panel, made from GET /api/research, with Run research now. Pure but for the elements and the one request: every string a run or a batch wrote is set as text, never as HTML
 import type { ResearchRun, ResearchView } from '../src/research.ts'
 import { tokenHeader } from './agent.ts'
 import { h } from './dom.ts'
@@ -9,16 +9,26 @@ import type { Answer } from './runapi.ts'
 
 export const researchRoute = '/api/research'
 
-// the verdicts research-items gives, each with the tone its chip is drawn in; any other text a batch set is drawn gray
+// the verdicts research-items gives, each with the tone its chip is drawn in; any other text is drawn gray
 const tones: Readonly<Record<string, string>> = { 'Done': 'green', 'In progress': 'blue', 'Not started': 'gray', 'Can\'t verify': 'amber', 'Not code': 'purple' }
 export const verdictTone = (verdict: string): string => tones[verdict] ?? 'gray'
 
-// the verdict as a chip and the evidence under it, or nothing for a line no research has reached
+// what the source says of the line, headed as the Plans tab heads it, or nothing when it says nothing. Its verdict is its own words, never drawn as a research verdict's chip
+export const statedBlock = (line: { sourceKind: string, statedVerdict: string | null, statedEvidence: string | null }): HTMLElement | null => {
+  if (line.statedVerdict === null && line.statedEvidence === null) return null
+  return h('div', { class: 'verdict', 'data-stated': '' },
+    h('div', { class: 'verdict-head' },
+      h('span', { class: 'muted' }, line.sourceKind === 'sow' ? 'Stated in the sheet' : 'Stated in the source'),
+      line.statedVerdict === null ? null : h('span', { 'data-stated-verdict': '' }, line.statedVerdict)),
+    line.statedEvidence === null ? null : h('p', { class: 'verdict-evidence', 'data-stated-evidence': '' }, line.statedEvidence))
+}
+
+// what research found: the verdict as a chip and the evidence it rests on under it, or nothing for a line no research has reached
 export const verdictBlock = (line: { verdict: string | null, evidence: string | null }): HTMLElement | null => {
   if (line.verdict === null && line.evidence === null) return null
   return h('div', { class: 'verdict', 'data-verdict': line.verdict ?? '' },
     h('div', { class: 'verdict-head' },
-      h('span', { class: 'muted' }, 'Research'),
+      h('span', { class: 'muted' }, 'Found by research'),
       line.verdict === null ? null : h('span', { class: `chip chip-small tone-${verdictTone(line.verdict)}`, 'data-verdict-chip': '' }, line.verdict)),
     line.evidence === null ? null : h('p', { class: 'verdict-evidence', 'data-evidence': '' }, line.evidence))
 }

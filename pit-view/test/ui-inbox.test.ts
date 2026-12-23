@@ -11,7 +11,7 @@ import { installFakeBrowser } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
 
 const lineOf = (number: number, over: Partial<InboxLine> = {}): InboxLine => ({
-  number, sourceKind: 'meeting', key: `invented/${number}`, text: `Invented line ${number}`, owner: null, askedBy: null, due: null, status: 'open', verdict: null, evidence: null, sourceUrl: null,
+  number, sourceKind: 'meeting', key: `invented/${number}`, text: `Invented line ${number}`, owner: null, askedBy: null, due: null, status: 'open', verdict: null, evidence: null, statedVerdict: null, statedEvidence: null, sourceUrl: null,
   group: null, detail: null, weeks: null, tickets: [], prs: [], firstBatch: 1, lastBatch: 1, dismissedAt: null, dismissedWhy: null, dismissedBy: null, mergedInto: null,
   rank: null, why: null, offer: { title: `Invented line ${number}`, ticketKey: null }, rename: null, ...over,
 })
@@ -163,7 +163,7 @@ test('the buttons send the routes\' requests with the page\'s token: Promote, At
   }
 })
 
-test('a work item\'s Sources show each linked register line with its source, its text, its source link, and its research verdict and evidence, and a line the register no longer has as its ref', () => {
+test('a work item\'s Sources show each linked register line with its source, its text, its source link, what its source states apart from its research verdict and evidence, and a line the register no longer has as its ref', () => {
   const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
   try {
     const item: WorkItemDetail = {
@@ -176,8 +176,8 @@ test('a work item\'s Sources show each linked register line with its source, its
       ],
       removedLinks: [],
       registerLines: [
-        { number: 4, sourceKind: 'meeting', text: 'Explain the <b>invented</b> totals', sourceUrl: 'https://notes.example.test/b#4', status: 'open', verdict: 'In progress', evidence: 'Invented PR #12 is open; <i>not merged</i>' },
-        { number: 5, sourceKind: 'sow', text: 'Invented scorecards', sourceUrl: 'javascript:alert(1)', status: 'open', verdict: null, evidence: null },
+        { number: 4, sourceKind: 'meeting', text: 'Explain the <b>invented</b> totals', sourceUrl: 'https://notes.example.test/b#4', status: 'open', verdict: 'In progress', evidence: 'Invented PR #12 is open; <i>not merged</i>', statedVerdict: 'said done', statedEvidence: 'Pat said <i>so</i>' },
+        { number: 5, sourceKind: 'sow', text: 'Invented scorecards', sourceUrl: 'javascript:alert(1)', status: 'open', verdict: null, evidence: null, statedVerdict: null, statedEvidence: 'PLN-5 done' },
       ],
     }
     const root = browser.document.createElement('main')
@@ -192,10 +192,19 @@ test('a work item\'s Sources show each linked register line with its source, its
     assert.match(four.querySelector('[data-verdict-chip]')!.getAttribute('class') ?? '', /tone-blue/)
     assert.equal(four.querySelector('[data-evidence]')!.textContent, 'Invented PR #12 is open; <i>not merged</i>')
     assert.equal(four.querySelector('[data-evidence]')!.querySelectorAll('i').length, 0)
+    // what the source states is under its own heading, its verdict as words and not as a chip
+    const said = four.querySelector('[data-stated]')!
+    assert.match(said.textContent, /^Stated in the source/)
+    assert.equal(said.querySelector('[data-stated-verdict]')!.textContent, 'said done')
+    assert.equal(said.querySelector('[data-stated-evidence]')!.textContent, 'Pat said <i>so</i>')
+    assert.equal(said.querySelectorAll('i').length, 0)
+    assert.equal(said.querySelectorAll('.chip').length, 0)
+    assert.match(four.querySelector('[data-verdict]')!.textContent, /^Found by research/)
     const five = sources.querySelector('[data-register-line="5"]')!
     assert.match(five.textContent, /Register line 5 · sow · by its ticket key/)
     assert.equal(five.querySelectorAll('a').length, 0)
     assert.equal(five.querySelector('[data-verdict]'), null)
+    assert.equal(five.querySelector('[data-stated]')!.textContent, 'Stated in the sheetPLN-5 done')
     assert.match(sources.textContent, /Register line 6 by hand/)
     assert.match(sources.textContent, /Ticket INV-4/)
   } finally {

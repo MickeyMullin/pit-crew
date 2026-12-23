@@ -26,6 +26,61 @@ const inboxShape = (db: DatabaseSync): void => {
   db.exec('CREATE TABLE IF NOT EXISTS jira_reader (id INTEGER PRIMARY KEY, site TEXT NOT NULL, account_id TEXT, display_name TEXT, email TEXT, read_at TEXT NOT NULL, complete INTEGER NOT NULL, count INTEGER NOT NULL)')
 }
 
+type Finding = { verdict: string | null, evidence: string | null }
+
+// the register's two pairs of verdict and evidence, what its source states and what research found, filled in from the stored batches: each is replayed in order onto the lines it named, a research batch onto the research pair, which it replaces whole, and any other onto the stated pair, field by field. A merge is replayed at the time it was made, since the older line took what the copy then held. A line no readable batch named has only what the register holds, which goes to the pair its last batch writes
+const splitEvidence = (db: DatabaseSync): void => {
+  for (const column of ['stated_verdict', 'stated_evidence', 'research_verdict', 'research_evidence']) db.exec(`ALTER TABLE register ADD COLUMN ${column} TEXT`)
+  const empty = (): Finding => ({ verdict: null, evidence: null })
+  const textOf = (value: unknown): string | null => typeof value === 'string' ? value : null
+  const rows = db.prepare('SELECT number, verdict, evidence, last_batch, dismissed_at, merged_into FROM register ORDER BY number').all()
+  const lines = new Map(rows.map((row) => [Number(row.number), { stated: empty(), research: empty(), named: false }]))
+  const merges = rows.filter((row) => row.merged_into !== null).map((row) => ({ copy: Number(row.number), into: Number(row.merged_into), at: String(row.dismissed_at ?? '') })).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
+  const mergeUntil = (at: string | null): void => {
+    while (merges.length > 0 && (at === null || merges[0]!.at < at)) {
+      const { copy, into } = merges.shift()!
+      const from = lines.get(copy)
+      const to = lines.get(into)
+      if (from === undefined || to === undefined) continue
+      to.stated = { verdict: from.stated.verdict ?? to.stated.verdict, evidence: from.stated.evidence ?? to.stated.evidence }
+      if (from.research.verdict !== null || from.research.evidence !== null) to.research = { ...from.research }
+      to.named ||= from.named
+    }
+  }
+  const kinds = new Map<number, string>()
+  for (const batch of db.prepare('SELECT id, source_kind, received_at, payload, result FROM intake_batches ORDER BY id').iterate()) {
+    kinds.set(Number(batch.id), String(batch.source_kind))
+    if (batch.received_at !== null) mergeUntil(String(batch.received_at))
+    let items: unknown
+    let numbers: Record<string, unknown>
+    try {
+      items = (JSON.parse(String(batch.payload)) as { items?: unknown } | null)?.items
+      numbers = (JSON.parse(String(batch.result ?? '{}')) as { numbers?: Record<string, unknown> } | null)?.numbers ?? {}
+    } catch {
+      continue
+    }
+    if (!Array.isArray(items)) continue
+    for (const item of items as (Record<string, unknown> | null)[]) {
+      if (typeof item !== 'object' || item === null) continue
+      const key = String(item.key)
+      const line = lines.get(Number(Object.hasOwn(numbers, key) ? numbers[key] : item.number))
+      if (line === undefined) continue
+      line.named = true
+      if (batch.source_kind !== 'research') {
+        if ('verdict' in item) line.stated.verdict = textOf(item.verdict)
+        if ('evidence' in item) line.stated.evidence = textOf(item.evidence)
+      } else if ('verdict' in item || 'evidence' in item) line.research = { verdict: textOf(item.verdict), evidence: textOf(item.evidence) }
+    }
+  }
+  mergeUntil(null)
+  const fill = db.prepare('UPDATE register SET stated_verdict = ?, stated_evidence = ?, research_verdict = ?, research_evidence = ? WHERE number = ?')
+  for (const row of rows) {
+    const line = lines.get(Number(row.number))!
+    if (!line.named) line[kinds.get(Number(row.last_batch)) === 'research' ? 'research' : 'stated'] = { verdict: textOf(row.verdict), evidence: textOf(row.evidence) }
+    fill.run(line.stated.verdict, line.stated.evidence, line.research.verdict, line.research.evidence, Number(row.number))
+  }
+}
+
 // add one entry per version, in order; never edit or remove one that has shipped
 export const migrationList: readonly Migration[] = [
   // version 2: intake (section 16 of DESIGN.md): a line's optional group, acceptance text, weeks, ticket keys and PR numbers, and why and by whom it was dismissed; a batch's stored answer, so a repeat answers the same numbers; and the ranking read by batch
@@ -141,6 +196,8 @@ export const migrationList: readonly Migration[] = [
       'CREATE INDEX queue_log_time ON queue_log (repo, last_at)',
     ].join('; '),
   },
+  // version 17 (section 16 of DESIGN.md, Two writers of a verdict): what a line's source states and what research found, apart, so neither writer replaces the other's. The verdict and evidence columns of version 1, which both wrote, are kept as they were and no longer read or written
+  { from: 16, to: 17, run: (db) => splitEvidence(db) },
 ]
 
 export const schemaVersion = 1 + migrationList.length

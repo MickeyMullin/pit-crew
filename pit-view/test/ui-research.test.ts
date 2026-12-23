@@ -10,7 +10,7 @@ import { installFakeBrowser } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
 
 const lineOf = (number: number, over: Partial<InboxLine> = {}): InboxLine => ({
-  number, sourceKind: 'meeting', key: `invented/${number}`, text: `Invented line ${number}`, owner: null, askedBy: null, due: null, status: 'open', verdict: null, evidence: null, sourceUrl: null,
+  number, sourceKind: 'meeting', key: `invented/${number}`, text: `Invented line ${number}`, owner: null, askedBy: null, due: null, status: 'open', verdict: null, evidence: null, statedVerdict: null, statedEvidence: null, sourceUrl: null,
   group: null, detail: null, weeks: null, tickets: [], prs: [], firstBatch: 1, lastBatch: 1, dismissedAt: null, dismissedWhy: null, dismissedBy: null, mergedInto: null,
   rank: null, why: null, offer: { title: `Invented line ${number}`, ticketKey: null }, rename: null, ...over,
 })
@@ -23,8 +23,10 @@ const answer: InboxAnswer = {
     lineOf(7, { verdict: 'Done', evidence: 'Merged in invented PR #31 (<b>abc1234</b>), src/invented.ts:12' }),
     lineOf(8, { verdict: 'Can\'t verify', evidence: 'Needs the invented QA database, which this run does not read' }),
     lineOf(9),
+    lineOf(10, { sourceKind: 'sow', verdict: 'Not started', evidence: 'Invented finding', statedEvidence: 'PLN-10 <b>done</b>' }),
+    lineOf(11, { sourceKind: 'sow', statedEvidence: 'PLN-11 open' }),
   ] }],
-  counts: { waiting: 3, linked: 0, dismissed: 0 },
+  counts: { waiting: 5, linked: 0, dismissed: 0 },
 }
 
 const runOf = (over: Partial<ResearchRun> = {}): ResearchRun => ({
@@ -43,7 +45,7 @@ const viewOf = (over: Partial<ResearchView> = {}): ResearchView => ({
 
 const now = Date.parse('2026-12-21T16:00:00.000Z')
 
-test('an Inbox line shows its research verdict as a chip and its evidence as text, and a line no research has reached shows neither', () => {
+test('an Inbox line shows its research verdict as a chip and its evidence as text, a line no research has reached shows neither, and what the source states is headed as its own', () => {
   const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
   try {
     const root = browser.document.createElement('main')
@@ -57,7 +59,15 @@ test('an Inbox line shows its research verdict as a chip and its evidence as tex
     assert.equal(unknown.querySelector('[data-verdict-chip]')!.textContent, 'Can\'t verify')
     assert.match(unknown.querySelector('[data-verdict-chip]')!.getAttribute('class') ?? '', /tone-amber/)
     assert.equal(root.querySelector('article[data-line="9"]')!.querySelector('[data-verdict]'), null)
-    // a verdict outside research-items' list, which another batch may have set, is drawn gray
+    assert.equal(root.querySelector('article[data-line="9"]')!.querySelector('[data-stated]'), null)
+    // the sheet's evidence and research's stand apart, each under its own heading, and the sheet's alone brings no verdict
+    const both = root.querySelector('article[data-line="10"]')!
+    assert.equal(both.querySelector('[data-stated]')!.textContent, 'Stated in the sheetPLN-10 <b>done</b>')
+    assert.equal(both.querySelector('[data-verdict]')!.textContent, 'Found by researchNot startedInvented finding')
+    const stated = root.querySelector('article[data-line="11"]')!
+    assert.equal(stated.querySelector('[data-stated-evidence]')!.textContent, 'PLN-11 open')
+    assert.equal(stated.querySelector('[data-verdict]'), null)
+    // a verdict outside research-items' list, which a research batch sent by hand may give, is drawn gray
     assert.equal(verdictTone('Invented other'), 'gray')
   } finally {
     browser.restore()

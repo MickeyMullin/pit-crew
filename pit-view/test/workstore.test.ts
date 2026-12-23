@@ -71,7 +71,7 @@ const withDir = async (run: (dir: string) => void | Promise<void>): Promise<void
 
 // the columns each version's migration added, after version 1's
 const addedColumns: Record<string, string[]> = {
-  register: ['group_name', 'detail', 'weeks', 'tickets', 'prs', 'dismissed_why', 'dismissed_by', 'merged_into'],
+  register: ['group_name', 'detail', 'weeks', 'tickets', 'prs', 'dismissed_why', 'dismissed_by', 'merged_into', 'stated_verdict', 'stated_evidence', 'research_verdict', 'research_evidence'],
   intake_batches: ['result'],
   sessions: ['pr_links', 'pr_via', 'title_source'],
   work_items: ['project', 'dispatch_url', 'execution_policy', 'priority'],
@@ -125,9 +125,9 @@ const addColumn: Migration = { from: 1, to: 2, sql: 'ALTER TABLE register ADD CO
 
 test('a new store is at the current version with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
   const store = openWorkStore({ stateDir: dir })
-  assert.equal(schemaVersion, 16)
+  assert.equal(schemaVersion, 17)
   assert.equal(store.path, join(dir, 'work.sqlite'))
-  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 16)
+  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 17)
   const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
   assert.deepEqual(names, Object.keys(currentColumns).sort())
   for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
@@ -141,12 +141,12 @@ test('a new store is at the current version with exactly the planned tables and 
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
 }))
 
-test('the intake, decision log, usage, session, work-item, handoff, Inbox, research, delivery, router, build, sheet, and queue migrations take a version 1 store to version 16: every row kept, the new columns empty, and a backup before each step', () => withDir((dir) => {
+test('the intake, decision log, usage, session, work-item, handoff, Inbox, research, delivery, router, build, sheet, queue, and evidence migrations take a version 1 store to version 17: every row kept, the new columns empty but for the evidence already there, and a backup before each step', () => withDir((dir) => {
   seed(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 16)
+  assert.equal(userVersion(path), 17)
   assert.deepEqual(dump(path), before)
   assert.equal(userVersion(`${path}.pre-v1.bak`), 1)
   assert.equal(userVersion(`${path}.pre-v2.bak`), 2)
@@ -163,14 +163,17 @@ test('the intake, decision log, usage, session, work-item, handoff, Inbox, resea
   assert.equal(userVersion(`${path}.pre-v13.bak`), 13)
   assert.equal(userVersion(`${path}.pre-v14.bak`), 14)
   assert.equal(userVersion(`${path}.pre-v15.bak`), 15)
+  assert.equal(userVersion(`${path}.pre-v16.bak`), 16)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM decisions').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM session_files').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM pr_states').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM jira_reader').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM register_keys').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM research_runs').get()?.n)), 0)
+  // line 42's verdict and evidence, last written by a sheet's batch whose payload names no line, are what its source states
+  assert.deepEqual(raw(path, (db) => db.prepare('SELECT number, stated_verdict, stated_evidence, research_verdict, research_evidence FROM register ORDER BY number').all().map((row) => Object.values(row))), [[41, null, null, null, null], [42, 'yes', 'invented', null, null]])
   for (const [table, columns] of Object.entries(addedColumns)) {
-    for (const row of raw(path, (db) => db.prepare(`SELECT ${columns.join(', ')} FROM ${table}`).all())) assert.ok(Object.values(row).every((value) => value === null), table)
+    for (const row of raw(path, (db) => db.prepare(`SELECT ${columns.filter((column) => !/^(stated|research)_/.test(column)).join(', ')} FROM ${table}`).all())) assert.ok(Object.values(row).every((value) => value === null), table)
   }
   assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(usage_readings)').all().map((column) => String(column.name))), laterColumns.usage_readings)
   assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(session_files)').all().map((column) => String(column.name))), laterColumns.session_files)
@@ -188,9 +191,9 @@ test('a version 10 store, the one before deliveries, gains the later tables a st
   assert.equal(userVersion(path), 10)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 16)
+  assert.equal(userVersion(path), 17)
   assert.deepEqual(dump(path), before)
-  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v10.bak', 'work.sqlite.pre-v11.bak', 'work.sqlite.pre-v12.bak', 'work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak'])
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v10.bak', 'work.sqlite.pre-v11.bak', 'work.sqlite.pre-v12.bak', 'work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak'])
 }))
 
 test('a version 11 store, the one before the fix router, gains its columns and tables, and then the deliveries columns, with its attention rows kept and a backup of each version', () => withDir((dir) => {
@@ -201,10 +204,10 @@ test('a version 11 store, the one before the fix router, gains its columns and t
   assert.equal(userVersion(path), 11)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 16)
+  assert.equal(userVersion(path), 17)
   assert.deepEqual(dump(path), before)
   for (const table of ['attention', 'router_prs', 'router_log']) assert.deepEqual(raw(path, (db) => db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name))), currentColumns[table], table)
-  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v11.bak', 'work.sqlite.pre-v12.bak', 'work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak'])
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v11.bak', 'work.sqlite.pre-v12.bak', 'work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak'])
 }))
 
 test('a version 13 store, the one before builds, gains the builds table and then the sheets\' read times, with its rows kept and a backup before each', () => withDir((dir) => {
@@ -215,10 +218,56 @@ test('a version 13 store, the one before builds, gains the builds table and then
   assert.equal(userVersion(path), 13)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 16)
+  assert.equal(userVersion(path), 17)
   assert.deepEqual(dump(path), before)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM builds').get()?.n)), 0)
-  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak'])
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak'])
+}))
+
+test('a version 16 store\'s verdicts and evidence are split from its stored batches into what each line\'s source stated and what research found, whichever was written last, with merges replayed when they were made', () => withDir((dir) => {
+  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 15) }).close()
+  const path = workStoreFile(dir)
+  raw(path, (db) => {
+    const insert = db.prepare('INSERT INTO intake_batches (id, source_kind, source_id, received_at, payload_sha, payload, result) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    const addBatch = (id: number, kind: string, hour: string, items: Record<string, unknown>[], numbers: Record<string, number>): void => {
+      insert.run(id, kind, `invented-${kind}`, `2026-12-20T${hour}:00.000Z`, `sha-${id}`, JSON.stringify({ items }), JSON.stringify({ numbers }))
+    }
+    addBatch(1, 'sow', '10:00', [{ key: 'a', evidence: 'sheet a' }, { key: 'b', evidence: 'sheet b' }, { key: 'c', evidence: 'sheet c' }, { key: 'd', evidence: 'sheet d' }, { key: 'd2', evidence: 'copy d' }], { a: 1, b: 2, c: 3, d: 5, d2: 6 })
+    addBatch(2, 'research', '11:00', [1, 2, 3].map((number) => ({ key: `research/${number}`, number, verdict: 'Done', evidence: `found ${number}` })), { 'research/1': 1, 'research/2': 2, 'research/3': 3 })
+    // the changed sheet: a's cell has new text, b's column is left out, c was renamed c2 with an empty cell, and d is sent again
+    addBatch(3, 'sow', '12:00', [{ key: 'a', evidence: 'sheet a, changed' }, { key: 'b' }, { key: 'c2', evidence: null }, { key: 'd', evidence: 'sheet d, changed' }], { a: 1, b: 2, c2: 4, d: 5 })
+    // a meeting that names a line of the sheet by its number
+    addBatch(4, 'meeting', '13:00', [{ key: 'by-number', number: 7, verdict: 'said so', evidence: 'the meeting' }], { 'by-number': 7 })
+    addBatch(5, 'research', '14:00', [], {})
+    db.exec('UPDATE intake_batches SET payload = \'not JSON\' WHERE id = 5')
+    const line = db.prepare('INSERT INTO register (number, source_kind, ext_key, verdict, evidence, first_batch, last_batch, dismissed_at, merged_into) VALUES (?, \'sow\', ?, ?, ?, 1, ?, ?, ?)')
+    const mergedAt = '2026-12-20T12:30:00.000Z'
+    // the fault: research's verdict beside the sheet's evidence
+    line.run(1, 'a', 'Done', 'sheet a, changed', 3, null, null)
+    line.run(2, 'b', 'Done', 'found 2', 3, null, null)
+    line.run(3, 'c2', 'Done', 'found 3', 3, null, null)
+    line.run(4, 'merged:4:c2', null, null, 3, mergedAt, 3)
+    // the merge took the copy's text though the older line's was newer
+    line.run(5, 'd2', null, 'copy d', 3, null, null)
+    line.run(6, 'merged:6:d2', null, 'copy d', 1, mergedAt, 5)
+    line.run(7, 'e', 'said so', 'the meeting', 4, null, null)
+    // named only by a batch that cannot be read
+    line.run(8, 'f', 'Not started', 'found 8', 5, null, null)
+  })
+  const before = dump(path)
+  openWorkStore({ stateDir: dir }).close()
+  assert.equal(userVersion(path), 17)
+  assert.deepEqual(dump(path), before)
+  assert.deepEqual(raw(path, (db) => db.prepare('SELECT number, stated_verdict, stated_evidence, research_verdict, research_evidence FROM register ORDER BY number').all().map((row) => Object.values(row))), [
+    [1, null, 'sheet a, changed', 'Done', 'found 1'],
+    [2, null, 'sheet b', 'Done', 'found 2'],
+    [3, null, 'sheet c', 'Done', 'found 3'],
+    [4, null, null, null, null],
+    [5, null, 'copy d', null, null],
+    [6, null, 'copy d', null, null],
+    [7, 'said so', 'the meeting', null, null],
+    [8, null, null, 'Not started', 'found 8'],
+  ])
 }))
 
 test('the planned unique constraints refuse a second row', () => withDir((dir) => {
@@ -498,8 +547,8 @@ for (const [name, sql] of Object.entries(version8Shapes)) {
     for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
     assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'register_keys_number\'').get())
     const after = JSON.parse(JSON.stringify(['register', 'jira_reader', 'register_keys'].map((table) => store.db.prepare(`SELECT * FROM ${table}`).all()))) as Record<string, unknown>[][]
-    // rows that were there read the same, with merged_into empty where the column is new
-    const expected = (JSON.parse(before) as Record<string, unknown>[][]).map((rows, index) => index === 0 ? rows.map((row) => ({ ...row, merged_into: row.merged_into ?? null })) : rows)
+    // rows that were there read the same, with merged_into empty where the column is new, and the verdict and evidence they had, which no batch's payload explains, as what their source states
+    const expected = (JSON.parse(before) as Record<string, unknown>[][]).map((rows, index) => index === 0 ? rows.map((row) => ({ ...row, merged_into: row.merged_into ?? null, stated_verdict: row.verdict, stated_evidence: row.evidence, research_verdict: null, research_evidence: null })) : rows)
     assert.deepEqual(after, expected)
     openIntake({ db: store.db, clock })
     store.close()

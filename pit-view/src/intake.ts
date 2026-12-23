@@ -71,8 +71,12 @@ export type RegisterLine = {
   askedBy: string | null
   due: string | null
   status: string | null
+  // what the newest research batch that named the line found: a verdict and the evidence it rests on, written together and by research alone
   verdict: string | null
   evidence: string | null
+  // the verdict and evidence the line's source states, such as the sheet's Evidence cell, which no research batch touches
+  statedVerdict: string | null
+  statedEvidence: string | null
   sourceUrl: string | null
   group: string | null
   detail: string | null
@@ -251,14 +255,15 @@ const shaOfStored = (stored: string): string => stored.split('@')[0] as string
 
 export const payloadShaOf = (body: unknown): string => createHash('sha256').update(canonical(body)).digest('hex')
 
-const columnOf: Record<typeof textFields[number] | 'sourceUrl' | 'weeks', string> = {
+// the fields written the same way whatever sent them; a verdict and its evidence go by who did (findingsOf, below)
+const plainFields = ['text', 'owner', 'askedBy', 'due', 'status', 'group', 'detail', 'sourceUrl', 'weeks'] as const
+
+const columnOf: Record<typeof plainFields[number], string> = {
   text: 'text',
   owner: 'owner',
   askedBy: 'asked_by',
   due: 'due',
   status: 'status',
-  verdict: 'verdict',
-  evidence: 'evidence',
   sourceUrl: 'source_url',
   group: 'group_name',
   detail: 'detail',
@@ -287,8 +292,10 @@ export const lineOf = (row: Fields): RegisterLine => ({
   askedBy: text(row.asked_by),
   due: text(row.due),
   status: text(row.status),
-  verdict: text(row.verdict),
-  evidence: text(row.evidence),
+  verdict: text(row.research_verdict),
+  evidence: text(row.research_evidence),
+  statedVerdict: text(row.stated_verdict),
+  statedEvidence: text(row.stated_evidence),
   sourceUrl: text(row.source_url),
   group: text(row.group_name),
   detail: text(row.detail),
@@ -315,10 +322,19 @@ export const transaction = <T>(db: DatabaseSync, work: () => T): T => {
   }
 }
 
-// the item's fields that were given, as columns and values
-const assignments = (item: IntakeItem): [string, SQLInputValue][] => {
+// an item's verdict and evidence, as the columns its batch's kind writes (section 16 of DESIGN.md, Two writers of a verdict). A research batch replaces its pair whole, so a verdict never stands with evidence it does not rest on; any other source writes what it states, each field it gives
+const findingsOf = (kind: SourceKind, { verdict, evidence }: IntakeItem): [string, SQLInputValue][] => {
+  if (kind === 'research') return verdict === undefined && evidence === undefined ? [] : [['research_verdict', verdict ?? null], ['research_evidence', evidence ?? null]]
   const pairs: [string, SQLInputValue][] = []
-  for (const field of [...textFields, 'sourceUrl', 'weeks'] as const) {
+  if (verdict !== undefined) pairs.push(['stated_verdict', verdict])
+  if (evidence !== undefined) pairs.push(['stated_evidence', evidence])
+  return pairs
+}
+
+// the item's fields that were given, as columns and values
+const assignments = (kind: SourceKind, item: IntakeItem): [string, SQLInputValue][] => {
+  const pairs = findingsOf(kind, item)
+  for (const field of plainFields) {
     const value = item[field]
     if (value !== undefined) pairs.push([columnOf[field], value])
   }
@@ -347,15 +363,15 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
 
   const noteRead = db.prepare('INSERT INTO sheet_reads (source_id, read_at) VALUES (?, ?) ON CONFLICT (source_id) DO UPDATE SET read_at = excluded.read_at WHERE excluded.read_at > sheet_reads.read_at')
 
-  const updateLine = (number: number, item: IntakeItem, batch: number): void => {
-    const pairs = assignments(item)
+  const updateLine = (kind: SourceKind, number: number, item: IntakeItem, batch: number): void => {
+    const pairs = assignments(kind, item)
     pairs.push(['last_batch', batch])
     db.prepare(`UPDATE register SET ${pairs.map(([column]) => `${column} = ?`).join(', ')} WHERE number = ?`).run(...pairs.map(([, value]) => value), number)
   }
 
   // a new line under the number given, or under the next number the store has never assigned when none is
   const insertLine = (kind: SourceKind, item: IntakeItem, batch: number, sourceUrl: string | null): number => {
-    const pairs = assignments(item)
+    const pairs = assignments(kind, item)
     if (item.sourceUrl === undefined && sourceUrl !== null) pairs.push(['source_url', sourceUrl])
     if (item.status === undefined) pairs.push(['status', 'open'])
     pairs.push(['source_kind', kind], ['ext_key', item.key], ['first_batch', batch], ['last_batch', batch])
@@ -411,7 +427,7 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
           // the number decides the line; the key must not name a different one of this source
           if (keyed !== undefined && Number(keyed.number) !== item.number) throw new IntakeError(`items[${index}] names number ${item.number}, but its key is line ${Number(keyed.number)}`)
           if (byNumber.get(item.number) !== undefined) {
-            updateLine(item.number, item, id)
+            updateLine(kind, item.number, item, id)
             updated.push(item.number)
             number = item.number
           } else {
@@ -420,7 +436,7 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
           }
         } else if (keyed !== undefined) {
           number = Number(keyed.number)
-          updateLine(number, item, id)
+          updateLine(kind, number, item, id)
           updated.push(number)
         } else {
           number = insertLine(kind, item, id, batch.source.url)

@@ -8,7 +8,7 @@ import type { PlanBatch } from '../src/plans.ts'
 import type { LinkView, WorkItemView } from '../src/work.ts'
 
 const lineOf = (number: number, over: Partial<RegisterLine> = {}): RegisterLine => ({
-  number, sourceKind: 'sow', key: `invented-${number}`, text: `Invented line ${number}`, owner: null, askedBy: null, due: null, status: 'To Do', verdict: null, evidence: null, sourceUrl: null,
+  number, sourceKind: 'sow', key: `invented-${number}`, text: `Invented line ${number}`, owner: null, askedBy: null, due: null, status: 'To Do', verdict: null, evidence: null, statedVerdict: null, statedEvidence: null, sourceUrl: null,
   group: 'A', detail: null, weeks: null, tickets: [], prs: [], firstBatch: 1, lastBatch: 1, dismissedAt: null, dismissedWhy: null, dismissedBy: null, mergedInto: null, ...over,
 })
 
@@ -19,11 +19,11 @@ const itemOf = (id: number, over: Partial<WorkItemView> = {}): WorkItemView => (
   stage: 'ready', stageLabel: 'Ready to start', lane: 'readyToStart', reason: '', action: { kind: 'open' }, ticketStatus: null, prs: [], links: [], updatedAt: null, fetchedAt: null, ...over,
 })
 
-const batch = (id: number, over: Partial<PlanBatch> = {}): PlanBatch => ({ id, sourceKind: 'sow', sourceId: 'invented-sow', title: 'Invented sheet', url: null, receivedAt: '2026-12-16T10:00:00.000Z', order: null, ...over })
+const batch = (id: number, over: Partial<PlanBatch> = {}): PlanBatch => ({ id, sourceKind: 'sow', sourceId: 'invented-sow', title: 'Invented sheet', url: null, receivedAt: '2026-12-16T10:00:00.000Z', sent: null, ...over })
 
 test('a document lists its lines in the newest batch\'s order, then the ones it no longer names; each line carries the work items behind it, and a line with none is marked', () => {
   const lines = [lineOf(1), lineOf(2, { group: 'B' }), lineOf(3, { lastBatch: 1 }), lineOf(4, { firstBatch: 3, lastBatch: 3 }), lineOf(5, { dismissedAt: '2026-12-16T11:00:00.000Z', dismissedWhy: 'invented: not ours' })]
-  const batches = [batch(1), batch(2, { sourceKind: 'meeting', sourceId: 'standup', title: 'Invented standup' }), batch(3, { order: [4, 2, 1, 5] })]
+  const batches = [batch(1), batch(2, { sourceKind: 'meeting', sourceId: 'standup', title: 'Invented standup' }), batch(3, { sent: [4, 2, 1, 5] })]
   const items = [
     itemOf(11, { links: [link(1)], stage: 'building', stageLabel: 'Building' }),
     itemOf(12, { links: [link(1), link(4)], stage: 'done', stageLabel: 'Done', status: 'done' }),
@@ -58,10 +58,10 @@ test('the statement of work leads, then the other documents newest first; a merg
     lineOf(5, { firstBatch: 4, lastBatch: 4, mergedInto: 4, dismissedAt: '2026-12-16T12:00:00.000Z' }),
   ]
   const batches = [
-    batch(1, { sourceKind: 'meeting', sourceId: 'standup-15', order: [1] }),
-    batch(2, { order: [2, 4] }),
-    batch(3, { sourceKind: 'meeting', sourceId: 'standup-16', order: [3] }),
-    batch(4, { order: [5, 2] }),
+    batch(1, { sourceKind: 'meeting', sourceId: 'standup-15', sent: [1] }),
+    batch(2, { sent: [2, 4] }),
+    batch(3, { sourceKind: 'meeting', sourceId: 'standup-16', sent: [3] }),
+    batch(4, { sent: [5, 2] }),
   ]
   const docs = planDocuments({ lines, batches, items: [] })
   assert.deepEqual(docs.map((doc) => [doc.sourceKind, doc.sourceId, doc.rows.map((row) => [row.number, row.current])]), [
@@ -72,27 +72,28 @@ test('the statement of work leads, then the other documents newest first; a merg
   assert.deepEqual(docs[1]?.groups, [{ name: null, rows: 1, uncovered: 1 }])
 })
 
-test('a research batch that sets a line\'s verdict and evidence neither moves the line to another document nor changes what its source stated, and neither does a merge of two such lines', () => {
+test('a research batch that sets a line\'s verdict and evidence neither moves the line to another document nor changes what its source stated, and a merged copy\'s batch counts for the older line', () => {
+  const found = { verdict: 'Done', evidence: 'Invented finding', lastBatch: 4 }
   const lines = [
     // first sent by an earlier sheet, taken over by the newest one, and then researched, so its last batch is no longer its source's
-    lineOf(1, { firstBatch: 1, lastBatch: 4, verdict: 'Done', evidence: 'Invented finding' }),
-    // its evidence cell was emptied by the newer sheet
-    lineOf(2, { firstBatch: 1, lastBatch: 4, verdict: 'Not started', evidence: 'Invented finding' }),
-    // the newer sheet names it only through its renamed copy, line 5, which gives no evidence, so what the earlier one gave stands
-    lineOf(3, { firstBatch: 1, lastBatch: 4, verdict: 'Done', evidence: 'Invented finding' }),
-    // no batch of its own kind ever gave it evidence
-    lineOf(4, { firstBatch: 2, lastBatch: 4, verdict: 'Done', evidence: 'Invented finding' }),
-    // a renamed copy with no evidence of its own, merged into line 3
-    lineOf(5, { firstBatch: 2, lastBatch: 4, mergedInto: 3, dismissedAt: '2026-12-16T12:00:00.000Z' }),
+    lineOf(1, { ...found, statedEvidence: 'PLN-11 done' }),
+    // its source states no evidence, so none is shown for it, and never research's
+    lineOf(2, found),
+    // the newer sheet names it only through its renamed copy, line 4
+    lineOf(3, { ...found, statedEvidence: 'PLN-13 open' }),
+    lineOf(4, { firstBatch: 2, lastBatch: 4, mergedInto: 3, dismissedAt: '2026-12-16T12:00:00.000Z' }),
+    // a line research itself sent has research for its source
+    lineOf(5, { ...found, sourceKind: 'research', firstBatch: 4 }),
   ]
   const batches = [
-    batch(1, { sourceId: 'invented-hand-sow', sent: new Map([[1, 'PLN-11 open'], [2, 'PLN-12 open'], [3, 'PLN-13 open']]) }),
-    batch(2, { order: [1, 2, 5, 4], sent: new Map([[1, 'PLN-11 done'], [2, null], [5, null], [4, undefined]]) }),
-    batch(4, { sourceKind: 'research', sourceId: 'invented-research', order: [1, 2, 3, 4, 5], sent: new Map([1, 2, 3, 4, 5].map((number) => [number, 'Invented finding'])) }),
+    batch(1, { sourceId: 'invented-hand-sow', sent: [1, 2, 3] }),
+    batch(2, { sent: [1, 2, 4] }),
+    batch(4, { sourceKind: 'research', sourceId: 'invented-research', sent: [1, 2, 3, 4, 5] }),
   ]
   const docs = planDocuments({ lines, batches, items: [] })
   assert.deepEqual(docs.map((doc) => [doc.sourceId, doc.rows.map((row) => [row.number, row.current, row.stated.evidence])]), [
-    ['invented-sow', [[1, true, 'PLN-11 done'], [2, true, null], [3, true, 'PLN-13 open'], [4, true, null]]],
+    ['invented-sow', [[1, true, 'PLN-11 done'], [2, true, null], [3, true, 'PLN-13 open']]],
+    ['invented-research', [[5, true, 'Invented finding']]],
   ])
 })
 
