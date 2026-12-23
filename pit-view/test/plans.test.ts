@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { RegisterLine } from '../src/intake.ts'
-import { planDocuments, planMilestones, plansNote, plansOf, textLinks } from '../src/plans.ts'
+import { planDocuments, planMilestones, planOfItem, plansNote, plansOf, textLinks } from '../src/plans.ts'
 import type { PlanBatch } from '../src/plans.ts'
 import type { LinkView, WorkItemView } from '../src/work.ts'
 
@@ -158,4 +158,29 @@ test('each line carries the addresses of its ticket keys and of the keys inside 
   assert.deepEqual(rows[0]!.stated, { status: 'Blocked by ABC-56', evidence })
   assert.deepEqual(rows[1]!.links, { tickets: {}, status: [], evidence: [] })
   assert.deepEqual(planDocuments(input)[0]!.rows[0]!.links, { tickets: {}, status: [], evidence: [] })
+})
+
+test('one item as it relates to the plans: each line it carries with its document, the milestone it sits under, and its stage; a milestone\'s own line counts, and an item with no line has none', () => {
+  const lines = [lineOf(1, { detail: 'Invented acceptance', weeks: '2-3', tickets: ['PLN-1'], prs: [41], status: 'Invented status', evidence: 'Invented evidence' }), lineOf(2, { sourceKind: 'meeting', firstBatch: 2, lastBatch: 2, group: null })]
+  const batches = [batch(1), batch(2, { sourceKind: 'meeting', sourceId: 'standup', title: 'Invented standup', url: 'https://example.test/standup' })]
+  const items = [
+    itemOf(10, { kind: 'milestone', title: 'Invented phase one', links: [link(2)] }),
+    itemOf(11, { parentId: 10, links: [link(1), link(2)], stage: 'building', stageLabel: 'Building', ticketKey: 'PLN-1', ticketUrl: 'https://example.test/browse/PLN-1' }),
+    itemOf(12, {}),
+  ]
+  const documents = planDocuments({ lines, batches, items })
+  const milestones = planMilestones({ lines, items })
+  const one = planOfItem(items[1]!, documents, milestones)
+  assert.deepEqual([one.id, one.title, one.stage, one.stageLabel, one.ticketKey, one.ticketUrl], [11, 'Invented item 11', 'building', 'Building', 'PLN-1', 'https://example.test/browse/PLN-1'])
+  assert.deepEqual(one.milestone, { id: 10, title: 'Invented phase one', kind: 'milestone', path: [] })
+  assert.deepEqual(one.lines.map((line) => [line.number, line.text, line.detail, line.weeks, line.tickets, line.prs, line.stated, line.document.title, line.document.sourceKind]), [
+    [1, 'Invented line 1', 'Invented acceptance', '2-3', ['PLN-1'], [41], { status: 'Invented status', evidence: 'Invented evidence' }, 'Invented sheet', 'sow'],
+    [2, 'Invented line 2', null, null, [], [], { status: 'To Do', evidence: null }, 'Invented standup', 'meeting'],
+  ])
+  assert.equal(one.lines[1]!.document.url, 'https://example.test/standup')
+  // a milestone is under no milestone, and its own line is still shown
+  const holder = planOfItem(items[0]!, documents, milestones)
+  assert.deepEqual([holder.milestone, holder.lines.map((line) => line.number)], [null, [2]])
+  const bare = planOfItem(items[2]!, documents, milestones)
+  assert.deepEqual([bare.milestone, bare.lines, bare.ticketUrl], [null, [], null])
 })

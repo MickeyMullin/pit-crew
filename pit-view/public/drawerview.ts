@@ -1979,5 +1979,10 @@ export const rowControlSelector = 'a[href], button, input, select, textarea, lab
 export const plainRowOf = <E = unknown>(target: PressTarget): E | null =>
   target.closest(rowControlSelector) === null ? target.closest(prRowSelector) as E | null : null
 
-// the page's controls whose click opens a slide-out: another row's Agent cell, the changes-requested banner's Open agent and Fix session buttons, a sweep's broom or status, a PR on the Board or a work item's page, a report's Open, a notification's button in the panel, and anything in a toast, so dismissing one leaves the drawer open
-export const drawerOpenerSelector = 'button[data-agent="open"][data-pr], button[data-open-agent], button[data-fix-session], button[data-sweep], button[data-open-pr], button[data-open-report], button[data-notice-open], #toasts'
+// a Board card off its links, buttons, and Verify form: a click on it opens its plan drawer, as a row's does
+export const boardCardSelector = 'article.board-card[data-work]'
+export const plainCardOf = <E = unknown>(target: PressTarget): E | null =>
+  target.closest(`${rowControlSelector}, form`) === null ? target.closest(boardCardSelector) as E | null : null
+
+// the page's controls whose click opens a slide-out: another row's Agent cell, the changes-requested banner's Open agent and Fix session buttons, a sweep's broom or status, a PR on the Board or a work item's page, a Board card's Plan lines, a report's Open, a notification's button in the panel, and anything in a toast, so dismissing one leaves the drawer open
+export const drawerOpenerSelector = 'button[data-agent="open"][data-pr], button[data-open-agent], button[data-fix-session], button[data-sweep], button[data-open-pr], button[data-open-plan], button[data-open-report], button[data-notice-open], #toasts'

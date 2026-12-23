@@ -361,6 +361,107 @@ test('Board: a card\'s Merge and Reply buttons each have focus again when the PR
   })
 })
 
+// what GET /api/work/{id}/plan answers for an invented item with one plan line
+const planOf = (id: number, patch: Record<string, unknown> = {}): unknown => ({
+  id, title: 'Invented crane retries', ticketKey: 'ORB-251', ticketUrl: 'https://example.atlassian.net/browse/ORB-251', kind: 'work', stage: 'ready', stageLabel: 'Ready to start', note: null,
+  milestone: { id: 90, title: 'Invented phase one', kind: 'milestone', path: ['Invented program'] },
+  lines: [{
+    number: 7, key: 'invented/crane', text: 'Invented deliverable', group: 'A', detail: 'Invented acceptance', weeks: '2-3', tickets: ['ORB-251'], prs: [41], sourceUrl: null,
+    stated: { status: 'Invented status', evidence: 'See ORB-251' }, links: { tickets: { 'ORB-251': 'https://example.atlassian.net/browse/ORB-251' }, status: [], evidence: [{ at: 4, length: 7, url: 'https://example.atlassian.net/browse/ORB-251' }] },
+    items: [], coverage: 'covered', dismissedWhy: null, current: true, document: { sourceKind: 'sow', sourceId: 'invented-sow', title: 'Invented statement of work', url: null },
+  }],
+  ...patch,
+})
+
+const boardWorld = async (check: (page: Page, control: { asked: string[], text: (value: string) => void, items: (ids: number[]) => void }) => Promise<void>): Promise<void> => {
+  let text = 'Invented deliverable'
+  let ids = [1, 2]
+  const asked: string[] = []
+  const list = (): WorkList => ({ dispatch, note: null, unlinked: [], items: ids.map((id) => itemOf(id, { ticketKey: 'ORB-251', ticketUrl: 'https://example.atlassian.net/browse/ORB-251', action: id === 1 ? { kind: 'verify' } : { kind: 'open' } })) })
+  await withPage('boardpage', 'board.html', (url, view) => {
+    const plan = /^\/api\/work\/(\d+)\/plan$/.exec(url)
+    if (plan !== null) {
+      asked.push(url)
+      const answered = planOf(Number(plan[1])) as { lines: Record<string, unknown>[] }
+      answered.lines[0]!.text = text
+      return answered
+    }
+    return url === '/api/work' ? list() : prServe(url, view)
+  }, (page) => check(page, { asked, text: (value) => { text = value }, items: (value) => { ids = value } }))
+}
+
+test('Board: the Plan lines button and a click on the card itself open the plan drawer, which shows the item\'s lines and milestone; closing it, and a redraw under it, give focus back to that card\'s button', async () => {
+  await boardWorld(async (page, world) => {
+    const button = (id: number) => () => page.one(`[data-focus-key="board-plan:${id}"]`)
+    // nothing is read until a drawer opens
+    await page.repaint()
+    assert.deepEqual(world.asked, [])
+    await returns(page, 'Plan lines', button(1), 'plan-drawer')
+    assert.deepEqual(world.asked.filter((url) => url !== '/api/work/1/plan'), [])
+    await returns(page, 'card click', button(2), 'plan-drawer', () => page.click(page.one('article[data-work="2"] .board-why')))
+    await page.click(page.one('article[data-work="1"] .board-why'))
+    const drawer = page.by('plan-drawer')
+    for (const shown of ['Invented deliverable', 'Invented acceptance', '2-3', 'ORB-251', '#41', 'Invented status', 'See ORB-251', 'Invented phase one', 'Invented program', 'Invented statement of work', 'Ready to start']) assert.ok(drawer.textContent.includes(shown), shown)
+    assert.equal(drawer.querySelector('a[href="/work/1"]')!.textContent, 'Open the item\'s page')
+    assert.ok(drawer.querySelector('a[href="https://example.atlassian.net/browse/ORB-251"]'))
+    // the 30 second read draws the Board again and reads the open drawer's item again, which stays open with what changed
+    world.text('Invented deliverable, reworded')
+    await page.repaint()
+    assert.equal(drawer.hidden, false)
+    assert.ok(drawer.textContent.includes('Invented deliverable, reworded'))
+    // another card switches it, the same card closes it
+    await page.click(page.one('article[data-work="2"] .board-why'))
+    assert.ok(drawer.textContent.includes('#2'))
+    await page.click(page.one('article[data-work="2"] .board-why'))
+    assert.equal(drawer.hidden, true)
+  })
+})
+
+test('Board: a card\'s links, buttons, Verify note, and selected text keep their own clicks, and a press on a card leaves the drawer to it', async () => {
+  await boardWorld(async (page) => {
+    const closed = (what: string) => assert.equal(page.by('plan-drawer').hidden, true, what)
+    await page.click(page.one('article[data-work="1"] h3 a'))
+    closed('title link')
+    await page.click(page.one('article[data-work="1"] a[data-ticket]'))
+    closed('ticket link')
+    await page.click(page.one('[data-board-verify="1"]'))
+    closed('Verify')
+    await page.click(page.one('article[data-work="1"] textarea'))
+    closed('Verify note')
+    await page.click(page.one('article[data-work="1"] .work-form-label'))
+    closed('inside the Verify form')
+    page.fake.document.getSelection = () => ({ isCollapsed: false, containsNode: (node) => node === page.one('article[data-work="2"]') })
+    await page.click(page.one('article[data-work="2"] .board-why'))
+    closed('selected text')
+    page.fake.document.getSelection = () => null
+    // with the drawer open, a press on another card is that card's, so the drawer is not closed and reopened under the pointer
+    await page.click(page.one('article[data-work="2"] .board-why'))
+    page.one('article[data-work="1"] .board-why').dispatch('pointerdown')
+    assert.equal(page.by('plan-drawer').hidden, false)
+    page.one('[data-focus-key="board-plan:1"]').dispatch('pointerdown')
+    assert.equal(page.by('plan-drawer').hidden, false)
+    // and a press on plain page area closes it, as it closes every drawer
+    page.by('main').dispatch('pointerdown')
+    assert.equal(page.by('plan-drawer').hidden, true)
+  })
+})
+
+test('Board: with the card gone from the Board, the drawer stays open and closes without error; a read that fails says why', async () => {
+  await boardWorld(async (page, world) => {
+    await page.click(page.one('[data-focus-key="board-plan:2"]'))
+    world.items([1])
+    await page.repaint()
+    assert.equal(page.by('plan-drawer').hidden, false)
+    await page.escape()
+    assert.equal(page.by('plan-drawer').hidden, true)
+  })
+  const list: WorkList = { dispatch, note: null, unlinked: [], items: [itemOf(1, {})] }
+  await withPage('boardpage', 'board.html', (url, view) => url === '/api/work' ? list : prServe(url, view), async (page) => {
+    await page.click(page.one('[data-focus-key="board-plan:1"]'))
+    assert.match(page.by('plan-drawer').textContent, /could not be read: HTTP 404/)
+  })
+})
+
 test('Work item page: a PR in Delivery has focus again when the PR drawer closes, and keeps it through the next read', async () => {
   const detail = (view: View): WorkItemDetail => ({ ...itemOf(1, { prs: [linked(rowsOf(view)[0]!.number)] }), removedLinks: [] })
   const serve = (url: string, view: View): unknown => {
@@ -374,6 +475,49 @@ test('Work item page: a PR in Delivery has focus again when the PR drawer closes
     await page.repaint()
     assert.ok(page.focused() === control(), 'the next redraw keeps it')
   }, '/work/1')
+})
+
+test('Board: every focusable control keeps focus through a redraw, which does not scroll to it, and the Verify note keeps its text, caret, and scroll', async () => {
+  const list: WorkList = {
+    dispatch, note: null,
+    unlinked: [{ number: 113, title: 'Invented unlinked change', url: 'https://github.com/example/orbit/pull/113', tickets: [], reason: null }],
+    items: [
+      itemOf(1, { ticketKey: 'ORB-251', ticketUrl: 'https://example.atlassian.net/browse/ORB-251', action: { kind: 'verify' } }),
+      itemOf(2, { action: { kind: 'start' } }),
+      itemOf(3, { lane: 'done', action: { kind: 'open' } }),
+    ],
+  }
+  await withPage('boardpage', 'board.html', (url, view) => url === '/api/work' ? list : prServe(url, view), async (page) => {
+    const controls = () => page.by('main').querySelectorAll('a, button, input, select, textarea, summary, [tabindex], [contenteditable]')
+    const kept = async (index: number): Promise<void> => {
+      const before = controls()[index]!
+      before.focus()
+      await page.repaint()
+      const after = controls()[index]!
+      assert.ok(after !== before, 'the Board was drawn again')
+      assert.equal(said(page.focused()), said(after))
+      assert.ok(page.focused() === after, said(after))
+      assert.equal(page.fake.document.focusKeptScroll, true, said(after))
+    }
+    const count = controls().length
+    assert.ok(count > 10, `${count} controls`)
+    for (let index = 0; index < count; index += 1) await kept(index)
+
+    // the 30 second read waits while a Verify is open, but other redraws, such as a Start on another card, do not
+    await page.click(page.one('[data-board-verify="1"]'))
+    const note = () => page.one('textarea[data-verify-note="1"]')
+    const typed = note()
+    typed.value = 'Checked the invented crane'
+    typed.dispatch('input')
+    typed.setSelectionRange(3, 9)
+    typed.scrollTop = 24
+    typed.focus()
+    press(page.one('[data-build-start="2"]'))
+    await settle()
+    assert.ok(note() !== typed, 'the Board was drawn again')
+    assert.ok(page.focused() === note(), said(page.focused()))
+    assert.deepEqual([note().value, note().selectionStart, note().selectionEnd, note().scrollTop], ['Checked the invented crane', 3, 9, 24])
+  })
 })
 
 // ---- the Reports page

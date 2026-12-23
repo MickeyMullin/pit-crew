@@ -1,6 +1,6 @@
 // public/slideout.ts
-// the behavior every slide-out shares (section 6 of DESIGN.md, Slide-outs): the PR drawer, the sweep drawer, the report panel, and the logs are each made by create, and one stack per document keeps the order they opened in. Escape and a press outside close one layer at a time, what is open inside the topmost (a confirmation) before the slide-out itself; focus goes back to the control that opened it, in the slide-out under it or on the page; and one opened from inside another stacks over it. A slide-out keeps its own contents and state, and says what is on its way or typed in it, which nothing here throws away. A page that has any calls mountSlideOuts once, after everything else that listens for Escape
-import { drawerOpenerSelector, escapeApplies, plainRowOf } from './drawerview.ts'
+// the behavior every slide-out shares (section 6 of DESIGN.md, Slide-outs): the PR drawer, the plan drawer, the sweep drawer, the report panel, and the logs are each made by create, and one stack per document keeps the order they opened in. Escape and a press outside close one layer at a time, what is open inside the topmost (a confirmation) before the slide-out itself; focus goes back to the control that opened it, in the slide-out under it or on the page; and one opened from inside another stacks over it. A slide-out keeps its own contents and state, and says what is on its way or typed in it, which nothing here throws away. A page that has any calls mountSlideOuts once, after everything else that listens for Escape
+import { drawerOpenerSelector, escapeApplies, plainCardOf, plainRowOf } from './drawerview.ts'
 
 // finds the control focus goes back to when the slide-out closes: scope is the slide-out under it, or the document when there is none, so a control both hold is found in the right one. It is looked up at that time, since a redraw replaces elements
 export type ReturnTo = (scope: ParentNode) => HTMLElement | null
@@ -138,7 +138,7 @@ const makeSlideOuts = (doc: Document): SlideOuts => {
       const top = topmost()
       if (top === null) return false
       // a press inside one is its own; one on a control that opens a slide-out is that control's, which switches it rather than closing and reopening it under the pointer; and the work item panel, which opens over them all, closes before them
-      if (target !== null && (holds(target) || target.closest(drawerOpenerSelector) !== null || plainRowOf(target) !== null)) return false
+      if (target !== null && (holds(target) || target.closest(drawerOpenerSelector) !== null || plainRowOf(target) !== null || plainCardOf(target) !== null)) return false
       if (doc.querySelector('.work-popover') !== null || top.busy?.() === true) return false
       if (top.escape?.() === true) return true
       if (!held(top)) close(top, true)

@@ -1,11 +1,11 @@
 // src/planroutes.ts
-// GET /api/plans (section 16 of DESIGN.md, The Plans tab): the register's lines by source document with the work items behind each, and the work items by milestone, read from the work store and the work items as GET /api/work has them. A read only: nothing here writes to Dispatch, Jira, or GitHub
+// GET /api/plans (section 16 of DESIGN.md, The Plans tab): the register's lines by source document with the work items behind each, and the work items by milestone; and GET /api/work/{id}/plan, one work item's share of the same (section 13, The Board). Both are read from the work store and the work items as GET /api/work has them. A read only: nothing here writes to Dispatch, Jira, or GitHub
 import type { ServerResponse } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Handler } from './api.ts'
 import type { Intake } from './intake.ts'
-import { plansOf } from './plans.ts'
-import type { PlanBatch, PlansAnswer } from './plans.ts'
+import { planDocuments, planMilestones, planOfItem, plansOf } from './plans.ts'
+import type { PlanBatch, PlanItemAnswer, PlansAnswer } from './plans.ts'
 import { ticketLinkOf } from './tickets.ts'
 import type { Work } from './work.ts'
 
@@ -71,7 +71,27 @@ export const plansAnswer = ({ intake, db, work, ownGroup, links, ticketPattern }
   return state === 'failed' && answer.note === null ? { ...answer, note: list?.note ?? null } : answer
 }
 
-export const planHandlers = (deps: PlanRouteDeps): { plans: Handler } => ({
+// one work item's share of the same data, for the items as GET /api/work lists them, which the Board shows even before Dispatch has been read since the start; or the status and words of a refusal
+export const planItemAnswer = ({ intake, db, work, links, ticketPattern }: Omit<PlanRouteDeps, 'json' | 'ownGroup'>, id: number): { answer: PlanItemAnswer } | { status: number, error: string } => {
+  const store = intake()
+  const database = db()
+  const list = work()?.list() ?? null
+  if (store === null || database === null || list === null) return { status: 503, error: "the work store is not open; the server's log says why" }
+  if (list.dispatch.state === 'off') return { status: 409, error: 'work items are off; set the Dispatch address and project in Settings first' }
+  const item = list.items.find((one) => one.id === id)
+  if (item === undefined) return { status: 404, error: `work item ${id} is not in the work store` }
+  const { systems, repo } = links()
+  const lines = store.register({}).lines
+  const documents = planDocuments({ lines, batches: planBatches(database), items: list.items, linkOf: (key) => ticketLinkOf(key, null, null, systems, repo), ticketPattern: ticketPattern() })
+  return { answer: { ...planOfItem(item, documents, planMilestones({ lines, items: list.items })), note: list.dispatch.state === 'failed' ? list.note : null } }
+}
+
+export const planHandlers = (deps: PlanRouteDeps): { plans: Handler, workPlan: Handler } => ({
+  workPlan: (_req, res, _url, match) => {
+    const found = planItemAnswer(deps, Number(match[1]))
+    if ('answer' in found) return deps.json(res, 200, found.answer)
+    deps.json(res, found.status, { error: found.error })
+  },
   plans: (_req, res) => {
     const answer = plansAnswer(deps)
     if (answer === null) return deps.json(res, 503, { error: "the work store is not open; the server's log says why" })

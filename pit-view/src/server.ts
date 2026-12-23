@@ -119,6 +119,7 @@ import { haikuCheck } from './decisioncheck.ts'
 import { openWorkStore } from './workstore.ts'
 import type { WorkStore } from './workstore.ts'
 import type { Run, Session, Sweep } from './cache.ts'
+import { ticketLinkOf } from './tickets.ts'
 import { createWork, isStage, prFactOfClosed, prFactOfOpen, WorkError } from './work.ts'
 import type { Work, WorkFilters, WorkItemView } from './work.ts'
 
@@ -876,6 +877,12 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     afterRead: (repo, prs, readStartedMs) => settleMarks?.(repo, prs, readStartedMs),
   })
 
+  // what gives a ticket key its address on the Tickets and Plans tabs, the Board, and the work pages: the enabled Jira ticket systems of the config in effect, and its repository
+  const ticketLinks = (): { systems: Config['tickets'], repo: string } => {
+    const config = effective()
+    return { systems: config.tickets.filter((system) => system.enabled && system.kind === 'jira'), repo: config.repo }
+  }
+
   // an Update session's PR is read again once the session settles, and its row arrives as a patch
   // work items read the PRs the poller derives and the runs the cache holds; Dispatch is reached only through options.dispatch
   const dispatchToken = fileDispatchToken(dirname(options.configPath), tildePath(join(dirname(options.configPath), 'dispatch.json'), home), log)
@@ -900,6 +907,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       runsFor: (repo, number) => cache.runsFor(repo, number),
       runById: (id) => cache.getRun(id),
       build: (id) => builds?.fact(id) ?? null,
+      ticketLink: (key) => {
+        const { systems, repo } = ticketLinks()
+        return ticketLinkOf(key, null, null, systems, repo)
+      },
       afterSync: () => {
         attachLines()
         // the work items have just been read, so the queue looks at them
@@ -2316,12 +2327,6 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   }
 
   // every route's handler, registered by the id of its entry in the table (src/api.ts); the types make an entry without a handler, or a handler without an entry, an error
-  // what gives a ticket key its address on the Tickets and Plans tabs: the enabled Jira ticket systems of the config in effect, and its repository
-  const ticketLinks = (): { systems: Config['tickets'], repo: string } => {
-    const config = effective()
-    return { systems: config.tickets.filter((system) => system.enabled && system.kind === 'jira'), repo: config.repo }
-  }
-
   const handlers: Record<RouteId, Handler> = {
     frontDoor: (_req, res) => json(res, 200, frontDoor(version)),
     routes: (_req, res) => json(res, 200, catalogOf(table)),

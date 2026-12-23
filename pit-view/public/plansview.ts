@@ -4,7 +4,7 @@ import type { PlanDocument, PlanMilestone, PlanRow, PlansAnswer, TextLink } from
 import { h, newTab } from './dom.ts'
 import { formatAge } from './format.ts'
 import { safeHref } from './safeurl.ts'
-import { stageChip } from './workview.ts'
+import { stageChip, ticketAnchor } from './workview.ts'
 
 export const plansRoute = '/api/plans'
 
@@ -47,20 +47,15 @@ const groupControl = (doc: PlanDocument, chosen: string, ownGroup: string | null
     button(allGroups, 'All', doc.rows.length))
 }
 
-// a ticket key as a link to it in Jira, or null when it has no address or one the page's URL check refuses
-const ticketAnchor = (key: string, url: string | undefined, focusKey: string, cls: string | null = null): HTMLElement | null => {
-  const href = safeHref(url)
-  return href === null ? null : h('a', { ...newTab, class: cls, href, 'data-focus-key': focusKey, title: `Open ${key.toUpperCase()} in Jira` }, key)
-}
-
-const ticketChip = (row: PlanRow, key: string): HTMLElement => {
+// one of a line's ticket keys as a chip, linked to Jira when it has an address
+export const ticketChip = (row: PlanRow, key: string): HTMLElement => {
   const chip = ticketAnchor(key, row.links.tickets[key], `ticket:${row.number}:${key}`, 'chip chip-small chip-link tone-gray mono') ?? h('span', { class: 'chip chip-small tone-gray mono' }, key)
   chip.setAttribute('data-ticket', key)
   return chip
 }
 
 // a text as written, with each ticket key in it that has an address a link
-const linkedText = (text: string, links: readonly TextLink[], focusKey: string): (string | HTMLElement)[] => {
+export const linkedText = (text: string, links: readonly TextLink[], focusKey: string): (string | HTMLElement)[] => {
   const parts: (string | HTMLElement)[] = []
   let from = 0
   for (const { at, length, url } of links) {

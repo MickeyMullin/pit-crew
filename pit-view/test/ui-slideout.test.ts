@@ -573,7 +573,7 @@ test('every page with a slide-out mounts the shared handlers once, after everyth
 
 test('every slide-out is made by the shared component, and its layer and cover are styled', () => {
   const makers = readdirSync(publicDir).filter((name) => name.endsWith('.ts') && /slideOutsOf\(document\)\.create\(/.test(read(name)))
-  assert.deepEqual(makers, ['autoreviewlog.ts', 'drawer.ts', 'reportpanel.ts', 'sweepdrawer.ts'])
+  assert.deepEqual(makers, ['autoreviewlog.ts', 'drawer.ts', 'plandrawer.ts', 'reportpanel.ts', 'sweepdrawer.ts'])
   for (const name of makers) assert.doesNotMatch(read(name), /root\.hidden = |event\.key [!=]== 'Escape'/, name)
   const styles = read('styles.css')
   assert.match(styles, /z-index: calc\(12 \+ var\(--layer, 0\)\);/)

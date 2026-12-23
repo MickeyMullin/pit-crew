@@ -608,3 +608,28 @@ test('a task read started before a checklist change and finishing after it never
   assert.equal(await olderRead, false)
   assert.equal(current, 'newer read')
 })
+
+test('the Work list and a work item\'s page link the ticket key to Jira in a new tab, and leave it as text with no address', () => {
+  const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
+  try {
+    const address = 'https://example.atlassian.net/browse/ORB-251'
+    const draw = (ticketUrl: string | null) => {
+      const item = itemOf({ ticketUrl })
+      const listed = browser.document.createElement('main')
+      listed.append(...workListPage(listOf({ items: [item] }), { stage: '', q: '' }) as unknown as FakeElement[])
+      const page = browser.document.createElement('main')
+      page.append(...workItemPage({ item: { ...item, removedLinks: [] }, task: { state: 'loading' }, repo: 'example/orbit', nowMs: 0, attachError: '', busyItems: new Set() }) as unknown as FakeElement[])
+      return [listed, page]
+    }
+    for (const root of draw(address)) {
+      const anchor = root.querySelector(`a[href="${address}"]`)!
+      assert.deepEqual([anchor.textContent, anchor.getAttribute('target'), anchor.getAttribute('data-focus-key')], ['ORB-251', '_blank', 'ticket:1301'])
+    }
+    for (const root of draw(null)) {
+      assert.equal(root.querySelector('a[target="_blank"]'), null)
+      assert.match(root.textContent, /ORB-251/)
+    }
+  } finally {
+    browser.restore()
+  }
+})

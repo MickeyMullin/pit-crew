@@ -71,6 +71,17 @@ export type PlansAnswer = {
   milestones: PlanMilestone[]
 }
 
+// one of a document's lines as the Board's plan drawer shows it, with the document it came from
+export type PlanItemLine = PlanRow & { document: Pick<PlanDocument, 'sourceKind' | 'sourceId' | 'title' | 'url'> }
+
+// one work item as it relates to the plans (section 13 of DESIGN.md, The Board): its stage, the nearest milestone or program it sits under, and the lines it carries
+export type PlanItemAnswer = Pick<WorkItemView, 'id' | 'title' | 'ticketKey' | 'kind' | 'stage' | 'stageLabel'> & {
+  ticketUrl: string | null
+  note: string | null
+  milestone: Pick<PlanMilestone, 'id' | 'title' | 'kind' | 'path'> | null
+  lines: PlanItemLine[]
+}
+
 // a batch as the Plans tab needs it: its document; for the newest batch of each document the numbers of its items in the batch's order; and, when its payload could be read, the lines it named, each with the evidence it gave, null for a cleared one and undefined for one left out
 export type PlanBatch = { id: number, sourceKind: string, sourceId: string, title: string | null, url: string | null, receivedAt: string | null, order: number[] | null, sent?: ReadonlyMap<number, string | null | undefined> | null }
 
@@ -284,6 +295,23 @@ export const planMilestones = ({ lines, items }: Pick<PlanInputs, 'lines' | 'ite
   // milestones by id, parents outside the read copy after them, and the items under none last
   const rank = (group: PlanMilestone): number => group.id === null ? 2 : group.title === null ? 1 : 0
   return [...groups.values()].sort((a, b) => rank(a) - rank(b) || (a.id ?? 0) - (b.id ?? 0))
+}
+
+// one item out of the Plans tab's documents and milestones. Its lines are those its own active register links name, so a milestone or program, which no line lists among the work behind it, shows its own too
+export const planOfItem = (item: WorkItemView, documents: readonly PlanDocument[], milestones: readonly PlanMilestone[]): Omit<PlanItemAnswer, 'note'> => {
+  const numbers = new Set(item.links.filter((link) => link.kind === 'register' && link.removedAt === null).map((link) => Number(link.ref)))
+  const holder = milestones.find((group) => group.id !== null && group.items.some((one) => one.id === item.id))
+  return {
+    id: item.id,
+    title: item.title,
+    ticketKey: item.ticketKey,
+    ticketUrl: item.ticketUrl ?? null,
+    kind: item.kind,
+    stage: item.stage,
+    stageLabel: item.stageLabel,
+    milestone: holder === undefined ? null : { id: holder.id, title: holder.title, kind: holder.kind, path: holder.path },
+    lines: documents.flatMap(({ sourceKind, sourceId, title, url, rows }) => rows.filter((row) => numbers.has(row.number)).map((row) => ({ ...row, document: { sourceKind, sourceId, title, url } }))),
+  }
 }
 
 export const plansOf = (input: PlanInputs): PlansAnswer => {
