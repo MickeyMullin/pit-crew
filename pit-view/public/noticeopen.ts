@@ -1,11 +1,11 @@
 // public/noticeopen.ts
-// what a notification opens (section 6 of DESIGN.md, Notifications area): the Agent drawer on its run, or on its PR, with focus to come back to the header's bell. False while a drawer's request is on its way or it holds text not sent, which keeps that drawer as it is
+// what a notification opens (section 6 of DESIGN.md, Notifications area): the Agent drawer on its run, or on its PR, with focus to come back to the header's bell. False while a drawer's request is on its way or it holds text not sent, which keeps that drawer as it is, and when a confirmation was open, which is then all that closes
 import type { Drawer } from './drawer.ts'
 import type { NoticeTarget } from './noticesview.ts'
 
 export type OpenNoticeOptions = {
   drawer: Pick<Drawer, 'open'>
-  // closes every other slide-out (slideout.ts, makeWay); false while one must stay
+  // closes every other slide-out (slideout.ts, makeWay); false while one must stay, or when it closed a confirmation instead
   makeWay: () => boolean
   // notes the runs the page already shows, so opening the drawer announces none of them
   seedRuns: () => void

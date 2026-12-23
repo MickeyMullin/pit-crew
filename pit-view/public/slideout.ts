@@ -1,5 +1,5 @@
 // public/slideout.ts
-// the behavior every slide-out shares (section 6 of DESIGN.md, Slide-outs): the PR drawer, the sweep drawer, the report panel, and the logs are each made by create, and one stack per document keeps the order they opened in. Escape and a press outside close the topmost, one at a time; focus goes back to the control that opened it, in the slide-out under it or on the page; and one opened from inside another stacks over it. A slide-out keeps its own contents and state, and says what is on its way or typed in it, which nothing here throws away. A page that has any calls mountSlideOuts once, after everything else that listens for Escape
+// the behavior every slide-out shares (section 6 of DESIGN.md, Slide-outs): the PR drawer, the sweep drawer, the report panel, and the logs are each made by create, and one stack per document keeps the order they opened in. Escape and a press outside close one layer at a time, what is open inside the topmost (a confirmation) before the slide-out itself; focus goes back to the control that opened it, in the slide-out under it or on the page; and one opened from inside another stacks over it. A slide-out keeps its own contents and state, and says what is on its way or typed in it, which nothing here throws away. A page that has any calls mountSlideOuts once, after everything else that listens for Escape
 import { drawerOpenerSelector, escapeApplies, plainRowOf } from './drawerview.ts'
 
 // finds the control focus goes back to when the slide-out closes: scope is the slide-out under it, or the document when there is none, so a control both hold is found in the right one. It is looked up at that time, since a redraw replaces elements
@@ -14,8 +14,10 @@ export type SlideOutOptions = {
   beside?: boolean
   // the slide-out has closed, by any way: drop what it held. Focus moves after this
   closed: () => void
-  // Escape is offered to what is open inside first (a confirmation, a dialog): true when that took it
+  // Escape and a press outside are offered to what is open inside first (a confirmation, a dialog): it closes that alone, and is true when it did
   escape?: () => boolean
+  // whether something is open inside, which a control of the page closes, as a press outside does, before it may show anything else
+  asking?: () => boolean
   // a request is on its way: neither Escape, a press outside, nor a control that would replace it closes it
   busy?: () => boolean
   // it holds text the owner typed and has not sent: the same three leave it open, and keep says so in it
@@ -37,13 +39,16 @@ export type SlideOuts = {
   escape: () => boolean
   // what a press on the page does, given what it landed on; true when it closed a slide-out or was held by one
   press: (target: Element | null) => boolean
-  // a control on the page is about to show a slide-out of its own: closes every other one, all but the one with the id given. False, with everything left open, while one has a request on its way or text not sent, and then the control does nothing
+  // a control on the page is about to show a slide-out of its own: closes every other one, all but the one with the id given. False while one has a request on its way or text not sent, which leaves everything open, and when one had a confirmation open, which is then all that closes (or, when others cover it, is shown again); the control then does nothing
   makeWay: (keepId?: string) => boolean
   // whether the slide-out with this id may be given something else to show by a control inside another one, which stays open: false as makeWay's
   free: (id: string) => boolean
   // whether an element is inside an open slide-out
   holds: (target: Element) => boolean
 }
+
+// whether a text box holds input that was not there when it was offered: any change of what it was offered with, a blank one included, and for a box offered empty anything but space
+export const editedFrom = (offered: string, now: string): boolean => offered.trim() === '' ? now.trim() !== '' : now !== offered
 
 const makeSlideOuts = (doc: Document): SlideOuts => {
   type Layer = SlideOutOptions & { returnTo: ReturnTo }
@@ -131,12 +136,19 @@ const makeSlideOuts = (doc: Document): SlideOuts => {
       // a press inside one is its own; one on a control that opens a slide-out is that control's, which switches it rather than closing and reopening it under the pointer; and the work item panel, which opens over them all, closes before them
       if (target !== null && (holds(target) || target.closest(drawerOpenerSelector) !== null || plainRowOf(target) !== null)) return false
       if (doc.querySelector('.work-popover') !== null || top.busy?.() === true) return false
+      if (top.escape?.() === true) return true
       if (!held(top)) close(top, true)
       return true
     },
     makeWay: (keepId) => {
       // the first that must stay decides; a request on its way comes before typed text, so nothing is closed to show the text
       if (stack.some((layer) => layer.busy?.() === true) || stack.some(held)) return false
+      const asking = stack.findLast((layer) => layer.asking?.() === true)
+      if (asking !== undefined) {
+        if (asking === stack.at(-1)) asking.escape?.()
+        else closeOver(asking)
+        return false
+      }
       for (const layer of [...stack].reverse()) if (layer.root.id !== keepId) drop(layer)
       arrange()
       return true

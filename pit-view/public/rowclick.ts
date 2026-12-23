@@ -5,7 +5,7 @@ import { plainRowOf } from './drawerview.ts'
 
 export type RowClickOptions = {
   drawer: Pick<Drawer, 'open' | 'close' | 'number' | 'form'>
-  // closes every other slide-out (slideout.ts, makeWay); false while one must stay, and then a row does nothing
+  // closes every other slide-out (slideout.ts, makeWay); false while one must stay, or when it closed a confirmation instead, and then a row does nothing more
   makeWay: () => boolean
   // notes the runs the page already shows, so opening the drawer announces none of them
   seedRuns: () => void
@@ -28,7 +28,7 @@ export const mountRowClicks = ({ drawer, makeWay, seedRuns }: RowClickOptions): 
 
   // what a click on a row does, and Enter or Space on a Closed one
   const toggleRow = (row: HTMLElement): void => {
-    // a drawer whose request is on its way, or that holds text not sent, keeps its place, as it does against a press outside
+    // a drawer whose request is on its way, or that holds text not sent, keeps its place, and one with a confirmation open loses only that, as against a press outside
     if (!makeWay()) return
     if (shows(row)) drawer.close()
     else openRow(row)

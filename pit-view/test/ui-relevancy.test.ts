@@ -202,8 +202,9 @@ test('drawer.ts draws the block from the model and wires its controls to the rea
   assert.match(source, /closeAsk\(row, options\.repo\(\), options\.viewer\(\)\)/)
 })
 
-test('an edited closing comment keeps the drawer open on Escape and a press outside, and says so; the check\'s own words hold nothing back', async () => {
+test('an edited closing comment, one cleared included, keeps the drawer open on Escape and a press outside, says so, and survives a push that ends its confirmation; the check\'s own words hold nothing back', async () => {
   const row = await rowWith(irrelevant)
+  let live = { ...row, reviewers: [] }
   const fake = installFakeBrowser((async () => new Response('[]', { status: 200 })) as typeof fetch)
   try {
     const doc = fake.document
@@ -212,7 +213,7 @@ test('an edited closing comment keeps the drawer open on Escape and a press outs
     doc.body.append(root)
     const slides = slideOutsOf(doc as unknown as Document)
     const drawer = createDrawer({
-      root: root as unknown as HTMLElement, token: 'token-1', nowMs: () => Date.parse('2026-11-20T15:00:00Z'), rowOf: () => ({ ...row, reviewers: [] }), repo: () => scenario.repo, viewer: () => scenario.viewer, say: () => undefined,
+      root: root as unknown as HTMLElement, token: 'token-1', nowMs: () => Date.parse('2026-11-20T15:00:00Z'), rowOf: () => live, repo: () => scenario.repo, viewer: () => scenario.viewer, say: () => undefined,
       reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined }, sweepLink: () => null, openSweep: () => undefined,
     })
     const ask = async (): Promise<void> => {
@@ -226,17 +227,42 @@ test('an edited closing comment keeps the drawer open on Escape and a press outs
     slides.escape()
     assert.deepEqual([box() === null, drawer.isOpen()], [true, true], 'as prefilled, Escape cancels the confirmation')
     await ask()
-    typeInto(box()!, `${reason} Thanks all.`)
-    for (const act of [slides.escape, () => slides.press(null)]) {
-      act()
-      assert.equal(box()?.value, `${reason} Thanks all.`)
-      assert.equal(doc.getElementById('drawer-error')?.textContent, 'Not closed: the text you typed has not been sent. Cancel discards it.')
-      typeInto(box()!, `${reason} Thanks all.`)
-      assert.equal(doc.getElementById('drawer-error')?.textContent, '')
+    for (const text of [`${reason} Thanks all.`, '']) {
+      typeInto(box()!, text)
+      for (const act of [slides.escape, () => slides.press(null)]) {
+        act()
+        assert.equal(box()?.value, text)
+        assert.equal(doc.getElementById('drawer-error')?.textContent, 'Not closed: the text you typed has not been sent. Cancel discards it.')
+        typeInto(box()!, text)
+        assert.equal(doc.getElementById('drawer-error')?.textContent, '')
+      }
     }
     typeInto(box()!, reason)
     slides.press(null)
+    assert.deepEqual([box() === null, drawer.isOpen()], [true, true], 'as offered again, a press closes the confirmation')
+    slides.press(null)
     assert.equal(drawer.isOpen(), false)
+    // a push ends the confirmation, and the comment stays, cleared or not, to be copied or used when Close PR is asked again
+    for (const text of [`${reason} Thanks all.`, '']) {
+      live = { ...row, reviewers: [] }
+      await ask()
+      typeInto(box()!, text)
+      live = { ...live, headSha: 'f'.repeat(40) }
+      drawer.update()
+      assert.deepEqual([box() === null, doc.getElementById('drawer-kept-comment')?.value], [true, text])
+      assert.match(root.querySelector('[data-kept="comment"]')!.textContent, /Close PR no longer stands as it was asked/)
+      assert.ok(root.querySelector('[data-focus-key="confirm-go"]') === null)
+      slides.escape()
+      assert.equal(drawer.isOpen(), true)
+      live = { ...row, reviewers: [] }
+      drawer.update()
+      press(root.querySelector('[data-focus-key="action:close"]')!)
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.deepEqual([box()?.value, doc.getElementById('drawer-kept-comment') === null], [text, true])
+      press(root.querySelector('[data-focus-key="confirm-cancel"]')!)
+      slides.escape()
+      assert.equal(drawer.isOpen(), false)
+    }
   } finally {
     fake.restore()
   }

@@ -2,6 +2,7 @@
 // Create work item and Attach for one PR (section 13 of DESIGN.md, The pages): a small panel opened from a PR row on the PR page or from the Work tab's Unlinked PRs, with the two forms behind a switch. Create makes the Dispatch task with the title and ticket shown, both editable, then attaches the PR; Attach links the PR to a work item chosen from the list. Nothing is sent before its button is pressed
 import type { WorkItemView } from '../src/work.ts'
 import { h } from './dom.ts'
+import { editedFrom } from './slideout.ts'
 import { attachPr, createFromPr, failText } from './workapi.ts'
 
 export type PrChoice = { number: number, title: string, tickets: readonly string[] }
@@ -190,10 +191,10 @@ export const createWorkPopover = (doc: Document): WorkPopover => {
     opener?.focus()
     opener = null
   }
-  // true when the panel holds text that differs from what its fields were offered with, which it then says
+  // true when the panel holds an edit of what its fields were offered with (editedFrom), which it then says
   const held = (): boolean => {
     if (panel === null || busy) return false
-    if (![...panel.querySelectorAll<HTMLInputElement>('input[data-prefill]')].some((field) => field.value !== field.dataset.prefill)) return false
+    if (![...panel.querySelectorAll<HTMLInputElement>('input[data-prefill]')].some((field) => editedFrom(field.dataset.prefill ?? '', field.value))) return false
     const status = panel.querySelector<HTMLElement>('.work-form-status')
     if (status !== null) {
       status.textContent = 'Not closed: the text you typed has not been sent. Cancel discards it.'

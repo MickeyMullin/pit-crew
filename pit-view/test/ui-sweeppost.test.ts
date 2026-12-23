@@ -215,7 +215,7 @@ test('a PR of the sweep that the page holds has Open PR, which hands its number 
   }, { openPr: { holds: (number) => number === 214, open: (number, key) => void opened.push([number, key]) } })
 })
 
-test('Cancel and Escape post nothing and close the confirmation, before Escape closes the drawer', async () => {
+test('Cancel, Escape, and a press outside post nothing and close the confirmation, before the drawer', async () => {
   await withPage({ 214: offerOf() }, async (page) => {
     press(page.button('Approve'))
     press(page.button('Cancel'))
@@ -225,6 +225,17 @@ test('Cancel and Escape post nothing and close the confirmation, before Escape c
     assert.equal(slideOutsOf(page.document as unknown as Document).escape(), true)
     assert.doesNotMatch(page.text(), /Post the stored report/)
     assert.equal(page.drawer.isOpen(), true)
+    press(page.button('Comment'))
+    const outs = slideOutsOf(page.document as unknown as Document)
+    outs.press(null)
+    assert.doesNotMatch(page.text(), /Post the stored report/)
+    assert.equal(page.drawer.isOpen(), true)
+    press(page.button('Comment'))
+    assert.equal(outs.makeWay(), false)
+    assert.doesNotMatch(page.text(), /Post the stored report/)
+    assert.equal(page.drawer.isOpen(), true)
+    outs.press(null)
+    assert.equal(page.drawer.isOpen(), false)
     assert.deepEqual(page.writes(), [])
   })
 })

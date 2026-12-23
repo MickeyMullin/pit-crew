@@ -380,7 +380,16 @@ test('text typed in the Create work item panel keeps it open against Escape, a p
       assert.equal(title().value, 'A better title')
       assert.equal(doc.querySelector('.work-form-status')!.textContent, 'Not closed: the text you typed has not been sent. Cancel discards it.')
     }
+    // a title cleared is an edit too
+    typeInto(title(), '')
+    doc.body.dispatch('pointerdown')
+    assert.equal(popover.isOpen(), true)
     press(doc.querySelector('[data-work-cancel]')!)
+    assert.equal(popover.isOpen(), false)
+    // space typed in the ticket field, offered empty, holds nothing back
+    open()
+    typeInto(doc.querySelector('.work-popover')!.querySelectorAll('input')[1]!, '  ')
+    doc.body.dispatch('keydown', { key: 'Escape' })
     assert.equal(popover.isOpen(), false)
   } finally {
     browser.restore()

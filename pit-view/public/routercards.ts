@@ -1,5 +1,5 @@
 // public/routercards.ts
-// the fix router's cards in the Agent drawer's Next Action section (section 15 of DESIGN.md; routerview.ts says what each reads): one for each thing the router sees on the PR, with Start, a reply box for a session's question, and Dismiss. A card is kept while its record is there, so a patch never takes an answer being typed
+// the fix router's cards in the Agent drawer's Next Action section (section 15 of DESIGN.md; routerview.ts says what each reads): one for each thing the router sees on the PR, with Start, a reply box for a session's question, and Dismiss. A card is kept while its record is there, so a patch never takes an answer being typed, and when the question itself goes the answer stays, with why, until its Cancel
 import type { RouterView } from '../src/router.ts'
 import { copyTextButton, listText } from './copyreport.ts'
 import { h, setText, sync } from './dom.ts'
@@ -31,7 +31,7 @@ export const createRouterCards = ({ token, router, say, changed }: Deps): Router
   const sending = new Map<number, CardAction['kind']>()
   const refused = new Map<number, string>()
   // an answer being typed outlives the drawer's closing
-  const drafts = new Map<number, string>()
+  const drafts = new Map<number, { number: number, text: string }>()
 
   const act = async (id: number, action: CardAction): Promise<void> => {
     if (sending.has(id)) return
@@ -46,20 +46,40 @@ export const createRouterCards = ({ token, router, say, changed }: Deps): Router
     sending.delete(id)
     if (answer.ok) {
       say(doneWords[action.kind])
-      drafts.delete(id)
+      // an answer changed while it was on its way was not the one sent
+      if (action.kind !== 'reply' || drafts.get(id)?.text === action.text) drafts.delete(id)
     }
     else refused.set(id, refusedText(answer.status, answer.error))
     changed()
   }
 
-  const replyBox = (card: RouterCard): Element => {
+  const replyBox = (card: RouterCard, number: number): Element => {
     const input = h('textarea', { id: `router-reply-${card.id}`, class: 'input confirm-extra', rows: '3', 'data-focus-key': `router-reply:${card.id}`, 'aria-describedby': `router-error-${card.id}` })
-    input.value = drafts.get(card.id) ?? ''
-    input.addEventListener('input', () => drafts.set(card.id, input.value))
+    input.value = drafts.get(card.id)?.text ?? ''
+    input.addEventListener('input', () => drafts.set(card.id, { number, text: input.value }))
     const send = h('button', { type: 'button', class: 'button button-primary', 'data-focus-key': `router-send:${card.id}` }, 'Send answer')
     send.addEventListener('click', () => void act(card.id, { kind: 'reply', text: input.value }))
     return h('div', { class: 'router-reply' }, h('label', { class: 'drawer-label', for: input.id }, 'Your answer'), input, send)
   }
+
+  // whether an answer was typed and not sent. While it is on its way it is neither
+  const unsentDraft = (id: number): boolean => sending.get(id) !== 'reply' && (drafts.get(id)?.text ?? '').trim() !== ''
+
+  // an answer whose question no longer takes one: why, the text, still editable, a copy control, and Cancel, which discards it; nothing here sends it. Its box has the reply box's focus key, so typing goes on where it was
+  const keptBox = (id: number, number: number): Element => {
+    const input = h('textarea', { id: `router-reply-${id}`, class: 'input confirm-extra', rows: '3', 'data-focus-key': `router-reply:${id}`, 'aria-describedby': `router-kept-${id}` })
+    input.value = drafts.get(id)?.text ?? ''
+    input.addEventListener('input', () => drafts.set(id, { number, text: input.value }))
+    const cancel = h('button', { type: 'button', class: 'button', 'data-focus-key': `router-kept-cancel:${id}`, 'aria-label': 'Cancel: discard your answer' }, 'Cancel')
+    cancel.addEventListener('click', () => {
+      drafts.delete(id)
+      changed()
+    })
+    return h('div', { class: 'router-reply', 'data-router-kept': '' },
+      h('p', { id: `router-kept-${id}`, class: 'warn-text', role: 'alert' }, 'The question is no longer waiting for an answer, so this can no longer be sent.'),
+      h('label', { class: 'drawer-label', for: input.id }, 'Your answer'), copyTextButton('answer', () => input.value, `copy-router-kept:${id}`, say), input, cancel)
+  }
+  const keptPart = (id: number, number: number): Keyed => ({ key: 'kept', create: () => keptBox(id, number), update: () => undefined })
 
   const buttons = (card: RouterCard, busy: CardAction['kind'] | undefined): Element => {
     const start = card.start === null ? null : h('button', { type: 'button', class: 'button', disabled: busy !== undefined, 'data-focus-key': `router-start:${card.id}` }, busy === 'start' ? 'Starting…' : card.start)
@@ -69,7 +89,7 @@ export const createRouterCards = ({ token, router, say, changed }: Deps): Router
     return h('div', { class: 'router-buttons' }, start, dismiss)
   }
 
-  const cardParts = (card: RouterCard): (Part | Keyed)[] => {
+  const cardParts = (card: RouterCard, number: number): (Part | Keyed)[] => {
     const busy = sending.get(card.id)
     const words = [card.seen, card.stands, card.question, card.findings, card.newPr, card.approval]
     const parts: (Part | Keyed)[] = [
@@ -90,7 +110,7 @@ export const createRouterCards = ({ token, router, say, changed }: Deps): Router
     if (card.canReply) {
       parts.push({
         key: 'reply',
-        create: () => replyBox(card),
+        create: () => replyBox(card, number),
         update: (element) => {
           const send = element.querySelector('button')
           if (send === null) return
@@ -98,7 +118,7 @@ export const createRouterCards = ({ token, router, say, changed }: Deps): Router
           setText(send, busy === 'reply' ? 'Sending…' : 'Send answer')
         },
       })
-    }
+    } else if (unsentDraft(card.id)) parts.push(keptPart(card.id, number))
     if (card.start !== null || card.canDismiss) parts.push({ key: 'buttons', sig: JSON.stringify([card.start, card.canDismiss, busy ?? null]), build: () => buttons(card, busy) })
     parts.push({
       key: 'error',
@@ -108,12 +128,29 @@ export const createRouterCards = ({ token, router, say, changed }: Deps): Router
     return parts
   }
 
+  // the answers typed for this PR's records that are gone, each in a card of its own
+  const goneCards = (number: number, cards: readonly RouterCard[]): Keyed[] => [...drafts]
+    .filter(([id, draft]) => draft.number === number && unsentDraft(id) && !cards.some((card) => card.id === id))
+    .map(([id]): Keyed => ({
+      key: `router-card-${id}`,
+      create: () => h('section', { class: 'router-card', 'data-router-card': id, 'aria-labelledby': `router-card-${id}` }),
+      update: (element) => sync(element, [
+        { key: 'heading', sig: 'gone', build: () => h('h4', { id: `router-card-${id}`, class: 'router-card-title' }, 'Answer kept') },
+        keptPart(id, number),
+      ]),
+    }))
+
+  const shownCards = (number: number, cards: readonly RouterCard[]): Keyed[] => cards.map((card): Keyed => ({
+    key: `router-card-${card.id}`,
+    create: () => h('section', { class: 'router-card', 'data-router-card': card.id, 'aria-labelledby': `router-card-${card.id}` }),
+    update: (element) => sync(element, cardParts(card, number)),
+  }))
+
   return {
-    parts: (number) => cardsOf(router(), number).map((card): Keyed => ({
-      key: `router-card-${card.id}`,
-      create: () => h('section', { class: 'router-card', 'data-router-card': card.id, 'aria-labelledby': `router-card-${card.id}` }),
-      update: (element) => sync(element, cardParts(card)),
-    })),
+    parts: (number) => {
+      const cards = cardsOf(router(), number)
+      return [...shownCards(number, cards), ...goneCards(number, cards)]
+    },
     questions: (number) => cardsOf(router(), number).flatMap((card) => card.question === null ? [] : [card.question]),
   }
 }

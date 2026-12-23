@@ -10,7 +10,7 @@ import type { AgentCell } from '../public/agent.ts'
 import { createAutoReviewLogPanel } from '../public/autoreviewlog.ts'
 import { createDrawer } from '../public/drawer.ts'
 import { createReportPanel } from '../public/reportpanel.ts'
-import { mountSlideOuts, slideOutsOf } from '../public/slideout.ts'
+import { editedFrom, mountSlideOuts, slideOutsOf } from '../public/slideout.ts'
 import type { SlideOut, SlideOutOptions } from '../public/slideout.ts'
 import { createSweepDrawer } from '../public/sweepdrawer.ts'
 import { installFakeBrowser, press, tick, typeInto } from './fake-dom.ts'
@@ -193,6 +193,40 @@ test('what is open inside a slide-out takes Escape first, and a request on its w
   })
 })
 
+test('a press outside closes what is open inside a slide-out first, and the slide-out only on the next', () => {
+  withStage(({ add, from, pressOn, fake }) => {
+    let asking = true
+    const first = add('first', { asking: () => asking, escape: () => asking && !(asking = false) })
+    from(first, 'page')
+    assert.equal(pressOn(fake.document.body), true)
+    assert.deepEqual([asking, first.root.hidden], [false, false])
+    pressOn(fake.document.body)
+    assert.equal(first.root.hidden, true)
+  })
+})
+
+test('a control of the page closes what is open inside a slide-out and does nothing else; one that another slide-out covers is shown again as it was', () => {
+  withStage(({ add, from, fake }) => {
+    let asking = true
+    const outs = slideOutsOf(fake.document as unknown as Document)
+    const first = add('first', { asking: () => asking, escape: () => asking && !(asking = false) })
+    const second = add('second')
+    from(first, 'page')
+    from(second, 'first-control')
+    assert.equal(outs.makeWay('second'), false)
+    assert.deepEqual([asking, first.root.hidden, second.root.hidden], [true, false, true])
+    assert.equal(outs.makeWay('second'), false)
+    assert.deepEqual([asking, first.root.hidden], [false, false])
+    assert.equal(outs.makeWay('second'), true)
+    assert.equal(first.root.hidden, true)
+  })
+})
+
+test('an edit is text not sent when it differs from what the box was offered with, blank included; space typed in an empty box is not', () => {
+  assert.deepEqual([['', ''], ['', ' \n'], [' ', ''], ['as offered', 'as offered']].map(([offered, now]) => editedFrom(offered as string, now as string)), [false, false, false, false])
+  assert.deepEqual([['', 'x'], ['as offered', ''], ['as offered', '  '], ['as offered', 'as offered.']].map(([offered, now]) => editedFrom(offered as string, now as string)), [true, true, true, true])
+})
+
 test('typed text not sent keeps a slide-out open on Escape, on a press outside, and against a control that would replace it, and each says so; its own close still closes it', () => {
   withStage(({ add, from, escape, pressOn, fake }) => {
     let kept = 0
@@ -287,10 +321,11 @@ const cell = {
 
 const row = { number: 101, url: 'https://example.test/owner/name/pull/101', title: 'fix(retry): back off between attempts', author: { login: 'alex-mendez', alias: 'Alex' }, headRef: 'fix/retry', baseRef: 'main', headOid: '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7', agent: cell } as unknown as OpenRow
 
-type Real = { doc: FakeBrowser['document'], opener: FakeElement, root: (id: string) => FakeElement, drawer: ReturnType<typeof createDrawer>, reports: ReturnType<typeof createReportPanel>, sweep: ReturnType<typeof createSweepDrawer>, log: ReturnType<typeof createAutoReviewLogPanel>, key: (name: string) => FakeElement }
+type Real = { live: { row: OpenRow | undefined, post: () => Promise<Response> }, doc: FakeBrowser['document'], opener: FakeElement, root: (id: string) => FakeElement, drawer: ReturnType<typeof createDrawer>, reports: ReturnType<typeof createReportPanel>, sweep: ReturnType<typeof createSweepDrawer>, log: ReturnType<typeof createAutoReviewLogPanel>, key: (name: string) => FakeElement }
 
 const withReal = async (check: (real: Real) => Promise<void>): Promise<void> => {
-  const fake = installFakeBrowser((async (input: string) => String(input).startsWith('/api/reports/') ? answer(200, { name: 'PR-101.md', modifiedAt: '2026-10-28T14:00:00Z', html: '<p>report</p>', raw: 'report' }) : answer(200, String(input) === '/api/auto-review/log' ? { days: 14, entries: [] } : [])) as typeof fetch)
+  const live: Real['live'] = { row, post: async () => answer(200, {}) }
+  const fake = installFakeBrowser((async (input: string, init?: RequestInit) => init?.method === 'POST' ? live.post() : String(input).startsWith('/api/reports/') ? answer(200, { name: 'PR-101.md', modifiedAt: '2026-10-28T14:00:00Z', html: '<p>report</p>', raw: 'report' }) : answer(200, String(input) === '/api/auto-review/log' ? { days: 14, entries: [] } : [])) as typeof fetch)
   const saved = ['MutationObserver', 'getComputedStyle'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const)
   try {
     Object.defineProperty(globalThis, 'MutationObserver', { value: class { observe(): void {} }, configurable: true })
@@ -310,11 +345,11 @@ const withReal = async (check: (real: Real) => Promise<void>): Promise<void> => 
     const nowMs = (): number => Date.parse('2026-10-28T15:00:00Z')
     const say = (): void => undefined
     const reports = createReportPanel({ root: real('report-panel'), nowMs, say })
-    const drawer = createDrawer({ root: real('drawer'), token: 't', nowMs, rowOf: (number) => number === 101 ? row : undefined, repo: () => 'octo-example/orbit', viewer: () => 'viewer', say, reports, sweepLink: () => null, openSweep: () => undefined })
+    const drawer = createDrawer({ root: real('drawer'), token: 't', nowMs, rowOf: (number) => number === 101 ? live.row : undefined, repo: () => 'octo-example/orbit', viewer: () => 'viewer', say, reports, sweepLink: () => null, openSweep: () => undefined })
     const sweep = createSweepDrawer({ root: real('sweep-drawer'), token: 't', nowMs, sweeps: () => null, say, reports })
     const log = createAutoReviewLogPanel({ root: real('auto-log'), nowMs, view: () => null as View | null, isOpen: () => false, openRun: () => undefined, returnTo: () => opener as unknown as HTMLElement })
     mountSlideOuts(doc as unknown as Document)
-    await check({ doc, opener, root, drawer, reports, sweep, log, key: (name) => doc.querySelector(`[data-focus-key="${name}"]`) as FakeElement })
+    await check({ live, doc, opener, root, drawer, reports, sweep, log, key: (name) => doc.querySelector(`[data-focus-key="${name}"]`) as FakeElement })
   } finally {
     for (const [name, descriptor] of saved) {
       if (descriptor === undefined) delete (globalThis as Record<string, unknown>)[name]
@@ -394,6 +429,128 @@ test('an emptied special instructions box holds nothing back', async () => {
     doc.body.dispatch('keydown', { key: 'Escape' })
     assert.equal(doc.getElementById('drawer-extra'), null, 'Escape canceled the confirmation')
     assert.equal(root('drawer').hidden, false)
+  })
+})
+
+test('a press outside with a confirmation open closes the confirmation alone, and the next closes the drawer; so does a control of the page', async () => {
+  await withReal(async ({ doc, root, drawer, key }) => {
+    const outs = slideOutsOf(doc as unknown as Document)
+    for (const act of [() => doc.body.dispatch('pointerdown'), () => doc.body.dispatch('keydown', { key: 'Escape' }), () => outs.makeWay()]) {
+      drawer.open(101, { key: 'agent-open:101', number: 101 }, 'default')
+      await settle()
+      assert.ok(key('confirm-go'))
+      act()
+      assert.deepEqual([key('confirm-go') === null, root('drawer').hidden], [true, false])
+      assert.equal(doc.activeElement?.getAttribute('data-focus-key'), 'start:default')
+      act()
+      assert.equal(root('drawer').hidden, true)
+    }
+  })
+})
+
+const withStart = (patch: Record<string, unknown> | null): OpenRow => ({ ...row, agent: { ...cell, starts: patch === null ? [] : [{ ...cell.starts[0], ...patch }] } }) as unknown as OpenRow
+const typed = 'Look at the retry limit'
+
+test('special instructions survive a live update that takes their start away: the drawer says why, keeps the text and the caret, and starts nothing', async () => {
+  const updates: [string, OpenRow | undefined, RegExp][] = [
+    ['the start cannot run now', withStart({ unavailable: 'a review of #101 is already running' }), /cannot be started now\. A review of #101 is already running\./],
+    ['the start is not offered', withStart(null), /is no longer offered/],
+    ['the box is not offered', withStart({ extraInstructions: undefined }), /no longer takes special instructions/],
+    ['the PR left the open tables', undefined, /#101 is no longer open/],
+  ]
+  for (const [name, next, why] of updates) {
+    await withReal(async ({ live, doc, root, drawer, key }) => {
+      let posts = 0
+      live.post = async () => {
+        posts += 1
+        return answer(200, {})
+      }
+      drawer.open(101, { key: 'agent-open:101', number: 101 }, 'default')
+      await settle()
+      tick(key('confirm-extra-on'))
+      typeInto(key('confirm-extra'), typed)
+      key('confirm-extra').focus()
+      key('confirm-extra').setSelectionRange(4, 4)
+      live.row = next
+      drawer.update()
+      await settle()
+      const box = doc.getElementById('drawer-kept-special')
+      assert.equal(box?.value, typed, name)
+      assert.match(root('drawer').querySelector('[data-kept="special"]')?.textContent ?? '', why, name)
+      assert.ok(key('confirm-go') === null, name)
+      assert.ok(doc.activeElement === box, name)
+      assert.equal(box?.selectionStart, 4, name)
+      // typing goes on, and neither Escape, a press outside, a control of the page, nor another update takes it
+      typeInto(box!, `${typed}, please`)
+      const line = () => root('drawer').querySelector('[data-kept-line]')?.textContent
+      for (const act of [() => box!.dispatch('keydown', { key: 'Escape' }), () => doc.body.dispatch('pointerdown'), () => slideOutsOf(doc as unknown as Document).makeWay('drawer')]) {
+        act()
+        drawer.update()
+        assert.deepEqual([root('drawer').hidden, doc.getElementById('drawer-kept-special')?.value, line()], [false, `${typed}, please`, 'Not closed: the text you typed has not been sent. Cancel discards it.'], name)
+        typeInto(doc.getElementById('drawer-kept-special')!, `${typed}, please`)
+        assert.equal(line(), '', name)
+      }
+      // the start coming back asks nothing by itself, and the text goes into the confirmation the owner opens
+      live.row = row
+      drawer.update()
+      await settle()
+      assert.ok(key('confirm-go') === null, name)
+      press(key('start:default'))
+      assert.deepEqual([key('confirm-extra').value, doc.getElementById('drawer-kept-special') === null], [`${typed}, please`, true], name)
+      assert.equal(posts, 0, name)
+    })
+  }
+})
+
+test('Cancel discards the text a live update left behind, and the drawer then closes', async () => {
+  await withReal(async ({ live, doc, root, drawer, key }) => {
+    drawer.open(101, { key: 'agent-open:101', number: 101 }, 'default')
+    await settle()
+    tick(key('confirm-extra-on'))
+    typeInto(key('confirm-extra'), typed)
+    // a hidden box still holds its text
+    tick(key('confirm-extra-on'))
+    live.row = withStart(null)
+    drawer.update()
+    assert.equal(doc.getElementById('drawer-kept-special')?.value, typed)
+    press(key('kept-cancel:special'))
+    assert.ok(doc.getElementById('drawer-kept-special') === null)
+    doc.body.dispatch('keydown', { key: 'Escape' })
+    assert.equal(root('drawer').hidden, true)
+  })
+})
+
+test('a confirmation that held no text goes with its start, leaving nothing behind', async () => {
+  await withReal(async ({ live, doc, root, drawer, key }) => {
+    drawer.open(101, { key: 'agent-open:101', number: 101 }, 'default')
+    await settle()
+    tick(key('confirm-extra-on'))
+    typeInto(key('confirm-extra'), '  ')
+    live.row = withStart(null)
+    drawer.update()
+    assert.ok(root('drawer').querySelector('[data-kept]') === null)
+    doc.body.dispatch('pointerdown')
+    assert.equal(root('drawer').hidden, true)
+  })
+})
+
+test('a start refused after its option went away while it was on its way keeps the text, with the refusal', async () => {
+  await withReal(async ({ live, doc, root, drawer, key }) => {
+    let release = (): void => undefined
+    live.post = () => new Promise((resolve) => {
+      release = () => resolve(answer(409, { error: 'a review of #101 is already running' }))
+    })
+    drawer.open(101, { key: 'agent-open:101', number: 101 }, 'default')
+    await settle()
+    tick(key('confirm-extra-on'))
+    typeInto(key('confirm-extra'), typed)
+    press(key('confirm-go'))
+    live.row = withStart(null)
+    drawer.update()
+    release()
+    await settle()
+    assert.equal(doc.getElementById('drawer-kept-special')?.value, typed)
+    assert.match(root('drawer').querySelector('[data-kept="special"]')?.textContent ?? '', /A review of #101 is already running/)
   })
 })
 

@@ -762,12 +762,13 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
       marked = null
       scrollPending = false
     },
-    // a confirmation closes before the drawer
+    // a confirmation closes before the drawer, on Escape and on a press outside alike
     escape: () => {
       if (confirm === null || busy) return false
       cancelConfirm()
       return true
     },
+    asking: () => confirm !== null,
     busy: () => busy,
   })
   const close = (): void => slideOut.close()

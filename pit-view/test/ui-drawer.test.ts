@@ -1426,10 +1426,11 @@ test('a Fix session, an update, and a Dependabot review show no box, no standing
 
 test('the real caller builds the confirmation closed and sends through the one rule, and the drawer repaints on a toggle without losing the caret', async () => {
   const source = await readFile(join(import.meta.dirname, '..', 'public', 'drawer.ts'), 'utf8')
-  // a new ask opens with the box unchecked and no typed text, and nothing but the confirmation holds either
+  // a new ask opens with the box unchecked and no typed text, but for text a live update left behind, which it takes: the second place that sets either
   assert.match(source, /confirm = \{ type: 'start', kind, runner: defaultRunner\(option, cell\.action\.runner\), \.\.\.\(fixPrompt === undefined \? \{\} : \{ fixPrompt \}\) \}/)
-  assert.equal(source.match(/extraText:/g)?.length, 1)
-  assert.equal(source.match(/extraOn:/g)?.length, 1)
+  assert.equal(source.match(/extraText:/g)?.length, 2)
+  assert.equal(source.match(/extraOn:/g)?.length, 2)
+  assert.match(source, /if \(special !== undefined\) \{\n\s+kept\.delete\('special'\)\n\s+confirm = \{ \.\.\.confirm, extraOn: true, extraText: special\.text \}/)
   // the omit checkbox lives only in the confirmation too: one place sets it, and a new ask leaves it out, so it opens unchecked
   assert.equal(source.match(/omitStanding:/g)?.length, 1)
   assert.match(source, /confirm = \{ \.\.\.confirm, omitStanding: omit\.checked \}/)

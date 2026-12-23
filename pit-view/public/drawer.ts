@@ -10,7 +10,7 @@ import type { ReportEntry } from '../src/reportlist.ts'
 import type { RouterView } from '../src/router.ts'
 import { actionBound, actionDoneText, actionOffers, actionRefusalText, actionRequest, closeAsk, p3Ask } from './actionsview.ts'
 import type { ActionConfirmModel, ActionKind, P3Model, PersonChoice } from './actionsview.ts'
-import { clearMarkRequest, postAllowOf, postRequest, refusalText, rereadRequest, retryRequest, startRequest, stopRequest } from './agent.ts'
+import { clearMarkRequest, postAllowOf, postRequest, refusalText, rereadRequest, retryRequest, sentence, startRequest, stopRequest } from './agent.ts'
 import { answeredContext, contextFresh, contextLine, followsContext, isWaiting, providerDetail, providerPicks, stopWaitRequest, waitNotice, withContexts, withProvider } from './contextview.ts'
 import type { ProviderPick } from './contextview.ts'
 import type { ContextAnswer, ContextState } from './contextview.ts'
@@ -21,7 +21,7 @@ import { drawerBackButton } from './drawerback.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import {
-  runnerBlocked, secondaryBlocked, askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, pickModel, primaryRunnerPick, refetchKeys, reportListKey, secondaryPick, settledSecondary, settledStart,
+  runnerBlocked, secondaryBlocked, askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, focusKeySelector, goneRow, goneText, latestCell, loadErrorText, mayMoveFocus, optionOf, pickModel, primaryRunnerPick, refetchKeys, reportListKey, secondaryPick, settledSecondary, settledStart,
   nextKey, rereadBound, resumeReadyText, returnSelector,
 } from './drawerview.ts'
 import type { PostAllow } from './agent.ts'
@@ -40,7 +40,7 @@ import { safeHref } from './safeurl.ts'
 import { owningLine, sessionsOfPrRoute } from './sessionline.ts'
 import type { SessionListing } from '../src/sessionlines.ts'
 import { keepFocusClear, trackBarHeight } from './sticky.ts'
-import { slideOutsOf } from './slideout.ts'
+import { editedFrom, slideOutsOf } from './slideout.ts'
 import type { SweepLink } from './sweepview.ts'
 
 export type DrawerOptions = {
@@ -84,6 +84,15 @@ export type Drawer = {
   // focus the control with this data-focus-key, or the heading when it is gone; without force
   // only while focus is inside the drawer or on nothing, so a page's field in use keeps it
   focusKey: (key: string | null, force?: boolean) => void
+}
+
+// what a box of a confirmation holds: a review's special instructions, or Close PR's comment
+type KeptKind = 'special' | 'comment'
+// offered is what the box opened with, so an edit is told from it
+type Kept = { offered: string, text: string, why: string }
+const keptWords: Readonly<Record<KeptKind, { heading: string, label: string, name: string, key: string }>> = {
+  special: { heading: 'Special instructions kept', label: 'Special instructions', name: 'special instructions', key: 'confirm-extra' },
+  comment: { heading: 'Closing comment kept', label: 'Closing comment', name: 'closing comment', key: 'confirm-close-comment' },
 }
 
 // why Escape or a press outside left a confirmation open
@@ -159,6 +168,12 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   let actionFail = ''
   // the closing comment as its box opened, so an edit of it is told from the check's own words
   let commentWas = ''
+  // text the owner typed in a confirmation that a live update then ended, with why: it stays in the drawer, where nothing can send it, until the same box is asked for again, which takes it, or its Cancel
+  const kept = new Map<KeptKind, Kept>()
+  // Escape, a press outside, or a control of the page was just held by that text
+  let keptSaid = false
+  // the block of kept text is still to be brought into view
+  let keptScroll = false
   // the control to give focus back to when a confirmation is canceled
   let confirmFrom: string | null = null
   // a stop was accepted and the run has not settled yet; and whether to show the session then
@@ -647,6 +662,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     }
     const line = root.querySelector<HTMLElement>('#drawer-error')
     if (line !== null) setText(line, error)
+    for (const each of root.querySelectorAll<HTMLElement>('[data-kept-line]')) setText(each, keptSaid ? keptText : '')
     const cancel = byKey('confirm-cancel')
     const go = byKey('confirm-go') as HTMLButtonElement | null
     if (picker !== null) picker.disabled = busy || (model?.actionAsk?.reviewers?.length ?? 0) === 0
@@ -683,7 +699,13 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (cell === null) return
     const option = optionOf(cell, kind)
     if (option === undefined || option.unavailable !== null || options.rowOf(number ?? 0) === undefined) return
+    // text kept from an earlier confirmation goes into this one's box, where it is seen before it is sent
+    const special = option.extraInstructions === undefined ? undefined : kept.get('special')
     confirm = { type: 'start', kind, runner: defaultRunner(option, cell.action.runner), ...(fixPrompt === undefined ? {} : { fixPrompt }) }
+    if (special !== undefined) {
+      kept.delete('special')
+      confirm = { ...confirm, extraOn: true, extraText: special.text }
+    }
     confirmFrom = from ?? (fixPrompt === undefined ? `start:${kind}` : 'relevancy-fix')
     if (followsContext(kind)) void loadContext()
     error = ''
@@ -715,7 +737,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (action === 'close') {
       const ask = closeAsk(row, options.repo(), options.viewer())
       if (ask === null) return
-      confirm = ask
+      const comment = kept.get('comment')
+      kept.delete('comment')
+      confirm = comment === undefined ? ask : { ...ask, comment: comment.text }
       commentWas = ask.comment ?? ''
     } else if (action === 'resolveP3') {
       const ask = p3Ask(row, options.repo(), options.viewer())
@@ -758,6 +782,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       return
     }
     error = actionRefusalText(answer.status, answer.error)
+    if (keepsRefused()) return
     paintConfirm()
     byKey('confirm-go')?.focus({ preventScroll: true })
   }
@@ -874,6 +899,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       return
     }
     error = refusalText('start', answer.status, answer.error)
+    if (keepsRefused()) return
     paintConfirm()
     byKey('confirm-go')?.focus({ preventScroll: true })
   }
@@ -1166,6 +1192,38 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   // Resolve P3s is offered and confirmed in the P3 findings section, beside the prompt it acts on, so the Actions section leaves it out, and its note after it started shows there too
   const p3Asked = (model: DrawerModel): boolean => model.actionAsk?.action === 'resolveP3'
   const p3Note = (): boolean => actionNote.includes(': Resolve P3s session started')
+
+  // text a live update left without its confirmation: why it can no longer be sent, the text, still editable, a copy control, and Cancel, which discards it. Its box has the focus key the confirmation's had, so typing goes on where it was
+  const keptPart = (kind: KeptKind, held: Kept): Part => ({
+    key: `kept-${kind}`,
+    sig: held.why,
+    build: () => {
+      const words = keptWords[kind]
+      const box = h('textarea', { id: `drawer-kept-${kind}`, class: 'input confirm-extra', rows: '3', 'data-focus-key': words.key, 'aria-label': words.label, 'aria-describedby': `drawer-kept-${kind}-why` })
+      box.value = held.text
+      box.addEventListener('input', () => {
+        const now = kept.get(kind)
+        if (now === undefined) return
+        kept.set(kind, { ...now, text: box.value })
+        if (!keptSaid) return
+        keptSaid = false
+        paintConfirm()
+      })
+      const cancel = h('button', { type: 'button', class: 'button', 'data-focus-key': `kept-cancel:${kind}`, 'aria-label': `Cancel: discard the ${words.name}` }, 'Cancel')
+      cancel.addEventListener('click', () => {
+        kept.delete(kind)
+        keptSaid = false
+        render()
+        focusKey(null)
+      })
+      return h('section', { class: 'drawer-section', 'aria-labelledby': `drawer-kept-${kind}-heading`, 'data-kept': kind },
+        h('h3', { id: `drawer-kept-${kind}-heading`, class: 'drawer-section-title' }, words.heading, copyTextButton(words.name, () => box.value, `copy-kept:${kind}`, options.say)),
+        h('p', { id: `drawer-kept-${kind}-why`, class: 'drawer-notice', role: 'alert' }, held.why),
+        box,
+        h('p', { class: 'confirm-error', role: 'alert', 'data-kept-line': '' }),
+        h('div', { class: 'confirm-actions' }, cancel))
+    },
+  })
 
   const actionsPart = (model: DrawerModel): Part | null => {
     const offers = model.actions.filter((offer) => offer.action !== 'resolveP3')
@@ -1739,7 +1797,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     setText(authorLine, model.header.author)
     setText(refsLine, model.header.refs)
 
-    const items: (Part | Keyed)[] = []
+    const items: (Part | Keyed)[] = [...kept].map(([kind, held]) => keptPart(kind, held))
     const next = nextPart(model, number)
     if (next !== null) items.push(next)
     if (model.gone !== null) items.push(goneNote(model.gone))
@@ -1772,6 +1830,10 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (focusedKey !== null && (document.activeElement === null || document.activeElement === document.body)) {
       focusKey(focusedKey === 'heading' ? null : focusedKey)
       if (caret !== null && document.activeElement instanceof HTMLTextAreaElement) document.activeElement.setSelectionRange(caret[0], caret[1])
+    }
+    if (keptScroll) {
+      keptScroll = false
+      root.querySelector<HTMLElement>('[data-kept]')?.scrollIntoView({ block: 'nearest' })
     }
   }
 
@@ -1947,25 +2009,65 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (byKey('copy-resume') !== null) focusKey('copy-resume')
   }
 
-  // a confirmation that can no longer be built (its run ended, its start vanished, the PR left)
-  // is dropped, so a later Escape is not swallowed and a later run shows nothing nobody asked for
+  // what the owner typed in the open confirmation and has not sent: special instructions, hidden box or not, or an edited closing comment, one cleared included; null when it holds none
+  const typedBox = (): { kind: KeptKind, offered: string, text: string } | null => {
+    const box = confirm?.type === 'start' ? { kind: 'special' as const, offered: '', text: confirm.extraText ?? '' }
+      : confirm?.type === 'action' && confirm.action === 'close' ? { kind: 'comment' as const, offered: commentWas, text: confirm.comment ?? '' } : null
+    return box !== null && editedFrom(box.offered, box.text) ? box : null
+  }
+  const unsent = (): boolean => typedBox() !== null || [...kept.values()].some((held) => editedFrom(held.offered, held.text))
+
+  // the start of the open confirmation as it is offered now
+  const askedOption = () => {
+    const cell = latest()
+    return cell === null || confirm?.type !== 'start' ? undefined : optionOf(cell, confirm.kind)
+  }
+  // the open confirmation holds instructions for a box its start no longer has, so Start would leave them out without a word
+  const boxGone = (): boolean => {
+    const option = askedOption()
+    return typedBox()?.kind === 'special' && option !== undefined && option.extraInstructions === undefined
+  }
+
+  // why a confirmation with typed text ended
+  const whyDropped = (asked: Confirm): string => {
+    if (number !== null && options.rowOf(number) === undefined) return `${goneText(number)}, so this can no longer be sent.`
+    if (asked.type === 'action') return 'Close PR no longer stands as it was asked: the PR or its relevancy check has changed.'
+    const option = askedOption()
+    if (option === undefined) return 'This start is no longer offered.'
+    if (option.unavailable !== null) return `${option.label} cannot be started now. ${sentence(option.unavailable)}`
+    return option.extraInstructions === undefined ? `${option.label} no longer takes special instructions.` : `${option.label} no longer stands as it was asked.`
+  }
+
+  // a confirmation that can no longer be built (its run ended, its start vanished or no longer takes the instructions typed for it, the PR left)
+  // is dropped, so a later Escape is not swallowed and a later run shows nothing nobody asked for. Text typed in it is kept, with why it was not sent
   const dropStaleConfirm = (): void => {
     if (confirm === null || busy) return
     const live = number === null ? undefined : options.rowOf(number)
     if (confirm.type === 'action') {
       if (last !== null && actionBound(confirm, last, live !== undefined, options.repo(), options.viewer())) return
-    } else if (confirmHolds(confirm, latest(), live !== undefined) && (confirm.type !== 'reread' || (last !== null && rereadBound(confirm, last, options.repo())))) {
+    } else if (!boxGone() && confirmHolds(confirm, latest(), live !== undefined) && (confirm.type !== 'reread' || (last !== null && rereadBound(confirm, last, options.repo())))) {
       return
+    }
+    const box = typedBox()
+    if (box !== null) {
+      const refusal = error === '' || error === keptText ? '' : `${error} `
+      kept.set(box.kind, { offered: box.offered, text: box.text, why: `${refusal}${whyDropped(confirm)}` })
+      keptScroll = true
     }
     confirm = null
     confirmFrom = null
     error = ''
   }
 
-  // what the owner typed in the open confirmation and has not sent: special instructions, hidden box or not, or an edited closing comment
-  const unsent = (): boolean =>
-    confirm?.type === 'start' ? (confirm.extraText ?? '').trim() !== ''
-      : confirm?.type === 'action' && confirm.action === 'close' && (confirm.comment ?? '').trim() !== '' && confirm.comment !== commentWas
+  // a refusal of a confirmation that ended while its request was on its way: with text typed in it, the text is kept with the refusal
+  const keepsRefused = (): boolean => {
+    if (typedBox() === null) return false
+    dropStaleConfirm()
+    if (confirm !== null) return false
+    render()
+    return true
+  }
+
 
   const slideOut = slideOutsOf(document).create({
     root,
@@ -1983,6 +2085,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       back = null
       backButton.show(null)
       confirm = null
+      kept.clear()
+      keptSaid = false
       busy = false
       actionNote = ''
       actionFail = ''
@@ -1996,14 +2100,16 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     // the prompt dialog is topmost while it is open, then a confirmation, which goes only when nothing in it would be lost
     escape: () => {
       if (p3Dialog.isOpen()) p3Dialog.close()
-      else if (confirm !== null && !busy && !unsent()) cancelConfirm()
+      else if (confirm !== null && !busy && typedBox() === null) cancelConfirm()
       else return false
       return true
     },
+    asking: () => p3Dialog.isOpen() || confirm !== null,
     busy: () => number !== null && busy,
     unsent,
     keep: () => {
-      error = keptText
+      if (typedBox() !== null) error = keptText
+      else keptSaid = true
       paintConfirm()
     },
   })
@@ -2071,6 +2177,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       reports = { state: 'loading' }
       confirm = null
       confirmFrom = null
+      kept.clear()
+      keptSaid = false
       busy = false
       error = ''
       actionNote = ''

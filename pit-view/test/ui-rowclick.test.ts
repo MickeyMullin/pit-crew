@@ -198,12 +198,14 @@ for (const [number, section] of [[101, 'Mine'], [106, 'Others\'']] as const) {
   })
 }
 
-test('a second click closes the drawer with its confirmation, which sends nothing and is gone when the drawer opens again', async () => {
+test('a click on the open drawer\'s row closes a confirmation first, which sends nothing, and the drawer on the next click', async () => {
   await withPage(async ({ row, drawer, drawerRoot, sent }) => {
     press(row(101))
     await settle()
     press(drawerRoot.querySelector('[data-focus-key="start:tandem"]')!)
     assert.ok(drawerRoot.querySelector('[data-confirm="command"]'))
+    press(row(101))
+    assert.deepEqual([drawer.isOpen(), drawerRoot.querySelector('[data-confirm="command"]') === null], [true, true])
     press(row(101))
     assert.equal(drawer.isOpen(), false)
     press(row(101))
@@ -214,14 +216,15 @@ test('a second click closes the drawer with its confirmation, which sends nothin
   })
 })
 
-test('a click on another row switches the drawer to that PR, and a second click there closes it', async () => {
+test('a click on another row closes a confirmation first, the next switches the drawer to that PR, and one more there closes it', async () => {
   await withPage(async ({ row, drawer, drawerRoot }) => {
     press(row(101))
     await settle()
     press(drawerRoot.querySelector('[data-focus-key="start:tandem"]')!)
     press(row(106))
+    assert.deepEqual([drawer.number(), drawerRoot.querySelector('[data-confirm="command"]') === null], [101, true])
+    press(row(106))
     assert.equal(drawer.number(), 106)
-    assert.equal(drawerRoot.querySelector('[data-confirm="command"]'), null)
     press(row(106))
     assert.equal(drawer.isOpen(), false)
   })
