@@ -5,7 +5,7 @@ import { closeSync, constants, openSync, watch as watchDir } from 'node:fs'
 import { chmod, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Cache, KeyWarning, MarkCleared, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, SessionStart, Sweep, SweepChanges, SweepRowReport } from './cache.ts'
+import type { Cache, KeyWarning, MarkCleared, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, SessionStart, Sweep, SweepChanges, SweepRowReport, UnprovedExit } from './cache.ts'
 import { defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, registryRunners, resumeLimitBytes, tildePath } from './config.ts'
 import type { AgentSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
 import { listVerdict, structuredFindingsProblem, unlistedFindings, unlistedWords, withRenderedFindings } from './findings.ts'
@@ -2589,7 +2589,7 @@ export type JudgeInput = {
   mayPost?: boolean
   // an unattended tandem review (a scheduled run): nobody is there to answer a stop-and-ask point, so a stop is the run failing
   unattended?: boolean
-  // the run was settled without proof that its process had exited
+  // set when a restart could never tell whether the run's live pid was still its process: the run fails as serverRestarted with this after it in its note, whatever its files say and whatever was asked of it, since a run may write result.json before it exits and nothing proved it had
   unproved?: string
   // why a single review's post was not of the report and the list its findings check passed (src/findingscheck.ts); null or absent when it posted nothing or the check covers what it posted
   uncheckedPost?: string | null
@@ -3801,6 +3801,8 @@ export type SessionStore<T extends Session> = {
   slot: (target: { repo: string, number?: number, command: string }, config: Config) => ReviewSlot | null
   // rows the owner started that still wait in the line, which a restart fails; a scheduled row keeps waiting in its own table
   queued: () => T[]
+  // rows settled without proof that their process had ended, whose files are still to be cleared
+  unproved: () => T[]
   // whether the table has the models column (section 8 of DESIGN.md, Launching runs, Recording the models): runs do, and a sweep's request.json carries the models alone
   recordsModels: boolean
 }
@@ -3863,11 +3865,11 @@ type Live = {
   pump: Promise<void>
   stopping: boolean
   settling: boolean
-  // recovered live pid start-time lookups that have not answered since restart
+  // how many lookups of the start time of a recovered run's live pid have failed since the restart found it, the restart's own included, while none has yet answered; null once one answers, and for every run a restart proved or that this server launched
   unproved: number | null
 }
 
-// how many failed start-time lookups a recovered run tolerates before it is settled unproved
+// how many times a restart, and then the polls of the run it found, may fail to read the start time of a recovered run's live pid before the run settles as serverRestarted, unwatched and unsignaled (section 8 of DESIGN.md, Launching runs, Is this pid the run's)
 export const unprovedLookups = 30
 
 // who holds a watched run's pid when asked: the run's process, no process of the run's, or a live process that cannot be told apart
@@ -3910,6 +3912,7 @@ export const runStore = (cache: Cache): SessionStore<Run> => ({
     return pr !== undefined ? slotOf(pr, config) : 'review'
   },
   queued: () => cache.queuedRuns().filter((run) => run.origin === 'manual'),
+  unproved: cache.unprovedRuns,
   recordsModels: true,
 })
 
@@ -3932,6 +3935,7 @@ export const sweepStore = (cache: Cache): SessionStore<Sweep> => ({
   counted: () => true,
   slot: () => 'review',
   queued: () => cache.queuedSweeps().filter((sweep) => sweep.origin === 'manual'),
+  unproved: cache.unprovedSweeps,
   recordsModels: false,
 })
 
@@ -4053,6 +4057,17 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     return true
   }
 
+  // who holds a pid now, by the start time recorded for it, for a run no one watches: 'unknown' is a live pid whose start time cannot be read
+  const holderOf = async (pid: number, startedAt: string, failed: (error: unknown) => void = () => {}): Promise<PidHolder> => {
+    if (!alive(pid)) return 'gone'
+    const current = await procs.startTime(pid).catch((error: unknown) => {
+      failed(error)
+      return null
+    })
+    if (current === null) return alive(pid) ? 'unknown' : 'gone'
+    return current === startedAt ? 'ours' : 'gone'
+  }
+
   // who holds a watched run's pid at this moment (section 8, Launching runs, Is this pid the run's). 'gone' is the same as an observed exit: its exit was observed, nothing holds the pid, or the holder's start time differs from the recorded one. 'ours' is a matching start time, or a child whose exit has not been observed, since the system keeps a pid until its parent has reaped the child and the exit is reported in that same step. 'unknown' is a recovered run's live pid whose start time cannot be read, which proves neither
   const pidHolder = async (entry: Live): Promise<PidHolder> => {
     const pid = entry.pid
@@ -4072,7 +4087,12 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       log(`${noun} ${entry.id}: no start time for live pid ${pid}, so whether it is still this ${noun} is unknown`)
       return child ? 'ours' : 'unknown'
     }
-    if (current === entry.pidStartedAt) return 'ours'
+    if (current === entry.pidStartedAt) {
+      // proved for good: from here on a failed lookup is only waited out
+      if (entry.unproved !== null) log(`${noun} ${entry.id}: pid ${pid} started at the recorded time, so it is still this ${noun}, after ${entry.unproved} failed ${entry.unproved === 1 ? 'lookup' : 'lookups'}`)
+      entry.unproved = null
+      return 'ours'
+    }
     log(`${noun} ${entry.id}: pid ${pid} started at ${current}, not at ${entry.pidStartedAt}, so another process holds it and the ${noun} has exited`)
     return 'gone'
   }
@@ -4471,6 +4491,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
   }
 
+  // unproved: why a recovered run whose live pid no lookup could prove is let go, which it fails with whatever its files say
   const settle = (entry: Live, exit: Exit | null, restarted: boolean, unproved?: string): Promise<T | null> => tracked(settleNow(entry, exit, restarted, unproved))
 
   const settleNow = async (entry: Live, exit: Exit | null, restarted: boolean, unproved?: string): Promise<T | null> => {
@@ -4509,7 +4530,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     let finished: SweepChanges = {}
     // what the owner must see though it changes no outcome: a finding set aside, or prose that appears to state a finding the list does not hold
     const advisories: string[] = []
-    // any status: a blocked post leaves a finished review whose worker may have stopped to ask or failed over it
+    // any status: a blocked post leaves a finished review whose worker may have stopped to ask or failed over it. A run let go unproved records nothing from its result, which its process may still be writing
     if (parsed?.ok === true && unproved === undefined) {
       const path = reportPath(parsed.value)
       const hermes = entry.row.runner === 'hermes'
@@ -4527,6 +4548,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       finished = await finishedReport(parsed.value, entry.id, secrets, hermes, named, started as Partial<Session> | null, restarted || entry.child === null ? null : entry.reviewed, entry.models)
     }
     const lastEvent = await hermesTail(entry, parsed, secrets)
+    // a process that may still run may still write its files, so a rewrite now could lose what it appends or leave it writing to a file no longer in the folder: a run let go unproved is cleared once its process is known to be gone (clearWhenGone)
     if (unproved === undefined) await clearLogs(entry, secrets)
     const judgeInput: JudgeInput = {
       stopped: entry.stopping,
@@ -4556,9 +4578,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         return judged
       })
     }
-    // a review in tandem records each role as it ended, on its row and in request.json
-    const conducted = store.schema === null && store.recordsModels && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args) ? await conductedModels(entry) : null
-    if (store.schema === null && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args)) advisories.push(...await conductedAdvisories(entry))
+    // a review in tandem records each role as it ended, on its row and in request.json; one let go unproved may still be running its roles, so it records none
+    const conducted = unproved === undefined && store.schema === null && store.recordsModels && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args) ? await conductedModels(entry) : null
+    if (unproved === undefined && store.schema === null && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args)) advisories.push(...await conductedAdvisories(entry))
     if (conducted !== null) {
       const requestText = await ownText(join(entry.dir, 'request.json'))
       const requestRecord = requestText === null ? null : JSON.parse(requestText) as Record<string, unknown>
@@ -4586,26 +4608,34 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     live.delete(entry.id)
     if (entry.stdinOpen && entry.child?.stdin != null) entry.child.stdin.end()
     entry.stdinOpen = false
-    // the process has ended, so the run ends here even when the database refuses the write: whoever awaits it is woken and its slot is freed
-    const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: withAdvisory(judgement.note ?? launchNote, advisoryNote(advisories)), ...finished, ...resume, ...keySession, ...keySteps, ...keyWarnings, ...(conducted === null ? {} : { models: conducted }), finishedAt: now() }, `settled as ${judgement.status}`)
+    // what the settle still owes a run let go unproved is on its row in the same write as its outcome, so no restart finds the one without the other
+    const owed: UnprovedExit | null = unproved === undefined || entry.pid === null || entry.pidStartedAt === null ? null : { pid: entry.pid, startedAt: entry.pidStartedAt }
+    // the process has ended, or is let go, so the run ends here even when the database refuses the write: whoever awaits it is woken and its slot is freed
+    const run = end((started ?? { id: entry.id }) as unknown as T, { ...judgement, note: withAdvisory(judgement.note ?? launchNote, advisoryNote(advisories)), ...finished, ...resume, ...keySession, ...keySteps, ...keyWarnings, ...(conducted === null ? {} : { models: conducted }), ...(owed === null ? {} : { unprovedExit: owed }), finishedAt: now() }, `settled as ${judgement.status}`)
     warnings.delete(entry.id)
-    heldKeys.delete(entry.id)
-    askedHolder.delete(entry.id)
-    gaveUpHolder.delete(entry.id)
-    noHolder.delete(entry.id)
-    // the holder of its launch keys forgets them now, and a holder that does not answer ends by itself after its grace
-    if ((entry.row.runner === 'hermes' || (started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args))) && options.keyHolder !== undefined) {
-      const holder = options.keyHolder
-      const name = holderName(entry.id)
-      const handed = holding.get(entry.id) ?? Promise.resolve()
-      holding.delete(entry.id)
-      void tracked(handed.then(() => holder.release(name)).catch(() => undefined))
-    }
+    // a run let go unproved keeps its launch keys, and their holder, until its files are cleared with them
+    const keyed = { id: entry.id, runner: entry.row.runner, command: started?.command ?? entry.row.command, args: started?.args ?? entry.row.args }
+    if (owed === null) forgetKeys(keyed)
+    else clearWhenGone(keyed, entry.dir, owed, watchedPollMs)
     log(`${noun} ${run.id} (${run.command} ${run.args.join(' ')}) ${run.status}${run.note === null ? '' : `: ${run.note}`}`)
     // a review or a sweep that ended, however it ended, frees its slot for the next in line
     if (entry.slot !== null) line.admit()
     if (options.onSettled !== undefined) await options.onSettled(run).catch((error: unknown) => log(`${noun} ${run.id}: cannot hand its ending on: ${messageOf(error)}`))
     return run
+  }
+
+  // the launch keys of a run whose files are cleared are held no longer: the holder forgets them now, and a holder that does not answer ends by itself after its grace
+  const forgetKeys = (run: Pick<Session, 'id' | 'runner' | 'command' | 'args'>): void => {
+    heldKeys.delete(run.id)
+    askedHolder.delete(run.id)
+    gaveUpHolder.delete(run.id)
+    noHolder.delete(run.id)
+    if ((run.runner !== 'hermes' && !(run.command === 'review-pr' && isTandemRun(run.args))) || options.keyHolder === undefined) return
+    const holder = options.keyHolder
+    const name = holderName(run.id)
+    const handed = holding.get(run.id) ?? Promise.resolve()
+    holding.delete(run.id)
+    void tracked(handed.then(() => holder.release(name)).catch(() => undefined))
   }
 
   // the two copies of Pit View's OpenRouter key, read from their files and held only while the caller needs them: openrouter.json and the .env of the Hermes profile the config names. Only read; nothing here or after it writes either
@@ -4720,25 +4750,57 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
   }
 
-  const lingering = new Map<number, unknown>()
+  // runs let go unproved whose process may still run, by id: the process each waits on, and the timer of its next check. The row's unprovedExit says the same across a restart
+  const lingering = new Map<number, { owed: UnprovedExit, timer: unknown }>()
 
+  // a run let go unproved, whatever its runner, is checked at the poll of a watched folder until its process is known to be gone: nothing holds the pid, or another start time does. Only then are its files, a tandem review's parts among them, and the report its result names cleared of every key as a settle clears them, and only then does its row stop refusing Re-read result. A server that closes first leaves the row as it is, for the next start to go on from
+  const clearWhenGone = (run: Pick<Session, 'id' | 'runner' | 'command' | 'args'>, dir: string, owed: UnprovedExit, firstMs: number): void => {
+    const { id } = run
+    const wait = (ms: number): void => {
+      if (!closed) lingering.set(id, { owed, timer: timers.set(() => void tracked(check()), ms) })
+    }
+    const clearFiles = async (): Promise<void> => {
+      const tandem = store.schema === null && run.command === 'review-pr' && isTandemRun(run.args)
+      // the settle may have waited for the holder in vain while its process ran, so it is asked once more
+      gaveUpHolder.delete(id)
+      if (run.runner === 'hermes') {
+        const secrets = await hermesSecrets(id, true)
+        // a close during the wait for the holder may have cut it short, so nothing is cleared with fewer keys than the next start may learn
+        if (closed) return
+        const text = await ownText(join(dir, 'result.json'))
+        // the path as the child wrote it, read before the clearing replaces any key in it
+        const written = rawReportPath(text)
+        await clearLogs({ dir, id }, secrets)
+        const parsed = text === null ? null : clearedResult(parseResult(replaceKeys(text, secrets)), secrets)
+        if (parsed?.ok === true) await clearReport(parsed.value, id, secrets, written ?? reportPath(parsed.value))
+      }
+      if (tandem && !closed) await conductedModels({ dir, id })
+    }
+    const check = async (): Promise<void> => {
+      if (closed) return
+      try {
+        if (await holderOf(owed.pid, owed.startedAt) !== 'gone') return wait(watchedPollMs)
+        if (closed) return
+        await clearFiles()
+        if (closed) return
+        // off the row last, so a clearing cut short is done again
+        store.update(id, { unprovedExit: null })
+      } catch (error) {
+        log(`${noun} ${id}: pid ${owed.pid} has gone, but its files are not yet settled, so this is tried again: ${messageOf(error)}`)
+        return wait(watchedPollMs)
+      }
+      lingering.delete(id)
+      forgetKeys(run)
+      log(`${noun} ${id}: pid ${owed.pid} has gone, so its files are final and may be read again`)
+    }
+    log(`${noun} ${id}: its files are left as they are, and it cannot be read again, until pid ${owed.pid} is known to be gone`)
+    wait(firstMs)
+  }
+
+  // a recovered run whose live pid never answered a lookup is let go with nothing signaled: it fails as serverRestarted whatever its files say, since a result.json it wrote proves no exit, and a Stop asked meanwhile, which sent nothing, does not make it stopped
   const settleUnproved = (entry: Live): void => {
     const detail = `the start time of live pid ${entry.pid} could not be read in ${entry.unproved} tries after the restart, so whether it is still this ${noun} is unknown; it was sent no signal and is no longer watched`
-    const marker = join(entry.dir, '.unproved')
-    const record = JSON.stringify({ id: entry.id, pid: entry.pid, startedAt: entry.pidStartedAt })
-    const cleanup = async (): Promise<void> => {
-      if (closed) return
-      const current = entry.pid === null ? null : await procs.startTime(entry.pid).catch(() => null)
-      const gone = entry.pid === null || !alive(entry.pid) || (current !== null && current !== entry.pidStartedAt)
-      if (!gone) { lingering.set(entry.id, timers.set(() => void tracked(cleanup()), watchedPollMs)); return }
-      await clearLogs({ dir: entry.dir, id: entry.id }, entry.row.runner === 'hermes' ? await hermesSecrets(entry.id) : [])
-      await fs.rm(marker).catch(() => undefined)
-      lingering.delete(entry.id)
-    }
-    lingering.set(entry.id, timers.set(() => void tracked(cleanup()), watchedPollMs))
-    void fs.writeOwn(marker, record).catch(() => undefined).finally(() => {
-      void settle(entry, null, true, detail).catch((error: unknown) => log(`${noun} ${entry.id}: cannot settle: ${messageOf(error)}`))
-    })
+    void settle(entry, null, true, detail).catch((error: unknown) => log(`${noun} ${entry.id}: cannot settle: ${messageOf(error)}`))
   }
 
   // a process that proved gone, with no exit seen, ends the run the way an observed exit does
@@ -4746,7 +4808,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     void settle(entry, null, false).catch((error: unknown) => log(`${noun} ${entry.id}: cannot settle: ${messageOf(error)}`))
   }
 
-  // a run is read on every change in its folder and on a timer; one without a child handle (a recovered run) also has its pid's holder checked on that timer, and a lookup that fails only waits for the next tick. A child's own exit settles it, so its pid is not consulted here. A tick under way at the close is waited for and arms no other, since the timer is armed again only while the engine is open, with nothing awaited between that reading and the arming
+  // a run is read on every change in its folder and on a timer; one without a child handle (a recovered run) also has its pid's holder checked on that timer, and a lookup that fails only waits for the next tick, unless none has answered since the restart found the run and the tries have run out. A child's own exit settles it, so its pid is not consulted here. A tick under way at the close is waited for and arms no other, since the timer is armed again only while the engine is open, with nothing awaited between that reading and the arming
   const poll = (entry: Live, ms: number): void => {
     entry.timer = timers.set(() => {
       entry.timer = null
@@ -4755,14 +4817,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       entry.child?.ended?.()
       void tracked(pumpOf(entry).then(async () => {
         if (entry.settling || closed) return
-        if (entry.child === null) {
-          const holder = await pidHolder(entry)
-          if (holder === 'gone') settleGone(entry)
-          else if (holder === 'unknown' && entry.unproved !== null && ++entry.unproved >= unprovedLookups) settleUnproved(entry)
-          else if (!entry.settling && !closed) poll(entry, ms)
-        } else if (!entry.settling && !closed) {
-          poll(entry, ms)
-        }
+        const holder = entry.child === null ? await pidHolder(entry) : 'ours'
+        if (entry.settling || closed) return
+        if (holder === 'gone') settleGone(entry)
+        else if (holder === 'unknown' && entry.unproved !== null && ++entry.unproved >= unprovedLookups) settleUnproved(entry)
+        else poll(entry, ms)
       }))
     }, ms)
   }
@@ -5074,7 +5133,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
 
   // a review in tandem's models as it ended, from the conductor's record: each role's every attempt with its outcome, and whether the review ended degraded; null when the conductor left no record it can read. A Hermes child's files are cleared of every key first, as a single Hermes run's are
-  const conductedModels = async (entry: Live): Promise<RunModels | null> => {
+  const conductedModels = async (entry: Pick<Live, 'dir' | 'id'>): Promise<RunModels | null> => {
     const text = await ownText(join(entry.dir, 'conductor.json'))
     if (text === null) return null
     let record: ConductorRecord
@@ -5615,8 +5674,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
     const entry = live.get(id)
     if (entry === undefined) {
-      // nothing watches it: a run recorded as running with no process behind it, or one that ended here without its ending recorded
-      const stopped = store.update(id, { status: 'stopped', finishedAt: now() })
+      // nothing watches it: a run recorded as running with no process behind it, or one that ended here without its ending recorded, whose unproved exit, if it still waits on one, is recorded with the Stop
+      const owed = lingering.get(id)?.owed
+      const stopped = store.update(id, { status: 'stopped', finishedAt: now(), ...(owed === undefined ? {} : { unprovedExit: owed }) })
       unrecorded.delete(id)
       changed(stopped)
       return stopped
@@ -5652,26 +5712,9 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
 
   const recover = async (): Promise<void> => {
-    // deferred cleanup markers survive a server restart; keep reread blocked and clear files once the recorded process is gone
-    for (const name of await fs.list(runsDir).catch(() => [])) {
-      const dir = join(runsDir, name)
-      const text = await fs.readFile(join(dir, '.unproved'))
-      if (text === null) continue
-      try {
-        const mark = JSON.parse(text) as { id: number, pid: number, startedAt: string | null }
-        if (!Number.isInteger(mark.id) || !Number.isInteger(mark.pid)) continue
-        const cleanup = async (): Promise<void> => {
-          if (closed) return
-          const current = await procs.startTime(mark.pid).catch(() => null)
-          const gone = !alive(mark.pid) || (current !== null && current !== mark.startedAt)
-          if (!gone) { lingering.set(mark.id, timers.set(() => void tracked(cleanup()), watchedPollMs)); return }
-          const row = store.get(mark.id)
-          await clearLogs({ dir, id: mark.id }, row?.runner === 'hermes' ? await hermesSecrets(mark.id) : [])
-          await fs.rm(join(dir, '.unproved')).catch(() => undefined)
-          lingering.delete(mark.id)
-        }
-        lingering.set(mark.id, timers.set(() => void tracked(cleanup()), watchedPollMs))
-      } catch { /* an invalid marker is ignored; the row remains readable */ }
+    // what an earlier server let go unproved is taken up again first, and checked at once
+    for (const run of store.unproved()) {
+      if (run.unprovedExit != null && !lingering.has(run.id)) clearWhenGone(run, expandHome(run.dir, home), run.unprovedExit, 0)
     }
     // a start of the server makes no GitHub call and starts no process, so a review or a sweep still queued when it stopped is not started now
     for (const run of store.queued()) {
@@ -5695,19 +5738,17 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const startTimes = new Set([request.pidStartedAt, run.pidStartedAt].filter((value) => typeof value === 'string'))
       const pid = pids.size === 1 ? [...pids][0]! : null
       const startedAt = startTimes.size === 1 ? [...startTimes][0]! : null
-      // a pid alone could have been reused; its start time must match too, so a pid with no start time recorded anywhere is never watched again
-      let current: string | null = null
-      if (pid !== null && startedAt !== null && alive(pid)) current = await procs.startTime(pid).catch(() => null)
-      const same = pid !== null && startedAt !== null && alive(pid) && current === startedAt
-      const unknown = pid !== null && startedAt !== null && alive(pid) && current === null
+      // a pid alone could have been reused; its start time must match too, so a pid with no start time recorded anywhere is never watched again. A live pid whose start time cannot be read proves neither, and is watched while it is asked again at each poll
+      const holder = pid === null || startedAt === null ? 'gone' : await holderOf(pid, startedAt, (error) => log(`${noun} ${run.id}: cannot read the start time of pid ${pid}: ${messageOf(error)}`))
       if (closed) return
       // a sweep whose rows' reports it may record keeps the models it was launched with, which its result's report digests let it record after a restart too
       const models = store.schema !== null && recordsRowReports(run) ? requestModelsOf(request.models) : null
-      if (same || unknown) {
-        log(`${noun} ${run.id}: ${same ? 'still running after the restart' : `pid ${pid} is alive after the restart, but its start time cannot be read`}; watching it again`)
+      if (holder !== 'gone') {
+        log(holder === 'ours' ? `${noun} ${run.id}: still running after the restart (pid ${pid}); watching it again` : `${noun} ${run.id}: pid ${pid} is alive after the restart, but its start time cannot be read, so it is watched, holding its slot, and asked again at each poll, up to ${unprovedLookups} tries`)
         watching(run)
+        // the start time just compared, or still to compare, from whichever record kept it
         const entry = watchRun({ ...run, pid, pidStartedAt: startedAt }, dir, null, false, null, recoveredSlot(run), models)
-        if (unknown) entry.unproved = 1
+        if (holder === 'unknown') entry.unproved = 1
       } else {
         const entry = watchRun({ ...run, pid: null }, dir, null, false, null, recoveredSlot(run), models)
         await settle(entry, null, true)
@@ -5762,13 +5803,13 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     if (run.status !== 'failed' && run.status !== 'needsInput') throw new LaunchError('notRereadable', `${noun} ${id} is ${run.status}; only a failed ${noun} or one waiting for an answer can be read again`)
     if (run.resume === null) throw new LaunchError('notRereadable', `${noun} ${id} has no session to resume, so nothing could have finished it by hand`)
     if (rereading.has(id) || live.has(id)) throw new LaunchError('busy', `${noun} ${id} is being read already`)
-    const dir = expandHome(run.dir, home)
-    if (lingering.has(id) || await fs.exists(join(dir, '.unproved'))) throw new LaunchError('busy', `${noun} ${id} was settled without proof that its process had ended, so it cannot be read again until its process is known to be gone`)
+    if (run.unprovedExit != null || lingering.has(id)) throw new LaunchError('busy', `${noun} ${id} was let go without proof that its process had ended, so it cannot be read again until pid ${(run.unprovedExit ?? lingering.get(id)?.owed)?.pid} is known to be gone`)
     rereading.add(id)
     try {
       const refuse = (why: string): never => {
         throw new LaunchError('rereadRefused', `${why}; the ${noun} is unchanged`)
       }
+      const dir = expandHome(run.dir, home)
       // a hermes child may have written a key into what it wrote since: result.json and events.jsonl are rewritten without any, and the result is cleared like the settle path clears it, in the text and then in every string of what was parsed
       const secrets = run.runner === 'hermes' ? await hermesSecrets(id) : []
       // the path as the child wrote it, read before the clearing replaces any key in it
@@ -5926,7 +5967,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     closed = true
     line.leave(member)
     for (const entry of live.values()) clear(entry)
-    for (const timer of lingering.values()) if (timer !== undefined) timers.clear(timer)
+    // the row of each run let go unproved still says what it waits on, for the next start
+    for (const { timer } of lingering.values()) timers.clear(timer)
     lingering.clear()
     // a launch or a settle may begin another before it ends, as a settle's prune does, so the wait lasts until none is left
     while (inFlightWork.size > 0) await Promise.allSettled([...inFlightWork])

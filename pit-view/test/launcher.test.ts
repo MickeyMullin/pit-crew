@@ -1,8 +1,9 @@
 // test/launcher.test.ts
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { appendFile, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { confirmHolds, drawerModel, storedAskModel } from '../public/drawerview.ts'
 import type { Confirm } from '../public/drawerview.ts'
@@ -21,6 +22,8 @@ import {
   codexSandboxArgs, advisoryNote, splitAdvisory, withAdvisory, unprovedLookups,
 } from '../src/launcher.ts'
 import type { Launcher, LaunchSpec, ReviewResult, RunResultJson, StartRequest, StepEvent } from '../src/launcher.ts'
+import type { KeyHolder } from '../src/keyholder.ts'
+import { profileEnvPath } from '../src/openrouter.ts'
 import { createPoller } from '../src/poller.ts'
 import { scanReports } from '../src/reports.ts'
 import type { Patch } from '../src/poller.ts'
@@ -637,11 +640,6 @@ test('an unproved recovery settles failed without accepting a result written by 
   assert.deepEqual(judgement, { status: 'failed', note: 'serverRestarted: the pid lookup failed', result: null })
 })
 
-test('the recovery lookup bound is explicit and finite', () => {
-  assert.equal(unprovedLookups, 30)
-  assert.ok(unprovedLookups > 0)
-})
-
 // settling
 
 test('settling reads result.json alone: done, failed, needsInput, noResult, noReport, permissionDenied, stopped, serverRestarted', () => {
@@ -718,9 +716,9 @@ test('a clone is recognized by any remote naming the repo, over https or ssh', (
 // the launcher, with fake processes and a real temp folder
 
 // missing holds the Claude commands not installed, which a test may change while the launcher runs; none when left out
-type HarnessOptions = { config?: Partial<Config>, launch?: FakeLaunch, gh?: FakeRunner, keepRuns?: number, missing?: { current: ReadonlySet<string> } }
+type HarnessOptions = { config?: Partial<Config>, launch?: FakeLaunch, gh?: FakeRunner, keepRuns?: number, missing?: { current: ReadonlySet<string> }, keyHolder?: KeyHolder }
 
-const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(), keepRuns, missing }: HarnessOptions = {}) => {
+const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(), keepRuns, missing, keyHolder }: HarnessOptions = {}) => {
   const temp = await tempDir()
   // resolved, so the reports folder's real path is still under it on macOS
   const home = await realpath(temp.dir)
@@ -752,6 +750,7 @@ const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(
       env: launch.deps.env,
       newSessionId: launch.deps.newSessionId,
       ...(missing === undefined ? {} : { missingCommands: () => missing.current }),
+      ...(keyHolder === undefined ? {} : { keyHolder }),
       onWatch: (run) => watched.push(run.id),
       onChange,
       line: createReviewLine({ config: () => settings.current, timers: time.timers, ...(onQueueing === undefined ? {} : { onQueueing }) }),
@@ -1348,6 +1347,377 @@ test('a recovered run whose start time matches, or cannot be read for its live p
     assert.deepEqual([(await within(settled)).status, noteKind(h.cache.getRun(run.id)?.note ?? null)], ['failed', 'noResult'])
   } finally {
     launcher.close()
+    await h.cleanup()
+  }
+})
+
+// a restart whose own lookup of a live pid's start time fails: the run is watched while it is asked again, not settled as if another process held the pid
+const unprovedRun = async (h: Harness, failure: 'rejects' | 'empty') => {
+  const run = await h.launcher.start(request())
+  const child = h.launch.children.at(-1)!
+  h.launcher.close()
+  h.launch.startTimeFailure = failure
+  const launcher = h.make()
+  h.watched.length = 0
+  await launcher.recover()
+  return { run, child, pid: child.pid, launcher }
+}
+
+// one poll of a watched folder, run to its end: the next one is armed
+const pollOnce = async (h: Harness): Promise<void> => {
+  h.time.advance(10 * second)
+  await waitFor(() => h.time.nextAt() === h.time.clock.now() + 10 * second)
+}
+
+const failureText = (failure: 'rejects' | 'empty'): string => failure === 'rejects' ? 'rejects' : 'gives nothing for its live pid'
+
+for (const failure of ['rejects', 'empty'] as const) {
+  test(`a restart whose start time lookup ${failureText(failure)} watches the run again, holding its slot, and proves it once a later poll's lookup answers`, async () => {
+    const h = await harness({ config: { maxConcurrentReviews: 1 } })
+    const { run, child, pid, launcher } = await unprovedRun(h, failure)
+    try {
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      assert.deepEqual(h.watched, [run.id])
+      // its slot is held, so the next review waits
+      const queued = await launcher.start(request(113, { label: 'Review' }))
+      assert.equal(queued.status, 'queued')
+      for (let poll = 0; poll < 3; poll++) {
+        await pollOnce(h)
+      }
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      assert.equal(h.cache.getRun(queued.id)?.status, 'queued')
+      // the lookup answers again with the recorded start time, and the run, proved, is watched past the bound
+      h.launch.startTimeFailure = null
+      h.time.advance(10 * second)
+      await quiet()
+      h.launch.startTimeFailure = failure
+      for (let poll = 0; poll < unprovedLookups + 2; poll++) {
+        await pollOnce(h)
+      }
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      assert.deepEqual(h.launch.kills, [])
+      // its process ends, and it settles from its result.json, freeing its slot
+      h.launch.startTimeFailure = null
+      await h.report(106)
+      await child.result(reviewResult())
+      h.launch.alive.delete(pid)
+      const settled = launcher.settled(run.id)
+      h.time.advance(10 * second)
+      assert.equal((await within(settled)).status, 'done')
+      await waitFor(() => h.cache.getRun(queued.id)?.status === 'running')
+    } finally {
+      launcher.close()
+      await h.cleanup()
+    }
+  })
+
+  test(`a restart whose start time lookup ${failureText(failure)} settles the run as gone once a later lookup finds another start time or no process`, async () => {
+    for (const ending of ['replaced', 'exited'] as const) {
+      const h = await harness()
+      const { run, pid, launcher } = await unprovedRun(h, failure)
+      try {
+        h.time.advance(10 * second)
+        await quiet()
+        assert.equal(h.cache.getRun(run.id)?.status, 'running', ending)
+        h.launch.startTimeFailure = null
+        if (ending === 'replaced') h.launch.startTimes.set(pid, 'a replacement')
+        else h.launch.alive.delete(pid)
+        const settled = launcher.settled(run.id)
+        h.time.advance(10 * second)
+        assert.deepEqual([(await within(settled)).status, noteKind(h.cache.getRun(run.id)?.note ?? null)], ['failed', 'noResult'], ending)
+        assert.deepEqual(h.launch.kills, [], ending)
+      } finally {
+        launcher.close()
+        await h.cleanup()
+      }
+    }
+  })
+
+  test(`a restart whose start time lookup ${failureText(failure)} at every try settles the run as serverRestarted after ${unprovedLookups} tries, unsignaled, and frees its slot`, async () => {
+    const h = await harness({ config: { maxConcurrentReviews: 1 } })
+    const { run, pid, launcher } = await unprovedRun(h, failure)
+    try {
+      const queued = await launcher.start(request(113, { label: 'Review' }))
+      assert.equal(queued.status, 'queued')
+      // the restart's lookup was the first try, so the polls make the rest
+      for (let poll = 1; poll < unprovedLookups - 1; poll++) {
+        await pollOnce(h)
+      }
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      const settled = launcher.settled(run.id)
+      h.time.advance(10 * second)
+      const final = await within(settled)
+      assert.equal(final.status, 'failed')
+      assert.match(final.note ?? '', new RegExp(`^serverRestarted: the start time of live pid ${pid} could not be read in ${unprovedLookups} tries after the restart`))
+      assert.deepEqual(h.launch.kills, [])
+      assert.ok(h.launch.alive.has(pid), 'the process is never signaled')
+      await waitFor(() => h.cache.getRun(queued.id)?.status === 'running')
+    } finally {
+      launcher.close()
+      await h.cleanup()
+    }
+  })
+
+  test(`a restart whose start time lookup ${failureText(failure)} at every try fails the run as serverRestarted even when it has written a done result.json, which proves no exit`, async () => {
+    const h = await harness({ config: { maxConcurrentReviews: 1 } })
+    const { run, child, pid, launcher } = await unprovedRun(h, failure)
+    try {
+      await h.report(106)
+      await child.result(reviewResult())
+      for (let poll = 1; poll < unprovedLookups - 1; poll++) {
+        await pollOnce(h)
+      }
+      assert.equal(h.cache.getRun(run.id)?.status, 'running', 'a result written by a live process settles nothing')
+      const settled = launcher.settled(run.id)
+      h.time.advance(10 * second)
+      const final = await within(settled)
+      assert.deepEqual([final.status, noteKind(final.note), final.result], ['failed', 'serverRestarted', null])
+      assert.match(final.note ?? '', /could not be read in \d+ tries after the restart/)
+      assert.deepEqual(h.launch.kills, [])
+      assert.ok(h.launch.alive.has(pid))
+    } finally {
+      launcher.close()
+      await h.cleanup()
+    }
+  })
+
+  test(`a hermes run whose restart lookup ${failureText(failure)} at every try leaves its files as written while its process may run, refuses Re-read result, and clears them of keys once the process is gone`, async () => {
+    const h = await harness()
+    const key = 'sk-or-v1-INVENTEDinventedinventedinvented0c4f1a'
+    try {
+      const run = await h.launcher.start(request())
+      const child = h.launch.children.at(-1)!
+      h.launcher.close()
+      h.cache.updateRun(run.id, { runner: 'hermes', resume: 'cd ~/dev/orbit && hermes -p pitview chat --resume local-0001' })
+      await mkdir(dirname(profileEnvPath(h.home, 'pitview')), { recursive: true })
+      await writeFile(profileEnvPath(h.home, 'pitview'), `OPENROUTER_API_KEY=${key}\n`, { mode: 0o600 })
+      const stderr = join(h.stateDir, 'runs', String(run.id), 'stderr.log')
+      await writeFile(stderr, `auth failed for ${key}\n`)
+      h.launch.startTimeFailure = failure
+      const launcher = h.make()
+      await launcher.recover()
+      try {
+        for (let poll = 1; poll < unprovedLookups - 1; poll++) {
+          await pollOnce(h)
+        }
+        const settled = launcher.settled(run.id)
+        h.time.advance(10 * second)
+        assert.equal(noteKind((await within(settled)).note), 'serverRestarted')
+        await quiet()
+        // the process may still be writing, so nothing it wrote is rewritten, and what it appends stays in the same file
+        await appendFile(stderr, `retrying with ${key}\n`)
+        assert.equal(await readFile(stderr, 'utf8'), `auth failed for ${key}\nretrying with ${key}\n`)
+        await assert.rejects(launcher.reread(run.id), (error: unknown) => error instanceof LaunchError && error.code === 'busy')
+        h.time.advance(10 * second)
+        await quiet()
+        assert.match(await readFile(stderr, 'utf8'), new RegExp(key))
+        // its process goes, and the next check clears every key from its files
+        h.launch.alive.delete(child.pid)
+        h.time.advance(10 * second)
+        await waitFor(() => !readFileSync(stderr, 'utf8').includes(key))
+        assert.equal(await readFile(stderr, 'utf8'), 'auth failed for [key]\nretrying with [key]\n')
+        assert.deepEqual(h.launch.kills, [])
+      } finally {
+        launcher.close()
+      }
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`Stop on a run whose restart lookup ${failureText(failure)} signals nothing, and a run never proved settles as serverRestarted, not stopped`, async () => {
+    const h = await harness()
+    const { run, pid, launcher } = await unprovedRun(h, failure)
+    try {
+      const settled = launcher.settled(run.id)
+      assert.equal(launcher.stop(run.id).status, 'running')
+      for (let poll = 1; poll < unprovedLookups - 1; poll++) {
+        h.time.advance(10 * second)
+        await quiet()
+      }
+      assert.deepEqual(h.launch.kills, [])
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      h.time.advance(10 * second)
+      const final = await within(settled)
+      assert.deepEqual([final.status, noteKind(final.note)], ['failed', 'serverRestarted'])
+      assert.deepEqual(h.launch.kills, [])
+      assert.ok(h.launch.alive.has(pid))
+    } finally {
+      launcher.close()
+      await h.cleanup()
+    }
+  })
+}
+
+// a run let go unproved: its restart's lookup and every poll's after it gave no start time for its live pid
+const letGo = async (h: Harness, launcher: Launcher, id: number): Promise<Run> => {
+  for (let poll = 1; poll < unprovedLookups - 1; poll++) {
+    await pollOnce(h)
+  }
+  const settled = launcher.settled(id)
+  h.time.advance(10 * second)
+  const final = await within(settled)
+  await quiet()
+  return final
+}
+
+const refusedAsBusy = (error: unknown): boolean => error instanceof LaunchError && error.code === 'busy' && /let go without proof/.test(error.message)
+
+for (const runner of ['claude', 'codex'] as const) {
+  test(`a ${runner} run let go unproved cannot be read again, though it writes a done result.json, until its process is known to be gone, across restarts of the server`, async () => {
+    const h = await harness()
+    try {
+      const run = await h.launcher.start(request(106, { runner }))
+      const child = h.launch.children.at(-1)!
+      h.launcher.close()
+      h.cache.updateRun(run.id, { resume: 'cd ~/dev/orbit && resume local-0001' })
+      h.launch.startTimeFailure = 'empty'
+      const first = h.make()
+      await first.recover()
+      assert.equal(noteKind((await letGo(h, first, run.id)).note), 'serverRestarted')
+      assert.deepEqual(h.cache.getRun(run.id)?.unprovedExit, { pid: child.pid, startedAt: `start-${child.pid}` })
+      await h.report(106)
+      await child.result(reviewResult())
+      await assert.rejects(first.reread(run.id), refusedAsBusy)
+      // a lookup that answers with the recorded start time proves the process is still the run's, so the refusal stands
+      h.launch.startTimeFailure = null
+      h.time.advance(10 * second)
+      await quiet()
+      await assert.rejects(first.reread(run.id), refusedAsBusy)
+      await first.close()
+      // the next server refuses before it has recovered and after, for as long as the process lives
+      const again = h.make()
+      await assert.rejects(again.reread(run.id), refusedAsBusy)
+      await again.recover()
+      h.time.advance(10 * second)
+      await quiet()
+      await assert.rejects(again.reread(run.id), refusedAsBusy)
+      assert.equal(h.cache.getRun(run.id)?.status, 'failed')
+      // another process has the pid, so the run's has gone, and what it wrote is final
+      h.launch.startTimes.set(child.pid, 'a replacement')
+      h.time.advance(10 * second)
+      await waitFor(() => h.cache.getRun(run.id)?.unprovedExit === null)
+      assert.equal((await again.reread(run.id)).status, 'done')
+      assert.deepEqual(h.launch.kills, [])
+    } finally {
+      await h.cleanup()
+    }
+  })
+}
+
+test('a hermes run let go unproved, whose server closes before its process is gone, is cleared by the next server with the keys of its launch, the report its result names included, and its key holder is released only then', async () => {
+  const launchKey = 'sk-or-v1-INVENTEDinventedinventedinvented0c4f1a'
+  const laterKey = 'sk-or-v1-INVENTEDinventedinventedinvented77be20'
+  const released: string[] = []
+  const h = await harness({ keyHolder: { hold: async () => {}, fetch: async () => ({ file: null, env: launchKey }), release: async (name) => void released.push(name) } })
+  try {
+    const run = await h.launcher.start(request())
+    const child = h.launch.children.at(-1)!
+    h.launcher.close()
+    h.cache.updateRun(run.id, { runner: 'hermes', resume: 'cd ~/dev/orbit && hermes -p pitview chat --resume local-0001' })
+    // the key was replaced while the run went on, so only the holder still has the one it was launched with
+    await mkdir(dirname(profileEnvPath(h.home, 'pitview')), { recursive: true })
+    await writeFile(profileEnvPath(h.home, 'pitview'), `OPENROUTER_API_KEY=${laterKey}\n`, { mode: 0o600 })
+    const stderr = join(child.runDir, 'stderr.log')
+    const report = join(h.home, 'agents', 'output', 'PR-106.md')
+    const holding = (path: string): boolean => readFileSync(path, 'utf8').includes(launchKey)
+    await writeFile(stderr, `auth failed for ${launchKey}\n`)
+    h.launch.startTimeFailure = 'rejects'
+    const first = h.make()
+    await first.recover()
+    await letGo(h, first, run.id)
+    await first.close()
+    // written after the settle, and between the two servers
+    await writeFile(report, `Reviewed commit: \`x\` @ \`f00dfac\`\n${launchKey}\n`)
+    await child.result(reviewResult())
+    await appendFile(join(child.runDir, 'result.json'), ' ')
+    const next = h.make()
+    await next.recover()
+    h.time.advance(10 * second)
+    await quiet()
+    assert.ok(holding(stderr) && holding(report), 'nothing is rewritten while the process may still write')
+    assert.deepEqual(released, [])
+    await assert.rejects(next.reread(run.id), refusedAsBusy)
+    h.launch.alive.delete(child.pid)
+    h.time.advance(10 * second)
+    await waitFor(() => h.cache.getRun(run.id)?.unprovedExit === null)
+    assert.ok(!holding(stderr) && !holding(report))
+    assert.equal(await readFile(stderr, 'utf8'), 'auth failed for [key]\n')
+    await waitFor(() => released.length > 0)
+    assert.deepEqual(released, [`runs-${run.id}`])
+    assert.equal((await next.reread(run.id)).status, 'done')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a run let go unproved whose process went while no server ran is cleared as the next server starts, and one whose row refuses the write is cleared again at the next check', async () => {
+  const h = await harness()
+  const { run, pid, launcher } = await unprovedRun(h, 'empty')
+  try {
+    await letGo(h, launcher, run.id)
+    await launcher.close()
+    h.launch.alive.delete(pid)
+    h.cache.db.exec('CREATE TRIGGER refuse BEFORE UPDATE OF unproved_exit ON runs BEGIN SELECT RAISE(ABORT, \'refused\'); END')
+    const next = h.make()
+    await next.recover()
+    h.time.advance(0)
+    await quiet()
+    assert.notEqual(h.cache.getRun(run.id)?.unprovedExit, null)
+    h.cache.db.exec('DROP TRIGGER refuse')
+    h.time.advance(10 * second)
+    await waitFor(() => h.cache.getRun(run.id)?.unprovedExit === null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a run let go unproved whose settle the database refuses still waits on its process, and a Stop that then records its ending records that too', async () => {
+  const h = await harness()
+  const { run, pid, launcher } = await unprovedRun(h, 'empty')
+  try {
+    h.cache.db.exec('CREATE TRIGGER refuse BEFORE UPDATE OF status ON runs BEGIN SELECT RAISE(ABORT, \'refused\'); END')
+    await letGo(h, launcher, run.id)
+    assert.deepEqual([h.cache.getRun(run.id)?.status, h.cache.getRun(run.id)?.unprovedExit], ['running', null])
+    h.cache.db.exec('DROP TRIGGER refuse')
+    assert.equal(launcher.stop(run.id).status, 'stopped')
+    assert.equal(h.cache.getRun(run.id)?.unprovedExit?.pid, pid)
+    assert.deepEqual(h.launch.kills, [])
+    h.launch.alive.delete(pid)
+    h.time.advance(10 * second)
+    await waitFor(() => h.cache.getRun(run.id)?.unprovedExit === null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a hermes review in tandem let go unproved has its parts\' files cleared of keys once its process is gone, and records no roles before', async () => {
+  const key = 'sk-or-v1-INVENTEDinventedinventedinvented0c4f1a'
+  const h = await harness()
+  try {
+    const run = await h.launcher.start(request())
+    const child = h.launch.children.at(-1)!
+    h.launcher.close()
+    h.cache.updateRun(run.id, { args: ['106', '--tandem'] })
+    await mkdir(dirname(profileEnvPath(h.home, 'pitview')), { recursive: true })
+    await writeFile(profileEnvPath(h.home, 'pitview'), `OPENROUTER_API_KEY=${key}\n`, { mode: 0o600 })
+    const role = { role: 'reviewer', slot: 1, attempt: 1, id: 'kimi-code', runner: 'hermes', provider: 'openrouter', model: 'kimi', fallback: false, outcome: 'done' }
+    await writeFile(join(child.runDir, 'conductor.json'), JSON.stringify({ schema: 'pit-view/conductor@1', roles: [role] }))
+    const part = join(child.runDir, 'reviewers', '1-1', 'stderr.log')
+    await mkdir(dirname(part), { recursive: true })
+    await writeFile(part, `auth failed for ${key}\n`)
+    h.launch.startTimeFailure = 'empty'
+    const launcher = h.make()
+    await launcher.recover()
+    const final = await letGo(h, launcher, run.id)
+    assert.equal(noteKind(final.note), 'serverRestarted')
+    assert.equal(final.models?.roles[0]?.id, 'sonnet', 'its row keeps the models it was launched with')
+    assert.match(await readFile(part, 'utf8'), new RegExp(key))
+    h.launch.alive.delete(child.pid)
+    h.time.advance(10 * second)
+    await waitFor(() => h.cache.getRun(run.id)?.unprovedExit === null)
+    assert.equal(await readFile(part, 'utf8'), 'auth failed for [key]\n')
+  } finally {
     await h.cleanup()
   }
 })
