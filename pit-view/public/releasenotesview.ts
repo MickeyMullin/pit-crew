@@ -34,7 +34,7 @@ export const countText = (count: number): string => count === 1 ? '1 task' : `${
 const taskLink = (url: string, id: number, className: string): HTMLElement =>
   h('a', { class: className, href: safeHref(url), ...newTab, title: `Open task ${id} on the Dispatch board` }, `#${id}`)
 
-// a title or a summary as text, with each bare #number linked to that task, whether or not the log lists it. A number right after a name is that repository's (owner/repo#12 or repo#12) and stays text, and so does anything that is not a whole number token, such as #12ab, #000000, or #1.5. A slash or a hyphen before the # joins it to what came before, so it links only straight after a bare number (#5/#6 or #8-#9)
+// a title or a summary as text, with each bare #number linked to that task, whether or not the log lists it. A number right after a name is that repository's (owner/repo#12 or repo#12) and stays text, and so does anything that is not a whole number token, such as #12ab or #1.5. A slash or a hyphen before the # joins it to what came before, so it links only straight after a bare number (#5/#6 or #8-#9)
 const withRefs = (text: string, dispatchUrl: string | null): (HTMLElement | string)[] => {
   const parts: (HTMLElement | string)[] = []
   let from = 0
