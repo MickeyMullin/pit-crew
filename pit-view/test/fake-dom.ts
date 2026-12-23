@@ -58,7 +58,7 @@ export type FakeElement = {
   dispatch: (type: string, init?: { key?: string, button?: number, repeat?: boolean }) => boolean
   // the nearest element, this one included, that the selector matches
   closest: (selector: string) => FakeElement | null
-  focus: () => void
+  focus: (options?: { preventScroll?: boolean }) => void
   setSelectionRange: (start: number, end: number) => void
   select: () => void
   scrollIntoView: (options?: { block?: string }) => void
@@ -75,6 +75,8 @@ export type FakeDocument = {
   documentElement: FakeElement
   body: FakeElement
   activeElement: FakeElement | null
+  // whether the last focus() asked the browser not to scroll to the element
+  focusKeptScroll: boolean
   title: string
   createElement: (tag: string) => FakeElement
   createElementNS: (namespace: string, tag: string) => FakeElement
@@ -377,8 +379,10 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
       return null
     },
     // as in a browser, an element in an inert part of the page cannot take focus
-    focus: () => {
-      if (element.closest('[inert]') === null) doc.activeElement = element
+    focus: (options) => {
+      if (element.closest('[inert]') !== null) return
+      doc.activeElement = element
+      doc.focusKeptScroll = options?.preventScroll === true
     },
     setSelectionRange: (start, end) => {
       element.selectionStart = start
@@ -419,6 +423,7 @@ export const makeDocument = (): FakeDocument => {
     documentElement: undefined as unknown as FakeElement,
     body: undefined as unknown as FakeElement,
     activeElement: null,
+    focusKeptScroll: false,
     title: '',
     createElement: (tag) => makeElement(doc, tag),
     createElementNS: (_namespace, tag) => makeElement(doc, tag),

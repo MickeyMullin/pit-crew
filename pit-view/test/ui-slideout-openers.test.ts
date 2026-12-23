@@ -477,6 +477,49 @@ test('Work item page: a PR in Delivery has focus again when the PR drawer closes
   }, '/work/1')
 })
 
+test('Board: every focusable control keeps focus through a redraw, which does not scroll to it, and the Verify note keeps its text, caret, and scroll', async () => {
+  const list: WorkList = {
+    dispatch, note: null,
+    unlinked: [{ number: 113, title: 'Invented unlinked change', url: 'https://github.com/example/orbit/pull/113', tickets: [], reason: null }],
+    items: [
+      itemOf(1, { ticketKey: 'ORB-251', ticketUrl: 'https://example.atlassian.net/browse/ORB-251', action: { kind: 'verify' } }),
+      itemOf(2, { action: { kind: 'start' } }),
+      itemOf(3, { lane: 'done', action: { kind: 'open' } }),
+    ],
+  }
+  await withPage('boardpage', 'board.html', (url, view) => url === '/api/work' ? list : prServe(url, view), async (page) => {
+    const controls = () => page.by('main').querySelectorAll('a, button, input, select, textarea, summary, [tabindex], [contenteditable]')
+    const kept = async (index: number): Promise<void> => {
+      const before = controls()[index]!
+      before.focus()
+      await page.repaint()
+      const after = controls()[index]!
+      assert.ok(after !== before, 'the Board was drawn again')
+      assert.equal(said(page.focused()), said(after))
+      assert.ok(page.focused() === after, said(after))
+      assert.equal(page.fake.document.focusKeptScroll, true, said(after))
+    }
+    const count = controls().length
+    assert.ok(count > 10, `${count} controls`)
+    for (let index = 0; index < count; index += 1) await kept(index)
+
+    // the 30 second read waits while a Verify is open, but other redraws, such as a Start on another card, do not
+    await page.click(page.one('[data-board-verify="1"]'))
+    const note = () => page.one('textarea[data-verify-note="1"]')
+    const typed = note()
+    typed.value = 'Checked the invented crane'
+    typed.dispatch('input')
+    typed.setSelectionRange(3, 9)
+    typed.scrollTop = 24
+    typed.focus()
+    press(page.one('[data-build-start="2"]'))
+    await settle()
+    assert.ok(note() !== typed, 'the Board was drawn again')
+    assert.ok(page.focused() === note(), said(page.focused()))
+    assert.deepEqual([note().value, note().selectionStart, note().selectionEnd, note().scrollTop], ['Checked the invented crane', 3, 9, 24])
+  })
+})
+
 // ---- the Reports page
 
 test('Reports page: a report\'s Open has focus again when the panel closes, after the list was read again', async () => {

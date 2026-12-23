@@ -2374,7 +2374,7 @@ Goal and Activity are read from Dispatch through `GET /api/work/{id}/task`, neve
 
 ### The Board
 
-The Board (`/board`, and `/` when `homePage` is `board`) shows the same work items as the Work tab, grouped by what each is waiting on. It reads `GET /api/work` at load, after every change made on it, and every 30 seconds while it is in view, unless the Create work item or Attach panel or a Verify note is open, or something on it is being typed in.
+The Board (`/board`, and `/` when `homePage` is `board`) shows the same work items as the Work tab, grouped by what each is waiting on. It reads `GET /api/work` at load, after every change made on it, and every 30 seconds while it is in view, unless the Create work item or Attach panel or a Verify note is open, or something on it is being typed in. Every focusable control it draws has a `data-focus-key` of its own, so a redraw gives focus back to the control that had it, without scrolling the page, and an open Verify note keeps its text, its caret, and its own scroll.
 
 **Lanes.** Seven, in this order: Needs you, Agents working, Waiting on review, Ready to start, Blocked, Verify, and Done, which is drawn collapsed under its heading and stays open once opened while the page is open. Each lane's heading carries its count, and an empty lane says so in a line. Every stage has a lane (`laneOfStage` in `src/board.ts`); each item's `lane` comes with it from `GET /api/work`, so the page decides nothing. There are nine stages and seven lanes, and two stages share a lane with another:
 

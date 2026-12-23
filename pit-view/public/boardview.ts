@@ -33,9 +33,9 @@ const actionButton = (item: WorkItemView): HTMLElement => {
   const action = item.action
   if (action.kind === 'merge') return h('button', { type: 'button', class: 'button button-small button-primary', 'data-open-pr': action.pr, 'data-focus-key': `board-pr:${item.id}:${action.pr}`, title: 'Open the PR\'s drawer, where Merge asks before it merges' }, `Merge #${action.pr}`)
   if (action.kind === 'reply' && action.pr !== null) return h('button', { type: 'button', class: 'button button-small button-primary', 'data-open-pr': action.pr, 'data-focus-key': `board-pr:${item.id}:${action.pr}`, title: 'Open the PR\'s drawer, where the question waits' }, `Reply on #${action.pr}`)
-  if (action.kind === 'reply') return h('a', { class: 'button button-small button-primary', href: `/work/${item.id}` }, 'Reply')
-  if (action.kind === 'verify') return h('button', { type: 'button', class: 'button button-small button-primary', 'data-board-verify': item.id }, 'Verify')
-  return h('a', { class: 'button button-small', href: `/work/${item.id}` }, 'Open')
+  if (action.kind === 'reply') return h('a', { class: 'button button-small button-primary', href: `/work/${item.id}`, 'data-focus-key': `board-action:${item.id}` }, 'Reply')
+  if (action.kind === 'verify') return h('button', { type: 'button', class: 'button button-small button-primary', 'data-board-verify': item.id, 'data-focus-key': `board-verify:${item.id}` }, 'Verify')
+  return h('a', { class: 'button button-small', href: `/work/${item.id}`, 'data-focus-key': `board-action:${item.id}` }, 'Open')
 }
 
 // the ticket key, with its Jira status when one is known, linked to Jira when the key has an address
@@ -48,14 +48,14 @@ const boardTicket = (item: WorkItemView): HTMLElement | null => {
 }
 
 const verifyPanel = (item: WorkItemView, form: VerifyForm): HTMLElement => {
-  const note = h('textarea', { id: `board-verify-note-${item.id}`, class: 'input', rows: 3, 'data-verify-note': item.id, placeholder: 'What you checked (optional)', disabled: form.busy })
+  const note = h('textarea', { id: `board-verify-note-${item.id}`, class: 'input', rows: 3, 'data-verify-note': item.id, 'data-focus-key': `board-verify-note:${item.id}`, placeholder: 'What you checked (optional)', disabled: form.busy })
   note.value = form.note
   return h('form', { class: 'board-verify', 'data-verify-form': item.id, novalidate: true },
     h('label', { class: 'work-form-label', for: `board-verify-note-${item.id}` }, 'Close the Dispatch task with a note'),
     note,
     h('div', { class: 'board-verify-row' },
-      h('button', { type: 'submit', class: 'button button-small button-primary', disabled: form.busy }, form.busy ? 'Closing…' : 'Close the task'),
-      h('button', { type: 'button', class: 'button button-small', 'data-verify-cancel': item.id, disabled: form.busy }, 'Cancel'),
+      h('button', { type: 'submit', class: 'button button-small button-primary', 'data-focus-key': `board-verify-send:${item.id}`, disabled: form.busy }, form.busy ? 'Closing…' : 'Close the task'),
+      h('button', { type: 'button', class: 'button button-small', 'data-verify-cancel': item.id, 'data-focus-key': `board-verify-cancel:${item.id}`, disabled: form.busy }, 'Cancel'),
       h('span', { class: 'work-form-status', role: 'status', 'data-tone': form.error === '' ? null : 'red' }, form.error)))
 }
 
@@ -63,7 +63,7 @@ const verifyPanel = (item: WorkItemView, form: VerifyForm): HTMLElement => {
 export const boardCard = (item: WorkItemView, verify: VerifyForm | null, nowMs: number, start: StartState | null = null): HTMLElement =>
   h('article', { class: 'board-card', 'data-work': item.id, 'data-lane': item.lane, 'aria-labelledby': `board-card-${item.id}` },
     h('p', { class: 'board-why', 'data-reason': '' }, item.reason),
-    h('h3', { class: 'board-title', id: `board-card-${item.id}` }, h('a', { href: `/work/${item.id}` }, h('span', { class: 'mono muted' }, `#${item.id}`), ' ', item.title)),
+    h('h3', { class: 'board-title', id: `board-card-${item.id}` }, h('a', { href: `/work/${item.id}`, 'data-focus-key': `board-title:${item.id}` }, h('span', { class: 'mono muted' }, `#${item.id}`), ' ', item.title)),
     h('div', { class: 'chips board-chips' },
       stageChip(item.stage, item.stageLabel),
       boardTicket(item),
@@ -84,7 +84,7 @@ const laneSection = (lane: typeof boardLanes[number], items: readonly WorkItemVi
   // Done is drawn collapsed: its heading opens it
   if (lane.key === 'done') {
     return h('section', { class: 'board-lane', 'data-lane': lane.key, 'aria-labelledby': 'board-lane-done' },
-      h('details', { class: 'board-done', open: doneOpen }, h('summary', { class: 'work-heading', id: 'board-lane-done' }, ...heading), body))
+      h('details', { class: 'board-done', open: doneOpen }, h('summary', { class: 'work-heading', id: 'board-lane-done', 'data-focus-key': 'board-done' }, ...heading), body))
   }
   return h('section', { class: 'board-lane', 'data-lane': lane.key, 'aria-labelledby': `board-lane-${lane.key}` },
     h('h2', { class: 'work-heading', id: `board-lane-${lane.key}` }, ...heading), body)

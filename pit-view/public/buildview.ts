@@ -19,7 +19,7 @@ const startTitle = 'Claims the Dispatch task, makes a worktree and a branch, and
 export const startButtons = (id: number, start: StartState | null): HTMLElement => {
   const own = start?.id === id ? start : null
   return h('div', { class: 'build-start' },
-    ...buildRunners.map(({ runner, label }) => h('button', { type: 'button', class: 'button button-small button-primary', 'data-build-start': id, 'data-runner': runner, title: startTitle, disabled: start?.runner != null }, own?.runner === runner ? 'Starting…' : `Start in ${label}`)),
+    ...buildRunners.map(({ runner, label }) => h('button', { type: 'button', class: 'button button-small button-primary', 'data-build-start': id, 'data-runner': runner, 'data-focus-key': `build-start:${id}:${runner}`, title: startTitle, disabled: start?.runner != null }, own?.runner === runner ? 'Starting…' : `Start in ${label}`)),
     h('span', { class: 'work-form-status', role: 'status', 'data-tone': own === null || own.error === '' ? null : 'red' }, own?.error ?? ''))
 }
 

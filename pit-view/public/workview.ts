@@ -72,15 +72,15 @@ export const unlinkedSection = (unlinked: readonly UnlinkedPr[]): HTMLElement =>
       ? h('p', { class: 'work-empty muted' }, 'Every open PR is on a work item.')
       : h('div', { class: 'card' }, h('div', { class: 'table-box' }, h('table', { class: 'work-table', 'aria-label': 'Unlinked PRs' },
         h('tbody', {}, unlinked.map((pr) => h('tr', { 'data-unlinked': pr.number },
-          h('td', {}, prLink(pr.number, pr.url), ' ', pr.title),
+          h('td', {}, prLink(pr.number, pr.url, `unlinked-pr:${pr.number}`), ' ', pr.title),
           h('td', { class: 'muted' }, unlinkedReason(pr)),
           h('td', { class: 'work-actions' },
-            h('button', { type: 'button', class: 'button button-small', 'data-work-create': pr.number }, 'Create work item'),
-            h('button', { type: 'button', class: 'button button-small', 'data-work-attach': pr.number }, 'Attach')))))))))
+            h('button', { type: 'button', class: 'button button-small', 'data-work-create': pr.number, 'data-focus-key': `unlinked-create:${pr.number}` }, 'Create work item'),
+            h('button', { type: 'button', class: 'button button-small', 'data-work-attach': pr.number, 'data-focus-key': `unlinked-attach:${pr.number}` }, 'Attach')))))))))
 
-const prLink = (number: number, url: string | null): HTMLElement => {
+const prLink = (number: number, url: string | null, focusKey: string | null = null): HTMLElement => {
   const href = safeHref(url)
-  return href === null ? h('span', { class: 'mono' }, `#${number}`) : h('a', { ...newTab, class: 'mono', href }, `#${number}`)
+  return href === null ? h('span', { class: 'mono' }, `#${number}`) : h('a', { ...newTab, class: 'mono', href, 'data-focus-key': focusKey }, `#${number}`)
 }
 
 // the Work tab: the note, the filters, the list, and the unlinked PRs

@@ -52,9 +52,16 @@ const draw = (): void => {
     main.replaceChildren(h('p', { class: 'load-state', role: 'status' }, listError === '' ? 'Loading the work items…' : `The work items could not be read: ${listError}`))
     return
   }
-  // a redraw gives focus back to the control that had it, by its focus key
+  // a redraw gives focus back to the control that had it, by its focus key, and the Verify note keeps its caret and its own scroll (its text is in state)
   const focused = focusedKey(main, document.activeElement)
+  const before = main.querySelector<HTMLTextAreaElement>('[data-verify-note]')
+  const place = before === null ? null : { id: before.dataset.verifyNote, start: before.selectionStart, end: before.selectionEnd, top: before.scrollTop }
   main.replaceChildren(...boardPage(list, state, Date.now()))
+  const after = main.querySelector<HTMLTextAreaElement>('[data-verify-note]')
+  if (place !== null && after !== null && after.dataset.verifyNote === place.id) {
+    after.setSelectionRange(place.start, place.end)
+    after.scrollTop = place.top
+  }
   refocus(main, focused)
 }
 
