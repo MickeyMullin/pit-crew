@@ -1,10 +1,10 @@
 // src/tickets.ts
 // the Tickets tab's data (section 16 of DESIGN.md, The Tickets tab): the stored tickets, whether each is the viewer's, the PRs and work items each has, and the three mismatches flagged on it. Pure: the stored tickets, the work items, the PRs, and who the viewer is are all arguments, and nothing here writes anywhere, Jira least of all
 import type { StoredTicket } from './intake.ts'
-import { jiraSource } from './jira.ts'
 import type { JiraReadRecord, JiraState } from './jira.ts'
 import { csvSource } from './ticketimport.ts'
 import type { CsvState } from './ticketimport.ts'
+import { jiraSource } from './tickettime.ts'
 import type { PrFact, PrState, Stage } from './work.ts'
 
 export const mismatchKinds = ['mergedNotDone', 'doneButOpen', 'noWorkItem'] as const
@@ -159,8 +159,8 @@ export type TicketSource = {
   workItems: 'known' | 'unknown'
 }
 
-// viewerName is the name chosen for the viewer from a CSV export, and viewerKnown whether the Jira reader has read their name, so none need be chosen
-export type TicketsAnswer = TicketSource & { viewerName: string | null, viewerKnown: boolean, tickets: TicketRow[] }
+// viewerName is the name chosen for the viewer from a CSV export, viewerKnown whether the Jira reader has read their name, so none need be chosen, and csvAssignees the names to choose from: the assignees the imports named, whether or not the stored tickets still do
+export type TicketsAnswer = TicketSource & { viewerName: string | null, viewerKnown: boolean, csvAssignees: string[], tickets: TicketRow[] }
 
 // when the intake snapshot last arrived: the newest receipt time of a batch that carried tickets (batchesAt, from intake_batches), which a Jira read or a CSV import writing over a ticket's row does not change, or the newest fetched_at among the rows an intake batch still holds, whichever is later
 export const snapshotAtOf = (tickets: readonly StoredTicket[], batchesAt: string | null = null): string | null => tickets.reduce<string | null>((newest, ticket) => {

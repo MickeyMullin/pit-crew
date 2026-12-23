@@ -18,7 +18,7 @@ const row = (key: string, over: Partial<TicketRow> = {}): TicketRow => ({
 })
 const answer = (over: Partial<TicketsAnswer> = {}): TicketsAnswer => ({
   jira: { state: 'off', site: null, error: null, lastAttemptAt: null, lastSuccessAt: null, count: null, complete: null },
-  snapshotAt: null, jiraReadAt: null, csv: { importedAt: '2026-12-23T09:00:00.000Z', tickets: 2 }, viewerName: 'Alex Example', viewerKnown: false, workItems: 'known', tickets: [row('ABC-12'), row('ABC-13', { assignee: 'Pat Example', mine: false })], ...over,
+  snapshotAt: null, jiraReadAt: null, csv: { importedAt: '2026-12-23T09:00:00.000Z', tickets: 2 }, viewerName: 'Alex Example', viewerKnown: false, csvAssignees: ['Alex Example', 'Pat Example'], workItems: 'known', tickets: [row('ABC-12'), row('ABC-13', { assignee: 'Pat Example', mine: false })], ...over,
 })
 const result = (over: Partial<ImportResult> = {}): ImportResult => ({ importedAt: '2026-12-23T12:00:00.000Z', tickets: 2, added: 2, updated: 0, kept: 0, missing: 0, undated: 0, ...over })
 
@@ -35,7 +35,7 @@ test('the source line says when the last import happened, whatever else was read
 test('what an import did is said in words, each part only when there is something to say', () => {
   assert.equal(importedText(result()), 'Imported 2 tickets: 2 new.')
   assert.equal(importedText(result({ tickets: 1, added: 0, updated: 1 })), 'Imported 1 ticket: 1 updated.')
-  assert.equal(importedText(result({ tickets: 9, added: 2, updated: 4, kept: 3, missing: 5, undated: 1 })), 'Imported 9 tickets: 2 new, 4 updated, and 3 kept because what was stored is newer. 5 tickets of earlier imports are not in this one, and are marked. 1 ticket has an Updated time that could not be read.')
+  assert.equal(importedText(result({ tickets: 9, added: 2, updated: 4, kept: 3, missing: 5, undated: 1 })), 'Imported 9 tickets: 2 new, 4 updated, and 3 kept because nothing shows the export to be newer. 5 tickets of earlier imports are not in this one, and are marked. 1 ticket has an Updated time that could not be read.')
   assert.equal(importedText(result({ missing: 1, undated: 2 })), 'Imported 2 tickets: 2 new. 1 ticket of an earlier import is not in this one, and is marked. 2 tickets have an Updated time that could not be read.')
   assert.equal(maxImportBytes, serverLimit)
 })
@@ -52,6 +52,9 @@ test('a ticket the latest import lacks is marked, and the viewer\'s name is aske
     assert.deepEqual(marked.querySelectorAll('[data-not-in-import]').map((mark) => [mark.closest('[data-ticket]')?.getAttribute('data-ticket'), mark.textContent]), [['ABC-12', 'Not in the latest import']])
     const picker = draw({ viewerName: null, tickets: [row('ABC-12'), row('ABC-13', { assignee: 'Pat Example' }), row('ABC-14'), row('ABC-15', { assignee: null }), row('ABC-16', { assignee: 'Someone Else', source: 'meeting' })] })
     assert.deepEqual(picker.querySelectorAll('[data-tickets-viewer] option').map((option) => option.textContent), ['Choose your name', 'Alex Example', 'Pat Example'])
+    // every stored row is newer than the export's, so none of them names an assignee as the export does
+    const newer = draw({ viewerName: null, tickets: [row('ABC-12', { assignee: 'viewer', source: 'meeting' }), row('ABC-13', { assignee: null, source: 'jira-api' })] })
+    assert.deepEqual(newer.querySelectorAll('[data-tickets-viewer] option').map((option) => option.textContent), ['Choose your name', 'Alex Example', 'Pat Example'])
     assert.match(picker.textContent, /Choose your name to see your own tickets/)
     // the name chosen stays offered though no ticket names it now
     const chosen = draw({ viewerName: 'Sam Example' }).querySelector('[data-tickets-viewer]')!

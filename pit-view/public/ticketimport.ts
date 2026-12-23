@@ -21,7 +21,7 @@ export const importedText = (result: ImportResult): string => {
   const parts = [
     ...result.added > 0 ? [`${result.added} new`] : [],
     ...result.updated > 0 ? [`${result.updated} updated`] : [],
-    ...result.kept > 0 ? [`${result.kept} kept because what was stored is newer`] : [],
+    ...result.kept > 0 ? [`${result.kept} kept because nothing shows the export to be newer`] : [],
   ]
   const did = parts.length < 3 ? parts.join(' and ') : `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1) ?? ''}`
   return [

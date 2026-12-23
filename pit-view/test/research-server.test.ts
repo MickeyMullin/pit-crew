@@ -267,7 +267,7 @@ test('a run the last server left running is settled from its folder once its res
     const time = fakeTime()
     const launch = fakeLaunch()
     const store = openWorkStore({ stateDir: join(dir, 'state') })
-    const intake = openIntake({ db: store.db, clock: time.clock })
+    const intake = openIntake({ db: store.db, clock: time.clock, timeZone: 'America/New_York' })
     intake.importBatch(meeting, 'tester')
     await mkdir(join(dir, 'clone'))
     const config = () => ({ repo: scenario.repo, cloneDir: join(dir, 'clone'), agent: { runner: 'claude' as const, claudeModel: 'sonnet' } }) as unknown as ReturnType<Parameters<typeof createResearch>[0]['config']>
@@ -316,7 +316,7 @@ test('a run the last server left running past its hour is stopped while its pid 
     const time = fakeTime()
     const launch = fakeLaunch()
     const store = openWorkStore({ stateDir: join(dir, 'state') })
-    const intake = openIntake({ db: store.db, clock: time.clock })
+    const intake = openIntake({ db: store.db, clock: time.clock, timeZone: 'America/New_York' })
     intake.importBatch(meeting, 'tester')
     await mkdir(join(dir, 'clone'))
     const config = () => ({ repo: scenario.repo, cloneDir: join(dir, 'clone'), agent: { runner: 'claude' as const, claudeModel: 'sonnet' } }) as unknown as ReturnType<Parameters<typeof createResearch>[0]['config']>

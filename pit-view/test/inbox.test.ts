@@ -23,7 +23,7 @@ const withInbox = async (run: (world: { dir: string, intake: Intake, store: Work
   const store = openWorkStore({ stateDir })
   const logs: string[] = []
   try {
-    await run({ dir: inboxDir(stateDir), intake: openIntake({ db: store.db, clock: { now: () => Date.parse('2026-12-16T15:12:00.000Z') } }), store, logs })
+    await run({ dir: inboxDir(stateDir), intake: openIntake({ db: store.db, clock: { now: () => Date.parse('2026-12-16T15:12:00.000Z') }, timeZone: 'America/New_York' }), store, logs })
   } finally {
     store.close()
     await cleanup()

@@ -59,6 +59,7 @@ export const ticketsAnswer = ({ intake, db, work, jira, prs, links }: Pick<Ticke
     csv: csv.latest,
     viewerName: csv.viewer,
     viewerKnown: (record?.displayName ?? null) !== null,
+    csvAssignees: csv.assignees,
     workItems: known ? 'known' : 'unknown',
     tickets: ticketRows({ tickets, items, prs: prs(), viewer: viewerNames(record, csv.viewer), jira: record, missing: csv.missing, linkSystems: links().systems, repo: links().repo }),
   }
@@ -89,7 +90,7 @@ export const ticketHandlers = (deps: TicketRouteDeps): Record<TicketRouteId, Han
     },
     ticketsImport: writing(async (db, req, res, _url, _match, { actor }) => {
       const tickets = parseExport(await deps.readCsv(req), deps.timeZone)
-      deps.json(res, 201, importTickets({ db, clock: deps.clock, tickets, actor: actorName(actor) }))
+      deps.json(res, 201, importTickets({ db, clock: deps.clock, timeZone: deps.timeZone, tickets, actor: actorName(actor) }))
     }),
     ticketsViewer: writing(async (db, req, res) => {
       const name = viewerNameOf(await deps.readJson(req))

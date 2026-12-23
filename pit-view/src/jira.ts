@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Clock } from './config.ts'
 import { readGuarded } from './signin.ts'
 import type { GuardedOpen } from './signin.ts'
+import { jiraSource, rowStandsAgainstJira } from './tickettime.ts'
 
 export const jiraFileName = 'jira.json'
 
@@ -69,8 +70,6 @@ export const jiraMaxPages = 10
 // the viewer's tickets: every one assigned to them that is not done, and the done ones changed in the last 30 days, so a ticket done while its PR is still open is seen
 export const jiraQuery = 'assignee = currentUser() AND (statusCategory != Done OR updated >= -30d) ORDER BY updated DESC'
 export const jiraFields = 'summary,status,assignee,parent,updated'
-// the source a ticket the reader wrote is stored under, beside the intake's source kinds
-export const jiraSource = 'jira-api'
 
 // who the token belongs to, as Jira's /myself answers
 export type JiraAccount = { accountId: string | null, displayName: string | null, email: string | null }
@@ -211,12 +210,17 @@ export const jiraRecord = (db: DatabaseSync): JiraReadRecord | null => {
   }
 }
 
-// a read's tickets and who it was for, written in one transaction: each ticket's row replaced whole under the source jira-api, the read's time as its fetched_at
-export const writeJiraRead = (db: DatabaseSync, site: string, read: { account: JiraAccount, tickets: readonly JiraTicket[], complete: boolean }, at: string): void => {
+// a read's tickets and who it was for, written in one transaction: each ticket's row replaced whole under the source jira-api, the read's end (at) as its fetched_at, unless a newer one arrived since the read began
+export const writeJiraRead = (db: DatabaseSync, site: string, read: { account: JiraAccount, tickets: readonly JiraTicket[], complete: boolean }, at: string, began: string, timeZone: string): void => {
   db.exec('BEGIN IMMEDIATE')
   try {
     const ticket = db.prepare('INSERT OR REPLACE INTO tickets (key, summary, status, status_category, assignee, parent_key, url, updated, fetched_at, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    for (const entry of read.tickets) ticket.run(entry.key, entry.summary, entry.status, entry.statusCategory, entry.assignee, entry.parent, entry.url, entry.updated, at, jiraSource)
+    const stored = db.prepare('SELECT source, updated, fetched_at FROM tickets WHERE key = ?')
+    for (const entry of read.tickets) {
+      const row = stored.get(entry.key)
+      if (row !== undefined && rowStandsAgainstJira(row, entry.updated, began, timeZone)) continue
+      ticket.run(entry.key, entry.summary, entry.status, entry.statusCategory, entry.assignee, entry.parent, entry.url, entry.updated, at, jiraSource)
+    }
     db.prepare('INSERT OR REPLACE INTO jira_reader (id, site, account_id, display_name, email, read_at, complete, count) VALUES (1, ?, ?, ?, ?, ?, ?, ?)')
       .run(site, read.account.accountId, read.account.displayName, read.account.email, at, read.complete ? 1 : 0, read.tickets.length)
     db.exec('COMMIT')
@@ -240,11 +244,13 @@ export type JiraReaderDeps = {
   file: () => Promise<JiraFileRead>
   fetch: JiraFetch
   clock: Clock
+  // the machine's zone, which a stored ticket's Updated that names none is read in
+  timeZone: string
   log: (line: string) => void
   timeoutMs?: number
 }
 
-export const createJiraReader = ({ db, file, fetch, clock, log, timeoutMs }: JiraReaderDeps): JiraReader => {
+export const createJiraReader = ({ db, file, fetch, clock, timeZone, log, timeoutMs }: JiraReaderDeps): JiraReader => {
   const iso = (): string => new Date(clock.now()).toISOString()
   const stored = jiraRecord(db)
   let state: JiraState = { state: 'unread', site: stored?.site ?? null, error: null, lastAttemptAt: null, lastSuccessAt: stored?.readAt ?? null, count: stored?.count ?? null, complete: stored?.complete ?? null }
@@ -274,7 +280,7 @@ export const createJiraReader = ({ db, file, fetch, clock, log, timeoutMs }: Jir
       const result = await readJira({ credentials: read.credentials, fetch, ...(timeoutMs === undefined ? {} : { timeoutMs }) })
       if (closed) return
       const done = iso()
-      writeJiraRead(db, site, result, done)
+      writeJiraRead(db, site, result, done, at, timeZone)
       if (logged !== null) log(`jira: Jira can be read again at ${site}`)
       logged = null
       state = { state: 'ok', site, error: null, lastAttemptAt: at, lastSuccessAt: done, count: result.tickets.length, complete: result.complete }

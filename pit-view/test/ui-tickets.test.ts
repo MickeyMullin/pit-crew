@@ -28,6 +28,7 @@ const answer: TicketsAnswer = {
   csv: null,
   viewerName: null,
   viewerKnown: false,
+  csvAssignees: [],
   workItems: 'known',
   tickets: [
     row('ORB-1', { prs: [{ number: 101, title: 'Invented PR', url: 'https://github.com/octo-example/orbit/pull/101', state: 'merged' }], workItems: [{ id: 11, title: 'Invented item', stage: 'verify', stageLabel: 'Verify' }], flags: [{ kind: 'mergedNotDone', text: '#101 is merged, but the ticket is still In Progress.' }] }),

@@ -654,7 +654,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let usageOff = ''
   try {
     workStore = openWorkStore({ stateDir: options.stateDir })
-    intake = openIntake({ db: workStore.db, clock })
+    intake = openIntake({ db: workStore.db, clock, timeZone: options.timeZone })
     handoffs = openHandoffStore({ db: workStore.db, stateDir: options.stateDir, home, clock, log })
     deliveries = openDeliveryStore({ db: workStore.db, clock })
     routerStore = openRouterStore({ db: workStore.db, clock })
@@ -913,7 +913,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   if (workStore !== null) {
     const jiraFile = jiraFilePath(dirname(options.configPath))
     const jiraShown = tildePath(jiraFile, home)
-    jira = createJiraReader({ db: workStore.db, file: () => readJiraFile(jiraFile, jiraShown), fetch: (options.jira ?? { fetch: noJira }).fetch, clock, log })
+    jira = createJiraReader({ db: workStore.db, file: () => readJiraFile(jiraFile, jiraShown), fetch: (options.jira ?? { fetch: noJira }).fetch, clock, timeZone: options.timeZone, log })
   }
   // the research run on register lines (section 16 of DESIGN.md, Research on register lines): pit-crew's research-items, spawned as Write handoff's fork is, with the few variables every run's child gets, on its own schedule; its runs are recorded in the work store and its verdicts posted into the register as a research batch
   let research: Research | null = null

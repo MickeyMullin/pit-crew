@@ -49,6 +49,24 @@ test('an export imports as the page and as a write token; the answer links each 
   }
 })
 
+test('an export older than what is stored leaves it as it is, and its assignees are still answered for the viewer to choose from; an older batch then changes nothing', async () => {
+  const { server, cleanup } = await startPlain()
+  try {
+    const batch = (id: string, status: string, updated: string): string => JSON.stringify({ schema: 'pit-view/intake@1', source: { kind: 'jira', id }, tickets: [{ key: 'ABC-12', status, assignee: 'viewer', updated }] })
+    const read = async (): Promise<TicketsAnswer> => body<TicketsAnswer>(await ask(server.port, 'GET', '/api/tickets'))
+    const send = async (path: string, headers: Record<string, string>, text: string): Promise<void> => assert.equal((await ask(server.port, 'POST', path, { ...page(server), ...headers }, text)).status, 201)
+    await send('/api/intake/batches', {}, batch('invented-1', 'In Review', '2026-12-22T09:00:00Z'))
+    await send(importPath, csv, jiraExport([{ key: 'ABC-12', assignee: 'Alex Example', updated: '2026-12-21T09:00:00Z' }]))
+    const kept = await read()
+    assert.deepEqual([kept.tickets.map((ticket) => [ticket.status, ticket.source]), kept.csvAssignees], [[['In Review', 'jira']], ['Alex Example']])
+    await send(importPath, csv, jiraExport([{ key: 'ABC-12', status: 'Done', assignee: 'Alex Example', updated: '2026-12-23T09:00:00Z' }]))
+    await send('/api/intake/batches', {}, batch('invented-2', 'To Do', '2026-12-22T10:00:00Z'))
+    assert.deepEqual((await read()).tickets.map((ticket) => [ticket.status, ticket.source]), [['Done', 'jira-csv']])
+  } finally {
+    await cleanup()
+  }
+})
+
 test('an export of several megabytes, 500 rows of long descriptions, imports', async () => {
   const { server, cleanup } = await startPlain()
   try {

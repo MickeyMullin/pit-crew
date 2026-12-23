@@ -90,11 +90,11 @@ const group = (id: string, title: string, tickets: readonly TicketRow[], empty: 
     h('h2', { id, class: 'work-heading' }, title, ' ', h('span', { class: 'section-count' }, String(tickets.length))),
     tickets.length === 0 ? h('p', { class: 'work-empty muted' }, empty) : ticketTable(title, tickets, nowMs))
 
-// which assignee of the export is the viewer: asked once there is an import, unless the Jira reader has said who they are; a name already chosen can always be changed
+// which assignee of the exports is the viewer, chosen from the names the imports themselves held, since a newer stored row may name them otherwise: asked once there is an import, unless the Jira reader has said who they are; a name already chosen can always be changed
 const viewerPicker = (answer: TicketsAnswer): HTMLElement | null => {
-  const { viewerName, viewerKnown, csv, tickets } = answer
+  const { viewerName, viewerKnown, csv, csvAssignees } = answer
   if (viewerName === null && (csv === null || viewerKnown)) return null
-  const names = [...new Set([...tickets.flatMap((ticket) => ticket.source === 'jira-csv' && ticket.assignee !== null ? [ticket.assignee] : []), ...viewerName === null ? [] : [viewerName]])].sort((a, b) => a.localeCompare(b))
+  const names = [...new Set([...csvAssignees, ...viewerName === null ? [] : [viewerName]])].sort((a, b) => a.localeCompare(b))
   const select = h('select', { id: 'tickets-viewer', class: 'input', 'data-tickets-viewer': '', 'data-focus-key': 'tickets-viewer' }, h('option', { value: '' }, 'Choose your name'), names.map((name) => h('option', { value: name }, name)))
   select.value = viewerName ?? ''
   return h('div', { class: 'work-filters' },
