@@ -28,14 +28,18 @@ const inboxShape = (db: DatabaseSync): void => {
 
 type Finding = { verdict: string | null, evidence: string | null }
 
-// the register's two pairs of verdict and evidence, what its source states and what research found, filled in from the stored batches: each is replayed in order onto the lines it named, a research batch onto the research pair, which it replaces whole, and any other onto the stated pair, field by field. A merge is replayed at the time it was made, since the older line took what the copy then held. A line no readable batch named has only what the register holds, which goes to the pair its last batch writes
+// the register's two pairs of verdict and evidence, what its source states and what research found, filled in from the stored batches: each is replayed in order onto the lines it named, a research batch onto the research pair, which it replaces whole, and any other onto the stated pair, field by field. A merge is replayed at the time it was made, since the older line took what the copy then held. A batch stored before version 2 kept no answer, so its items with no number are found by their source kind and key. A line no readable batch named has only what the register holds, which goes to the pair its last batch writes
 const splitEvidence = (db: DatabaseSync): void => {
   for (const column of ['stated_verdict', 'stated_evidence', 'research_verdict', 'research_evidence']) db.exec(`ALTER TABLE register ADD COLUMN ${column} TEXT`)
   const empty = (): Finding => ({ verdict: null, evidence: null })
   const textOf = (value: unknown): string | null => typeof value === 'string' ? value : null
-  const rows = db.prepare('SELECT number, verdict, evidence, last_batch, dismissed_at, merged_into FROM register ORDER BY number').all()
+  const rows = db.prepare('SELECT number, source_kind, ext_key, verdict, evidence, last_batch, dismissed_at, merged_into FROM register ORDER BY number').all()
   const lines = new Map(rows.map((row) => [Number(row.number), { stated: empty(), research: empty(), named: false }]))
-  const merges = rows.filter((row) => row.merged_into !== null).map((row) => ({ copy: Number(row.number), into: Number(row.merged_into), at: String(row.dismissed_at ?? '') })).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
+  const merges = rows.filter((row) => row.merged_into !== null).map((row) => ({ copy: Number(row.number), kind: String(row.source_kind), key: String(row.ext_key), into: Number(row.merged_into), at: String(row.dismissed_at ?? '') })).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
+  const keyed = new Map<string, number>()
+  for (const row of [...db.prepare('SELECT source_kind, ext_key, number FROM register_keys').all(), ...rows]) keyed.set(JSON.stringify([row.source_kind, row.ext_key]), Number(row.number))
+  // the line a key named at this point of the replay: the copy that still held it, when a merge not replayed yet took it from one (which left the copy merged:<its number>:<the key>), else the line that holds it now or answers to it
+  const holderOf = (kind: string, key: string): number | undefined => merges.find((merge) => merge.kind === kind && merge.key === `merged:${merge.copy}:${key}`)?.copy ?? keyed.get(JSON.stringify([kind, key]))
   const mergeUntil = (at: string | null): void => {
     while (merges.length > 0 && (at === null || merges[0]!.at < at)) {
       const { copy, into } = merges.shift()!
@@ -63,7 +67,7 @@ const splitEvidence = (db: DatabaseSync): void => {
     for (const item of items as (Record<string, unknown> | null)[]) {
       if (typeof item !== 'object' || item === null) continue
       const key = String(item.key)
-      const line = lines.get(Number(Object.hasOwn(numbers, key) ? numbers[key] : item.number))
+      const line = lines.get(Number(Object.hasOwn(numbers, key) ? numbers[key] : item.number ?? holderOf(String(batch.source_kind), key)))
       if (line === undefined) continue
       line.named = true
       if (batch.source_kind !== 'research') {

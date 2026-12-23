@@ -270,6 +270,35 @@ test('a version 16 store\'s verdicts and evidence are split from its stored batc
   ])
 }))
 
+test('a batch stored before version 2, which kept no answer, still gives its lines what their source stated: its items with no number are found by source kind and key, through a merge too', () => withDir((dir) => {
+  openWorkStore({ stateDir: dir, migrations: [] }).close()
+  const path = workStoreFile(dir)
+  raw(path, (db) => {
+    const insert = db.prepare('INSERT INTO intake_batches (id, source_kind, source_id, received_at, payload_sha, payload) VALUES (?, ?, ?, ?, ?, ?)')
+    insert.run(1, 'sow', 'invented-sow', '2026-12-10T10:00:00.000Z', 'sha-1', JSON.stringify({ items: ['a', 'old', 'copy', 'gone'].map((key) => ({ key, ...key === 'a' ? {} : { number: null }, evidence: `sheet ${key}` })) }))
+    // the same key under another source kind is another line
+    insert.run(2, 'meeting', 'invented-standup', '2026-12-10T11:00:00.000Z', 'sha-2', JSON.stringify({ items: [{ key: 'a', evidence: 'the meeting' }] }))
+    insert.run(3, 'research', 'invented-run', '2026-12-10T12:00:00.000Z', 'sha-3', JSON.stringify({ items: [1, 2].map((number) => ({ key: `research/${number}`, number, verdict: 'Done', evidence: `found ${number}` })) }))
+    const line = db.prepare('INSERT INTO register (number, source_kind, ext_key, verdict, evidence, first_batch, last_batch) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    line.run(1, 'sow', 'a', 'Done', 'found 1', 1, 3)
+    line.run(2, 'sow', 'old', 'Done', 'found 2', 1, 3)
+    line.run(3, 'sow', 'copy', null, 'sheet copy', 1, 1)
+    line.run(4, 'meeting', 'a', null, 'the meeting', 2, 2)
+  })
+  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 15) }).close()
+  // the Inbox then merges line 3 into line 2, which takes its key and its evidence
+  raw(path, (db) => db.exec(`UPDATE register SET ext_key = 'merged:3:copy', merged_into = 2, dismissed_at = '2026-12-20T12:30:00.000Z' WHERE number = 3;
+    UPDATE register SET ext_key = 'copy', evidence = 'sheet copy' WHERE number = 2;
+    INSERT INTO register_keys VALUES ('sow', 'old', 2, '2026-12-20T12:30:00.000Z')`))
+  openWorkStore({ stateDir: dir }).close()
+  assert.deepEqual(raw(path, (db) => db.prepare('SELECT number, stated_evidence, research_verdict, research_evidence FROM register ORDER BY number').all().map((row) => Object.values(row))), [
+    [1, 'sheet a', 'Done', 'found 1'],
+    [2, 'sheet copy', 'Done', 'found 2'],
+    [3, 'sheet copy', null, null],
+    [4, 'the meeting', null, null],
+  ])
+}))
+
 test('the planned unique constraints refuse a second row', () => withDir((dir) => {
   seed(dir)
   const store = openWorkStore({ stateDir: dir })
