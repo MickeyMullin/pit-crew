@@ -373,3 +373,34 @@ test('the stylesheet leaves the panel\'s width beside every page, a rail\'s when
   // the header's phone-width popovers start beside the rail, not under it
   assert.equal(css.split('left: calc(var(--nav-space) + 16px);').length, 3)
 })
+
+test('everything above the foot scrolls as one, so a short window never squeezes the page links into a box of their own, and the foot stays outside it, where its menu is not cut off', async () => {
+  const check = ({ by }: Opened): void => {
+    const scroll = by('.sidebar-scroll')
+    for (const selector of ['.brand', '#nav-toggle', '.repo', '#instance', '#site-nav', '#version']) assert.ok(scroll.querySelector(selector) !== null, selector)
+    for (const selector of ['#theme', '#account', '#account-menu']) assert.equal(scroll.querySelector(selector), null, selector)
+  }
+  await withPanel({}, check)
+  await withPanel({ stored: { [navKey]: 'collapsed' } }, check)
+  await withPanel({ narrow: true }, (opened) => {
+    check(opened)
+    press(opened.by('#nav-toggle'))
+    check(opened)
+  })
+  const css = read('styles.css')
+  const rule = (selector: string): string => {
+    const at = css.indexOf(`\n${selector} {`)
+    assert.ok(at >= 0, selector)
+    return css.slice(at, css.indexOf('}', at))
+  }
+  // the one scrolling box, which the names a rail hides are placed in, so they scroll with it
+  assert.match(rule('.sidebar-scroll'), /position: relative;[\s\S]*flex: 1;[\s\S]*min-height: 0;[\s\S]*overflow-y: auto;/)
+  // the links fill a tall window and keep their full height in a short one
+  assert.match(rule('.site-nav'), /flex: 1 0 auto;/)
+  assert.doesNotMatch(rule('.site-nav'), /overflow|min-height/)
+  // nor does anything above them give up height: the brand's row has a minimum under its height on the rail, and shrunk to it the repository's link would cover the toggle
+  for (const selector of ['.sidebar-head', '.sidebar-top', '.version-label']) assert.match(rule(selector), /flex: none;/, selector)
+  // a scrolling panel would cut off the account menu, which opens past the rail's edge
+  assert.doesNotMatch(rule('.sidebar'), /overflow/)
+  assert.doesNotMatch(rule('.sidebar-foot'), /overflow/)
+})
