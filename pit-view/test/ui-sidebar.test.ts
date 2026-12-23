@@ -146,6 +146,64 @@ test('a narrow window is a rail whatever was remembered, and its drawer closes o
   })
 })
 
+test('while the drawer is open everything it covers is inert, so neither Tab nor Escape reaches it, and every way of closing it gives the page back, with focus on the toggle or left in the panel', async () => {
+  await withPanel({ narrow: true, page: 'index.html', current: 'prs' }, ({ browser, by, narrow, sidebar }) => {
+    const { document } = browser
+    const toggle = by('#nav-toggle')
+    const aside = by('#sidebar')
+    const backdrop = by('.sidebar-backdrop')
+    const search = by('#page-search')
+    const plans = by('a[data-tab="plans"]')
+    // elements are compared by name, since a failure that printed whole fake elements would take minutes
+    const nameOf = (element: FakeElement | null): string => element === null ? 'nothing' : element.id || element.getAttribute('data-tab') || element.className || element.tag
+    const focused = (): string => nameOf(document.activeElement)
+    const covered = document.body.children.filter((element) => element !== aside && element !== backdrop).map(nameOf)
+    for (const id of ['page-search', 'main', 'drawer', 'toasts']) assert.ok(covered.includes(id), id)
+    const inert = (): string[] => document.querySelectorAll('[inert]').map(nameOf)
+    const open = (): void => {
+      // a pressed button does not take focus in every browser, so the search box may still hold it
+      search.focus()
+      assert.equal(focused(), 'page-search')
+      press(toggle)
+      assert.deepEqual(inert(), covered)
+      assert.equal(focused(), 'nav-toggle', 'opening moves focus into the panel')
+      search.focus()
+      assert.equal(focused(), 'nav-toggle', 'the covered search box cannot take focus')
+    }
+    const closed = (way: string, holder: string): void => {
+      assert.equal(aside.classList.contains('sidebar-overlay'), false, way)
+      assert.deepEqual(inert(), [], way)
+      assert.equal(focused(), holder, way)
+    }
+    assert.deepEqual(inert(), [])
+    open()
+    // a draw of the page's own view leaves it covered
+    sidebar.show({ repo: 'example/orbit', viewer })
+    assert.deepEqual(inert(), covered)
+    press(toggle)
+    closed('the toggle', 'nav-toggle')
+    open()
+    plans.focus()
+    plans.dispatch('keydown', { key: 'Escape' })
+    closed('Escape', 'nav-toggle')
+    open()
+    plans.focus()
+    press(backdrop)
+    closed('a press outside', 'nav-toggle')
+    open()
+    plans.focus()
+    plans.dispatch('click', { button: 0 })
+    closed('a followed link', 'plans')
+    open()
+    plans.focus()
+    narrow(false)
+    closed('widening', 'plans')
+    // folding the wide panel covers nothing
+    press(toggle)
+    assert.deepEqual(inert(), [])
+  })
+})
+
 test('in the open drawer Escape closes the account menu first, then the drawer', async () => {
   await withPanel({ narrow: true }, ({ browser, by }) => {
     press(by('#nav-toggle'))

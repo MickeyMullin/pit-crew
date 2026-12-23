@@ -311,6 +311,7 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
       const present = force ?? !attrs.has(name)
       if (present) attrs.set(name, attrs.get(name) ?? '')
       else attrs.delete(name)
+      doc.settleFocus()
       return present
     },
     appendChild: (node) => {
@@ -375,8 +376,9 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
       }
       return null
     },
+    // as in a browser, an element in an inert part of the page cannot take focus
     focus: () => {
-      doc.activeElement = element
+      if (element.closest('[inert]') === null) doc.activeElement = element
     },
     setSelectionRange: (start, end) => {
       element.selectionStart = start
@@ -431,9 +433,9 @@ export const makeDocument = (): FakeDocument => {
     hear: (event) => {
       for (const listener of heard.get(event.type) ?? []) listener(event)
     },
-    // as in a browser, focus falls back to the body when the focused element leaves the page
+    // as in a browser, focus falls back to the body when the focused element leaves the page or becomes inert
     settleFocus: () => {
-      if (doc.activeElement !== null && !doc.activeElement.isConnected) doc.activeElement = doc.body
+      if (doc.activeElement !== null && (!doc.activeElement.isConnected || doc.activeElement.closest('[inert]') !== null)) doc.activeElement = doc.body
     },
     // puts the elements of a served page's markup that carry an id in the document, each with its own tag and attributes, so the code under test finds the same ids and tags the real page has and throws for one it lacks. Their nesting is not kept
     loadPage: (html) => {

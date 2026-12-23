@@ -111,6 +111,10 @@ export const mountSidebar = (doc: Document, current: TabKey): Sidebar => {
     aside.classList.toggle('sidebar-rail', !expanded)
     aside.classList.toggle('sidebar-overlay', drawerOpen)
     backdrop.hidden = !drawerOpen
+    // everything the drawer covers is out of reach while it is open, by Tab, by a press, and by a key typed in a field that had focus; nothing else on these pages uses inert, so closing clears it from them all
+    for (const element of doc.body.children) {
+      if (element !== aside && element !== backdrop) element.toggleAttribute('inert', drawerOpen)
+    }
     const label = expanded ? 'Collapse navigation' : 'Expand navigation'
     toggle.setAttribute('aria-expanded', String(expanded))
     toggle.setAttribute('aria-label', label)
@@ -141,6 +145,8 @@ export const mountSidebar = (doc: Document, current: TabKey): Sidebar => {
   toggle.addEventListener('click', () => {
     if (query?.matches === true) {
       drawerOpen = !drawerOpen
+      // a pressed button does not take focus in every browser, and the page under the drawer has just lost it
+      toggle.focus()
     } else {
       choice = choice === 'expanded' ? 'collapsed' : 'expanded'
       // a refused write still folds this page; only a reload forgets it
@@ -148,7 +154,10 @@ export const mountSidebar = (doc: Document, current: TabKey): Sidebar => {
     }
     layout()
   })
-  backdrop.addEventListener('click', closeDrawer)
+  backdrop.addEventListener('click', () => {
+    closeDrawer()
+    toggle.focus()
+  })
   aside.addEventListener('click', (event) => {
     const link = event.target instanceof Element ? event.target.closest('a[href]') : null
     if (drawerOpen && link !== null && isPlainClick(event)) closeDrawer()
