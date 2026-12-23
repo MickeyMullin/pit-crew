@@ -1,12 +1,16 @@
 // src/plans.ts
 // the Plans tab's data (section 16 of DESIGN.md, The Plans tab): the same work items grouped two ways, by the source document their register lines came from, the statement of work first, and by the Dispatch milestone or program they sit under. Each line of a document carries the work items behind it with their derived stages and what the sheet itself states, and a line with nothing behind it is marked. Pure: the lines, the batches, the work items, and the owner's group are arguments, and nothing here writes anywhere
 import type { RegisterLine } from './intake.ts'
+import { defaultTicketPattern } from './sheet.ts'
 import type { DispatchState, Stage, WorkItemView } from './work.ts'
 
 export type PlanItem = { id: number, title: string, ticketKey: string | null, stage: Stage, stageLabel: string }
 
 // covered: on at least one work item; uncovered: on none, with nothing behind it; dismissed: set aside in the Inbox; unknown: the work items are off or not read yet, so it cannot be said
 export type Coverage = 'covered' | 'uncovered' | 'dismissed' | 'unknown'
+
+// a ticket key inside a text: where it starts, how long it is, and its address in Jira
+export type TextLink = { at: number, length: number, url: string }
 
 export type PlanRow = {
   number: number
@@ -20,6 +24,8 @@ export type PlanRow = {
   sourceUrl: string | null
   // what the source itself says, kept beside the derived stages so the two can be compared: the sheet's Status and Evidence text
   stated: { status: string | null, evidence: string | null }
+  // the addresses in Jira of the line's ticket keys, by key, and of the keys inside its stated status and evidence, in their order; a key with no address is left out
+  links: { tickets: Record<string, string>, status: TextLink[], evidence: TextLink[] }
   items: PlanItem[]
   coverage: Coverage
   dismissedWhy: string | null
@@ -75,6 +81,9 @@ export type PlanInputs = {
   items: readonly WorkItemView[] | null
   work: DispatchState['state']
   ownGroup: string | null
+  // a ticket key's address in Jira, or null when the config gives none, and the sheet's own pattern for ticket keys (sheet.ticketPattern) when it has one
+  linkOf?: (key: string) => string | null
+  ticketPattern?: string
 }
 
 // the kinds of Dispatch task that hold other tasks rather than being work
@@ -113,8 +122,28 @@ export const sourceRecords = (lines: readonly RegisterLine[], batches: readonly 
   return records
 }
 
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+
+// the ticket keys inside a text that have an address: every match of the pattern the sheet's keys are found by, then every place one of the line's own keys stands as a whole, in any case, that no match covers
+export const textLinks = (text: string | null, keys: readonly string[], linkOf: (key: string) => string | null, pattern: string = defaultTicketPattern): TextLink[] => {
+  if (text === null) return []
+  const own = keys.filter((key) => key !== '').map((key) => new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(key)}(?![\\p{L}\\p{N}_])`, 'giu'))
+  const found: { at: number, key: string }[] = []
+  for (const regex of [new RegExp(pattern, 'gu'), ...own]) {
+    for (const match of text.matchAll(regex)) {
+      const key = match[0].trim()
+      const at = match.index + match[0].length - match[0].trimStart().length
+      if (key !== '' && !found.some((one) => at < one.at + one.key.length && one.at < at + key.length)) found.push({ at, key })
+    }
+  }
+  return found.sort((a, b) => a.at - b.at).flatMap(({ at, key }) => {
+    const url = linkOf(key.toUpperCase())
+    return url === null ? [] : [{ at, length: key.length, url }]
+  })
+}
+
 // every source document with its lines, the statement of work first and then the newest; a line belongs to the document of the newest batch of its own kind that sent it, and a line merged into another is shown only as that one
-export const planDocuments = ({ lines, batches, items }: Pick<PlanInputs, 'lines' | 'batches' | 'items'>): PlanDocument[] => {
+export const planDocuments = ({ lines, batches, items, linkOf = () => null, ticketPattern }: Pick<PlanInputs, 'lines' | 'batches' | 'items' | 'linkOf' | 'ticketPattern'>): PlanDocument[] => {
   const byBatch = new Map(batches.map((batch) => [batch.id, batch]))
   // the register lines each work item carries, through its active links
   const itemsOf = new Map<number, PlanItem[]>()
@@ -160,6 +189,8 @@ export const planDocuments = ({ lines, batches, items }: Pick<PlanInputs, 'lines
       const behind = itemsOf.get(line.number) ?? []
       const record = records.get(line.number)
       const coverage: Coverage = line.dismissedAt !== null ? 'dismissed' : items === null ? 'unknown' : behind.length > 0 ? 'covered' : 'uncovered'
+      const stated = { status: line.status, evidence: record === undefined ? line.evidence : record.evidence ?? null }
+      const linksIn = (text: string | null): TextLink[] => textLinks(text, line.tickets, linkOf, ticketPattern)
       return {
         number: line.number,
         key: line.key,
@@ -170,7 +201,15 @@ export const planDocuments = ({ lines, batches, items }: Pick<PlanInputs, 'lines
         tickets: line.tickets,
         prs: line.prs,
         sourceUrl: line.sourceUrl,
-        stated: { status: line.status, evidence: record === undefined ? line.evidence : record.evidence ?? null },
+        stated,
+        links: {
+          tickets: Object.fromEntries(line.tickets.flatMap((key) => {
+            const url = linkOf(key.toUpperCase())
+            return url === null ? [] : [[key, url]]
+          })),
+          status: linksIn(stated.status),
+          evidence: linksIn(stated.evidence),
+        },
         items: behind,
         coverage,
         dismissedWhy: line.dismissedWhy,

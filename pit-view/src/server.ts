@@ -2289,6 +2289,12 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   }
 
   // every route's handler, registered by the id of its entry in the table (src/api.ts); the types make an entry without a handler, or a handler without an entry, an error
+  // what gives a ticket key its address on the Tickets and Plans tabs: the enabled Jira ticket systems of the config in effect, and its repository
+  const ticketLinks = (): { systems: Config['tickets'], repo: string } => {
+    const config = effective()
+    return { systems: config.tickets.filter((system) => system.enabled && system.kind === 'jira'), repo: config.repo }
+  }
+
   const handlers: Record<RouteId, Handler> = {
     frontDoor: (_req, res) => json(res, 200, frontDoor(version)),
     routes: (_req, res) => json(res, 200, catalogOf(table)),
@@ -2435,13 +2441,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         const config = effective()
         return [...poller.openRows().map(prFactOfOpen), ...(cache.readView(config.repo).closed?.result.prs ?? []).map((pr) => prFactOfClosed(deriveClosedRow(pr, config)))]
       },
-      links: () => {
-        const config = effective()
-        return { systems: config.tickets.filter((system) => system.enabled && system.kind === 'jira'), repo: config.repo }
-      },
+      links: ticketLinks,
       json,
     }),
-    ...planHandlers({ intake: () => intake, db: () => workStore?.db ?? null, work: () => work, ownGroup: () => effective().sheet?.ownGroup ?? null, json }),
+    ...planHandlers({ intake: () => intake, db: () => workStore?.db ?? null, work: () => work, ownGroup: () => effective().sheet?.ownGroup ?? null, links: ticketLinks, ticketPattern: () => effective().sheet?.ticketPattern, json }),
     ...handoffHandlers({
       store: () => handoffs,
       writer: handoffWriter,

@@ -1,6 +1,6 @@
 // public/plansview.ts
 // the Plans tab (section 16 of DESIGN.md, The Plans tab), as elements made from GET /api/plans: the source documents, the statement of work first, each line with the work items behind it, their stages, and what the source itself states, and a line with nothing behind it marked; or the work items under their milestones. Pure but for the elements: each control carries a data attribute that public/planspage.ts acts on, every string from a source or from Dispatch is set as text, never as HTML, and a link out is made only through the page's URL check. Nothing here writes anywhere
-import type { PlanDocument, PlanMilestone, PlanRow, PlansAnswer } from '../src/plans.ts'
+import type { PlanDocument, PlanMilestone, PlanRow, PlansAnswer, TextLink } from '../src/plans.ts'
 import { h, newTab } from './dom.ts'
 import { formatAge } from './format.ts'
 import { safeHref } from './safeurl.ts'
@@ -47,10 +47,34 @@ const groupControl = (doc: PlanDocument, chosen: string, ownGroup: string | null
     button(allGroups, 'All', doc.rows.length))
 }
 
+// a ticket key as a link to it in Jira, or null when it has no address or one the page's URL check refuses
+const ticketAnchor = (key: string, url: string | undefined, focusKey: string, cls: string | null = null): HTMLElement | null => {
+  const href = safeHref(url)
+  return href === null ? null : h('a', { ...newTab, class: cls, href, 'data-focus-key': focusKey, title: `Open ${key.toUpperCase()} in Jira` }, key)
+}
+
+const ticketChip = (row: PlanRow, key: string): HTMLElement => {
+  const chip = ticketAnchor(key, row.links.tickets[key], `ticket:${row.number}:${key}`, 'chip chip-small chip-link tone-gray mono') ?? h('span', { class: 'chip chip-small tone-gray mono' }, key)
+  chip.setAttribute('data-ticket', key)
+  return chip
+}
+
+// a text as written, with each ticket key in it that has an address a link
+const linkedText = (text: string, links: readonly TextLink[], focusKey: string): (string | HTMLElement)[] => {
+  const parts: (string | HTMLElement)[] = []
+  let from = 0
+  for (const { at, length, url } of links) {
+    const key = text.slice(at, at + length)
+    parts.push(text.slice(from, at), ticketAnchor(key, url, `${focusKey}:${at}`) ?? key)
+    from = at + length
+  }
+  return [...parts, text.slice(from)].filter((part) => part !== '')
+}
+
 const ticketsCell = (row: PlanRow): HTMLElement => {
   if (row.tickets.length === 0 && row.prs.length === 0) return h('td', { class: 'muted' }, 'none')
   return h('td', {}, h('span', { class: 'chips' },
-    ...row.tickets.map((key) => h('span', { class: 'chip chip-small tone-gray mono', 'data-ticket': key }, key)),
+    ...row.tickets.map((key) => ticketChip(row, key)),
     ...row.prs.map((number) => h('span', { class: 'chip chip-small tone-gray mono', 'data-pr': number }, `#${number}`))))
 }
 
@@ -64,13 +88,13 @@ const behindCell = (row: PlanRow): HTMLElement => {
     ' ', stageChip(item.stage, item.stageLabel))))
 }
 
-// what the source itself says about the line: the sheet's Status and Evidence text, as written
+// what the source itself says about the line: the sheet's Status and Evidence text, as written, with the ticket keys in it linking to Jira
 const statedCell = (row: PlanRow): HTMLElement => {
   const { status, evidence } = row.stated
   if (status === null && evidence === null) return h('td', { class: 'muted' }, 'nothing')
   return h('td', { class: 'plans-stated' },
-    status === null ? null : h('div', { class: 'plans-stated-status' }, status),
-    evidence === null ? null : h('div', { class: 'muted plans-stated-evidence' }, evidence))
+    status === null ? null : h('div', { class: 'plans-stated-status' }, linkedText(status, row.links.status, `stated:${row.number}:status`)),
+    evidence === null ? null : h('div', { class: 'muted plans-stated-evidence' }, linkedText(evidence, row.links.evidence, `stated:${row.number}:evidence`)))
 }
 
 export const planRow = (row: PlanRow, weeks: boolean): HTMLElement =>
