@@ -5268,19 +5268,23 @@ details.disclose > .plain-fieldset {
 
 /* the usage strip at the bottom of every page (section 19 of DESIGN.md) */
 .usage-strip {
-  display: flex;
-  flex-wrap: wrap;
+  /* two equal columns of providers, or one when the strip itself is too narrow for two: no column is narrower than half the strip, so there is never a third */
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(520px, (100% - 24px) / 2)), 1fr));
   gap: 8px 24px;
   margin: 24px 16px 16px;
   padding: 10px 12px;
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 12px;
+  /* iOS browsers otherwise enlarge some of the text on their own */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 .usage-block {
   display: grid;
-  grid-template-columns: 76px auto;
+  grid-template-columns: 76px minmax(0, 1fr);
   align-items: start;
   gap: 4px 8px;
   min-width: 0;
@@ -5298,14 +5302,25 @@ details.disclose > .plain-fieldset {
 
 .usage-bar {
   display: grid;
-  grid-template-columns: 26px 160px auto;
-  align-items: center;
+  grid-template-columns: 26px minmax(0, 1fr);
+  align-items: start;
   gap: 8px;
+}
+
+/* a bar and its words: words too long to sit beside the bar drop under it whole, and wrap there */
+.usage-figure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0 8px;
+  min-width: 0;
 }
 
 .usage-track {
   position: relative;
+  flex: 0 1 160px;
   height: 8px;
+  margin: 4px 0;
   border-radius: 4px;
   background: var(--gray-bg);
   overflow: visible;
@@ -5336,11 +5351,14 @@ details.disclose > .plain-fieldset {
 }
 
 .usage-text {
-  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .usage-note {
   font-style: italic;
+  overflow-wrap: anywhere;
 }
 
 /* the drawer's P3 findings (section 8 of DESIGN.md, Resolve P3s): the numbered findings, and the prompt dialog over the page */
@@ -5696,12 +5714,14 @@ tr:focus-within .work-add,
   max-width: 1440px;
 }
 
-.work-filters .reports-pr {
+.work-filters .reports-pr,
+.work-filters .sessions-pr {
   width: 110px;
   min-width: 0;
 }
 
-.work-filters .reports-select {
+.work-filters .reports-select,
+.work-filters .sessions-select {
   min-width: 0;
 }
 
@@ -5729,7 +5749,8 @@ tr:focus-within .work-add,
   white-space: nowrap;
 }
 
-.reports-pager {
+.reports-pager,
+.sessions-pager {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -5875,6 +5896,15 @@ tr:focus-within .work-add,
   font-size: 11px;
   overflow-wrap: anywhere;
   user-select: all;
+}
+
+.work-filters .sessions-q {
+  width: 280px;
+}
+
+.work-filters .sessions-work {
+  width: 150px;
+  min-width: 0;
 }
 
 .sessions-filter {

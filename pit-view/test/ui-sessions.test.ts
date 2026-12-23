@@ -1,23 +1,23 @@
 // test/ui-sessions.test.ts
-// the Sessions tab and the session lines on the fake document (section 14 of DESIGN.md, The Sessions tab and session lines): the tab's rows with their PR, work item, last line, and resume command, and its Unlinked only filter; a Board card's owning session line; a work item page's Sessions panel; the PR drawer's Session section from GET /api/sessions?pr=<number>; and Copy. Every session is invented, and this is the fake document, not a browser
+// the Sessions tab and the session lines on the fake document (section 14 of DESIGN.md, The Sessions tab and session lines): the tab's rows with their PR, work item, last line, and resume command, its filters, its pager, and the real public/sessionspage.ts with the address it keeps, its search, and its overlapping reads; a Board card's owning session line; a work item page's Sessions panel; the PR drawer's Session section from GET /api/sessions?pr=<number>; and Copy. Every session is invented, and this is the fake document, not a browser
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { isUnlinked } from '../src/sessionlines.ts'
-import type { OwningSession, SessionListing } from '../src/sessionlines.ts'
+import type { OwningSession, SessionListing, SessionListPage } from '../src/sessionlines.ts'
 import type { WorkItemDetail, WorkItemView } from '../src/work.ts'
 import { boardPage } from '../public/boardview.ts'
 import { createDrawer } from '../public/drawer.ts'
 import { copyFromClick, focusedKey, latestReads, refocus } from '../public/sessionline.ts'
-import { filterSessionRows, isUnlinkedSession, sessionsPage, sessionsRoute } from '../public/sessionsview.ts'
-import type { SessionsAnswer } from '../public/sessionsview.ts'
+import { addressFilter, countText, filterBar, filterProblem, isUnlinkedSession, noFilter, sessionsAddress, sessionsList, sessionsRoute } from '../public/sessionsview.ts'
 import { workItemPage } from '../public/workview.ts'
 import { defaultConfig } from '../src/config.ts'
 import type { OpenRow } from '../src/derive.ts'
 import type { RawOpenPr } from '../src/github.ts'
 import { agentCell } from '../src/launcher.ts'
 import type { AgentCell } from '../public/agent.ts'
-import { installFakeBrowser } from './fake-dom.ts'
-import type { FakeElement } from './fake-dom.ts'
+import { installFakeBrowser, press, tick } from './fake-dom.ts'
+import type { FakeBrowser, FakeElement } from './fake-dom.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { openPage1, openPage2 } from './helpers.ts'
 
@@ -35,17 +35,15 @@ const sessions: SessionListing[] = [
   listing('claude:invented-standup', { title: 'Invented standup summary', branch: 'main', startedIn: 'Claude Code', lastAt: '2026-11-13T12:00:00.000Z', lastLine: { text: 'Invented summary sent.', at: null } }),
   listing('hermes:invented-order', { provider: 'hermes', startedIn: 'Hermes desktop', title: null, resume: 'cd ~/dev/orbit && hermes chat --resume invented-order', lastAt: null }),
 ]
-const answer: SessionsAnswer = { repo, scannedAt: '2026-11-15T12:00:00.000Z', sessions }
+const answer: SessionListPage = { repo, scannedAt: '2026-11-15T12:00:00.000Z', total: 4, page: 1, pages: 1, size: 50, sessions }
 
 const rowsOf = (root: FakeElement): FakeElement[] => root.querySelectorAll('tr[data-session]')
 
 test('the Sessions tab lists each session with its provider, where it started, its title and last line, branch, PRs, work item, last activity, and resume command with Copy', () => {
   const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
   try {
-    assert.equal(sessionsRoute, '/api/sessions?days=14')
     const root = browser.document.createElement('main')
-    root.append(...sessionsPage(answer, { unlinked: false }, now) as unknown as FakeElement[])
-    assert.match(root.querySelector('h1')!.textContent, /Sessions · last 14 days/)
+    root.append(...sessionsList(answer, '', noFilter(), now) as unknown as FakeElement[])
     const rows = rowsOf(root)
     assert.deepEqual(rows.map((row) => row.getAttribute('data-session')), sessions.map((session) => session.key))
     const cells = (row: FakeElement): string[] => row.querySelectorAll('td').map((cell) => cell.textContent)
@@ -68,29 +66,66 @@ test('the Sessions tab lists each session with its provider, where it started, i
     assert.ok(rows[2]!.querySelector('[data-unlinked-session]'))
     assert.deepEqual(cells(rows[3]!).slice(0, 3), ['Hermes', 'Hermes desktop', 'invented-orderNo message yet.'])
     assert.equal(cells(rows[3]!)[6], 'unknown')
-    assert.match(root.textContent, /4 of 4/)
+    assert.match(root.textContent, /4 sessions/)
   } finally {
     browser.restore()
   }
 })
 
-test('Unlinked only keeps the sessions with no PR and no work item, by the server\'s own rule', () => {
+test('the route and the address carry only the filters set, the address reads back as written, and a number that is none is said, not asked', () => {
+  assert.equal(sessionsRoute(noFilter(), 1), '/api/sessions?days=14&page=1')
+  const filter = { ...noFilter(), q: ' retry & back ', provider: 'codex', origin: 'pitview', pr: '#101', work: '#1301', unlinked: 'true' }
+  assert.equal(sessionsRoute(filter, 3), '/api/sessions?days=14&q=retry+%26+back&provider=codex&origin=pitview&pr=101&work=1301&unlinked=true&page=3')
+  assert.equal(sessionsAddress(noFilter(), 1), '/sessions')
+  assert.equal(sessionsAddress(filter, 3), '/sessions?q=retry+%26+back&provider=codex&origin=pitview&pr=101&work=1301&unlinked=true&page=3')
+  assert.deepEqual(addressFilter('?q=retry+%26+back&provider=codex&origin=pitview&pr=101&work=1301&unlinked=true&page=3'), { filter: { q: 'retry & back', provider: 'codex', origin: 'pitview', pr: '101', work: '1301', unlinked: 'true' }, page: 3 })
+  assert.deepEqual(addressFilter(''), { filter: noFilter(), page: 1 })
+  // an address written by hand: a choice that is none of the filter's, and a page that is no page, are left out
+  assert.deepEqual(addressFilter('?provider=agy&origin=x&unlinked=false&page=0&other=1'), { filter: noFilter(), page: 1 })
+  assert.equal(addressFilter('?page=9999999').page, 1)
+  assert.deepEqual([filterProblem(noFilter()), filterProblem(filter)], [null, null])
+  assert.match(filterProblem({ ...noFilter(), pr: 'abc' }) ?? '', /takes a PR number/)
+  assert.match(filterProblem({ ...noFilter(), work: 'ORB-301' }) ?? '', /takes a work item's number/)
+})
+
+test('the filter bar offers the search, the provider, who started it, a PR, a work item, and Unlinked only, each as the filter holds it', () => {
+  const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
+  try {
+    const bar = filterBar({ ...noFilter(), q: 'retry', provider: 'hermes', unlinked: 'true' }) as unknown as FakeElement
+    const field = (name: string): FakeElement => bar.querySelector(`[data-sessions-filter="${name}"]`)!
+    assert.deepEqual([field('q').value, field('provider').value, field('origin').value, field('pr').value, field('work').value, field('unlinked').checked], ['retry', 'hermes', '', '', '', true])
+    assert.deepEqual(field('provider').querySelectorAll('option').map((option) => option.textContent), ['Every provider', 'Claude', 'Codex', 'Hermes'])
+    assert.deepEqual(field('origin').querySelectorAll('option').map((option) => option.textContent), ['Started by anything', 'Started by Pit View', 'Found on disk'])
+    assert.ok(bar.querySelector('[data-sessions-clear]'))
+  } finally {
+    browser.restore()
+  }
+})
+
+test('the list says which sessions are shown of how many, pages with Previous and Next, and says why it is empty or could not be read', () => {
   const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
   try {
     for (const session of sessions) assert.equal(isUnlinkedSession(session), isUnlinked(session), session.key)
-    assert.deepEqual(filterSessionRows(sessions, { unlinked: true }).map((session) => session.key), ['claude:invented-standup', 'hermes:invented-order'])
+    assert.deepEqual([countText({ ...answer, total: 0, sessions: [] }), countText({ ...answer, total: 1, sessions: sessions.slice(0, 1) }), countText({ ...answer, total: 104, page: 3, pages: 3 })], ['No sessions', '1 session', '101 to 104 of 104 sessions'])
     const root = browser.document.createElement('main')
-    root.append(...sessionsPage(answer, { unlinked: true }, now) as unknown as FakeElement[])
-    assert.equal(root.querySelector('#sessions-unlinked')!.checked, true)
-    assert.deepEqual(rowsOf(root).map((row) => row.getAttribute('data-session')), ['claude:invented-standup', 'hermes:invented-order'])
-    assert.match(root.textContent, /2 of 4/)
-    // none unlinked, and none at all, each say so
-    const none = browser.document.createElement('main')
-    none.append(...sessionsPage({ ...answer, sessions: sessions.slice(0, 2) }, { unlinked: true }, now) as unknown as FakeElement[])
-    assert.match(none.textContent, /No session is unlinked\./)
-    const empty = browser.document.createElement('main')
-    empty.append(...sessionsPage({ ...answer, sessions: [] }, { unlinked: false }, now) as unknown as FakeElement[])
-    assert.match(empty.textContent, /No session in the last 14 days\./)
+    const draw = (page: SessionListPage | null, problem = '', filter = noFilter()): string => {
+      root.replaceChildren(...sessionsList(page, problem, filter, now) as unknown as FakeElement[])
+      return root.textContent
+    }
+    draw(answer)
+    assert.equal(root.querySelector('[data-sessions-page]'), null, 'one page has no pager')
+    const buttons = (page: number): unknown[] => {
+      assert.match(draw({ ...answer, total: 120, page, pages: 3 }), new RegExp(`Page ${page} of 3`))
+      return root.querySelectorAll('[data-sessions-page]').map((button) => [button.textContent, button.getAttribute('data-sessions-page'), button.getAttribute('disabled') !== null])
+    }
+    assert.deepEqual(buttons(1), [['Previous', '0', true], ['Next', '2', false]])
+    assert.deepEqual(buttons(2), [['Previous', '1', false], ['Next', '3', false]])
+    assert.deepEqual(buttons(3), [['Previous', '2', false], ['Next', '4', true]])
+    assert.match(draw(null), /Loading the sessions/)
+    assert.match(draw({ ...answer, total: 0, sessions: [] }), /No session in the last 14 days\./)
+    assert.match(draw({ ...answer, total: 0, sessions: [] }, '', { ...noFilter(), unlinked: 'true' }), /No session of the last 14 days matches these filters\./)
+    // a read that failed keeps the list last read, with why above it
+    assert.match(draw(answer, 'The sessions could not be read: gone'), /could not be read: gone.*4 sessions/s)
   } finally {
     browser.restore()
   }
@@ -238,15 +273,15 @@ test('a redraw of the tab gives focus back to the control that had it, by its fo
     browser.document.body.appendChild(root)
     const draw = (shown: SessionListing[]): void => {
       const key = focusedKey(root as unknown as Element, browser.document.activeElement as unknown as Element | null)
-      root.replaceChildren(...sessionsPage({ ...answer, sessions: shown }, { unlinked: false }, now) as unknown as FakeElement[])
+      root.replaceChildren(...sessionsList({ ...answer, total: 120, page: 2, pages: 3, sessions: shown }, '', noFilter(), now) as unknown as FakeElement[])
       refocus(root as unknown as Element, key)
     }
     draw(sessions)
     // every control a person can reach in a row carries a key of its own
     const keys = root.querySelectorAll('[data-focus-key]').map((element) => element.getAttribute('data-focus-key'))
     assert.equal(new Set(keys).size, keys.length)
-    assert.ok(keys.includes('copy:codex:invented-exec') && keys.includes('pr:codex:invented-exec:105') && keys.includes('work:claude:invented-builder') && keys.includes('sessions-unlinked'))
-    for (const key of ['copy:codex:invented-exec', 'pr:codex:invented-exec:105', 'work:claude:invented-builder', 'sessions-unlinked']) {
+    assert.ok(keys.includes('copy:codex:invented-exec') && keys.includes('pr:codex:invented-exec:105') && keys.includes('work:claude:invented-builder') && keys.includes('sessions-next'))
+    for (const key of ['copy:codex:invented-exec', 'pr:codex:invented-exec:105', 'work:claude:invented-builder', 'sessions-next']) {
       root.querySelectorAll('[data-focus-key]').find((element) => element.getAttribute('data-focus-key') === key)!.focus()
       const before = browser.document.activeElement
       draw(sessions)
@@ -269,17 +304,199 @@ test('Copy puts the resume command on the clipboard and says so; a press elsewhe
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: (text: string) => Promise.resolve(void written.push(text)) } } })
   try {
     const root = browser.document.createElement('main')
-    root.append(...sessionsPage(answer, { unlinked: false }, now) as unknown as FakeElement[])
+    root.append(...sessionsList(answer, '', noFilter(), now) as unknown as FakeElement[])
     const said: string[] = []
     const copy = root.querySelector('[data-copy-command]')!
     assert.equal(copyFromClick(copy as unknown as Element, (text) => said.push(text)), true)
     await settle()
     assert.deepEqual(written, ['cd ~/dev/orbit && claude --resume invented-builder --fork-session'])
     assert.deepEqual(said, ['Resume command copied'])
-    assert.equal(copyFromClick(root.querySelector('h1') as unknown as Element, (text) => said.push(text)), false)
+    assert.equal(copyFromClick(root.querySelector('table') as unknown as Element, (text) => said.push(text)), false)
   } finally {
     if (before === undefined) delete (globalThis as Record<string, unknown>).navigator
     else Object.defineProperty(globalThis, 'navigator', before)
     browser.restore()
   }
+})
+
+// ---- the page's own script ----
+
+type Page = { browser: FakeBrowser, asked: string[], address: () => string, by: (selector: string) => FakeElement, set: (name: string, value: string) => void, runTimers: () => void, poll: () => void }
+
+const respond = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+let imports = 0
+
+// the real page script on the real page's markup, opened at an address, with its timers held: typing's wait runs when a test says so, and so does the 30 second poll
+const withPage = async (search: string, serve: (url: URL) => Promise<Response> | Response, check: (page: Page) => Promise<void>): Promise<void> => {
+  const asked: string[] = []
+  const browser = installFakeBrowser((async (input: string) => {
+    const url = new URL(String(input), 'http://page.test')
+    if (url.pathname !== '/api/sessions') return respond(404, {})
+    asked.push(url.search)
+    return serve(url)
+  }) as typeof fetch)
+  browser.window.location.pathname = '/sessions'
+  browser.window.location.search = search
+  const saved = ['setTimeout', 'clearTimeout', 'setInterval', 'HTMLInputElement', 'HTMLSelectElement', 'MutationObserver', 'getComputedStyle'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const)
+  const put = (name: string, value: unknown): void => { Object.defineProperty(globalThis, name, { value, configurable: true, writable: true }) }
+  const tagged = (tag: string): object => ({ [Symbol.hasInstance]: (value: unknown) => (value as FakeElement | null)?.tagName?.toLowerCase() === tag })
+  put('HTMLInputElement', tagged('input'))
+  put('HTMLSelectElement', tagged('select'))
+  put('MutationObserver', class { observe(): void {} disconnect(): void {} })
+  put('getComputedStyle', () => ({ getPropertyValue: () => '', color: '', colorScheme: 'light' }))
+  const waiting = new Map<number, () => void>()
+  const polls: (() => void)[] = []
+  let timer = 0
+  try {
+    browser.document.loadPage(await readFile(new URL('../public/sessions.html', import.meta.url), 'utf8'))
+    put('setTimeout', (run: () => void) => { timer += 1; waiting.set(timer, run); return timer })
+    put('clearTimeout', (id: number) => { waiting.delete(id) })
+    put('setInterval', (run: () => void) => { polls.push(run); return 0 })
+    imports += 1
+    const target = new URL('../public/sessionspage.ts', import.meta.url)
+    target.search = `?import=${imports}`
+    await import(target.href)
+    await settle()
+    const by = (selector: string): FakeElement => {
+      const found = browser.document.querySelector(selector)
+      assert.ok(found, selector)
+      return found
+    }
+    await check({
+      browser, asked, by,
+      address: () => `${browser.window.location.pathname}${browser.window.location.search}`,
+      set: (name, value) => {
+        const field = by(`[data-sessions-filter="${name}"]`)
+        field.value = value
+        field.dispatch('input')
+      },
+      runTimers: () => { for (const [id, run] of [...waiting]) { waiting.delete(id); run() } },
+      poll: () => polls.forEach((run) => run()),
+    })
+  } finally {
+    for (const [name, descriptor] of saved) {
+      if (descriptor === undefined) delete (globalThis as Record<string, unknown>)[name]
+      else Object.defineProperty(globalThis, name, descriptor)
+    }
+    browser.restore()
+  }
+}
+
+// 120 sessions in three pages, whatever is asked
+const threePages = (url: URL): Response => respond(200, { ...answer, total: 120, pages: 3, page: Math.min(3, Number(url.searchParams.get('page') ?? 1)) })
+
+test('the Sessions page asks for one page, keeps its page and filters in the address, and starts from page 1 on a changed filter', async () => {
+  await withPage('', threePages, async (page) => {
+    assert.match(page.by('h1').textContent, /Sessions · last 14 days/)
+    assert.deepEqual(page.asked, ['?days=14&page=1'])
+    assert.equal(page.address(), '/sessions')
+    press(page.by('[data-focus-key="sessions-next"]'))
+    await settle()
+    assert.deepEqual([page.asked.at(-1), page.address()], ['?days=14&page=2', '/sessions?page=2'])
+    page.set('provider', 'codex')
+    page.runTimers()
+    await settle()
+    assert.deepEqual([page.asked.at(-1), page.address()], ['?days=14&provider=codex&page=1', '/sessions?provider=codex'])
+    press(page.by('[data-focus-key="sessions-next"]'))
+    await settle()
+    tick(page.by('[data-sessions-filter="unlinked"]'))
+    page.runTimers()
+    await settle()
+    assert.deepEqual([page.asked.at(-1), page.address()], ['?days=14&provider=codex&unlinked=true&page=1', '/sessions?provider=codex&unlinked=true'])
+    press(page.by('[data-focus-key="sessions-next"]'))
+    await settle()
+    press(page.by('[data-sessions-clear]'))
+    await settle()
+    assert.deepEqual([page.asked.at(-1), page.address()], ['?days=14&page=1', '/sessions'])
+    assert.deepEqual([page.by('[data-sessions-filter="provider"]').value, page.by('[data-sessions-filter="unlinked"]').checked], ['', false])
+  })
+})
+
+test('the page opens at the filters and page its address names, the 30 second read keeps both, and a page past the last becomes the last', async () => {
+  await withPage('?q=retry&origin=pitview&page=2', threePages, async (page) => {
+    assert.deepEqual(page.asked, ['?days=14&q=retry&origin=pitview&page=2'])
+    assert.deepEqual([page.by('[data-sessions-filter="q"]').value, page.by('[data-sessions-filter="origin"]').value], ['retry', 'pitview'])
+    page.poll()
+    await settle()
+    assert.equal(page.asked.at(-1), '?days=14&q=retry&origin=pitview&page=2')
+    assert.equal(page.address(), '/sessions?q=retry&origin=pitview&page=2')
+  })
+  await withPage('?page=9', threePages, async (page) => {
+    assert.deepEqual([page.asked, page.address()], [['?days=14&page=9'], '/sessions?page=3'])
+    assert.match(page.by('#sessions-list').textContent, /Page 3 of 3/)
+  })
+})
+
+test('a read that answers while a search is typed leaves the search box and its focus alone, and an answer to the filter before it is not shown', async () => {
+  const held: ((response: Response) => void)[] = []
+  let hold = false
+  await withPage('', (url) => hold ? new Promise<Response>((resolve) => held.push(resolve)) : threePages(url), async (page) => {
+    const field = page.by('[data-sessions-filter="q"]')
+    field.focus()
+    page.poll()
+    await settle()
+    assert.equal(page.browser.document.activeElement, field)
+    hold = true
+    page.poll()
+    page.set('q', 'invented')
+    // the poll's answer, to no search, comes back on page 3
+    held[0]!(respond(200, { ...answer, total: 120, pages: 3, page: 3 }))
+    await settle()
+    assert.doesNotMatch(page.by('#sessions-list').textContent, /Page 3 of 3/)
+    // one read for several keys, once the typing pauses
+    const before = page.asked.length
+    page.set('q', 'invented crane')
+    page.runTimers()
+    assert.deepEqual(page.asked.slice(before), ['?days=14&q=invented+crane&page=1'])
+    held[1]!(respond(200, { ...answer, total: 1, sessions: sessions.slice(0, 1) }))
+    await settle()
+    assert.match(page.by('#sessions-list').textContent, /1 session/)
+    assert.equal(page.by('[data-sessions-filter="q"]'), field)
+    assert.equal(field.value, 'invented crane')
+    assert.equal(page.browser.document.activeElement, field)
+    assert.equal(page.address(), '/sessions?q=invented+crane')
+  })
+})
+
+test('the pager of an answer to an older filter does nothing, so a changed filter is read from its first page', async () => {
+  await withPage('', threePages, async (page) => {
+    await settle()
+    page.set('q', 'invented')
+    const before = page.asked.length
+    press(page.by('[data-focus-key="sessions-next"]'))
+    await settle()
+    assert.equal(page.asked.length, before)
+    page.runTimers()
+    await settle()
+    assert.deepEqual(page.asked.slice(before), ['?days=14&q=invented&page=1'])
+    press(page.by('[data-focus-key="sessions-next"]'))
+    await settle()
+    assert.equal(page.asked.at(-1), '?days=14&q=invented&page=2')
+  })
+})
+
+test('Next on the way to the last page leaves focus on Previous, a failed read keeps the list, and a number that is none asks nothing', async () => {
+  let status = 200
+  await withPage('?page=2', (url) => status === 200 ? threePages(url) : respond(status, { error: 'the work store cannot be opened' }), async (page) => {
+    page.by('[data-focus-key="sessions-next"]').focus()
+    press(page.by('[data-focus-key="sessions-next"]'))
+    await settle()
+    assert.equal(page.browser.document.activeElement?.getAttribute('data-focus-key'), 'sessions-previous')
+    status = 503
+    page.poll()
+    await settle()
+    assert.match(page.by('#sessions-list').textContent, /The sessions could not be read: .*of 120 sessions/s)
+    const before = page.asked.length
+    page.set('pr', 'abc')
+    page.runTimers()
+    await settle()
+    assert.equal(page.asked.length, before)
+    assert.match(page.by('#sessions-list').textContent, /takes a PR number/)
+  })
+})
+
+test('the styles lay out the pager and the filter bar\'s fields', async () => {
+  const styles = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8')
+  assert.match(styles, /\n\.sessions-pager \{\n\s*display: flex;/)
+  for (const name of ['q', 'select', 'pr', 'work']) assert.match(styles, new RegExp(`\\.work-filters \\.sessions-${name} \\{`))
 })
