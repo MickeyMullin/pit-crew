@@ -158,6 +158,11 @@ test('in the open drawer Escape closes the account menu first, then the drawer',
   })
 })
 
+test('a page behind the open drawer leaves an Escape the drawer took alone', () => {
+  // each page's own Escape listener hears the same key after the panel's
+  for (const name of ['app.ts', 'boardpage.ts', 'workpage.ts', 'reportspage.ts']) assert.match(read(name), /if \(event\.key !== 'Escape' \|\| event\.defaultPrevented/, name)
+})
+
 test('the panel holds the brand, the repository, the theme toggle, and the account, filled from the instance on every page, and from the page\'s own view once it has one', async () => {
   const instance = { name: 'dev', configPath: '', pid: 1, repo: 'example/orbit', viewer }
   await withPanel({ instance }, async ({ by, sidebar, browser }) => {

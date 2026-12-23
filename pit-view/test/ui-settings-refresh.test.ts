@@ -30,6 +30,8 @@ const withPage = async (stored: Record<string, unknown>, check: (page: Page) => 
       return answer(200, body)
     }
     if (url === '/api/config') return answer(200, stored)
+    // the repository in effect: the saved one once a save has gone out
+    if (url === '/api/instance') return answer(200, { name: '', configPath: '', pid: 1, repo: puts.at(-1)?.repo ?? stored.repo, viewer: null })
     return answer(404, {})
   }) as typeof fetch)
   try {
@@ -93,5 +95,18 @@ test('a saved refreshSeconds of 900 loads selected as 15 minutes, is no unsaved 
     select.dispatch('change')
     await page.save()
     assert.equal(page.puts[0]?.refreshSeconds, 60)
+  })
+})
+
+test('a saved repository shows in the left panel at once, without a reload', async () => {
+  await withPage(config(300), async (page) => {
+    assert.equal(page.by('repo-name').textContent, 'octo-example/orbit')
+    const repo = page.by('f-repo')
+    repo.value = 'octo-example/tender'
+    repo.dispatch('input')
+    await page.save()
+    await settle()
+    assert.equal(page.puts[0]?.repo, 'octo-example/tender')
+    assert.equal(page.by('repo-name').textContent, 'octo-example/tender')
   })
 })
