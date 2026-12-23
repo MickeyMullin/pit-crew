@@ -32,7 +32,7 @@ const items = [{
 const jira = { state: 'off', site: null, error: null, lastAttemptAt: null, lastSuccessAt: null, count: null, complete: null }
 const answers: Record<string, unknown> = {
   '/api/work': { dispatch: { state: 'ok' }, items, unlinked: [], note: null },
-  '/api/work/5': { ...items[0], removedLinks: [] },
+  '/api/work/5': { ...items[0], action: { kind: 'start' }, removedLinks: [] },
   '/api/inbox': { work: 'ok', note: null, today: null, batches: [], counts: { waiting: 3, linked: 1, dismissed: 2 } },
   '/api/plans': { work: 'ok', note: null, ownGroup: null, documents: [], milestones: [] },
   '/api/tickets': { jira, snapshotAt: null, jiraReadAt: null, workItems: 'known', tickets: [] },
@@ -109,7 +109,7 @@ for (const { page, script, pathname, answered } of drawn) {
 test('a work item\'s title is the h2 under the bar\'s name, and its panels are h3s under that', async () => {
   await withMain('work.html', 'workpage.ts', '/work/5', 'answered', (main) => {
     assert.deepEqual(main.querySelectorAll('h2').map((heading) => heading.textContent), ['Invented crane retries'])
-    assert.deepEqual(main.querySelectorAll('h3').map((heading) => heading.textContent), ['Goal', 'Delivery', 'Sources', 'Sessions', 'Activity'])
+    assert.deepEqual(main.querySelectorAll('h3').map((heading) => heading.textContent), ['Goal', 'Delivery', 'Sources', 'Build', 'Sessions', 'Activity'])
   })
 })
 
@@ -125,4 +125,8 @@ test('at phone width the dashboard\'s name leaves the screen but stays a heading
   assert.match(rule, /position: absolute;/)
   assert.match(rule, /clip-path: inset\(50%\);/)
   assert.doesNotMatch(rule, /display: none|visibility: hidden/)
+})
+
+test('with no heading above it, whatever a page draws first adds no margin of its own to the page\'s padding', () => {
+  assert.match(read('styles.css'), /\n\.work-page > :first-child,\n\.work-page > :first-child > :first-child \{\n {2}margin-top: 0;\n\}/)
 })
