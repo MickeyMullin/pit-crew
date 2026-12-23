@@ -121,7 +121,7 @@ test('the reader: no jira.json is off; a read writes the tickets under jira-api 
     let file: Awaited<ReturnType<typeof readJiraFile>> = { missing: true }
     const jira = fakeJira([[issue('ORB-1', 'In Progress', 'indeterminate')]])
     let down = false
-    const reader = createJiraReader({ db: store.db, file: async () => file, fetch: (url, init) => down ? Promise.reject(new Error('fetch failed')) : jira.fetch(url, init), clock: { now: () => now }, log: (line) => logs.push(line) })
+    const reader = createJiraReader({ db: store.db, file: async () => file, fetch: (url, init) => down ? Promise.reject(new Error('fetch failed')) : jira.fetch(url, init), clock: { now: () => now }, timeZone: 'America/New_York', log: (line) => logs.push(line) })
     assert.equal(reader.state().state, 'unread')
     await reader.refresh()
     assert.equal(reader.state().state, 'off')
@@ -130,7 +130,7 @@ test('the reader: no jira.json is off; a read writes the tickets under jira-api 
     file = { credentials }
     await reader.refresh()
     assert.deepEqual([reader.state().state, reader.state().count, reader.state().complete, reader.state().site], ['ok', 1, true, site])
-    const intake = openIntake({ db: store.db, clock: { now: () => now } })
+    const intake = openIntake({ db: store.db, clock: { now: () => now }, timeZone: 'America/New_York' })
     assert.deepEqual(intake.tickets().map((ticket) => [ticket.key, ticket.source, ticket.fetchedAt, ticket.assignee]), [['ORB-1', 'jira-api', '2026-12-16T12:00:00.000Z', 'Vera Quill']])
     assert.deepEqual(jiraRecord(store.db), { site, accountId: 'acct-invented-1', displayName: 'Vera Quill', email, readAt: '2026-12-16T12:00:00.000Z', complete: true, count: 1 })
 
@@ -178,4 +178,43 @@ test('no request that writes to Jira exists in the code: the reader\'s one reque
   // the server's real fetch for the reader passes GET and nothing else from the caller
   const server = await readFile(new URL('server.ts', srcDir), 'utf8')
   assert.match(server, /jira: \{ fetch: \(url, init\) => fetch\(url, \{ method: 'GET', headers: init\.headers, signal: init\.signal \}\) \}/)
+})
+
+test('a ticket that arrived while a read was under way stands when its Updated is later than the read\'s, and the next read takes it over', async () => {
+  const { dir, cleanup } = await tempDir()
+  const store = openWorkStore({ stateDir: dir })
+  try {
+    let now = Date.parse('2026-12-16T12:00:00.000Z')
+    const clock = { now: () => now }
+    const timeZone = 'America/New_York'
+    const intake = openIntake({ db: store.db, clock, timeZone })
+    const sourceOf = (key: string): string => intake.tickets().find((ticket) => ticket.key === key)?.source ?? ''
+    const send = (id: string, tickets: object[]): unknown => intake.importBatch({ schema: 'pit-view/intake@1', source: { kind: 'jira', id }, tickets }, 'page')
+    const jira = fakeJira([['ORB-1', 'ORB-2', 'ORB-3', 'ORB-4'].map((key) => issue(key, 'In Progress', 'indeterminate'))])
+    const own = String((await readJira({ credentials, fetch: jira.fetch })).tickets[0]?.updated)
+    const later = new Date(Date.parse(own) + 60_000).toISOString()
+    const earlier = new Date(Date.parse(own) - 60_000).toISOString()
+    // before the read began, so what Jira says now is newer, whatever its time claims
+    send('before', [{ key: 'ORB-1', status: 'Done', updated: later }])
+    now += 1000
+    let during = true
+    const reader = createJiraReader({ db: store.db, file: async () => ({ credentials }), clock, timeZone, log: () => undefined, fetch: async (url, init) => {
+      const answer = await jira.fetch(url, init)
+      if (during && url.includes('/search/')) {
+        during = false
+        now += 1000
+        send('during', [{ key: 'ORB-2', status: 'Done', updated: later }, { key: 'ORB-3', status: 'Done', updated: earlier }, { key: 'ORB-4', status: 'Done' }])
+        now += 1000
+      }
+      return answer
+    } })
+    await reader.refresh()
+    assert.deepEqual(['ORB-1', 'ORB-2', 'ORB-3', 'ORB-4'].map(sourceOf), ['jira-api', 'jira', 'jira-api', 'jira-api'])
+    now += 60_000
+    await reader.refresh()
+    assert.equal(sourceOf('ORB-2'), 'jira-api')
+  } finally {
+    store.close()
+    await cleanup()
+  }
 })

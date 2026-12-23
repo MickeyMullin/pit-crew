@@ -72,15 +72,17 @@ const accountBlock = (): HTMLElement => h('div', { id: 'account', class: 'accoun
     h('a', { class: 'account-item', href: '/settings.html' }, 'Settings'),
     h('form', { id: 'sign-out', class: 'sign-out', method: 'post', action: '/auth/sign-out', hidden: true }, h('button', { type: 'submit', class: 'account-item' }, 'Sign out'))))
 
+// everything but the foot scrolls as one when the window is short; the foot stays outside, since a scrolling box would cut off its account menu
 const panel = (current: TabKey): HTMLElement[] => [
-  brandRow(),
-  h('div', { class: 'sidebar-top' },
-    h('a', { class: 'control repo', href: '/settings.html#general/f-repo', title: repoTitle },
-      svg([['path', { d: 'M5 4h14v16H7a2 2 0 0 1-2-2z' }], ['path', { d: 'M5 18a2 2 0 0 1 2-2h12' }]]),
-      h('span', { id: 'repo-name' }, '…')),
-    h('span', { id: 'instance', class: 'instance-badge mono', title: 'A separate instance, with its own port, config, and cache', hidden: true })),
-  h('nav', { id: 'site-nav', class: 'site-nav', 'aria-label': 'Pages' }, navLinks(current)),
-  h('a', { id: 'version', class: 'version-label', href: '/release-notes.html', hidden: true }),
+  h('div', { class: 'sidebar-scroll' },
+    brandRow(),
+    h('div', { class: 'sidebar-top' },
+      h('a', { class: 'control repo', href: '/settings.html#general/f-repo', title: repoTitle },
+        svg([['path', { d: 'M5 4h14v16H7a2 2 0 0 1-2-2z' }], ['path', { d: 'M5 18a2 2 0 0 1 2-2h12' }]]),
+        h('span', { id: 'repo-name' }, '…')),
+      h('span', { id: 'instance', class: 'instance-badge mono', title: 'A separate instance, with its own port, config, and cache', hidden: true })),
+    h('nav', { id: 'site-nav', class: 'site-nav', 'aria-label': 'Pages' }, navLinks(current)),
+    h('a', { id: 'version', class: 'version-label', href: '/release-notes.html', hidden: true })),
   h('div', { class: 'sidebar-foot' }, themeButton(), accountBlock()),
 ]
 
