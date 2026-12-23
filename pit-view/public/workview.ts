@@ -141,7 +141,7 @@ const deliveryPanel = (item: WorkItemDetail, repo: string, attachError: string):
         h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'PR'), h('th', { scope: 'col' }, 'State'), h('th', { scope: 'col' }, 'Linked'), h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, 'Actions')))),
         h('tbody', {}, item.prs.map((pr) => h('tr', { 'data-pr-link': pr.linkId },
           h('td', {},
-            h('button', { type: 'button', class: 'work-pr-open', 'data-open-pr': pr.number, title: 'Open the PR\'s drawer' }, h('span', { class: 'mono' }, `#${pr.number}`), ' ', pr.title ?? ''),
+            h('button', { type: 'button', class: 'work-pr-open', 'data-open-pr': pr.number, 'data-focus-key': `work-pr:${pr.number}`, title: 'Open the PR\'s drawer' }, h('span', { class: 'mono' }, `#${pr.number}`), ' ', pr.title ?? ''),
             ' ', prLink(pr.number, pr.url ?? githubPull(repo, pr.number))),
           h('td', {}, prStateChip(pr.state)),
           h('td', { class: 'muted' }, linkedHow(item.links.find((link) => link.id === pr.linkId) ?? { origin: pr.origin, actor: null })),

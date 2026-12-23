@@ -195,7 +195,7 @@ main.addEventListener('click', (event) => {
     const number = Number(open.dataset.openPr)
     if (!slideOutsOf(document).makeWay('drawer')) return
     if (drawer.number() === number) return drawer.close()
-    drawer.open(number, { key: `board-pr:${number}`, number })
+    drawer.open(number, { key: open.dataset.focusKey ?? '', number })
     void loadView()
     return
   }

@@ -31,8 +31,8 @@ export type VerifyForm = { id: number, note: string, busy: boolean, error: strin
 
 const actionButton = (item: WorkItemView): HTMLElement => {
   const action = item.action
-  if (action.kind === 'merge') return h('button', { type: 'button', class: 'button button-small button-primary', 'data-open-pr': action.pr, title: 'Open the PR\'s drawer, where Merge asks before it merges' }, `Merge #${action.pr}`)
-  if (action.kind === 'reply' && action.pr !== null) return h('button', { type: 'button', class: 'button button-small button-primary', 'data-open-pr': action.pr, title: 'Open the PR\'s drawer, where the question waits' }, `Reply on #${action.pr}`)
+  if (action.kind === 'merge') return h('button', { type: 'button', class: 'button button-small button-primary', 'data-open-pr': action.pr, 'data-focus-key': `board-pr:${item.id}:${action.pr}`, title: 'Open the PR\'s drawer, where Merge asks before it merges' }, `Merge #${action.pr}`)
+  if (action.kind === 'reply' && action.pr !== null) return h('button', { type: 'button', class: 'button button-small button-primary', 'data-open-pr': action.pr, 'data-focus-key': `board-pr:${item.id}:${action.pr}`, title: 'Open the PR\'s drawer, where the question waits' }, `Reply on #${action.pr}`)
   if (action.kind === 'reply') return h('a', { class: 'button button-small button-primary', href: `/work/${item.id}` }, 'Reply')
   if (action.kind === 'verify') return h('button', { type: 'button', class: 'button button-small button-primary', 'data-board-verify': item.id }, 'Verify')
   return h('a', { class: 'button button-small', href: `/work/${item.id}` }, 'Open')

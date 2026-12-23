@@ -397,7 +397,7 @@ const drawer = createDrawer({
     return feed.view === null || row === undefined ? null : sweepLinkFor(feed.view.sweeps.items, number, row.headOid)
   },
   openSweep: (link) => {
-    if (slides.free('sweep-drawer')) sweepDrawer.open({ key: `sweep-link:${link.number}` }, { sweepId: link.sweepId, pr: link.number })
+    if (slides.free('sweep-drawer')) sweepDrawer.open({ key: 'sweep-open' }, { sweepId: link.sweepId, pr: link.number })
   },
   router: () => feed.view?.router ?? null,
 })

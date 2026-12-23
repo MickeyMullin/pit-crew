@@ -82,7 +82,8 @@ const makeSlideOuts = (doc: Document): SlideOuts => {
     arrange()
     if (!returnFocus) return
     const under = stack.at(-1)
-    const target = under === undefined ? layer.returnTo(doc) : layer.returnTo(under.root) ?? under.heading
+    // a panel beside a slide-out leaves that one in reach, so what was opened while it showed may have been opened from either
+    const target = under === undefined ? layer.returnTo(doc) : layer.returnTo(under.root) ?? (under.beside === true && stack.length > 1 ? layer.returnTo((stack.at(-2) as Layer).root) : null) ?? under.heading
     target?.focus({ preventScroll: true })
   }
 
@@ -111,6 +112,9 @@ const makeSlideOuts = (doc: Document): SlideOuts => {
           const at = stack.indexOf(layer)
           // the panel beside one that comes to the top was showing something of what it showed before
           if (at >= 0 && at < stack.length - 1 && stack[at + 1]?.beside === true) drop(stack[at + 1] as Layer)
+          // what was opened from inside it is now under it, where that control cannot be reached once it closes, so it goes back to where this one came from
+          const inside = at >= 0 && layer.beside !== true ? stack[at + 1] : undefined
+          if (inside !== undefined) inside.returnTo = layer.returnTo
           layer.returnTo = returnTo
           stack = [...stack.filter((each) => each !== layer), layer]
           layer.root.hidden = false
