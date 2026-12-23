@@ -40,7 +40,7 @@ const reads = latestReads()
 
 const list = h('div', { id: 'sessions-list' })
 const bar = h('div', {}, filterBar(filter))
-main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Sessions', ' ', h('span', { class: 'muted' }, `· last ${sessionWindowDays} days`)), bar, list)
+main.replaceChildren(h('p', { class: 'muted sessions-window' }, `Last ${sessionWindowDays} days`), bar, list)
 
 const draw = (): void => {
   drawWorkCount(document, work)

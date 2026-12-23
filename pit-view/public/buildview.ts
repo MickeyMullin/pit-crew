@@ -73,7 +73,7 @@ export const buildPanel = (item: Pick<WorkItemView, 'id' | 'action' | 'build'>, 
   if (!canStart && item.build === undefined && (state.builds ?? []).length === 0) return null
   const [latest, ...earlier] = state.builds ?? []
   return h('section', { class: 'work-panel', 'data-panel': 'build', 'aria-labelledby': 'work-panel-build' },
-    h('h2', { id: 'work-panel-build', class: 'work-panel-title' }, 'Build'),
+    h('h3', { id: 'work-panel-build', class: 'work-panel-title' }, 'Build'),
     canStart ? startButtons(item.id, state.start) : null,
     state.problem === '' ? null : h('p', { class: 'work-problem' }, `The builds could not be read: ${state.problem}`),
     ...(latest === undefined ? [state.builds === null && state.problem === '' ? h('p', { class: 'muted' }, 'Reading the builds…') : canStart ? h('p', { class: 'muted' }, 'No build has run on this item.') : null] : newest(latest, state, nowMs)),

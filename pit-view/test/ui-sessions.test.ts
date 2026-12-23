@@ -387,7 +387,7 @@ const threePages = (url: URL): Response => respond(200, { ...answer, total: 120,
 
 test('the Sessions page asks for one page, keeps its page and filters in the address, and starts from page 1 on a changed filter', async () => {
   await withPage('', threePages, async (page) => {
-    assert.match(page.by('h1').textContent, /Sessions · last 14 days/)
+    assert.equal(page.by('.sessions-window').textContent, 'Last 14 days')
     assert.deepEqual(page.asked, ['?days=14&page=1'])
     assert.equal(page.address(), '/sessions')
     press(page.by('[data-focus-key="sessions-next"]'))

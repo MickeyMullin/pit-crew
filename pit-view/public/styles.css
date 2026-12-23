@@ -3596,9 +3596,15 @@ button.agent:hover {
     padding: 10px 16px;
   }
 
-  /* the dashboard's own name gives its line to the search */
+  /* the dashboard's own name gives its line to the search; it is the page's h1, so it stays for a screen reader */
   .bar-title-wide {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .site-header .spacer {
@@ -5423,6 +5429,13 @@ details.disclose > .plain-fieldset {
   padding: 24px 32px 48px;
 }
 
+/* the page's name is in the top bar, so the content starts at the page's own padding */
+.work-page > :first-child,
+.work-page > :first-child > :first-child {
+  margin-top: 0;
+}
+
+/* a work item's title */
 .work-page-title {
   margin: 0;
   font-size: 20px;

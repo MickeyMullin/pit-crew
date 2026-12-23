@@ -29,7 +29,7 @@ const filter: TicketsFilter = { everyone: false }
 const draw = (): void => {
   drawWorkCount(document, work)
   if (answer === null) {
-    main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Tickets'), h('p', { class: 'load-state', role: 'status' }, answerError === '' ? 'Loading the tickets…' : `The tickets could not be read: ${answerError}`))
+    main.replaceChildren(h('p', { class: 'load-state', role: 'status' }, answerError === '' ? 'Loading the tickets…' : `The tickets could not be read: ${answerError}`))
     return
   }
   // a redraw gives focus back to the control that had it, the filter or a link, by its focus key

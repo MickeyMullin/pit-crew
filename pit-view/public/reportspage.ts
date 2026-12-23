@@ -40,7 +40,7 @@ const reads = latestReads()
 
 const list = h('div', { id: 'reports-list' })
 const bar = h('div', {}, filterBar(filter))
-main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Reports'), bar, list)
+main.replaceChildren(bar, list)
 
 const panel = createReportPanel({ root: byId('report-panel'), nowMs: () => Date.now(), onClosed: (key) => refocus(main, key), say })
 const open: OpenReport = (opens, key) => panel.open(opens.name, key, opens.storedId)

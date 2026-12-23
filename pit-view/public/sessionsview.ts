@@ -6,7 +6,7 @@ import { formatAge, plural } from './format.ts'
 import { lineText, providerLabels, resumeCommand } from './sessionline.ts'
 import { stageChip } from './workview.ts'
 
-// the days the tab reads, which its heading names
+// the days the tab reads, which the line above its filters names
 export const sessionWindowDays = 14
 
 // every session of a read that asks for no page, as a work item's page reads its own

@@ -84,7 +84,7 @@ const group = (id: string, title: string, tickets: readonly TicketRow[], empty: 
     h('h2', { id, class: 'work-heading' }, title, ' ', h('span', { class: 'section-count' }, String(tickets.length))),
     tickets.length === 0 ? h('p', { class: 'work-empty muted' }, empty) : ticketTable(title, tickets, nowMs))
 
-// the tab: its heading, where the tickets came from, the filter, Needs attention, and the rest
+// the tab: where the tickets came from, the filter, Needs attention, and the rest
 export const ticketsPage = (answer: TicketsAnswer, filter: TicketsFilter, nowMs: number): HTMLElement[] => {
   const shown = shownTickets(answer.tickets, filter)
   const attention = shown.filter((ticket) => ticket.flags.length > 0)
@@ -94,7 +94,6 @@ export const ticketsPage = (answer: TicketsAnswer, filter: TicketsFilter, nowMs:
   everyone.checked = filter.everyone
   const mineCount = answer.tickets.filter((ticket) => ticket.mine).length
   return [
-    h('h1', { class: 'work-page-title' }, 'Tickets'),
     h('p', { class: source.problem ? 'work-note' : 'muted tickets-source', role: 'status', 'data-tickets-source': answer.jira.state }, source.text),
     ...answer.workItems === 'unknown' ? [h('p', { class: 'muted', 'data-tickets-work-unknown': '' }, 'Work items are off or not read from Dispatch yet, so no ticket is flagged for having no work item.')] : [],
     h('div', { class: 'work-filters' },

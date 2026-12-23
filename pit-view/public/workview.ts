@@ -87,7 +87,6 @@ export const workListPage = (list: WorkList, filter: WorkFilter): HTMLElement[] 
   search.value = filter.q
   const shown = filterItems(list.items, filter)
   const parts: (HTMLElement | null)[] = [
-    h('h1', { class: 'work-page-title' }, 'Work'),
     list.note === null ? null : h('p', { class: 'work-note', role: 'status' }, list.note),
     h('div', { class: 'work-filters' }, stageSelect, search, h('span', { class: 'section-count' }, `${shown.length} of ${list.items.length}`)),
     h('div', { id: 'work-items' }, itemsTable(shown, list.items.length)),
@@ -101,7 +100,7 @@ export type TaskState = { state: 'loading' } | { state: 'ok', task: WorkTask } |
 
 const panel = (key: string, title: string, ...children: (Node | string | null)[]): HTMLElement =>
   h('section', { class: 'work-panel', 'data-panel': key, 'aria-labelledby': `work-panel-${key}` },
-    h('h2', { id: `work-panel-${key}`, class: 'work-panel-title' }, title),
+    h('h3', { id: `work-panel-${key}`, class: 'work-panel-title' }, title),
     ...children)
 
 const taskProblem = (task: TaskState): HTMLElement | null => {
@@ -222,7 +221,7 @@ export const workItemPage = ({ item, task, repo, nowMs, attachError, busyItems, 
   const parts: (HTMLElement | null)[] = [
     h('p', { class: 'work-crumbs' }, h('a', { href: '/work' }, 'Work'), ` / Work item #${item.id}`),
     h('div', { class: 'work-item-head' },
-      h('h1', { class: 'work-page-title' }, item.title),
+      h('h2', { class: 'work-page-title' }, item.title),
       stageChip(item.stage, item.stageLabel),
       item.ticketKey === null ? null : chip(item.ticketKey, 'blue', { class: 'mono' }),
       href === null ? h('span', { class: 'muted' }, `Dispatch #${item.id}`) : h('a', { ...newTab, href }, `Dispatch #${item.id}`)),
