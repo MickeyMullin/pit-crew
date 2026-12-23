@@ -276,7 +276,7 @@ test('saveConfig creates the folder, writes formatted JSON and round-trips', asy
     assert.deepEqual(await saveConfig(file, config), config)
     const text = await readFile(file, 'utf8')
     assert.ok(text.endsWith('}\n'))
-    assert.ok(text.includes('\n  "repo": "Port-City/meridian",\n'))
+    assert.ok(text.includes('\n  "repo": "Example-Freight/example-app",\n'))
     assert.deepEqual(await loadConfig({ file, viewerLogin: noViewer }), config)
   } finally {
     await cleanup()

@@ -2,6 +2,110 @@
   "//": "Pit View's release log, newest entry first; the header's version label reads the top entry, and the release notes page (/release-notes.html) shows every entry. Do not edit it by hand: before a branch's last commit, run `pnpm release:entry --task <id>` in pit-view/, naming each Dispatch task the branch lands, which adds one entry for the branch at the top (or replaces the branch's entry on a re-run, keeping its key). An entry lists the tasks it brings: those named with --task, and every finished task of the Dispatch project Pit View, of any kind and whenever it was finished, that no entry lists yet, each with its day and a one-sentence summary; a branch that brings none adds no entry and takes no version number. An entry's key is an autonumber surrogate, one more than the largest key on master; its version is the date the entry was written, in Eastern time, with (2), (3) and so on for a second or later entry that day; its branch names the branch that wrote it, so no two branches ever write the same entry. Two branches in flight on the same day both take the same key and day number from master's copy, and since their branches differ, the second to merge conflicts at the top of this file: merge master into that branch and run `pnpm release:entry` again, which rebuilds the file from master's copy and renumbers the branch's entry above it, carrying its task list over from the branch's last commit and dropping any task master now lists. `pnpm release:entry --check` fails whenever this file is not what the writer would write from the tasks it already lists, so a stale entry is caught before landing; it never reads the board, so it cannot tell that a task is missing.",
   "entries": [
     {
+      "key": 27,
+      "version": "v 2026 Dec 23 (2)",
+      "date": "2026-12-23",
+      "branch": "night-crew/1278-separate-the-client-name-from-the-public",
+      "tasks": [
+        {
+          "id": 1278,
+          "title": "Separate the client name from the public pit-crew repo: placeholders, a .env.example, and a local .env",
+          "date": "2026-12-23",
+          "summary": "The client's names are out of the tracked files: the timesheet prompts take them from a private .env file, and pnpm check fails when one comes back."
+        }
+      ]
+    },
+    {
+      "key": 26,
+      "version": "v 2026 Dec 23",
+      "date": "2026-12-23",
+      "branch": "night-crew/1245-expansion-w5-the-work-queue-with-timed-a",
+      "tasks": [
+        {
+          "id": 1245,
+          "title": "Expansion W5: the work queue, with timed automatic starts",
+          "date": "2026-12-23"
+        }
+      ]
+    },
+    {
+      "key": 25,
+      "version": "v 2026 Dec 22 (3)",
+      "date": "2026-12-22",
+      "branch": "night-crew/1250-expansion-i4-statement-of-work-import-an",
+      "tasks": [
+        {
+          "id": 1250,
+          "title": "Expansion I4: statement of work import and the Plans tab",
+          "date": "2026-12-22"
+        },
+        {
+          "id": 1243,
+          "title": "Expansion W4: start work on a work item (the build-item command)",
+          "date": "2026-12-22"
+        }
+      ]
+    },
+    {
+      "key": 24,
+      "version": "v 2026 Dec 22 (2)",
+      "date": "2026-12-22",
+      "branch": "night-crew/1254-structured-reviewer-findings-reviewers-w",
+      "tasks": [
+        {
+          "id": 1273,
+          "title": "Pit View: record the right outcome when a continued session and its fallback both fail to start",
+          "date": "2026-12-22"
+        },
+        {
+          "id": 1254,
+          "title": "Structured reviewer findings: reviewers write findings as data, Pit View renders the draft from it",
+          "date": "2026-12-22"
+        },
+        {
+          "id": 1241,
+          "title": "Expansion C6: fix and update sessions on any runner",
+          "date": "2026-12-22"
+        }
+      ]
+    },
+    {
+      "key": 23,
+      "version": "v 2026 Dec 22",
+      "date": "2026-12-22",
+      "branch": "night-crew/1240-expansion-c4-the-fix-router-replaces-the",
+      "tasks": [
+        {
+          "id": 1240,
+          "title": "Expansion C4: the fix router (replaces the self-review watcher script)",
+          "date": "2026-12-22",
+          "summary": "Pit View now finds conflicts, failing CI, requested changes, and self-review findings on your own open PRs and starts the fix in the session that knows the PR."
+        },
+        {
+          "id": 1251,
+          "title": "Expansion I5: research on register lines as a Pit View run",
+          "date": "2026-12-21"
+        },
+        {
+          "id": 1239,
+          "title": "Expansion C2: the context rule (resume, fork, handoff, or fresh with a pack)",
+          "date": "2026-12-21",
+          "summary": "Landed and deployed."
+        },
+        {
+          "id": 1229,
+          "title": "Expansion P0.1: probe resuming and forking agent sessions headless",
+          "date": "2026-12-21",
+          "summary": "Landed #1229 (P0.1 probe) on master: merge commit a081c97 (branch commit ee4d1d4, DESIGN.md section 14 only; no product code)."
+        },
+        {
+          "id": 1248,
+          "title": "Expansion I2: the Inbox tab and promoting a line to a work item",
+          "date": "2026-12-20"
+        }
+      ]
+    },
+    {
       "key": 22,
       "version": "v 2026 Dec 20 (2)",
       "date": "2026-12-20",
@@ -524,7 +628,7 @@
         },
         {
           "id": 1180,
-          "title": "Bug: a PR the author re-requested after the viewer's review is never auto-reviewed while a review-triggered CI run shows it failing (Port-City/meridian#1296)",
+          "title": "Bug: a PR the author re-requested after the viewer's review is never auto-reviewed while a review-triggered CI run shows it failing (Example-Freight/example-app#1296)",
           "date": "2026-12-04",
           "summary": "Implemented and landed #1180 on master."
         },

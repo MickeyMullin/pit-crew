@@ -2,10 +2,13 @@
 // what the Work tab and a work item's page show (section 13 of DESIGN.md, The pages), as elements made from the routes' answers. Pure but for the elements: every control carries a data attribute that public/workpage.ts acts on, and every string from Dispatch or GitHub is set as text, never as HTML
 import type { DispatchNote } from '../src/dispatch.ts'
 import type { LinkView, PrState, Stage, UnlinkedPr, WorkItemDetail, WorkItemView, WorkList, WorkPr, WorkTask } from '../src/work.ts'
+import { buildPanel } from './buildview.ts'
+import type { BuildPanel } from './buildview.ts'
 import type { Tone } from './cells.ts'
 import { h, newTab } from './dom.ts'
 import { formatDayClock } from './format.ts'
 import { safeHref } from './safeurl.ts'
+import { verdictBlock } from './verdictview.ts'
 import { lineAge, lineText, providerLabels, resumeCommand, sessionLine } from './sessionline.ts'
 import type { SessionListing } from '../src/sessionlines.ts'
 
@@ -157,6 +160,19 @@ const linkList = (links: readonly LinkView[], label: (link: LinkView) => string,
   links.length === 0 ? h('p', { class: 'muted' }, empty) : h('ul', { class: 'work-links' }, links.map((link) => h('li', { 'data-link': link.id }, label(link), ' ', h('span', { class: 'muted' }, linkedHow(link)))))
 
 const sourceLabel = (link: LinkView): string => link.kind === 'register' ? `Register line ${link.ref}` : link.kind === 'ticket' ? `Ticket ${link.ref}` : `${link.kind} ${link.ref}`
+// the Sources panel: each linked register line with its source kind, its text, its source link when it has an http or https one (section 16, The Inbox and promotion), and its research verdict and evidence when it has them (section 16, Research on register lines), then the tickets, as their refs
+const sourcesList = (item: WorkItemDetail, links: readonly LinkView[]): HTMLElement => {
+  if (links.length === 0) return h('p', { class: 'muted' }, 'No register line or ticket is linked.')
+  return h('ul', { class: 'work-links' }, links.map((link) => {
+    const line = link.kind === 'register' ? item.registerLines?.find((each) => String(each.number) === link.ref) : undefined
+    if (line === undefined) return h('li', { 'data-link': link.id }, sourceLabel(link), ' ', h('span', { class: 'muted' }, linkedHow(link)))
+    const href = safeHref(line.sourceUrl)
+    return h('li', { 'data-link': link.id, 'data-register-line': line.number },
+      h('div', {}, `Register line ${line.number}`, h('span', { class: 'muted' }, ` · ${line.sourceKind} · ${link.origin === 'auto' ? 'by its ticket key' : linkedHow(link)}`), href === null ? null : [' · ', h('a', { ...newTab, href }, 'Source')]),
+      line.text === null ? null : h('div', { class: 'work-body' }, line.text),
+      verdictBlock(line))
+  }))
+}
 const sessionLabel = (link: LinkView): string => link.kind === 'branch' ? `Branch ${link.ref}` : link.kind === 'handoff' ? `Handoff ${link.ref}` : `Session ${link.ref}`
 
 const noteLine = (note: DispatchNote, nowMs: number): HTMLElement =>
@@ -174,7 +190,7 @@ const activityPanel = (task: TaskState, nowMs: number): HTMLElement => {
 // the item's sessions as GET /api/sessions?work=<id> answers them: reading, read, or why they could not be
 export type ItemSessions = { state: 'loading' } | { state: 'ok', sessions: SessionListing[] } | { state: 'failed', error: string }
 
-export type ItemPageState = { item: WorkItemDetail, task: TaskState, repo: string, nowMs: number, attachError: string, busyItems: ReadonlySet<number>, sessions?: ItemSessions }
+export type ItemPageState = { item: WorkItemDetail, task: TaskState, repo: string, nowMs: number, attachError: string, busyItems: ReadonlySet<number>, sessions?: ItemSessions, build?: BuildPanel }
 
 // one of the item's sessions: its provider, title, where it started, and age, its last line, and its resume command with Copy
 const sessionEntry = (session: SessionListing, nowMs: number): HTMLElement => {
@@ -199,8 +215,8 @@ const sessionsPanel = (item: WorkItemDetail, sessions: ItemSessions | undefined,
     refs.length === 0 && listed !== null ? null : linkList(refs, sessionLabel, 'No session, branch, or handoff is linked.'))
 }
 
-// one work item's page: the way back, the header, then Goal, Delivery, and Sources beside Sessions and Activity
-export const workItemPage = ({ item, task, repo, nowMs, attachError, busyItems, sessions }: ItemPageState): HTMLElement[] => {
+// one work item's page: the way back, the header, then Goal, Delivery, and Sources beside Build, Sessions, and Activity
+export const workItemPage = ({ item, task, repo, nowMs, attachError, busyItems, sessions, build }: ItemPageState): HTMLElement[] => {
   const href = task.state === 'ok' ? safeHref(task.task.url) : null
   const sources = item.links.filter((link) => link.kind === 'register' || link.kind === 'ticket')
   const parts: (HTMLElement | null)[] = [
@@ -215,8 +231,9 @@ export const workItemPage = ({ item, task, repo, nowMs, attachError, busyItems, 
       h('div', { class: 'work-column' },
         goalPanel(task, busyItems),
         deliveryPanel(item, repo, attachError),
-        panel('sources', 'Sources', linkList(sources, sourceLabel, 'No register line or ticket is linked.'))),
+        panel('sources', 'Sources', sourcesList(item, sources))),
       h('div', { class: 'work-column' },
+        build === undefined ? null : buildPanel(item, build, nowMs),
         sessionsPanel(item, sessions, nowMs),
         activityPanel(task, nowMs))),
   ]

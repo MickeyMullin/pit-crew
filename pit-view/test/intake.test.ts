@@ -2,7 +2,7 @@
 // the intake over a real work store in a temp folder: a batch numbered into the register, a repeat that changes nothing, numbers never used twice, updates by number and by key, the ranking, the ticket snapshot, a refused batch that writes nothing, and a line's dismissal. Every name, key, and link is invented
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { IntakeError, openIntake, payloadShaOf } from '../src/intake.ts'
+import { IntakeError, OlderSheetError, openIntake, payloadShaOf } from '../src/intake.ts'
 import type { Intake } from '../src/intake.ts'
 import { openWorkStore } from '../src/workstore.ts'
 import type { WorkStore } from '../src/workstore.ts'
@@ -187,6 +187,74 @@ test('a line is dismissed with why and by whom, keeps its number and its dismiss
   assert.throws(() => intake.patchLine(1, {}, 'viewer'), /send dismissed, status, or both/)
   assert.throws(() => intake.patchLine(1, { dismissed: 'yes' }, 'viewer'), /dismissed must be true or false/)
   assert.throws(() => intake.patchLine(1, { number: 4 }, 'viewer'), /does not know: "number"/)
+}))
+
+test('a sheet changed back to an earlier version is applied again as the sheet as it is now, as often as it changes, while its newest batch sent again is a repeat; another source\'s old batch stays a repeat', () => withIntake((intake, store) => {
+  const sheet = (status: string, id = 'invented-sow'): Batch => ({ schema: 'pit-view/intake@1', source: { kind: 'sow', id }, items: [{ key: `${id}/foo`, text: 'Foo', status }] })
+  const status = (): (string | null)[] => intake.register({}).lines.filter((line) => line.sourceKind === 'sow').map((line) => line.status)
+  const send = (body: Batch): [number, boolean, number[], number[]] => {
+    const { batch, repeat, added, updated } = intake.importBatch(body, 'sheet')
+    return [batch, repeat, added, updated]
+  }
+  assert.deepEqual(send(sheet('A')), [1, false, [1], []])
+  assert.deepEqual(send(sheet('B')), [2, false, [], [1]])
+  assert.deepEqual(send(sheet('A')), [3, false, [], [1]])
+  assert.deepEqual(status(), ['A'])
+  // sent again at once, or after another sheet's batch or another source's, it is a repeat that changes nothing
+  send(sheet('A', 'invented-other'))
+  intake.importBatch(meeting([item('standup/1')]), 'cowork')
+  const before = everything(store)
+  assert.deepEqual(send(sheet('A')), [3, true, [], [1]])
+  assert.equal(everything(store), before)
+  assert.deepEqual([send(sheet('B')), send(sheet('B')), send(sheet('A')), send(sheet('A'))].map(([batch, repeat]) => [batch, repeat]), [[6, false], [6, true], [7, false], [7, true]])
+  assert.deepEqual(status(), ['A', 'A'])
+  // every arrival of one payload says the payload's own hash
+  const shas = new Map(intake.listBatches(10).map((batch) => [batch.id, batch.payloadSha]))
+  assert.deepEqual([shas.get(3), shas.get(7)], [payloadShaOf(sheet('A')), payloadShaOf(sheet('A'))])
+  // a meeting's batch sent late is still the one already on file
+  intake.importBatch(meeting([item('standup/1', { status: 'done' })]), 'cowork')
+  assert.equal(intake.importBatch(meeting([item('standup/1')]), 'cowork').repeat, true)
+}))
+
+test('a copy of a sheet read before the one last taken is refused and changes nothing, whichever arrives first; a repeat is newer too, a time ahead of the clock keeps its order, and other sources have no such time', () => withIntake((intake, store, time) => {
+  const sheet = (status: string, id = 'invented-sow'): Batch => ({ schema: 'pit-view/intake@1', source: { kind: 'sow', id }, items: [{ key: `${id}/foo`, text: 'Foo', status }] })
+  const start = time.now
+  const status = (): unknown => intake.register({}).lines[0]?.status
+  const older = (body: Batch, readAt: number): void => {
+    const before = everything(store)
+    assert.throws(() => intake.importBatch(body, 'inbox', readAt), (error: unknown) => error instanceof OlderSheetError && error.status === 409 && /not after the one last taken/.test(error.message))
+    assert.equal(everything(store), before)
+  }
+  time.now = start + 100_000
+  intake.importBatch(sheet('B'), 'sheet', start + 50_000)
+  older(sheet('A'), start + 49_999)
+  // of two different copies with one time, the one taken stands, whichever door the other comes through
+  older(sheet('A'), start + 50_000)
+  // arrived after B did, though read before B arrived: the time read is what counts
+  assert.equal(intake.importBatch(sheet('C'), 'sheet', start + 60_000).repeat, false)
+  // C read again later is a repeat, and D, read between the two, is older than what is known
+  assert.equal(intake.importBatch(sheet('C'), 'sheet', start + 80_000).repeat, true)
+  older(sheet('D'), start + 70_000)
+  // an older repeat takes nothing back
+  assert.equal(intake.importBatch(sheet('C'), 'sheet', start + 10_000).repeat, true)
+  older(sheet('D'), start + 70_000)
+  // times ahead of the clock, by a moment or, once the clock was set back, by hours, keep their order
+  intake.importBatch(sheet('E2'), 'sheet', time.now + 2)
+  older(sheet('E1'), time.now + 1)
+  intake.importBatch(sheet('E4'), 'sheet', start + 9_000_001)
+  older(sheet('E3'), start + 9_000_000)
+  // a batch that says no time was read as it arrived, after all of these, though the clock has not moved
+  intake.importBatch(sheet('F'), 'sheet')
+  assert.equal(status(), 'F')
+  // another sheet has its own time
+  assert.equal(intake.importBatch(sheet('A', 'invented-other'), 'sheet', start).repeat, false)
+  // a sheet last taken before the times were kept counts from when its batch arrived
+  store.db.exec('DELETE FROM sheet_reads')
+  older(sheet('A'), time.now - 1)
+  intake.importBatch(sheet('G'), 'sheet', time.now + 1)
+  assert.equal(status(), 'G')
+  intake.importBatch(meeting([item('standup/1')]), 'cowork')
+  assert.equal(intake.importBatch(meeting([item('standup/1', { status: 'done' })]), 'cowork', start).repeat, false)
 }))
 
 test('a key such as __proto__ is an item key like any other: mapped in the answer and the stored repeat, and resolvable in today', () => withIntake((intake) => {

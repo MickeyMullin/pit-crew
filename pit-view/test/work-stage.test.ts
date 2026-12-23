@@ -54,17 +54,35 @@ test('Agents working: a linked session wrote in the last 3 minutes, or a Pit Vie
   assert.equal(stageOf(with_({ prs: [pr('open')], runs: [{ status: 'done' }], links: 1 })), 'waitingOnReview')
 })
 
+test('a build counts: running is Agents working and a question Needs you, with or without links; one that ended leaves the stage to the links, but for a failed one with nothing else begun, which needs the owner', () => {
+  assert.equal(stageOf(with_({ build: { status: 'running' } })), 'agentsWorking')
+  assert.equal(stageOf(with_({ build: { status: 'running' }, branches: 1, links: 1 })), 'agentsWorking')
+  assert.equal(stageOf(with_({ build: { status: 'needsInput' } })), 'needsYou')
+  // the session that asked wrote a moment ago, and its question still comes first
+  assert.equal(stageOf(with_({ build: { status: 'needsInput' }, sessions: [{ lastAt: ago(1_000), question: false }], links: 1 })), 'needsYou')
+  for (const status of ['done', 'failed', 'stopped', 'answered'] as const) {
+    assert.equal(stageOf(with_({ build: { status } })), status === 'failed' ? 'needsYou' : 'ready', status)
+    assert.equal(stageOf(with_({ build: { status }, prs: [pr('draft')], links: 1 })), 'building', status)
+  }
+  assert.equal(stageOf(with_({ build: null })), 'ready')
+  // a failed one on an item that could not start again says nothing of its own
+  assert.equal(stageOf(with_({ build: { status: 'failed' }, links: 1 })), 'needsYou')
+  assert.equal(stageOf(with_({ build: { status: 'failed' }, ready: false })), 'planned')
+  assert.equal(stageOf(with_({ build: { status: 'failed' }, blockers: 1 })), 'blocked')
+  assert.equal(stageOf(with_({ build: { status: 'failed' }, prs: [pr('closed')], links: 1 })), 'planned')
+})
+
 test('Waiting on review: an open, non-draft PR with no open attention', () => {
   assert.equal(stageOf(with_({ prs: [pr('open')], links: 1 })), 'waitingOnReview')
   assert.equal(stageOf(with_({ prs: [pr('open')], attention: [{ state: 'fixed' }, { state: 'gone' }, { state: 'skipped' }], links: 1 })), 'waitingOnReview')
-  // open attention holds it back; with nothing else, a ready task with a link is Planned
-  assert.equal(stageOf(with_({ prs: [pr('open')], attention: [{ state: 'open' }], links: 1 })), 'planned')
-  assert.equal(stageOf(with_({ prs: [pr('open')], attention: [{ state: 'routed' }], links: 1 })), 'planned')
+  // open attention holds it back: its work goes on, so it is Building
+  assert.equal(stageOf(with_({ prs: [pr('open')], attention: [{ state: 'open' }], links: 1 })), 'building')
+  assert.equal(stageOf(with_({ prs: [pr('open')], attention: [{ state: 'routed' }], links: 1 })), 'building')
   // it comes before Building
   assert.equal(stageOf(with_({ prs: [pr('open'), pr('draft')], links: 2 })), 'waitingOnReview')
 })
 
-test('Building: a draft PR, or a linked branch or session with no PR yet', () => {
+test('Building: a draft PR, an open PR with something the fix router sees to fix, or a linked branch or session with no PR yet', () => {
   assert.equal(stageOf(with_({ prs: [pr('draft')], links: 1 })), 'building')
   assert.equal(stageOf(with_({ branches: 1, links: 1 })), 'building')
   assert.equal(stageOf(with_({ sessions: [{ lastAt: null, question: false }], links: 1 })), 'building')

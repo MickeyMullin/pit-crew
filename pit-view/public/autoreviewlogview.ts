@@ -37,6 +37,8 @@ export type LogLine = {
   when: string
   // the PR's number after a hash sign, Scheduler, or Dependabot sweep
   subject: string
+  // the work item whose page the subject opens, for a log whose lines are about work items
+  item?: number | null
   title: string | null
   text: string
   note: string | null

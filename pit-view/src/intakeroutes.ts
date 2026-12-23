@@ -2,7 +2,7 @@
 // the intake's routes (section 16 of DESIGN.md), registered in src/server.ts by their ids in the route table: a batch in, the batches, and the register and one line's change; the tickets the batches bring are answered by src/ticketroutes.ts. Every answer is JSON, so the text a batch carried goes back out as data
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Actor, Handler } from './api.ts'
-import { IntakeError, sourceKinds } from './intake.ts'
+import { IntakeError, sheetReadHeader, sourceKinds } from './intake.ts'
 import type { Intake, RegisterFilter } from './intake.ts'
 
 export type IntakeRouteId = 'intakePost' | 'intakeList' | 'register' | 'registerPatch'
@@ -12,6 +12,8 @@ export type IntakeRouteDeps = {
   intake: () => Intake | null
   readJson: (req: IncomingMessage) => Promise<unknown>
   json: (res: ServerResponse, status: number, body: unknown) => void
+  // called after a batch that changed something is stored: the Inbox attaches its lines by ticket key
+  afterImport?: () => void
 }
 
 // the name a write is recorded under: the token's, or page for the page's own request
@@ -47,7 +49,16 @@ const filterOf = (url: URL): RegisterFilter => {
   return filter
 }
 
-export const intakeHandlers = ({ intake, readJson, json }: IntakeRouteDeps): Record<IntakeRouteId, Handler> => {
+// when the sheet a batch was made from was read, as the caller says in its header, or undefined when it does not say
+const readAtOf = (req: IncomingMessage): number | undefined => {
+  const raw = req.headers[sheetReadHeader]
+  if (raw === undefined) return undefined
+  const at = typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(raw) ? Date.parse(raw) : NaN
+  if (Number.isNaN(at)) throw new IntakeError(`${sheetReadHeader} must be a UTC time such as 2026-01-31T09:00:00.000Z`)
+  return at
+}
+
+export const intakeHandlers = ({ intake, readJson, json, afterImport }: IntakeRouteDeps): Record<IntakeRouteId, Handler> => {
   // the intake, or the answer that the work store is not open; an IntakeError is answered with its own status and message
   const withIntake = (run: (store: Intake, req: IncomingMessage, res: ServerResponse, url: URL, match: RegExpExecArray, actor: Actor) => Promise<void> | void): Handler => async (req, res, url, match, { actor }) => {
     const store = intake()
@@ -61,8 +72,10 @@ export const intakeHandlers = ({ intake, readJson, json }: IntakeRouteDeps): Rec
   }
   return {
     intakePost: withIntake(async (store, req, res, _url, _match, actor) => {
+      const readAt = readAtOf(req)
       const body = await readJson(req)
-      const result = store.importBatch(body, actorName(actor))
+      const result = store.importBatch(body, actorName(actor), readAt)
+      if (!result.repeat) afterImport?.()
       json(res, result.repeat ? 200 : 201, result)
     }),
     intakeList: withIntake((store, _req, res, url) => json(res, 200, { batches: store.listBatches(limitOf(url)) })),

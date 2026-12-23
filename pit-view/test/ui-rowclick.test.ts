@@ -331,6 +331,6 @@ test('the sweep drawer gives way to the PR drawer', async () => {
 
 test('the page mounts the handler with its own drawers and log, and its rows show the pointer', async () => {
   const read = (name: string): Promise<string> => readFile(join(import.meta.dirname, '..', 'public', name), 'utf8')
-  assert.match(await read('app.ts'), /mountRowClicks\(\{ drawer, sweepDrawer, logPanel, seedRuns \}\)/)
+  assert.match(await read('app.ts'), /mountRowClicks\(\{ drawer, sweepDrawer, logPanel: logs, seedRuns \}\)/)
   assert.match(await read('styles.css'), /\.prs tr\[data-pr\] \{\n\s+cursor: pointer;\n\}/)
 })

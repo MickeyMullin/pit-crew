@@ -10,10 +10,10 @@ export type Tab = { key: TabKey, label: string, path: string | null }
 export const navTabs: readonly Tab[] = [
   { key: 'board', label: 'Board', path: 'board' },
   { key: 'work', label: 'Work', path: 'work' },
-  { key: 'plans', label: 'Plans', path: null },
+  { key: 'plans', label: 'Plans', path: 'plans' },
   { key: 'tickets', label: 'Tickets', path: 'tickets' },
   { key: 'sessions', label: 'Sessions', path: 'sessions' },
-  { key: 'inbox', label: 'Inbox', path: null },
+  { key: 'inbox', label: 'Inbox', path: 'inbox' },
   // the PR page's own address, which shows it whatever the home page at / is
   { key: 'prs', label: 'PRs', path: 'prs' },
 ]

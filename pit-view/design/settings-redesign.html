@@ -261,7 +261,7 @@ details.disclose > summary .sum { font-weight: 400; color: var(--muted); }
       <p class="pane-lede">What Pit View tracks, as whom, and how the pages look and refresh.</p>
       <div class="group"><h3>Repository</h3><div class="group-body">
         <div class="field" id="fld-repo"><label class="lbl" for="f-repo">Repository</label><div class="ctl">
-          <input id="f-repo" class="input mono w-m" value="Port-City/meridian" spellcheck="false">
+          <input id="f-repo" class="input mono w-m" value="Example-Freight/example-app" spellcheck="false">
           <p class="hint">The one GitHub repository tracked, as owner/name.</p></div></div>
         <div class="field"><label class="lbl" for="f-viewer">Viewing as</label><div class="ctl">
           <input id="f-viewer" class="input mono w-m" value="MickeyMullin" placeholder="the account gh is signed in as" spellcheck="false">
@@ -337,7 +337,7 @@ Promote Tested QA Digests to Production</textarea>
           <label class="check"><input id="f-agentCol" type="checkbox" checked data-default="false"> Show the Agent column</label>
           <p class="hint">Starts, follows, and stops a review session for each open PR. A start asks first.</p></div></div>
         <div class="field" id="fld-clone"><label class="lbl" for="f-clone">Clone folder</label><div class="ctl">
-          <input id="f-clone" class="input mono w-l" value="~/dev/resultstack/meridian" spellcheck="false">
+          <input id="f-clone" class="input mono w-l" value="~/dev/example-app" spellcheck="false">
           <p class="hint">Your local clone of the repository. Empty means no run can start. <button type="button" class="more-btn" aria-expanded="false" aria-controls="more-4">More</button><span class="more-text" id="more-4" hidden>An absolute path or one under <code>~</code>. Reviews you start and Dependabot sweeps run in it; auto-review runs each use their own worktree of it, never the checkout itself. Whether it is a clone of the repository is checked at every start.</span></p></div></div>
         <div class="field"><label class="lbl" for="f-reports">Reports folder</label><div class="ctl">
           <input id="f-reports" class="input mono w-l" value="~/agents/output" spellcheck="false" data-default="~/agents/output">
@@ -529,7 +529,7 @@ Promote Tested QA Digests to Production</textarea>
   ]
   const PEOPLE = [['jrivera', 'Jo', 'JR', 'initials', '#2F6B4F'], ['pkaur', 'Priya', 'PK', 'github', '#6B3FA0']]
   const TICKETS = [
-    { on: true, kind: 'jira', name: 'Jira', source: 'title-then-branch', pattern: '\\bres-\\d+\\b', base: '', link: '{baseUrl}/browse/{key}' },
+    { on: true, kind: 'jira', name: 'Jira', source: 'title-then-branch', pattern: '\\bexf-\\d+\\b', base: '', link: '{baseUrl}/browse/{key}' },
     { on: true, kind: 'github', name: 'GitHub', source: 'linked', pattern: '', base: '', link: 'https://github.com/{repo}/issues/{n}' },
   ]
   const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -566,7 +566,7 @@ Promote Tested QA Digests to Production</textarea>
 
   const ticketCard = (t, added) => {
     const i = ++uid
-    const sample = t.kind === 'jira' ? 'RES-1042' : t.kind === 'github' ? '#318' : 'KEY-1'
+    const sample = t.kind === 'jira' ? 'EXF-1042' : t.kind === 'github' ? '#318' : 'KEY-1'
     return `<div class="ticket" data-row ${added ? 'data-added' : ''}>
       <label class="check" title="On"><input type="checkbox" id="f-t-${i}-on" ${t.on ? 'checked' : ''}><span class="sr-only">On</span></label>
       <label class="stack">Kind<select class="input" id="f-t-${i}-kind"><option value="jira"${t.kind === 'jira' ? ' selected' : ''}>Jira</option><option value="github"${t.kind === 'github' ? ' selected' : ''}>GitHub issues</option><option value="linear">Linear</option><option value="other">Other (URL template)</option></select></label>

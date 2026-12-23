@@ -86,6 +86,12 @@ test('the intake\'s writes refuse a read token and a page without its token and 
     assert.equal(summary?.actor, 'page')
     const bad = await ask(server.port, 'POST', '/api/intake/batches', bearer(writeToken), JSON.stringify({ schema: 'pit-view/intake@1', source: { kind: 'meeting', id: 'x' }, items: [{ key: 'a', askedby: 'Pat' }] }))
     assert.equal(bad.status, 400)
+    // a time the sheet was read that is no time refuses the batch, rather than counting as now
+    for (const readAt of ['yesterday', '2026-12-16', '2026-13-40T09:00:00.000Z']) {
+      const untimed = await ask(server.port, 'POST', '/api/intake/batches', { ...bearer(writeToken), 'X-Pit-View-Sheet-Read-At': readAt }, batch)
+      assert.equal(untimed.status, 400, readAt)
+      assert.match(untimed.body, /x-pit-view-sheet-read-at must be a UTC time/)
+    }
     assert.deepEqual(jsonOf(bad), { error: 'items[0] has a field this schema does not know: "askedby"' })
   } finally {
     await cleanup()

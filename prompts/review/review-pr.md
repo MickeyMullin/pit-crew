@@ -103,6 +103,7 @@ Output file:
 
 - After completing the review, write the full response (Summary, Findings, the Comments check under `--check-comments`, and closing notes, verbatim) to a file in the `{{HOME}}/agents/output/` directory, in addition to printing it in chat.
 - With `--emit-json`, record `review` `done` once the findings are final (under tandem mode, once your own draft is written), then `consolidate` as `emit-json.md` describes, then `writeReport` `started` before this write and `done` after it.
+- **With `--emit-json`, the findings are data first.** Settle them as the list `result.json` carries (see `findings` in `emit-json.md`), then write the report's `## Findings` section from that list, entry by entry, in the form below, and the Summary index from the same list. The list is the review's findings: Pit View renders the saved report's `## Findings` section from it, never reads a finding out of the prose, and flags to the owner any line elsewhere that states a finding the list does not hold. A draft written under `conductor.md` follows the same rule.
 - Name the file after the associated GitHub PR number if one exists for this branch, e.g. `{{HOME}}/agents/output/PR-482.md`. If no PR exists yet, name it after the current branch instead, e.g. `{{HOME}}/agents/output/atomic-feedback-lineage.md`.
 - When deriving the filename from the branch name, replace any character that is not alphanumeric, `-`, or `_` with `-`, and collapse consecutive `-` into one.
 - Overwrite the file if it already exists from a prior run on this branch/PR. Because overwriting destroys the prior report, do the prior-report read described under "Scope" before you write.
@@ -115,6 +116,7 @@ Posting the report:
 
 - Once the file write has completed — and only then, never before it and never concurrently with it — post the report to the PR, passing the file that was just written. Outside the fix mode described under "Fixing your own PR", which pushes commits to your own branch, this is the only write this review performs, and it happens exactly once.
 - With `--no-post`, `no-post.md` overrides this section: nothing is posted in any form.
+- With `--emit-json`, the findings check `emit-json.md` describes comes first: when `<run-dir>/check-findings.sh` exists, post nothing in any form until it has passed on the report and the findings list this run finishes with, and post the report exactly as it left it, in the form the check names from the list.
 - With `--emit-json`, record `post` `started` when you begin choosing the form, and `done` once the post lands; or record it once as `skipped` with the reason when nothing is posted (the PR is yours, no PR exists, `--no-post`, or the head moved). For the last the note is `the head moved since the review: nothing is posted`. `emit-json.md` says what `result.json` records for each case, a failed `gh` command included.
 - **The verdict is expressed by the form of the post, not by its text.** Choose the form from the findings, using the priorities recorded in this run's report:
   - **Any P0, P1, or P2 finding: request changes.** `gh pr review <number> --request-changes --body-file {{HOME}}/agents/output/PR-<number>.md`. This form never waits for CI. Post it at once, after the head re-read below.
@@ -291,6 +293,8 @@ No actionable findings.
 ## Findings
 
 No actionable findings.
+
+A review with no findings may still recommend `do not merge` in its closing notes, for a reason that is not a finding in the code, such as a PR another change has superseded; say the reason there.
 
 With `--check-comments`, add a `## Comments check` section here, after Findings and before the closing notes, laid out as `check-comments.md` says. Without the flag, the report has no such section.
 

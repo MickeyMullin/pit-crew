@@ -9,6 +9,7 @@ import { openCache, schemaVersion as cacheSchemaVersion } from '../src/cache.ts'
 import { cacheFile, stateDir } from '../src/config.ts'
 import { migrationList, openWorkStore, schemaVersion, workStoreFile, WorkStoreError } from '../src/workstore.ts'
 import type { Migration } from '../src/workstore.ts'
+import { openIntake } from '../src/intake.ts'
 import { tempDir } from './helpers.ts'
 
 const at = '2026-03-02T09:00:00.000Z'
@@ -33,6 +34,17 @@ const laterColumns: Record<string, string[]> = {
   session_files: ['repo', 'path', 'provider', 'state', 'session_key', 'size', 'mtime', 'scan_offset', 'scanned_at', 'cwd'],
   pr_states: ['repo', 'number', 'title', 'url', 'head_ref', 'state', 'seen_at'],
   jira_reader: ['id', 'site', 'account_id', 'display_name', 'email', 'read_at', 'complete', 'count'],
+  research_runs: ['id', 'repo', 'origin', 'actor', 'runner', 'model', 'status', 'started_at', 'finished_at', 'dir', 'cwd', 'session_id', 'pid', 'pid_started_at', 'lines', 'researched', 'left_over', 'batch_id', 'verdicts', 'summary', 'note'],
+  deliveries: ['id', 'repo', 'pr_number', 'command', 'args', 'label', 'request', 'fresh', 'head_sha', 'base', 'viewer', 'actor', 'state', 'waited_at', 'mode', 'session_key', 'parent_key', 'fork_key', 'handoff_id', 'cwd', 'cwd_why', 'passed', 'words', 'base_cost_usd', 'run_id', 'note', 'created_at', 'updated_at', 'runner', 'retry_of', 'answer'],
+  router_prs: ['repo', 'pr_number', 'rounds', 'ready_head', 'ready_tries', 'updated_at'],
+  run_starts: ['run_id', 'repo', 'pr_number', 'head_sha', 'base', 'viewer', 'created_at'],
+  // version 14's: the builds of work items
+  builds: ['id', 'repo', 'dispatch_url', 'dispatch_id', 'actor', 'kind', 'continues', 'runner', 'model', 'model_source', 'model_notice', 'size', 'status', 'branch', 'base', 'base_sha', 'worktree', 'dir', 'brief', 'session_id', 'pid', 'pid_started_at', 'started_at', 'finished_at', 'pr_number', 'summary', 'question', 'answer', 'note', 'cost_usd', 'outbox', 'review_wanted', 'review_run', 'review_note'],
+  // version 15's: when each statement of work was last read
+  sheet_reads: ['source_id', 'read_at'],
+  // version 16's: the queue log
+  queue_log: ['id', 'repo', 'dispatch_id', 'title', 'decision', 'reason', 'note', 'runner', 'model', 'build_id', 'at', 'last_at', 'count'],
+  router_log: ['id', 'repo', 'number', 'title', 'kind', 'decision', 'reason', 'note', 'head', 'mode', 'run_id', 'round', 'at', 'last_at', 'count'],
 }
 
 // invented rows, two per table
@@ -59,16 +71,19 @@ const withDir = async (run: (dir: string) => void | Promise<void>): Promise<void
 
 // the columns each version's migration added, after version 1's
 const addedColumns: Record<string, string[]> = {
-  register: ['group_name', 'detail', 'weeks', 'tickets', 'prs', 'dismissed_why', 'dismissed_by'],
+  register: ['group_name', 'detail', 'weeks', 'tickets', 'prs', 'dismissed_why', 'dismissed_by', 'merged_into'],
   intake_batches: ['result'],
   sessions: ['pr_links', 'pr_via', 'title_source'],
-  work_items: ['project', 'dispatch_url'],
+  work_items: ['project', 'dispatch_url', 'execution_policy', 'priority'],
   links: ['actor'],
   handoffs: ['run_id', 'command', 'source_path', 'actor'],
+  attention: ['reason', 'seen', 'question', 'asked_run', 'failures', 'delivery_id', 'stop_why', 'routed_at', 'cleared_at'],
 }
 // the tables a later version's migration added: version 3's decision log, version 4's usage readings, version 5's session files, and version 6's pr_states
 const addedTables: Record<string, string[]> = {
   decisions: ['id', 'at', 'point', 'subject', 'model', 'mode', 'model_answer', 'model_confidence', 'model_error', 'existing_answer', 'used', 'answer', 'agreed'],
+  // version 9's: the keys a register line answers to besides its own, after a merge
+  register_keys: ['source_kind', 'ext_key', 'number', 'created_at'],
   ...laterColumns,
 }
 const currentColumns: Record<string, string[]> = { ...Object.fromEntries(Object.entries(tableColumns).map(([table, columns]) => [table, [...columns, ...addedColumns[table] ?? []]])), ...addedTables }
@@ -110,9 +125,9 @@ const addColumn: Migration = { from: 1, to: 2, sql: 'ALTER TABLE register ADD CO
 
 test('a new store is at the current version with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
   const store = openWorkStore({ stateDir: dir })
-  assert.equal(schemaVersion, 8)
+  assert.equal(schemaVersion, 16)
   assert.equal(store.path, join(dir, 'work.sqlite'))
-  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 8)
+  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 16)
   const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
   assert.deepEqual(names, Object.keys(currentColumns).sort())
   for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
@@ -120,16 +135,18 @@ test('a new store is at the current version with exactly the planned tables and 
   assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'decisions_point\'').get() !== undefined)
   assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'handoffs_run\'').get() !== undefined)
   assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'handoffs_pr\'').get() !== undefined)
+  assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'research_runs_repo\'').get() !== undefined)
+  for (const index of ['deliveries_run', 'deliveries_pr', 'deliveries_pending', 'deliveries_retry', 'attention_state', 'router_log_lane', 'router_log_time', 'builds_item', 'builds_status', 'queue_log_item', 'queue_log_time']) assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = ?').get(index) !== undefined, index)
   store.close()
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
 }))
 
-test('the intake, decision log, usage, session, work-item, handoff, and Jira reader migrations take a version 1 store to version 8: every row kept, the new columns empty, and a backup before each step', () => withDir((dir) => {
+test('the intake, decision log, usage, session, work-item, handoff, Inbox, research, delivery, router, build, sheet, and queue migrations take a version 1 store to version 16: every row kept, the new columns empty, and a backup before each step', () => withDir((dir) => {
   seed(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 8)
+  assert.equal(userVersion(path), 16)
   assert.deepEqual(dump(path), before)
   assert.equal(userVersion(`${path}.pre-v1.bak`), 1)
   assert.equal(userVersion(`${path}.pre-v2.bak`), 2)
@@ -138,10 +155,20 @@ test('the intake, decision log, usage, session, work-item, handoff, and Jira rea
   assert.equal(userVersion(`${path}.pre-v5.bak`), 5)
   assert.equal(userVersion(`${path}.pre-v6.bak`), 6)
   assert.equal(userVersion(`${path}.pre-v7.bak`), 7)
+  assert.equal(userVersion(`${path}.pre-v8.bak`), 8)
+  assert.equal(userVersion(`${path}.pre-v9.bak`), 9)
+  assert.equal(userVersion(`${path}.pre-v10.bak`), 10)
+  assert.equal(userVersion(`${path}.pre-v11.bak`), 11)
+  assert.equal(userVersion(`${path}.pre-v12.bak`), 12)
+  assert.equal(userVersion(`${path}.pre-v13.bak`), 13)
+  assert.equal(userVersion(`${path}.pre-v14.bak`), 14)
+  assert.equal(userVersion(`${path}.pre-v15.bak`), 15)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM decisions').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM session_files').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM pr_states').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM jira_reader').get()?.n)), 0)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM register_keys').get()?.n)), 0)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM research_runs').get()?.n)), 0)
   for (const [table, columns] of Object.entries(addedColumns)) {
     for (const row of raw(path, (db) => db.prepare(`SELECT ${columns.join(', ')} FROM ${table}`).all())) assert.ok(Object.values(row).every((value) => value === null), table)
   }
@@ -149,6 +176,49 @@ test('the intake, decision log, usage, session, work-item, handoff, and Jira rea
   assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(session_files)').all().map((column) => String(column.name))), laterColumns.session_files)
   assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(pr_states)').all().map((column) => String(column.name))), laterColumns.pr_states)
   assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(jira_reader)').all().map((column) => String(column.name))), laterColumns.jira_reader)
+  assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(research_runs)').all().map((column) => String(column.name))), laterColumns.research_runs)
+  assert.deepEqual(raw(path, (db) => db.prepare('PRAGMA table_info(deliveries)').all().map((column) => String(column.name))), laterColumns.deliveries)
+}))
+
+test('a version 10 store, the one before deliveries, gains the later tables a step at a time, with its rows kept and a backup before each', () => withDir((dir) => {
+  seed(dir)
+  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 9) }).close()
+  for (const name of readdirSync(dir).filter((file) => file.endsWith('.bak'))) unlinkSync(join(dir, name))
+  const path = workStoreFile(dir)
+  assert.equal(userVersion(path), 10)
+  const before = dump(path)
+  openWorkStore({ stateDir: dir }).close()
+  assert.equal(userVersion(path), 16)
+  assert.deepEqual(dump(path), before)
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v10.bak', 'work.sqlite.pre-v11.bak', 'work.sqlite.pre-v12.bak', 'work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak'])
+}))
+
+test('a version 11 store, the one before the fix router, gains its columns and tables, and then the deliveries columns, with its attention rows kept and a backup of each version', () => withDir((dir) => {
+  seed(dir)
+  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 10) }).close()
+  for (const name of readdirSync(dir).filter((file) => file.endsWith('.bak'))) unlinkSync(join(dir, name))
+  const path = workStoreFile(dir)
+  assert.equal(userVersion(path), 11)
+  const before = dump(path)
+  openWorkStore({ stateDir: dir }).close()
+  assert.equal(userVersion(path), 16)
+  assert.deepEqual(dump(path), before)
+  for (const table of ['attention', 'router_prs', 'router_log']) assert.deepEqual(raw(path, (db) => db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name))), currentColumns[table], table)
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v11.bak', 'work.sqlite.pre-v12.bak', 'work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak'])
+}))
+
+test('a version 13 store, the one before builds, gains the builds table and then the sheets\' read times, with its rows kept and a backup before each', () => withDir((dir) => {
+  seed(dir)
+  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 12) }).close()
+  for (const name of readdirSync(dir).filter((file) => file.endsWith('.bak'))) unlinkSync(join(dir, name))
+  const path = workStoreFile(dir)
+  assert.equal(userVersion(path), 13)
+  const before = dump(path)
+  openWorkStore({ stateDir: dir }).close()
+  assert.equal(userVersion(path), 16)
+  assert.deepEqual(dump(path), before)
+  assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM builds').get()?.n)), 0)
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak'])
 }))
 
 test('the planned unique constraints refuse a second row', () => withDir((dir) => {
@@ -376,9 +446,9 @@ test('migrations that do not step one version at a time are refused', () => with
 test('a store from a later version is refused, naming both versions, and left as it is', () => withDir((dir) => {
   seed(dir)
   const path = workStoreFile(dir)
-  raw(path, (db) => db.exec('PRAGMA user_version = 9'))
+  raw(path, (db) => db.exec(`PRAGMA user_version = ${schemaVersion + 1}`))
   const before = workFiles(dir)
-  assert.throws(() => openWorkStore({ stateDir: dir }), (error: Error) => error instanceof WorkStoreError && /version 9\b/.test(error.message) && new RegExp(`version ${schemaVersion}\\b`).test(error.message))
+  assert.throws(() => openWorkStore({ stateDir: dir }), (error: Error) => error instanceof WorkStoreError && new RegExp(`version ${schemaVersion + 1}\\b`).test(error.message) && new RegExp(`version ${schemaVersion}\\b`).test(error.message))
   assert.deepEqual(workFiles(dir), before)
 }))
 
@@ -399,3 +469,40 @@ test('another database with tables and no version, such as a cache, is refused a
   assert.throws(() => openWorkStore({ stateDir: dir }), WorkStoreError)
   assert.deepEqual(workFiles(dir), before)
 }))
+
+// the version 8 shapes a store can be found in: master's, with the Jira reader's table, and the two that builds of the Inbox made before it reached master
+const version8Shapes: Record<string, string> = {
+  'the Jira reader': 'CREATE TABLE jira_reader (id INTEGER PRIMARY KEY, site TEXT NOT NULL, account_id TEXT, display_name TEXT, email TEXT, read_at TEXT NOT NULL, complete INTEGER NOT NULL, count INTEGER NOT NULL)',
+  'an Inbox build with merged_into': 'ALTER TABLE register ADD COLUMN merged_into INTEGER',
+  'an Inbox build with merged_into and register_keys': 'ALTER TABLE register ADD COLUMN merged_into INTEGER; CREATE TABLE register_keys (source_kind TEXT NOT NULL, ext_key TEXT NOT NULL, number INTEGER NOT NULL, created_at TEXT, PRIMARY KEY (source_kind, ext_key)); CREATE INDEX register_keys_number ON register_keys (number)',
+}
+
+for (const [name, sql] of Object.entries(version8Shapes)) {
+  test(`a version 8 store made by ${name} moves to the current version with every planned table and column, keeps its rows, and opens the intake`, () => withDir((dir) => {
+    seed(dir)
+    openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 6) }).close()
+    const path = workStoreFile(dir)
+    raw(path, (db) => {
+      db.exec(`${sql}; PRAGMA user_version = 8`)
+      db.exec('INSERT INTO register (source_kind, ext_key, text, first_batch, last_batch) VALUES (\'meeting\', \'invented-a\', \'Invented line\', 1, 1)')
+      const tables = new Set(db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\'').all().map((row) => String(row.name)))
+      if (tables.has('jira_reader')) db.exec(`INSERT INTO jira_reader VALUES (1, 'https://invented.example', 'acct', 'Invented Person', NULL, '${at}', 1, 2)`)
+      if (tables.has('register_keys')) db.exec(`INSERT INTO register_keys VALUES ('meeting', 'invented-old', 1, '${at}')`)
+      if (sql.includes('merged_into')) db.exec('UPDATE register SET merged_into = 1')
+    })
+    const before = raw(path, (db) => JSON.stringify(['register', 'jira_reader', 'register_keys'].map((table) => db.prepare('SELECT name FROM sqlite_master WHERE name = ?').get(table) === undefined ? [] : db.prepare(`SELECT * FROM ${table}`).all())))
+    const store = openWorkStore({ stateDir: dir })
+    assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, schemaVersion)
+    const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
+    assert.deepEqual(names, Object.keys(currentColumns).sort())
+    for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
+    assert.ok(store.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'register_keys_number\'').get())
+    const after = JSON.parse(JSON.stringify(['register', 'jira_reader', 'register_keys'].map((table) => store.db.prepare(`SELECT * FROM ${table}`).all()))) as Record<string, unknown>[][]
+    // rows that were there read the same, with merged_into empty where the column is new
+    const expected = (JSON.parse(before) as Record<string, unknown>[][]).map((rows, index) => index === 0 ? rows.map((row) => ({ ...row, merged_into: row.merged_into ?? null })) : rows)
+    assert.deepEqual(after, expected)
+    openIntake({ db: store.db, clock })
+    store.close()
+    assert.equal(userVersion(`${path}.pre-v8.bak`), 8)
+  }))
+}

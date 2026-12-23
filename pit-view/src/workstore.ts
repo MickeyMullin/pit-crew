@@ -17,6 +17,15 @@ export type WorkStoreOptions = {
 
 export class WorkStoreError extends Error {}
 
+// the Inbox's objects and the Jira reader's table, each added only where it is missing, so every version 8 store ends up with the same shape
+const inboxShape = (db: DatabaseSync): void => {
+  const registerColumns = db.prepare('SELECT name FROM pragma_table_info(\'register\')').all().map((row) => String(row.name))
+  if (!registerColumns.includes('merged_into')) db.exec('ALTER TABLE register ADD COLUMN merged_into INTEGER')
+  db.exec('CREATE TABLE IF NOT EXISTS register_keys (source_kind TEXT NOT NULL, ext_key TEXT NOT NULL, number INTEGER NOT NULL, created_at TEXT, PRIMARY KEY (source_kind, ext_key))')
+  db.exec('CREATE INDEX IF NOT EXISTS register_keys_number ON register_keys (number)')
+  db.exec('CREATE TABLE IF NOT EXISTS jira_reader (id INTEGER PRIMARY KEY, site TEXT NOT NULL, account_id TEXT, display_name TEXT, email TEXT, read_at TEXT NOT NULL, complete INTEGER NOT NULL, count INTEGER NOT NULL)')
+}
+
 // add one entry per version, in order; never edit or remove one that has shipped
 export const migrationList: readonly Migration[] = [
   // version 2: intake (section 16 of DESIGN.md): a line's optional group, acceptance text, weeks, ticket keys and PR numbers, and why and by whom it was dismissed; a batch's stored answer, so a repeat answers the same numbers; and the ranking read by batch
@@ -53,6 +62,85 @@ export const migrationList: readonly Migration[] = [
   },
   // version 8 (the Jira reader, section 16 of DESIGN.md): the reader's last read that worked, one row: the site, who the token belongs to, when, and whether it returned every ticket
   { from: 7, to: 8, sql: 'CREATE TABLE jira_reader (id INTEGER PRIMARY KEY, site TEXT NOT NULL, account_id TEXT, display_name TEXT, email TEXT, read_at TEXT NOT NULL, complete INTEGER NOT NULL, count INTEGER NOT NULL)' },
+  // version 9 (the Inbox, section 16 of DESIGN.md, The Inbox and promotion): the line a register line was merged into, and the keys a line answers to besides its own after a merge. Builds of the Inbox that never reached master made version 8 as register.merged_into, or as merged_into and register_keys, without jira_reader, so this adds whichever of the three a version 8 store lacks
+  { from: 8, to: 9, run: (db) => inboxShape(db) },
+  // version 10 (research on register lines, section 16 of DESIGN.md): each research run Pit View started, by schedule or by hand, what it was handed and found, and the batch it posted
+  {
+    from: 9,
+    to: 10,
+    sql: [
+      'CREATE TABLE research_runs (id INTEGER PRIMARY KEY, repo TEXT NOT NULL, origin TEXT NOT NULL, actor TEXT, runner TEXT NOT NULL, model TEXT, status TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, dir TEXT, cwd TEXT, session_id TEXT, pid INTEGER, pid_started_at TEXT, lines INTEGER, researched INTEGER, left_over INTEGER, batch_id INTEGER, verdicts INTEGER, summary TEXT, note TEXT)',
+      'CREATE INDEX research_runs_repo ON research_runs (repo, id)',
+    ].join('; '),
+  },
+  // version 11 (the context rule, section 14 of DESIGN.md): each start of a Fix session, Update branch, or Resolve conflicts, with the context it ran in and why no better one was used, and the ones that wait for a busy session, of which a PR holds at most one
+  {
+    from: 10,
+    to: 11,
+    sql: [
+      'CREATE TABLE deliveries (id INTEGER PRIMARY KEY, repo TEXT NOT NULL, pr_number INTEGER NOT NULL, command TEXT NOT NULL, args TEXT, label TEXT, request TEXT, fresh INTEGER, head_sha TEXT, base TEXT, viewer TEXT, actor TEXT, state TEXT NOT NULL, waited_at TEXT, mode TEXT, session_key TEXT, parent_key TEXT, fork_key TEXT, handoff_id INTEGER, cwd TEXT, cwd_why TEXT, passed TEXT, words TEXT, base_cost_usd REAL, run_id INTEGER, note TEXT, created_at TEXT, updated_at TEXT)',
+      'CREATE UNIQUE INDEX deliveries_run ON deliveries (run_id)',
+      'CREATE INDEX deliveries_pr ON deliveries (repo, pr_number, id)',
+      'CREATE UNIQUE INDEX deliveries_pending ON deliveries (repo, pr_number) WHERE state IN (\'starting\', \'waiting\')',
+    ].join('; '),
+  },
+  // version 12 (the fix router, section 15 of DESIGN.md): what an attention record needs besides version 1's columns (why it stands where it does, what was seen, the question a session asked and the run that asked it, how many of its runs failed, the delivery it waits on, why the router ended its run, when it was routed, and when its condition was last seen gone), each PR's count of automatic rounds and the head last marked ready, and the router log
+  {
+    from: 11,
+    to: 12,
+    sql: [
+      'ALTER TABLE attention ADD COLUMN reason TEXT',
+      'ALTER TABLE attention ADD COLUMN seen TEXT',
+      'ALTER TABLE attention ADD COLUMN question TEXT',
+      'ALTER TABLE attention ADD COLUMN asked_run INTEGER',
+      'ALTER TABLE attention ADD COLUMN failures INTEGER',
+      'ALTER TABLE attention ADD COLUMN delivery_id INTEGER',
+      'ALTER TABLE attention ADD COLUMN stop_why TEXT',
+      'ALTER TABLE attention ADD COLUMN routed_at TEXT',
+      'ALTER TABLE attention ADD COLUMN cleared_at TEXT',
+      'CREATE INDEX attention_state ON attention (repo, state)',
+      'CREATE TABLE router_prs (repo TEXT NOT NULL, pr_number INTEGER NOT NULL, rounds INTEGER NOT NULL DEFAULT 0, ready_head TEXT, ready_tries INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (repo, pr_number))',
+      'CREATE TABLE router_log (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, number INTEGER NOT NULL, title TEXT, kind TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT, note TEXT, head TEXT, mode TEXT, run_id INTEGER, round INTEGER, at TEXT NOT NULL, last_at TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1)',
+      'CREATE INDEX router_log_lane ON router_log (repo, number, kind, id)',
+      'CREATE INDEX router_log_time ON router_log (repo, last_at)',
+    ].join('; '),
+  },
+  // version 13: which provider each follow-up ran on, the run whose work it took over from the other provider, and the answer it carried, and what the PR was when a run that is no delivery started (section 14 of DESIGN.md, A provider that cannot go on). A run's work is taken over once, which the unique index holds
+  {
+    from: 12,
+    to: 13,
+    sql: [
+      'ALTER TABLE deliveries ADD COLUMN runner TEXT',
+      'ALTER TABLE deliveries ADD COLUMN retry_of INTEGER',
+      'ALTER TABLE deliveries ADD COLUMN answer TEXT',
+      'CREATE UNIQUE INDEX deliveries_retry ON deliveries (retry_of)',
+      'CREATE TABLE run_starts (run_id INTEGER PRIMARY KEY, repo TEXT NOT NULL, pr_number INTEGER NOT NULL, head_sha TEXT NOT NULL, base TEXT NOT NULL, viewer TEXT NOT NULL, created_at TEXT NOT NULL)',
+    ].join('; '),
+  },
+  // version 14: the builds of work items (section 13 of DESIGN.md, Builds), one row per session: a start, the one retry on the other provider, or the session an answer went to, each naming the row it continues. brief is what every session of the build is handed, outbox what Dispatch has still to be told
+  {
+    from: 13,
+    to: 14,
+    sql: [
+      'CREATE TABLE builds (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, dispatch_url TEXT NOT NULL, dispatch_id INTEGER NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL, continues INTEGER, runner TEXT NOT NULL, model TEXT, model_source TEXT, model_notice TEXT, size TEXT, status TEXT NOT NULL, branch TEXT, base TEXT, base_sha TEXT, worktree TEXT, dir TEXT, brief TEXT, session_id TEXT, pid INTEGER, pid_started_at TEXT, started_at TEXT NOT NULL, finished_at TEXT, pr_number INTEGER, summary TEXT, question TEXT, answer TEXT, note TEXT, cost_usd REAL, outbox TEXT, review_wanted INTEGER NOT NULL DEFAULT 0, review_run INTEGER, review_note TEXT)',
+      'CREATE INDEX builds_item ON builds (dispatch_id, id)',
+      'CREATE INDEX builds_status ON builds (status)',
+    ].join('; '),
+  },
+  // version 15: when each statement of work was last read, by its source id, so a copy of the sheet read before the one last taken never undoes it (section 16 of DESIGN.md, Idempotency)
+  { from: 14, to: 15, sql: 'CREATE TABLE sheet_reads (source_id TEXT PRIMARY KEY, read_at TEXT NOT NULL)' },
+  // version 16 (the work queue, section 20 of DESIGN.md): what the queue asks of each Dispatch task, whether it may be started without the owner and its place in Dispatch's ranking, and the queue log, one line per start and per stretch of the same skip
+  {
+    from: 15,
+    to: 16,
+    sql: [
+      'ALTER TABLE work_items ADD COLUMN execution_policy TEXT',
+      'ALTER TABLE work_items ADD COLUMN priority INTEGER',
+      'CREATE TABLE queue_log (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, dispatch_id INTEGER, title TEXT, decision TEXT NOT NULL, reason TEXT, note TEXT, runner TEXT, model TEXT, build_id INTEGER, at TEXT NOT NULL, last_at TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1)',
+      'CREATE INDEX queue_log_item ON queue_log (repo, dispatch_id, id)',
+      'CREATE INDEX queue_log_time ON queue_log (repo, last_at)',
+    ].join('; '),
+  },
 ]
 
 export const schemaVersion = 1 + migrationList.length

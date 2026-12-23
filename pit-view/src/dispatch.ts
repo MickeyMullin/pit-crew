@@ -22,19 +22,29 @@ export type DispatchTask = {
   externalTicket: { system: string, key: string | null, url: string | null } | null
   readiness: { ready: boolean, blockers: DispatchBlocker[] }
   updatedAt: string | null
+  // the size of model Dispatch suggests for the task; absent when it suggests none
+  suggestedModel?: SuggestedModel
+  // its place in Dispatch's own ranking, the lowest first; absent when Dispatch sent none
+  priority?: number
   // the task's checklist in its own order, present only when Dispatch sent one (a single task's read does; a project's list may not)
   checklist?: DispatchCheckItem[]
 }
+
+// Dispatch's own sizes, smallest first
+export const suggestedModels = ['small', 'medium', 'large', 'epic'] as const
+export type SuggestedModel = typeof suggestedModels[number]
 
 export type DispatchCheckItem = { text: string, checked: boolean }
 // one item of a task's checklist, in Dispatch's order
 export type ChecklistItem = { id: number, text: string, checked: boolean, checkedAt: string | null, checkedBy: string | null }
 // a note from the task's event log
 export type DispatchNote = { id: number, text: string, actor: string | null, at: string | null }
-// a task with what the work item page shows beside it: its checklist in order and its notes, newest first
-export type TaskDetail = { task: DispatchTask, checklist: ChecklistItem[], notes: DispatchNote[] }
+// a claim from the task's event log, which keeps every claim ever made, released ones too
+export type DispatchClaim = { actor: string | null, session: string | null }
+// a task with what the work item page shows beside it, its checklist in order and its notes, newest first, and what the builds ask of its claims: every one made, oldest first, the one in force (null when nobody holds it), and who made the last release (null with none)
+export type TaskDetail = { task: DispatchTask, checklist: ChecklistItem[], notes: DispatchNote[], claims: DispatchClaim[], holder: DispatchClaim | null, releasedBy: string | null }
 
-export type NewTask = { title: string, body?: string, project: string, externalTicket?: { system: string, key: string, url?: string }, actor: string }
+export type NewTask = { title: string, body?: string, project: string, client?: string, externalTicket?: { system: string, key: string, url?: string }, actor: string }
 
 // why a call failed: Dispatch could not be reached (a refused connection, a timeout), it answered with an error status, or it answered something that is not what its API sends
 export type DispatchErrorKind = 'unreachable' | 'status' | 'answer'
@@ -43,10 +53,13 @@ export class DispatchError extends Error {
   override name = 'DispatchError'
   kind: DispatchErrorKind
   status: number | null
-  constructor (kind: DispatchErrorKind, message: string, status: number | null = null) {
+  // false when no connection was made, so Dispatch cannot have acted on the call
+  sent: boolean
+  constructor (kind: DispatchErrorKind, message: string, status: number | null = null, sent = true) {
     super(message)
     this.kind = kind
     this.status = status
+    this.sent = sent
   }
 }
 
@@ -135,6 +148,8 @@ export const parseTask = (value: unknown): DispatchTask | null => {
     externalTicket: ticket,
     readiness: { ready: readiness.ready === true, blockers },
     updatedAt: text(value.updatedAt),
+    ...(suggestedModels.includes(value.suggestedModel as SuggestedModel) ? { suggestedModel: value.suggestedModel as SuggestedModel } : {}),
+    ...(whole(value.priority) === null ? {} : { priority: value.priority as number }),
     ...Array.isArray(value.checklist) ? { checklist: checklistOf(value.checklist) } : {},
   }
 }
@@ -146,8 +161,8 @@ const checklistOf = (items: unknown[]): DispatchCheckItem[] =>
     .sort((a, b) => a.position - b.position)
     .map(({ text: line, checked }) => ({ text: line, checked }))
 
-// the checklist and notes of a task as Dispatch sends it with its event log; what is not one is left out
-export const parseDetail = (value: unknown): { checklist: ChecklistItem[], notes: DispatchNote[] } => {
+// the checklist, notes, claims, holder, and last release of a task as Dispatch sends it with its event log; what is not one is left out
+export const parseDetail = (value: unknown): Omit<TaskDetail, 'task'> => {
   const record = isRecord(value) ? value : {}
   const items = Array.isArray(record.checklist) ? record.checklist.filter(isRecord) : []
   const checklist = items
@@ -164,10 +179,20 @@ export const parseDetail = (value: unknown): { checklist: ChecklistItem[], notes
       return { id: whole(event.id) ?? 0, text: detail.text as string, actor: text(detail.actor), at: text(event.createdAt) }
     })
     .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '') || b.id - a.id)
-  return { checklist, notes }
+  const claims = events
+    .filter((event) => event.kind === 'claimed' && isRecord(event.detail))
+    .map((event) => {
+      const detail = event.detail as Record<string, unknown>
+      return { actor: text(detail.actor), session: text(detail.session) }
+    })
+  const holder = text(record.claimedBy) === null ? null : { actor: text(record.claimedBy), session: text(record.claimedSession) }
+  const released = events.filter((event) => event.kind === 'released' && isRecord(event.detail)).at(-1)?.detail as Record<string, unknown> | undefined
+  return { checklist, notes, claims, holder, releasedBy: text(released?.actor) }
 }
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
+// the failures that come before there is a connection to send anything over
+const unsentCodes: readonly unknown[] = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']
 
 export const createDispatchClient = ({ baseUrl, token, fetch, timeoutMs = dispatchTimeoutMs }: { baseUrl: string, token: DispatchToken, fetch: Fetch, timeoutMs?: number }): DispatchClient => {
   const base = baseUrl.replace(/\/+$/, '')
@@ -183,7 +208,7 @@ export const createDispatchClient = ({ baseUrl, token, fetch, timeoutMs = dispat
       raw = await answer.text()
     } catch (error) {
       const cause = (error as { cause?: unknown }).cause
-      throw new DispatchError('unreachable', `Dispatch at ${base} cannot be reached: ${cause === undefined ? messageOf(error) : `${messageOf(error)} (${messageOf(cause)})`}`)
+      throw new DispatchError('unreachable', `Dispatch at ${base} cannot be reached: ${cause === undefined ? messageOf(error) : `${messageOf(error)} (${messageOf(cause)})`}`, null, !unsentCodes.includes((cause as { code?: unknown } | null | undefined)?.code))
     }
     let parsed: unknown = null
     try {
@@ -235,6 +260,7 @@ export const createDispatchClient = ({ baseUrl, token, fetch, timeoutMs = dispat
     title: task.title,
     ...(task.body === undefined ? {} : { body: task.body }),
     project: task.project,
+    ...(task.client === undefined ? {} : { client: task.client }),
     ...(task.externalTicket === undefined ? {} : { externalTicket: task.externalTicket }),
     actor: task.actor,
     origin: 'api',

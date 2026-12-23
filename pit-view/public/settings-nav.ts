@@ -4,7 +4,7 @@ import type { Config } from '../src/config.ts'
 import { autoDefaults, toConfig, toForm } from './settings-form.ts'
 import type { FieldError, FieldKey, Form } from './settings-form.ts'
 
-export type PaneName = 'general' | 'people' | 'dashboard' | 'reviews' | 'models' | 'auto-review' | 'notifications' | 'status' | 'maintenance'
+export type PaneName = 'general' | 'people' | 'dashboard' | 'reviews' | 'models' | 'auto-review' | 'fix-router' | 'work-queue' | 'notifications' | 'status' | 'maintenance'
 
 // group is the sidebar heading a pane sits under, null for none; aliases are the names its settings went by before the panes (the old cards and groups) and a few words for what it holds that no label says, so Find a setting finds the pane by them. A word a setting's own label already holds is not an alias, or a search for that setting would list every setting in its pane; agent is the one exception, since a search for the old Agent card should list the whole card
 export type Pane = { name: PaneName, title: string, group: string | null, aliases: readonly string[] }
@@ -17,6 +17,8 @@ export const panes: readonly Pane[] = [
   { name: 'reviews', title: 'Reviews', group: 'Agent', aliases: ['agent', 'capacity'] },
   { name: 'models', title: 'Models', group: 'Agent', aliases: ['runner', 'provider'] },
   { name: 'auto-review', title: 'Auto-review', group: 'Agent', aliases: ['limits', 'posting', 'unattended'] },
+  { name: 'fix-router', title: 'Fix router', group: 'Agent', aliases: ['automatic fixes', 'attention', 'unattended'] },
+  { name: 'work-queue', title: 'Work queue', group: 'Agent', aliases: ['automatic builds', 'orchestrator', 'unattended'] },
   { name: 'notifications', title: 'Notifications', group: null, aliases: ['toasts', 'bell', 'alerts'] },
   { name: 'status', title: 'Keys and status', group: null, aliases: ['instance', 'service', 'read-only'] },
   { name: 'maintenance', title: 'Maintenance', group: null, aliases: ['cleanup', 'housekeeping'] },
@@ -64,7 +66,7 @@ export const routeHash = (pane: PaneName, target: string | null = null): string 
 const fieldPanes: Readonly<Record<string, PaneName>> = {
   repo: 'general', viewer: 'general', refreshSeconds: 'general', idleMinutes: 'general', todayStartsAt: 'general', density: 'general', timeFormat: 'general',
   bots: 'people',
-  actionsWorkflows: 'dashboard', workDispatchUrl: 'dashboard', workProject: 'dashboard', homePage: 'dashboard',
+  actionsWorkflows: 'dashboard', workDispatchUrl: 'dashboard', workProject: 'dashboard', workClient: 'dashboard', workConstraints: 'dashboard', workBranchTemplate: 'dashboard', homePage: 'dashboard',
   showAgentColumn: 'reviews', cloneDir: 'reviews', reportsDir: 'reviews', maxConcurrentReviews: 'reviews', autoConcurrency: 'reviews', selfReviewOverCap: 'reviews', extraReviewInstructions: 'reviews',
 }
 
@@ -76,6 +78,8 @@ export const paneOfField = (key: FieldKey): PaneName => {
   const known = fieldPanes[head]
   if (known !== undefined) return known
   if (head.startsWith('auto')) return 'auto-review'
+  if (head.startsWith('router')) return 'fix-router'
+  if (head.startsWith('queue')) return 'work-queue'
   return defaultPane
 }
 
@@ -86,6 +90,8 @@ const configPanes: Readonly<Record<string, PaneName>> = {
   actionsWorkflows: 'dashboard', work: 'dashboard',
   showAgentColumn: 'reviews', maxConcurrentReviews: 'reviews', selfReviewOverCap: 'reviews', extraReviewInstructions: 'reviews', cloneDir: 'reviews', reportsDir: 'reviews',
   models: 'models',
+  router: 'fix-router',
+  queue: 'work-queue',
   notifications: 'notifications',
 }
 
@@ -136,6 +142,8 @@ export const settingEntries: readonly SettingEntry[] = [
   { pane: 'dashboard', label: 'Workflows', target: 'f-actionsWorkflows' },
   { pane: 'dashboard', label: 'Dispatch address', target: 'f-workDispatchUrl' },
   { pane: 'dashboard', label: 'Dispatch project', target: 'f-workProject' },
+  { pane: 'dashboard', label: 'Build constraints', target: 'f-workConstraints' },
+  { pane: 'dashboard', label: 'Build branch name', target: 'f-workBranchTemplate' },
   { pane: 'reviews', label: 'Agent column', target: 'f-showAgentColumn' },
   { pane: 'reviews', label: 'Clone folder', target: 'f-cloneDir' },
   { pane: 'reviews', label: 'Self-review reports', target: 'f-reportsDir' },
@@ -158,6 +166,22 @@ export const settingEntries: readonly SettingEntry[] = [
   { pane: 'auto-review', label: 'Post reviews of other people\'s PRs', target: 'f-autoPostOthers' },
   { pane: 'auto-review', label: 'Post scheduled Dependabot sweeps', target: 'f-autoPostDependabot' },
   { pane: 'auto-review', label: 'Daily limit', target: 'f-autoDailyLimit' },
+  { pane: 'fix-router', label: 'Fix router', target: 'f-routerEnabled' },
+  { pane: 'fix-router', label: 'Fix conflicts', target: 'f-routerConflict' },
+  { pane: 'fix-router', label: 'Fix self-review findings', target: 'f-routerSelfReview' },
+  { pane: 'fix-router', label: 'Fix requested changes', target: 'f-routerChangesRequested' },
+  { pane: 'fix-router', label: 'Fix failing CI', target: 'f-routerCi' },
+  { pane: 'fix-router', label: 'Mark drafts ready', target: 'f-routerMarkReady' },
+  { pane: 'fix-router', label: 'Rounds per PR', target: 'f-routerMaxRounds' },
+  { pane: 'fix-router', label: 'Fixes at once', target: 'f-routerMaxRunning' },
+  { pane: 'fix-router', label: 'Time per fix', target: 'f-routerTimeoutMinutes' },
+  { pane: 'work-queue', label: 'Start ready items automatically', target: 'f-queueEnabled' },
+  { pane: 'work-queue', label: 'Build days', target: 'f-queueDays' },
+  { pane: 'work-queue', label: 'Build hours', target: 'f-queueFrom' },
+  { pane: 'work-queue', label: 'Builds a day', target: 'f-queueDailyLimit' },
+  { pane: 'work-queue', label: 'Builds at once', target: 'f-queueMaxBuilds' },
+  { pane: 'work-queue', label: 'Claude and Codex order', target: 'f-queueRunners' },
+  { pane: 'work-queue', label: 'Usage guard', target: 'f-queueUsageGuard' },
   { pane: 'notifications', label: 'Desktop banners', target: 'f-notifyEnabled' },
   { pane: 'notifications', label: 'Notification kinds', target: 'f-notifyKinds' },
   { pane: 'status', label: 'OpenRouter key', target: 'openrouter-group' },

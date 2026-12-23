@@ -87,7 +87,7 @@ const setup = async (config: Partial<Config> & Record<string, unknown> = {}, dec
     const id = Number(((await response.json()) as { id: number }).id)
     const child = launch.children.at(-1) as FakeChild
     await child.stream({ type: 'assistant', message: { content: [{ type: 'text', text: lastOutput }] } })
-    await child.result(reviewResult({ verdict: 'clean', findings: [] }))
+    await child.result(reviewResult({ verdict: 'clean', findings: [], posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-1' } }))
     const settled = server.launcher.settled(id)
     child.exit(0)
     const run = await settled

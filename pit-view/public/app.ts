@@ -26,6 +26,10 @@ import { createPage } from './page.ts'
 import { mountPrWork } from './prwork.ts'
 import { slashApplies } from './pagesearch.ts'
 import { createReportPanel } from './reportpanel.ts'
+import { createQueueLogPanel } from './queuelog.ts'
+import { createQueueMenu } from './queuemenu.ts'
+import { createRouterLogPanel } from './routerlog.ts'
+import { createRouterMenu } from './routermenu.ts'
 import type { Settings, UiState } from './render.ts'
 import { mountRowClicks } from './rowclick.ts'
 import { getJson, readToken } from './runapi.ts'
@@ -201,10 +205,14 @@ const page = createPage({
       try {
         accountMenu.update()
         autoReviewMenu.update()
+        routerMenu.update()
+        queueMenu.update()
         notices.update()
         drawer.update()
         sweepDrawer.update()
         logPanel.update()
+        routerLog.update()
+        queueLog.update()
         reportPanel.refresh()
       } catch (error) {
         console.error('pit-view: the agent drawer could not update', error)
@@ -394,6 +402,7 @@ const drawer = createDrawer({
     drawer.close()
     sweepDrawer.open({ key: `sweep-link:${link.number}` }, { sweepId: link.sweepId, pr: link.number })
   },
+  router: () => feed.view?.router ?? null,
 })
 
 // work items on this page (section 13 of DESIGN.md, The pages): the nav row and each open row's work item tag, both only while work items are on
@@ -429,8 +438,52 @@ const autoReviewMenu = createAutoReviewMenu({
   onLog: () => {
     drawer.close()
     sweepDrawer.close()
+    routerLog.close()
+    queueLog.close()
     logPanel.open()
   },
+})
+
+// the header's fix router button (section 15 of DESIGN.md): its switch, what needs the owner, and the way to the router log; hidden when the server has no router
+const routerMenu = createRouterMenu({
+  root: byId('router'),
+  button: byId<HTMLButtonElement>('router-button'),
+  count: byId('router-count'),
+  popover: byId('router-popover'),
+  token: readToken(document),
+  router: () => feed.view?.router ?? null,
+  onLog: () => {
+    drawer.close()
+    sweepDrawer.close()
+    logPanel.close()
+    queueLog.close()
+    routerLog.open()
+  },
+  openPr: (number) => {
+    seedRuns()
+    sweepDrawer.close()
+    logs.close()
+    drawer.open(number, { key: 'router-button', number })
+  },
+})
+
+// the header's work queue button (section 20 of DESIGN.md): its switch, what it would start, Run queue, and the way to the queue log; hidden while work items are off
+const queueMenu = createQueueMenu({
+  root: byId('queue'),
+  button: byId<HTMLButtonElement>('queue-button'),
+  popover: byId('queue-popover'),
+  token: readToken(document),
+  nowMs,
+  queue: () => feed.view?.queue ?? null,
+  // the feed brings what a press changed
+  changed: () => {},
+  onLog: () => {
+    drawer.close()
+    sweepDrawer.close()
+    logs.close()
+    queueLog.open()
+  },
+  say,
 })
 
 // the sweep drawer is the repository's, not one PR's: the bot group's Run sweep and status open it, and so does the broom beside a Dependabot PR's agent button. It and the PR drawer never show together
@@ -453,6 +506,31 @@ const logPanel = createAutoReviewLogPanel({
   returnTo: () => document.getElementById('auto-review-button'),
 })
 
+// the router log: the same panel over the fix router's lines, in the same place, never beside the other
+const routerLog = createRouterLogPanel({
+  root: byId('router-log'),
+  nowMs,
+  view: () => feed.view,
+  isOpen: (number) => feed.view !== null && findOpenRow(feed.view, number) !== undefined,
+  openRun: openLoggedRun({ drawer, sweepDrawer, seedRuns, backToLog: (entryId) => routerLog.restore(entryId), opener: 'router-button' }),
+  returnTo: () => document.getElementById('router-button'),
+})
+// the queue log: the same panel over what the work queue started and left
+const queueLog = createQueueLogPanel({
+  root: byId('queue-log'),
+  nowMs,
+  queue: () => feed.view?.queue ?? null,
+  returnTo: () => document.getElementById('queue-button'),
+})
+// whatever takes their place closes all three
+const logs = {
+  close: (): void => {
+    logPanel.close()
+    routerLog.close()
+    queueLog.close()
+  },
+}
+
 // the header's bell, its panel, and the toasts (section 6 of DESIGN.md, Notifications area); another tab's marks show here at once
 const notices = createNotices({
   root: byId('notifications'),
@@ -464,7 +542,7 @@ const notices = createNotices({
   phone: () => getComputedStyle(byId('notifications-panel')).getPropertyValue('--phone-width').trim() === '1',
   windowWidth: () => document.documentElement.clientWidth,
   holds: (number) => feed.view !== null && (findOpenRow(feed.view, number) !== undefined || findClosedRow(feed.view, number, page.custom()) !== undefined),
-  open: openNotice({ drawer, sweepDrawer, logPanel, seedRuns }),
+  open: openNotice({ drawer, sweepDrawer, logPanel: logs, seedRuns }),
   storage: () => window.localStorage,
   timers: { set: (run, ms) => setTimeout(run, ms), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },
 })
@@ -478,7 +556,7 @@ document.addEventListener('click', (event) => {
   const pr = sweep.dataset.sweepPr
   const id = sweep.dataset.sweepId
   drawer.close()
-  logPanel.close()
+  logs.close()
   if (sweep.dataset.sweep === 'start') {
     // a start that cannot run now still opens the drawer, which says why
     sweepDrawer.open({ key: 'sweep-start' }, { ask: sweep.getAttribute('aria-disabled') !== 'true' })
@@ -500,7 +578,7 @@ document.addEventListener('click', (event) => {
     seedRuns()
     // the PR drawer and the sweep drawer never show together, nor either with the log
     sweepDrawer.close()
-    logPanel.close()
+    logs.close()
   }
   // a Merge button opens the drawer with the Squash and merge confirmation already asked; nothing is sent until that confirmation's own button
   if (cell !== null) drawer.open(Number(cell.dataset.pr), { key: `agent-open:${cell.dataset.pr}`, number: Number(cell.dataset.pr) }, cell.dataset.agentAsk === 'merge' ? 'merge' : undefined)
@@ -509,7 +587,7 @@ document.addEventListener('click', (event) => {
 })
 
 // a click anywhere else in a PR's row opens the same drawer, a Closed row's read-only, or closes the one that already shows that PR
-mountRowClicks({ drawer, sweepDrawer, logPanel, seedRuns })
+mountRowClicks({ drawer, sweepDrawer, logPanel: logs, seedRuns })
 
 // Escape closes what is topmost: the report panel, a confirmation in the drawer, then the drawer
 document.addEventListener('keydown', (event) => {

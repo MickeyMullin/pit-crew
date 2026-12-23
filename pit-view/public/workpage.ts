@@ -14,7 +14,9 @@ import { getJson, readToken } from './runapi.ts'
 import { findClosedRow, findOpenRow } from './state.ts'
 import { mountStickyHeader } from './sticky.ts'
 import { mountThemeToggle } from './theme.ts'
-import { attachPr, checkItem, detachLink, failText, readWorkItem, readWorkList, readWorkTask } from './workapi.ts'
+import { emptyBuildPanel } from './buildview.ts'
+import type { BuildRunner } from './buildview.ts'
+import { answerBuild, attachPr, checkItem, detachLink, failText, readBuilds, readWorkItem, readWorkList, readWorkTask, startBuild, stopBuild } from './workapi.ts'
 import { createWorkPopover } from './workform.ts'
 import type { FormMode } from './workform.ts'
 import { copyFromClick, focusedKey, latestReads, refocus } from './sessionline.ts'
@@ -46,6 +48,9 @@ let attachError = ''
 // the item's sessions (GET /api/sessions?work=<id>), read with the item; a read is shown only while no newer one has begun
 let itemSessions: ItemSessions = { state: 'loading' }
 const sessionReads = latestReads()
+// the item's builds (GET /api/work/<id>/builds), read with the item, and what is being done to them here
+const build = emptyBuildPanel()
+const buildReads = latestReads()
 // checklist changes, one at a time (public/serial.ts); the item page reads its busy items from here
 const checklist = createChecklistChanges<WorkTask>({
   send: async (itemId, checked) => {
@@ -99,7 +104,7 @@ const draw = (): void => {
   }
   // a Copy button that had focus has it again after the redraw
   const focused = focusedKey(main, document.activeElement)
-  main.replaceChildren(...workItemPage({ item, task, repo: view?.repo ?? '', nowMs: Date.now(), attachError, busyItems, sessions: itemSessions }))
+  main.replaceChildren(...workItemPage({ item, task, repo: view?.repo ?? '', nowMs: Date.now(), attachError, busyItems, sessions: itemSessions, build }))
   refocus(main, focused)
 }
 
@@ -133,6 +138,18 @@ const loadSessions = async (id: number): Promise<void> => {
   else if (itemSessions.state !== 'ok') itemSessions = { state: 'failed', error: answer.ok ? 'the answer was not a list of sessions' : failText(answer) }
 }
 
+const loadBuilds = async (id: number): Promise<void> => {
+  const latest = buildReads.begin()
+  const answer = await readBuilds(id)
+  if (!latest()) return
+  if (answer.ok && Array.isArray(answer.value?.builds)) {
+    // an answer typed for one question is not left in the box of another
+    if (build.builds?.[0]?.id !== answer.value.builds[0]?.id) build.answer = ''
+    build.builds = answer.value.builds
+    build.problem = ''
+  } else if (build.builds === null) build.problem = answer.ok ? 'the answer was not a list of builds' : failText(answer)
+}
+
 const loadTask = async (id: number): Promise<void> => {
   await checklist.read(
     () => readWorkTask(id),
@@ -149,6 +166,7 @@ const reload = async (periodic = false): Promise<void> => {
     reads.includes('list') ? loadList() : Promise.resolve(),
     route.kind === 'item' && reads.includes('item') ? loadItem(route.id) : Promise.resolve(),
     route.kind === 'item' && reads.includes('item') ? loadSessions(route.id) : Promise.resolve(),
+    route.kind === 'item' && reads.includes('item') ? loadBuilds(route.id) : Promise.resolve(),
     route.kind === 'item' && reads.includes('task') ? loadTask(route.id) : Promise.resolve(),
   ])
   draw()
@@ -211,6 +229,33 @@ const openForm = (anchor: HTMLElement, number: number, mode: FormMode): void => 
   })
 }
 
+// a start, an answer, or a stop, one at a time; the page reads the item again once it has ended
+const sendStart = async (id: number, runner: BuildRunner): Promise<void> => {
+  if (build.start?.runner != null) return
+  build.start = { id, runner, error: '' }
+  draw()
+  const answer = await startBuild(token, id, runner)
+  build.start = answer.ok ? null : { id, runner: null, error: failText(answer) }
+  await reload()
+  if (answer.ok) say(`The build has started in ${runner === 'claude' ? 'Claude' : 'Codex'}`)
+}
+const sendToBuild = async (busy: 'answer' | 'stop', id: number): Promise<void> => {
+  if (build.busy !== null) return
+  if (busy === 'answer' && build.answer.trim() === '') {
+    build.error = 'Write an answer first.'
+    return draw()
+  }
+  build.busy = busy
+  build.error = ''
+  draw()
+  const answer = busy === 'answer' ? await answerBuild(token, id, build.answer) : await stopBuild(token, id)
+  build.busy = null
+  if (answer.ok) build.answer = ''
+  else build.error = failText(answer)
+  await reload()
+  if (answer.ok) say(busy === 'answer' ? 'Your answer was sent, and the build goes on' : 'The build is stopping')
+}
+
 main.addEventListener('click', (event) => {
   const target = event.target instanceof Element ? event.target : null
   if (target === null) return
@@ -226,6 +271,10 @@ main.addEventListener('click', (event) => {
     drawer.open(number, { key: `work-pr:${number}`, number })
     return
   }
+  const starts = target.closest<HTMLElement>('[data-build-start]')
+  if (starts !== null) return void sendStart(Number(starts.dataset.buildStart), starts.dataset.runner === 'codex' ? 'codex' : 'claude')
+  const stops = target.closest<HTMLElement>('[data-build-stop]')
+  if (stops !== null) return void sendToBuild('stop', Number(stops.dataset.buildStop))
   const detach = target.closest<HTMLButtonElement>('[data-detach]')
   if (detach !== null && route.kind === 'item') {
     detach.disabled = true
@@ -257,13 +306,19 @@ main.addEventListener('change', (event) => {
 })
 
 main.addEventListener('input', (event) => {
-  const target = event.target as HTMLInputElement | null
+  const target = event.target as HTMLInputElement | HTMLTextAreaElement | null
+  if (target?.dataset.buildAnswer !== undefined) build.answer = target.value
   if (target?.id !== 'work-search') return
   filter = { ...filter, q: target.value }
   drawListItems()
 })
 
 main.addEventListener('submit', (event) => {
+  const answers = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-build-answer-form]') : null
+  if (answers !== null) {
+    event.preventDefault()
+    return void sendToBuild('answer', Number(answers.dataset.buildAnswerForm))
+  }
   const form = event.target instanceof Element ? event.target.closest('[data-attach-form]') : null
   if (form === null || route.kind !== 'item') return
   event.preventDefault()
@@ -310,7 +365,7 @@ setInterval(() => {
   if (document.visibilityState === 'hidden' || popover.isOpen()) return
   // a list being searched or an item's page being typed in keeps what is on it
   const active = document.activeElement
-  if (active instanceof HTMLInputElement && main.contains(active)) return
+  if ((active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) && main.contains(active)) return
   void reload(true)
 }, listPollMs)
 setInterval(() => {

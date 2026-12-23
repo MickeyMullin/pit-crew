@@ -244,6 +244,30 @@
               </div>
             </div>
             <div class="field setting">
+              <label for="f-workClient">Client code</label>
+              <div class="setting-control">
+                <input id="f-workClient" class="input mono" type="text" autocomplete="off" spellcheck="false" placeholder="none" aria-describedby="f-workClient-hint">
+                <p id="f-workClient-hint" class="hint">Optional. The Dispatch client code each task Pit View makes in the project is filed under, from the Inbox's Promote and from Create work item. Leave it empty to send none.</p>
+                <p id="f-workClient-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-workConstraints">Build constraints</label>
+              <div class="setting-control">
+                <textarea id="f-workConstraints" class="input" rows="5" spellcheck="false" autocomplete="off" aria-describedby="f-workConstraints-hint"></textarea>
+                <p id="f-workConstraints-hint" class="hint">What every build of a work item is held to, handed over in its brief: how a PR title ends, what a commit may say, what needs your explicit yes. At most 10,000 characters. Leave it empty for none.</p>
+                <p id="f-workConstraints-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-workBranchTemplate">Build branch name</label>
+              <div class="setting-control">
+                <input id="f-workBranchTemplate" class="input mono" type="text" autocomplete="off" spellcheck="false" placeholder="{type}/{slug}-{mmdd}" aria-describedby="f-workBranchTemplate-hint">
+                <p id="f-workBranchTemplate-hint" class="hint">How a build names its branch: {type} is fix for a bug and feat for anything else, {slug} comes from the title, {mmdd} is the day, {id} is the Dispatch task, and {ticket} is the ticket key. Leave it empty for {type}/{slug}-{mmdd}.</p>
+                <p id="f-workBranchTemplate-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
               <label for="f-homePage">Home page</label>
               <div class="setting-control">
                 <select id="f-homePage" class="input" aria-describedby="f-homePage-hint"></select>
@@ -536,6 +560,192 @@
               <span class="field-label">Where runs work</span>
               <div class="setting-control">
                 <p id="clone-ref" class="hint"></p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+      <section id="pane-fix-router" class="pane" data-pane="fix-router" aria-labelledby="pane-fix-router-heading">
+        <div class="pane-head">
+          <h2 id="pane-fix-router-heading" class="pane-title" tabindex="-1">Fix router</h2>
+          <button id="reset-fix-router" type="button" class="link-button pane-reset" aria-label="Reset Fix router to defaults">Reset to defaults</button>
+        </div>
+        <p class="pane-lede">Looks at your own open PRs after each refresh and each run, and sends what needs fixing to the session that knows the PR. Its fixes push to your branches. The wrench in the header shows what it sees, turns it on or off, and opens its log.</p>
+        <section id="router-switch-group" class="group" aria-labelledby="router-switch-group-heading">
+          <h3 id="router-switch-group-heading" class="group-heading">Fix router</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <label for="f-routerEnabled">Fix router</label>
+              <div class="setting-control">
+                <select id="f-routerEnabled" class="input" aria-describedby="f-routerEnabled-hint"></select>
+                <p id="f-routerEnabled-hint" class="hint">While it is off, nothing starts by itself and what it sees is still shown.</p>
+                <p id="f-routerEnabled-error" class="field-error" hidden></p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="router-policy-group" class="group" aria-labelledby="router-policy-group-heading">
+          <h3 id="router-policy-group-heading" class="group-heading">What it fixes</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <label for="f-routerConflict">Conflicts</label>
+              <div class="setting-control">
+                <select id="f-routerConflict" class="input" aria-describedby="f-routerConflict-hint"></select>
+                <p id="f-routerConflict-hint" class="hint">A PR that conflicts with the primary branch: a session updates it and resolves them.</p>
+                <p id="f-routerConflict-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-routerSelfReview">Self-review findings</label>
+              <div class="setting-control">
+                <select id="f-routerSelfReview" class="input" aria-describedby="f-routerSelfReview-hint"></select>
+                <p id="f-routerSelfReview-hint" class="hint">A stored self-review of the current head with findings. On an approved PR with only P3 findings nothing is pushed; the PR's drawer offers a new PR for them.</p>
+                <p id="f-routerSelfReview-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-routerChangesRequested">Changes requested</label>
+              <div class="setting-control">
+                <select id="f-routerChangesRequested" class="input" aria-describedby="f-routerChangesRequested-hint"></select>
+                <p id="f-routerChangesRequested-hint" class="hint">A reviewer's standing request for changes.</p>
+                <p id="f-routerChangesRequested-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-routerCi">Failing CI</label>
+              <div class="setting-control">
+                <select id="f-routerCi" class="input" aria-describedby="f-routerCi-hint"></select>
+                <p id="f-routerCi-hint" class="hint">Failing checks on the current head, counting each workflow's newest run.</p>
+                <p id="f-routerCi-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <span class="field-label">Draft PRs</span>
+              <div class="setting-control">
+                <label class="check">
+                  <input id="f-routerMarkReady" type="checkbox" aria-describedby="f-routerMarkReady-hint">
+                  Mark a draft ready when its self-review recommends approve
+                </label>
+                <p id="f-routerMarkReady-hint" class="hint">Only a self-review of the current head counts, and P3 findings do not hold it back. Conflicts and failing CI do.</p>
+                <p id="f-routerMarkReady-error" class="field-error" hidden></p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="router-limits-group" class="group" aria-labelledby="router-limits-group-heading">
+          <h3 id="router-limits-group-heading" class="group-heading">Limits</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <label for="f-routerMaxRounds">Rounds per PR</label>
+              <div class="setting-control">
+                <div class="inline-unit"><input id="f-routerMaxRounds" class="input mono input-number" type="number" inputmode="numeric" min="1" max="20" step="1" autocomplete="off" aria-describedby="f-routerMaxRounds-hint"><span class="unit" aria-hidden="true">rounds</span></div>
+                <p id="f-routerMaxRounds-hint" class="hint">Automatic fixes one PR gets before it waits for you, 5 by default. Your own Start or answer begins the count again.</p>
+                <p id="f-routerMaxRounds-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-routerMaxRunning">Fixes at once</label>
+              <div class="setting-control">
+                <div class="inline-unit"><input id="f-routerMaxRunning" class="input mono input-number" type="number" inputmode="numeric" min="1" max="10" step="1" autocomplete="off" aria-describedby="f-routerMaxRunning-hint"><span class="unit" aria-hidden="true">fixes</span></div>
+                <p id="f-routerMaxRunning-hint" class="hint">How many of its fixes may run at the same time, 2 by default.</p>
+                <p id="f-routerMaxRunning-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-routerTimeoutMinutes">Time per fix</label>
+              <div class="setting-control">
+                <div class="inline-unit"><input id="f-routerTimeoutMinutes" class="input mono input-number" type="number" inputmode="numeric" min="5" max="240" step="1" autocomplete="off" aria-describedby="f-routerTimeoutMinutes-hint"><span class="unit" aria-hidden="true">minutes</span></div>
+                <p id="f-routerTimeoutMinutes-hint" class="hint">A fix still running after this long is stopped and counts as failed, 30 by default.</p>
+                <p id="f-routerTimeoutMinutes-error" class="field-error" hidden></p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+      <section id="pane-work-queue" class="pane" data-pane="work-queue" aria-labelledby="pane-work-queue-heading">
+        <div class="pane-head">
+          <h2 id="pane-work-queue-heading" class="pane-title" tabindex="-1">Work queue</h2>
+          <button id="reset-work-queue" type="button" class="link-button pane-reset" aria-label="Reset Work queue to defaults">Reset to defaults</button>
+        </div>
+        <p class="pane-lede">Starts your Ready work items as builds, in the Today order and then by Dispatch priority. It takes only tasks that are automatic in Dispatch and have no PR or session, and never one whose last build failed, asked a question, or was stopped. The Work queue button in the header turns it on for a while, runs the list once, and opens its log.</p>
+        <section id="queue-switch-group" class="group" aria-labelledby="queue-switch-group-heading">
+          <h3 id="queue-switch-group-heading" class="group-heading">Work queue</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <span class="field-label">Queue</span>
+              <div class="setting-control">
+                <label class="check">
+                  <input id="f-queueEnabled" type="checkbox" aria-describedby="f-queueEnabled-hint queue-until">
+                  <strong>Start ready items automatically</strong>
+                </label>
+                <p id="f-queueEnabled-hint" class="hint">Off by default. Turned on here it stays on until you turn it off; the header can turn it on until the window closes or for 2 hours.</p>
+                <p id="queue-until" class="hint" hidden></p>
+                <p id="f-queueEnabled-error" class="field-error" hidden></p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="queue-hours-group" class="group" aria-labelledby="queue-hours-group-heading" aria-describedby="queue-summary">
+          <h3 id="queue-hours-group-heading" class="group-heading">Active hours</h3>
+          <div class="group-body">
+            <fieldset id="f-queueDays" class="field setting plain-fieldset">
+              <legend class="field-label">Days</legend>
+              <div class="setting-control">
+                <div id="queue-days" class="day-chips"></div>
+                <p id="f-queueDays-error" class="field-error" hidden></p>
+              </div>
+            </fieldset>
+            <div class="field setting">
+              <span class="field-label" id="queue-window-label">Hours</span>
+              <div class="setting-control">
+                <div class="time-range" role="group" aria-labelledby="queue-window-label">
+                  <span aria-hidden="true">from</span>
+                  <label class="sr-only" for="f-queueFrom">Hours, from</label>
+                  <input id="f-queueFrom" class="input mono" type="time" autocomplete="off">
+                  <span aria-hidden="true">to</span>
+                  <label class="sr-only" for="f-queueTo">Hours, until</label>
+                  <input id="f-queueTo" class="input mono" type="time" autocomplete="off">
+                </div>
+                <p id="f-queueFrom-error" class="field-error" hidden></p>
+                <p id="f-queueTo-error" class="field-error" hidden></p>
+                <p id="queue-summary" class="hint"></p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="queue-limits-group" class="group" aria-labelledby="queue-limits-group-heading">
+          <h3 id="queue-limits-group-heading" class="group-heading">Limits</h3>
+          <div class="group-body">
+            <div class="field setting">
+              <label for="f-queueDailyLimit">Builds a day</label>
+              <div class="setting-control">
+                <div class="inline-unit"><input id="f-queueDailyLimit" class="input mono input-number" type="number" inputmode="numeric" min="0" step="1" autocomplete="off" aria-describedby="f-queueDailyLimit-hint"><span class="unit" aria-hidden="true">builds</span></div>
+                <p id="f-queueDailyLimit-hint" class="hint">Builds the queue starts in one day, 4 by default. The ones you start yourself don't count. 0 means no limit.</p>
+                <p id="f-queueDailyLimit-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-queueMaxBuilds">Builds at once</label>
+              <div class="setting-control">
+                <div class="inline-unit"><input id="f-queueMaxBuilds" class="input mono input-number" type="number" inputmode="numeric" min="1" max="10" step="1" autocomplete="off" aria-describedby="f-queueMaxBuilds-hint"><span class="unit" aria-hidden="true">builds</span></div>
+                <p id="f-queueMaxBuilds-hint" class="hint">It starts nothing while this many builds are running, yours included, 2 by default.</p>
+                <p id="f-queueMaxBuilds-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-queueRunners">Providers</label>
+              <div class="setting-control">
+                <select id="f-queueRunners" class="input" aria-describedby="f-queueRunners-hint"></select>
+                <p id="f-queueRunners-hint" class="hint">Each build goes to the first one that has room in its week and can run it.</p>
+                <p id="f-queueRunners-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <div class="field setting">
+              <label for="f-queueUsageGuard">Usage guard</label>
+              <div class="setting-control">
+                <div class="inline-unit"><input id="f-queueUsageGuard" class="input mono input-number" type="number" inputmode="numeric" min="0" max="100" step="1" autocomplete="off" aria-describedby="f-queueUsageGuard-hint"><span class="unit" aria-hidden="true">points</span></div>
+                <p id="f-queueUsageGuard-hint" class="hint">A provider is skipped while its weekly usage is more than this many points ahead of pace, 10 by default, and always above 90 percent.</p>
+                <p id="f-queueUsageGuard-error" class="field-error" hidden></p>
               </div>
             </div>
           </div>

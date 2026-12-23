@@ -48,6 +48,12 @@
 # directory in the way, is reported with the command that fixes it, and the run
 # exits 1 once everything else is done. Without --install it only reports.
 #
+# The client's names are placeholders too, {{CLIENT_NAME}} and the rest, filled from
+# ~/.config/pit-crew/.env (PIT_CREW_ENV names another file); see .env.example. When
+# a prompt needs one that is missing, or still the example's, the prompt is rendered
+# as a notice that stops the agent and names what is missing. That is a warning, not
+# a failure: everything else renders and the run exits 0.
+#
 # Exit codes: 0 success; 1 error, including an install left incomplete by a link
 # it would not replace; 2 bad usage.
 #
@@ -64,10 +70,15 @@ for arg in "$@"; do
     --install) install=1 ;;
     --install=*) install=1; install_agents="${arg#--install=}" ;;
     --force)   force=1 ;;
-    -h|--help) sed -n '2,50p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,58p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "error: unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
+
+# shellcheck source=scripts/client-env.sh
+. "$repo_root/scripts/client-env.sh"
+client_load
+client_render_args
 
 # What {{HOME}} becomes. Override to render for a different account or checkout.
 home_substitute="${HOME_SUBSTITUTE:-$HOME}"
@@ -167,6 +178,7 @@ fi
 echo "repo:       $repo_root"
 echo "deploy dir: $deploy_dir"
 echo "{{HOME}}   -> $home_substitute"
+echo "{{CLIENT_*}} -> values from $client_env_file"
 [[ -n "$selected_agents" ]] && echo "installing:$selected_agents"
 echo
 
@@ -249,6 +261,8 @@ trap 'rm -rf "$stage_dir"' EXIT
 mkdir -p "$stage_dir"
 
 rendered=0
+stopped=""        # prompts rendered as stop notices, one per line
+stopped_keys=""   # the values they lack, one per line, repeats included
 
 # Walk the tree rather than naming known directories. New prompt families --
 # prompts/document, prompts/release, whatever comes next -- are then picked up
@@ -259,14 +273,29 @@ rendered=0
 # the default mode, and a launcher that lost its x bit would fail only when an
 # agent tried to run it, mid-review.
 render_tree() {
-  local root="$1" pattern="${2:-*.md}" f rel
+  local root="$1" pattern="${2:-*.md}" f rel missing render
   [[ -d "$repo_root/$root" ]] || return 0
   while IFS= read -r f; do
     rel="${f#"$repo_root"/}"
     mkdir -p "$stage_dir/$(dirname "$rel")"
-    sed "s|{{HOME}}|$home_substitute|g" "$f" > "$stage_dir/$rel"
+    # Client values go into prompts only. A command file or an executable holding
+    # one keeps its placeholder and fails the check below: neither could carry the
+    # stop notice, so neither could be left safe when the value is missing.
+    missing=""
+    if [[ "$root" == "prompts" ]]; then missing="$(client_missing "$f")"; fi
+    if [[ -n "$missing" ]]; then
+      # shellcheck disable=SC2086  # a list of keys, one word each
+      client_stop_notice $missing > "$stage_dir/$rel"
+      stopped="$stopped$rel"$'\n'
+      stopped_keys="$stopped_keys$missing"$'\n'
+      echo "  $rel (stop notice: client values missing)"
+    else
+      render=(-e "s|{{HOME}}|$home_substitute|g")
+      if [[ "$root" == "prompts" && "${#client_render[@]}" -gt 0 ]]; then render+=("${client_render[@]}"); fi
+      sed "${render[@]}" "$f" > "$stage_dir/$rel"
+      echo "  $rel"
+    fi
     [[ -x "$f" ]] && chmod 755 "$stage_dir/$rel"
-    echo "  $rel"
     rendered=$((rendered + 1))
   done < <(find "$repo_root/$root" -type f -name "$pattern" | sort)
 }
@@ -297,6 +326,12 @@ if grep -rlE '\{\{[A-Za-z0-9_]+\}\}' "$stage_dir" >/dev/null 2>&1; then
   exit 1
 fi
 
+# Keep the client values this render used, for sanitize.sh to turn back.
+for key in $client_keys; do
+  if [[ -n "$(client_value "$key")" ]]; then echo "$key=$(client_value "$key")"; fi
+done > "$stage_dir/$client_record_name"
+chmod 600 "$stage_dir/$client_record_name"
+
 # Record what this render produced, so the next run can tell a hand-edited
 # deploy/ from one that is merely stale. Paths are relative to deploy/.
 manifest="$stage_dir/.manifest"
@@ -314,6 +349,31 @@ mv "$stage_dir" "$deploy_dir"
 
 echo
 echo "$rendered file(s) rendered, no placeholders remaining."
+
+if [[ -n "$stopped" ]]; then
+  {
+    echo
+    echo "warning: client values are missing, so these prompts were rendered as notices that"
+    echo "         stop the agent. Everything else was rendered as usual."
+    printf '%s' "$stopped" | sed 's/^/           /'
+    echo "         Missing from $client_env_file:"
+    for key in $(printf '%s' "$stopped_keys" | sort -u); do
+      echo "           $key: $(client_problem "$key")"
+    done
+    echo "         Fill them in (.env.example says what each one is), then rerun this script."
+  } >&2
+fi
+
+# A .env in a checkout is the natural place to put it and the wrong one: the other
+# clone would never see it. Say so rather than ignore it in silence.
+for stray in "$repo_root/.env" "$(dirname "$deploy_dir")/.env"; do
+  if [[ -e "$stray" && ! "$stray" -ef "$client_env_file" ]]; then
+    echo >&2
+    echo "warning: $stray is not read. The client values come from" >&2
+    echo "         $client_env_file; move it there." >&2
+    break
+  fi
+done
 
 # Both installers report through the global $installed rather than by printing a
 # count, so the names they list can go straight to the screen as they work.

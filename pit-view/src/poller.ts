@@ -2,6 +2,8 @@
 import { runnersUnread } from './runners.ts'
 import type { RunnerAvailability } from './runners.ts'
 import type { AutoReviewView } from './autoreview.ts'
+import type { QueueView } from './queue.ts'
+import type { RouterView } from './router.ts'
 import type { Cache, CachedView, Cycle, CycleErrorKind, FinishResult, SectionFreshness, SnapshotKind, Trigger } from './cache.ts'
 import { expandHome } from './config.ts'
 import type { Clock, Config } from './config.ts'
@@ -60,6 +62,10 @@ export type View = {
   now: string
   // null until the config has the autoReview key
   autoReview: AutoReviewView | null
+  // the fix router's switch and what it sees; null when the work store is not open
+  router: RouterView | null
+  // the work queue's switch and what it would start; absent when the work store is not open or work items are off, and null in a patch once they are turned off
+  queue?: QueueView | null
   tiles: Tiles
   counts: Counts
   mine: MineSection
@@ -87,6 +93,10 @@ export type Patch = {
   sweeps?: SweepsView
   // the scheduler as it now stands, replacing the page's: sent whole whenever it differs from what was last sent
   autoReview?: AutoReviewView | null
+  // the fix router as it now stands, replacing the page's: sent whole whenever it differs from what was last sent
+  router?: RouterView | null
+  // the work queue as it now stands, on the same terms
+  queue?: QueueView | null
   // the Actions section as it now stands, replacing the page's: sent whole whenever it differs from what was last sent
   workflows?: WorkflowsView
   // the notifications just stored, for pages that are open; the rest are read from GET /api/notifications
@@ -148,6 +158,10 @@ export type Poller = {
   sweepsChanged: (repo: string) => void
   // the scheduler's state may have changed: one patch carrying it, when it differs from what was last sent
   autoReviewChanged: () => void
+  // the fix router's view may have changed; pages get it when it did. Quiet, it is only taken as what pages already hold, which is what the server does once before any page can connect
+  routerChanged: (quiet?: boolean) => void
+  // the same for the work queue's view
+  queueChanged: (quiet?: boolean) => void
   // these were just stored: one patch carrying them
   notified: (stored: PushedNotification[]) => void
   // the open rows of the repository in effect, derived from the cache as it is now, every group included
@@ -197,6 +211,10 @@ export type PollerOptions = {
   missingCommands?: () => MissingCommands
   // the scheduler's state for the view and its patches; null when left out
   autoReview?: () => AutoReviewView | null
+  // the fix router's view; null, or left out, when there is none
+  router?: () => RouterView | null
+  // the work queue's view; null, or left out, when there is none
+  queue?: () => QueueView | null
   // reads the reports folder; the real scan when left out, and a test holds it open to pin the order of events around a config save
   scan?: typeof scanReports
   // reads the configured workflows' runs from GitHub; the real read through gh when left out, and a test holds it open to see a cycle in flight
@@ -924,6 +942,30 @@ export const createPoller = (options: PollerOptions): Poller => {
     patch({ autoReview: now })
   }
 
+  let sentRouter = JSON.stringify(null)
+  const routerNow = (): RouterView | null => options.router?.() ?? null
+
+  const routerChanged = (quiet = false): void => {
+    if (stopped) return
+    const now = routerNow()
+    const text = JSON.stringify(now)
+    if (text === sentRouter) return
+    sentRouter = text
+    if (!quiet) patch({ router: now })
+  }
+
+  let sentQueue = JSON.stringify(null)
+  const queueNow = (): QueueView | null => options.queue?.() ?? null
+
+  const queueChanged = (quiet = false): void => {
+    if (stopped) return
+    const now = queueNow()
+    const text = JSON.stringify(now)
+    if (text === sentQueue) return
+    sentQueue = text
+    if (!quiet) patch({ queue: now })
+  }
+
   const notified = (stored: PushedNotification[]): void => {
     if (!stopped) patch({ notifications: stored })
   }
@@ -935,6 +977,7 @@ export const createPoller = (options: PollerOptions): Poller => {
     // read and derive in one synchronous step, so version matches what the view holds
     const settings = config()
     const snap = snapshot(settings, reports)
+    const queue = queueNow()
     return {
       version,
       repo: settings.repo,
@@ -942,6 +985,8 @@ export const createPoller = (options: PollerOptions): Poller => {
       sync: syncOf(snap.cached, settings),
       now: snap.view.now,
       autoReview: autoReviewNow(),
+      router: routerNow(),
+      ...(queue === null ? {} : { queue }),
       tiles: snap.view.tiles,
       counts: snap.view.counts,
       mine: snap.view.mine,
@@ -972,5 +1017,5 @@ export const createPoller = (options: PollerOptions): Poller => {
     }
   }
 
-  return { view, refresh, refreshPr, fetchNew, refreshPrAfterWrite, setActive, identityChanged, configChanged, runWatched, runChanged, queueingChanged, sweepsChanged, autoReviewChanged, notified, openRows, idle, patchRecords: () => records.size, stop, version: () => version }
+  return { view, refresh, refreshPr, fetchNew, refreshPrAfterWrite, setActive, identityChanged, configChanged, runWatched, runChanged, queueingChanged, sweepsChanged, autoReviewChanged, routerChanged, queueChanged, notified, openRows, idle, patchRecords: () => records.size, stop, version: () => version }
 }

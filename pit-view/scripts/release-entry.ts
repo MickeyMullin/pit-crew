@@ -2,15 +2,17 @@
 // pnpm release:entry: writes this branch's entry at the top of the committed release log
 // (pit-view/release-log.json), against master's copy of it, before the branch's last commit,
 // listing the tasks it brings as the Dispatch board gives them. It reads git and the board (GETs
-// only) and writes that one file, nothing else; a deploy never runs it. It returns an exit code
+// only) and writes that one file, nothing else, with the client's names (src/clientnames.ts) in
+// any title or summary replaced by made-up ones, since the file is public; a deploy never runs it. It returns an exit code
 // rather than calling process.exit, so the tests drive it directly
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { clientEnvFile, keysIn, readClientNames, withoutNames } from '../src/clientnames.ts'
 import { configFile, readConfig, tildePath } from '../src/config.ts'
 import { easternDate, listedTaskIds, parseReleaseLog, releaseLogPath, ReleaseLogError, serializeReleaseLog, writeBranchEntry } from '../src/releaselog.ts'
-import type { ReleaseEntry, ReleaseLog } from '../src/releaselog.ts'
+import type { ReleaseEntry, ReleaseLog, ReleaseTask } from '../src/releaselog.ts'
 import { boardReader, boardUrl, BoardError, gatherTasks, releaseProject } from '../src/releasetasks.ts'
 import type { Fetch } from '../src/releasetasks.ts'
 
@@ -167,7 +169,7 @@ export const runReleaseEntry = async (argv: readonly string[], io: Io, deps: Rel
   }
   // the log as committed at a ref, or no entries when the ref predates it
   const logAt = (ref: string): ReleaseLog => git('cat-file', '-e', `${ref}:${releaseLogPath}`).ok
-    ? parseReleaseLog(JSON.parse(git('show', `${ref}:${releaseLogPath}`).stdout))
+    ? readLog(JSON.parse(git('show', `${ref}:${releaseLogPath}`).stdout))
     : { entries: [] }
 
   const top = git('rev-parse', '--show-toplevel')
@@ -176,6 +178,29 @@ export const runReleaseEntry = async (argv: readonly string[], io: Io, deps: Rel
     return 1
   }
   const file = join(top.stdout.trim(), releaseLogPath)
+
+  // the client's names, kept out of every title and summary the file gets, in entries already
+  // released as well as this branch's: a task's title is the board's, and the board is private.
+  // Every copy of the log is read through this, so master's and the branch's still compare equal
+  const envFile = clientEnvFile(deps.home, deps.env)
+  const { names, unset, problem } = readClientNames(envFile)
+  if (problem !== null || unset.length > 0) {
+    const why = `${tildePath(envFile, deps.home)}: ${problem ?? `not set: ${unset.join(', ')}`}`
+    // a title copied without every name to look for could publish one, so the writer needs them all.
+    // The check copies nothing from the board, so it goes on and says what it could not look for
+    if (!check) {
+      io.err(`release log not written: the client's names cannot all be kept out of it: ${why}. Fill that file in (.env.example says what each value is) and run pnpm release:entry again`)
+      return 1
+    }
+    io.err(`the client's names were NOT all looked for in the release log: ${why}`)
+  }
+  const cleanTask = (task: ReleaseTask): ReleaseTask => ({ ...task, title: withoutNames(task.title, names), ...(task.summary === undefined ? {} : { summary: withoutNames(task.summary, names) }) })
+  const readLog = (raw: unknown): ReleaseLog => ({ entries: parseReleaseLog(raw).entries.map((entry) => ({ ...entry, tasks: entry.tasks.map(cleanTask) })) })
+  // what no stand-in can fix is refused: a name in an entry's branch, which says whose entry it is
+  const refuseNames = (log: ReleaseLog): void => {
+    const held = log.entries.find((entry) => keysIn(JSON.stringify(entry), names).length > 0)
+    if (held !== undefined) throw new ReleaseLogError(`the entry with key ${held.key} would hold one of the client's names (${keysIn(JSON.stringify(held), names).join(', ')} in ${tildePath(envFile, deps.home)}), most likely in its branch's name; rename the branch and run pnpm release:entry again`)
+  }
 
   try {
     if (branch === null) {
@@ -210,9 +235,10 @@ export const runReleaseEntry = async (argv: readonly string[], io: Io, deps: Rel
         io.err(`${releaseLogPath} is ${text === null ? 'missing' : 'conflicted'}; run pnpm release:entry`)
         return 1
       }
-      const current = parseReleaseLog(JSON.parse(text))
+      const current = readLog(JSON.parse(text))
       const ours = current.entries[0]
       const expected = writeBranchEntry({ base: baseLog, current, date: date ?? (ours?.branch === branch ? ours.date : easternDate(deps.nowMs)), branch, ancestor })
+      refuseNames(expected.log)
       const what = expected.entry === null ? 'no entry for this branch' : `${expected.entry.version}, key ${expected.entry.key}`
       if (serializeReleaseLog(expected.log) !== text) {
         io.err(`${releaseLogPath} is not what the writer would write for ${branch} on top of ${base}'s copy; run pnpm release:entry (expected ${what})`)
@@ -249,10 +275,10 @@ export const runReleaseEntry = async (argv: readonly string[], io: Io, deps: Rel
           io.err(`${releaseLogPath} is conflicted and also holds edits beyond the conflict git wrote (a changed task list, or a conflict resolved in part), which a rebuild would discard; nothing was written. Finish resolving it by hand, keeping master's entries as master has them and this branch's entry on top, then run pnpm release:entry again`)
           return 1
         }
-        current = parseReleaseLog(JSON.parse(ours.stdout))
+        current = readLog(JSON.parse(ours.stdout))
         io.out(`${releaseLogPath} holds merge conflict markers; rebuilding it from ${base}'s copy with this branch's entry from HEAD`)
       } else {
-        current = parseReleaseLog(JSON.parse(text))
+        current = readLog(JSON.parse(text))
       }
     }
 
@@ -264,7 +290,8 @@ export const runReleaseEntry = async (argv: readonly string[], io: Io, deps: Rel
     const reader = found.url === null ? null : boardReader({ fetch: deps.fetch ?? (globalThis.fetch as unknown as Fetch), url: found.url, ...(deps.env.DISPATCH_TOKEN === undefined ? {} : { token: deps.env.DISPATCH_TOKEN }) })
     const gathered = await gatherTasks({ board: reader, named, held: replaced?.tasks ?? [], listed: listedTaskIds(baseLog), date: day, home: deps.home })
     for (const warning of gathered.warnings) io.err(warning)
-    const { log, entry } = writeBranchEntry({ base: baseLog, current, date: day, branch, ancestor, tasks: gathered.tasks })
+    const { log, entry } = writeBranchEntry({ base: baseLog, current, date: day, branch, ancestor, tasks: gathered.tasks.map(cleanTask) })
+    refuseNames(log)
     writeFileSync(file, serializeReleaseLog(log))
     if (entry === null) {
       io.out(replaced === null

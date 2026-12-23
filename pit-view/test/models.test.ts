@@ -56,7 +56,7 @@ test('one bad entry drops only that entry', () => {
 
 test('every slot defaults to sonnet, and a pair to sonnet then gpt-6.1-terra', () => {
   const { slots } = resolveModels(undefined)
-  assert.deepEqual([...slotNames], ['review', 'stack', 'sweep', 'autoReviewHuman', 'autoReviewBot', 'consolidator'])
+  assert.deepEqual([...slotNames], ['review', 'stack', 'sweep', 'autoReviewHuman', 'autoReviewBot', 'consolidator', 'build'])
   assert.deepEqual(slots.review.map((entry) => entry.id), ['sonnet', 'gpt-6.1-terra'])
   assert.deepEqual(slots.autoReviewHuman.map((entry) => entry.id), ['sonnet', 'gpt-6.1-terra'])
   assert.equal(slots.stack.id, 'sonnet')

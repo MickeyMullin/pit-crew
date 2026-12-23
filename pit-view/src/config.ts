@@ -153,20 +153,80 @@ export type Config = {
   conductorWakeSeconds?: number
   // the largest session file, in megabytes, a re-review resumes; absent means defaultResumeSessionLimitMb
   resumeSessionLimitMb?: number
+  // how a follow-up on a PR picks the session it continues (section 14 of DESIGN.md, The context rule); absent means the defaults
+  context?: ContextSettings
   // work items (section 13 of DESIGN.md): the Dispatch server and the one project whose tasks are this instance's work items; absent means work items are off
   work?: WorkSettings
   // what the address / shows (section 13 of DESIGN.md, The Board): the PR page, or the Board. Absent means prs, so the PR page stays the home page until the owner changes it
   homePage?: HomePage
+  // the statement of work's column mapping (section 16 of DESIGN.md, The statement of work), which pnpm intake:sheet reads and the Plans tab takes its own group from; absent means no sheet is set up
+  sheet?: SheetSettings
   // the Dispatch board's address, with no trailing slash: the release notes page links each task
   // to its page there, and pnpm release:entry reads the board from it. Absent means no links
   dispatchUrl?: string
+  // the scheduled research run on register lines (section 16 of DESIGN.md, Research on register lines); absent means no run is started on a schedule
+  research?: ResearchSettings
+  // the fix router (section 15 of DESIGN.md); each key left out, or the whole of it, means its default, which src/router.ts gives
+  router?: RouterConfig
+  // the work queue (section 20 of DESIGN.md); absent means off, with the defaults of defaultQueue
+  queue?: QueueSettings
 }
+
+// the queue key: which work items' builds Pit View starts by itself, and when. A read fills what is left out from defaultQueue, so in memory it always carries every part
+export type QueueSettings = {
+  // the master switch, also in the header
+  enabled: boolean
+  // when this switch-on ends, ISO 8601: from then on the switch is off. Absent means it stays on until it is turned off, and it is kept only while the switch is on
+  until?: string
+  activeHours: ActiveHours
+  // builds the queue starts in one local day; 0 means no limit
+  dailyLimit: number
+  // builds running at once, whoever started them
+  maxBuilds: number
+  // the providers it may use, in the order it tries them
+  runners: RunnerName[]
+  // points of weekly usage ahead of pace past which a provider is skipped
+  usageGuard: number
+}
+
+// what the fix router does with each kind of thing that needs work on a PR: start its fix by itself, show it in Needs you with a Start button, or leave it alone
+export const routerPolicies = ['auto', 'ask', 'off'] as const
+export type RouterPolicy = typeof routerPolicies[number]
+// the kinds that have a fix to start, in the order one PR's are taken
+export const routedKinds = ['conflict', 'selfReview', 'changesRequested', 'ci'] as const
+export type RoutedKind = typeof routedKinds[number]
+export type RouterConfig = {
+  enabled?: boolean
+  policies?: Partial<Record<RoutedKind, RouterPolicy>>
+  // whether a draft whose self-review of its current head recommends approve is marked ready
+  markReady?: boolean
+  // automatic rounds one PR may take before it needs the owner
+  maxRounds?: number
+  // fixes the router keeps running at once
+  maxRunning?: number
+  // how long one routed fix may run
+  timeoutMinutes?: number
+}
+
+// maxSessionAgeDays: a session whose file was last written longer ago than this is neither resumed nor forked; absent means defaultMaxSessionAgeDays
+export type ContextSettings = { maxSessionAgeDays?: number }
+
+// when the research run starts by itself: once on each chosen local day, at the first check inside the hours, on the runner named (the agent's default when left out)
+export type ResearchSettings = { enabled: boolean, hours: ActiveHours, runner?: RunnerName }
 
 export const homePages = ['prs', 'board'] as const
 export type HomePage = typeof homePages[number]
 
 // where work items come from: Dispatch's base URL, http or https with no credentials, query, or fragment, and the project's name as Dispatch stores it
-export type WorkSettings = { dispatchUrl: string, project: string }
+// client: the Dispatch client code every task Pit View makes in the project is filed under (Promote and Create work item); absent means none is sent
+// constraints: the project's standing constraints, handed to every build in its brief; absent means none. branchTemplate: how a build's branch is named; absent means defaultBranchTemplate (section 13 of DESIGN.md, Builds)
+export type WorkSettings = { dispatchUrl: string, project: string, client?: string, constraints?: string, branchTemplate?: string }
+
+// which column of the statement of work's sheet holds what (section 16 of DESIGN.md, The statement of work): text is required; refs are the columns whose free text holds ticket keys and PR numbers. sourceId names the sheet as a source, so every import of it is one source document; ownGroup is the group the Plans tab opens on
+export type SheetColumns = { text: string, group?: string, detail?: string, weeks?: string, status?: string, evidence?: string, refs?: string[] }
+// the sheet's plan tab (Sprint Plan in the sheet read on 2026-12-16), read beside it with --plan: which column names the deliverable, and the columns whose text becomes the detail of the sheet's row of the same name
+export type SheetPlan = { columns: { text: string, detail: string[] } }
+export type SheetSettings = { sourceId: string, title?: string, url?: string, columns: SheetColumns, plan?: SheetPlan, ownGroup?: string, ticketPattern?: string }
 
 // the confidence a decision model's answer must reach to be used, and whether the model only shadows the existing check; each absent key means its default
 export type DecisionConfig = { confidence?: number, shadow?: boolean }
@@ -206,7 +266,7 @@ const toActionsWorkflows = (value: unknown): string[] => {
 
 // the same values as config.example.json; a test keeps the two in step
 export const defaultConfig = (): Config => ({
-  repo: 'Port-City/meridian',
+  repo: 'Example-Freight/example-app',
   viewer: '',
   people: [],
   tickets: [
@@ -322,7 +382,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'sheet', 'research', 'context', 'router', 'queue',
 ] as const
 
 // the decision setting: an object of confidence, a number above 0 and at most 1, and shadow, true or false, either left out for its default
@@ -360,8 +420,97 @@ const toResumeLimit = (value: unknown): number =>
 export const resumeLimitBytes = (config: Pick<Config, 'resumeSessionLimitMb'>): number =>
   (config.resumeSessionLimitMb ?? defaultResumeSessionLimitMb) * 1024 * 1024
 
+// how old a session may be and still be continued, in whole days: from 1 to 365, and 14 when the key is absent
+export const defaultMaxSessionAgeDays = 14
+export const sessionAgeRange = { min: 1, max: 365 } as const
+
+const toContext = (value: unknown): ContextSettings => {
+  if (!isObject(value)) return fail('config.context must be an object such as { "maxSessionAgeDays": 14 }')
+  onlyKeys(value, ['maxSessionAgeDays'], 'config.context')
+  if (value.maxSessionAgeDays === undefined) return {}
+  return { maxSessionAgeDays: wholeIn(value.maxSessionAgeDays, sessionAgeRange, `config.context.maxSessionAgeDays must be a whole number of days from ${sessionAgeRange.min} to ${sessionAgeRange.max}`) }
+}
+
+// the fix router's numbers: rounds per PR, fixes at once, and minutes per fix
+export const routerRanges = { maxRounds: { min: 1, max: 20 }, maxRunning: { min: 1, max: 10 }, timeoutMinutes: { min: 5, max: 240 } } as const
+
+const toRouter = (value: unknown): RouterConfig => {
+  if (!isObject(value)) return fail('config.router must be an object such as { "enabled": true, "policies": { "ci": "ask" } }')
+  onlyKeys(value, ['enabled', 'policies', 'markReady', ...Object.keys(routerRanges)], 'config.router')
+  const router: RouterConfig = {}
+  if (value.enabled !== undefined) router.enabled = bool(value, 'enabled', 'config.router')
+  if (value.policies !== undefined) {
+    const { policies } = value
+    if (!isObject(policies)) return fail('config.router.policies must be an object')
+    onlyKeys(policies, routedKinds, 'config.router.policies')
+    router.policies = Object.fromEntries(routedKinds.filter((kind) => policies[kind] !== undefined).map((kind) => [kind, oneOf(policies, kind, routerPolicies, 'config.router.policies')]))
+  }
+  if (value.markReady !== undefined) router.markReady = bool(value, 'markReady', 'config.router')
+  for (const key of ['maxRounds', 'maxRunning', 'timeoutMinutes'] as const) {
+    if (value[key] !== undefined) router[key] = wholeIn(value[key], routerRanges[key], `config.router.${key} must be a whole number from ${routerRanges[key].min} to ${routerRanges[key].max}`)
+  }
+  return router
+}
+
+// the work queue's numbers that have a range: builds at once, and the points ahead of pace
+export const queueRanges = { maxBuilds: { min: 1, max: 10 }, usageGuard: { min: 0, max: 100 } } as const
+
+export const defaultQueue = (): QueueSettings => ({
+  enabled: false,
+  activeHours: { days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '08:00', to: '18:00' },
+  dailyLimit: 4,
+  maxBuilds: 2,
+  runners: ['claude', 'codex'],
+  usageGuard: 10,
+})
+
+// each part may be left out for its default, and the default of enabled is off, so nothing left out can start a build
+const toQueue = (value: unknown): QueueSettings => {
+  const where = 'config.queue'
+  if (!isObject(value)) return fail(`${where} must be an object such as { "enabled": true, "maxBuilds": 2 }`)
+  onlyKeys(value, ['enabled', 'until', 'activeHours', 'dailyLimit', 'maxBuilds', 'runners', 'usageGuard'], where)
+  const queue = defaultQueue()
+  if (value.enabled !== undefined) queue.enabled = bool(value, 'enabled', where)
+  if (value.until !== undefined) {
+    const at = typeof value.until === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value.until) ? Date.parse(value.until) : NaN
+    if (Number.isNaN(at)) fail(`${where}.until must be an instant such as 2026-01-05T18:00:00Z`)
+    // the end of a switch-on that is not there says nothing
+    if (queue.enabled) queue.until = new Date(at).toISOString()
+  }
+  if (value.activeHours !== undefined) queue.activeHours = toActiveHours(value.activeHours, `${where}.activeHours`)
+  if (value.dailyLimit !== undefined) queue.dailyLimit = isDailyLimit(value.dailyLimit) ? value.dailyLimit : fail(`${where}.dailyLimit must be a whole number of 0 or more`)
+  for (const key of ['maxBuilds', 'usageGuard'] as const) {
+    if (value[key] !== undefined) queue[key] = wholeIn(value[key], queueRanges[key], `${where}.${key} must be a whole number from ${queueRanges[key].min} to ${queueRanges[key].max}`)
+  }
+  if (value.runners !== undefined) {
+    const { runners } = value
+    if (!Array.isArray(runners) || runners.length === 0 || runners.some((runner) => !runnerNames.includes(runner as RunnerName)) || new Set(runners).size !== runners.length) return fail(`${where}.runners must list claude, codex, or both, each once, in the order to try them`)
+    queue.runners = runners as RunnerName[]
+  }
+  return queue
+}
+
+export const maxSessionAgeDaysOf = (config: Pick<Config, 'context'>): number => config.context?.maxSessionAgeDays ?? defaultMaxSessionAgeDays
+
 // the longest project name the work key takes
 export const workProjectMax = 200
+// the longest client code the work key takes, Dispatch's own limit
+export const workClientMax = 200
+// the longest standing constraints the work key takes, and the longest branch template
+export const workConstraintsMax = 10_000
+export const branchTemplateMax = 100
+export const defaultBranchTemplate = '{type}/{slug}-{mmdd}'
+export const branchFields = ['type', 'slug', 'mmdd', 'id', 'ticket'] as const
+
+// why a branch template is refused, finishing a sentence that names it, or null when it is fine. git judges the branch each build makes from it as well. The page keeps the same rule in public/settings-form.ts, which a test keeps in step
+export const branchTemplateProblem = (value: string): string | null => {
+  if (value.length > branchTemplateMax) return `must be at most ${branchTemplateMax} characters`
+  const unknown = [...value.matchAll(/\{([^{}]*)\}/g)].find((match) => !(branchFields as readonly string[]).includes(match[1] ?? ''))
+  if (unknown !== undefined) return `must use only {type}, {slug}, {mmdd}, {id}, and {ticket}, not ${unknown[0]}`
+  if (!/\{(?:slug|id)\}/.test(value)) return 'must hold {slug} or {id}, so two work items never get one branch'
+  const plain = value.replace(/\{[^{}]*\}/g, 'x')
+  return /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(plain) && !/\.\.|\/\/|\/\.|[./]$|\.lock(?:\/|$)/.test(plain) ? null : 'must make a valid branch name: letters, digits, and . _ - /, starting with a letter or digit'
+}
 
 // why a Dispatch base URL is refused, finishing a sentence that names it, or null when it is fine. The page keeps the same rule in public/settings-form.ts, which a test keeps in step
 export const dispatchUrlProblem = (value: string): string | null => {
@@ -380,7 +529,7 @@ export const dispatchUrlProblem = (value: string): string | null => {
 // a present key carries both values; an empty pair is left out by the page, so it never reaches here
 const toWork = (value: unknown): WorkSettings => {
   if (!isObject(value)) return fail('config.work must be an object such as { "dispatchUrl": "http://127.0.0.1:4200", "project": "Example" }')
-  onlyKeys(value, ['dispatchUrl', 'project'], 'work')
+  onlyKeys(value, ['dispatchUrl', 'project', 'client', 'constraints', 'branchTemplate'], 'work')
   const dispatchUrl = str(value, 'dispatchUrl', 'work').trim().replace(/\/+$/, '')
   const urlProblem = dispatchUrlProblem(dispatchUrl)
   if (urlProblem !== null) fail(`work.dispatchUrl ${urlProblem}`)
@@ -388,7 +537,83 @@ const toWork = (value: unknown): WorkSettings => {
   if (project === '') fail('work.project must name the Dispatch project whose tasks are work items')
   if ([...project].length > workProjectMax) fail(`work.project must be at most ${workProjectMax} characters`)
   if (/[\u0000-\u001f\u007f]/.test(project)) fail('work.project must be plain text, with no control characters')
-  return { dispatchUrl, project }
+  const client = value.client === undefined ? '' : str(value, 'client', 'work').trim()
+  if ([...client].length > workClientMax) fail(`work.client must be at most ${workClientMax} characters`)
+  if (/[\u0000-\u001f\u007f]/.test(client)) fail('work.client must be plain text, with no control characters')
+  const constraints = value.constraints === undefined ? '' : str(value, 'constraints', 'work').replace(/\r\n?/g, '\n').trim()
+  if (constraints.length > workConstraintsMax) fail(`work.constraints must be at most ${workConstraintsMax} characters`)
+  if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(constraints)) fail('work.constraints must be plain text, with no control characters but line breaks and tabs')
+  const branchTemplate = value.branchTemplate === undefined ? '' : str(value, 'branchTemplate', 'work').trim()
+  const templateProblem = branchTemplate === '' ? null : branchTemplateProblem(branchTemplate)
+  if (templateProblem !== null) fail(`work.branchTemplate ${templateProblem}`)
+  return { dispatchUrl, project, ...(client === '' ? {} : { client }), ...(constraints === '' ? {} : { constraints }), ...(branchTemplate === '' ? {} : { branchTemplate }) }
+}
+
+// a line of plain text of at most max characters, or the reason it is not
+const plainSetting = (value: unknown, where: string, max = 200): string => {
+  if (typeof value !== 'string') return fail(`${where} must be a string`)
+  const text = value.trim()
+  if (text === '') fail(`${where} must not be empty`)
+  if ([...text].length > max) fail(`${where} must be at most ${max} characters`)
+  if (/[\u0000-\u001f\u007f]/.test(text)) fail(`${where} must be plain text, with no control characters`)
+  return text
+}
+
+const sheetColumnKeys = ['text', 'group', 'detail', 'weeks', 'status', 'evidence', 'refs'] as const
+
+// the sheet key: the column mapping is checked here, and the columns against a file's header when pnpm intake:sheet reads one
+const toSheet = (value: unknown): SheetSettings => {
+  const where = 'config.sheet'
+  if (!isObject(value)) return fail(`${where} must be an object such as { "sourceId": "statement-of-work", "columns": { "text": "Deliverable" } }`)
+  onlyKeys(value, ['sourceId', 'title', 'url', 'columns', 'plan', 'ownGroup', 'ticketPattern'], where)
+  if (!isObject(value.columns)) return fail(`${where}.columns must be an object naming the sheet's columns, with text at least`)
+  const raw = value.columns
+  onlyKeys(raw, sheetColumnKeys, `${where}.columns`)
+  const columns: SheetColumns = { text: plainSetting(raw.text, `${where}.columns.text`) }
+  for (const field of ['group', 'detail', 'weeks', 'status', 'evidence'] as const) {
+    if (raw[field] !== undefined) columns[field] = plainSetting(raw[field], `${where}.columns.${field}`)
+  }
+  if (raw.refs !== undefined) {
+    // one column or several
+    const refs = typeof raw.refs === 'string' ? [raw.refs] : Array.isArray(raw.refs) ? raw.refs : fail(`${where}.columns.refs must be a column name or a list of them`)
+    columns.refs = refs.map((name, index) => plainSetting(name, `${where}.columns.refs[${index}]`))
+  }
+  // the source id leads every row's key, so it is kept short enough to leave the slug its room in a 200-character key
+  const sheet: SheetSettings = { sourceId: value.sourceId === undefined ? 'statement-of-work' : plainSetting(value.sourceId, `${where}.sourceId`, 60), columns }
+  if (value.plan !== undefined) {
+    if (!isObject(value.plan)) return fail(`${where}.plan must be an object such as { "columns": { "text": "Deliverable", "detail": ["Deliverable Detail", "Acceptance Criteria"] } }`)
+    onlyKeys(value.plan, ['columns'], `${where}.plan`)
+    if (!isObject(value.plan.columns)) return fail(`${where}.plan.columns must be an object naming the plan's text and detail columns`)
+    const planColumns = value.plan.columns
+    onlyKeys(planColumns, ['text', 'detail'], `${where}.plan.columns`)
+    const detail = typeof planColumns.detail === 'string' ? [planColumns.detail] : Array.isArray(planColumns.detail) && planColumns.detail.length > 0 ? planColumns.detail : fail(`${where}.plan.columns.detail must be a column name or a list of them`)
+    sheet.plan = { columns: { text: plainSetting(planColumns.text, `${where}.plan.columns.text`), detail: detail.map((name, index) => plainSetting(name, `${where}.plan.columns.detail[${index}]`)) } }
+  }
+  if (value.title !== undefined) sheet.title = plainSetting(value.title, `${where}.title`)
+  if (value.url !== undefined) {
+    const url = plainSetting(value.url, `${where}.url`, 2000)
+    let parsed: URL | null = null
+    try {
+      parsed = new URL(url)
+    } catch {
+      parsed = null
+    }
+    if (parsed === null || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) fail(`${where}.url must be an http or https address`)
+    sheet.url = url
+  }
+  if (value.ownGroup !== undefined) sheet.ownGroup = plainSetting(value.ownGroup, `${where}.ownGroup`)
+  if (value.ticketPattern !== undefined) {
+    const pattern = plainSetting(value.ticketPattern, `${where}.ticketPattern`, 500)
+    let matchesEmpty = false
+    try {
+      matchesEmpty = new RegExp(pattern, 'u').test('')
+    } catch (error) {
+      fail(`${where}.ticketPattern is not a regular expression: ${(error as Error).message}`)
+    }
+    if (matchesEmpty) fail(`${where}.ticketPattern must not match empty text`)
+    sheet.ticketPattern = pattern
+  }
+  return sheet
 }
 
 // a reviewer may run from a minute to four hours, and the conductor wakes every 5 seconds to every 10 minutes
@@ -538,8 +763,7 @@ const clockTime = (obj: Record<string, unknown>, key: string, where: string): st
   return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : fail(`${where}.${key} must be a 24-hour time such as 09:00`)
 }
 
-const toActiveHours = (value: unknown): ActiveHours => {
-  const where = 'autoReview.activeHours'
+const toActiveHours = (value: unknown, where = 'autoReview.activeHours'): ActiveHours => {
   if (!isObject(value)) return fail(`${where} must be an object`)
   onlyKeys(value, ['days', 'from', 'to'], where)
   const days = list(value, 'days', where)
@@ -624,11 +848,25 @@ export const validateConfig = (input: unknown): Config => {
   if (input.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = toResumeLimit(input.resumeSessionLimitMb)
   if (input.work !== undefined) config.work = toWork(input.work)
   if (input.homePage !== undefined) config.homePage = oneOf(input, 'homePage', homePages, 'config')
+  if (input.sheet !== undefined) config.sheet = toSheet(input.sheet)
   if (input.reviewerTimeoutMinutes !== undefined) config.reviewerTimeoutMinutes = wholeIn(input.reviewerTimeoutMinutes, reviewerTimeoutRange, `config.reviewerTimeoutMinutes must be a whole number of minutes from ${reviewerTimeoutRange.min} to ${reviewerTimeoutRange.max}`)
   if (input.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = wholeIn(input.conductorWakeSeconds, conductorWakeRange, `config.conductorWakeSeconds must be a whole number of seconds from ${conductorWakeRange.min} to ${conductorWakeRange.max}`)
   const dispatchUrl = input.dispatchUrl === undefined ? undefined : toDispatchUrl(input.dispatchUrl)
   if (dispatchUrl !== undefined) config.dispatchUrl = dispatchUrl
+  if (input.research !== undefined) config.research = toResearch(input.research)
+  if (input.context !== undefined) config.context = toContext(input.context)
+  if (input.router !== undefined) config.router = toRouter(input.router)
+  if (input.queue !== undefined) config.queue = toQueue(input.queue)
   return config
+}
+
+// the research key: enabled and hours are both required, as for autoReview, so nothing falls back to a default that could start a run; runner is claude or codex, the two runners the research run starts on
+const toResearch = (value: unknown): ResearchSettings => {
+  if (!isObject(value)) return fail('config.research must be an object such as { "enabled": true, "hours": { "days": ["mon", "tue", "wed", "thu", "fri"], "from": "10:35", "to": "12:35" } }')
+  onlyKeys(value, ['enabled', 'hours', 'runner'], 'research')
+  const research: ResearchSettings = { enabled: bool(value, 'enabled', 'research'), hours: toActiveHours(value.hours, 'research.hours') }
+  if (value.runner !== undefined) research.runner = value.runner === 'claude' || value.runner === 'codex' ? value.runner : fail('research.runner must be claude or codex')
+  return research
 }
 
 export type LoadOptions = {

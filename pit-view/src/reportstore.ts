@@ -8,10 +8,12 @@ import { reportRetentionDays } from './cache.ts'
 import type { Cache, Run } from './cache.ts'
 import { expandHome } from './config.ts'
 import type { Clock } from './config.ts'
+import { isStructured } from './findings.ts'
+import type { StructuredFinding } from './findings.ts'
 import { isTandemRun } from './launcher.ts'
 import type { FixResult, NotPostedReason, Posted, ReviewResult } from './launcher.ts'
 import type { RecordedRole, RunModels } from './models.ts'
-import { conductorSchema } from './tandem.ts'
+import { conductorSchema, verdictOf } from './tandem.ts'
 import type { ConductorRecord, ConsolidationRecord, GateFacts } from './tandem.ts'
 import { isReportName, parseFixHead, parseReviewedCommit, parseVerdict, reportHash } from './reports.ts'
 import { addDays, day, instantAt, localDateOf, weekdayOf } from './time.ts'
@@ -376,8 +378,19 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     // a review in tandem the conductor ran left conductor.json in its run folder: each reviewer attempt's draft is in that attempt's own folder, and the consolidation record is in conductor.json as Pit View read it
     const conductor = isTandemRun(run.args) ? await readConductor(run) : null
     const conductorDrafts = conductor === null ? [] : (await Promise.all(conductor.record.roles.filter((role) => role.role === 'reviewer' && role.slot !== null).map(async (role) => {
-      const read = await readFile(join(conductor.dir, 'reviewers', `${role.slot}-${role.attempt}`), 'draft.md')
-      return read === null ? null : { read, role }
+      const folder = join(conductor.dir, 'reviewers', `${role.slot}-${role.attempt}`)
+      const read = await readFile(folder, 'draft.md')
+      if (read === null) return null
+      // a draft's findings are the list its result.json holds, stored with it; one from before findings were data, or with none it can read, stores none
+      const result = await readFile(folder, 'result.json')
+      let findings: unknown[] | null = null
+      try {
+        const listed = result === null ? null : (JSON.parse(result.text) as Record<string, unknown>).findings
+        findings = isStructured(listed) ? listed : null
+      } catch {
+        findings = null
+      }
+      return { read, role, findings }
     }))).filter((draft) => draft !== null)
     // an older tandem's drafts are the files named after its report with a reviewer's id before .md, written since the run started
     const base = finalName.replace(/\.md$/, '')
@@ -429,11 +442,11 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
         ids.push(twin)
       }
       // a conductor's draft is stored under the run folder's own name for it, with the slot, attempt, fallback, outcome, and model conductor.json gives its attempt
-      for (const { read, role } of conductorDrafts) {
+      for (const { read, role, findings } of conductorDrafts) {
         const draftHead = read.text.split('\n').slice(0, headLines)
         const draft: NewReport = {
           ...shared, ...modelOf({ ...role, choice: undefined, notice: undefined, outcome: role.outcome }), role: 'reviewer', slot: role.slot, attempt: role.attempt, outcome: reviewerOutcomes.includes(role.outcome) ? role.outcome as ReportOutcome : 'failed',
-          reviewedOid: parseReviewedCommit(draftHead) ?? reviewed, verdict: parseVerdict(read.text.slice(0, verdictBytes)), findings: null, fixAttempts: null, ci: null,
+          reviewedOid: parseReviewedCommit(draftHead) ?? reviewed, verdict: findings === null ? parseVerdict(read.text.slice(0, verdictBytes)) : verdictOf(findings as StructuredFinding[]), findings, fixAttempts: null, ci: null,
           postedForm: null, postedUrl: null, postedAt: null, notPostedReason: null, fileName: `reviewers/${role.slot}-${role.attempt}/draft.md`, fileMtime: read.mtime, bodyHash: reportHash(read.text), body: read.text, createdAt: read.mtime,
         }
         ids.push(insert(draft))
