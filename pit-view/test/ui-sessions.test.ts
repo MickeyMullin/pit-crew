@@ -321,7 +321,7 @@ const respond = (status: number, body: unknown): Response => new Response(JSON.s
 let imports = 0
 
 // the real page script on the real page's markup, opened at an address, with its timers held: typing's wait runs when a test says so, and so does the 30 second poll
-const withPage = async (search: string, serve: (url: URL) => Promise<Response> | Response, check: (page: Page) => Promise<void>, other: (url: URL) => Response = () => respond(404, {}), stored: Record<string, string> = {}): Promise<void> => {
+const withPage = async (search: string, serve: (url: URL) => Promise<Response> | Response, check: (page: Page) => Promise<void>, other: (url: URL) => Promise<Response> | Response = () => respond(404, {}), stored: Record<string, string> = {}): Promise<void> => {
   const asked: string[] = []
   const browser = installFakeBrowser((async (input: string) => {
     const url = new URL(String(input), 'http://page.test')
@@ -500,7 +500,8 @@ test('the styles lay out the pager and the filter bar\'s fields', async () => {
 
 const many = Array.from({ length: 31 }, (_, index) => 201 + index)
 
-type DrawerWorld = { sessions: SessionListing[], open: OpenRow[], closed?: { number: number, title: string }[] }
+// answer takes over a read when it gives one, so a test can fail it or hold it
+type DrawerWorld = { sessions: SessionListing[], open: OpenRow[], closed?: { number: number, title: string }[], answer?: (url: URL) => Promise<Response> | Response | undefined }
 
 const viewOf = ({ open, closed = [] }: DrawerWorld): unknown => ({
   repo, viewer: { login: 'viewer' },
@@ -512,7 +513,9 @@ type DrawerPage = Page & { drawer: () => FakeElement, row: (key: string) => Fake
 
 const drawerPage = async (search: string, world: DrawerWorld, check: (page: DrawerPage) => Promise<void>): Promise<void> => {
   const serve = (): Response => respond(200, { ...answer, total: world.sessions.length, size: 25, sessions: world.sessions })
-  const other = (url: URL): Response => {
+  const other = (url: URL): Promise<Response> | Response => {
+    const own = world.answer?.(url)
+    if (own !== undefined) return own
     if (url.pathname === '/api/view') return respond(200, viewOf(world))
     const one = /^\/api\/sessions\/(.+)$/.exec(url.pathname)
     if (one !== null) {
@@ -733,4 +736,143 @@ test('the Sessions page has a page size picker at the bottom, 25 by default, rem
   await withPage('', sized, async (page) => {
     assert.deepEqual(page.asked, ['?days=14&page=1&size=100'])
   }, undefined, stored)
+})
+
+// while hold is on, each /api/view read waits until the test answers it
+const heldViews = (): { hold: boolean, waiting: ((response: Response) => void)[], answer: (url: URL) => Promise<Response> | undefined } => {
+  const views = {
+    hold: false,
+    waiting: [] as ((response: Response) => void)[],
+    answer: (url: URL): Promise<Response> | undefined => views.hold && url.pathname === '/api/view' ? new Promise<Response>((resolve) => views.waiting.push(resolve)) : undefined,
+  }
+  return views
+}
+
+const two = listing('claude:invented-two', { prNumbers: [106, 113], heldPrs: held(106, 113) })
+const six = listing('claude:invented-six', { title: 'Invented six', prNumbers: [106], heldPrs: held(106) })
+
+// the drawer on #113, then a click on another session's row whose read is still on its way while the test does something else; then that read answers
+const slowOpen = async (meanwhile: (page: DrawerPage, key: (name: string) => FakeElement) => void, check: (page: DrawerPage, key: (name: string) => FakeElement) => void): Promise<void> => {
+  const views = heldViews()
+  const world: DrawerWorld = { ...await worldOf(), sessions: [two, six], answer: views.answer }
+  await drawerPage('', world, async (page) => {
+    press(page.cell(two.key))
+    await settle()
+    assert.equal(page.shown(), 113)
+    const key = (name: string): FakeElement => page.drawer().querySelector(`[data-focus-key="${name}"]`)!
+    views.hold = true
+    press(page.cell(six.key))
+    await settle()
+    meanwhile(page, key)
+    await settle()
+    views.waiting[0]!(respond(200, viewOf(world)))
+    await settle()
+    check(page, key)
+  })
+}
+
+test('a confirmation opened and typed in while another row\'s PRs are being read keeps the drawer and its text', async () => {
+  await slowOpen((_, key) => {
+    press(key('start:default'))
+    tick(key('confirm-extra-on'))
+    typeInto(key('confirm-extra'), 'Invented note on the retry limit')
+  }, (page, key) => {
+    assert.equal(page.shown(), 113)
+    assert.equal(key('confirm-extra').value, 'Invented note on the retry limit')
+    assert.equal(page.address(), '/sessions?open=113&session=claude%3Ainvented-two')
+  })
+})
+
+test('a confirmation opened with nothing typed in it, while another row\'s PRs are being read, stays open', async () => {
+  await slowOpen((_, key) => press(key('start:default')), (page) => {
+    assert.equal(page.shown(), 113)
+    assert.ok(page.drawer().querySelector('.confirm'))
+  })
+})
+
+test('a drawer closed while another row\'s PRs are being read does not open again', async () => {
+  for (const close of [(page: DrawerPage) => page.escape(), (page: DrawerPage) => press(page.cell(two.key)), (page: DrawerPage) => void page.browser.document.body.dispatch('pointerdown')]) {
+    await slowOpen(close, (page) => assert.deepEqual([page.drawer().hidden, page.address()], [true, '/sessions']))
+  }
+})
+
+test('a switch to another PR while another row\'s PRs are being read is what the drawer keeps', async () => {
+  await slowOpen((_, key) => press(key('switch-previous')), (page) => {
+    assert.deepEqual([page.shown(), page.address()], [106, '/sessions?open=106&session=claude%3Ainvented-two'])
+  })
+})
+
+test('a failed read of the PRs opens nothing from the ones read before, and says so', async () => {
+  let failing = false
+  const world: DrawerWorld = { ...await worldOf(), sessions: [one, six], answer: (url) => failing && url.pathname === '/api/view' ? respond(503, { error: 'invented outage' }) : undefined }
+  await drawerPage('', world, async (page) => {
+    press(page.cell(one.key))
+    await settle()
+    page.escape()
+    failing = true
+    press(page.cell(six.key))
+    await settle()
+    assert.equal(page.drawer().hidden, true)
+    assert.match(page.by('#main').querySelector('[role="alert"]')!.textContent, /#106 could not be opened: the pull requests could not be read/)
+    failing = false
+    press(page.cell(six.key))
+    await settle()
+    assert.equal(page.shown(), 106)
+    assert.equal(page.by('#main').querySelector('[role="alert"]'), null)
+  })
+})
+
+test('an older read of the PRs that answers late never replaces a newer one', async () => {
+  const views = heldViews()
+  const world: DrawerWorld = { ...await worldOf(), sessions: [one, six], answer: views.answer }
+  const titled = (title: string): Response => respond(200, viewOf({ ...world, open: world.open.map((row) => ({ ...row, title })) }))
+  await drawerPage('', world, async (page) => {
+    press(page.cell(one.key))
+    await settle()
+    views.hold = true
+    // the timed read, then the one for the click
+    page.poll()
+    press(page.cell(six.key))
+    await settle()
+    views.waiting[1]!(titled('Invented newer title'))
+    await settle()
+    views.waiting[0]!(titled('Invented older title'))
+    await settle()
+    assert.equal(page.shown(), 106)
+    assert.match(page.drawer().textContent, /Invented newer title/)
+    assert.doesNotMatch(page.drawer().textContent, /Invented older title/)
+  })
+})
+
+test('the switcher follows its session when the page of results no longer holds it, and a late read of it never undoes a newer one', async () => {
+  let single = two
+  let hold = false
+  const waiting: ((response: Response) => void)[] = []
+  const world: DrawerWorld = {
+    ...await worldOf(), sessions: [two],
+    answer: (url) => {
+      if (url.pathname !== '/api/sessions/claude%3Ainvented-two') return undefined
+      return hold ? new Promise<Response>((resolve) => waiting.push(resolve)) : respond(200, single)
+    },
+  }
+  const grown = (...numbers: number[]): SessionListing => ({ ...two, prNumbers: numbers, heldPrs: held(...numbers) })
+  await drawerPage('', world, async (page) => {
+    press(page.cell(two.key))
+    await settle()
+    const offered = (): string[] => page.drawer().querySelector('[data-focus-key="switch-pr"]')!.querySelectorAll('option').map((option) => option.getAttribute('value')!)
+    world.sessions = []
+    single = grown(106, 113, 201)
+    page.poll()
+    await settle()
+    assert.deepEqual(offered(), ['106', '113', '201'])
+    hold = true
+    page.poll()
+    await settle()
+    world.sessions = [grown(106, 113, 201, 202)]
+    page.poll()
+    await settle()
+    waiting[0]!(respond(200, single))
+    await settle()
+    assert.deepEqual(offered(), ['106', '113', '201', '202'])
+  })
 })

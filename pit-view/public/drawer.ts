@@ -85,6 +85,8 @@ export type Drawer = {
   form: () => 'open' | 'gone' | 'closed' | null
   // whether a request of this drawer's is on its way
   busy: () => boolean
+  // whether a confirmation or a dialog is open in it
+  asking: () => boolean
   // focus the control with this data-focus-key, or the heading when it is gone; without force
   // only while focus is inside the drawer or on nothing, so a page's field in use keeps it
   focusKey: (key: string | null, force?: boolean) => void
@@ -2076,6 +2078,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   }
 
 
+  const asking = (): boolean => p3Dialog.isOpen() || confirm !== null
+
   const slideOut = slideOutsOf(document).create({
     root,
     heading,
@@ -2112,7 +2116,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       else return false
       return true
     },
-    asking: () => p3Dialog.isOpen() || confirm !== null,
+    asking,
     busy: () => number !== null && busy,
     unsent,
     keep: () => {
@@ -2242,6 +2246,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     number: () => number,
     form: () => number === null ? null : closed !== null ? 'closed' : options.rowOf(number) === undefined ? 'gone' : 'open',
     busy: () => number !== null && busy,
+    asking,
     focusKey,
   }
 }

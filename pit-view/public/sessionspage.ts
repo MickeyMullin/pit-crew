@@ -1,5 +1,5 @@
 // public/sessionspage.ts
-// the Sessions tab (sessions.html, served at /sessions; section 14 of DESIGN.md, The Sessions tab and session lines). One page of GET /api/sessions?days=14 is read at load, whenever a filter, the page, or the page size changes, and every 30 seconds while the page is in view; GET /api/work is read with it for the Work tab's count. The filters, the page, and the open drawer are kept in the page's address. The filter bar and the pager are drawn once and the list between them on every read, so typing is never interrupted, and Copy puts a row's resume command on the clipboard. A click on a row, or its Open button, opens the PR page's own drawer on the session's PR, fed by GET /api/view, which is read before each open and every 10 seconds while the drawer is open
+// the Sessions tab (sessions.html, served at /sessions; section 14 of DESIGN.md, The Sessions tab and session lines). One page of GET /api/sessions?days=14 is read at load, whenever a filter, the page, or the page size changes, and every 30 seconds while the page is in view; GET /api/work is read with it for the Work tab's count. The filters, the page, and the open drawer are kept in the page's address. The filter bar and the pager are drawn once and the list between them on every read, so typing is never interrupted, and Copy puts a row's resume command on the clipboard. A click on a row, or its Open button, opens the PR page's own drawer on the session's PR, fed by GET /api/view, which is read before each open and every 10 seconds while the drawer is open. An open still being read is dropped once the drawer is closed or used, and one whose read fails says so and opens nothing
 import type { View } from '../src/poller.ts'
 import type { SessionListing, SessionListPage } from '../src/sessionlines.ts'
 import type { WorkList } from '../src/work.ts'
@@ -46,7 +46,13 @@ let resizing = false
 let shown: { number: number, session: SessionListing | null } | null = null
 let asked: OpenDrawer | null = opened.open ?? null
 let view: View | null = null
+// reads of the PRs are numbered as they begin, so one that answers after a later one has been taken is left
+let viewsBegun = 0
+let viewTaken = 0
+// a pending open is dropped when a later one begins, the drawer closes, or it is switched to another PR
 const opens = latestReads()
+// the reads of the open drawer's session, from the list or on its own
+const sessionReads = latestReads()
 let answer: SessionListPage | null = null
 let problem = ''
 let work: WorkList | null = null
@@ -56,7 +62,7 @@ const reads = latestReads()
 
 const list = h('div', { id: 'sessions-list' })
 const bar = h('div', {}, filterBar(filter))
-// why a linked drawer did not open
+// why a drawer did not open
 const notice = h('div', {})
 const pager = createPager({
   name: 'sessions',
@@ -108,12 +114,7 @@ const reload = async (announce = false): Promise<void> => {
     answer = sessions.value
     outdated = false
     resizing = false
-    // the open drawer's switcher follows what was just read of its session
-    const read = sessions.value.sessions.find((session) => session.key === shown?.session?.key)
-    if (shown !== null && read !== undefined) {
-      shown.session = read
-      drawer.update()
-    }
+    void followSession(sessions.value.sessions)
     // the server answers the last page for one past it
     wanted = answer.page
     keepAddress()
@@ -124,6 +125,22 @@ const reload = async (announce = false): Promise<void> => {
   }
   work = items.ok ? items.value : null
   draw()
+}
+
+// the open drawer's switcher follows what was just read of its session, which is read by its key when the page of results does not hold it; a failed read of it keeps what was read before
+const followSession = async (listed: readonly SessionListing[]): Promise<void> => {
+  const key = shown?.session?.key
+  if (key === undefined) return
+  const latest = sessionReads.begin()
+  let read = listed.find((session) => session.key === key)
+  if (read === undefined) {
+    const one = await getJson<SessionListing>(`/api/sessions/${encodeURIComponent(key)}`)
+    if (!latest() || !one.ok || one.value?.key !== key) return
+    read = one.value
+  }
+  if (shown?.session?.key !== key) return
+  shown.session = read
+  drawer.update()
 }
 
 // a changed filter starts from the first page
@@ -162,14 +179,20 @@ const drawer = createDrawer({
     }
   },
   closed: () => {
+    opens.begin()
     shown = null
     keepAddress()
   },
 })
 
-const loadView = async (): Promise<void> => {
+// false when the read failed and no later one has been taken, so what is held may be out of date
+const loadView = async (): Promise<boolean> => {
+  viewsBegun += 1
+  const mine = viewsBegun
   const read = await getJson<View>('/api/view')
-  if (!read.ok || read.value === null) return
+  if (mine < viewTaken) return true
+  if (!read.ok || read.value === null) return false
+  viewTaken = mine
   view = read.value
   try {
     drawer.update()
@@ -177,7 +200,16 @@ const loadView = async (): Promise<void> => {
   } catch (error) {
     console.error('pit-view: the drawer could not update', error)
   }
+  return true
 }
+
+// why a PR's drawer did not open, above the filters, with a link to it on GitHub
+const refuseOpen = (number: number, why: string): void => {
+  const href = githubPull(view?.repo ?? answer?.repo ?? '', number)
+  notice.replaceChildren(h('p', { class: 'load-state', role: 'alert' }, `${why} `, href === null ? null : h('a', { ...newTab, href }, `#${number} on GitHub`)))
+}
+
+const unread = (number: number): string => `#${number} could not be opened: the pull requests could not be read.`
 
 // an open or Closed row opens its own form; a PR Pit View only holds in its cache opens as one no longer open, under its title. False when there is nothing to show it from
 const showDrawer = (number: number, session: SessionListing | null): boolean => {
@@ -193,12 +225,16 @@ const showDrawer = (number: number, session: SessionListing | null): boolean => 
   return true
 }
 
-// the PRs are read before each open, so a page left alone never opens from old rows; of clicks that come while they are read, only the newest opens
+// the PRs are read before each open, so a page left alone never opens from old rows; of clicks that come while they are read, only the newest opens, and none once the drawer has since been closed or put to use
 const openPr = async (number: number, session: SessionListing): Promise<void> => {
   const latest = opens.begin()
-  await loadView()
-  if (!latest()) return
-  if (!showDrawer(number, session)) say(`#${number} could not be opened: the pull requests could not be read.`)
+  asked = null
+  notice.replaceChildren()
+  keepAddress()
+  const read = await loadView()
+  // a confirmation opened since the click is what the owner is doing now, and a request or text not sent holds the drawer as it would against the click itself
+  if (!latest() || drawer.asking() || !slideOutsOf(document).free('drawer')) return
+  if (!read || !showDrawer(number, session)) refuseOpen(number, unread(number))
 }
 
 const toggle = (session: SessionListing): void => {
@@ -212,7 +248,9 @@ const toggle = (session: SessionListing): void => {
 // another of the session's PRs in the same drawer, unless it must stay as it is
 const switchTo = (number: number, key: string): void => {
   const session = shown?.session ?? null
-  if (session === null || !slideOutsOf(document).free('drawer') || !showDrawer(number, session)) return
+  if (session === null || !slideOutsOf(document).free('drawer')) return
+  opens.begin()
+  if (!showDrawer(number, session)) return
   const control = byId('drawer').querySelector<HTMLButtonElement>(`[data-focus-key="${key}"]`)
   drawer.focusKey(control?.disabled === true ? 'switch-pr' : key, true)
 }
@@ -223,19 +261,15 @@ const openAsked = async (): Promise<void> => {
   if (wantedDrawer === null) return
   const latest = opens.begin()
   const { number, session: key } = wantedDrawer
-  const [read] = await Promise.all([
+  const [read, viewRead] = await Promise.all([
     key === '' ? getJson<{ sessions?: SessionListing[] }>(`/api/sessions?pr=${number}`) : getJson<SessionListing>(`/api/sessions/${encodeURIComponent(key)}`),
     loadView(),
   ])
   if (!latest()) return
   const found = !read.ok || read.value === null ? null : 'key' in read.value ? read.value : read.value.sessions?.[0] ?? null
-  if (showDrawer(number, found !== null && found.prNumbers.includes(number) ? found : null)) return
+  if (viewRead && showDrawer(number, found !== null && found.prNumbers.includes(number) ? found : null)) return
   asked = null
-  const repo = view?.repo ?? answer?.repo ?? ''
-  const href = githubPull(repo, number)
-  notice.replaceChildren(h('p', { class: 'load-state', role: 'alert' },
-    view === null ? `#${number} could not be opened: the pull requests could not be read. ` : `Pit View holds no details for #${number}. `,
-    href === null ? null : h('a', { ...newTab, href }, `#${number} on GitHub`)))
+  refuseOpen(number, viewRead ? `Pit View holds no details for #${number}.` : unread(number))
   keepAddress()
 }
 
