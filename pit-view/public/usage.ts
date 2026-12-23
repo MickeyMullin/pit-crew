@@ -66,8 +66,9 @@ const barElement = (bar: BarLine): HTMLElement => {
     bar.tick === null ? null : h('span', { class: 'usage-tick', style: `left: ${bar.tick}%`, title: 'pace' }))
   return h('div', { class: 'usage-bar', 'data-window': bar.window },
     h('span', { class: 'usage-window mono' }, bar.label),
-    track,
-    h('span', { class: 'usage-text mono' }, bar.text))
+    h('div', { class: 'usage-figure' },
+      track,
+      h('span', { class: 'usage-text mono' }, bar.text)))
 }
 
 export const blockElement = (block: ProviderBlock): HTMLElement =>

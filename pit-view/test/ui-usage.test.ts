@@ -1,11 +1,11 @@
 // test/ui-usage.test.ts
-// the usage strip (public/usage.ts, section 19 of DESIGN.md): the words beside each bar, the pace tick on the weekly bar alone, a bar that never empties or overflows, a provider that is unavailable, and the strip on every page
+// the usage strip (public/usage.ts, section 19 of DESIGN.md): the words beside each bar, the pace tick on the weekly bar alone, a bar that never empties or overflows, a provider that is unavailable, the strip on every page, and the rules that lay it out as a grid
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { installFakeBrowser } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
-import { barOf, barText, mountUsageStrip, renderUsage, usageBlocks, usageRoute } from '../public/usage.ts'
+import { barOf, barText, blockElement, mountUsageStrip, renderUsage, usageBlocks, usageRoute } from '../public/usage.ts'
 import { setTimeFormat } from '../public/format.ts'
 import type { Meter, UsageView } from '../src/usage.ts'
 
@@ -88,5 +88,64 @@ test('the strip draws into the footer every page carries, one block per provider
     assert.equal(strip.textContent, 'Usage could not be read.')
   } finally {
     browser.restore()
+  }
+})
+
+// the declarations of one rule in the stylesheet, by its exact selector
+const declarations = async (selector: string): Promise<Map<string, string>> => {
+  const css = (await readFile(new URL('../public/styles.css', import.meta.url), 'utf8')).replace(/\/\*[\s\S]*?\*\//g, '')
+  const start = css.indexOf(`\n${selector} {`)
+  assert.ok(start >= 0, `styles.css has ${selector}`)
+  const body = css.slice(css.indexOf('{', start) + 1, css.indexOf('}', start))
+  return new Map(body.split(';').map((line) => line.trim()).filter((line) => line !== '').map((line) => {
+    const colon = line.indexOf(':')
+    return [line.slice(0, colon).trim(), line.slice(colon + 1).trim()]
+  }))
+}
+
+test('the providers sit in at most two equal columns, sized by the strip and not the window, and in one when two do not fit', async () => {
+  const strip = await declarations('.usage-strip')
+  assert.equal(strip.get('display'), 'grid')
+  // no column is narrower than half the strip, so there is never a third, and none is wider than the strip
+  assert.equal(strip.get('grid-template-columns'), 'repeat(auto-fit, minmax(min(100%, max(520px, (100% - 24px) / 2)), 1fr))')
+  assert.equal(strip.get('gap'), '8px 24px')
+  // the same fixed label columns in every block line the labels and bars up within and between the columns
+  assert.equal((await declarations('.usage-block')).get('grid-template-columns'), '76px minmax(0, 1fr)')
+  assert.equal((await declarations('.usage-bar')).get('grid-template-columns'), '26px minmax(0, 1fr)')
+  assert.equal((await declarations('.usage-track')).get('flex'), '0 1 160px')
+})
+
+test('the words that do not fit beside their bar drop under it as one block and wrap inside it, for every window', async () => {
+  const blocks = usageBlocks(view([meter({ window: 'fiveHour', pct: 16, pace: null, projection: null, tone: 'green' }), meter()]), now, 'UTC')
+  const browser = installFakeBrowser((async () => ({ ok: false })) as unknown as typeof fetch)
+  try {
+    for (const block of blocks) {
+      const element = blockElement(block) as unknown as FakeElement
+      const bars = element.querySelectorAll('.usage-bar')
+      assert.equal(bars.length, block.bars.length)
+      for (const [index, bar] of bars.entries()) {
+        assert.deepEqual(bar.children.map((child: FakeElement) => child.className), ['usage-window mono', 'usage-figure'])
+        assert.deepEqual(bar.children[1]!.children.map((child: FakeElement) => child.className), ['usage-track', 'usage-text mono'])
+        assert.equal(bar.children[1]!.children[1]!.textContent, block.bars[index]!.text)
+      }
+    }
+  } finally {
+    browser.restore()
+  }
+  const figure = await declarations('.usage-figure')
+  assert.deepEqual([figure.get('display'), figure.get('flex-wrap'), figure.get('min-width')], ['flex', 'wrap', '0'])
+  const text = await declarations('.usage-text')
+  assert.deepEqual([text.has('white-space'), text.get('min-width'), text.get('max-width'), text.get('overflow-wrap')], [false, '0', '100%', 'anywhere'])
+  assert.equal((await declarations('.usage-note')).get('overflow-wrap'), 'anywhere')
+})
+
+test('the text is one size across the strip, and a phone is told not to enlarge any of it', async () => {
+  const strip = await declarations('.usage-strip')
+  assert.equal(strip.get('font-size'), '12px')
+  assert.equal(strip.get('-webkit-text-size-adjust'), '100%')
+  assert.equal(strip.get('text-size-adjust'), '100%')
+  for (const selector of ['.usage-block', '.usage-provider', '.usage-bars', '.usage-bar', '.usage-figure', '.usage-text', '.usage-note']) {
+    const rule = await declarations(selector)
+    assert.deepEqual([rule.has('font'), rule.has('font-size')], [false, false], selector)
   }
 })
