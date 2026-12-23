@@ -247,6 +247,8 @@ export type WorkItemView = {
   action: CardAction
   // the ticket's status as the latest intake snapshot has it (the tickets table), or null when it has no ticket or none was sent
   ticketStatus: string | null
+  // the ticket key's address in Jira by the config's ticket settings, null with no ticket or no address; absent where the service is given none to build it with
+  ticketUrl?: string | null
   prs: WorkPr[]
   links: LinkView[]
   updatedAt: string | null
@@ -312,6 +314,8 @@ export type WorkDeps = {
   runById?: (id: number) => { status: RunStatus } | null
   // the item's newest build, or null
   build?: (dispatchId: number) => BuildFact | null
+  // a ticket key's address in Jira by the config in effect, or null
+  ticketLink?: (key: string) => string | null
   // called once the PRs have followed a read of Dispatch, and after a work item is made: the Inbox attaches register lines by ticket key here (src/triage.ts)
   afterSync?: () => void
 }
@@ -566,6 +570,8 @@ export const createWork = (deps: WorkDeps): Work => {
     return row === undefined || row.status === null ? null : String(row.status)
   }
 
+  const ticketUrlOf = (key: string | null): string | null => key === null ? null : deps.ticketLink?.(key) ?? null
+
   const linkView = (link: LinkRow): LinkView => ({ id: link.id, kind: link.kind, ref: link.ref, origin: link.origin, actor: link.actor, createdAt: link.createdAt, removedAt: link.removedAt })
 
   const viewOf = (item: ItemRow, all: readonly LinkRow[], facts: ReturnType<typeof prFacts>): WorkItemDetail => {
@@ -652,6 +658,7 @@ export const createWork = (deps: WorkDeps): Work => {
       reason: explained.reason,
       action: explained.action,
       ticketStatus: ticketStatusOf(item.ticketKey),
+      ticketUrl: ticketUrlOf(item.ticketKey),
       prs,
       links: active.map(linkView),
       updatedAt: item.updatedAt,
@@ -784,6 +791,7 @@ export const createWork = (deps: WorkDeps): Work => {
       reason: explained.reason,
       action: explained.action,
       ticketStatus: ticketStatusOf(ticketKeyOf(task)),
+      ticketUrl: ticketUrlOf(ticketKeyOf(task)),
       prs: [],
       links: [],
       updatedAt: task.updatedAt,

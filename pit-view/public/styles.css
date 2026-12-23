@@ -5876,6 +5876,25 @@ tr:focus-within .work-add,
   gap: 6px;
 }
 
+/* a click on the card opens its plan drawer (section 13, The Board) */
+.board-card {
+  cursor: pointer;
+}
+
+.board-plan {
+  margin-left: auto;
+}
+
+.plan-source,
+.plan-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.plan-line .drawer-facts dd {
+  white-space: pre-line;
+}
+
 .board-actions {
   display: flex;
   gap: 6px;

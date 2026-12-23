@@ -29,6 +29,12 @@ const prStateTones: Readonly<Record<PrState, Tone>> = { open: 'blue', draft: 'gr
 
 const chip = (label: string, tone: Tone, attrs: Record<string, string> = {}): HTMLSpanElement => h('span', { ...attrs, class: `chip chip-small tone-${tone}` }, label)
 
+// a ticket key as a link to it in Jira, in a new tab, or null when it has no address or one the page's URL check refuses
+export const ticketAnchor = (key: string, url: string | null | undefined, focusKey: string, cls: string | null = null, label: string = key): HTMLElement | null => {
+  const href = safeHref(url)
+  return href === null ? null : h('a', { ...newTab, class: cls, href, 'data-focus-key': focusKey, title: `Open ${key.toUpperCase()} in Jira` }, label)
+}
+
 export const stageChip = (stage: Stage, label: string): HTMLSpanElement => chip(label, stageTones[stage], { 'data-stage': stage })
 export const prStateChip = (state: PrState): HTMLSpanElement => chip(prStateLabels[state], prStateTones[state], { 'data-state': state })
 
@@ -51,7 +57,7 @@ export const itemsTable = (items: readonly WorkItemView[], total: number): HTMLE
     h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Item'), h('th', { scope: 'col' }, 'Ticket'), h('th', { scope: 'col' }, 'Stage'), h('th', { scope: 'col' }, 'PRs'))),
     h('tbody', {}, items.map((item) => h('tr', { 'data-work': item.id },
       h('td', {}, h('a', { class: 'work-title-link', href: `/work/${item.id}` }, h('span', { class: 'mono muted' }, `#${item.id}`), ' ', item.title)),
-      h('td', { class: 'mono' }, item.ticketKey ?? ''),
+      h('td', { class: 'mono' }, item.ticketKey === null ? '' : ticketAnchor(item.ticketKey, item.ticketUrl, `ticket:${item.id}`) ?? item.ticketKey),
       h('td', {}, stageChip(item.stage, item.stageLabel)),
       h('td', {}, item.prs.length === 0 ? h('span', { class: 'muted' }, 'none') : prChips(item.prs))))))))
 }
@@ -223,7 +229,7 @@ export const workItemPage = ({ item, task, repo, nowMs, attachError, busyItems, 
     h('div', { class: 'work-item-head' },
       h('h2', { class: 'work-page-title' }, item.title),
       stageChip(item.stage, item.stageLabel),
-      item.ticketKey === null ? null : chip(item.ticketKey, 'blue', { class: 'mono' }),
+      item.ticketKey === null ? null : ticketAnchor(item.ticketKey, item.ticketUrl, `ticket:${item.id}`, 'chip chip-small chip-link tone-blue mono') ?? chip(item.ticketKey, 'blue', { class: 'mono' }),
       href === null ? h('span', { class: 'muted' }, `Dispatch #${item.id}`) : h('a', { ...newTab, href }, `Dispatch #${item.id}`)),
     item.blockers.length === 0 ? null : h('p', { class: 'work-problem' }, `Blocked: ${item.blockers.map((blocker) => blocker.reason ?? blocker.title ?? blocker.code).join('; ')}`),
     h('div', { class: 'work-columns' },

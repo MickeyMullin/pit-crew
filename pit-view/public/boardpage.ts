@@ -1,5 +1,5 @@
 // public/boardpage.ts
-// the Board (board.html, served at /board, and at / when the homePage setting is board; section 13 of DESIGN.md, The Board). GET /api/work is read at load, after every change made here, and every 30 seconds while the page is in view and nothing on it is being typed in. A card's Merge or Reply opens the PR page's own drawer, fed by GET /api/view, read at load and every 10 seconds while the drawer is open; Verify closes the Dispatch task with a note; the header's Work queue button is the PR page's, over GET /api/queue, read with the list; the unlinked PRs take Create work item and Attach as on the Work tab
+// the Board (board.html, served at /board, and at / when the homePage setting is board; section 13 of DESIGN.md, The Board). GET /api/work is read at load, after every change made here, and every 30 seconds while the page is in view and nothing on it is being typed in. A card, or its Plan lines button, opens the plan drawer (public/plandrawer.ts), read again with the list while open. A card's Merge or Reply opens the PR page's own drawer, fed by GET /api/view, read at load and every 10 seconds while the drawer is open; Verify closes the Dispatch task with a note; the header's Work queue button is the PR page's, over GET /api/queue, read with the list; the unlinked PRs take Create work item and Attach as on the Work tab
 import type { View } from '../src/poller.ts'
 import type { QueueView } from '../src/queue.ts'
 import type { WorkList } from '../src/work.ts'
@@ -7,12 +7,16 @@ import { boardPage } from './boardview.ts'
 import type { BoardState } from './boardview.ts'
 import { byId, h } from './dom.ts'
 import { createDrawer } from './drawer.ts'
+import { plainCardOf } from './drawerview.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
 import { drawWorkCount } from './nav.ts'
+import { createPlanDrawer } from './plandrawer.ts'
 import { createQueueLogPanel } from './queuelog.ts'
 import { createQueueMenu } from './queuemenu.ts'
 import { createReportPanel } from './reportpanel.ts'
+import { selectsTextIn } from './rowclick.ts'
 import { getJson, readToken } from './runapi.ts'
+import { focusedKey, refocus } from './sessionline.ts'
 import { findClosedRow, findOpenRow } from './state.ts'
 import { mountSidebar } from './sidebar.ts'
 import { mountSlideOuts, slideOutsOf } from './slideout.ts'
@@ -48,7 +52,10 @@ const draw = (): void => {
     main.replaceChildren(h('p', { class: 'load-state', role: 'status' }, listError === '' ? 'Loading the work items…' : `The work items could not be read: ${listError}`))
     return
   }
+  // a redraw gives focus back to the control that had it, by its focus key
+  const focused = focusedKey(main, document.activeElement)
   main.replaceChildren(...boardPage(list, state, Date.now()))
+  refocus(main, focused)
 }
 
 // the work queue (section 20 of DESIGN.md), read with the list; one that could not be read stays as it was. Only the newest read is kept, so a slow one never puts an older switch back
@@ -66,6 +73,7 @@ const loadQueue = async (): Promise<void> => {
 
 const reload = async (): Promise<void> => {
   void loadQueue()
+  void planDrawer.refresh()
   const answer = await readWorkList()
   if (answer.ok) {
     list = answer.value
@@ -76,6 +84,14 @@ const reload = async (): Promise<void> => {
     listError = failText(answer)
   }
   draw()
+}
+
+const planDrawer = createPlanDrawer({ root: byId('plan-drawer') })
+// a card's plan drawer: another card switches it, and the card it shows closes it
+const togglePlan = (id: number): void => {
+  if (!slideOutsOf(document).makeWay('plan-drawer')) return
+  if (planDrawer.id() === id) return planDrawer.close()
+  planDrawer.open(id)
 }
 
 // the PR page's drawer, for a card's Merge or Reply
@@ -199,6 +215,8 @@ main.addEventListener('click', (event) => {
     void loadView()
     return
   }
+  const plans = target.closest<HTMLElement>('[data-open-plan]')
+  if (plans !== null) return togglePlan(Number(plans.dataset.openPlan))
   const starts = target.closest<HTMLElement>('[data-build-start]')
   if (starts !== null) return void sendStart(Number(starts.dataset.buildStart), starts.dataset.runner === 'codex' ? 'codex' : 'claude')
   const verify = target.closest<HTMLElement>('[data-board-verify]')
@@ -216,7 +234,12 @@ main.addEventListener('click', (event) => {
     state.verify = null
     draw()
     main.querySelector<HTMLElement>(`[data-board-verify="${id}"]`)?.focus()
+    return
   }
+  // the card itself, off its links, buttons, and Verify form; a drag that selected text in it opens nothing
+  if (event.defaultPrevented || (event.button ?? 0) !== 0) return
+  const card = plainCardOf<HTMLElement>(target)
+  if (card !== null && !selectsTextIn(card)) togglePlan(Number(card.dataset.work))
 })
 
 main.addEventListener('input', (event) => {

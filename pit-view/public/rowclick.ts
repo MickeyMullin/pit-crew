@@ -11,7 +11,7 @@ export type RowClickOptions = {
   seedRuns: () => void
 }
 
-const selectsTextIn = (row: Node): boolean => {
+export const selectsTextIn = (row: Node): boolean => {
   const selection = document.getSelection()
   return selection !== null && !selection.isCollapsed && selection.containsNode(row, true)
 }

@@ -136,3 +136,26 @@ test('the Settings page\'s Home page choice: PRs by default and left out of the 
   assert.throws(() => validateConfig({ ...base, homePage: 'work' }), /config\.homePage must be one of prs, board/)
   assert.equal(paneOfField('homePage'), 'dashboard')
 })
+
+test('a card\'s ticket key is a link to it in Jira in a new tab, and plain text with no address or one the page refuses; every card has a Plan lines button, its own by focus key', () => {
+  const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
+  try {
+    const card = (ticketUrl: string | null) => {
+      const root = browser.document.createElement('main')
+      root.append(...boardPage({ ...list, items: [{ ...items[0]!, ticketUrl }] }, { verify: null, doneOpen: false }) as unknown as FakeElement[])
+      return root.querySelector('article[data-work="1401"]')!
+    }
+    const linked = card('https://example.atlassian.net/browse/ORB-401')
+    const chip = linked.querySelector('a[data-ticket="ORB-401"]')!
+    assert.deepEqual([chip.getAttribute('href'), chip.getAttribute('target'), chip.getAttribute('rel'), chip.textContent, chip.getAttribute('data-focus-key')], ['https://example.atlassian.net/browse/ORB-401', '_blank', 'noopener', 'ORB-401 · In Progress', 'board-ticket:1401'])
+    for (const url of [null, 'javascript:alert(1)']) {
+      const plain = card(url)
+      assert.equal(plain.querySelector('a[data-ticket]'), null)
+      assert.equal(plain.querySelector('[data-ticket]')!.textContent, 'ORB-401 · In Progress')
+    }
+    const button = linked.querySelector('button[data-open-plan="1401"]')!
+    assert.deepEqual([button.textContent, button.getAttribute('data-focus-key')], ['Plan lines', 'board-plan:1401'])
+  } finally {
+    browser.restore()
+  }
+})
