@@ -1,7 +1,7 @@
 // test/reports-decide.test.ts
 // what decides from the reports table (sections 5 and 10 of DESIGN.md): self-review detection and the duplicate-run guard read the stored reports, a report written since the last refresh cycle is imported before either reads, and the viewer's comment on GitHub at the head counts for the guard. Driven through the real server, its store, and its scheduler, with a fake gh that never reaches GitHub. Every PR, login, and SHA is the invented scenario's
 import assert from 'node:assert/strict'
-import { chmod, mkdir, readdir, readFile, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { MineRow, OtherRow } from '../src/derive.ts'
@@ -262,9 +262,48 @@ test('a self-review Pit View ran is on its row as soon as its report is stored, 
       assert.deepEqual([stored?.kind, stored?.ingest], ['self', 'result'])
       const row = sent.rows.find((entry) => entry.number === 103) as MineRow | undefined
       assert.deepEqual([row?.selfReview.state, row?.selfReview.id, row?.selfReview.file], ['current', stored?.id, null])
+      // the id opens the stored text, whatever is in the reports folder now
+      await put(world, 'PR-103.md', 'written over')
+      const opened = await fetch(`${world.server.url}/api/stored-reports/${row?.selfReview.id}`)
+      assert.equal((await opened.json() as { raw: string }).raw, stored?.body)
     } finally {
       page.close()
     }
+  } finally {
+    await world.cleanup()
+  }
+})
+
+test('GET /api/stored-reports/<id> serves the self-review the row names after its file is written over or deleted, and nothing of another repository', async () => {
+  const world = await setup({ auto: { others: false, own: true } })
+  try {
+    await listed(world)
+    const draft = pr(world, 103)
+    const text = `${reportText(draft.headRefName, draft.headRefOid)}\n<script>alert(1)</script>\n`
+    await put(world, 'PR-103.md', text)
+    await listed(world)
+    const row = world.server.poller.openRows().find((entry) => entry.number === 103) as MineRow | undefined
+    const id = row?.selfReview.id
+    assert.ok(id != null)
+    const read = async (what: string | number) => {
+      const answer = await fetch(`${world.server.url}/api/stored-reports/${what}`)
+      return { status: answer.status, body: await answer.json() as Record<string, unknown> }
+    }
+    const before = await read(id)
+    assert.equal(before.status, 200)
+    assert.deepEqual(Object.keys(before.body).sort(), ['html', 'modifiedAt', 'name', 'raw'])
+    assert.deepEqual([before.body.name, before.body.raw, before.body.modifiedAt], ['PR-103.md', text, row?.selfReview.at])
+    assert.match(String(before.body.html), /<h2>Summary<\/h2>/)
+    assert.ok(!String(before.body.html).includes('<script'))
+    await put(world, 'PR-103.md', 'written over')
+    assert.deepEqual(await read(id), before)
+    await rm(join(world.home, 'agents', 'output', 'PR-103.md'))
+    assert.deepEqual(await read(id), before)
+    assert.equal((await fetch(`${world.server.url}/api/reports/PR-103.md`)).status, 404)
+    assert.deepEqual(await read(id + 999), { status: 404, body: { error: `no stored report ${id + 999}` } })
+    for (const bad of ['0', 'abc', '-1', '1.5', 'PR-103.md']) assert.equal((await read(bad)).status, 400, bad)
+    world.server.cache.db.prepare('UPDATE reports SET repo = ? WHERE id = ?').run('octo-example/elsewhere', id)
+    assert.equal((await read(id)).status, 404)
   } finally {
     await world.cleanup()
   }

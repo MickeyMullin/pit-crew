@@ -1,10 +1,11 @@
 // public/copyreport.ts
 // the Copy report button: a two-square icon that puts one report's raw Markdown on the clipboard; it lives in the report panel only. The Copy prompt button beside a relevancy check's prompt in the drawer is the same icon, and copies the text it is given exactly as shown.
-// It reads the report from the route Open uses (GET /api/reports/<name>, read-only, the same read the post path makes) and copies its `raw` field untouched, through the drawer's one clipboard helper (copyText). An unreadable or refused report copies nothing and says why. A fresh read whose text differs from the text the panel loaded copies nothing and says the report changed
+// It reads the report from the route Open used (GET /api/reports/<name>, or GET /api/stored-reports/<id> for a stored report; both read-only) and copies its `raw` field untouched, through the drawer's one clipboard helper (copyText). An unreadable or refused report copies nothing and says why. A fresh read whose text differs from the text the panel loaded copies nothing and says the report changed
 import { copyText } from './agentcell.ts'
 import { h, svg } from './dom.ts'
 import { getJson } from './runapi.ts'
-import { reportError } from './reportview.ts'
+import { reportError, reportUrl } from './reportview.ts'
+import type { ReportSource } from './reportview.ts'
 
 const squares = (): SVGSVGElement => svg([
   ['rect', { x: '3', y: '3', width: '13', height: '13', rx: '2' }],
@@ -15,7 +16,7 @@ const check = (): SVGSVGElement => svg([['path', { d: 'M5 12.5l4.5 4.5L19 7.5' }
 
 // the button's name, its tooltip, and what it says is fixed; `key` is the focus key the drawer's redraws restore focus by
 // `loaded` is the text the panel showed, or null when there is none to compare with
-export const copyReportButton = (name: string, key: string, say: (text: string) => void, loaded: () => string | null): HTMLButtonElement => {
+export const copyReportButton = (name: string, source: ReportSource, key: string, say: (text: string) => void, loaded: () => string | null): HTMLButtonElement => {
   const button = h('button', { type: 'button', class: 'button button-small copy-report', 'aria-label': 'Copy report', title: 'Copy report', 'data-focus-key': key }, squares())
   let busy = false
   // one revert timer per button: a later success restarts it
@@ -25,9 +26,9 @@ export const copyReportButton = (name: string, key: string, say: (text: string) 
     busy = true
     void (async () => {
       try {
-        const answer = await getJson<{ raw: string }>(`/api/reports/${encodeURIComponent(name)}`)
+        const answer = await getJson<{ raw: string }>(reportUrl(source))
         if (!answer.ok || answer.value === null || typeof answer.value.raw !== 'string') {
-          say(`Could not copy: ${reportError(name, answer.status, answer.ok ? null : answer.error)}`)
+          say(`Could not copy: ${reportError(name, answer.status, answer.ok ? null : answer.error, source.kind === 'stored')}`)
           return
         }
         const seen = loaded()

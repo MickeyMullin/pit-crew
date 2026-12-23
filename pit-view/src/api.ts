@@ -80,6 +80,7 @@ export const routeTable = [
   { id: 'prLast', method: 'GET', path: '/api/prs/{number}/last', match: 'parameters', description: 'What the cache last held of a PR, for the read-only drawer of a closed PR.', ...read },
   { id: 'closed', method: 'GET', path: '/api/closed', match: 'exact', description: "The Closed section's own dates (query from and to); it may search GitHub, and stores nothing.", ...read },
   { id: 'report', method: 'GET', path: '/api/reports/{name}', match: 'parameters', description: 'One report, as rendered HTML and as Markdown.', ...read },
+  { id: 'storedReport', method: 'GET', path: '/api/stored-reports/{id}', match: 'parameters', description: "One stored report by its id (a row's selfReview.id), as rendered HTML and as Markdown like a report's file, whatever became of the file.", ...read },
   { id: 'handoff', method: 'GET', path: '/api/handoffs/{id}', match: 'parameters', description: 'One handoff, as rendered HTML and as Markdown like a report, with the head it was written at and, when that is older than the PR\'s head now, a note that says so.', ...read },
   { id: 'runStop', method: 'POST', path: '/api/runs/{id}/stop', match: 'parameters', description: 'Stop a running run, or take a queued one out of the queue.', ...localWrite, page: 'token' },
   { id: 'runReread', method: 'POST', path: '/api/runs/{id}/reread', match: 'parameters', description: "Read a failed or waiting run's result again.", ...localWrite, page: 'token' },

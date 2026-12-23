@@ -150,7 +150,7 @@ test('on the result card Open report stands alone, as before: no row of actions 
 })
 
 // the report panel: the one place the button lives; it reads the report through the route Open uses
-const withPanel = async (answer: () => Response, check: (page: { buttons: () => FakeElement[], open: () => Promise<void>, said: string[], clipboard: Clipboard, sent: Sent[], timers: Timer[] }) => Promise<void>): Promise<void> => {
+const withPanel = async (answer: () => Response, check: (page: { buttons: () => FakeElement[], open: (storedId?: number) => Promise<void>, text: () => string, said: string[], clipboard: Clipboard, sent: Sent[], timers: Timer[] }) => Promise<void>): Promise<void> => {
   const said: string[] = []
   const clipboard: Clipboard = { written: [], refuse: false }
   const sent: Sent[] = []
@@ -174,7 +174,8 @@ const withPanel = async (answer: () => Response, check: (page: { buttons: () => 
     const buttons = (): FakeElement[] => root.querySelectorAll('button').filter((button) => button.getAttribute('aria-label') === 'Copy report')
     await check({
       buttons,
-      open: async () => { panel.open('PR-101.md', null); await settle(); await settle() },
+      open: async (storedId) => { panel.open('PR-101.md', null, storedId); await settle(); await settle() },
+      text: () => root.textContent,
       said, clipboard, sent, timers: recorded.timers,
     })
   } finally {
@@ -216,6 +217,35 @@ test('the report panel carries a Copy report icon button once the report has loa
     assert.equal(button.getAttribute('data-copied'), 'true')
     assert.equal(button.querySelectorAll('path').length >= 1 && button.querySelectorAll('rect').length === 0, true, 'a check mark replaces the squares')
     assert.equal(button.getAttribute('aria-label'), 'Copy report')
+  })
+})
+
+test('a stored report is opened and copied by its id, never through the file of its name, and says it is not stored when it is gone', async () => {
+  let answer = served
+  await withPanel(() => answer(), async (page) => {
+    await page.open(42)
+    assert.deepEqual(page.sent, [{ url: '/api/stored-reports/42', method: 'GET' }])
+    press(page.buttons()[0] as FakeElement)
+    await settle()
+    await settle()
+    assert.deepEqual(page.sent, [{ url: '/api/stored-reports/42', method: 'GET' }, { url: '/api/stored-reports/42', method: 'GET' }])
+    assert.deepEqual(page.clipboard.written, [raw])
+    answer = () => json(404, { error: 'no stored report 42' })
+    page.said.length = 0
+    press(page.buttons()[0] as FakeElement)
+    await settle()
+    await settle()
+    assert.deepEqual(page.said, ['Could not copy: PR-101.md is no longer stored in Pit View.'])
+    await page.open(42)
+    assert.match(page.text(), /PR-101\.md is no longer stored in Pit View\./)
+    // the file of the same name is another report, read through its own route
+    answer = served
+    page.sent.length = 0
+    await page.open()
+    press(page.buttons()[0] as FakeElement)
+    await settle()
+    await settle()
+    assert.deepEqual(page.sent.map((entry) => entry.url), ['/api/reports/PR-101.md', '/api/reports/PR-101.md'])
   })
 })
 

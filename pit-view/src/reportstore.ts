@@ -112,6 +112,8 @@ export type ReportStore = {
   list: (repo: string, number?: number) => StoredReport[]
   // a repository's stored reviews and self-reviews by PR, the last written first
   reviews: (repo: string) => Map<number, StoredReview[]>
+  // one stored report by its id, or null when there is none or it is another repository's
+  byId: (repo: string, id: number) => StoredReport | null
   // the text of a stored final report with this hash, or null
   bodyOf: (repo: string, number: number, hash: string) => string | null
   // a PR's newest final report of one of the kinds that no newer one superseded, by when it was last written and then its id; null when it has none
@@ -617,6 +619,11 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     return found
   }
 
+  const byId = (repo: string, id: number): StoredReport | null => {
+    const row = get('SELECT * FROM reports WHERE id = $id AND repo = $repo', { id, repo })
+    return row === undefined ? null : toReport(row)
+  }
+
   const bodyOf = (repo: string, number: number, hash: string): string | null => {
     const row = get("SELECT body FROM reports WHERE repo = $repo AND pr_number = $number AND role = 'consolidator' AND body_hash = $hash ORDER BY id DESC LIMIT 1", { repo, number, hash })
     const body = row === undefined ? null : text(row, 'body')
@@ -651,6 +658,7 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     recordRowPost,
     list,
     reviews,
+    byId,
     bodyOf,
     latest,
     consolidation,

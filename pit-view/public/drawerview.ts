@@ -1536,8 +1536,8 @@ export type NextAction =
   | { kind: 'copyResume', text: string, command: string, name: string }
   | { kind: 'reread', text: string }
   | { kind: 'post', text: string }
-  // opens the report panel on the latest run's report, as the Reports on disk list's Open does
-  | { kind: 'report', text: string, name: string, openName: string }
+  // opens the report panel: on a stored report when storedId is set (name then only titles it), else on the latest run's report in the reports folder, as the Reports on disk list's Open does
+  | { kind: 'report', text: string, name: string, openName: string, storedId: number | null }
 
 // rule names the table row that chose the actions (M1 to M16 for Mine; O0a to O0d, a live run's controls and a blocked post, then O1 to O5 for Others'), or null when no row's state holds; actions is empty for a row that offers nothing, and the section is then hidden
 // question is set for a run waiting on an answer: the question it asked, which the section shows above its buttons
@@ -1561,9 +1561,9 @@ const pair = (first: NextAction | null, second: NextAction | null = null): NextA
 const copyResume = (cell: AgentCell, number: number): NextAction | null =>
   cell.resume === null ? null : { kind: 'copyResume', text: 'Copy resume command', command: cell.resume, name: `Copy resume command for #${number}` }
 
-const reportOf = (path: string | null): NextAction | null => {
+const reportOf = (path: string | null, storedId: number | null = null): NextAction | null => {
   const name = reportName(path)
-  return name === null ? null : { kind: 'report', text: 'Open report', name, openName: `Open report ${name}` }
+  return name === null ? null : { kind: 'report', text: 'Open report', name, openName: `Open report ${name}`, storedId }
 }
 
 // the rows both tables start with, first match wins: a live run's own controls, then a blocked post, named with the table's prefix (M1 to M4 for Mine, O0a to O0d for Others'); null when none holds
@@ -1612,8 +1612,9 @@ const mineNext = (row: MineRow, open: boolean): NextChoice => {
     const clean = cell?.text?.startsWith('Clean · mark ready?') === true
     if (clean) return { rule: 'M10', actions: pair(action('markReady'), cell?.state === 'idle' ? leadReview(cell) : null) }
     if (draftFindings) {
-      // a self-review stored from a run names no file of its own (file is null): the run wrote it to the PR's own report
-      const report = cell?.result?.kind === 'review' ? reportOf(cell.result.report) : row.selfReview.state === 'current' ? reportOf(row.selfReview.file ?? `PR-${row.number}.md`) : null
+      // the current self-review is opened from the table by its id, so a file deleted or written over since cannot change what opens; a self-review stored from a run names no file, and is titled with the PR's own report name. Only a run whose report is not stored opens its file
+      const own = row.selfReview
+      const report = own.state === 'current' && own.id !== null ? reportOf(own.file ?? `PR-${row.number}.md`, own.id) : cell?.result?.kind === 'review' ? reportOf(cell.result.report) : null
       return { rule: 'M11', actions: hasSelfReviewFindings ? pair(startNow(cell, 'fix'), report) : [] }
     }
   } else {

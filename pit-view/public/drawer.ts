@@ -1066,7 +1066,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const label = action.kind === 'report' ? { 'aria-label': action.openName, title: action.openName } : {}
     const button = h('button', { type: 'button', class: className, 'data-focus-key': key, ...label }, action.text)
     button.addEventListener('click', () => {
-      if (action.kind === 'report') return options.reports.open(action.name, key)
+      if (action.kind === 'report') return options.reports.open(action.name, key, action.storedId)
       // a request on its way keeps the confirmation it was sent from
       if (busy) return
       if (action.kind === 'start') askStart(action.start, undefined, key)

@@ -55,7 +55,7 @@ const mine = (patch: Record<string, unknown> = {}): OpenRow => ({
   author: { login: viewer, alias: 'You' }, headRef: 'fix/retry', baseRef: 'main', primaryBase: true, headOid: head.slice(0, 7), headSha: head,
   group: 'awaitingReview', stage: 'awaitingReview', merge: { state: 'needsReview', label: 'Needs review' }, issues: [],
   reviewers: [{ login: 'sam-tran', alias: 'Sam', state: 'requested' }],
-  selfReview: { state: 'current', reviewedOid: head.slice(0, 7), headOid: head.slice(0, 7), tandem: false, file: 'PR-101.md', at: '2026-10-28T12:00:00Z' },
+  selfReview: { state: 'current', reviewedOid: head.slice(0, 7), headOid: head.slice(0, 7), tandem: false, id: 5, file: 'PR-101.md', at: '2026-10-28T12:00:00Z' },
   changesRequested: null, p3: null, stack: null, basedOn: null, agent: cell(), ...patch,
 } as unknown as OpenRow)
 
@@ -129,7 +129,7 @@ test('Mine row 8: ready to merge into the primary branch offers Squash and merge
 })
 
 test('Mine row 9: a draft with no self-review yet offers the self-review in tandem', () => {
-  assert.deepEqual(pick(draft({ selfReview: { state: 'none', reviewedOid: null, headOid: head.slice(0, 7), tandem: false, file: null, at: null } })), { rule: 'M9', buttons: [['start', 'Self-review in tandem']] })
+  assert.deepEqual(pick(draft({ selfReview: { state: 'none', reviewedOid: null, headOid: head.slice(0, 7), tandem: false, id: null, file: null, at: null } })), { rule: 'M9', buttons: [['start', 'Self-review in tandem']] })
 })
 
 test('Mine row 10: a draft whose self-review came back clean offers Mark ready, and Self-review again once the head has moved', () => {
@@ -145,9 +145,15 @@ test('Mine row 11: a draft whose self-review of its head has findings offers the
   // even after a later non-review run becomes latest, M11 still offers Open report from the current self-review report on disk
   const afterRelevancy = { ...ran({ command: 'relevancy-pr', args: ['101'], status: 'done' }), state: 'done' as const, text: 'Relevant', result: { kind: 'relevancy', verdict: 'relevant', reason: 'Still needed.' } as unknown as AgentCell['result'] }
   assert.deepEqual(pick(draft({ agent: cell({ ...afterRelevancy, starts: mineStarts([fix]) }) })), { rule: 'M11', buttons: [['start', 'Fix requested changes'], ['report', 'Open report']] })
-  // a self-review stored from a run names no file, and its report is the PR's own
+  // Open report opens the current self-review's stored report by its id, whether it came from a file or, with no file named, from a run, and also while the latest run is the review itself
+  const opened = (row: OpenRow) => nextActions(row, true).actions.flatMap((action) => action.kind === 'report' ? [[action.name, action.storedId]] : [])
+  assert.deepEqual(opened(draft({ agent: cell({ ...afterRelevancy, starts: mineStarts([fix]) }) })), [['PR-101.md', 5]])
+  assert.deepEqual(opened(draft({ agent: cell({ ...findings, starts: mineStarts([fix]) }) })), [['PR-101.md', 5]])
   const fromRun = nextActions(draft({ agent: cell({ ...afterRelevancy, starts: mineStarts([fix]) }), selfReview: { state: 'current', reviewedOid: head.slice(0, 7), headOid: head.slice(0, 7), tandem: false, id: 7, file: null, at: '2026-10-26T12:00:00Z' } }), true)
-  assert.deepEqual(fromRun.actions.flatMap((action) => action.kind === 'report' ? [action.name] : []), ['PR-101.md'])
+  assert.deepEqual(fromRun.actions.flatMap((action) => action.kind === 'report' ? [[action.name, action.storedId]] : []), [['PR-101.md', 7]])
+  // a review whose report is not stored has only its file to open
+  const unstored = { state: 'none', reviewedOid: null, headOid: head.slice(0, 7), tandem: false, id: null, file: null, at: null }
+  assert.deepEqual(opened(draft({ agent: cell({ ...findings, starts: mineStarts([fix]) }), selfReview: unstored })), [['PR-101.md', null]])
   // without the Fix session the server offers for a self-review's findings, nothing is put in its place, even when CI is failing
   assert.deepEqual(pick(draft({ issues: [chip('ciFailing')], agent: cell({ ...findings, starts: mineStarts([fixCiStart()]) }) })), { rule: 'M11', buttons: [] })
   // and when the Fix session is offered but unavailable, M11 still holds and does not substitute Fix CI
@@ -286,8 +292,9 @@ const answer = (status: number, body: unknown): Response => new Response(JSON.st
 
 type Live = { row: OpenRow }
 
-const withDrawer = async (first: OpenRow, check: (root: FakeElement, drawer: ReturnType<typeof createDrawer>, live: Live, active: () => FakeElement | null, sent: string[]) => Promise<void>): Promise<void> => {
+const withDrawer = async (first: OpenRow, check: (root: FakeElement, drawer: ReturnType<typeof createDrawer>, live: Live, active: () => FakeElement | null, sent: string[], opened: unknown[][]) => Promise<void>): Promise<void> => {
   const sent: string[] = []
+  const opened: unknown[][] = []
   const fake = installFakeBrowser((async (url: string, init?: RequestInit) => {
     if (init?.method === 'POST') sent.push(String(url))
     return answer(200, [])
@@ -304,13 +311,13 @@ const withDrawer = async (first: OpenRow, check: (root: FakeElement, drawer: Ret
       repo: () => repo,
       viewer: () => viewer,
       say: () => undefined,
-      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      reports: { open: (...asked) => { opened.push(asked) }, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
       sweepLink: () => null,
       openSweep: () => undefined,
     })
     drawer.open(101, { key: 'agent:101', number: 101 })
     await settle()
-    await check(root, drawer, live, () => fake.document.activeElement, sent)
+    await check(root, drawer, live, () => fake.document.activeElement, sent, opened)
   } finally {
     fake.restore()
   }
@@ -329,6 +336,14 @@ test('the Next Action section is the drawer body\'s first section, headed "Next 
     assert.equal(order[2], 'Actions')
     const buttons = nextButtons(root)
     assert.deepEqual(buttons.map((button) => button.textContent), ['Squash and merge'])
+  })
+})
+
+test('Open report in Next Action hands the report panel the self-review\'s stored id', async () => {
+  const agent = cell({ ...ran({ status: 'done' }), state: 'done', text: 'Changes requested', result: review(3), starts: mineStarts([fixStart({ remote: false, selfReview: { sha: head.slice(0, 7), findings: 3 }, relevancy: null })]) })
+  await withDrawer(draft({ agent }), async (root, _drawer, _live, _active, _sent, opened) => {
+    press(root.querySelector('[data-focus-key="next:report:PR-101.md"]')!)
+    assert.deepEqual(opened, [['PR-101.md', 'next:report:PR-101.md', 5]])
   })
 })
 
@@ -455,7 +470,7 @@ test('the drawer draws the Next Action part first and sends each button to its o
   const source = await readFile(join(import.meta.dirname, '..', 'public', 'drawer.ts'), 'utf8')
   assert.match(source, /const next = nextPart\(model, number\)\n {4}if \(next !== null\) items\.push\(next\)\n {4}if \(model\.gone !== null\) items\.push\(goneNote\(model\.gone\)\)/)
   assert.match(source, /sig: JSON\.stringify\(model\.next\)/)
-  for (const call of ['askStart(action.start, undefined, key)', 'void askAction(action.action, key)', 'askStop(action.andOpen, key)', 'askReread(key)', 'else askPost(key)', 'return options.reports.open(action.name, key)', 'if (busy) return\n      if (action.kind === \'start\')']) {
+  for (const call of ['askStart(action.start, undefined, key)', 'void askAction(action.action, key)', 'askStop(action.andOpen, key)', 'askReread(key)', 'else askPost(key)', 'return options.reports.open(action.name, key, action.storedId)', 'if (busy) return\n      if (action.kind === \'start\')']) {
     assert.ok(source.includes(call), call)
   }
 })

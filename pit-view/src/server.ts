@@ -1851,6 +1851,16 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     }
   }
 
+  // one stored report of the repository in effect, answered as serveReport answers a file; its text is the table's, so a file deleted or written over since changes nothing
+  const serveStoredReport = (res: ServerResponse, raw: string): void => {
+    if (!/^[1-9]\d{0,14}$/.test(raw)) throw new HttpError(400, 'the stored report id must be a positive integer')
+    const report = reports.byId(effective().repo, Number(raw))
+    if (report === null) throw new HttpError(404, `no stored report ${raw}`)
+    const name = report.fileName ?? `${report.kind === 'fix' ? 'FIX' : 'PR'}-${report.prNumber}.md`
+    const modifiedAt = report.fileMtime !== null && report.fileMtime > report.createdAt ? report.fileMtime : report.createdAt
+    json(res, 200, { name, modifiedAt, html: renderMarkdown(report.body), raw: report.body })
+  }
+
   // the Dependabot sweep (section 8 of DESIGN.md, Sweeps): the repository's sweep, started with the same token, Host, Origin, and content-type rules as a run; the body may name the runner, the repository, and the viewer, the last two as the confirmation showed them, and nothing else
   const startSweep = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const usage = 'send { "runner": "claude" | "codex" | "hermes" | "agy", "model": "a registry id of that runner", "repo": "owner/name", "viewer": "login" } or no body'
@@ -2252,6 +2262,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     prLast: (_req, res, _url, match) => serveLast(res, match[1] ?? ''),
     closed: (_req, res, url) => serveClosed(res, url),
     report: (_req, res, _url, match) => serveReport(res, match[1] ?? ''),
+    storedReport: (_req, res, _url, match) => serveStoredReport(res, match[1] ?? ''),
     runStop: (req, res, _url, match) => stopRun(req, res, match[1] ?? ''),
     runReread: (req, res, _url, match) => rereadRun(req, res, match[1] ?? ''),
     runPost: (req, res, _url, match) => postRun(req, res, match[1] ?? ''),
