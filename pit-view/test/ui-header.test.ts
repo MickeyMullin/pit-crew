@@ -455,7 +455,8 @@ test('the stylesheet plays the animation only while working and never under redu
 test('the version label sits under the page links, apart from the repository link, and is hidden until the page reads a version', async () => {
   await withPanel({}, (doc) => {
     const aside = doc.getElementById('sidebar')!
-    assert.deepEqual(aside.children.map((child) => child.id || child.className), ['sidebar-head', 'sidebar-top', 'site-nav', 'version', 'sidebar-foot'])
+    assert.deepEqual(aside.children.map((child) => child.className), ['sidebar-scroll', 'sidebar-foot'])
+    assert.deepEqual(aside.children[0]?.children.map((child) => child.id || child.className), ['sidebar-head', 'sidebar-top', 'site-nav', 'version'])
     assert.equal(doc.getElementById('version')!.hidden, true)
   })
   await withPanel({ 'pit-view-version': 'v 2026 Dec 15 (2)', 'pit-view-release': '2' }, (doc) => {

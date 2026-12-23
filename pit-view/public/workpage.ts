@@ -86,7 +86,7 @@ const drawListItems = (): void => {
 const draw = (): void => {
   drawWorkCount(document, list)
   if (route.kind === 'unknown') {
-    main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Work'), loadState('No such page: work item pages are /work/<id>.'), h('p', {}, h('a', { href: '/work' }, 'All work items')))
+    main.replaceChildren(loadState('No such page: work item pages are /work/<id>.'), h('p', {}, h('a', { href: '/work' }, 'All work items')))
     return
   }
   if (route.kind === 'list') {

@@ -41,8 +41,7 @@ test('the Inbox shows today\'s ranked lines first, then the rest by batch, newes
   try {
     const root = browser.document.createElement('main')
     render(root, emptyInboxState())
-    assert.match(root.querySelector('h1')!.textContent, /Inbox · 3 waiting/)
-    assert.match(root.querySelector('.inbox-counts')!.textContent, /1 on a work item, 2 dismissed/)
+    assert.match(root.querySelector('.inbox-counts')!.textContent, /^3 waiting, 1 on a work item, 2 dismissed\.$/)
     assert.deepEqual(root.querySelectorAll('article[data-line]').map((card) => card.getAttribute('data-line')), ['4', '3', '2'])
     const ranked = root.querySelector('article[data-line="4"]')!
     assert.ok(ranked.closest('.inbox-today') !== null)

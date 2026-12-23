@@ -66,7 +66,7 @@ export const ticketsAnswer = ({ intake, db, work, jira, prs, links, config }: Pi
     viewerMapped: assignees.viewer.length > 0,
     csvAssignees: csv.assignees.filter((name) => assignees.personOf(name) === null),
     workItems: known ? 'known' : 'unknown',
-    tickets: ticketRows({ tickets, items, prs: prs(), viewer: viewerNames(record, chosen, assignees.viewer), jira: record, missing: csv.missing, linkSystems: links().systems, repo: links().repo, personOf: assignees.personOf }),
+    tickets: ticketRows({ tickets, items, prs: prs(), viewer: assignees.ownNames(viewerNames(record, chosen, assignees.viewer)), jira: record, missing: csv.missing, linkSystems: links().systems, repo: links().repo, personOf: assignees.personOf }),
   }
 }
 

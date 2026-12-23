@@ -197,7 +197,7 @@ test('a work item\'s page shows its Dispatch body, its checklist, its linked PRs
     const root = browser.document.createElement('main')
     root.append(...workItemPage({ item: detailOf(), task: { state: 'ok', task: taskOf() }, repo: 'example/orbit', nowMs: Date.parse('2026-10-26T12:00:00.000Z'), attachError: '', busyItems: new Set() }) as unknown as FakeElement[])
     const panel = (key: string): FakeElement => root.querySelector(`[data-panel="${key}"]`)!
-    assert.equal(root.querySelector('h1')!.textContent, 'Invented crane retries')
+    assert.equal(root.querySelector('h2')!.textContent, 'Invented crane retries')
     assert.equal(root.querySelector('[data-stage]')!.textContent, 'Waiting on review')
     // Goal: the body as text, the checklist with its checked state, and the way to edit it in Dispatch
     assert.equal(panel('goal').querySelector('.work-body')!.textContent, 'Retry the crane call twice.\n\nThen stop and report.')

@@ -70,7 +70,7 @@ test('the Research panel says the schedule, the latest run and what it posted, a
     const root = browser.document.createElement('main')
     root.replaceChildren(...inboxPage(answer, [], emptyInboxState(), researchPanel(viewOf(), { busy: false, error: null }, now)) as unknown as FakeElement[])
     const panel = root.querySelector('[data-research]')!
-    assert.equal(root.children.indexOf(panel), 2)
+    assert.equal(root.children.indexOf(panel), 1)
     assert.match(panel.querySelector('[data-research-schedule]')!.textContent, /^Runs once a day on Mon, Tue, Wed, Thu, Fri, 10:35 AM to 12:35 PM; next /)
     assert.equal(panel.querySelector('[data-research-run]')!.textContent, 'Run 3 (scheduled) ended 10m ago: 3 verdicts posted as batch 4.')
     assert.equal(panel.querySelector('[data-research-start]')!.getAttribute('disabled'), null)

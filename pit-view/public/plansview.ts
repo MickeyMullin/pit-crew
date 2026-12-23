@@ -181,7 +181,7 @@ const viewControl = (view: PlansView): HTMLElement => {
   return h('div', { class: 'segmented', role: 'group', 'aria-label': 'Group the plans' }, button('sources', 'By source document'), button('milestones', 'By milestone'))
 }
 
-// the tab: its heading, the note when there is one, the grouping, and the documents or the milestones
+// the tab: the note when there is one, the grouping, and the documents or the milestones
 export const plansPage = (answer: PlansAnswer, filter: PlansFilter, nowMs: number): HTMLElement[] => {
   const body = filter.view === 'sources'
     ? answer.documents.length === 0
@@ -191,7 +191,6 @@ export const plansPage = (answer: PlansAnswer, filter: PlansFilter, nowMs: numbe
       ? [h('p', { class: 'work-empty muted' }, answer.work === 'off' ? 'Work items are off, so there is no milestone to show.' : 'No work item yet.')]
       : answer.milestones.map(milestoneSection)
   return [
-    h('h1', { class: 'work-page-title' }, 'Plans'),
     answer.note === null ? null : h('p', { class: 'work-note', role: 'status' }, answer.note),
     h('div', { class: 'work-filters' }, viewControl(filter.view)),
     ...body,

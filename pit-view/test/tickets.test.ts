@@ -149,3 +149,9 @@ test('the name chosen from an export counts only while the viewer has no names i
   const mapped = assigneesOf({ ...defaultConfig(), viewer: 'pat-example', people })
   assert.equal(chosenNameOf('Vera Example', mapped), null)
 })
+
+test('a name Settings gives another person is never one of the viewer\'s own, whatever says it is', () => {
+  const people = [{ login: 'pat-example', alias: 'Patty', initials: 'PE', color: '#0F766E', avatar: 'initials', jiraNames: ['Pat Example'] }, { login: 'vera-quill', alias: 'Vera', initials: 'VQ', color: '#0F766E', avatar: 'initials', jiraNames: ['Vera Example'] }]
+  const assignees = assigneesOf({ ...defaultConfig(), viewer: 'vera-quill', people })
+  assert.deepEqual(assignees.ownNames(['viewer', 'pat example', 'vera example', 'sam example']), ['viewer', 'vera example', 'sam example'])
+})

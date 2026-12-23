@@ -39,7 +39,7 @@ const reads = latestReads()
 const draw = (): void => {
   drawWorkCount(document, work)
   if (answer === null) {
-    main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Inbox'), h('p', { class: 'load-state', role: 'status' }, answerError === '' ? 'Loading the inbox…' : `The inbox could not be read: ${answerError}`))
+    main.replaceChildren(h('p', { class: 'load-state', role: 'status' }, answerError === '' ? 'Loading the inbox…' : `The inbox could not be read: ${answerError}`))
     return
   }
   main.replaceChildren(...inboxPage(answer, work?.items ?? [], state, researchPanel(research, researchState, Date.now())))

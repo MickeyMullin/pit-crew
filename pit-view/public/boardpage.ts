@@ -45,7 +45,7 @@ const popover = createWorkPopover(document)
 const draw = (): void => {
   drawWorkCount(document, list)
   if (list === null) {
-    main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Board'), h('p', { class: 'load-state', role: 'status' }, listError === '' ? 'Loading the work items…' : `The work items could not be read: ${listError}`))
+    main.replaceChildren(h('p', { class: 'load-state', role: 'status' }, listError === '' ? 'Loading the work items…' : `The work items could not be read: ${listError}`))
     return
   }
   main.replaceChildren(...boardPage(list, state, Date.now()))

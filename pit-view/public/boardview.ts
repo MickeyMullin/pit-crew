@@ -83,7 +83,6 @@ const laneSection = (lane: typeof boardLanes[number], items: readonly WorkItemVi
 export const boardPage = (list: WorkList, state: BoardState, nowMs: number = Date.now()): HTMLElement[] => {
   const byLane = itemsByLane(list.items)
   const parts: (HTMLElement | null)[] = [
-    h('h1', { class: 'work-page-title' }, 'Board'),
     list.note === null ? null : h('p', { class: 'work-note', role: 'status' }, list.note),
     ...boardLanes.map((lane) => laneSection(lane, byLane.get(lane.key) ?? [], state, nowMs)),
     unlinkedSection(list.unlinked),

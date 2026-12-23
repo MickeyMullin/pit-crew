@@ -38,13 +38,18 @@ export type TicketRow = StoredTicket & {
 export type TicketWorkInput = { id: number, title: string, ticketKey: string | null, stage: Stage, stageLabel: string, links: readonly { kind: string, ref: string }[], prs: readonly TicketPr[] }
 
 // the Jira names in Settings (section 16, Names mapped in Settings): the viewer's own, and the person each assignee is
-export type Assignees = { viewer: string[], personOf: (assignee: string | null) => PersonView | null }
+// ownNames: those of the names that Settings does not give another person
+export type Assignees = { viewer: string[], ownNames: (names: readonly string[]) => string[], personOf: (assignee: string | null) => PersonView | null }
 
 export const assigneesOf = (config: Config): Assignees => {
   const viewer = config.viewer.toLowerCase()
   const people = new Map(config.people.flatMap((person) => (person.jiraNames ?? []).map((name) => [name.trim().toLowerCase(), person.login] as const)))
   return {
     viewer: config.people.filter((person) => person.login.toLowerCase() === viewer).flatMap((person) => person.jiraNames ?? []),
+    ownNames: (names) => names.filter((name) => {
+      const login = people.get(name.trim().toLowerCase())
+      return login === undefined || login.toLowerCase() === viewer
+    }),
     personOf: (assignee) => {
       const login = people.get(assignee?.trim().toLowerCase() ?? '')
       return login === undefined ? null : personView(login, null, config)

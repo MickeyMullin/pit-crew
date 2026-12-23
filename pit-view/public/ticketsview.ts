@@ -109,7 +109,7 @@ const viewerPicker = (answer: TicketsAnswer): HTMLElement | null => {
     viewerName === null ? h('span', { class: 'muted' }, 'Choose your name to see your own tickets.') : null)
 }
 
-// the tab: its heading, where the tickets came from, Import CSV, the viewer's name, the filter, Needs attention, and the rest
+// the tab: where the tickets came from, Import CSV, the viewer's name, the filter, Needs attention, and the rest
 export const ticketsPage = (answer: TicketsAnswer, filter: TicketsFilter, nowMs: number, importState: ImportState = idleImport()): HTMLElement[] => {
   const shown = shownTickets(answer.tickets, filter)
   const attention = shown.filter((ticket) => ticket.flags.length > 0)
@@ -120,7 +120,6 @@ export const ticketsPage = (answer: TicketsAnswer, filter: TicketsFilter, nowMs:
   const picker = viewerPicker(answer)
   const mineCount = answer.tickets.filter((ticket) => ticket.mine).length
   return [
-    h('h1', { class: 'work-page-title' }, 'Tickets'),
     h('p', { class: source.problem ? 'work-note' : 'muted tickets-source', role: 'status', 'data-tickets-source': answer.jira.state }, source.text),
     importBar(importState),
     ...picker === null ? [] : [picker],

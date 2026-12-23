@@ -266,6 +266,8 @@ test('a person may hold the Jira display names they appear under: trimmed, once 
     [['Pat\nExample'], /^ConfigError: people\[0\]\.jiraNames must be plain text/],
   ]
   for (const [jiraNames, message] of refused) assert.throws(() => people({ ...person, jiraNames }), message)
+  // one row for each login, in any case
+  assert.throws(() => people(person, { ...person, login: 'Octo-Friend' }), /^ConfigError: people\[1\]\.login repeats people\[0\]$/)
   // one name stands for one person
   assert.throws(() => people({ ...person, jiraNames: ['Pat Example'] }, { ...person, login: 'octo-other', jiraNames: ['pat example'] }), /^ConfigError: people\[1\]\.jiraNames must not hold pat example, which people\[0\] has$/)
 })

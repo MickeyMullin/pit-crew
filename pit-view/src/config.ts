@@ -657,6 +657,11 @@ const toJiraNames = (value: unknown, where: string): string[] => {
 // a Jira display name stands for one person, so a name two of them hold is refused
 const toPeople = (values: unknown[]): Person[] => {
   const people = values.map(toPerson)
+  const logins = people.map((person) => person.login.toLowerCase())
+  logins.forEach((login, index) => {
+    const first = logins.indexOf(login)
+    if (first !== index) fail(`people[${index}].login repeats people[${first}]`)
+  })
   const holders = new Map<string, number>()
   people.forEach((person, index) => {
     for (const name of person.jiraNames ?? []) {

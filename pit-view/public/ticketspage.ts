@@ -35,7 +35,7 @@ const draw = (): void => {
   // a redraw gives focus back to the control that had it, the filter or a link, by its focus key
   const focused = focusedKey(main, document.activeElement)
   if (answer === null) {
-    main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Tickets'), h('p', { class: 'load-state', role: 'status' }, answerError === '' ? 'Loading the tickets…' : `The tickets could not be read: ${answerError}`), importBar(importState))
+    main.replaceChildren(h('p', { class: 'load-state', role: 'status' }, answerError === '' ? 'Loading the tickets…' : `The tickets could not be read: ${answerError}`), importBar(importState))
     refocus(main, focused)
     return
   }

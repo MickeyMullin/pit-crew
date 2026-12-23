@@ -55,7 +55,6 @@ test('Needs attention stands above the rest with each flag under its ticket; a t
     assert.ok(navTabs.some((tab) => tab.key === 'tickets' && tab.path === 'tickets'))
     const root = browser.document.createElement('main')
     root.append(...ticketsPage(answer, { everyone: false }, now) as unknown as FakeElement[])
-    assert.equal(root.querySelector('h1')!.textContent, 'Tickets')
     assert.equal(root.querySelector('[data-tickets-source]')!.textContent, sourceLine(answer, now).text)
     const groups = root.querySelectorAll('section[data-group]')
     assert.deepEqual(groups.map((group) => group.getAttribute('data-group')), ['tickets-attention', 'tickets-rest'])

@@ -173,7 +173,7 @@ button {
   top: 8px;
 }
 
-/* the left panel (section 6 of DESIGN.md, The left panel): the frame is in each page's markup, so its surface and width are there from the first paint, and public/sidebar.ts fills it. The page links take what is left between the head and the foot and scroll on their own, so the theme and the account are always on screen. As a rail (.sidebar-rail) the names leave the screen but not the accessibility tree */
+/* the left panel (section 6 of DESIGN.md, The left panel): the frame is in each page's markup, so its surface and width are there from the first paint, and public/sidebar.ts fills it. Everything above the foot is one scrolling box, so a short window scrolls the brand and the repository away rather than squeezing the page links, and the theme and the account are always on screen. As a rail (.sidebar-rail) the names leave the screen but not the accessibility tree */
 
 .sidebar {
   position: fixed;
@@ -211,8 +211,19 @@ button {
   display: none;
 }
 
+/* the page links fill what a tall window leaves, and in a short one keep their full height and scroll with the rest. The foot is outside it, since its account menu opens past the panel's edge and would be cut off. Positioned, so the names a rail hides scroll with it */
+.sidebar-scroll {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .sidebar-head {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -250,6 +261,7 @@ button {
 /* the repository's link and, for a named instance, its badge */
 .sidebar-top {
   display: flex;
+  flex: none;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
@@ -276,12 +288,10 @@ button {
 
 .site-nav {
   display: flex;
-  flex: 1;
+  flex: 1 0 auto;
   flex-direction: column;
   gap: 2px;
-  min-height: 0;
   padding: 8px;
-  overflow-y: auto;
   border-top: 1px solid var(--line);
 }
 
@@ -304,7 +314,7 @@ button {
   text-decoration: none;
 }
 
-/* the ring sits inside the link, since the list clips what overflows it */
+/* the ring sits inside the link, clear of its neighbors */
 .site-nav-tab:focus-visible {
   outline-offset: -2px;
 }
@@ -337,7 +347,7 @@ button {
   display: none;
 }
 
-/* the release this server is running, from the top entry of the release log: pinned under the page links, a size under them and in the secondary text color, so it reads as a note rather than a control */
+/* the release this server is running, from the top entry of the release log: under the page links, a size under them and in the secondary text color, so it reads as a note rather than a control */
 .version-label {
   flex: none;
   padding: 4px 18px 8px;
@@ -3596,9 +3606,15 @@ button.agent:hover {
     padding: 10px 16px;
   }
 
-  /* the dashboard's own name gives its line to the search */
+  /* the dashboard's own name gives its line to the search; it is the page's h1, so it stays for a screen reader */
   .bar-title-wide {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .site-header .spacer {
@@ -5424,6 +5440,13 @@ details.disclose > .plain-fieldset {
   padding: 24px 32px 48px;
 }
 
+/* the page's name is in the top bar, so the content starts at the page's own padding */
+.work-page > :first-child,
+.work-page > :first-child > :first-child {
+  margin-top: 0;
+}
+
+/* a work item's title */
 .work-page-title {
   margin: 0;
   font-size: 20px;

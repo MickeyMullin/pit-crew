@@ -69,7 +69,6 @@ test('each row shows its work items with their stages, what the sheet states bes
   try {
     const root = browser.document.createElement('main')
     root.append(...plansPage(answer, { view: 'sources', groups: {} }, now) as unknown as FakeElement[])
-    assert.equal(root.querySelector('h1')!.textContent, 'Plans')
     const docs = root.querySelectorAll('section[data-doc]')
     assert.deepEqual(docs.map((doc) => doc.getAttribute('data-doc')), ['sow:invented-sow', 'meeting:standup-16'])
     const sheet = docs[0]!
