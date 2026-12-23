@@ -299,6 +299,24 @@ test('a batch stored before version 2, which kept no answer, still gives its lin
   ])
 }))
 
+test('a version 1 batch\'s key names the line that first held it, though that line took another key in one merge and was then merged itself', () => withDir((dir) => {
+  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 15) }).close()
+  const path = workStoreFile(dir)
+  raw(path, (db) => {
+    const insert = db.prepare('INSERT INTO intake_batches (id, source_kind, source_id, received_at, payload_sha, payload, result) VALUES (?, \'sow\', \'invented-sow\', ?, ?, ?, ?)')
+    insert.run(1, '2026-12-10T10:00:00.000Z', 'sha-1', JSON.stringify({ items: [{ key: 'p', evidence: 'sheet p' }, { key: 'm', evidence: 'sheet m' }, { key: 'n', evidence: null }] }), null)
+    insert.run(2, '2026-12-20T10:00:00.000Z', 'sha-2', JSON.stringify({ items: [{ key: 'p', evidence: 'sheet p, changed' }] }), JSON.stringify({ numbers: { p: 1 } }))
+    // line 3 was merged into line 2, which took the key n, and then line 2 into line 1, which took it in turn; both former keys now name line 1
+    const line = db.prepare('INSERT INTO register (number, source_kind, ext_key, evidence, first_batch, last_batch, dismissed_at, merged_into) VALUES (?, \'sow\', ?, ?, 1, ?, ?, ?)')
+    line.run(1, 'n', 'sheet m', 2, null, null)
+    line.run(2, 'merged:2:n', 'sheet m', 1, '2026-12-20T12:00:00.002Z', 1)
+    line.run(3, 'merged:3:n', null, 1, '2026-12-20T11:00:00.002Z', 2)
+    db.exec('INSERT INTO register_keys VALUES (\'sow\', \'m\', 1, \'2026-12-20T11:00:00.001Z\'), (\'sow\', \'p\', 1, \'2026-12-20T12:00:00.001Z\')')
+  })
+  openWorkStore({ stateDir: dir }).close()
+  assert.deepEqual(raw(path, (db) => db.prepare('SELECT number, stated_evidence FROM register ORDER BY number').all().map((row) => Object.values(row))), [[1, 'sheet m'], [2, 'sheet m'], [3, null]])
+}))
+
 test('the planned unique constraints refuse a second row', () => withDir((dir) => {
   seed(dir)
   const store = openWorkStore({ stateDir: dir })

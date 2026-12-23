@@ -35,11 +35,19 @@ const splitEvidence = (db: DatabaseSync): void => {
   const textOf = (value: unknown): string | null => typeof value === 'string' ? value : null
   const rows = db.prepare('SELECT number, source_kind, ext_key, verdict, evidence, last_batch, dismissed_at, merged_into FROM register ORDER BY number').all()
   const lines = new Map(rows.map((row) => [Number(row.number), { stated: empty(), research: empty(), named: false }]))
-  const merges = rows.filter((row) => row.merged_into !== null).map((row) => ({ copy: Number(row.number), kind: String(row.source_kind), key: String(row.ext_key), into: Number(row.merged_into), at: String(row.dismissed_at ?? '') })).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
-  const keyed = new Map<string, number>()
-  for (const row of [...db.prepare('SELECT source_kind, ext_key, number FROM register_keys').all(), ...rows]) keyed.set(JSON.stringify([row.source_kind, row.ext_key]), Number(row.number))
-  // the line a key named at this point of the replay: the copy that still held it, when a merge not replayed yet took it from one (which left the copy merged:<its number>:<the key>), else the line that holds it now or answers to it
-  const holderOf = (kind: string, key: string): number | undefined => merges.find((merge) => merge.kind === kind && merge.key === `merged:${merge.copy}:${key}`)?.copy ?? keyed.get(JSON.stringify([kind, key]))
+  const merges = rows.filter((row) => row.merged_into !== null).map((row) => ({ copy: Number(row.number), kind: String(row.source_kind), key: String(row.ext_key), into: Number(row.merged_into), at: String(row.dismissed_at ?? '') })).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : b.copy - a.copy)
+  // the line that first held each key, which is the one a batch from before version 2 named, since every merge came later. A merge made its copy's key merged:<its number>:<key>, so the earliest merge of a key names its first holder; the key the older line gave up went into register_keys as the merge was made, and later merges moved only the number there, so that key's first holder is the older line of the merge that wrote it, not the line it now names
+  const firstHolder = new Map<string, number>()
+  const hold = (kind: unknown, key: unknown, number: number): void => {
+    firstHolder.set(JSON.stringify([kind, key]), number)
+  }
+  for (const row of rows) hold(row.source_kind, row.ext_key, Number(row.number))
+  const unmatched = [...merges]
+  for (const former of db.prepare('SELECT source_kind, ext_key, number, created_at FROM register_keys ORDER BY created_at, rowid').all()) {
+    const index = unmatched.findIndex((merge) => merge.kind === former.source_kind && merge.at >= String(former.created_at))
+    hold(former.source_kind, former.ext_key, index === -1 ? Number(former.number) : unmatched.splice(index, 1)[0]!.into)
+  }
+  for (const { copy, kind, key } of [...merges].reverse()) hold(kind, key.replace(`merged:${copy}:`, ''), copy)
   const mergeUntil = (at: string | null): void => {
     while (merges.length > 0 && (at === null || merges[0]!.at < at)) {
       const { copy, into } = merges.shift()!
@@ -67,7 +75,7 @@ const splitEvidence = (db: DatabaseSync): void => {
     for (const item of items as (Record<string, unknown> | null)[]) {
       if (typeof item !== 'object' || item === null) continue
       const key = String(item.key)
-      const line = lines.get(Number(Object.hasOwn(numbers, key) ? numbers[key] : item.number ?? holderOf(String(batch.source_kind), key)))
+      const line = lines.get(Number(Object.hasOwn(numbers, key) ? numbers[key] : item.number ?? firstHolder.get(JSON.stringify([batch.source_kind, key]))))
       if (line === undefined) continue
       line.named = true
       if (batch.source_kind !== 'research') {
