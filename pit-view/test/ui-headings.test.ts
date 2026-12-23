@@ -35,7 +35,7 @@ const answers: Record<string, unknown> = {
   '/api/work/5': { ...items[0], action: { kind: 'start' }, removedLinks: [] },
   '/api/inbox': { work: 'ok', note: null, today: null, batches: [], counts: { waiting: 3, linked: 1, dismissed: 2 } },
   '/api/plans': { work: 'ok', note: null, ownGroup: null, documents: [], milestones: [] },
-  '/api/tickets': { jira, snapshotAt: null, jiraReadAt: null, workItems: 'known', tickets: [] },
+  '/api/tickets': { jira, snapshotAt: null, jiraReadAt: null, workItems: 'known', tickets: [], csv: null, viewerName: null, viewerKnown: false, csvAssignees: [] },
   '/api/reports': { repo: 'example/orbit', total: 0, page: 1, pages: 1, size: 50, entries: [] },
   '/api/sessions': { repo: 'example/orbit', total: 0, page: 1, pages: 1, size: 50, sessions: [] },
 }
