@@ -85,6 +85,7 @@ import type { Triage } from './triage.ts'
 import { triageHandlers } from './triageroutes.ts'
 import { createJiraReader, jiraFilePath, readJiraFile } from './jira.ts'
 import type { JiraFetch, JiraReader } from './jira.ts'
+import { maxImportBytes } from './ticketimport.ts'
 import { ticketHandlers } from './ticketroutes.ts'
 import { planHandlers } from './planroutes.ts'
 import { assemblePack, openHandoffStore, readPlainFile } from './handoffs.ts'
@@ -300,20 +301,37 @@ const maxBody = 1024 * 1024
 // the pages served at an address of their own rather than as a file: through the proxy without a session, each leads to sign-in as a file page does
 const pageRoutes: readonly string[] = ['workPage', 'workItemPage', 'boardPage', 'sessionsPage', 'inboxPage', 'ticketsPage', 'prsPage', 'home']
 
+// a request's body, refused once it passes the limit; the stream is left open, so the refusal can still be answered on it
+const readBody = async (req: IncomingMessage, limit: number, refusal: string): Promise<Buffer> => {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+    size += chunk.length
+    if (size > limit) throw new HttpError(413, refusal)
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
 // JSON bodies only: the content type also makes a cross-origin write need a preflight, which fails
 const readJson = async (req: IncomingMessage): Promise<unknown> => {
   if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'send the body as application/json')
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length
-    if (size > maxBody) throw new HttpError(413, 'body too large')
-    chunks.push(chunk)
-  }
+  const body = await readBody(req, maxBody, 'body too large')
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return JSON.parse(body.toString('utf8'))
   } catch {
     throw new HttpError(400, 'body is not valid JSON')
+  }
+}
+
+// a CSV exported from Jira (section 16 of DESIGN.md, The CSV import), the one body that is not JSON: text/csv needs a preflight as JSON does, and the limit is the import's own
+const readCsv = async (req: IncomingMessage): Promise<string> => {
+  if (!/^text\/csv\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'send the file as text/csv')
+  const body = await readBody(req, maxImportBytes, `the file is larger than ${maxImportBytes / 1024 / 1024} MB`)
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(body)
+  } catch {
+    throw new HttpError(400, 'the file is not UTF-8 text; export it from Jira again as CSV')
   }
 }
 
@@ -636,7 +654,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let usageOff = ''
   try {
     workStore = openWorkStore({ stateDir: options.stateDir })
-    intake = openIntake({ db: workStore.db, clock })
+    intake = openIntake({ db: workStore.db, clock, timeZone: options.timeZone })
     handoffs = openHandoffStore({ db: workStore.db, stateDir: options.stateDir, home, clock, log })
     deliveries = openDeliveryStore({ db: workStore.db, clock })
     routerStore = openRouterStore({ db: workStore.db, clock })
@@ -895,7 +913,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   if (workStore !== null) {
     const jiraFile = jiraFilePath(dirname(options.configPath))
     const jiraShown = tildePath(jiraFile, home)
-    jira = createJiraReader({ db: workStore.db, file: () => readJiraFile(jiraFile, jiraShown), fetch: (options.jira ?? { fetch: noJira }).fetch, clock, log })
+    jira = createJiraReader({ db: workStore.db, file: () => readJiraFile(jiraFile, jiraShown), fetch: (options.jira ?? { fetch: noJira }).fetch, clock, timeZone: options.timeZone, log })
   }
   // the research run on register lines (section 16 of DESIGN.md, Research on register lines): pit-crew's research-items, spawned as Write handoff's fork is, with the few variables every run's child gets, on its own schedule; its runs are recorded in the work store and its verdicts posted into the register as a research batch
   let research: Research | null = null
@@ -2445,6 +2463,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         return [...poller.openRows().map(prFactOfOpen), ...(cache.readView(config.repo).closed?.result.prs ?? []).map((pr) => prFactOfClosed(deriveClosedRow(pr, config)))]
       },
       links: ticketLinks,
+      clock,
+      timeZone: options.timeZone,
+      readCsv,
+      readJson,
       json,
     }),
     ...planHandlers({ intake: () => intake, db: () => workStore?.db ?? null, work: () => work, ownGroup: () => effective().sheet?.ownGroup ?? null, links: ticketLinks, ticketPattern: () => effective().sheet?.ticketPattern, json }),
@@ -2584,6 +2606,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   dispatch = (req, res) => {
     handle(req, res).catch((error: unknown) => {
+      // what is left of a refused body is read and dropped, so a caller still sending a large file gets the answer rather than a closed connection
+      req.resume()
       const status = error instanceof HttpError ? error.status : 500
       // the path alone: a query can hold GitHub's sign-in code
       if (status === 500) log(`${req.method} ${(req.url ?? '').split('?')[0]}: ${messageOf(error)}`)

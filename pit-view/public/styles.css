@@ -6047,6 +6047,24 @@ tr:focus-within .work-add,
   margin: 12px 0;
 }
 
+/* Import CSV, and beside it what the last import did or why it did not happen */
+.tickets-import {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.tickets-import p {
+  margin: 0;
+}
+
+/* a file held over the page, which will take it wherever it is dropped */
+[data-drop] .tickets-page {
+  outline: 2px dashed var(--focus);
+  outline-offset: -8px;
+}
+
 .ticket-main {
   min-width: 16rem;
 }

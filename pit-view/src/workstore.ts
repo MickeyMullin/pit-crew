@@ -141,6 +141,25 @@ export const migrationList: readonly Migration[] = [
       'CREATE INDEX queue_log_time ON queue_log (repo, last_at)',
     ].join('; '),
   },
+  // version 17 (the CSV import, section 16 of DESIGN.md): each import of a Jira export, the import that last held each ticket, and the name the export gives the viewer, one row
+  {
+    from: 16,
+    to: 17,
+    sql: [
+      'CREATE TABLE csv_imports (id INTEGER PRIMARY KEY AUTOINCREMENT, imported_at TEXT NOT NULL, actor TEXT, tickets INTEGER NOT NULL)',
+      'CREATE TABLE csv_tickets (key TEXT PRIMARY KEY, import_id INTEGER NOT NULL)',
+      'CREATE TABLE csv_viewer (id INTEGER PRIMARY KEY, name TEXT NOT NULL)',
+    ].join('; '),
+  },
+  // version 18 (section 16 of DESIGN.md, The CSV import): the assignee the import that last held a ticket named, kept apart from the ticket's row, which a newer reading may hold. A function, since it fills the name in from each row an import still holds
+  {
+    from: 17,
+    to: 18,
+    run: (db) => {
+      db.exec('ALTER TABLE csv_tickets ADD COLUMN assignee TEXT')
+      db.exec("UPDATE csv_tickets SET assignee = (SELECT assignee FROM tickets WHERE tickets.key = csv_tickets.key AND tickets.source = 'jira-csv')")
+    },
+  },
 ]
 
 export const schemaVersion = 1 + migrationList.length
