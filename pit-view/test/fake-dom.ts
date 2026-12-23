@@ -457,7 +457,7 @@ export const makeDocument = (): FakeDocument => {
 }
 
 // fire runs the listeners the page added to window, such as hashchange, with the hash already set as a browser sets it
-export type FakeBrowser = { document: FakeDocument, window: { location: { hash: string }, fire: (type: string) => void }, restore: () => void }
+export type FakeBrowser = { document: FakeDocument, window: { location: { hash: string, pathname: string, search: string }, fire: (type: string) => void }, restore: () => void }
 
 // installs the fake as the page's globals, with the fetch the test supplies; restore puts back what was there
 export const installFakeBrowser = (fetchImpl: typeof fetch, hash = ''): FakeBrowser => {
@@ -482,6 +482,16 @@ export const installFakeBrowser = (fetchImpl: typeof fetch, hash = ''): FakeBrow
       },
       set hash(next: string) {
         this.read = next === '' || next.startsWith('#') ? next : `#${next}`
+      },
+      pathname: '/',
+      search: '',
+    },
+    // the address a page writes for itself, a path with or without a query
+    history: {
+      replaceState: (_state: unknown, _title: string, address: string) => {
+        const url = new URL(address, 'http://page.test')
+        win.location.pathname = url.pathname
+        win.location.search = url.search
       },
     },
     addEventListener: (type: string, listener: Listener) => {

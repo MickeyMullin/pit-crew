@@ -5696,12 +5696,14 @@ tr:focus-within .work-add,
   max-width: 1440px;
 }
 
-.work-filters .reports-pr {
+.work-filters .reports-pr,
+.work-filters .sessions-pr {
   width: 110px;
   min-width: 0;
 }
 
-.work-filters .reports-select {
+.work-filters .reports-select,
+.work-filters .sessions-select {
   min-width: 0;
 }
 
@@ -5729,7 +5731,8 @@ tr:focus-within .work-add,
   white-space: nowrap;
 }
 
-.reports-pager {
+.reports-pager,
+.sessions-pager {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -5875,6 +5878,15 @@ tr:focus-within .work-add,
   font-size: 11px;
   overflow-wrap: anywhere;
   user-select: all;
+}
+
+.work-filters .sessions-q {
+  width: 280px;
+}
+
+.work-filters .sessions-work {
+  width: 150px;
+  min-width: 0;
 }
 
 .sessions-filter {

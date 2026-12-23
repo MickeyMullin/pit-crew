@@ -27,7 +27,7 @@ import { readRunnerAvailability, runnersUnread, systemRunnerProbe } from './runn
 import type { RunnerAvailability } from './runners.ts'
 import { sessionFiles } from './sessionfiles.ts'
 import { startSessions } from './sessions.ts'
-import { createSessionLines, filterSessions, listingOf, owningSessionOf, sessionFiltersOf, workItemOf } from './sessionlines.ts'
+import { createSessionLines, filterSessions, listingOf, owningSessionOf, pageOfSessions, searchSessions, sessionFiltersOf, sessionPageSize, workItemOf } from './sessionlines.ts'
 import type { ItemLinks } from './sessionlines.ts'
 import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
@@ -2276,16 +2276,19 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const withSessions = async <T extends WorkItemView>(items: readonly T[], all: Awaited<ReturnType<typeof sessionsNow>>): Promise<T[]> =>
     Promise.all(items.map(async (item) => ({ ...item, session: await owningSessionOf(all, item, sessionLines) })))
   const runResume = (runId: number): string | null => cache.getRun(runId)?.resume ?? null
-  // GET /api/sessions: the sessions, each with where it started, its resume command, its work item, and its last line, narrowed by the query's filters
+  // GET /api/sessions: the sessions, each with where it started, its resume command, its work item, and its last line, narrowed by the query's filters and search, and one page of them when a page is asked for
   const listSessions = async (res: ServerResponse, url: URL): Promise<void> => {
     const filters = sessionFiltersOf(url.searchParams)
     if ('error' in filters) throw new HttpError(400, filters.error)
     const listed = await sessionsAnswer(() => sessions.list(effective().repo))
     const items = sessionItems()
-    // the filters narrow before any last line is read, so a line is read only for a session answered
-    const shown = new Set(filterSessions(listed.sessions.map((session) => ({ ...session, startedIn: '', resume: null, workItem: workItemOf(session, items), lastLine: null })), filters, items, clock.now()).map((session) => session.key))
-    const listings = await Promise.all(listed.sessions.filter((session) => shown.has(session.key)).map((session) => listingOf(session, { items, lines: sessionLines, runResume })))
-    json(res, 200, { ...listed, sessions: listings })
+    // the filters narrow before any last line is read, so a line is read only for a session answered or searched
+    const kept = filterSessions(listed.sessions.map((session) => ({ ...session, workItem: workItemOf(session, items) })), filters, items, clock.now())
+    const found = await searchSessions(kept, filters.words ?? [], sessionLines)
+    // a caller that asks for no page gets every match
+    const answered = filters.page === undefined ? { sessions: found } : pageOfSessions(found, filters.page, filters.size ?? sessionPageSize)
+    const listings = await Promise.all(answered.sessions.map((session) => listingOf(session, { items, lines: sessionLines, runResume })))
+    json(res, 200, { ...listed, ...answered, sessions: listings })
   }
 
   // every route's handler, registered by the id of its entry in the table (src/api.ts); the types make an entry without a handler, or a handler without an entry, an error
