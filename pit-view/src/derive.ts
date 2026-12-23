@@ -589,7 +589,7 @@ export const mineGroupAndStage = (pr: RawOpenPr, merge: MergeState): { group: Mi
 export const reviewedAtHead = (reviewedOid: string | null, headRefOid: string): boolean =>
   reviewedOid !== null && reviewedOid !== '' && headRefOid.toLowerCase().startsWith(reviewedOid.toLowerCase())
 
-// current when the newest stored review is at the head, stale otherwise
+// current when the PR's latest stored self-review is at the head, stale otherwise, and none without one. id is the stored report's, and file its name in the reports folder, null when it came from a run
 export const selfReviewOf = (report: StoredReview | undefined, headRefOid: string): SelfReview => {
   const headOid = shortSha(headRefOid)
   if (report === undefined || report.kind !== 'self') return { state: 'none', reviewedOid: null, headOid, tandem: false, id: null, file: null, at: null }

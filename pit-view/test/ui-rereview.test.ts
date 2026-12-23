@@ -24,7 +24,7 @@ import type { FakeElement } from './fake-dom.ts'
 const config = { ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer }
 const nowMs = Date.parse(scenario.now)
 
-const reportAt = (number: number, sha: string): StoredReview => ({ id: 1, number, kind: 'self', file: `PR-${number}.md`, reviewedOid: sha, tandem: true, at: '2026-10-25T12:00:00Z', writtenAt: '2026-10-25T12:00:00Z' })
+const reportAt = (number: number, sha: string): StoredReview => ({ id: 1, number, kind: 'self', file: `PR-${number}.md`, reviewedOid: sha, tandem: true, at: '2026-10-25T12:00:00Z' })
 
 // one fixture PR's row as the server builds it, with its self-review report at the commit given
 const rowFor = async (number: number, reviewed: 'head' | 'older' | 'none', patch: Partial<RawOpenPr> = {}, { queueing = null, run }: { queueing?: Queueing | null, run?: Run } = {}): Promise<OpenRow> => {

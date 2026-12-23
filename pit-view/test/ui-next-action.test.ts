@@ -145,6 +145,9 @@ test('Mine row 11: a draft whose self-review of its head has findings offers the
   // even after a later non-review run becomes latest, M11 still offers Open report from the current self-review report on disk
   const afterRelevancy = { ...ran({ command: 'relevancy-pr', args: ['101'], status: 'done' }), state: 'done' as const, text: 'Relevant', result: { kind: 'relevancy', verdict: 'relevant', reason: 'Still needed.' } as unknown as AgentCell['result'] }
   assert.deepEqual(pick(draft({ agent: cell({ ...afterRelevancy, starts: mineStarts([fix]) }) })), { rule: 'M11', buttons: [['start', 'Fix requested changes'], ['report', 'Open report']] })
+  // a self-review stored from a run names no file, and its report is the PR's own
+  const fromRun = nextActions(draft({ agent: cell({ ...afterRelevancy, starts: mineStarts([fix]) }), selfReview: { state: 'current', reviewedOid: head.slice(0, 7), headOid: head.slice(0, 7), tandem: false, id: 7, file: null, at: '2026-10-26T12:00:00Z' } }), true)
+  assert.deepEqual(fromRun.actions.flatMap((action) => action.kind === 'report' ? [action.name] : []), ['PR-101.md'])
   // without the Fix session the server offers for a self-review's findings, nothing is put in its place, even when CI is failing
   assert.deepEqual(pick(draft({ issues: [chip('ciFailing')], agent: cell({ ...findings, starts: mineStarts([fixCiStart()]) }) })), { rule: 'M11', buttons: [] })
   // and when the Fix session is offered but unavailable, M11 still holds and does not substitute Fix CI

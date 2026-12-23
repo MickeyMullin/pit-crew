@@ -15,7 +15,7 @@ import type { ActionErrorCode, PostDeadlines, PostFiles } from './actions.ts'
 import { admitBearer, bearerNotTaken, bearerOf, catalogOf, compileRoutes, frontDoor, pageActor, routeTable } from './api.ts'
 import type { Actor, CompiledRoute, ExtraRoute, Handler, RouteEntry, RouteId } from './api.ts'
 import { createScheduler } from './autoreview.ts'
-import type { Scheduler } from './autoreview.ts'
+import type { Scheduler, StoredReviews } from './autoreview.ts'
 import { logDaysOf, openAutoReviewLog } from './autoreviewlog.ts'
 import type { AutoReviewLog } from './autoreviewlog.ts'
 import { openCache } from './cache.ts'
@@ -718,10 +718,14 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       },
     }
   }
-  // the files in reportsDir newer than what is stored, imported at server start and at the start of every refresh cycle; a failure is logged and stops nothing
+  // the files in reportsDir newer than what is stored. None while the viewer is unresolved: whose a PR is decides whether its report is stored as a self-review, once and for good
+  const importFolder = async (): Promise<void> => {
+    if (effective().viewer !== '') await reports.importFiles(reportContext(effective().repo))
+  }
+  // the same at server start, where a failure is logged and stops nothing
   const importReports = async (): Promise<void> => {
     try {
-      await reports.importFiles(reportContext(effective().repo))
+      await importFolder()
     } catch (error) {
       log(`reports: cannot import from ${effective().reportsDir}: ${messageOf(error)}`)
     }
@@ -731,10 +735,11 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const view = cache.readView(repo)
     reports.syncPrStates(repo, { open: view.open.map((row) => row.number), closed: (view.closed?.result.prs ?? []).map((pr) => ({ number: pr.number, closedAt: pr.closedAt })), gone: removed })
   }
-  const storedReviews = { importFiles: async (): Promise<void> => { await reports.importFiles(reportContext(effective().repo)) }, reviews: (repo: string) => {
-    const all = reports.reviews(repo)
-    return new Map([...all].map(([number, entries]) => [number, entries]))
-  } }
+  // the stored reports as the poller and the scheduler read them: an import that fails throws, so the scheduler never decides from a table that may lack a report on disk
+  const storedReviews: StoredReviews = {
+    importFiles: importFolder,
+    reviews: (repo) => reports.reviews(repo),
+  }
   const clients = createClients()
   const streams = new Set<ServerResponse>()
   // the streams opened through the proxy, with the cookies they were opened with: each ends once its session is no longer good
@@ -817,11 +822,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     log,
     pageSize: options.pageSize,
     reports: storedReviews,
-    // the start of every refresh cycle, before its first GitHub call: the reports folder is imported (section 10 of DESIGN.md, Report storage); then, only when gh's config named no account, the viewer is asked for at the first cycle, never at startup
+    // the start of every refresh cycle, before its first fetch: only when gh's config named no account, the viewer is asked for at the first cycle, never at startup. The poller imports the reports folder right after, since whose a PR is decides how its report is stored (section 10 of DESIGN.md, Report storage)
     beforeCycle: async () => {
       // Jira is read at the start of every cycle, outside it and before any GitHub call, so a GitHub failure never stops a Jira read; a failure is recorded on the reader and never reaches the cycle
       void jira?.refresh()
-      await importReports()
       await importInboxNow()
       if (effective().viewer !== '') return
       ghLogin = await fetchViewerLogin(gh)
@@ -1015,7 +1019,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     onSettled: async (run) => {
       settling.add(run.id)
       try {
-        await reports.ingestRun(run, reportContext(run.repo))
+        const stored = await reports.ingestRun(run, reportContext(run.repo))
+        // the rows went out when the run settled, before its report was stored; a self-review among what is stored changes its row
+        if (stored.some((report) => report.kind === 'self')) poller.queueingChanged()
         // a Fix or Update session's handoff, stored at the head it was written at; a failure is logged and settles the run all the same
         await handoffs?.ingestRun(run).catch((error: unknown) => log(`run ${run.id}: its handoff could not be stored: ${messageOf(error)}`))
         // a review in tandem whose conductor handed its checked report on is posted by Pit View itself, now that its report is stored
@@ -1489,8 +1495,14 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       return 'waiting' in delivered ? delivered : { run: runView(delivered.run), context: delivered.context }
     },
     startResolveP3: async (repo, number, headSha, base, branch, requests) => runView(await startP3(repo, number, headSha, base, branch, requests)),
-    reportsFolder: () => expandHome(effective().reportsDir, home),
-    storedReportBody: (repo, number, hash) => reports.bodyOf(repo, number, hash),
+    // a run settles before its ingest has read its report, and a sweep's reports are stored by the next cycle's import, so a click that comes first imports the PR's files itself; what that import cannot read is logged, and the report is then not stored
+    storedReport: async (repo, number, hash) => {
+      const stored = reports.bodyOf(repo, number, hash)
+      if (stored !== null) return stored
+      const { problems } = await reports.importPr(reportContext(repo), number)
+      if (problems.length > 0) log(`reports: the import of PR #${number}'s files before a post was not whole: ${problems.join('; ')}`)
+      return reports.bodyOf(repo, number, hash)
+    },
     tempFolder: tmpdir(),
     tandemFacts: (run) => reports.runGateFacts(run),
     checkedCopy: (run) => readCheckedCopy(systemTandemFs, resolve(expandHome(run.dir, home))),

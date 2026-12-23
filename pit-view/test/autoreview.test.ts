@@ -53,7 +53,7 @@ const queueInput = (rows: readonly OpenRow[], patch: Partial<QueueInput> = {}): 
 const numbers = (items: readonly { kind: string, number?: number }[]): (number | string)[] => items.map((item) => item.number ?? item.kind)
 
 // a stored review of #113 as the reports table gives it, and the guard's evidence holding only it
-const storedAt = (sha: string | null): StoredReview => ({ id: 1, number: 113, kind: 'review', reviewedOid: sha, at: '2026-10-26T12:00:00Z', writtenAt: '2026-10-26T12:00:00Z', tandem: false, file: 'PR-113.md' })
+const storedAt = (sha: string | null): StoredReview => ({ id: 1, number: 113, kind: 'review', reviewedOid: sha, at: '2026-10-26T12:00:00Z', tandem: false, file: 'PR-113.md' })
 const reportAt = (sha: string | null): { reports: StoredReview[] } => ({ reports: [storedAt(sha)] })
 
 const byNumber = (rows: readonly OpenRow[], number: number): OpenRow => {

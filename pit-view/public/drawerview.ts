@@ -1612,7 +1612,8 @@ const mineNext = (row: MineRow, open: boolean): NextChoice => {
     const clean = cell?.text?.startsWith('Clean · mark ready?') === true
     if (clean) return { rule: 'M10', actions: pair(action('markReady'), cell?.state === 'idle' ? leadReview(cell) : null) }
     if (draftFindings) {
-      const report = cell?.result?.kind === 'review' ? reportOf(cell.result.report) : row.selfReview.state === 'current' ? reportOf(row.selfReview.file) : null
+      // a self-review stored from a run names no file of its own (file is null): the run wrote it to the PR's own report
+      const report = cell?.result?.kind === 'review' ? reportOf(cell.result.report) : row.selfReview.state === 'current' ? reportOf(row.selfReview.file ?? `PR-${row.number}.md`) : null
       return { rule: 'M11', actions: hasSelfReviewFindings ? pair(startNow(cell, 'fix'), report) : [] }
     }
   } else {

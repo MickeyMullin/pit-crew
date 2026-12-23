@@ -208,7 +208,7 @@ test('the guard: a re-request of the viewer after a done auto run at the same he
     assert.equal(isReviewedAtHead(row, undefined, [autoRun({ headOid: pr.headRefOid, startedAt: ranAt, status })], after), true, status)
   }
   // a report at the head counts the same way: written before the request it no longer does, after it it still does
-  const report = (at: string): { reports: StoredReview[] } => ({ reports: [{ id: 1, number: owners, kind: 'review', reviewedOid: pr.headRefOid.slice(0, 7), at, writtenAt: at, tandem: false, file: `PR-${owners}.md` }] })
+  const report = (at: string): { reports: StoredReview[] } => ({ reports: [{ id: 1, number: owners, kind: 'review', reviewedOid: pr.headRefOid.slice(0, 7), at, tandem: false, file: `PR-${owners}.md` }] })
   assert.equal(isReviewedAtHead(row, report(ranAt), [], after), false)
   assert.equal(isReviewedAtHead(row, report('2026-10-26T12:45:00Z'), [], after), true)
   assert.equal(isReviewedAtHead(row, report(ranAt), []), true)

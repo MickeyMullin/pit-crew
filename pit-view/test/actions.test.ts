@@ -1,6 +1,6 @@
 // test/actions.test.ts
 import assert from 'node:assert/strict'
-import { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -1750,6 +1750,8 @@ const blockedRun = async (h: Harness, result: Record<string, unknown> = {}, repo
   })
   child.exit(0)
   await untilAsync(async () => (await rowOf(h, number))?.agent?.status !== 'running')
+  // the run's end stores its report, which is what a post sends
+  if (report !== null) await untilAsync(async () => h.server.reports.list(scenario.repo, number).some((row) => row.runId === id))
   return { id, sha }
 }
 
@@ -1798,6 +1800,11 @@ const tandemRun = async (h: Harness, { result = {}, report, conductor, scheduled
   child.exit(0)
   await settled()
   return { id, sha }
+}
+
+// a PR's reports taken out of the database, as though the text its run finished with had never been stored
+const unstore = (h: Harness, number = 106): void => {
+  h.server.cache.db.prepare('DELETE FROM reports WHERE pr_number = $number').run({ number })
 }
 
 const untilAsync = async (check: () => Promise<boolean>): Promise<void> => {
@@ -2404,11 +2411,22 @@ test('a run whose own flags forbid a post is never posted, whatever its result s
   }
 })
 
-test('the report must be the one this run wrote: a missing file or another commit\'s report posts nothing', async () => {
+test('the report must be the one this run wrote: a report the database does not hold, or another commit\'s report, posts nothing, while a file gone from disk still posts its stored text', async () => {
+  const removed = await blockedHarness()
+  try {
+    // the review finished with its report on disk, and it was stored then; the file is gone by the time of the click
+    const { id, sha } = await blockedRun(removed)
+    await rm(join(removed.home, 'agents', 'output', 'PR-106.md'))
+    assert.equal((await postIt(removed, id, postBody(sha))).status, 200)
+    assert.equal(postsOf(removed.runner).length, 1)
+  } finally {
+    await removed.cleanup()
+  }
   const missing = await blockedHarness()
   try {
-    // the review finished with its report on disk; it is gone by the time of the click
+    // neither in the database nor on disk
     const { id, sha } = await blockedRun(missing)
+    unstore(missing)
     await rm(join(missing.home, 'agents', 'output', 'PR-106.md'))
     const answer = await postIt(missing, id, postBody(sha))
     assert.equal(answer.status, 422)
@@ -2542,22 +2560,44 @@ test('Post it writes through gh and starts no run', async () => {
 const reportOf = (h: Harness): string => join(h.home, 'agents', 'output', 'PR-106.md')
 const reportText = (sha: string, findings: string): string => `# Review\n\nReviewed commit: \`fix/x\` @ \`${sha.slice(0, 7)}\`\n\n${findings}\n`
 
-test('a report another run replaced at the same head posts nothing, and the run\'s own text posts again once it is back', async () => {
+test('a report rewritten on disk after its run posts the text the run finished with, read from the database, and the folder is never written', async () => {
+  const behavior: Behavior = { bodies: [] }
+  const h = await blockedHarness(behavior)
+  try {
+    const { sha } = await listed(106)
+    const later = reportText(sha, '- **P1**\n\n**[P1] A review run by hand found this**')
+    const { id } = await blockedRun(h, {}, reportText(sha, 'No actionable findings.'))
+    // the run finished with its report as Pit View rendered its findings into it
+    const own = await readFile(reportOf(h), 'utf8')
+    assert.match(own, /^## Findings\n\nNo actionable findings\.$/m)
+    await writeFile(reportOf(h), later)
+    const folder = join(h.home, 'agents', 'output')
+    const before = await readdir(folder)
+    assert.equal((await postIt(h, id, postBody(sha))).status, 200)
+    assert.equal(behavior.bodies?.[0]?.text, own)
+    // the file is as the hand-run review left it, and nothing was added beside it
+    assert.equal(await readFile(reportOf(h), 'utf8'), later)
+    assert.deepEqual(await readdir(folder), before)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a run whose report is not stored as it finished posts nothing, and posts once the file is back as the run wrote it, since the click imports it', async () => {
   const behavior: Behavior = { bodies: [] }
   const h = await blockedHarness(behavior)
   try {
     const { sha } = await listed(106)
     const { id } = await blockedRun(h, {}, reportText(sha, 'No actionable findings.'))
-    // the run finished with its report as Pit View rendered its findings into it
     const own = await readFile(reportOf(h), 'utf8')
-    assert.match(own, /^## Findings\n\nNo actionable findings\.$/m)
-    await writeFile(reportOf(h), reportText(sha, '- **P1**\n\n**[P1] A later run found this**'))
+    unstore(h)
+    await writeFile(reportOf(h), reportText(sha, '- **P1**\n\n**[P1] A later review found this**'))
     const refused = await postIt(h, id, postBody(sha))
     assert.equal(refused.status, 422)
-    assert.match(String(refused.body.error), /PR-106\.md has changed since run \d+ finished/)
+    assert.match(String(refused.body.error), /the report run \d+ finished with \(~\/agents\/output\/PR-106\.md\) is not stored in Pit View's database/)
     assert.match(String(refused.body.error), /nothing was posted/)
     assert.deepEqual(postsOf(h.runner), [])
-    // a refusal made before gh ran leaves the offer standing
+    // a refusal made before gh ran leaves the offer standing; the file put back as the run wrote it is imported again on the next click, and that text posts
     assert.equal((await rowOf(h, 106))?.agent?.postOffer?.runId, id)
     await writeFile(reportOf(h), own)
     assert.equal((await postIt(h, id, postBody(sha))).status, 200)
@@ -2768,6 +2808,7 @@ const storedRun = async (h: Harness, { number = 106, reviewed, result = {}, repo
     child.exit(0)
   }
   await h.server.launcher.settled(queued.id)
+  if (report !== null && status === 'done') await untilAsync(async () => h.server.reports.list(scenario.repo, number).some((row) => row.runId === queued.id))
   return { id: queued.id, sha, reviewed: read }
 }
 
@@ -2914,7 +2955,7 @@ test('a head that moved since the review: the offer carries both heads, and the 
   }
 })
 
-test('a head that moves after the confirmation, a report rewritten, or a viewer who already reviewed the head posts nothing', async () => {
+test('a head that moves after the confirmation, a report no longer stored as its run finished it, or a viewer who already reviewed the head posts nothing', async () => {
   const moved = await blockedHarness({ live: () => ({ head: { sha: otherSha } }) })
   try {
     const { id, sha } = await storedRun(moved)
@@ -2928,10 +2969,11 @@ test('a head that moves after the confirmation, a report rewritten, or a viewer 
   const rewritten = await blockedHarness()
   try {
     const { id, sha } = await storedRun(rewritten)
+    unstore(rewritten)
     await writeFile(join(rewritten.home, 'agents', 'output', 'PR-106.md'), reportText(sha, '- **P1**\n\n**[P1] A later run found this**'))
     const answer = await postIt(rewritten, id, storedBody(106, sha, sha, 'approve'))
     assert.equal(answer.status, 422)
-    assert.match(String(answer.body.error), /has changed since run \d+ finished/)
+    assert.match(String(answer.body.error), /the report run \d+ finished with .* is not stored in Pit View's database/)
     assert.deepEqual(postsOf(rewritten.runner), [])
   } finally {
     await rewritten.cleanup()
@@ -3066,18 +3108,30 @@ test('a run allowed to post whose CI had not finished offers its stored report, 
   }
 })
 
-test('a CI-pending or moved-head report rewritten since its run finished posts nothing', async () => {
+test('a CI-pending or moved-head report posts the text its run finished with from the database, whatever the file says now, and nothing when that text is not stored', async () => {
   for (const reason of ['ciPending', 'headMoved']) {
-    const h = await postingHarness()
+    const behavior: Behavior = { bodies: [] }
+    const h = await postingHarness(behavior)
     try {
       const { id, sha } = await storedRun(h, { posting: true, result: { notPostedReason: reason } })
+      const own = await readFile(join(h.home, 'agents', 'output', 'PR-106.md'), 'utf8')
       await writeFile(join(h.home, 'agents', 'output', 'PR-106.md'), reportText(sha, '- **P1**\n\n**[P1] Text the run never wrote**'))
-      const answer = await postIt(h, id, storedBody(106, sha, sha, 'approve'))
-      assert.equal(answer.status, 422, reason)
-      assert.match(String(answer.body.error), /has changed since run \d+ finished/, reason)
-      assert.deepEqual(postsOf(h.runner), [], reason)
+      assert.equal((await postIt(h, id, storedBody(106, sha, sha, 'approve'))).status, 200, reason)
+      assert.equal(behavior.bodies?.[0]?.text, own, reason)
     } finally {
       await h.cleanup()
+    }
+    const gone = await postingHarness()
+    try {
+      const { id, sha } = await storedRun(gone, { posting: true, result: { notPostedReason: reason } })
+      unstore(gone)
+      await writeFile(join(gone.home, 'agents', 'output', 'PR-106.md'), reportText(sha, '- **P1**\n\n**[P1] Text the run never wrote**'))
+      const answer = await postIt(gone, id, storedBody(106, sha, sha, 'approve'))
+      assert.equal(answer.status, 422, reason)
+      assert.match(String(answer.body.error), /is not stored in Pit View's database/, reason)
+      assert.deepEqual(postsOf(gone.runner), [], reason)
+    } finally {
+      await gone.cleanup()
     }
   }
 })
@@ -3461,10 +3515,11 @@ for (const kind of postKinds) {
     } finally {
       await done.cleanup()
     }
-    // a refusal after the hold was taken: the report changed on disk
+    // a refusal after the hold was taken: the report is not stored as its run finished it
     const refused = await blockedHarness()
     try {
       const { id, body } = await kind.prepare(refused)
+      unstore(refused)
       await writeFile(reportOf(refused), '# Review\n\nChanged on disk.\n')
       assert.equal((await postIt(refused, id, body)).status, 422)
       assert.equal(refused.server.posts.holds(scenario.repo, 106), false)
@@ -3771,13 +3826,7 @@ const fileSeam = (): { files: PostFiles, hold: (step: FileStep, late?: Promise<v
   }
   return {
     files: {
-      // the run wrote its report a moment ago, and the reader waits for a fresh file to settle (test/reports.test.ts);
-      // the report is dated a minute back first, so that wait never meets this harness's 100 ms deadline
-      readReport: (folder, name) => take('readReport', async () => {
-        const settled = (Date.now() - 60_000) / 1000
-        await utimes(join(folder, name), settled, settled)
-        return realPostFiles.readReport(folder, name)
-      }),
+      readReport: (read) => take('readReport', () => realPostFiles.readReport(read)),
       makeCopy: (temp, text) => take('makeCopy', () => realPostFiles.makeCopy(temp, text)),
       removeCopy: (folder) => take('removeCopy', async () => {
         await realPostFiles.removeCopy(folder)
@@ -4229,15 +4278,16 @@ test('when the newer run finishes with a result its own offer replaces the earli
   }
 })
 
-test('the report fallen back to is refused when its file changed since the run, and its offer is gone when the viewer has reviewed the head', async () => {
+test('the report fallen back to is refused when the text its run finished with is not stored, and its offer is gone when the viewer has reviewed the head', async () => {
   const changed = await blockedHarness()
   try {
     const { id, sha } = await storedRun(changed)
     await stoppedOver(changed)
+    unstore(changed)
     await writeFile(join(changed.home, 'agents', 'output', 'PR-106.md'), `# Review\n\nReviewed commit: \`fix/x\` @ \`${sha.slice(0, 7)}\`\n\nEdited since.\n`)
     const answer = await postIt(changed, id, storedBody(106, sha, sha, 'approve'))
     assert.equal(answer.status, 422)
-    assert.match(String(answer.body.error), /has changed since run/)
+    assert.match(String(answer.body.error), /is not stored in Pit View's database/)
     assert.deepEqual(postsOf(changed.runner), [])
   } finally {
     await changed.cleanup()

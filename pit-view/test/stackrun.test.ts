@@ -303,7 +303,7 @@ test('a covered layer keeps its own Start buttons, idle action, and last review:
 
 test('a covered layer of the viewer\'s own keeps the last review its own report gives, with the stack run on show and without', async () => {
   const at = '2026-10-20T10:00:00Z'
-  const h = await setup({ config: { viewer: 'priya-k' }, reports: new Map([[111, [{ id: 1, number: 111, kind: 'self', file: 'PR-111.md', reviewedOid: 'a41fb94', at, writtenAt: at, tandem: false }]]]) })
+  const h = await setup({ config: { viewer: 'priya-k' }, reports: new Map([[111, [{ id: 1, number: 111, kind: 'self', file: 'PR-111.md', reviewedOid: 'a41fb94', at, tandem: false }]]]) })
   try {
     h.poller.refresh('manual')
     await h.poller.idle()

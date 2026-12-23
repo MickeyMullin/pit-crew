@@ -137,14 +137,16 @@ export const sameHead = (a: string | null | undefined, b: string | null | undefi
 const autoRunsFor = (runs: readonly AutoRun[], row: { number: number, headSha: string }): AutoRun[] =>
   runs.filter((entry) => entry.origin === 'auto' && entry.number === row.number && sameHead(entry.headOid, row.headSha))
 
-// the duplicate-run guard: the report names the head (section 5's detection, whoever ran it), or an auto run at that head has ended done, is waiting for input, or is already queued or running. A stopped run is not reviewed at its head: stoppedAtHead holds that PR back instead. requestedAt is when the viewer's pending review request was made (viewerRequestedAt), or null: a report written, or a done auto run started, before it no longer counts, so a re-request of the viewer makes the same head eligible again, once, since the run it queues is newer than the request. A description edit is no request and moves nothing here
+// what the poller and the scheduler read of the stored reports (src/reportstore.ts): the import of what the reports folder holds that is newer, and a repository's stored reviews by PR, the last written first
 export type StoredReviews = { importFiles: () => Promise<void>, reviews: (repo: string) => ReadonlyMap<number, readonly StoredReview[]> }
 
+// what shows a PR was reviewed besides its runs: its stored reports of the right kind for its side, and the viewer's own reviews and comments on GitHub
 export type HeadEvidence = { reports?: readonly StoredReview[], posts?: readonly ViewerPost[] }
 
+// the duplicate-run guard: a stored report of the PR, or the viewer's review or comment on GitHub, is at the head, or an auto run at that head has ended done, is waiting for input, or is already queued or running. A comment that names no commit is at no head. A stopped run is not reviewed at its head: stoppedAtHead holds that PR back instead. requestedAt is when the viewer's pending review request was made (viewerRequestedAt), or null: a report last written, a comment made, or a done auto run started before it no longer counts, and neither does any review, since submitting one clears a request; so a re-request of the viewer makes the same head eligible again, once, since the run it queues is newer than the request. A description edit is no request and moves nothing here
 export const isReviewedAtHead = (row: { number: number, headSha: string }, evidence: HeadEvidence | undefined, runs: readonly AutoRun[], requestedAt: string | null = null): boolean => {
   const beforeRequest = (at: string | null | undefined): boolean => requestedAt !== null && at != null && Date.parse(at) < Date.parse(requestedAt)
-  return (evidence?.reports ?? []).some((report) => reviewedAtHead(report.reviewedOid, row.headSha) && !beforeRequest(report.writtenAt))
+  return (evidence?.reports ?? []).some((report) => reviewedAtHead(report.reviewedOid, row.headSha) && !beforeRequest(report.at))
     || (evidence?.posts ?? []).some((post) => post.commit !== null && sameHead(post.commit, row.headSha) && (post.kind === 'review' ? requestedAt === null : !beforeRequest(post.at)))
     || autoRunsFor(runs, row).some((entry) => (entry.status === 'done' && !beforeRequest(entry.startedAt)) || entry.status === 'needsInput' || entry.status === 'queued' || entry.status === 'running')
 }
@@ -459,7 +461,7 @@ export type SchedulerOptions = {
   sweepLauncher: Launcher<Sweep>
   log?: (line: string) => void
   // stored reports are imported before each tick; a failed import prevents the guard deciding from an incomplete table
-  storedReviews?: { importFiles: () => Promise<void>, reviews: (repo: string) => ReadonlyMap<number, readonly StoredReview[]> }
+  storedReviews: StoredReviews
   // how long a fetch that failed waits before its one more try
   fetchRetryMs?: number
   // the auto-review log: every decision below is written to it, and it decides nothing; none is written when left out
@@ -566,7 +568,6 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
   const { cache, gh, git, fs, clock, timers, timeZone, config, home, stateDir, poller, launcher, sweepLauncher } = options
   const log = options.log ?? (() => {})
   const storedReviews = options.storedReviews
-
   const fetchRetryMs = options.fetchRetryMs ?? 5000
   const folder = join(stateDir, 'worktrees')
 
@@ -1071,7 +1072,6 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     const open = cached.open.map((row) => row.pr)
     let reports: ReadonlyMap<number, readonly StoredReview[]>
     try {
-      if (storedReviews === undefined) throw new Error('stored reports are unavailable')
       await storedReviews.importFiles()
       reports = storedReviews.reviews(repo)
     } catch (error) {

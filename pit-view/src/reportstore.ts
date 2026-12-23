@@ -88,8 +88,8 @@ export type PrFacts = { state: 'open' | 'closed' | 'unknown', closedAt: string |
 // what one ingest reads against: the repository in effect, the reports folder as an absolute path, the PRs as the cache has them, and the viewer's own open PRs with their head branches, whose branch-named report (review-local's, written before the PR existed) is imported as the PR's self-review
 export type IngestContext = { repo: string, reportsDir: string, facts: (number: number) => PrFacts, ownBranches?: readonly { number: number, headRef: string }[] }
 
-// a PR's stored review as self-review detection and the duplicate-run guard read: a final report of a review-pr review or self-review, never a draft, a fix report, or a stack or Dependabot review. at is the report's own time; writtenAt is the latest time its text was written to the reports folder.
-export type StoredReview = { id: number, number: number, kind: 'review' | 'self', reviewedOid: string | null, at: string, writtenAt: string, tandem: boolean, file: string | null }
+// a PR's stored review as self-review detection and the duplicate-run guard read it: a final report, never a draft or a fix report. A review is any stored review of someone else's PR, a stack's and a Dependabot review's included; a self-review is a review-pr report alone, since a stack review of the viewer's own PRs reads the top layer and is no one PR's self-review. at is when the report's text was last written, and file is its name in the reports folder when it came from a file there, null when it came from a run
+export type StoredReview = { id: number, number: number, kind: 'review' | 'self', reviewedOid: string | null, at: string, tandem: boolean, file: string | null }
 
 // what a refresh cycle saw: the PRs it listed as open, those the closed search gave a closing time, and those that left the open list with none
 export type SeenPrs = { open: readonly number[], closed: readonly { number: number, closedAt: string }[], gone: readonly number[] }
@@ -110,11 +110,11 @@ export type ReportStore = {
   recordRowPost: (repo: string, number: number, hash: string, posted: Posted) => void
   // a repository's reports, or one PR's, oldest first
   list: (repo: string, number?: number) => StoredReport[]
-  // a repository's stored final reviews by PR, newest first by effective write time
+  // a repository's stored reviews and self-reviews by PR, the last written first
   reviews: (repo: string) => Map<number, StoredReview[]>
   // the text of a stored final report with this hash, or null
   bodyOf: (repo: string, number: number, hash: string) => string | null
-  // a PR's newest final report of one of the kinds that no newer one superseded, by its own time and then its id; null when it has none
+  // a PR's newest final report of one of the kinds that no newer one superseded, by when it was last written and then its id; null when it has none
   latest: (repo: string, number: number, kinds: readonly ReportKind[]) => StoredReport | null
   // the consolidation record of a review in tandem the conductor ran, by its reports' group; null when none is stored
   consolidation: (repo: string, groupId: string) => ConsolidationRecord | null
@@ -231,6 +231,9 @@ const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoExc
 // currentRun reads a run as the runs table holds it now, so a run's ingest stores a post that Post it or the post button recorded on the run after it settled; left out, the run as handed to ingest is all there is
 export type ReportStoreOptions = { db: DatabaseSync, clock: Clock, home: string, currentRun?: (id: number) => Run | null, log?: (line: string) => void }
 
+// when a row's text was last written: its own time, or the later time an import found the same text written to the folder again. The one order that says which of a PR's reports is the latest
+const writtenAt = 'MAX(created_at, COALESCE(file_mtime, created_at))'
+
 // the table is the cache's own (src/cache.ts, version 24); this reads and writes it through the cache's handle
 export const openReportStore = ({ db, clock, home, currentRun = () => null, log = () => {} }: ReportStoreOptions): ReportStore => {
   const now = (): string => stamp(clock.now())
@@ -340,14 +343,31 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     return text(get('SELECT max(pr_closed_at) AS at FROM reports WHERE repo = $repo AND pr_number = $number', { repo, number }) ?? {}, 'at')
   }
 
+  // the id of a PR's latest final report of a kind, superseded or not
+  const newestFinal = (repo: string, number: number, kind: ReportKind): number | null => num(get(`SELECT id FROM reports WHERE repo = $repo AND pr_number = $number AND kind = $kind AND role = 'consolidator' ORDER BY ${writtenAt} DESC, id DESC LIMIT 1`, { repo, number, kind }) ?? {}, 'id')
+
   // storing a final report supersedes the PR's earlier final reports of the same kind and their drafts: every row of that PR and kind outside the rows just stored, when the newest final report is one of them; when an older report arrived late, it is the one superseded. Only a row whose superseded_at is null is ever set, so a row keeps the time it was first superseded. Nothing is deleted
   const supersede = (repo: string, number: number, kind: ReportKind, batch: readonly number[]): void => {
     if (batch.length === 0) return
-    const newest = get('SELECT id FROM reports WHERE repo = $repo AND pr_number = $number AND kind = $kind AND role = \'consolidator\' ORDER BY created_at DESC, id DESC LIMIT 1', { repo, number, kind })
-    if (newest === undefined) return
+    const newest = newestFinal(repo, number, kind)
+    if (newest === null) return
     const ids = batch.join(', ')
-    if (batch.includes(Number(newest.id))) exec(`UPDATE reports SET superseded_at = $at WHERE repo = $repo AND pr_number = $number AND kind = $kind AND superseded_at IS NULL AND id NOT IN (${ids})`, { at: now(), repo, number, kind })
+    if (batch.includes(newest)) exec(`UPDATE reports SET superseded_at = $at WHERE repo = $repo AND pr_number = $number AND kind = $kind AND superseded_at IS NULL AND id NOT IN (${ids})`, { at: now(), repo, number, kind })
     else exec(`UPDATE reports SET superseded_at = $at WHERE superseded_at IS NULL AND id IN (${ids})`, { at: now() })
+  }
+
+  // the same text written to the folder again, later than its row says: the row takes the later time, so a report written again once the PR is back at an earlier head is the PR's latest again. Of several rows with that text only the last written moves. A final report a newer one had superseded, now the latest, is current again with the drafts superseded beside it, and it supersedes the PR's other reports of its kind
+  const rewritten = (repo: string, number: number, kind: ReportKind, role: ReportRole, hash: string, name: string, mtime: string): void => {
+    const row = get(`SELECT id, group_id, superseded_at, ${writtenAt} AS written FROM reports WHERE repo = $repo AND pr_number = $number AND body_hash = $hash AND kind = $kind AND role = $role AND ($role = 'consolidator' OR file_name = $name) ORDER BY ${writtenAt} DESC, id DESC LIMIT 1`, { repo, number, hash, kind, role, name })
+    if (row === undefined || String(row.written) >= mtime) return
+    const id = Number(row.id)
+    exec('UPDATE reports SET file_mtime = $mtime WHERE id = $id', { id, mtime })
+    const at = text(row, 'superseded_at')
+    if (role !== 'consolidator' || at === null || newestFinal(repo, number, kind) !== id) return
+    const drafts = all('SELECT id FROM reports WHERE repo = $repo AND pr_number = $number AND kind = $kind AND group_id = $group AND role = \'reviewer\' AND superseded_at = $at', { repo, number, kind, group: String(row.group_id), at })
+    const batch = [id, ...drafts.map((draft) => Number(draft.id))]
+    exec(`UPDATE reports SET superseded_at = NULL WHERE id IN (${batch.join(', ')})`)
+    supersede(repo, number, kind, batch)
   }
 
   // an earlier import of the same text for the PR, in the run's kind and the same role, with no run, which a run that wrote it takes over; a draft's must also be the same file, so two drafts with the same text are each taken over by their own, and a review and a fix with the same text never take over each other's rows
@@ -517,6 +537,7 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
       stored.push(...atomically(() => {
         const { repo } = context
         const ids = new Map<ReportKind, number[]>()
+        const again: { kind: ReportKind, role: ReportRole, hash: string, name: string, mtime: string }[] = []
         for (const { name, named, branch, read } of reads) {
           if (read === null) continue
           if (branch !== null && parseReviewedBranch(read.text.split('\n').slice(0, headLines)) !== branch) continue
@@ -524,16 +545,15 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
           const hash = reportHash(read.text)
           // the import key: the file's name and modification time; and the same text already stored, by any path, for the PR in the same kind and role, and for a draft in the same file, so two drafts with the same text, or a draft and a final report, are each stored
           if (get('SELECT 1 AS found FROM reports WHERE repo = $repo AND pr_number = $number AND ((file_name = $name AND file_mtime = $mtime) OR (body_hash = $hash AND kind = $kind AND role = $role AND ($role = \'consolidator\' OR file_name = $name)))', { repo, number, name, mtime: read.mtime, hash, kind, role: named.role }) !== undefined) {
-            // same text rewritten later is still one report, but its effective write time is newer
-            exec('UPDATE reports SET file_mtime = $mtime WHERE repo = $repo AND pr_number = $number AND body_hash = $hash AND kind = $kind AND role = $role AND ($role = \'consolidator\' OR file_name = $name) AND (file_mtime IS NULL OR file_mtime < $mtime)', { repo, number, name, mtime: read.mtime, hash, kind, role: named.role })
+            again.push({ kind, role: named.role, hash, name, mtime: read.mtime })
             continue
           }
           const head = read.text.split('\n').slice(0, headLines)
           const reviewed = named.kind === 'fix' ? parseFixHead(head) : parseReviewedCommit(head)
           // newer than the stored report for the same PR and commit, or not imported
-          const rivals = all('SELECT reviewed_oid, created_at, file_name FROM reports WHERE repo = $repo AND pr_number = $number AND kind = $kind AND role = $role', { repo, number, kind, role: named.role })
+          const rivals = all(`SELECT reviewed_oid, ${writtenAt} AS written, file_name FROM reports WHERE repo = $repo AND pr_number = $number AND kind = $kind AND role = $role`, { repo, number, kind, role: named.role })
             .filter((row) => sameCommit(text(row, 'reviewed_oid'), reviewed) && (named.role === 'consolidator' || text(row, 'file_name') === name))
-          if (rivals.some((row) => String(row.created_at) >= read.mtime)) continue
+          if (rivals.some((row) => String(row.written) >= read.mtime)) continue
           const id = insert({
             repo, prNumber: number, runId: null, groupId: `pr-${number}@${reviewed ?? 'none'}`, kind, command: named.kind === 'fix' ? 'fix-pr' : 'review-pr', role: named.role,
             slot: named.role === 'reviewer' ? draftNames.indexOf(name) + 1 : null, attempt: 1, tandem: named.kind === 'review' && (named.role === 'reviewer' || draftNames.length > 0), degraded: false,
@@ -547,6 +567,8 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
         for (const [kind, batch] of ids) {
           if (batch.some((id) => get('SELECT 1 AS found FROM reports WHERE id = $id AND role = \'consolidator\'', { id }) !== undefined)) supersede(repo, number, kind, batch)
         }
+        // after what is new, so a text written again is judged against every report the PR now has
+        for (const { kind, role, hash, name, mtime } of again) rewritten(repo, number, kind, role, hash, name, mtime)
         return byIds([...ids.values()].flat().sort((a, b) => a - b))
       }))
     }
@@ -583,14 +605,13 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     ? all('SELECT * FROM reports WHERE repo = $repo ORDER BY id', { repo })
     : all('SELECT * FROM reports WHERE repo = $repo AND pr_number = $number ORDER BY id', { repo, number })).map(toReport)
 
+  // only the columns detection and the guard read, never the bodies
   const reviews = (repo: string): Map<number, StoredReview[]> => {
     const found = new Map<number, StoredReview[]>()
-    const rows = all("SELECT id, pr_number, kind, reviewed_oid, created_at, file_mtime, tandem, ingest, file_name, command FROM reports WHERE repo = $repo AND role = 'consolidator' AND ((kind = 'self' AND command = 'review-pr') OR (kind = 'review' AND command IN ('review-pr', 'review-stack', 'review-dependabot'))) ORDER BY MAX(created_at, COALESCE(file_mtime, created_at)) DESC, id DESC", { repo })
+    const rows = all(`SELECT id, pr_number, kind, reviewed_oid, ${writtenAt} AS written, tandem, ingest, file_name FROM reports WHERE repo = $repo AND role = 'consolidator' AND (kind = 'review' OR (kind = 'self' AND command = 'review-pr')) ORDER BY written DESC, id DESC`, { repo })
     for (const row of rows) {
       const number = Number(row.pr_number)
-      const created = String(row.created_at)
-      const mtime = text(row, 'file_mtime')
-      const review: StoredReview = { id: Number(row.id), number, kind: row.kind === 'self' ? 'self' : 'review', reviewedOid: text(row, 'reviewed_oid')?.toLowerCase() ?? null, at: created, writtenAt: mtime !== null && mtime > created ? mtime : created, tandem: Number(row.tandem) === 1, file: row.ingest === 'file' ? text(row, 'file_name') : null }
+      const review: StoredReview = { id: Number(row.id), number, kind: row.kind === 'self' ? 'self' : 'review', reviewedOid: text(row, 'reviewed_oid')?.toLowerCase() ?? null, at: String(row.written), tandem: Number(row.tandem) === 1, file: row.ingest === 'file' ? text(row, 'file_name') : null }
       found.set(number, [...found.get(number) ?? [], review])
     }
     return found
@@ -605,7 +626,7 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
   const latest = (repo: string, number: number, kinds: readonly ReportKind[]): StoredReport | null => {
     if (kinds.length === 0) return null
     const params: Record<string, SQLInputValue> = { repo, number, ...Object.fromEntries(kinds.map((kind, index) => [`kind${index}`, kind])) }
-    const row = get(`SELECT * FROM reports WHERE repo = $repo AND pr_number = $number AND role = 'consolidator' AND superseded_at IS NULL AND kind IN (${kinds.map((_kind, index) => `$kind${index}`).join(', ')}) ORDER BY created_at DESC, id DESC LIMIT 1`, params)
+    const row = get(`SELECT * FROM reports WHERE repo = $repo AND pr_number = $number AND role = 'consolidator' AND superseded_at IS NULL AND kind IN (${kinds.map((_kind, index) => `$kind${index}`).join(', ')}) ORDER BY ${writtenAt} DESC, id DESC LIMIT 1`, params)
     return row === undefined ? null : toReport(row)
   }
 

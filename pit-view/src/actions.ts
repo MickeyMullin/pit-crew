@@ -15,7 +15,7 @@ import type { NotPostedReason, Posted, PostForm, PostGuard, ReviewResult, RunVie
 import { namesInText, resolveModels, scanRegistry } from './models.ts'
 import type { ModelRole } from './models.ts'
 import type { PostedTextHit } from './models.ts'
-import { parseReviewedCommit, prReportName, readReport, reportHash, ReportReadError } from './reports.ts'
+import { parseReviewedCommit, prReportName, reportHash } from './reports.ts'
 import { p3Requests } from './p3.ts'
 import { sweepOfferOf } from './sweeps.ts'
 import { postGate, recordHitsInText, tandemStateProblem } from './tandem.ts'
@@ -331,9 +331,9 @@ export const postFileDeadlineMs = 30_000
 // the post's deadlines: the gh ones, and fileMs for its local file steps (postFileDeadlineMs when absent)
 export type PostDeadlines = WriteLimits & { fileMs?: number }
 
-// the local file steps of a post, which tests replace to hold one open: the read of the saved report's text, the private copy made from it, and the removal of that copy's folder
+// the local file steps of a post, which tests replace to hold one open: the read of the stored report's text, which may first import the PR's files, the private copy made from it, and the removal of that copy's folder
 export type PostFiles = {
-  readReport: (folder: string, name: string) => Promise<string>
+  readReport: (read: () => Promise<string | null>) => Promise<string | null>
   makeCopy: (tempFolder: string, text: string) => Promise<{ folder: string, path: string }>
   removeCopy: (folder: string) => Promise<void>
 }
@@ -369,10 +369,8 @@ export type ActionsOptions = {
   startUpdate: (number: number, request: Extract<ActionRequest, { action: UpdateAction }>) => Promise<{ run: RunView, context: StartedContext | null } | { waiting: WaitingView }>
   // starts a Resolve P3s session through the launcher (resolveP3Request), with the same checks, pinned to the head and the primary branch the confirmation displayed and handed the requests built from the offer
   startResolveP3: (repo: string, number: number, headSha: string, base: string, branch: string, requests: string) => Promise<RunView>
-  // the folder reportsDir resolves to, read afresh at every post
-  reportsFolder: () => string
-  // the body stored for a report, keyed by its hash; null means the report was not imported
-  storedReportBody?: (repo: string, number: number, hash: string) => string | null
+  // the text of a PR's stored final report with this hash (src/reportstore.ts). A report not stored yet is imported from the reports folder first; null when it is not stored even then
+  storedReport: (repo: string, number: number, hash: string) => Promise<string | null>
   // where a post's private copy of its report goes
   tempFolder: string
   // puts a run's mark on the record just before gh writes and takes it off when GitHub refused; a failure to put it there stops the post
@@ -427,7 +425,7 @@ const privateCopy = async (tempFolder: string, text: string): Promise<{ folder: 
 }
 
 export const realPostFiles: PostFiles = {
-  readReport: async (folder, name) => (await readReport(folder, name)).raw,
+  readReport: (read) => read(),
   makeCopy: privateCopy,
   removeCopy: (folder) => rm(folder, { recursive: true, force: true }),
 }
@@ -680,50 +678,21 @@ export const createActions = (options: ActionsOptions): Actions => {
     if (release === null) throw new ActionError('busy', `a post for #${number} is already in progress`)
     inFlight.add(key)
     try {
-      // the report on disk must be the one its run or sweep finished with: a later review of the PR writes the same name. One read: the text checked here is the text posted
-      const folder = options.reportsFolder()
-      let report: string
+      // the text to post is the stored report with the hash its run or sweep finished with, so a later review that wrote the same file name changes nothing here, and a file that is not stored is never posted. One read: the text checked here is the text posted
+      const { hash } = posting
+      let report: string | null
       try {
-        if (posting.noun === 'sweep' && posting.read === undefined && posting.hash !== null && options.storedReportBody !== undefined) {
-          const stored = options.storedReportBody(repo, number, posting.hash)
-          if (stored === null) {
-            // Keep compatibility with rows created before report ingestion: an unchanged
-            // file can still be posted, but a same-commit rewrite must not be imported
-            // opportunistically at click time.
-            let current: string | null = null
-            try {
-              current = await fileStep(`the read of ${offer.reportPath}`, () => files.readReport(folder, offer.report))
-            } catch (error) {
-              if (error instanceof FileTimeoutError || error instanceof ReportReadError) throw error
-              // The common refusal below explains other missing/unreadable copies.
-            }
-            if (current !== null) {
-              const named = parseReviewedCommit(current.split('\\n').slice(0, 20))
-              if (named !== null && !reviewedAt.startsWith(named)) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} is about another commit (${named}); nothing was posted`)
-              if (reportHash(current) === posting.hash) report = current
-              else throw new ActionError('notAllowed', `the report ${source} finished with (${offer.reportPath}) is not stored in Pit View's database; nothing was posted`)
-            } else {
-              throw new ActionError('notAllowed', `the report ${source} finished with (${offer.reportPath}) is not stored in Pit View's database; nothing was posted`)
-            }
-          } else {
-            report = stored
-          }
-        } else {
-          report = await fileStep(`the read of ${offer.reportPath}`, posting.read === undefined ? () => files.readReport(folder, offer.report) : posting.read)
-        }
+        report = await fileStep(`the read of ${offer.reportPath}`, posting.read ?? (() => files.readReport(async () => hash === null ? null : options.storedReport(repo, number, hash))))
       } catch (error) {
         if (error instanceof FileTimeoutError) {
           log(`PR #${number}: the post of ${source} was refused: ${error.message}`)
           throw new ActionError('notAllowed', `${posting.read === undefined ? 'the saved report' : 'the checked copy of'} ${offer.reportPath} could not be read within ${seconds} seconds; nothing was posted`)
         }
-        if (error instanceof ReportReadError) throw new ActionError('notAllowed', `the saved report ${offer.reportPath} cannot be posted (${error.message}); nothing was posted`)
         if (posting.read !== undefined) throw new ActionError('notAllowed', `the checked copy of ${offer.reportPath} cannot be read (${messageOf(error)}); nothing was posted`, null, { notPosted: 'reportRefused' })
-        throw error
+        throw new ActionError('notAllowed', `the saved report ${offer.reportPath} cannot be read (${messageOf(error)}); nothing was posted`)
       }
-      if (reportHash(report) !== posting.hash) {
-        if (posting.read !== undefined) throw new ActionError('notAllowed', `the checked copy of ${offer.reportPath} is not the text the check before any post passed; nothing was posted`, null, { notPosted: 'reportRefused' })
-        throw new ActionError('notAllowed', `the saved report ${offer.reportPath} has changed since ${source} finished, so it is no longer that ${posting.noun}'s review; nothing was posted. Start a new review to post the report as it is now`)
-      }
+      if (report === null) throw new ActionError('notAllowed', `the report ${source} finished with (${offer.reportPath}) is not stored in Pit View's database, and the file there now is not that ${posting.noun}'s report; nothing was posted. Start a new review to post a report`)
+      if (reportHash(report) !== hash) throw new ActionError('notAllowed', `the checked copy of ${offer.reportPath} is not the text the check before any post passed; nothing was posted`, null, { notPosted: 'reportRefused' })
       // a review in tandem's state and consolidation record check is non-overridable on every path; Pit View's own automatic post (posting.read !== undefined) also runs the full postGate with no override, while manual posts let term and structural hits fall through to the overridable scan below
       if (posting.tandem !== null) {
         const facts = await options.tandemFacts(posting.tandem).catch(() => null)

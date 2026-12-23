@@ -1,13 +1,15 @@
 // test/reports-decide.test.ts
 // what decides from the reports table (sections 5 and 10 of DESIGN.md): self-review detection and the duplicate-run guard read the stored reports, a report written since the last refresh cycle is imported before either reads, and the viewer's comment on GitHub at the head counts for the guard. Driven through the real server, its store, and its scheduler, with a fake gh that never reaches GitHub. Every PR, login, and SHA is the invented scenario's
 import assert from 'node:assert/strict'
-import { chmod, mkdir, readdir, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, readFile, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { MineRow, OtherRow } from '../src/derive.ts'
 import type { RawOpenPr } from '../src/github.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { autoRuns, setup } from './scheduler-world.ts'
+import { openStream } from './get-new-world.ts'
+import { openPage1 } from './helpers.ts'
+import { autoRuns, finish, setup } from './scheduler-world.ts'
 import type { World } from './scheduler-world.ts'
 
 const reportText = (branch: string, sha: string): string => `Reviewed commit: \`${branch}\` @ \`${sha.slice(0, 7)}\`\nFix attempts: 0\n\n## Summary\n\nNo actionable findings.\n`
@@ -204,6 +206,65 @@ test('a one-PR refresh imports the reports folder before the row is derived agai
     assert.equal((await world.server.poller.refreshPr(101)).outcome, 'open')
     const after = world.server.poller.openRows().find((entry) => entry.number === 101) as MineRow | undefined
     assert.deepEqual([after?.selfReview.state, after?.selfReview.file, after?.selfReview.reviewedOid], ['current', 'PR-101.md', own.headRefOid.slice(0, 7)])
+  } finally {
+    await world.cleanup()
+  }
+})
+
+test('the first cycle ever, on an empty cache with a report already on disk, imports it once its page has brought the PR, so the row reads Current at once', async () => {
+  const world = await setup({ auto: { enabled: false } })
+  try {
+    // #101 as the fixture has it, read from its page rather than from a cache, which must stay empty here
+    const known = (await openPage1()).data.repository!.pullRequests.nodes.find((node) => node.number === 101) as RawOpenPr | undefined
+    assert.ok(known)
+    assert.deepEqual(world.server.cache.readView(scenario.repo).open, [])
+    await put(world, 'PR-101.md', reportText(known.headRefName, known.headRefOid))
+    await listed(world)
+    const row = world.server.poller.openRows().find((entry) => entry.number === 101) as MineRow | undefined
+    assert.deepEqual([row?.selfReview.state, row?.selfReview.file], ['current', 'PR-101.md'])
+  } finally {
+    await world.cleanup()
+  }
+})
+
+test('nothing is imported while the viewer is unresolved, so an own PR\'s report found at a restart is stored as a self-review once gh has said who the viewer is, never as a review of someone else\'s PR', async () => {
+  const world = await setup({ auto: { enabled: false } })
+  try {
+    await listed(world)
+    const own = pr(world, 101)
+    await put(world, 'PR-101.md', reportText(own.headRefName, own.headRefOid))
+    // the config names no viewer from here on, and gh's own config names none, so the restart knows the PRs and not whose they are
+    const config = JSON.parse(await readFile(world.configPath, 'utf8')) as Record<string, unknown>
+    await writeFile(world.configPath, JSON.stringify({ ...config, viewer: '' }), 'utf8')
+    await world.restart()
+    assert.deepEqual(world.server.reports.list(scenario.repo, 101), [])
+    await listed(world)
+    assert.deepEqual(world.server.reports.list(scenario.repo, 101).map((report) => report.kind), ['self'])
+    assert.equal((world.server.poller.openRows().find((entry) => entry.number === 101) as MineRow | undefined)?.selfReview.state, 'current')
+  } finally {
+    await world.cleanup()
+  }
+})
+
+test('a self-review Pit View ran is on its row as soon as its report is stored, with the stored report\'s id and no file, and open pages are sent the row without waiting for a cycle', async () => {
+  const world = await setup({ auto: { others: false, own: true } })
+  try {
+    await listed(world)
+    await runNow(world)
+    const run = autoRuns(world).find((entry) => entry.number === 103)
+    assert.ok(run)
+    const draft = pr(world, 103)
+    const page = await openStream(world.server.url, 'client=c1&visible=false&paused=true')
+    try {
+      await finish(world, run, { reviewed: { kind: 'commit', sha: draft.headRefOid } })
+      const sent = await page.until((patch) => patch.rows.some((row) => row.number === 103 && (row as MineRow).selfReview.id !== null))
+      const [stored] = world.server.reports.list(scenario.repo, 103)
+      assert.deepEqual([stored?.kind, stored?.ingest], ['self', 'result'])
+      const row = sent.rows.find((entry) => entry.number === 103) as MineRow | undefined
+      assert.deepEqual([row?.selfReview.state, row?.selfReview.id, row?.selfReview.file], ['current', stored?.id, null])
+    } finally {
+      page.close()
+    }
   } finally {
     await world.cleanup()
   }

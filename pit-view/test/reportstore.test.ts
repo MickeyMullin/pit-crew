@@ -1,10 +1,12 @@
 // test/reportstore.test.ts
 // report storage (section 10 of DESIGN.md, Report storage): the reports table and its migration, the ingest of a run's result and of the files in the reports folder, the supersede rule, the PR's closing time, the weekly sweep on a fake clock, and the posted columns. Every fixture is invented (test/fixtures/reports.ts)
 import assert from 'node:assert/strict'
-import { lstat, mkdir, readdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
+import { isReviewedAtHead } from '../src/autoreview.ts'
+import { selfReviewOf } from '../src/derive.ts'
 import { githubTablesVersion, openCache, reportSweepQuery, schemaVersion } from '../src/cache.ts'
 import type { Cache, Run } from '../src/cache.ts'
 import { createReportSweeper, lastScheduledSweep, maxStoredReportBytes, modelAccessOf, nextScheduledSweep, openReportStore, reportRetentionDays, reportSweepHour, sweepDue } from '../src/reportstore.ts'
@@ -813,6 +815,219 @@ test('a post Post it or the post button records on the run before its ingest has
     const [final] = finals(stored)
     assert.deepEqual([final?.postedForm, final?.postedUrl, final?.postedAt, final?.notPostedReason], ['approve', url, postedAt, null])
     assert.equal(drafts(stored)[0]?.postedForm, null)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+// what detection, the guard, and a post read from the table (sections 5 and 10 of DESIGN.md)
+
+test('the stored reviews are each PR\'s final reports, the last written first: a file\'s name kept only for a report imported from a file, tandem from the row, a stack and a Dependabot review counted for someone else\'s PR and a stack review never as a self-review, and never a draft or a fix report', async () => {
+  const w = await world()
+  try {
+    const at = w.time.clock.now()
+    // a self-review stored from its run's result, then one imported from a file
+    const built = await w.finish(reportCases.builtTandem)
+    await w.store.ingestRun(built, w.context())
+    // a tandem draft alone is not a review, a fix report is never one, and PR-10's drafts make no other PR tandem
+    await w.put({
+      'PR-120-secondary.md': reviewBody(120, 'chore/flags-to-env', '982d87f0000000000000000000000000000000ff', []),
+      'FIX-101.md': fixBody(101, 'fix/webhook-retry', 'aaaaaaa0000000000000000000000000000000aa'),
+      'PR-102.md': reviewBody(102, 'docs/local-setup', '59182cb0000000000000000000000000000000bb', []),
+      'PR-10-secondary.md': reviewBody(10, 'other', '1111111000000000000000000000000000000011', []),
+      // a Reviewed commit line past line 20 is not read
+      'PR-104.md': `${'filler\n'.repeat(20)}Reviewed commit: \`feat/sync-status-endpoint\` @ \`e3baedc\`\n`,
+    }, at + 5 * 60_000)
+    for (const [number, own, branch] of [[120, true, 'chore/flags-to-env'], [102, false, 'docs/local-setup'], [10, false, 'other'], [104, true, 'feat/sync-status-endpoint']] as const) w.facts.set(number, openFacts(own, branch))
+    await w.store.importFiles(w.context())
+    // Stored stack and Dependabot reports are reviews of Others' PRs and both count for the guard.
+    w.cache.db.prepare('UPDATE reports SET command = \'review-stack\' WHERE pr_number = 102').run()
+    const reviews = w.store.reviews(repo)
+    assert.deepEqual([...reviews.keys()].sort((a, b) => a - b), [102, 103, 104])
+    w.cache.db.prepare('UPDATE reports SET command = \'review-dependabot\' WHERE pr_number = 102').run()
+    assert.equal(w.store.reviews(repo).get(102)?.length, 1)
+    // the guard reads both, so an unposted one at the head holds the PR
+    assert.equal(isReviewedAtHead({ number: 102, headSha: '59182cb0000000000000000000000000000000bb' }, { reports: w.store.reviews(repo).get(102) ?? [] }, []), true)
+    // a stack review of the viewer's own PRs reads the top layer, so it is no self-review of the PR it is stored on
+    w.cache.db.prepare('UPDATE reports SET command = \'review-stack\' WHERE pr_number = 104').run()
+    assert.equal(w.store.reviews(repo).has(104), false)
+    const [self] = reviews.get(103) ?? []
+    assert.ok(self)
+    assert.deepEqual([self.reviewedOid, self.tandem, self.file], [heads[103], true, null])
+    assert.equal(self.id, finals(w.store.list(repo, 103))[0]?.id)
+    assert.deepEqual([reviews.get(104)?.[0]?.reviewedOid, reviews.get(104)?.[0]?.file], [null, 'PR-104.md'])
+    // the newer report of a PR comes first, whatever its path
+    await w.put({ 'PR-103.md': reviewBody(103, reportCases.builtTandem.branch, 'bbbbbbb0000000000000000000000000000000bb', []) }, at + 10 * 60_000)
+    await w.store.importFiles(w.context())
+    await w.put({ 'PR-103.md': reviewBody(103, reportCases.builtTandem.branch, 'aaaaaaaa00000000000000000000000000000000aa', []) }, at + 20 * 60_000)
+    await w.store.importFiles(w.context())
+    assert.deepEqual(w.store.reviews(repo).get(103)?.map((review) => [review.reviewedOid, review.file]), [['aaaaaaa', 'PR-103.md'], ['bbbbbbb', 'PR-103.md'], [heads[103], null]])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('review-local\'s branch-named report is imported as the self-review of the viewer\'s own open PR on that branch; a fix report\'s name never makes one, and another person\'s PR has none', async () => {
+  const w = await world()
+  try {
+    w.facts.set(120, openFacts(true, 'chore/flags-to-env'))
+    w.facts.set(7, openFacts(true, 'FIX-7'))
+    w.facts.set(118, openFacts(false, 'feat/audit-log-pagination'))
+    await w.put({
+      'chore-flags-to-env.md': reviewBody(120, 'chore/flags-to-env', '01fb2340000000000000000000000000000000cc', []),
+      'FIX-7.md': reviewBody(7, 'FIX-7', 'abc1234000000000000000000000000000000077', []),
+      'feat-audit-log-pagination.md': reviewBody(118, 'feat/audit-log-pagination', '84aed2e000000000000000000000000000000088', []),
+    })
+    const ownBranches = [{ number: 120, headRef: 'chore/flags-to-env' }, { number: 7, headRef: 'FIX-7' }]
+    const stored = await w.store.importFiles({ ...w.context(), ownBranches })
+    assert.deepEqual(stored.map((row) => [row.prNumber, row.kind, row.fileName]), [[7, 'fix', 'FIX-7.md'], [120, 'self', 'chore-flags-to-env.md']])
+    assert.deepEqual([...w.store.reviews(repo).keys()], [120])
+    assert.equal(w.store.reviews(repo).get(120)?.[0]?.reviewedOid, '01fb234')
+    // importing again stores nothing more
+    assert.deepEqual(await w.store.importFiles({ ...w.context(), ownBranches }), [])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a branch-named report whose name two own branches give is the self-review only of the PR whose branch its Reviewed commit line names', async () => {
+  const w = await world()
+  try {
+    w.facts.set(121, openFacts(true, 'feat/invented'))
+    w.facts.set(122, openFacts(true, 'feat-invented'))
+    await w.put({ 'feat-invented.md': reviewBody(122, 'feat-invented', '5ab6c7d000000000000000000000000000000099', []) })
+    const ownBranches = [{ number: 121, headRef: 'feat/invented' }, { number: 122, headRef: 'feat-invented' }]
+    const stored = await w.store.importFiles({ ...w.context(), ownBranches })
+    assert.deepEqual(stored.map((row) => [row.prNumber, row.kind, row.fileName]), [[122, 'self', 'feat-invented.md']])
+    assert.deepEqual([...w.store.reviews(repo).keys()], [122])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('an import that cannot read the folder, or a file in it, fails after storing every file it could read, while a folder that does not exist yet has nothing to import', async () => {
+  const w = await world()
+  try {
+    await w.put({ ...reportCases.byHand.files, ...reportCases.builtTandem.files })
+    // a file it cannot read: the others are stored, then the import fails naming it
+    await chmod(join(w.reportsDir, 'PR-113.md'), 0o000)
+    await assert.rejects(w.store.importFiles(w.context()), /cannot read PR-113\.md/)
+    assert.equal(w.store.reviews(repo).has(103), true)
+    assert.equal(w.store.reviews(repo).has(113), false)
+    await chmod(join(w.reportsDir, 'PR-113.md'), 0o644)
+    // a folder it cannot list is a failure, never an empty folder
+    await chmod(w.reportsDir, 0o000)
+    await assert.rejects(w.store.importFiles(w.context()), /cannot list/)
+    await chmod(w.reportsDir, 0o755)
+    assert.equal((await w.store.importFiles(w.context())).some((row) => row.prNumber === 113), true)
+    await rm(w.reportsDir, { recursive: true })
+    assert.deepEqual(await w.store.importFiles(w.context()), [])
+  } finally {
+    await chmod(w.reportsDir, 0o755).catch(() => undefined)
+    await w.cleanup()
+  }
+})
+
+test('the same report written again after a review request keeps its row and its own time, but the newer write is when it reads as written, so it counts for the guard as a review made since the request', async () => {
+  const w = await world()
+  try {
+    const first = w.time.clock.now()
+    await w.put(reportCases.byHand.files, first)
+    assert.equal((await w.store.importFiles(w.context())).length, 1)
+    const row = { number: 113, headSha: heads[113] }
+    w.time.advance(60 * 60_000)
+    const requestedAt = isoOf(w.time.clock.now())
+    const reviewsOf113 = () => w.store.reviews(repo).get(113) ?? []
+    assert.equal(isReviewedAtHead(row, { reports: reviewsOf113() }, [], requestedAt), false)
+    // a manual review after the request writes the very same text: no new row, the report's own time unchanged, the write time newer
+    w.time.advance(60 * 60_000)
+    await w.put(reportCases.byHand.files, w.time.clock.now())
+    assert.deepEqual(await w.store.importFiles(w.context()), [])
+    assert.equal(reviewsOf113().length, 1)
+    assert.equal(w.store.list(repo, 113)[0]?.createdAt, isoOf(first))
+    assert.equal(reviewsOf113()[0]?.at, isoOf(w.time.clock.now()))
+    assert.equal(isReviewedAtHead(row, { reports: reviewsOf113() }, [], requestedAt), true)
+    // an older write of the same text never moves the write time back
+    await w.put(reportCases.byHand.files, first)
+    await w.store.importFiles(w.context())
+    assert.equal(reviewsOf113()[0]?.at, isoOf(w.time.clock.now()))
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a self-review written again once the PR is back at the head it reviewed is the latest again, for detection, the latest report, and supersede alike, with no new row', async () => {
+  const w = await world()
+  try {
+    const at = (sha: string): string => reviewBody(103, reportCases.builtTandem.branch, sha, [])
+    const [headA, headB] = ['aaaaaaa0000000000000000000000000000000aa', 'bbbbbbb0000000000000000000000000000000bb']
+    const store = async (files: Record<string, string>): Promise<void> => {
+      w.time.advance(60 * 60_000)
+      await w.put(files)
+      await w.store.importFiles(w.context())
+    }
+    const current = (): (string | null)[] => finals(w.store.list(repo, 103)).filter((row) => row.supersededAt === null).map((row) => row.reviewedOid)
+    const state = (sha: string): string => selfReviewOf(w.store.reviews(repo).get(103)?.[0], sha).state
+    // a review in tandem at head A, then a single one at head B
+    await store({ 'PR-103.md': at(headA), 'PR-103-secondary.md': `${at(headA)}\nA draft.\n` })
+    const first = finals(w.store.list(repo, 103))[0]
+    await rm(join(w.reportsDir, 'PR-103-secondary.md'))
+    await store({ 'PR-103.md': at(headB) })
+    assert.deepEqual([state(headA), state(headB), w.store.latest(repo, 103, ['self'])?.reviewedOid, current()], ['stale', 'current', 'bbbbbbb', ['bbbbbbb']])
+    // the PR goes back to head A, and a review there writes the very same text
+    await store({ 'PR-103.md': at(headA) })
+    assert.equal(finals(w.store.list(repo, 103)).length, 2)
+    assert.deepEqual([state(headA), state(headB)], ['current', 'stale'])
+    assert.equal(w.store.reviews(repo).get(103)?.[0]?.id, first?.id)
+    assert.equal(w.store.latest(repo, 103, ['self'])?.id, first?.id)
+    assert.deepEqual(current(), ['aaaaaaa'])
+    // the drafts superseded beside it are current again with it
+    assert.deepEqual(drafts(w.store.list(repo, 103)).map((row) => row.supersededAt), [null])
+    // the next import changes nothing, and back at head B the other report takes its place again
+    const settled = JSON.stringify(w.store.list(repo, 103))
+    await w.store.importFiles(w.context())
+    assert.equal(JSON.stringify(w.store.list(repo, 103)), settled)
+    await store({ 'PR-103.md': at(headB) })
+    assert.deepEqual([state(headA), state(headB), w.store.latest(repo, 103, ['self'])?.reviewedOid, current()], ['stale', 'current', 'bbbbbbb', ['bbbbbbb']])
+    // a report that is already the latest keeps its drafts when its text is written again
+    await store({ 'PR-103.md': at(headA), 'PR-103-secondary.md': `${at(headA)}\nA draft.\n` })
+    await rm(join(w.reportsDir, 'PR-103-secondary.md'))
+    await store({ 'PR-103.md': at(headA) })
+    assert.deepEqual(drafts(w.store.list(repo, 103)).map((row) => row.supersededAt), [null])
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a file for a PR outside the 14-day window is never stored, so it decides nothing', async () => {
+  const w = await world()
+  try {
+    const now = w.time.clock.now()
+    w.facts.set(113, { state: 'closed', closedAt: isoOf(now - 20 * day), own: false, headRef: 'fix/sticky-header' })
+    await w.put(reportCases.byHand.files)
+    await w.store.importFiles(w.context())
+    assert.equal(w.store.reviews(repo).has(113), false)
+    assert.equal(w.store.bodyOf(repo, 113, reportHash(reportCases.byHand.files['PR-113.md'])), null)
+  } finally {
+    await w.cleanup()
+  }
+})
+
+test('a stored body is found by its PR and its hash, and only a final report\'s, so a post sends the text its run finished with whatever the file says now', async () => {
+  const w = await world()
+  try {
+    const run = await w.finish(reportCases.degraded)
+    await w.store.ingestRun(run, w.context())
+    const text = reportCases.degraded.files['PR-107.md']
+    assert.ok(text)
+    // the file is rewritten afterward, as a review run by hand would
+    await w.put({ 'PR-107.md': `${text}\nEdited since.\n` })
+    assert.equal(w.store.bodyOf(repo, 107, reportHash(text)), text)
+    assert.equal(w.store.bodyOf(repo, 106, reportHash(text)), null)
+    assert.equal(w.store.bodyOf(repo, 107, 'f'.repeat(64)), null)
+    const draft = drafts(w.store.list(repo, 107))[0]
+    assert.ok(draft)
+    assert.equal(w.store.bodyOf(repo, 107, draft.bodyHash), null)
   } finally {
     await w.cleanup()
   }

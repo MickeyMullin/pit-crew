@@ -5,7 +5,6 @@ import type { AutoReviewView } from './autoreview.ts'
 import type { QueueView } from './queue.ts'
 import type { RouterView } from './router.ts'
 import type { Cache, CachedView, Cycle, CycleErrorKind, FinishResult, SectionFreshness, SnapshotKind, Trigger } from './cache.ts'
-import { expandHome } from './config.ts'
 import type { Clock, Config } from './config.ts'
 import { deriveView, isMine } from './derive.ts'
 import type { ClosedView, Counts, DerivedView, Freshness, MineSection, OpenRow, OthersSection, PersonView, RowRefresh, Tiles } from './derive.ts'
@@ -21,7 +20,6 @@ import type { HermesState } from './openrouter.ts'
 import type { PushedNotification } from './notifications.ts'
 import { baselineOf, compareRows, runEvent } from './notify.ts'
 import type { NotifyEvent, RowBaseline } from './notify.ts'
-import { prReportName } from './reports.ts'
 import type { StoredReviews } from './autoreview.ts'
 import type { StoredReview } from './reportstore.ts'
 import { createSweepMemory, sweepOffersOf, sweepsView } from './sweeps.ts'
@@ -212,7 +210,7 @@ export type PollerOptions = {
   missingCommands?: () => MissingCommands
   // the scheduler's state for the view and its patches; null when left out
   autoReview?: () => AutoReviewView | null
-  // the stored reports; importing before a cycle or one-PR refresh and reading their newest reviews
+  // the stored reports: imported before a cycle or a one-PR refresh derives its rows, and read for each PR's latest self-review; none when left out
   reports?: StoredReviews
   // the fix router's view; null, or left out, when there is none
   router?: () => RouterView | null
@@ -284,28 +282,29 @@ export const createPoller = (options: PollerOptions): Poller => {
   let identity = { repo: config().repo, viewer: config().viewer }
   const watched = new Map<number, { repo: string, number: number }>()
 
-  let reports = new Map<number, StoredReview>()
+  // whether the reports folder has been imported once, which the first page load waits for
   let reportsLoaded = false
-  let reportReadSerial = 0
   const reportsStore = options.reports
-  const newest = (entries: readonly StoredReview[]): StoredReview | undefined => [...entries].sort((a, b) => b.writtenAt.localeCompare(a.writtenAt) || b.id - a.id)[0]
-  const readReports = async (settings: Config): Promise<void> => {
+
+  // each PR's latest stored self-review as the table holds it now. A review of the PR stored as someone else's, while another viewer was in effect say, is no self-review
+  const selfReviewsOf = (settings: Config): Map<number, StoredReview> => {
+    const found = new Map<number, StoredReview>()
+    for (const [number, entries] of reportsStore?.reviews(settings.repo) ?? []) {
+      const latest = entries.find((entry) => entry.kind === 'self')
+      if (latest !== undefined) found.set(number, latest)
+    }
+    return found
+  }
+
+  // the reports folder's newer files, imported before each cycle, page, and refresh derives its rows; a failure is logged, and the rows then read what is stored
+  const importReports = async (settings: Config): Promise<void> => {
     if (reportsStore === undefined) return
-    const serial = ++reportReadSerial
-    await reportsStore.importFiles()
-    if (serial !== reportReadSerial) return
-    const all = reportsStore.reviews(settings.repo)
-    reports = new Map([...all].map(([number, entries]) => [number, newest(entries)]).filter((entry): entry is [number, StoredReview] => entry[1] !== undefined))
-    reportsLoaded = true
-  }
-
-  // the stored self-review reports are imported before each cycle and refresh
-  const rescan = async (settings: Config): Promise<void> => {
-    try { await readReports(settings) } catch (error) { log(`reports: cannot import ${settings.reportsDir}: ${messageOf(error)}`) }
-  }
-
-  const scanNew = async (prs: readonly RawOpenPr[], settings: Config, force = false, keep: (target: { number: number, headRefName: string }) => boolean = () => true): Promise<void> => {
-    try { await readReports(settings) } catch (error) { log(`reports: cannot import ${settings.reportsDir}: ${messageOf(error)}`) }
+    try {
+      await reportsStore.importFiles()
+      reportsLoaded = true
+    } catch (error) {
+      log(`reports: cannot import ${settings.reportsDir}: ${messageOf(error)}`)
+    }
   }
 
   // one-PR refreshes by repo and number: running, or failed until the row is next fetched
@@ -329,11 +328,7 @@ export const createPoller = (options: PollerOptions): Poller => {
     return deriveWorkflows({ repo: settings.repo, snapshot: cached.snapshot, freshness: cached.freshness }, settings)
   }
 
-  const snapshot = (settings: Config, reportMap: ReadonlyMap<number, StoredReview>, queueing: Queueing = queueingNow()): Snapshot => {
-    if (reportsStore !== undefined) {
-      const all = reportsStore.reviews(settings.repo)
-      reportMap = new Map([...all].map(([number, entries]) => [number, newest(entries)]).filter((entry): entry is [number, StoredReview] => entry[1] !== undefined))
-    }
+  const snapshot = (settings: Config, queueing: Queueing = queueingNow(), selfReviews: ReadonlyMap<number, StoredReview> = selfReviewsOf(settings)): Snapshot => {
     const cached = cache.readView(settings.repo)
     const runs = cache.latestRuns(settings.repo)
     const history = cache.runsByPr(settings.repo)
@@ -353,10 +348,10 @@ export const createPoller = (options: PollerOptions): Poller => {
       config: settings,
       clock,
       timeZone,
-      reports: reportMap,
+      reports: selfReviews,
       freshness: (number) => freshness.get(number) ?? { state: 'current', fetchedAt: iso(clock.now()) },
       refresh: (number) => rowRefreshes.get(prKey(settings.repo, number)) ?? null,
-      agent: (pr, stack) => { const stored = reportMap.get(pr.number); const report = stored === undefined ? undefined : { file: stored.file ?? prReportName(pr.number), reviewedSha: stored.reviewedOid, at: stored.at, tandem: stored.tandem }; return agentCell(pr, settings, runs.get(pr.number), report, stack, queueing, cover.get(pr.number), history.get(pr.number), posts.get(pr.number), options.hermes?.() ?? hermesUnread, missing, options.runners?.() ?? runnersUnread) },
+      agent: (pr, stack) => agentCell(pr, settings, runs.get(pr.number), selfReviews.get(pr.number), stack, queueing, cover.get(pr.number), history.get(pr.number), posts.get(pr.number), options.hermes?.() ?? hermesUnread, missing, options.runners?.() ?? runnersUnread),
     })
     const rows = new Map<number, OpenRow>()
     for (const group of [...view.mine.groups, ...view.others.groups]) {
@@ -370,7 +365,7 @@ export const createPoller = (options: PollerOptions): Poller => {
     if (settings.viewer === '') {
       baseline = null
     } else if (baselineFor(settings) === null) {
-      const snap = snapshot(settings, reports)
+      const snap = snapshot(settings)
       baseline = baselineOf(settings.repo, settings.viewer, [...snap.rows.values()], snap.cached.lastSuccessAt !== null)
       baselineGeneration = generation
     }
@@ -480,7 +475,7 @@ export const createPoller = (options: PollerOptions): Poller => {
   // one patch per arrived open-PR page: its rows (or their removal when the snapshot holds no row for one), tiles, counts, sync
   const applyPage = (numbers: readonly number[], sent: Map<number, string>, carried: Set<number>): void => {
     const settings = config()
-    const snap = snapshot(settings, reports)
+    const snap = snapshot(settings)
     const rows: OpenRow[] = []
     const removed: number[] = []
     for (const number of numbers) {
@@ -499,7 +494,7 @@ export const createPoller = (options: PollerOptions): Poller => {
 
   const applyClosed = (): void => {
     const settings = config()
-    const snap = snapshot(settings, reports)
+    const snap = snapshot(settings)
     patch({ closed: snap.view.closed, tiles: snap.view.tiles, sync: syncOf(snap.cached, settings) })
   }
 
@@ -507,7 +502,7 @@ export const createPoller = (options: PollerOptions): Poller => {
   // pages), that another patch carried since then, or that the cycle never reached (now stale), and the final sync
   const applyFinish = (finished: FinishResult, sent: ReadonlyMap<number, string>, carried: ReadonlySet<number>): void => {
     const settings = config()
-    const snap = snapshot(settings, reports)
+    const snap = snapshot(settings)
     const rows = [...snap.rows.values()].filter((row) => carried.has(row.number) || sent.get(row.number) !== JSON.stringify(row))
     patch({ rows, removed: finished.removed, tiles: snap.view.tiles, counts: snap.view.counts, sync: syncOf(snap.cached, settings) })
   }
@@ -552,7 +547,7 @@ export const createPoller = (options: PollerOptions): Poller => {
       baseline = baselineOf(repo, config().viewer, [], false)
       baselineGeneration = generation
     }
-    if (live()) await rescan(config())
+    if (live()) await importReports(config())
 
     // the newest accepted open PRs this cycle's own pages wrote, keyed by PR number so a PR seen on two pages keeps the later accepted copy, and when the first of those reads began, for afterRead
     const pagesRead = new Map<number, RawOpenPr>()
@@ -563,8 +558,8 @@ export const createPoller = (options: PollerOptions): Poller => {
       // the two fetch units run concurrently; the first failure stops both
       const openUnit = fetchOpenPrs(gh, repo, async (page) => {
         if (!live()) throw new CycleStopped()
-        await scanNew(page.prs, config())
-        if (!live()) throw new CycleStopped()
+        // one of the viewer's own PRs the cache does not hold yet, or holds on another branch, may have a report the import at the cycle's start had to leave alone
+        const unknown = page.prs.some((pr) => isMine(pr, config()) && cache.readPr(repo, pr.number)?.pr.headRefName !== pr.headRefName)
         const written = cache.writeOpenPage(cycle.id, page)
         for (const row of written) pagesRead.set(row.number, row.pr)
         // a row the cycle fetched no longer carries its own failed refresh
@@ -572,6 +567,9 @@ export const createPoller = (options: PollerOptions): Poller => {
           if (rowRefreshes.get(prKey(repo, row.number))?.state === 'failed') rowRefreshes.delete(prKey(repo, row.number))
         }
         pagesDone = page.page
+        // the page is in the cache first, since the import asks the cache whose a PR is; the rows are derived after it, from the cache as it is then
+        if (unknown && shown()) await importReports(config())
+        if (stopped) throw new CycleStopped()
         if (shown()) applyPage(written.map((row) => row.number), sent, carried)
       }, { pageSize }).then(() => {}, (error: unknown) => {
         if (!(error instanceof CycleStopped)) fail('open-page', pagesDone + 1, error)
@@ -624,7 +622,7 @@ export const createPoller = (options: PollerOptions): Poller => {
         return
       }
       const known = baselineFor(current)
-      if (known !== null) notify(compareRows(known, snapshot(current, reports).rows))
+      if (known !== null) notify(compareRows(known, snapshot(current).rows))
     }
   }
 
@@ -687,10 +685,10 @@ export const createPoller = (options: PollerOptions): Poller => {
     const key = prKey(repo, number)
     const startedGeneration = generation
     const shown = (): boolean => !stopped && config().repo === repo
-    const before = shown() ? snapshot(settings, reports) : null
+    const before = shown() ? snapshot(settings) : null
     if (shown()) ensureBaseline(settings)
     rowRefreshes.set(key, { state: 'running', startedAt: iso(clock.now()) })
-    const started = shown() ? snapshot(settings, reports).rows.get(number) : undefined
+    const started = shown() ? snapshot(settings).rows.get(number) : undefined
     if (started !== undefined) patch({ rows: [started] })
     let outcome: PrRefreshResult['outcome'] = 'failed'
     let failure: Extract<RowRefresh, { state: 'failed' }> | null = null
@@ -703,9 +701,10 @@ export const createPoller = (options: PollerOptions): Poller => {
       if (!stopped) {
         if (found.state === 'OPEN') {
           const written = cache.writePr(repo, found.pr, found.defaultBranch, ticket)
-          if (written?.pr === found.pr && shown()) await scanNew([found.pr], config(), true)
           // only an accepted read settles marks: a stale response rejected by writePr carries older state than the cache already holds
           if (written?.pr === found.pr) read(repo, [found.pr], readStartedAt)
+          // the refresh may be after a new report; the PR is in the cache first, since the import asks the cache whose it is
+          if (shown()) await importReports(config())
         } else {
           // the next cycle's closed search shows it in Closed
           cache.closePr(repo, number, ticket)
@@ -721,7 +720,7 @@ export const createPoller = (options: PollerOptions): Poller => {
     }
     // what happens now is decided by what is on show now: a refresh that began off the board has no earlier rows to tell a change by, so it sends them all, and the only ones it can have removed are its own and those another patch carried meanwhile
     if (shown()) {
-      const next = snapshot(config(), reports)
+      const next = snapshot(config())
       const rows = [...next.rows.values()].filter((row) => row.number === number || carried.has(row.number) || !same(row, before?.rows.get(row.number)))
       const removed = [...new Set([...(before === null ? [number] : before.rows.keys()), ...carried])].filter((known) => !next.rows.has(known))
       patch({ rows, removed, tiles: next.view.tiles, counts: next.view.counts })
@@ -751,7 +750,7 @@ export const createPoller = (options: PollerOptions): Poller => {
   const runFetchNew = async (repo: string, carried: ReadonlySet<number>): Promise<NewPrsResult> => {
     const startedGeneration = generation
     const shown = (): boolean => !stopped && config().repo === repo
-    const before = shown() ? snapshot(config(), reports) : null
+    const before = shown() ? snapshot(config()) : null
     if (shown()) ensureBaseline(config())
     const added: RawOpenPr[] = []
     let failure: Extract<RowRefresh, { state: 'failed' }> | null = null
@@ -767,8 +766,8 @@ export const createPoller = (options: PollerOptions): Poller => {
           if (cache.addPr(repo, pr, newest.defaultBranch, ticket) !== null) added.push(pr)
         }
       }
-      // the viewer's new PRs may already have a self-review report; a newer read that moved one to another branch while the scan ran keeps its own
-      if (added.length > 0 && shown()) await scanNew(added, config(), false, (target) => cache.readPr(repo, target.number)?.pr.headRefName === target.headRefName)
+      // the viewer's new PRs may already have a self-review report
+      if (added.length > 0 && shown()) await importReports(config())
     } catch (error) {
       failure = { state: 'failed', at: iso(clock.now()), error: messageOf(error), errorKind: error instanceof GhError ? error.kind : 'internal' }
       log(`get new: ${repo}: failed: ${failure.error}`)
@@ -776,7 +775,7 @@ export const createPoller = (options: PollerOptions): Poller => {
     const numbers = added.map((pr) => pr.number)
     if (added.length > 0) log(`get new: ${repo}: added ${numbers.map((number) => `#${number}`).join(', ')}`)
     if (added.length > 0 && shown()) {
-      const next = snapshot(config(), reports)
+      const next = snapshot(config())
       const rows = [...next.rows.values()].filter((row) => numbers.includes(row.number) || carried.has(row.number) || !same(row, before?.rows.get(row.number)))
       const removed = [...new Set([...(before?.rows.keys() ?? []), ...carried])].filter((known) => !next.rows.has(known))
       patch({ rows, removed, tiles: next.view.tiles, counts: next.view.counts })
@@ -839,15 +838,16 @@ export const createPoller = (options: PollerOptions): Poller => {
   const configChanged = async (before: Config): Promise<void> => {
     // synchronously, before any await: a change made in the caller's own synchronous step, such as the login a save just looked up, is noted here
     identityChanged()
-    const previousReports = reports
-    if (reportKeys.some((key) => !same(before[key], config()[key]))) await rescan(config())
-    // read after the rescan, so the new config is the one in effect now and not one taken before the await
+    // as the pages hold them, read before the import below stores more
+    const previousReviews = selfReviewsOf(before)
+    if (reportKeys.some((key) => !same(before[key], config()[key]))) await importReports(config())
+    // read after the import, so the new config is the one in effect now and not one taken before the await
     const after = config()
     const changed = (key: keyof Config): boolean => !same(before[key], after[key])
-    // both sides come from the cache as it is now, so the difference is the config's alone
+    // both sides come from the cache as it is now, so the difference is the config's and the import's alone
     const queueing = queueingNow()
-    const previous = snapshot(before, previousReports, queueing)
-    const next = snapshot(after, reports, queueing)
+    const previous = snapshot(before, queueing, previousReviews)
+    const next = snapshot(after, queueing)
     // a cap or overage setting that moved can change the review buttons of every row, which the launcher cannot announce since it reads the config as it is
     const everyRow = capKeys.some(changed)
     const body: PatchBody = {
@@ -884,7 +884,7 @@ export const createPoller = (options: PollerOptions): Poller => {
     if (stopped) return
     const settings = config()
     const queueing = queueingNow()
-    patch({ rows: [...snapshot(settings, reports, queueing).rows.values()], sweeps: sweepsNow(settings, queueing) })
+    patch({ rows: [...snapshot(settings, queueing).rows.values()], sweeps: sweepsNow(settings, queueing) })
   }
 
   const runChanged = (repo: string, number: number): void => {
@@ -899,7 +899,7 @@ export const createPoller = (options: PollerOptions): Poller => {
       watched.delete(id)
       // the repository in effect is the run's own, decided here and not by any scan in flight
       if (run === null || config().repo !== repo) continue
-      const row = snapshot(config(), reports, queueingNow()).rows.get(number)
+      const row = snapshot(config(), queueingNow()).rows.get(number)
       const event = runEvent(repo, { number, title: row?.title ?? null }, run, runDetail(run))
       if (event !== null) notify([event])
     }
@@ -953,13 +953,13 @@ export const createPoller = (options: PollerOptions): Poller => {
     if (!stopped) patch({ notifications: stored })
   }
 
-  const openRows = (): OpenRow[] => [...snapshot(config(), reports).rows.values()]
+  const openRows = (): OpenRow[] => [...snapshot(config()).rows.values()]
 
   const view = async (): Promise<View> => {
-    if (reportsStore !== undefined && !reportsLoaded) await rescan(config())
+    if (reportsStore !== undefined && !reportsLoaded) await importReports(config())
     // read and derive in one synchronous step, so version matches what the view holds
     const settings = config()
-    const snap = snapshot(settings, reports)
+    const snap = snapshot(settings)
     const queue = queueNow()
     return {
       version,
