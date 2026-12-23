@@ -2463,6 +2463,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         return [...poller.openRows().map(prFactOfOpen), ...(cache.readView(config.repo).closed?.result.prs ?? []).map((pr) => prFactOfClosed(deriveClosedRow(pr, config)))]
       },
       links: ticketLinks,
+      config: effective,
       clock,
       timeZone: options.timeZone,
       readCsv,

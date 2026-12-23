@@ -43,7 +43,7 @@ const sample = (): Config => ({
   // not on the page, so a save must carry it over
   allowedHosts: ['pit.example.test'],
   people: [
-    { login: 'alex-mendez', alias: 'Alex', initials: 'AM', color: '#0F766E', avatar: 'initials' },
+    { login: 'alex-mendez', alias: 'Alex', initials: 'AM', color: '#0F766E', avatar: 'initials', jiraNames: ['Alex Example', 'Example, Alex'] },
     { login: 'sam-tran', alias: 'Sam', initials: 'ST', color: '#B4410C', avatar: 'github' },
     { login: 'priya-k', alias: 'Priya', initials: 'PK', color: '#5B21B6', avatar: '~/Pictures/priya.png' },
   ],
@@ -251,6 +251,21 @@ test('the checks name the field each problem belongs to', () => {
   assert.ok(fields(form).includes('people.2.avatarPath'))
 })
 
+test('Jira names are one a line, may be empty, and are refused when too long or another person\'s, as the server refuses them', () => {
+  const form = formOf()
+  assert.deepEqual(form.people.map((person) => person.jiraNames), ['Alex Example\nExample, Alex', '', ''])
+  form.people[1]!.jiraNames = ' Sam Example \r\n\n sam example\nTran; Sam'
+  assert.deepEqual(validateForm(form), [])
+  assert.deepEqual(toConfig(form, sample()).people.map((person) => person.jiraNames), [['Alex Example', 'Example, Alex'], ['Sam Example', 'Tran; Sam'], undefined])
+  assert.equal('jiraNames' in toConfig(form, sample()).people[2]!, false)
+  form.people[1]!.jiraNames = 'alex example'
+  form.people[2]!.jiraNames = 'x'.repeat(201)
+  assert.deepEqual(validateForm(form), [{ field: 'people.1.jiraNames', message: 'alex example is already person 1\u2019s name.' }, { field: 'people.2.jiraNames', message: 'Name 1 is longer than 200 characters.' }])
+  assert.equal(serverError(refusal(toConfig(form, sample())), form).field, 'people.2.jiraNames')
+  form.people[2]!.jiraNames = ''
+  assert.equal(serverError(refusal(toConfig(form, sample())), form).field, 'people.1.jiraNames')
+})
+
 test('ticket checks: a pattern only where one is used, and well-formed URLs and placeholders', () => {
   const form = formOf()
   form.tickets[0]!.pattern = '([a-z]+'
@@ -321,7 +336,7 @@ test('suggestions leave out anyone already listed, saved or not, and fill a row 
   ]
   assert.deepEqual(openSuggestions(suggestions, form).map((entry) => entry.login), ['dependabot'])
   const added = newPerson('t100', 'dependabot')
-  assert.deepEqual({ ...added, color: '' }, { id: 't100', login: 'dependabot', alias: 'Dependabot', initials: 'DE', color: '', avatarMode: 'github', avatarPath: '' })
+  assert.deepEqual({ ...added, color: '' }, { id: 't100', login: 'dependabot', alias: 'Dependabot', initials: 'DE', color: '', avatarMode: 'github', avatarPath: '', jiraNames: '' })
   assert.equal(newPerson('t101').login, '')
 })
 

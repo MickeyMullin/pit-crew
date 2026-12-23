@@ -137,6 +137,7 @@ export const settingEntries: readonly SettingEntry[] = [
   { pane: 'general', label: 'Stop when idle after', target: 'f-idleMinutes' },
   { pane: 'general', label: '"Today" starts at', target: 'f-todayStartsAt' },
   { pane: 'people', label: 'People', target: 'add-person' },
+  { pane: 'people', label: 'Jira names', target: 'people-group' },
   { pane: 'people', label: 'Bots', target: 'f-bots' },
   { pane: 'people', label: 'Ticket systems', target: 'add-ticket' },
   { pane: 'dashboard', label: 'Workflows', target: 'f-actionsWorkflows' },

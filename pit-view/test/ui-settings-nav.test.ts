@@ -539,3 +539,20 @@ test('the page\'s copies of the default reviewer timeout and conductor wake are 
   assert.equal(defaultTimeoutMinutes, defaultReviewerTimeoutMinutes)
   assert.equal(defaultWakeSeconds, defaultConductorWakeSeconds)
 })
+
+test('a person\'s Jira names are typed in their row and saved with it, and may stay empty', async () => {
+  const person = { login: 'sam-tran', alias: 'Sam', initials: 'ST', color: '#B4410C', avatar: 'github' }
+  await withPage({ ...stored(), people: [person, { ...person, login: 'pat-example', jiraNames: ['Pat Example'] }] }, async (page) => {
+    const names = page.by('f-people-0-jiraNames')
+    assert.equal(names.value, '')
+    assert.equal(page.by('f-people-1-jiraNames').value, 'Pat Example')
+    assert.equal(page.q('label[for="f-people-0-jiraNames"]')?.textContent, 'Jira names (optional)')
+    assert.equal(names.getAttribute('aria-describedby'), 'people-jira-hint')
+    assert.match(page.by('people-jira-hint').textContent, /one a line/)
+    assert.deepEqual(findSettings(settingEntries, 'jira names', () => '').map((entry) => entry.pane), ['people'])
+    names.value = 'Sam Example\nExample, Sam'
+    names.dispatch('input')
+    await page.save()
+    assert.deepEqual((page.puts[0] as { people: unknown }).people, [{ ...person, jiraNames: ['Sam Example', 'Example, Sam'] }, { ...person, login: 'pat-example', jiraNames: ['Pat Example'] }])
+  })
+})

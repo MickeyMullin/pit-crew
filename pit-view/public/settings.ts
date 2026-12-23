@@ -333,6 +333,12 @@ const personRow = (person: PersonForm, index: number): HTMLFieldSetElement => {
     person.color = color.value.toUpperCase()
     edited()
   })
+  const jiraNames = h('textarea', { id: fieldId(at('jiraNames')), class: 'input', rows: '2', autocomplete: 'off', spellcheck: 'false', 'aria-describedby': 'people-jira-hint' })
+  jiraNames.value = person.jiraNames
+  jiraNames.addEventListener('input', () => {
+    person.jiraNames = jiraNames.value
+    edited()
+  })
   return h('fieldset', { class: 'row person-grid', 'data-row': person.id },
     legend,
     cell(at('login'), 'login', 'GitHub login', textInput(at('login'), person.login, (value) => {
@@ -356,6 +362,7 @@ const personRow = (person: PersonForm, index: number): HTMLFieldSetElement => {
     cell(at('color'), 'color', 'Color', color),
     h('div', { class: 'cell cell-preview' }, h('span', { class: 'row-label', 'aria-hidden': 'true' }, 'Preview'), preview),
     h('div', { class: 'cell cell-remove' }, remove),
+    cell(at('jiraNames'), 'jira', 'Jira names (optional)', jiraNames),
   )
 }
 

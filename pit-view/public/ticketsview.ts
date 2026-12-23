@@ -1,6 +1,7 @@
 // public/ticketsview.ts
 // the Tickets tab (section 16 of DESIGN.md, The Tickets tab), as elements made from GET /api/tickets: where the tickets came from and how old they are, the Needs attention group of mismatches on top, then the rest. Pure but for the elements: each control carries a data attribute that public/ticketspage.ts acts on, every string from a ticket is set as text, never as HTML, and a link out to Jira is made only through the page's URL check. Nothing here writes anywhere
 import type { TicketRow, TicketsAnswer } from '../src/tickets.ts'
+import { avatar } from './cells.ts'
 import { h, newTab } from './dom.ts'
 import { formatAge } from './format.ts'
 import { safeHref } from './safeurl.ts'
@@ -66,6 +67,11 @@ const workCell = (ticket: TicketRow): HTMLElement => {
     ' ', stageChip(item.stage, item.stageLabel))))
 }
 
+// the assignee: the person in Settings they are, with Jira's name as the tooltip, or the name as it came
+const assigneeCell = ({ assignee, person }: TicketRow): HTMLElement => person === null
+  ? h('td', { class: 'muted', 'data-assignee': '' }, assignee ?? 'unassigned')
+  : h('td', { 'data-assignee': '' }, h('span', { class: 'person' }, avatar(person, 'closed'), h('span', { class: 'person-name', title: assignee ?? '' }, person.alias)))
+
 // one ticket's row; in Needs attention its flags stand under its summary
 export const ticketRow = (ticket: TicketRow, nowMs: number): HTMLElement =>
   h('tr', { 'data-ticket': ticket.key },
@@ -75,7 +81,7 @@ export const ticketRow = (ticket: TicketRow, nowMs: number): HTMLElement =>
       ticket.notInLatestImport ? h('div', {}, h('span', { class: 'chip chip-small tone-gray', 'data-not-in-import': '', title: 'It came in an earlier CSV import and the latest one does not hold it, so it is shown as last known' }, 'Not in the latest import')) : null,
       ticket.flags.length === 0 ? null : h('ul', { class: 'ticket-flags' }, ticket.flags.map((flag) => h('li', { class: 'ticket-flag', 'data-flag': flag.kind }, flag.text)))),
     h('td', {}, statusChip(ticket)),
-    h('td', { class: 'muted' }, ticket.assignee ?? 'unassigned'),
+    assigneeCell(ticket),
     prsCell(ticket),
     workCell(ticket),
     h('td', { class: 'muted' }, ticket.updated === null || Number.isNaN(Date.parse(ticket.updated)) ? '' : formatAge(ticket.updated, nowMs)))
@@ -90,9 +96,10 @@ const group = (id: string, title: string, tickets: readonly TicketRow[], empty: 
     h('h2', { id, class: 'work-heading' }, title, ' ', h('span', { class: 'section-count' }, String(tickets.length))),
     tickets.length === 0 ? h('p', { class: 'work-empty muted' }, empty) : ticketTable(title, tickets, nowMs))
 
-// which assignee of the exports is the viewer, chosen from the names the imports themselves held, since a newer stored row may name them otherwise: asked once there is an import, unless the Jira reader has said who they are; a name already chosen can always be changed
+// which assignee of the exports is the viewer, chosen from the names the imports themselves held, since a newer stored row may name them otherwise: asked once there is an import, unless the Jira reader or their Jira names in Settings have said who they are; a name already chosen can always be changed
 const viewerPicker = (answer: TicketsAnswer): HTMLElement | null => {
-  const { viewerName, viewerKnown, csv, csvAssignees } = answer
+  const { viewerName, viewerKnown, viewerMapped, csv, csvAssignees } = answer
+  if (viewerMapped) return null
   if (viewerName === null && (csv === null || viewerKnown)) return null
   const names = [...new Set([...csvAssignees, ...viewerName === null ? [] : [viewerName]])].sort((a, b) => a.localeCompare(b))
   const select = h('select', { id: 'tickets-viewer', class: 'input', 'data-tickets-viewer': '', 'data-focus-key': 'tickets-viewer' }, h('option', { value: '' }, 'Choose your name'), names.map((name) => h('option', { value: name }, name)))

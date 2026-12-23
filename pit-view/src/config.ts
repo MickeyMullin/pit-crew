@@ -14,6 +14,8 @@ export type Person = {
   color: string
   // 'initials', 'github', or an image path under ~
   avatar: string
+  // the Jira display names this person's tickets are assigned to (section 16 of DESIGN.md, Names mapped in Settings); left out when none is set, since not everyone has one
+  jiraNames?: string[]
 }
 
 export type TicketSystem = {
@@ -378,7 +380,7 @@ const onlyKeys = (obj: Record<string, unknown>, allowed: readonly string[], wher
   if (extra !== undefined) fail(`${where}.${extra} is not a known setting`)
 }
 
-const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
+const personKeys = ['login', 'alias', 'initials', 'color', 'avatar', 'jiraNames'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
@@ -641,6 +643,31 @@ const toAllowedHosts = (values: unknown[]): string[] => {
   return hosts
 }
 
+// a person's Jira display names, trimmed and once each in any case
+const toJiraNames = (value: unknown, where: string): string[] => {
+  if (!Array.isArray(value)) return fail(`${where} must be a list of names`)
+  const names: string[] = []
+  for (const entry of value) {
+    const name = plainSetting(entry, where)
+    if (!names.some((known) => known.toLowerCase() === name.toLowerCase())) names.push(name)
+  }
+  return names
+}
+
+// a Jira display name stands for one person, so a name two of them hold is refused
+const toPeople = (values: unknown[]): Person[] => {
+  const people = values.map(toPerson)
+  const holders = new Map<string, number>()
+  people.forEach((person, index) => {
+    for (const name of person.jiraNames ?? []) {
+      const holder = holders.get(name.toLowerCase())
+      if (holder !== undefined) fail(`people[${index}].jiraNames must not hold ${name}, which people[${holder}] has`)
+      holders.set(name.toLowerCase(), index)
+    }
+  })
+  return people
+}
+
 const toPerson = (value: unknown, index: number): Person => {
   const where = `people[${index}]`
   if (!isObject(value)) return fail(`${where} must be an object`)
@@ -649,12 +676,14 @@ const toPerson = (value: unknown, index: number): Person => {
   if (avatar !== 'initials' && avatar !== 'github' && !avatar.startsWith('~/')) {
     fail(`${where}.avatar must be initials, github, or a path under ~`)
   }
+  const jiraNames = value.jiraNames === undefined ? [] : toJiraNames(value.jiraNames, `${where}.jiraNames`)
   return {
     login: str(value, 'login', where),
     alias: str(value, 'alias', where),
     initials: str(value, 'initials', where),
     color: str(value, 'color', where),
     avatar,
+    ...(jiraNames.length === 0 ? {} : { jiraNames }),
   }
 }
 
@@ -821,7 +850,7 @@ export const validateConfig = (input: unknown): Config => {
   const config: Config = {
     repo,
     viewer: str(input, 'viewer', 'config').trim(),
-    people: list(input, 'people', 'config').map(toPerson),
+    people: toPeople(list(input, 'people', 'config')),
     tickets: list(input, 'tickets', 'config').map(toTicketSystem),
     refreshSeconds: oneOf(input, 'refreshSeconds', [60, 120, 300, 900], 'config'),
     idleMinutes: idleMinutes(input, 'config'),

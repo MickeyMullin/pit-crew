@@ -1,5 +1,8 @@
 // src/tickets.ts
-// the Tickets tab's data (section 16 of DESIGN.md, The Tickets tab): the stored tickets, whether each is the viewer's, the PRs and work items each has, and the three mismatches flagged on it. Pure: the stored tickets, the work items, the PRs, and who the viewer is are all arguments, and nothing here writes anywhere, Jira least of all
+// the Tickets tab's data (section 16 of DESIGN.md, The Tickets tab): the stored tickets, whether each is the viewer's, the person in Settings its assignee is, the PRs and work items each has, and the three mismatches flagged on it. Pure: the stored tickets, the work items, the PRs, and who the viewer is are all arguments, and nothing here writes anywhere, Jira least of all
+import type { Config } from './config.ts'
+import { personView } from './derive.ts'
+import type { PersonView } from './derive.ts'
 import type { StoredTicket } from './intake.ts'
 import type { JiraReadRecord, JiraState } from './jira.ts'
 import { csvSource } from './ticketimport.ts'
@@ -27,10 +30,30 @@ export type TicketRow = StoredTicket & {
   flags: Mismatch[]
   // it came in an earlier CSV import and the latest one does not hold it, so it is shown as last known
   notInLatestImport: boolean
+  // the person in Settings whose Jira names hold the assignee, as the dashboard shows them, or null when nobody's do
+  person: PersonView | null
 }
 
 // what the work items say about tickets: each item's ticket key, the tickets linked to it by hand, and its PRs with their states
 export type TicketWorkInput = { id: number, title: string, ticketKey: string | null, stage: Stage, stageLabel: string, links: readonly { kind: string, ref: string }[], prs: readonly TicketPr[] }
+
+// the Jira names in Settings (section 16, Names mapped in Settings): the viewer's own, and the person each assignee is
+export type Assignees = { viewer: string[], personOf: (assignee: string | null) => PersonView | null }
+
+export const assigneesOf = (config: Config): Assignees => {
+  const viewer = config.viewer.toLowerCase()
+  const people = new Map(config.people.flatMap((person) => (person.jiraNames ?? []).map((name) => [name.trim().toLowerCase(), person.login] as const)))
+  return {
+    viewer: config.people.filter((person) => person.login.toLowerCase() === viewer).flatMap((person) => person.jiraNames ?? []),
+    personOf: (assignee) => {
+      const login = people.get(assignee?.trim().toLowerCase() ?? '')
+      return login === undefined ? null : personView(login, null, config)
+    },
+  }
+}
+
+// the name chosen from a CSV export, while it counts: it is the fallback for a viewer with no Jira names in Settings, and never a name Settings gives another person
+export const chosenNameOf = (chosen: string | null, { viewer, personOf }: Assignees): string | null => viewer.length > 0 || personOf(chosen) !== null ? null : chosen
 
 export type TicketInputs = {
   tickets: readonly StoredTicket[]
@@ -38,7 +61,7 @@ export type TicketInputs = {
   items: readonly TicketWorkInput[] | null
   // the PRs of the repository as the cache holds them now, with the ticket keys derived from each
   prs: readonly PrFact[]
-  // who the viewer is: the intake's word for them, viewer, the names the Jira reader last read for the token's account, and the name chosen for them from a CSV export
+  // who the viewer is: the intake's word for them, viewer, the names the Jira reader last read for the token's account, and their Jira names in Settings or, with none there, the name chosen for them from a CSV export
   viewer: readonly string[]
   // the Jira reader's last read that worked, or null
   jira: JiraReadRecord | null
@@ -47,12 +70,14 @@ export type TicketInputs = {
   // the enabled Jira ticket systems of the config, whose link template gives a ticket an address when it came with none (section 5, Tickets), and the repository their {repo} names
   linkSystems?: readonly { baseUrl: string, linkTemplate: string }[]
   repo?: string
+  // the person in Settings an assignee is, or null
+  personOf?: Assignees['personOf']
 }
 
-// the names a stored assignee may give the viewer: viewer (the intake's word for the owner, section 16, The batch), the Jira account's display name, email, and account id as the reader last read them, and the name chosen from a CSV export (section 16, The CSV import)
-export const viewerNames = (record: JiraReadRecord | null, chosen: string | null = null): string[] => [
+// the names a stored assignee may give the viewer: viewer (the intake's word for the owner, section 16, The batch), the Jira account's display name, email, and account id as the reader last read them, the name chosen from a CSV export (section 16, The CSV import), and their Jira names in Settings
+export const viewerNames = (record: JiraReadRecord | null, chosen: string | null = null, mapped: readonly string[] = []): string[] => [
   'viewer',
-  ...[record?.displayName, record?.email, record?.accountId, chosen].filter((name): name is string => typeof name === 'string' && name.trim() !== ''),
+  ...[record?.displayName, record?.email, record?.accountId, chosen, ...mapped].filter((name): name is string => typeof name === 'string' && name.trim() !== ''),
 ].map((name) => name.trim().toLowerCase())
 
 // Jira's three status categories are new, indeterminate, and done; a ticket that came with no category is done when its status is one of the usual done words
@@ -124,7 +149,7 @@ export const ticketLinkOf = (key: string, stored: string | null, site: string | 
   return null
 }
 
-export const ticketRows = ({ tickets, items, prs, viewer, jira, missing = new Set(), linkSystems = [], repo = '' }: TicketInputs): TicketRow[] => {
+export const ticketRows = ({ tickets, items, prs, viewer, jira, missing = new Set(), linkSystems = [], repo = '', personOf = () => null }: TicketInputs): TicketRow[] => {
   const cache = new Map(prs.map((pr) => [pr.number, pr]))
   return tickets.map((ticket) => {
     const key = ticket.key.toUpperCase()
@@ -142,7 +167,7 @@ export const ticketRows = ({ tickets, items, prs, viewer, jira, missing = new Se
     const workItems = carriers === null ? null : carriers.map((item) => ({ id: item.id, title: item.title, stage: item.stage, stageLabel: item.stageLabel }))
     const done = isDone(ticket)
     const mine = isMine(ticket, viewer, jira)
-    return { ...ticket, link: ticketLinkOf(ticket.key, ticket.url, jira?.site ?? null, linkSystems, repo), mine, done, prs: ticketPrs, workItems: workItems ?? [], flags: mismatchesOf({ ticket, done, mine, prs: ticketPrs, workItems }), notInLatestImport: missing.has(ticket.key) }
+    return { ...ticket, link: ticketLinkOf(ticket.key, ticket.url, jira?.site ?? null, linkSystems, repo), mine, done, prs: ticketPrs, workItems: workItems ?? [], flags: mismatchesOf({ ticket, done, mine, prs: ticketPrs, workItems }), notInLatestImport: missing.has(ticket.key), person: personOf(ticket.assignee) }
   })
 }
 
@@ -159,8 +184,8 @@ export type TicketSource = {
   workItems: 'known' | 'unknown'
 }
 
-// viewerName is the name chosen for the viewer from a CSV export, viewerKnown whether the Jira reader has read their name, so none need be chosen, and csvAssignees the names to choose from: the assignees the imports named, whether or not the stored tickets still do
-export type TicketsAnswer = TicketSource & { viewerName: string | null, viewerKnown: boolean, csvAssignees: string[], tickets: TicketRow[] }
+// viewerName is the name chosen for the viewer from a CSV export, while it counts (chosenNameOf), viewerKnown whether the Jira reader has read their name and viewerMapped whether Settings holds their Jira names, so with either none need be chosen, and csvAssignees the names to choose from: the assignees the imports named, whether or not the stored tickets still do, less those Settings gives to a person
+export type TicketsAnswer = TicketSource & { viewerName: string | null, viewerKnown: boolean, viewerMapped: boolean, csvAssignees: string[], tickets: TicketRow[] }
 
 // when the intake snapshot last arrived: the newest receipt time of a batch that carried tickets (batchesAt, from intake_batches), which a Jira read or a CSV import writing over a ticket's row does not change, or the newest fetched_at among the rows an intake batch still holds, whichever is later
 export const snapshotAtOf = (tickets: readonly StoredTicket[], batchesAt: string | null = null): string | null => tickets.reduce<string | null>((newest, ticket) => {

@@ -14,11 +14,11 @@ import type { FakeBrowser, FakeElement } from './fake-dom.ts'
 const now = Date.parse('2026-12-23T12:00:00.000Z')
 const row = (key: string, over: Partial<TicketRow> = {}): TicketRow => ({
   key, summary: `Invented ${key}`, status: 'In Progress', statusCategory: 'indeterminate', assignee: 'Alex Example', parent: null, url: null, updated: '2026-12-22T09:00:00.000Z', fetchedAt: '2026-12-23T09:00:00.000Z', source: 'jira-csv',
-  link: `https://tickets.example.test/browse/${key}`, mine: true, done: false, prs: [], workItems: [], flags: [], notInLatestImport: false, ...over,
+  link: `https://tickets.example.test/browse/${key}`, mine: true, done: false, prs: [], workItems: [], flags: [], notInLatestImport: false, person: null, ...over,
 })
 const answer = (over: Partial<TicketsAnswer> = {}): TicketsAnswer => ({
   jira: { state: 'off', site: null, error: null, lastAttemptAt: null, lastSuccessAt: null, count: null, complete: null },
-  snapshotAt: null, jiraReadAt: null, csv: { importedAt: '2026-12-23T09:00:00.000Z', tickets: 2 }, viewerName: 'Alex Example', viewerKnown: false, csvAssignees: ['Alex Example', 'Pat Example'], workItems: 'known', tickets: [row('ABC-12'), row('ABC-13', { assignee: 'Pat Example', mine: false })], ...over,
+  snapshotAt: null, jiraReadAt: null, csv: { importedAt: '2026-12-23T09:00:00.000Z', tickets: 2 }, viewerName: 'Alex Example', viewerKnown: false, viewerMapped: false, csvAssignees: ['Alex Example', 'Pat Example'], workItems: 'known', tickets: [row('ABC-12'), row('ABC-13', { assignee: 'Pat Example', mine: false })], ...over,
 })
 const result = (over: Partial<ImportResult> = {}): ImportResult => ({ importedAt: '2026-12-23T12:00:00.000Z', tickets: 2, added: 2, updated: 0, kept: 0, missing: 0, undated: 0, ...over })
 
@@ -62,6 +62,8 @@ test('a ticket the latest import lacks is marked, and the viewer\'s name is aske
     assert.ok(chosen.querySelectorAll('option').some((option) => option.textContent === 'Sam Example'))
     assert.equal(draw({ csv: null, viewerName: null }).querySelector('[data-tickets-viewer]'), null)
     assert.equal(draw({ viewerName: null, viewerKnown: true }).querySelector('[data-tickets-viewer]'), null)
+    // the viewer's names in Settings answer it
+    assert.equal(draw({ viewerName: null, viewerMapped: true }).querySelectorAll('[data-tickets-viewer]').length, 0)
   } finally {
     browser.restore()
   }

@@ -4071,7 +4071,8 @@ select.input {
 
 .cell-preview,
 .cell-sample,
-.cell-remove {
+.cell-remove,
+.cell-jira {
   grid-column: 1 / -1;
 }
 
@@ -4224,8 +4225,8 @@ select.input {
     grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 72px 150px 56px minmax(0, 1.3fr) 32px;
   }
 
-  /* the column headings name each control, so the per-row labels are for screen readers only */
-  .person-grid .row-label {
+  /* the column headings name each control, so the per-row labels are for screen readers only; the Jira names stand on a line of their own, under no heading, and keep theirs */
+  .person-grid .cell:not(.cell-jira) .row-label {
     position: absolute;
     width: 1px;
     height: 1px;

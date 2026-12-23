@@ -16,7 +16,7 @@ const off: JiraState = { state: 'off', site: null, error: null, lastAttemptAt: '
 const row = (key: string, over: Partial<TicketRow> = {}): TicketRow => {
   const base = {
     key, summary: `Invented ${key}`, status: 'In Progress', statusCategory: 'indeterminate', assignee: 'viewer', parent: null, url: `https://tickets.example.test/browse/${key}`, updated: '2026-12-16T09:00:00.000Z',
-    fetchedAt: '2026-12-16T09:00:00.000Z', source: 'meeting', mine: true, done: false, prs: [], workItems: [], flags: [], notInLatestImport: false, ...over,
+    fetchedAt: '2026-12-16T09:00:00.000Z', source: 'meeting', mine: true, done: false, prs: [], workItems: [], flags: [], notInLatestImport: false, person: null, ...over,
   }
   return { ...base, link: over.link !== undefined ? over.link : base.url }
 }
@@ -28,6 +28,7 @@ const answer: TicketsAnswer = {
   csv: null,
   viewerName: null,
   viewerKnown: false,
+  viewerMapped: false,
   csvAssignees: [],
   workItems: 'known',
   tickets: [
@@ -95,6 +96,22 @@ test('Everyone\'s tickets shows the others\' too, and an empty tab says so', () 
     assert.match(empty.textContent, /No ticket needs attention\./)
     assert.match(empty.textContent, /No ticket is assigned to you\./)
     assert.match(empty.textContent, /Work items are off or not read from Dispatch yet/)
+  } finally {
+    browser.restore()
+  }
+})
+
+test('an assignee mapped to a person in Settings shows their avatar and alias, with Jira\'s name as the tooltip; an unmapped one shows as Jira names them', () => {
+  const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
+  try {
+    const person = { login: 'pat-example', alias: 'Patty', initials: 'PE', color: '#0F766E', avatarUrl: '/api/avatar/pat-example' }
+    const root = browser.document.createElement('main')
+    root.append(...ticketsPage({ ...answer, tickets: [row('ORB-1', { assignee: 'Pat Example', person }), row('ORB-2', { assignee: 'Sam Example' }), row('ORB-3', { assignee: null })] }, { everyone: true }, now) as unknown as FakeElement[])
+    const cells = root.querySelectorAll('[data-assignee]')
+    assert.deepEqual(cells.map((cell) => cell.querySelector('.person-name')?.textContent ?? cell.textContent), ['Patty', 'Sam Example', 'unassigned'])
+    assert.deepEqual(cells.map((cell) => cell.querySelectorAll('.avatar').length), [1, 0, 0])
+    assert.equal(cells[0]!.querySelector('.person-name')!.getAttribute('title'), 'Pat Example')
+    assert.equal(cells[0]!.querySelector('img')!.getAttribute('src'), '/api/avatar/pat-example')
   } finally {
     browser.restore()
   }

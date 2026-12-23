@@ -187,3 +187,27 @@ test('the viewer\'s name takes a name or null as JSON, behind the same checks', 
     await cleanup()
   }
 })
+
+test('names mapped in Settings: the viewer\'s tickets need no picking, a mapped assignee is that person, and a save changes the answer at once', async () => {
+  const person = (login: string, alias: string, jiraNames: string[]): object => ({ login, alias, initials: 'EX', color: '#0F766E', avatar: 'initials', jiraNames })
+  const { server, cleanup } = await startPlain({ config: { viewer: 'vera-quill', people: [person('pat-example', 'Patty', ['Pat Example'])] } })
+  try {
+    const read = async (): Promise<TicketsAnswer> => body<TicketsAnswer>(await ask(server.port, 'GET', '/api/tickets'))
+    const shown = (answer: TicketsAnswer): unknown[] => answer.tickets.map((ticket) => [ticket.key, ticket.assignee, ticket.mine, ticket.person?.alias ?? null])
+    assert.equal((await ask(server.port, 'POST', importPath, { ...page(server), ...csv }, jiraExport([{ key: 'ABC-12', assignee: 'Alex Example' }, { key: 'ABC-13', assignee: 'Pat Example' }, { key: 'ABC-14', assignee: 'Sam Example' }]))).status, 201)
+    assert.equal((await ask(server.port, 'POST', viewerPath, page(server), '{"name":"Sam Example"}')).status, 200)
+    // no names for the viewer: the name chosen stands, and another person's name is not offered
+    const before = await read()
+    assert.deepEqual([before.viewerMapped, before.viewerName, before.csvAssignees], [false, 'Sam Example', ['Alex Example', 'Sam Example']])
+    assert.deepEqual(shown(before), [['ABC-12', 'Alex Example', false, null], ['ABC-13', 'Pat Example', false, 'Patty'], ['ABC-14', 'Sam Example', true, null]])
+    const config = body<{ people: object[] }>(await ask(server.port, 'GET', '/api/config'))
+    const saved = await ask(server.port, 'PUT', '/api/config', page(server), JSON.stringify({ ...config, people: [...config.people, person('Vera-Quill', 'Vera', ['Alex Example'])] }))
+    assert.equal(saved.status, 200, saved.body)
+    // the viewer's names are the word for them now, over the name chosen before
+    const after = await read()
+    assert.deepEqual([after.viewerMapped, after.viewerName], [true, null])
+    assert.deepEqual(shown(after), [['ABC-12', 'Alex Example', true, 'You'], ['ABC-13', 'Pat Example', false, 'Patty'], ['ABC-14', 'Sam Example', false, null]])
+  } finally {
+    await cleanup()
+  }
+})

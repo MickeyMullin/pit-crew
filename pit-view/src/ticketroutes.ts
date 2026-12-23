@@ -3,13 +3,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Handler } from './api.ts'
-import type { Clock } from './config.ts'
+import type { Clock, Config } from './config.ts'
 import type { Intake } from './intake.ts'
 import { actorName } from './intakeroutes.ts'
 import { jiraRecord } from './jira.ts'
 import type { JiraReader, JiraState } from './jira.ts'
 import { csvState, importTickets, parseExport, setCsvViewer, TicketImportError, viewerNameOf } from './ticketimport.ts'
-import { snapshotAtOf, ticketRows, viewerNames } from './tickets.ts'
+import { assigneesOf, chosenNameOf, snapshotAtOf, ticketRows, viewerNames } from './tickets.ts'
 import type { TicketsAnswer, TicketWorkInput } from './tickets.ts'
 import type { PrFact, Work } from './work.ts'
 
@@ -23,6 +23,8 @@ export type TicketRouteDeps = {
   prs: () => readonly PrFact[]
   // the enabled Jira ticket systems of the config in effect, whose link template addresses a ticket that came with no url, and its repository
   links: () => { systems: readonly { baseUrl: string, linkTemplate: string }[], repo: string }
+  // the config in effect, whose people may hold the names Jira gives an assignee
+  config: () => Config
   clock: Clock
   // the machine's zone, which a time in an export that names none is read in
   timeZone: string
@@ -41,7 +43,7 @@ export const batchesWithTicketsAt = (db: DatabaseSync): string | null => {
   return row?.at === null || row?.at === undefined ? null : String(row.at)
 }
 
-export const ticketsAnswer = ({ intake, db, work, jira, prs, links }: Pick<TicketRouteDeps, 'intake' | 'db' | 'work' | 'jira' | 'prs' | 'links'>): TicketsAnswer | null => {
+export const ticketsAnswer = ({ intake, db, work, jira, prs, links, config }: Pick<TicketRouteDeps, 'intake' | 'db' | 'work' | 'jira' | 'prs' | 'links' | 'config'>): TicketsAnswer | null => {
   const store = intake()
   const database = db()
   if (store === null || database === null) return null
@@ -52,16 +54,19 @@ export const ticketsAnswer = ({ intake, db, work, jira, prs, links }: Pick<Ticke
   const items: TicketWorkInput[] | null = known ? list.items.map((item) => ({ id: item.id, title: item.title, ticketKey: item.ticketKey, stage: item.stage, stageLabel: item.stageLabel, links: item.links, prs: item.prs })) : null
   const record = jiraRecord(database)
   const csv = csvState(database)
+  const assignees = assigneesOf(config())
+  const chosen = chosenNameOf(csv.viewer, assignees)
   return {
     jira: jira()?.state() ?? noReader,
     snapshotAt: snapshotAtOf(tickets, batchesWithTicketsAt(database)),
     jiraReadAt: record?.readAt ?? null,
     csv: csv.latest,
-    viewerName: csv.viewer,
+    viewerName: chosen,
     viewerKnown: (record?.displayName ?? null) !== null,
-    csvAssignees: csv.assignees,
+    viewerMapped: assignees.viewer.length > 0,
+    csvAssignees: csv.assignees.filter((name) => assignees.personOf(name) === null),
     workItems: known ? 'known' : 'unknown',
-    tickets: ticketRows({ tickets, items, prs: prs(), viewer: viewerNames(record, csv.viewer), jira: record, missing: csv.missing, linkSystems: links().systems, repo: links().repo }),
+    tickets: ticketRows({ tickets, items, prs: prs(), viewer: viewerNames(record, chosen, assignees.viewer), jira: record, missing: csv.missing, linkSystems: links().systems, repo: links().repo, personOf: assignees.personOf }),
   }
 }
 
