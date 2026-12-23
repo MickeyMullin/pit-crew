@@ -64,7 +64,7 @@ test('every link into Settings the app writes uses a pane route, never an old ca
       for (const match of text.matchAll(/settings\.html#([A-Za-z0-9/_-]+)/g)) found.push(`${name}#${match[1] ?? ''}`)
     }
   }
-  assert.deepEqual(found.sort(), ['autoreviewmenu.ts#auto-review', 'index.html#general/f-repo', 'queuemenu.ts#work-queue', 'routermenu.ts#fix-router', 'workflowsection.ts#dashboard/f-actionsWorkflows'])
+  assert.deepEqual(found.sort(), ['autoreviewmenu.ts#auto-review', 'queuemenu.ts#work-queue', 'routermenu.ts#fix-router', 'sidebar.ts#general/f-repo', 'workflowsection.ts#dashboard/f-actionsWorkflows'])
   for (const link of found) {
     const hash = link.slice(link.indexOf('#'))
     // a route that reads back as written is a pane route; an old anchor reads back as the pane it maps to

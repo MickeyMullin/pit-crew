@@ -208,11 +208,12 @@ test('the manifest names the app and its two icons, which exist, and holds no co
   assert.doesNotMatch(JSON.stringify(manifest), colorLiteral, 'colors live in styles.css tokens alone')
 })
 
-// the logo in the page header is the owner's art, drawn as a mask in a theme token, not the old inline branch glyph
-test('the header brand is the logo picture masked in a theme color, and the old inline branch glyph is gone', async () => {
-  const brand = (await read('index.html')).split('<div class="brand">')[1]!.split('<span class="brand-name">')[0]!
-  assert.match(brand, /<span class="brand-logo" aria-hidden="true"><\/span>/)
-  assert.doesNotMatch(brand, /<svg/, 'no inline glyph in the brand')
+// the logo in the left panel is the owner's art, drawn as a mask in a theme token, not the old inline branch glyph
+test('the panel\'s brand is the logo picture masked in a theme color, and the old inline branch glyph is gone', async () => {
+  const panel = await read('sidebar.ts')
+  const brand = panel.slice(panel.indexOf("class: 'brand'"), panel.indexOf("class: 'brand-name'"))
+  assert.match(brand, /h\('span', \{ class: 'brand-logo', 'aria-hidden': 'true' \}\)/)
+  assert.doesNotMatch(brand, /svg/, 'no inline glyph in the brand')
   const rule = (await read('styles.css')).match(/\.brand-logo \{[^}]*\}/)?.[0] ?? ''
   assert.match(rule, /mask: url\("\/logo\.png"\) center \/ contain no-repeat/)
   assert.match(rule, /background-color: var\(--blue-fg\)/)

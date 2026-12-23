@@ -1199,7 +1199,7 @@ test('the stylesheet styles the panes, their groups and rows, the sidebar\'s mar
   for (const hidden of ['pane', 'save-bar', 'nav-count', 'nav-dirty', 'more-text', 'find-results']) assert.match(css, new RegExp(`\\.${hidden}\\[hidden\\]`), hidden)
   assert.match(css, /\.nav-link\[aria-current='page'\]/)
   // at the narrow width the pane list gives way to the select, but Find a setting stays, so / still has somewhere to go
-  const narrow = css.slice(css.lastIndexOf('@media (max-width: 820px)'))
+  const narrow = css.slice(css.lastIndexOf('@media (max-width: 1044px)'))
   assert.match(narrow, /\.settings-nav \.nav-list \{\s*display: none;/)
   assert.doesNotMatch(narrow, /\.settings-nav \{\s*display: none;/)
   assert.doesNotMatch(narrow, /\.settings-find \{\s*display: none;/)

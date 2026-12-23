@@ -807,10 +807,10 @@ test('the Settings card draws a Toast box for every kind and a banner box for ea
 
 const read = (name: string): string => readFileSync(new URL(`../public/${name}`, import.meta.url), 'utf8')
 
-test('the header has one bell, after the page search and the robot and before the theme toggle, with its panel a hidden labeled dialog, and the page has the toast stack', () => {
+test('the header has one bell, after the page search and the robot, with its panel a hidden labeled dialog, and the page has the toast stack', () => {
   const html = read('index.html')
   const at = html.indexOf('<div id="notifications"')
-  assert.ok(at > html.indexOf('id="page-search-clear"') && at > html.indexOf('id="auto-review"') && at < html.indexOf('id="theme"'))
+  assert.ok(at > html.indexOf('id="page-search-clear"') && at > html.indexOf('id="auto-review"'))
   // the search, then the sync status with Refresh and Pause, then the robot, so the bell comes after all of them
   assert.ok(at > html.indexOf('id="sync-status"') && at > html.indexOf('id="pause"'))
   assert.match(html, /<button id="notifications-button" type="button" class="icon-button notifications-button" aria-label="Notifications" title="Notifications" aria-expanded="false" aria-haspopup="dialog" aria-controls="notifications-panel" data-focus-key="notifications-button">/)

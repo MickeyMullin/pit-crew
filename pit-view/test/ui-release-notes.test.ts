@@ -122,11 +122,11 @@ test('without a board in the config the ids are plain text, and an empty or unre
   }
 })
 
-test('the page has the Settings page\'s header, with the version label linking here, and its own script', () => {
+test('the page has its name in the top bar and its own script', () => {
   assert.match(pageHtml, /^<!-- public\/release-notes\.html -->\n<!doctype html>/)
   assert.match(pageHtml, /<title>Release notes · Pit View<\/title>/)
   assert.match(pageHtml, /<script type="module" src="\/releasenotes\.ts"><\/script>/)
-  assert.match(pageHtml, /<a class="back-link" href="\/">/)
+  assert.match(pageHtml, /<h1 class="page-title">Release notes<\/h1>/)
   assert.match(pageHtml, /<main id="main" class="release-notes">\n\s*<p id="load-state" class="load-state" role="status">Loading the release notes…<\/p>\n\s*<div id="releases" class="releases" hidden><\/div>\n<\/main>/)
 })
 

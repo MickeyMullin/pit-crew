@@ -1,9 +1,5 @@
 // src/releaselog.ts
-// the one helper behind the committed release log (pit-view/release-log.json): the reader the
-// header's version label and the release notes page use, and the writer `pnpm release:entry` uses
-// to add or replace a branch's entry before its last commit. All live here so the label, the
-// writer and the page agree on one shape. Pure apart from the readers, which take the file's path:
-// no git, no network and no clock of its own, so the tests drive it with plain values
+// the one helper behind the committed release log (pit-view/release-log.json): the reader the left panel's version label and the release notes page use, and the writer `pnpm release:entry` uses to add or replace a branch's entry before its last commit. All live here so the label, the writer, and the page agree on one shape. Pure apart from the readers, which take the file's path: no git, no network, and no clock of its own, so the tests drive it with plain values
 import { readFile } from 'node:fs/promises'
 
 // where the log lives, relative to the repository root, and its name inside pit-view/

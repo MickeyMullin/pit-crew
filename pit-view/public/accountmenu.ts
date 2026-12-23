@@ -1,5 +1,5 @@
 // public/accountmenu.ts
-// the header's portrait and its menu (section 6 of DESIGN.md, Page structure): the viewer's avatar at the far right, opening the handle, a Settings link, and the Sign out form, which instance.ts shows only on a signed-in page served through the proxy. Escape and a press outside close it, and Escape returns focus to the portrait
+// the portrait in the left panel's foot and its menu (section 6 of DESIGN.md, The left panel): the viewer's avatar, opening the handle, links to Reports and Settings, and the Sign out form, which instance.ts shows only on a signed-in page served through the proxy. Escape and a press outside close it, and Escape returns focus to the portrait
 import type { PersonView } from '../src/derive.ts'
 import { avatar } from './cells.ts'
 import { setText } from './dom.ts'

@@ -1,17 +1,12 @@
 // public/releasenotes.ts
-// the release notes page (release-notes.html): reads GET /api/release-notes once at load and shows
-// every release, newest first, through public/releasenotesview.ts, then scrolls to the card the
-// address names; the header is the Settings page's, with the version label, the instance badge,
-// the theme toggle and Sign out
+// the release notes page (release-notes.html): reads GET /api/release-notes once at load and shows every release, newest first, through public/releasenotesview.ts, then scrolls to the card the address names; the left panel is every page's (public/sidebar.ts)
 import { byId, setText } from './dom.ts'
-import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
 import { releaseCards, stateText } from './releasenotesview.ts'
 import type { ReleaseNotes } from './releasenotesview.ts'
+import { mountSidebar } from './sidebar.ts'
 import { mountStickyHeader } from './sticky.ts'
-import { mountThemeToggle } from './theme.ts'
 
-// the card the address names, such as #release-2 from the header's version label, scrolled to once
-// the cards are in: they arrive after the page loads, when the browser found nothing to scroll to
+// the card the address names, such as #release-2 from the left panel's version label, scrolled to once the cards are in: they arrive after the page loads, when the browser found nothing to scroll to
 export const revealTarget = (list: HTMLElement, hash: string): void => {
   const id = hash.replace(/^#/, '')
   if (id === '') return
@@ -38,11 +33,6 @@ export const loadReleaseNotes = async (): Promise<void> => {
   revealTarget(list, window.location.hash)
 }
 
-void loadInstance().then((info) => {
-  if (info !== null) showInstance(info)
-})
+mountSidebar(document, 'release-notes')
 mountStickyHeader(byId('site-header'))
-mountThemeToggle(byId<HTMLButtonElement>('theme'))
-showSignOut(document)
-showVersion(document)
 void loadReleaseNotes()

@@ -6,21 +6,21 @@ import type { WorkList } from '../src/work.ts'
 import { byId, h } from './dom.ts'
 import { emptyInboxState, inboxPage, inboxRoute, mergeFrom, submitFrom } from './inboxview.ts'
 import type { FormMode, Outcome } from './inboxview.ts'
-import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
-import { drawNav } from './nav.ts'
+import { drawWorkCount } from './nav.ts'
 import { getJson, readToken } from './runapi.ts'
 import { latestReads } from './sessionline.ts'
+import { mountSidebar } from './sidebar.ts'
 import { mountStickyHeader } from './sticky.ts'
-import { mountThemeToggle } from './theme.ts'
 import { researchPanel, researchRoute, startResearch } from './verdictview.ts'
 import type { ResearchPanelState } from './verdictview.ts'
 import { failText, readWorkList } from './workapi.ts'
 
 const pollMs = 30_000
 
+mountSidebar(document, 'inbox')
+
 const token = readToken(document)
 const main = byId('main')
-const nav = byId('site-nav')
 const live = byId('agent-live')
 
 const say = (text: string): void => {
@@ -37,7 +37,7 @@ const state = emptyInboxState()
 const reads = latestReads()
 
 const draw = (): void => {
-  drawNav(nav, 'inbox', work, true)
+  drawWorkCount(document, work)
   if (answer === null) {
     main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Inbox'), h('p', { class: 'load-state', role: 'status' }, answerError === '' ? 'Loading the inbox…' : `The inbox could not be read: ${answerError}`))
     return
@@ -157,13 +157,7 @@ main.addEventListener('keydown', (event) => {
   ;(field.closest('[data-line]')?.querySelector('[data-submit]') as HTMLButtonElement | null)?.click()
 })
 
-void loadInstance().then((info) => {
-  if (info !== null) showInstance(info)
-})
 mountStickyHeader(byId('site-header'))
-mountThemeToggle(byId<HTMLButtonElement>('theme'))
-showSignOut(document)
-showVersion(document)
 draw()
 void reload()
 

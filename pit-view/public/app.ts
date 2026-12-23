@@ -4,7 +4,6 @@
 import type { Config } from '../src/config.ts'
 import type { ClosedAnswer } from '../src/derive.ts'
 import type { Patch, View } from '../src/poller.ts'
-import { createAccountMenu } from './accountmenu.ts'
 import { announcements } from './agent.ts'
 import { tickTimers, updateAgentCells } from './agentcell.ts'
 import { createAutoReviewLogPanel } from './autoreviewlog.ts'
@@ -18,7 +17,6 @@ import { parseTimeFormat, setTimeFormat } from './format.ts'
 import { requestNew } from './getnew.ts'
 import { createHoverCard } from './hovercard.ts'
 import { createIdleTracker } from './idle.ts'
-import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
 import { createLive } from './live.ts'
 import { openNotice } from './noticeopen.ts'
 import { createNotices } from './notices.ts'
@@ -40,8 +38,8 @@ import { configChannel } from './settings-form.ts'
 import { syncStatus } from './status.ts'
 import { createSweepDrawer, updateSweepAges } from './sweepdrawer.ts'
 import { sweepAnnounceKey, sweepAnnouncement, sweepLinkFor } from './sweepview.ts'
+import { mountSidebar } from './sidebar.ts'
 import { mountStickyHeader } from './sticky.ts'
-import { mountThemeToggle } from './theme.ts'
 
 const pausedKey = 'pit-view.paused'
 
@@ -62,6 +60,8 @@ const writePaused = (paused: boolean): void => {
     // the page still pauses; only a reload forgets it
   }
 }
+
+const sidebar = mountSidebar(document, 'prs')
 
 const clientId = crypto.randomUUID()
 // the view as page.ts holds it, with the patches taken so far applied; null until the first view
@@ -203,7 +203,7 @@ const page = createPage({
       updateSweepAges(document, nowMs())
       // one part failing must not stop the rest of the page drawing
       try {
-        accountMenu.update()
+        sidebar.show({ repo: view.repo, viewer: view.viewer })
         autoReviewMenu.update()
         routerMenu.update()
         queueMenu.update()
@@ -405,7 +405,7 @@ const drawer = createDrawer({
   router: () => feed.view?.router ?? null,
 })
 
-// work items on this page (section 13 of DESIGN.md, The pages): the nav row and each open row's work item tag, both only while work items are on
+// work items on this page (section 13 of DESIGN.md, The pages): the count beside Work and each open row's work item tag, both only while work items are on
 const prWork = mountPrWork({
   doc: document,
   token: readToken(document),
@@ -414,16 +414,6 @@ const prWork = mountPrWork({
     const row = feed.view === null ? undefined : findOpenRow(feed.view, number)
     return row === undefined ? null : { title: row.title, tickets: row.tickets.map((ticket) => ticket.label) }
   },
-})
-
-// the header's portrait at the far right: its menu holds the handle, Settings, and the Sign out form that showSignOut reveals on a signed-in page
-const accountMenu = createAccountMenu({
-  root: byId('account'),
-  button: byId<HTMLButtonElement>('account-button'),
-  portrait: byId('account-portrait'),
-  menu: byId('account-menu'),
-  handle: byId('account-handle'),
-  viewer: () => feed.view?.viewer ?? null,
 })
 
 // the header's auto-review button: hidden until the config has autoReview; its popover lists the last ticks and offers Run now
@@ -647,12 +637,6 @@ try {
 }
 
 mountStickyHeader(byId('site-header'))
-mountThemeToggle(byId<HTMLButtonElement>('theme'))
-showSignOut(document)
-showVersion(document)
-void loadInstance().then((info) => {
-  if (info !== null) showInstance(info)
-})
 
 // the stream first, so no patch is missed; the view follows once it opens
 live.start()

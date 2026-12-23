@@ -78,8 +78,6 @@ export const drawSyncStatus = (element: HTMLElement, status: SyncStatus): void =
 
 const header = (frame: Frame): void => {
   const { view, ui, nowMs } = frame
-  const repo = byId('repo-name')
-  setText(repo, view.repo)
   const status = syncStatus(view.sync, { paused: ui.paused, idle: ui.idle, nowMs })
   const text = byId('sync-status')
   drawSyncStatus(text, status)

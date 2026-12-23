@@ -291,3 +291,24 @@ test('a sheet imported before keys led with the source id is matched by name on 
     await cleanup()
   }
 })
+
+test('with a site in the config\'s Jira ticket system, GET /api/plans gives each ticket key, in the Tickets column and inside the stated text, its address by the link template; a system that is off, or one with no site, gives none', async () => {
+  const jira = { enabled: true, kind: 'jira', name: 'Jira', source: 'title-then-branch', pattern: '\\b[a-z]+-\\d+\\b', baseUrl: 'https://example.atlassian.net/', linkTemplate: '{baseUrl}/jira/browse/{key}' }
+  const linksWith = async (system: typeof jira): Promise<{ tickets: Record<string, string>, evidence: string[][] }> => {
+    const { server, home, cleanup } = await startPlain({ config: { sheet, tickets: [system] }, files: { 'tokens.json': tokensFile } })
+    try {
+      const file = join(home, 'invented-sow.csv')
+      await writeFile(file, sheetCsv)
+      assert.equal((await run(home, { PIT_VIEW_PORT: String(server.port), PIT_VIEW_TOKEN: writeToken }, [file])).code, 0)
+      const row = body<PlansAnswer>(await ask(server.port, 'GET', '/api/plans')).documents[0]!.rows[0]!
+      return { tickets: row.links.tickets, evidence: row.links.evidence.map((one) => [row.stated.evidence!.slice(one.at, one.at + one.length), one.url]) }
+    } finally {
+      await cleanup()
+    }
+  }
+  const first = 'https://example.atlassian.net/jira/browse/PLN-11'
+  const second = 'https://example.atlassian.net/jira/browse/PLN-12'
+  assert.deepEqual(await linksWith(jira), { tickets: { 'PLN-11': first, 'PLN-12': second }, evidence: [['PLN-11', first], ['PLN-12', second]] })
+  assert.deepEqual(await linksWith({ ...jira, enabled: false }), { tickets: {}, evidence: [] })
+  assert.deepEqual(await linksWith({ ...jira, baseUrl: '' }), { tickets: {}, evidence: [] })
+})

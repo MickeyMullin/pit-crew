@@ -9,15 +9,14 @@ import { byId, h } from './dom.ts'
 import { createDrawer } from './drawer.ts'
 import { closeOnOutsidePress, escapeApplies } from './drawerview.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
-import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
-import { drawNav } from './nav.ts'
+import { drawWorkCount } from './nav.ts'
 import { createQueueLogPanel } from './queuelog.ts'
 import { createQueueMenu } from './queuemenu.ts'
 import { createReportPanel } from './reportpanel.ts'
 import { getJson, readToken } from './runapi.ts'
 import { findClosedRow, findOpenRow } from './state.ts'
+import { mountSidebar } from './sidebar.ts'
 import { mountStickyHeader } from './sticky.ts'
-import { mountThemeToggle } from './theme.ts'
 import type { BuildRunner } from './buildview.ts'
 import { failText, readWorkList, startBuild, verifyItem } from './workapi.ts'
 import { createWorkPopover } from './workform.ts'
@@ -26,9 +25,10 @@ import type { FormMode } from './workform.ts'
 const listPollMs = 30_000
 const viewPollMs = 10_000
 
+mountSidebar(document, 'board')
+
 const token = readToken(document)
 const main = byId('main')
-const nav = byId('site-nav')
 const live = byId('agent-live')
 
 const say = (text: string): void => {
@@ -43,7 +43,7 @@ let view: View | null = null
 const popover = createWorkPopover(document)
 
 const draw = (): void => {
-  drawNav(nav, 'board', list, true)
+  drawWorkCount(document, list)
   if (list === null) {
     main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Board'), h('p', { class: 'load-state', role: 'status' }, listError === '' ? 'Loading the work items…' : `The work items could not be read: ${listError}`))
     return
@@ -242,7 +242,7 @@ main.addEventListener('toggle', (event) => {
 
 // Escape closes the drawer, and a press outside it closes it, as on the PR page
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || popover.isOpen()) return
+  if (event.key !== 'Escape' || event.defaultPrevented || popover.isOpen()) return
   const target = event.target instanceof Element ? event.target : null
   const applies = escapeApplies({ tag: target?.tagName ?? '', editable: target instanceof HTMLElement && target.isContentEditable, inPanel: target?.closest('#drawer, #report-panel') != null })
   if (applies && drawer.escape()) event.preventDefault()
@@ -254,13 +254,7 @@ document.addEventListener('pointerdown', (event) => {
   closeOnOutsidePress([drawer], target)
 }, { capture: true })
 
-void loadInstance().then((info) => {
-  if (info !== null) showInstance(info)
-})
 mountStickyHeader(byId('site-header'))
-mountThemeToggle(byId<HTMLButtonElement>('theme'))
-showSignOut(document)
-showVersion(document)
 draw()
 void loadTimeFormat()
 void Promise.all([reload(), loadView()])

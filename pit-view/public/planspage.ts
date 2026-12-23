@@ -1,23 +1,23 @@
 // public/planspage.ts
-// the Plans tab (plans.html, served at /plans; section 16 of DESIGN.md, The Plans tab). GET /api/plans is read at load and every 30 seconds while the page is in view; GET /api/work is read with it for the nav row's Work count. The grouping and each document's group are chosen in the page alone, and the statement of work opens on the owner's group. The page only reads: its controls choose what is shown, and nothing on it writes
+// the Plans tab (plans.html, served at /plans; section 16 of DESIGN.md, The Plans tab). GET /api/plans is read at load and every 30 seconds while the page is in view; GET /api/work is read with it for the left panel's Work count. The grouping and each document's group are chosen in the page alone, and the statement of work opens on the owner's group. The page only reads: its controls choose what is shown, and nothing on it writes
 import type { WorkList } from '../src/work.ts'
 import type { PlansAnswer } from '../src/plans.ts'
 import { byId, h } from './dom.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
-import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
-import { drawNav } from './nav.ts'
+import { drawWorkCount } from './nav.ts'
 import { plansPage, plansRoute } from './plansview.ts'
 import type { PlansFilter } from './plansview.ts'
 import { getJson } from './runapi.ts'
 import { focusedKey, latestReads, refocus } from './sessionline.ts'
+import { mountSidebar } from './sidebar.ts'
 import { mountStickyHeader } from './sticky.ts'
-import { mountThemeToggle } from './theme.ts'
 import { failText, readWorkList } from './workapi.ts'
 
 const pollMs = 30_000
 
+mountSidebar(document, 'plans')
+
 const main = byId('main')
-const nav = byId('site-nav')
 
 let answer: PlansAnswer | null = null
 let answerError = ''
@@ -27,7 +27,7 @@ const reads = latestReads()
 const filter: PlansFilter = { view: 'sources', groups: {} }
 
 const draw = (): void => {
-  drawNav(nav, 'plans', work, true)
+  drawWorkCount(document, work)
   if (answer === null) {
     main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Plans'), h('p', { class: 'load-state', role: 'status' }, answerError === '' ? 'Loading the plans…' : `The plans could not be read: ${answerError}`))
     return
@@ -74,13 +74,7 @@ main.addEventListener('click', (event) => {
   }
 })
 
-void loadInstance().then((info) => {
-  if (info !== null) showInstance(info)
-})
 mountStickyHeader(byId('site-header'))
-mountThemeToggle(byId<HTMLButtonElement>('theme'))
-showSignOut(document)
-showVersion(document)
 draw()
 void loadTimeFormat()
 void reload()

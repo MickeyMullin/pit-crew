@@ -832,6 +832,14 @@
       "pid": "{pid}",
       "loginAgent": {
         "installed": false
+      },
+      "repo": "octo-example/orbit",
+      "viewer": {
+        "login": "vera-quill",
+        "alias": "You",
+        "initials": "VQ",
+        "color": null,
+        "avatarUrl": "https://github.com/vera-quill.png"
       }
     }
   },
@@ -1927,6 +1935,14 @@
       "pid": "{pid}",
       "loginAgent": {
         "installed": false
+      },
+      "repo": "octo-example/orbit",
+      "viewer": {
+        "login": "vera-quill",
+        "alias": "You",
+        "initials": "VQ",
+        "color": null,
+        "avatarUrl": "https://github.com/vera-quill.png"
       }
     }
   },
@@ -3010,6 +3026,14 @@
       "pid": "{pid}",
       "loginAgent": {
         "installed": false
+      },
+      "repo": "octo-example/orbit",
+      "viewer": {
+        "login": "vera-quill",
+        "alias": "You",
+        "initials": "VQ",
+        "color": null,
+        "avatarUrl": "https://github.com/vera-quill.png"
       }
     }
   },

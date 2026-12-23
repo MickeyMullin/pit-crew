@@ -1,5 +1,5 @@
 // test/ui-work.test.ts
-// work items on the pages (section 13 of DESIGN.md, The pages), on the fake document: the nav row, the PR page left exactly as it was while work items are off, each open row's work item tag, a work item's page from invented Dispatch data, and Create work item, Attach, and Detach sending the requests the routes take
+// work items on the pages (section 13 of DESIGN.md, The pages), on the fake document: the PR page left exactly as it was while work items are off, each open row's work item tag, a work item's page from invented Dispatch data, and Create work item, Attach, and Detach sending the requests the routes take
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
@@ -11,11 +11,11 @@ import { createPoller } from '../src/poller.ts'
 import type { View } from '../src/poller.ts'
 import type { WorkItemDetail, WorkItemView, WorkList, WorkTask } from '../src/work.ts'
 import { initialControls } from '../public/filters.ts'
-import { drawNav, navLinks, navTabs } from '../public/nav.ts'
 import { createPage } from '../public/page.ts'
 import { decorateRows, mountPrWork, rowMarks } from '../public/prwork.ts'
 import type { Settings, UiState } from '../public/render.ts'
 import { setTimeFormat } from '../public/format.ts'
+import { navLinks } from '../public/nav.ts'
 import { attachChoices, createWorkPopover, offeredTicket, workForm } from '../public/workform.ts'
 import { createChecklistChanges, createSerial } from '../public/serial.ts'
 import { filterItems, workItemPage, workListPage } from '../public/workview.ts'
@@ -49,6 +49,11 @@ const openPrPage = async (answer: (url: string) => { status: number, body: unkno
   }) as unknown as typeof fetch
   const browser = installFakeBrowser(fetcher)
   browser.document.loadPage(await readFile(new URL('../public/index.html', import.meta.url), 'utf8'))
+  // the page links, as the left panel holds them
+  const nav = browser.document.createElement('nav')
+  nav.setAttribute('id', 'site-nav')
+  nav.append(...navLinks('prs') as unknown as FakeElement[])
+  browser.document.body.appendChild(nav)
   for (const table of ['mine', 'others', 'closed']) {
     const box = browser.document.getElementById(`${table}-box`)!
     const card = browser.document.createElement('div')
@@ -71,30 +76,7 @@ const openPrPage = async (answer: (url: string) => { status: number, body: unkno
   return { browser, page, asked, said, view: (): View => page.view()!, close: () => { cache.close(); browser.restore() } }
 }
 
-test('the nav row lists the tabs in the plan\'s order and draws every tab, each page having landed, with the current one marked and the count of open items beside Work', () => {
-  assert.deepEqual(navTabs.map((tab) => tab.label), ['Board', 'Work', 'Plans', 'Tickets', 'Sessions', 'Inbox', 'Reports', 'PRs'])
-  const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
-  try {
-    const links = navLinks('work', { work: 3 }) as unknown as FakeElement[]
-    assert.deepEqual(links.map((link) => [link.getAttribute('href'), link.textContent, link.getAttribute('aria-current')]), [['/board', 'Board', null], ['/work', 'Work3', 'page'], ['/plans', 'Plans', null], ['/tickets', 'Tickets', null], ['/sessions', 'Sessions', null], ['/inbox', 'Inbox', null], ['/reports', 'Reports', null], ['/prs', 'PRs', null]])
-    const nav = browser.document.createElement('nav')
-    // off: hidden and empty; on: shown, Work counting the items not done
-    drawNav(nav as unknown as HTMLElement, 'prs', offList())
-    assert.deepEqual([nav.hidden, nav.childNodes.length], [true, 0])
-    drawNav(nav as unknown as HTMLElement, 'prs', null)
-    assert.equal(nav.hidden, true)
-    drawNav(nav as unknown as HTMLElement, 'prs', listOf({ items: [itemOf(), itemOf({ id: 1302, status: 'done', stage: 'done', stageLabel: 'Done' })] }))
-    assert.equal(nav.hidden, false)
-    assert.deepEqual(nav.children.map((link) => [link.textContent, link.getAttribute('aria-current')]), [['Board', null], ['Work1', null], ['Plans', null], ['Tickets', null], ['Sessions', null], ['Inbox', null], ['Reports', null], ['PRs', 'page']])
-    // the Work page always shows it, so the way back to PRs is there even with work items off
-    drawNav(nav as unknown as HTMLElement, 'work', offList(), true)
-    assert.deepEqual(nav.children.map((link) => link.textContent), ['Board', 'Work', 'Plans', 'Tickets', 'Sessions', 'Inbox', 'Reports', 'PRs'])
-  } finally {
-    browser.restore()
-  }
-})
-
-test('the PR page renders exactly as before for an instance with no work settings: no nav row, no tag on any row, the same markup to the attribute', async () => {
+test('the PR page renders exactly as before for an instance with no work settings: no count beside Work, no tag on any row, the same markup to the attribute', async () => {
   for (const answer of [{ status: 200, body: offList() }, { status: 503, body: { error: 'work items are unavailable: the work store cannot be opened' } }]) {
     const page = await openPrPage(() => answer)
     try {
@@ -107,8 +89,7 @@ test('the PR page renders exactly as before for an instance with no work setting
       work.decorate()
       work.stop()
       assert.deepEqual(page.asked.map((call) => call.url), ['/api/work'])
-      const nav = page.browser.document.getElementById('site-nav')!
-      assert.equal(nav.hidden, true)
+      assert.equal(page.browser.document.querySelector('.site-nav-count')!.hidden, true)
       assert.equal(page.browser.document.querySelectorAll('[data-work-tag]').length, 0)
       assert.equal(page.browser.document.documentElement.outerHTML, before)
     } finally {
@@ -127,7 +108,7 @@ test('with work items on, each open row of Mine and Others\' carries its work it
     const work = mountPrWork({ doc: page.browser.document as unknown as Document, token: 'page-token', say: (text) => page.said.push(text), title: (number) => number === 109 ? { title: 'Invented title for 109', tickets: [] } : null })
     await settle()
     work.stop()
-    assert.equal(page.browser.document.getElementById('site-nav')!.hidden, false)
+    assert.deepEqual([page.browser.document.querySelector('.site-nav-count')!.hidden, page.browser.document.querySelector('.site-nav-count')!.textContent], [false, '1'])
     const tagOf = (number: number): FakeElement | null => page.browser.document.querySelector(`tr[data-pr="${number}"] [data-work-tag]`)
     const linked = tagOf(101)!
     assert.equal(linked.tag, 'a')

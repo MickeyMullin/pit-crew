@@ -1,14 +1,14 @@
 // public/ticketspage.ts
-// the Tickets tab (tickets.html, served at /tickets; section 16 of DESIGN.md, The Tickets tab). GET /api/tickets is read at load and every 30 seconds while the page is in view; GET /api/work is read with it for the nav row's Work count. Everyone's tickets filters the rows in the page alone. Its writes are Import CSV and the viewer's name in an export (public/ticketimport.ts), both to Pit View alone, and every ticket links out to Jira
+// the Tickets tab (tickets.html, served at /tickets; section 16 of DESIGN.md, The Tickets tab). GET /api/tickets is read at load and every 30 seconds while the page is in view; GET /api/work is read with it for the left panel's Work count. Everyone's tickets filters the rows in the page alone. Its writes are Import CSV and the viewer's name in an export (public/ticketimport.ts), both to Pit View alone, and every ticket links out to Jira
 import type { WorkList } from '../src/work.ts'
 import { byId, h } from './dom.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
 import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
-import { drawNav } from './nav.ts'
+import { drawWorkCount } from './nav.ts'
 import { getJson, readToken } from './runapi.ts'
 import { focusedKey, latestReads, refocus } from './sessionline.ts'
+import { mountSidebar } from './sidebar.ts'
 import { mountStickyHeader } from './sticky.ts'
-import { mountThemeToggle } from './theme.ts'
 import { idleImport, importBar, mountTicketImport } from './ticketimport.ts'
 import { ticketsPage, ticketsRoute } from './ticketsview.ts'
 import type { TicketsFilter } from './ticketsview.ts'
@@ -17,8 +17,9 @@ import { failText, readWorkList } from './workapi.ts'
 
 const pollMs = 30_000
 
+mountSidebar(document, 'tickets')
+
 const main = byId('main')
-const nav = byId('site-nav')
 const live = byId('agent-live')
 
 let answer: TicketsAnswer | null = null
@@ -30,7 +31,7 @@ const filter: TicketsFilter = { everyone: false }
 const importState = idleImport()
 
 const draw = (): void => {
-  drawNav(nav, 'tickets', work, true)
+  drawWorkCount(document, work)
   // a redraw gives focus back to the control that had it, the filter or a link, by its focus key
   const focused = focusedKey(main, document.activeElement)
   if (answer === null) {
@@ -101,13 +102,7 @@ main.addEventListener('change', (event) => {
   draw()
 })
 
-void loadInstance().then((info) => {
-  if (info !== null) showInstance(info)
-})
 mountStickyHeader(byId('site-header'))
-mountThemeToggle(byId<HTMLButtonElement>('theme'))
-showSignOut(document)
-showVersion(document)
 draw()
 void loadTimeFormat()
 void reload()
