@@ -228,7 +228,7 @@ const nameOf = (name: string): Named | null => {
 }
 
 // whether two recorded commits are the same one: a full SHA and the prefix a report carries name the same commit, and two reports with no commit line are taken to be about the same one
-const sameCommit = (a: string | null, b: string | null): boolean => {
+export const sameCommit = (a: string | null, b: string | null): boolean => {
   if (a === null || b === null) return a === b
   const x = a.toLowerCase()
   const y = b.toLowerCase()

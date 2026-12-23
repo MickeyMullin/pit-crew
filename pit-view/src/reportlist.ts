@@ -3,7 +3,7 @@
 import type { ViewerPost } from './github.ts'
 import type { RecordedRole } from './models.ts'
 import type { ReportListing, ReportVerdict } from './reports.ts'
-import { modelAccessOf } from './reportstore.ts'
+import { modelAccessOf, sameCommit } from './reportstore.ts'
 import type { ModelAccess, ReportKind, ReportSummary } from './reportstore.ts'
 
 export type ReportSource = 'database' | 'disk' | 'github'
@@ -84,21 +84,36 @@ const bySlot = (a: EntryReviewer, b: EntryReviewer): number =>
   (a.slot ?? Infinity) - (b.slot ?? Infinity) || a.attempt - b.attempt || (a.name ?? '').localeCompare(b.name ?? '')
 
 // the role a draft with no model of its own was written by, when its run recorded one the file names: PR-<n>-<id>.md is the entry's id, or the agent's own name for a reviewer started by hand
-const roleOfDraft = (row: ReportSummary, roles: readonly RecordedRole[]): RecordedRole | null => {
-  const suffix = /^PR-\d+-(.+)\.md$/.exec(row.fileName ?? '')?.[1]?.toLowerCase()
+const roleOfDraft = (name: string | null, roles: readonly RecordedRole[]): RecordedRole | null => {
+  const suffix = /^PR-\d+-(.+)\.md$/.exec(name ?? '')?.[1]?.toLowerCase()
   if (suffix === undefined) return null
   const named = roles.filter((role) => role.id?.toLowerCase() === suffix)
   const matched = named.length > 0 ? named : roles.filter((role) => role.runner === suffix)
   return matched.length === 1 ? matched[0] ?? null : null
 }
 
-// the reviewers of one review in tandem: a line per stored draft, and one per attempt the run recorded that left no draft (a reviewer that timed out, say), so none is missing without a word
-const reviewersOf = (drafts: readonly ReportSummary[], roles: readonly RecordedRole[]): EntryReviewer[] => {
+// one report as it is grouped: a stored row, or a file not stored yet
+type Piece = { row: ReportSummary, file: null } | { row: null, file: ReportListing }
+type Final = { piece: Piece, drafts: Piece[] }
+
+const numberOf = ({ row, file }: Piece): number => row === null ? file.number : row.prNumber
+const commitOf = ({ row, file }: Piece): string | null => row === null ? file.sha : row.reviewedOid
+// when it was first written, which orders a draft before its report
+const createdOf = ({ row, file }: Piece): string => row === null ? file.modifiedAt : row.createdAt
+const lastWritten = ({ row, file }: Piece): string => row === null ? file.modifiedAt : writtenAt(row)
+
+// the reviewers of one review in tandem: a line per draft, stored or still a file, and one per attempt the run recorded that left no draft (a reviewer that timed out, say), so none is missing without a word
+const reviewersOf = (drafts: readonly Piece[], roles: readonly RecordedRole[]): EntryReviewer[] => {
   const taken = new Set<RecordedRole>()
-  const listed = drafts.map((row): EntryReviewer => {
+  const listed = drafts.map(({ row, file }): EntryReviewer => {
+    if (row === null) {
+      const role = roleOfDraft(file.name, roles)
+      if (role !== null) taken.add(role)
+      return { ...role === null ? noPart : partOfRole(role), id: null, name: file.name, slot: null, attempt: 1, at: file.modifiedAt, verdict: file.verdict }
+    }
     const own = partOfRow(row)
     const conducted = roles.find((role) => role.role === 'reviewer' && role.slot !== undefined && role.slot === row.slot && (role.attempt ?? 1) === row.attempt)
-    const role = conducted ?? (own.model === null ? roleOfDraft(row, roles) : roles.find((one) => one.role !== 'consolidator' && one.id !== null && one.id === row.modelId)) ?? null
+    const role = conducted ?? (own.model === null ? roleOfDraft(row.fileName, roles) : roles.find((one) => one.role !== 'consolidator' && one.id !== null && one.id === row.modelId)) ?? null
     if (role !== null) taken.add(role)
     const part = own.model === null && role !== null ? { ...partOfRole(role), outcome: row.outcome } : own
     return { ...part, id: row.id, name: row.fileName, slot: row.slot, attempt: row.attempt, at: writtenAt(row), verdict: verdictOf(row.verdict) }
@@ -108,89 +123,91 @@ const reviewersOf = (drafts: readonly ReportSummary[], roles: readonly RecordedR
   return [...listed, ...missing.map((role): EntryReviewer => ({ ...partOfRole(role), id: null, name: null, slot: role.slot ?? null, attempt: role.attempt ?? 1, at: null, verdict: null }))].sort(bySlot)
 }
 
-// the stored rows as entries: one per final report, a tandem's drafts under it. A run's group holds one final report; the group of imported files is a PR and a commit, so a second report of that commit shares it, and a draft goes with the first final report written after it. Drafts with no final report are one entry of their own
-export const storedEntries = (rows: readonly ReportSummary[], pr: Pr): ReportEntry[] => {
-  const groups = new Map<string, ReportSummary[]>()
-  for (const row of rows) {
-    const key = `${row.prNumber} ${row.groupId} ${row.kind}`
-    const group = groups.get(key)
-    if (group === undefined) groups.set(key, [row])
-    else group.push(row)
+// a PR the cache no longer holds may still have its closing time on the row
+const rowPrFields = (row: ReportSummary, facts: EntryPr): Pick<ReportEntry, 'prNumber' | 'title' | 'prState' | 'prClosedAt'> => ({
+  ...prFields(facts, row.prNumber),
+  ...facts.state === 'unknown' && row.prClosedAt !== null ? { prState: 'closed' as const } : {}, prClosedAt: facts.state === 'open' ? null : facts.closedAt ?? row.prClosedAt,
+})
+
+const storedEntry = (final: ReportSummary, drafts: readonly Piece[], facts: EntryPr): ReportEntry => {
+  const tandem = final.tandem || drafts.length > 0
+  return {
+    ...partOfRow(final), ...rowPrFields(final, facts),
+    key: `database:${final.id}`, source: 'database', kind: final.kind, id: final.id, name: final.fileName, runId: final.runId, at: writtenAt(final),
+    reviewedCommit: final.reviewedOid, isCurrentHead: currentHead(facts.headOid, final.reviewedOid), verdict: verdictOf(final.verdict),
+    posted: final.postedForm === null ? null : { form: final.postedForm, url: final.postedUrl, at: final.postedAt }, notPostedReason: final.notPostedReason,
+    importedFrom: final.ingest === 'file' ? final.fileName : null, supersededAt: final.supersededAt, tandem, degraded: final.degraded,
+    reviewers: tandem ? reviewersOf(drafts, final.models?.roles ?? []) : [],
   }
-  const entries: ReportEntry[] = []
-  for (const group of groups.values()) {
-    const finals = group.filter((row) => row.role === 'consolidator').sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id)
-    const draftsOf = new Map<ReportSummary | null, ReportSummary[]>()
-    for (const draft of group.filter((row) => row.role === 'reviewer')) {
-      const final = finals.find((row) => row.createdAt >= draft.createdAt) ?? finals.at(-1) ?? null
-      draftsOf.set(final, [...draftsOf.get(final) ?? [], draft])
-    }
-    for (const final of finals) {
-      const facts = pr(final.prNumber)
-      const drafts = draftsOf.get(final) ?? []
-      const tandem = final.tandem || drafts.length > 0
-      entries.push({
-        ...partOfRow(final), ...prFields(facts, final.prNumber),
-        // a PR the cache no longer holds may still have its closing time on the row
-        ...facts.state === 'unknown' && final.prClosedAt !== null ? { prState: 'closed' as const } : {}, prClosedAt: facts.state === 'open' ? null : facts.closedAt ?? final.prClosedAt,
-        key: `database:${final.id}`, source: 'database', kind: final.kind, id: final.id, name: final.fileName, runId: final.runId, at: writtenAt(final),
-        reviewedCommit: final.reviewedOid, isCurrentHead: currentHead(facts.headOid, final.reviewedOid), verdict: verdictOf(final.verdict),
-        posted: final.postedForm === null ? null : { form: final.postedForm, url: final.postedUrl, at: final.postedAt }, notPostedReason: final.notPostedReason,
-        importedFrom: final.ingest === 'file' ? final.fileName : null, supersededAt: final.supersededAt, tandem, degraded: final.degraded,
-        reviewers: tandem ? reviewersOf(drafts, final.models?.roles ?? []) : [],
-      })
-    }
-    const orphans = draftsOf.get(null)
-    const newest = orphans?.toSorted((a, b) => writtenAt(b).localeCompare(writtenAt(a)) || b.id - a.id)[0]
-    if (orphans === undefined || newest === undefined) continue
-    const facts = pr(newest.prNumber)
-    entries.push({
-      ...noPart, ...prFields(facts, newest.prNumber),
-      ...facts.state === 'unknown' && newest.prClosedAt !== null ? { prState: 'closed' as const } : {}, prClosedAt: facts.state === 'open' ? null : facts.closedAt ?? newest.prClosedAt,
-      // the oldest draft's id, which a draft stored later does not change
-      key: `database:drafts:${Math.min(...orphans.map((row) => row.id))}`, source: 'database', kind: newest.kind, id: null, name: null, runId: newest.runId, at: writtenAt(newest),
-      reviewedCommit: newest.reviewedOid, isCurrentHead: currentHead(facts.headOid, newest.reviewedOid), verdict: null, posted: null, notPostedReason: null,
-      importedFrom: null, supersededAt: orphans.every((row) => row.supersededAt !== null) ? newest.supersededAt : null, tandem: true, degraded: newest.degraded,
-      reviewers: reviewersOf(orphans, newest.models?.roles ?? []),
-    })
-  }
-  return entries
 }
 
-// whether a file's report is stored already: the same file at the same time, or the same text in the same kind and role, which is how the import itself tells (importFiles in src/reportstore.ts). fix-ci's report is stored by nothing, so it is always the folder's
-export const isImported = (file: ReportListing, rows: readonly ReportSummary[]): boolean => rows.some((row) => {
+const fileKind = (file: ReportListing, facts: EntryPr): ReportKind => file.kind === 'fix' ? 'fix' : facts.own ? 'self' : 'review'
+
+const fileEntry = (file: ReportListing, drafts: readonly Piece[], facts: EntryPr): ReportEntry => ({
+  ...noPart, ...prFields(facts, file.number),
+  key: `disk:${file.name}`, source: 'disk', kind: fileKind(file, facts), id: null, name: file.name, runId: null, at: file.modifiedAt,
+  reviewedCommit: file.sha, isCurrentHead: currentHead(facts.headOid, file.sha), verdict: file.verdict, posted: null, notPostedReason: null,
+  importedFrom: null, supersededAt: null, tandem: drafts.length > 0, degraded: false, reviewers: reviewersOf(drafts, []),
+})
+
+// drafts with no final report, as one entry: the database's when any of them is stored
+const draftsEntry = (drafts: readonly Piece[], pr: Pr): ReportEntry | null => {
+  const sorted = drafts.toSorted((a, b) => lastWritten(b).localeCompare(lastWritten(a)))
+  const newest = sorted[0]
+  if (newest === undefined) return null
+  const facts = pr(numberOf(newest))
+  const rows = sorted.flatMap(({ row }) => row === null ? [] : [row])
+  const [row] = rows
+  const commit = commitOf(newest)
+  return {
+    ...noPart, ...row === undefined ? prFields(facts, numberOf(newest)) : rowPrFields(row, facts),
+    // the oldest draft's id, which a draft stored later does not change
+    key: row === undefined ? `disk:drafts:${numberOf(newest)}@${commit ?? 'none'}` : `database:drafts:${Math.min(...rows.map((one) => one.id))}`,
+    source: row === undefined ? 'disk' : 'database', kind: row !== undefined ? row.kind : newest.file === null ? 'review' : fileKind(newest.file, facts), id: null, name: null, runId: row?.runId ?? null, at: lastWritten(newest),
+    reviewedCommit: commit, isCurrentHead: currentHead(facts.headOid, commit), verdict: null, posted: null, notPostedReason: null,
+    importedFrom: null, supersededAt: row !== undefined && rows.length === drafts.length && rows.every((one) => one.supersededAt !== null) ? row.supersededAt : null, tandem: true, degraded: row?.degraded ?? false,
+    reviewers: reviewersOf(drafts, row?.models?.roles ?? []),
+  }
+}
+
+// a draft a run did not store: a file, or a row imported from one. Only its PR, its commit, and its time say which review it was of
+const isLoose = ({ row }: Piece): boolean => row === null || row.runId === null
+
+// whether a run's report is a review in tandem whose drafts were written to the reports folder, so one of them may still be a file, or have been imported from it. A conductor's reviewers, which have slots, write theirs to the run's own folder
+const draftsInFolder = (row: ReportSummary): boolean =>
+  row.tandem && row.fileName === `PR-${row.prNumber}.md` && (row.models?.roles ?? []).every((role) => role.slot === undefined)
+
+// the final report a draft is under, or null. A run's draft goes by the run's group. A loose one goes with the first final report of its PR and commit written at or after it, wherever each of the two is, else with the last, though never with a run's report from before it: that run was over
+const finalOf = (draft: Piece, finals: readonly Final[]): Final | null => {
+  if (!isLoose(draft)) return finals.find(({ piece }) => piece.row?.groupId === draft.row?.groupId && piece.row?.kind === draft.row?.kind) ?? null
+  const near = finals
+    .filter(({ piece }) => (piece.row ?? piece.file).kind !== 'fix' && sameCommit(commitOf(piece), commitOf(draft)) && (isLoose(piece) || (piece.row !== null && draftsInFolder(piece.row))))
+    .sort((a, b) => createdOf(a.piece).localeCompare(createdOf(b.piece)))
+  return near.find(({ piece }) => createdOf(piece) >= createdOf(draft)) ?? near.findLast(({ piece }) => isLoose(piece)) ?? null
+}
+
+// whether a file's report is stored already: the same file at the same time, or the same text in the same kind and role, which is how the import itself tells (importFiles in src/reportstore.ts). fix-ci's report is stored by nothing, so it is always the folder's, even with the text of a stored fix report
+export const isImported = (file: ReportListing, rows: readonly ReportSummary[]): boolean => !file.name.startsWith('FIX-CI-') && rows.some((row) => {
   if (row.prNumber !== file.number || (row.kind === 'fix') !== (file.kind === 'fix')) return false
   if (row.fileName === file.name && row.fileMtime === file.modifiedAt) return true
   return file.hash !== null && row.bodyHash === file.hash && (row.role === 'reviewer') === (file.draft !== null) && (file.draft === null || row.fileName === file.name)
 })
 
-// the files not stored yet as entries. A PR's drafts of the commit its report is about are under it, as the import groups them; drafts of any other commit are an entry of their own, with no final report
-export const diskEntries = (files: readonly ReportListing[], pr: Pr): ReportEntry[] => {
-  const entries: ReportEntry[] = []
-  const reviewer = (file: ReportListing): EntryReviewer => ({ ...noPart, id: null, name: file.name, slot: null, attempt: 1, at: file.modifiedAt, verdict: file.verdict })
-  const entry = (file: ReportListing, final: boolean, drafts: readonly ReportListing[]): ReportEntry => {
-    const facts = pr(file.number)
-    return {
-      ...noPart, ...prFields(facts, file.number),
-      key: final ? `disk:${file.name}` : `disk:drafts:${file.number}@${file.sha ?? 'none'}`, source: 'disk', kind: file.kind === 'fix' ? 'fix' : facts.own ? 'self' : 'review', id: null, name: final ? file.name : null, runId: null, at: file.modifiedAt,
-      reviewedCommit: file.sha, isCurrentHead: currentHead(facts.headOid, file.sha), verdict: final ? file.verdict : null, posted: null, notPostedReason: null,
-      importedFrom: null, supersededAt: null, tandem: drafts.length > 0, degraded: false, reviewers: drafts.map(reviewer).sort(bySlot),
-    }
+// one PR's rows and files as entries: one per final report, a tandem's drafts under it whether each is stored or still a file, so a tandem only partly imported is still one entry; and one for the drafts of a review with no final report
+const entriesOfPr = (rows: readonly ReportSummary[], files: readonly ReportListing[], pr: Pr): ReportEntry[] => {
+  const pieces: Piece[] = [...rows.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id).map((row): Piece => ({ row, file: null })), ...files.filter((file) => !isImported(file, rows)).map((file): Piece => ({ row: null, file }))]
+  const isDraft = ({ row, file }: Piece): boolean => row === null ? file.draft !== null : row.role === 'reviewer'
+  const finals = pieces.filter((piece) => !isDraft(piece)).map((piece): Final => ({ piece, drafts: [] }))
+  const alone: Piece[][] = []
+  for (const draft of pieces.filter(isDraft)) {
+    const home = finalOf(draft, finals)?.drafts ?? alone.find(([first]) => first !== undefined && isLoose(first) === isLoose(draft) && (isLoose(draft) ? sameCommit(commitOf(first), commitOf(draft)) : first.row?.groupId === draft.row?.groupId && first.row?.kind === draft.row?.kind))
+    if (home === undefined) alone.push([draft])
+    else home.push(draft)
   }
-  const drafts = new Map<string, ReportListing[]>()
-  const groupOf = (file: ReportListing): string => `${file.number}@${file.sha ?? 'none'}`
-  for (const file of files) if (file.draft !== null) drafts.set(groupOf(file), [...drafts.get(groupOf(file)) ?? [], file])
-  for (const file of files) {
-    if (file.draft !== null) continue
-    const own = file.kind === 'review' ? drafts.get(groupOf(file)) ?? [] : []
-    if (own.length > 0) drafts.delete(groupOf(file))
-    entries.push(entry(file, true, own))
-  }
-  for (const group of drafts.values()) {
-    const newest = group.toSorted((a, b) => b.modifiedAt.localeCompare(a.modifiedAt))[0]
-    if (newest !== undefined) entries.push(entry(newest, false, group))
-  }
-  return entries
+  return [
+    ...finals.map(({ piece: { row, file }, drafts }) => row === null ? fileEntry(file, drafts, pr(file.number)) : storedEntry(row, drafts, pr(row.prNumber))),
+    ...alone.flatMap((drafts) => draftsEntry(drafts, pr) ?? []),
+  ]
 }
 
 // a review that approves or requests changes is a verdict of its own; a comment and a dismissed review are none
@@ -219,9 +236,15 @@ export const newestFirst = (entries: readonly ReportEntry[]): ReportEntry[] => e
 
 // the stored reports and the files not stored yet, as entries. The files are listed before the rows are read, so a file imported in between is only ever its row
 export const reportEntries = (rows: readonly ReportSummary[], files: readonly ReportListing[], pr: Pr): ReportEntry[] => {
-  const byPr = new Map<number, ReportSummary[]>()
-  for (const row of rows) byPr.set(row.prNumber, [...byPr.get(row.prNumber) ?? [], row])
-  return [...storedEntries(rows, pr), ...diskEntries(files.filter((file) => !isImported(file, byPr.get(file.number) ?? [])), pr)]
+  const byPr = new Map<number, { rows: ReportSummary[], files: ReportListing[] }>()
+  const of = (number: number): { rows: ReportSummary[], files: ReportListing[] } => {
+    const found = byPr.get(number) ?? { rows: [], files: [] }
+    byPr.set(number, found)
+    return found
+  }
+  for (const row of rows) of(row.prNumber).rows.push(row)
+  for (const file of files) of(file.number).files.push(file)
+  return [...byPr.values()].flatMap((one) => entriesOfPr(one.rows, one.files, pr))
 }
 
 // the Reports page's query

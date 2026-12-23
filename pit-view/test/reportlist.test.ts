@@ -8,9 +8,10 @@ import type { DatabaseSync } from 'node:sqlite'
 import { openCache } from '../src/cache.ts'
 import type { Run } from '../src/cache.ts'
 import type { ViewerPost } from '../src/github.ts'
-import { diskEntries, githubEntries, isImported, newestFirst, reportEntries, reportFiltersOf, reportPage, storedEntries } from '../src/reportlist.ts'
+import { githubEntries, isImported, newestFirst, reportEntries, reportFiltersOf, reportPage } from '../src/reportlist.ts'
 import type { EntryPr, ReportEntry, ReportPage } from '../src/reportlist.ts'
 import { openReportFolder, reportHash } from '../src/reports.ts'
+import type { ReportListing } from '../src/reports.ts'
 import { openReportStore } from '../src/reportstore.ts'
 import type { IngestContext, ReportStore, ReportSummary } from '../src/reportstore.ts'
 import { startServer } from '../src/server.ts'
@@ -63,7 +64,7 @@ test('a review in tandem is one entry with its reviewers under it, each with its
   try {
     const run = await w.finish(reportCases.tandem)
     await w.store.ingestRun(run, w.context)
-    const entries = storedEntries(w.store.summaries(repo), () => openPr({ headOid: heads[106] }))
+    const entries = reportEntries(w.store.summaries(repo), [], () => openPr({ headOid: heads[106] }))
     assert.equal(entries.length, 1)
     const [entry] = entries
     assert.deepEqual([entry?.source, entry?.kind, entry?.tandem, entry?.degraded, entry?.name, entry?.runId, entry?.reviewedCommit, entry?.isCurrentHead, entry?.importedFrom], ['database', 'review', true, false, 'PR-106.md', run.id, heads[106], true, null])
@@ -82,7 +83,7 @@ test('a degraded tandem says so, and the fallback reviewer that left no draft is
   const w = await world()
   try {
     await w.store.ingestRun(await w.finish(reportCases.degraded), w.context)
-    const [entry] = storedEntries(w.store.summaries(repo), () => openPr())
+    const [entry] = reportEntries(w.store.summaries(repo), [], () => openPr())
     assert.deepEqual([entry?.degraded, entry?.notPostedReason, entry?.posted], [true, 'noPost', null])
     assert.deepEqual(entry?.reviewers.map((one) => [one.model?.id, one.access, one.outcome, one.fallback, one.id === null]).sort(), [['kimi-code', 'openrouter', 'failed', true, true], ['sonnet', 'claudeSubscription', 'done', false, false]])
   } finally {
@@ -95,7 +96,7 @@ test('a conductor\'s attempts are told apart by slot and attempt: the attempt th
   const models = { roles: [role(1, 1, 'opus', 'done'), role(2, 1, 'opus', 'timedOut'), role(2, 2, 'sonnet', 'done', true), { ...role(0, 1, 'opus', 'done'), role: 'consolidator' }], degraded: false }
   const final = summary({ id: 1, runId: 9, groupId: 'run-9', tandem: true, models })
   const draft = (id: number, slot: number, attempt: number, model: string, fallback: boolean): ReportSummary => summary({ id, runId: 9, groupId: 'run-9', role: 'reviewer', tandem: true, slot, attempt, fallback, model, modelId: model, runner: 'claude', provider: 'anthropic', modelAccess: 'claudeSubscription', models, fileName: `reviewers/${slot}-${attempt}/draft.md`, createdAt: '2026-10-26T11:00:00.000Z' })
-  const [entry] = storedEntries([final, draft(2, 1, 1, 'opus', false), draft(3, 2, 2, 'sonnet', true)], () => openPr())
+  const [entry] = reportEntries([final, draft(2, 1, 1, 'opus', false), draft(3, 2, 2, 'sonnet', true)], [], () => openPr())
   assert.deepEqual(entry?.reviewers.map((one) => [one.slot, one.attempt, one.id, one.model?.id, one.outcome, one.fallback]), [[1, 1, 2, 'opus', 'done', false], [2, 1, null, 'opus', 'timedOut', false], [2, 2, 3, 'sonnet', 'done', true]])
 })
 
@@ -107,7 +108,7 @@ const summary = (patch: Partial<ReportSummary> = {}): ReportSummary => ({
 })
 
 test('a review with no recorded model has a null model, and a superseded report keeps when it was', () => {
-  const [old, now] = storedEntries([summary({ id: 1, supersededAt: '2026-10-26T13:00:00.000Z' }), summary({ id: 2, groupId: 'pr-113@def5678', reviewedOid: 'def5678', bodyHash: 'hash-2' })], () => openPr({ headOid: `def5678${'0'.repeat(33)}` }))
+  const [old, now] = reportEntries([summary({ id: 1, supersededAt: '2026-10-26T13:00:00.000Z' }), summary({ id: 2, groupId: 'pr-113@def5678', reviewedOid: 'def5678', bodyHash: 'hash-2' })], [], () => openPr({ headOid: `def5678${'0'.repeat(33)}` }))
   assert.deepEqual([old?.supersededAt, old?.isCurrentHead, old?.model, old?.access], ['2026-10-26T13:00:00.000Z', false, null, null])
   assert.deepEqual([now?.supersededAt, now?.isCurrentHead], [null, true])
 })
@@ -115,11 +116,11 @@ test('a review with no recorded model has a null model, and a superseded report 
 test('two reviews of one commit share an imported group: each draft goes with the first report written after it, and drafts with no report are an entry of their own', () => {
   const at = (hour: number): string => `2026-10-26T${String(hour).padStart(2, '0')}:00:00.000Z`
   const draft = (id: number, hour: number, name: string): ReportSummary => summary({ id, role: 'reviewer', tandem: true, slot: 1, fileName: name, createdAt: at(hour), fileMtime: at(hour), bodyHash: `draft-${id}` })
-  const entries = storedEntries([
+  const entries = reportEntries([
     draft(1, 9, 'PR-113-codex.md'), summary({ id: 2, createdAt: at(10), fileMtime: at(10), tandem: true, supersededAt: at(12) }),
     draft(3, 11, 'PR-113-Claude.md'), summary({ id: 4, createdAt: at(12), fileMtime: at(12), tandem: true }),
     { ...draft(5, 13, 'PR-113-hermes.md'), groupId: 'pr-113@none', reviewedOid: null },
-  ], () => openPr())
+  ], [], () => openPr())
   assert.deepEqual(entries.map((entry) => [entry.key, entry.id, entry.name, entry.reviewers.map((one) => one.id)]), [['database:2', 2, 'PR-113.md', [1]], ['database:4', 4, 'PR-113.md', [3]], ['database:drafts:5', null, null, [5]]])
 })
 
@@ -130,7 +131,7 @@ test('the files on disk are entries of their own, a draft under the report of it
       'PR-103.md': reviewBody(103, 'feat/x', heads[103], ['P2']), 'PR-103-codex.md': reviewBody(103, 'feat/x', heads[103], []), 'PR-103-Claude.md': reviewBody(103, 'feat/x', heads[101], ['P1']),
       'FIX-CI-103.md': fixBody(103, 'feat/x', heads[103]), 'STACK-103.md': 'not one', 'notes.md': 'not one',
     })
-    const entries = newestFirst(diskEntries(await w.files.list(w.dir), () => openPr({ own: true, headOid: heads[103] })))
+    const entries = newestFirst(reportEntries([], await w.files.list(w.dir), () => openPr({ own: true, headOid: heads[103] })))
     // all written at one moment, so in their keys' order
     assert.deepEqual(entries.map((entry) => [entry.key, entry.source, entry.kind, entry.name, entry.verdict, entry.isCurrentHead, entry.tandem, entry.reviewers.map((one) => [one.name, one.model, one.outcome])]), [
       ['disk:drafts:103@101eeee', 'disk', 'self', null, null, false, true, [['PR-103-Claude.md', null, null]]],
@@ -173,6 +174,53 @@ test('a file is told from a stored one by its PR, kind, role, and text, so two w
   assert.equal(isImported({ ...file, draft: null, name: 'PR-113.md' }, [summary({ kind: 'fix' })]), false)
   assert.equal(isImported({ ...file, draft: null, name: 'PR-114.md', number: 114 }, [summary()]), false)
   assert.equal(isImported({ ...file, draft: null, name: 'PR-113.md', hash: null }, [summary()]), false, 'a file too large to hash is never taken for a stored one')
+})
+
+// a file with only what a test cares about given
+const listing = (patch: Partial<ReportListing> = {}): ReportListing => ({ name: 'PR-113-codex.md', number: 113, kind: 'review', draft: 'codex', modifiedAt: '2026-10-26T11:00:00.000Z', sha: 'abc1234', verdict: 'clean', hash: 'file-hash', ...patch })
+
+test('a fix-ci report is always listed from the folder, even with the text of a stored fix report', () => {
+  const stored = summary({ kind: 'fix', command: 'fix-pr', fileName: 'FIX-113.md', bodyHash: 'same' })
+  const file = listing({ name: 'FIX-CI-113.md', kind: 'fix', draft: null, verdict: null, hash: 'same' })
+  assert.equal(isImported(file, [stored]), false)
+  assert.deepEqual(reportEntries([stored], [file, { ...file, name: 'FIX-113.md' }], () => openPr()).map((entry) => [entry.source, entry.name]), [['database', 'FIX-113.md'], ['disk', 'FIX-CI-113.md']])
+})
+
+test('a tandem only partly imported is one entry, whichever of its reports is still a file', () => {
+  const shape = (rows: ReportSummary[], files: ReportListing[], pr = openPr()): unknown[] => reportEntries(rows, files, () => pr).map((entry) => [entry.key, entry.tandem, entry.reviewers.map((one) => [one.id, one.name])])
+  const claude = summary({ id: 2, role: 'reviewer', tandem: true, slot: 1, fileName: 'PR-113-Claude.md', bodyHash: 'draft', createdAt: '2026-10-26T11:30:00.000Z', fileMtime: '2026-10-26T11:30:00.000Z' })
+  const both = [[2, 'PR-113-Claude.md'], [null, 'PR-113-codex.md']]
+  // a draft the import could not store is under the stored report, whose commit may be the full SHA; a self-review's too, once the cache no longer knows whose PR it is
+  assert.deepEqual(shape([summary({ tandem: true }), claude], [listing({ hash: null })]), [['database:1', true, both]])
+  assert.deepEqual(shape([summary({ kind: 'self', reviewedOid: `abc1234${'0'.repeat(33)}` })], [listing()], openPr({ state: 'unknown' })), [['database:1', true, [[null, 'PR-113-codex.md']]]])
+  // the report is still a file and a draft is stored; and both drafts are waiting for it
+  const final = listing({ name: 'PR-113.md', draft: null, modifiedAt: '2026-10-26T12:00:00.000Z', hash: 'final' })
+  assert.deepEqual(shape([claude], [final, listing()]), [['disk:PR-113.md', true, both]])
+  assert.deepEqual(shape([claude], [listing()]), [['database:drafts:2', true, both]])
+  // another commit's draft is not this review's
+  assert.deepEqual(shape([summary()], [listing({ sha: 'def5678' })]), [['database:1', false, []], ['disk:drafts:113@def5678', true, [[null, 'PR-113-codex.md']]]])
+})
+
+test('a new tandem of a commit reviewed before keeps its drafts under its own report, not the older one', () => {
+  const drafts = (rows: ReportSummary[], files: ReportListing[]): unknown[] => reportEntries(rows, files, () => openPr()).map((entry) => [entry.key, entry.reviewers.map((one) => one.name)])
+  const later = listing({ modifiedAt: '2026-10-26T14:00:00.000Z' })
+  const final = listing({ name: 'PR-113.md', draft: null, modifiedAt: '2026-10-26T15:00:00.000Z', hash: 'final' })
+  assert.deepEqual(drafts([summary()], [final, later]), [['database:1', []], ['disk:PR-113.md', ['PR-113-codex.md']]])
+  assert.deepEqual(drafts([summary(), summary({ id: 2, role: 'reviewer', fileName: 'PR-113-codex.md', createdAt: later.modifiedAt, fileMtime: later.modifiedAt, bodyHash: 'draft' })], [final]), [['database:1', []], ['disk:PR-113.md', ['PR-113-codex.md']]])
+})
+
+test('a run\'s tandem takes a draft of its own still in the folder, with the model its run recorded, and no draft that is not its', () => {
+  const role = (id: string, name: string, slot?: number) => ({ role: name, id, runner: 'claude' as const, provider: 'anthropic', model: id, fallback: false, outcome: 'done', ...slot === undefined ? {} : { slot, attempt: 1 } })
+  const run = (roles: ReturnType<typeof role>[], tandem = true): ReportSummary => summary({ runId: 9, groupId: 'run-9', ingest: 'result', tandem, models: { roles, degraded: false } })
+  const list = (row: ReportSummary, file: ReportListing): unknown[] => reportEntries([row], [file], () => openPr()).map((entry) => [entry.key, entry.reviewers.map((one) => [one.name, one.model?.id, one.outcome])])
+  const file = listing({ name: 'PR-113-sonnet.md', draft: 'sonnet' })
+  const roles = [role('opus', 'consolidator'), role('sonnet', 'reviewer')]
+  assert.deepEqual(list(run(roles), file), [['database:1', [['PR-113-sonnet.md', 'sonnet', 'done']]]])
+  const apart = ['disk:drafts:113@abc1234', [['PR-113-sonnet.md', undefined, null]]]
+  // written after the run's report, of a review with no second reviewer, and of a conductor, whose drafts are in the run's own folder
+  assert.deepEqual(list(run(roles), { ...file, modifiedAt: '2026-10-26T13:00:00.000Z' })[1], apart)
+  assert.deepEqual(list(run([], false), file), [['database:1', []], apart])
+  assert.deepEqual(list(run([role('opus', 'consolidator', 0), role('sonnet', 'reviewer', 1)]), file)[1], apart)
 })
 
 test('the folder reader reads a file again only when it changed, and one it cannot read is still listed', async () => {
