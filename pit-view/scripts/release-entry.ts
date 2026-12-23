@@ -183,8 +183,17 @@ export const runReleaseEntry = async (argv: readonly string[], io: Io, deps: Rel
   // released as well as this branch's: a task's title is the board's, and the board is private.
   // Every copy of the log is read through this, so master's and the branch's still compare equal
   const envFile = clientEnvFile(deps.home, deps.env)
-  const { names, problem } = readClientNames(envFile)
-  if (problem !== null) io.err(`the client's names were NOT looked for in the release log: ${tildePath(envFile, deps.home)}: ${problem}`)
+  const { names, unset, problem } = readClientNames(envFile)
+  if (problem !== null || unset.length > 0) {
+    const why = `${tildePath(envFile, deps.home)}: ${problem ?? `not set: ${unset.join(', ')}`}`
+    // a title copied without every name to look for could publish one, so the writer needs them all.
+    // The check copies nothing from the board, so it goes on and says what it could not look for
+    if (!check) {
+      io.err(`release log not written: the client's names cannot all be kept out of it: ${why}. Fill that file in (.env.example says what each value is) and run pnpm release:entry again`)
+      return 1
+    }
+    io.err(`the client's names were NOT all looked for in the release log: ${why}`)
+  }
   const cleanTask = (task: ReleaseTask): ReleaseTask => ({ ...task, title: withoutNames(task.title, names), ...(task.summary === undefined ? {} : { summary: withoutNames(task.summary, names) }) })
   const readLog = (raw: unknown): ReleaseLog => ({ entries: parseReleaseLog(raw).entries.map((entry) => ({ ...entry, tasks: entry.tasks.map(cleanTask) })) })
   // what no stand-in can fix is refused: a name in an entry's branch, which says whose entry it is

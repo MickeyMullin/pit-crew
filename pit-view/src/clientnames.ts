@@ -45,15 +45,15 @@ export type ClientNames = { names: ClientName[], unset: string[] }
 const boundary = '[\\p{L}\\p{N}]'
 const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
 
-// a name of four letters or more is found in any case, inside a longer word, and with its words joined, spaced, or hyphenated, since one company is written all three ways. A shorter one, such as a client code, is found only as it is written and as a word of its own, or it would match half the files
-const patternOf = (value: string): RegExp => {
+// a name of four letters or more is found in any case, inside a longer word, and with its words joined, spaced, or hyphenated, since one company is written all three ways. A shorter one, such as a client code, is found in any case too, but only with its own punctuation and as a word of its own, or it would match half the files. A short ticket prefix alone is found only as written, since its letters in lowercase can be an ordinary variable name; ticketPattern finds it in any case where it names a ticket
+const patternOf = (key: string, value: string): RegExp => {
   const words = value.split(/[^\p{L}\p{N}]+|(?<=[\p{Ll}\p{N}])(?=\p{Lu})/u).filter((word) => word !== '')
   return words.join('').length < 4
-    ? new RegExp(`(?<!${boundary})${escape(value)}(?!${boundary})`, 'gu')
+    ? new RegExp(`(?<!${boundary})${escape(value)}(?!${boundary})`, key === 'CLIENT_TICKET_PREFIX' ? 'gu' : 'giu')
     : new RegExp(words.map(escape).join('[^\\p{L}\\p{N}]{0,3}'), 'giu')
 }
 
-// the letters of a ticket key in any case where a number follows, or the \d of a pattern that matches one, as in a branch name or a ticket pattern
+// the letters of a ticket key in any case where a number follows, or the \d of a pattern that matches one, right after a pattern's \b included
 const ticketPattern = (prefix: string): RegExp =>
   new RegExp(`(?:(?<!${boundary})|(?<=\\\\b))${escape(prefix)}(?=-(?:\\d|\\\\+d))`, 'giu')
 
@@ -63,7 +63,7 @@ export const clientNames = (values: ReadonlyMap<string, string>): ClientNames =>
   const names: ClientName[] = []
   const unset: string[] = []
   const add = (key: string, value: string, standIn: string): void => {
-    if (/[\p{L}\p{N}]/u.test(value)) names.push({ key, length: value.length, pattern: patternOf(value), standIn })
+    if (/[\p{L}\p{N}]/u.test(value)) names.push({ key, length: value.length, pattern: patternOf(key, value), standIn })
   }
   for (const key of clientKeys) {
     const value = values.get(key) ?? ''

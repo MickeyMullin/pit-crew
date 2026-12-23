@@ -57,11 +57,12 @@ test('a name is found joined, spaced, hyphenated, in any case, and inside a long
   assert.deepEqual(keysIn('a quill, a harbor, and an Example Contracting invoice', names), [])
 })
 
-test('a code of two or three letters is found only as written and on its own, and a ticket prefix in any case before a number', () => {
-  assert.deepEqual(keysIn('client `QH`', names), ['CLIENT_CODE'])
-  assert.deepEqual(keysIn('qh, AQH, QH2', names), [])
-  for (const text of ['QHX-101', 'fix/qhx-101-lamp', '\\bqhx-\\d+', "'\\\\bqhx-\\\\d+'"]) assert.deepEqual(keysIn(text, names), ['CLIENT_TICKET_PREFIX'], text)
-  assert.deepEqual(keysIn('aqhx-1 qhx-ray', names), [])
+test('a code of two or three letters is found in any case but only on its own, and a ticket prefix in any case before a number and otherwise as written', () => {
+  for (const text of ['client `QH`', 'for qh', 'Qh-2', 'the_qh_sheet']) assert.deepEqual(keysIn(text, names), ['CLIENT_CODE'], text)
+  assert.equal(withoutNames('Fix qh and Qh rows', names), 'Fix EF and EF rows')
+  assert.deepEqual(keysIn('AQH, qh2, qhs', names), [])
+  for (const text of ['QHX', 'QHX-101', 'fix/qhx-101-lamp', '\\bqhx-\\d+', "'\\\\bqhx-\\\\d+'"]) assert.deepEqual(keysIn(text, names), ['CLIENT_TICKET_PREFIX'], text)
+  assert.deepEqual(keysIn('aqhx-1 qhxray const qhx = 1', names), [])
 })
 
 test('every name is replaced by its made-up stand-in, the longest first', () => {

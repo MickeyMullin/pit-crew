@@ -276,13 +276,15 @@ fi
 echo "No real home path remains in the sources."
 
 # The same for the client's names, as they are written in the .env or the record. A
-# two- or three-letter code is matched as a whole word. pnpm check, in pit-view/,
+# two- or three-letter value is matched as a whole word, and a ticket prefix that short
+# only as written, since in lowercase it can be an ordinary variable name. pnpm check, in pit-view/,
 # reads every tracked file and also catches the names spelled another way.
 for key in $client_keys; do
   value="$(client_value "$key")"
   [[ -n "$value" ]] || continue
   match=(-rlFi)
-  if [[ "${#value}" -lt 4 ]]; then match=(-rlFw); fi
+  if [[ "${#value}" -lt 4 ]]; then match=(-rlFwi); fi
+  if [[ "${#value}" -lt 4 && "$key" == CLIENT_TICKET_PREFIX ]]; then match=(-rlFw); fi
   if grep "${match[@]}" -e "$value" "$repo_root/prompts" "$repo_root/commands" "$repo_root/bin" >/dev/null 2>&1; then
     echo >&2
     echo "error: the value of $key remains in the sources after sanitizing:" >&2
