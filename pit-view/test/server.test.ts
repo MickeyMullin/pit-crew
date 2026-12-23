@@ -776,12 +776,14 @@ test('a port already in use is an error naming the port, and the running server\
   }
 })
 
-test('GET /api/instance names the default instance, its config file under ~ and its process', async () => {
+test('GET /api/instance names the default instance, its config file under ~, its process, and the repository and viewer in effect', async () => {
   const h = await setup()
   try {
     const { status, body } = await getJson<Record<string, unknown>>(`${h.base}/api/instance`)
     assert.equal(status, 200)
-    assert.deepEqual(body, { name: '', configPath: '~/.config/pit-view/config.json', pid: process.pid, loginAgent: { installed: false } })
+    assert.deepEqual(body, { name: '', configPath: '~/.config/pit-view/config.json', pid: process.pid, loginAgent: { installed: false }, repo: scenario.repo, viewer: { login: scenario.viewer, alias: 'You', initials: 'VQ', color: null, avatarUrl: `https://github.com/${scenario.viewer}.png` } })
+    // the same person the dashboard's own view names
+    assert.deepEqual(body.viewer, (await getJson<View>(`${h.base}/api/view`)).body.viewer)
   } finally {
     await h.cleanup()
   }
@@ -828,13 +830,15 @@ test('a dev instance runs beside the app with its own config and cache, sharing 
   })
   try {
     const { body } = await getJson<Record<string, unknown>>(`${server.url}/api/instance`)
-    assert.deepEqual(body, { name: 'dev', configPath: '~/.config/pit-view-dev/config.json', pid: process.pid, loginAgent: { installed: false } })
+    assert.deepEqual(body, { name: 'dev', configPath: '~/.config/pit-view-dev/config.json', pid: process.pid, loginAgent: { installed: false }, repo: scenario.repo, viewer: { login: scenario.viewer, alias: 'You', initials: 'VQ', color: null, avatarUrl: `https://github.com/${scenario.viewer}.png` } })
     const stored = (await getJson<Config>(`${server.url}/api/config`)).body
     const saved = await saveConfigAs(server, { ...stored, repo: 'octo-org/dev-only' })
     assert.equal(saved.status, 200)
     assert.equal(JSON.parse(await readFile(dev.configPath, 'utf8')).repo, 'octo-org/dev-only')
     assert.equal(JSON.parse(await readFile(h.configPath, 'utf8')).repo, scenario.repo)
     assert.equal((await getJson<View>(`${h.base}/api/view`)).body.repo, scenario.repo)
+    // a save's new repository is the one the next read names
+    assert.equal((await getJson<{ repo: string }>(`${server.url}/api/instance`)).body.repo, 'octo-org/dev-only')
     await server.poller.idle()
     // the save started a config cycle in the dev cache only
     assert.notEqual(server.cache.latestCycle('octo-org/dev-only'), null)

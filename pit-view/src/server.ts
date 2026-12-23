@@ -34,7 +34,7 @@ import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHerm
 import type { Clock, Config, QueueSettings, RunnerName, RunRunner } from './config.ts'
 import { closedSearchLimited, commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError, viewerPosts } from './github.ts'
 import type { RawClosedPr, RawOpenPr, Runner } from './github.ts'
-import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
+import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack, viewerView } from './derive.ts'
 import { createDispatchClient, fileDispatchToken, followDispatch } from './dispatch.ts'
 import type { Fetch, SocketFactory } from './dispatch.ts'
 import type { ClosedAnswer } from './derive.ts'
@@ -206,7 +206,7 @@ export type ServerOptions = {
   routerOnByDefault?: boolean
   // what GET /api names as the version; package.json's when absent
   version?: string
-  // the committed release log whose top entry the header's version label shows; main passes pit-view/release-log.json, and a server started without one shows no label
+  // the committed release log whose top entry the left panel's version label shows; main passes pit-view/release-log.json, and a server started without one shows no label
   releaseLogPath?: string
   // routes a test adds after the real table, with their handlers, to show the bearer rules on a route no real entry has yet; never set outside tests
   extraRoutes?: readonly ExtraRoute[]
@@ -377,7 +377,7 @@ export const injectToken = (html: string, token: string): string => injectMeta(h
 // a page served through the proxy names who signed in, so it can offer Sign out
 export const signedInMeta = 'pit-view-signed-in'
 
-// the release this start is running, the top entry of the committed release log, for the header's version label
+// the release this start is running, the top entry of the committed release log, for the left panel's version label
 export const versionMeta = 'pit-view-version'
 
 // that release's key, so the label links to its own card on the release notes page (`#release-<key>`), the second entry of a day included
@@ -2344,7 +2344,12 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       await readRunners().catch(() => runnersNow)
       json(res, 200, { ...modelsView(effective().models), hermes, starts: slotStartsView(effective(), hermes) })
     },
-    instance: async (_req, res) => json(res, 200, { name: options.instance ?? '', configPath: tildePath(options.configPath, home), pid: process.pid, loginAgent: { installed: await options.launch.fs.exists(loginAgentFile(home)) } }),
+    // the repository and the viewer fill the left panel on every page; no viewer while gh's account is not known yet
+    instance: async (_req, res) => {
+      const installed = await options.launch.fs.exists(loginAgentFile(home))
+      const config = effective()
+      json(res, 200, { name: options.instance ?? '', configPath: tildePath(options.configPath, home), pid: process.pid, loginAgent: { installed }, repo: config.repo, viewer: config.viewer === '' ? null : viewerView(config) })
+    },
     openRouterKey: async (_req, res) => {
       await readHermes()
       json(res, 200, await keyView())

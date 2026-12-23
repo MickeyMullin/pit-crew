@@ -46,6 +46,10 @@
   /* behind a modal dialog: the page dimmed */
   --scrim: light-dark(#17181A59, #00000099);
 
+  /* the left panel, full and as a rail, and the room the page leaves for it */
+  --sidebar-width: 224px;
+  --rail-width: 56px;
+  --nav-space: var(--sidebar-width);
   --font-ui: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   --row-pad: 10px;
@@ -63,6 +67,17 @@ body[data-density='compact'] {
 
 html {
   background: var(--ground);
+}
+
+:root[data-nav='collapsed'] {
+  --nav-space: var(--rail-width);
+}
+
+/* a narrow window always keeps the panel as a rail in the layout; public/sidebar.ts opens it as a drawer at this same width */
+@media (max-width: 900px) {
+  :root {
+    --nav-space: var(--rail-width);
+  }
 }
 
 /* the sticky bars never cover a focused element or an anchor's target: everything in the main
@@ -87,6 +102,7 @@ main * {
 
 body {
   margin: 0;
+  padding-left: var(--nav-space);
   background: var(--ground);
   color: var(--ink);
   font: 400 13px/1.4 var(--font-ui);
@@ -157,41 +173,63 @@ button {
   top: 8px;
 }
 
-/* header: pinned to the top of the window on both pages. Layers, lowest first: the page, the header (10), the agent drawer (12), the report panel (13), the hover card (20), the toasts (25), and the skip link (30). The panels sit under the hover card on purpose: a card from a row they do not cover may overlap their edge, and it is gone as soon as the pointer leaves */
+/* the left panel (section 6 of DESIGN.md, The left panel): the frame is in each page's markup, so its surface and width are there from the first paint, and public/sidebar.ts fills it. The page links take what is left between the head and the foot and scroll on their own, so the theme and the account are always on screen. As a rail (.sidebar-rail) the names leave the screen but not the accessibility tree */
 
-.site-header {
-  position: sticky;
+.sidebar {
+  position: fixed;
   top: 0;
-  z-index: 10;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px 16px;
-  padding: 12px 32px;
-  background: var(--surface);
-  transition: box-shadow 0.15s;
-}
-
-/* only once content has scrolled under it: a bottom line and a soft shadow, drawn as shadows so
-   the header's height never changes */
-.site-header[data-scrolled='true'] {
-  box-shadow: 0 1px 0 var(--line), 0 4px 12px -6px var(--shadow);
-}
-
-/* public/sticky.ts watches this leave the window to know the page has scrolled */
-.header-sentinel {
-  position: absolute;
-  top: 0;
+  bottom: 0;
   left: 0;
-  width: 1px;
-  height: 1px;
-  pointer-events: none;
+  z-index: 11;
+  display: flex;
+  flex-direction: column;
+  width: var(--nav-space);
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+
+/* its account menu opens over the page, a pinned save bar included */
+.sidebar:not(.sidebar-overlay):has(.account-button[aria-expanded='true']) {
+  z-index: 21;
+}
+
+.sidebar.sidebar-overlay {
+  z-index: 28;
+  width: var(--sidebar-width);
+  max-width: 85vw;
+  box-shadow: 0 8px 24px var(--shadow);
+}
+
+.sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 27;
+  background: var(--scrim);
+}
+
+.sidebar-backdrop[hidden] {
+  display: none;
+}
+
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 56px;
+  padding: 8px 8px 8px 14px;
+}
+
+.sidebar .nav-toggle {
+  flex: none;
+  border-color: transparent;
 }
 
 .brand {
   display: flex;
   align-items: center;
   gap: 10px;
+  color: var(--ink);
 }
 
 .brand-logo {
@@ -209,6 +247,230 @@ button {
   letter-spacing: -0.01em;
 }
 
+/* the repository's link and, for a named instance, its badge */
+.sidebar-top {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 0 8px 8px;
+}
+
+.sidebar-top .repo {
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 0;
+  padding: 0 9px;
+}
+
+.sidebar-top .repo svg {
+  flex: none;
+}
+
+#repo-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.site-nav {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: 8px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+}
+
+.site-nav-tab {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.site-nav-tab:hover {
+  color: var(--ink);
+  background: var(--gray-bg);
+  text-decoration: none;
+}
+
+/* the ring sits inside the link, since the list clips what overflows it */
+.site-nav-tab:focus-visible {
+  outline-offset: -2px;
+}
+
+.site-nav-current,
+.site-nav-current:hover {
+  color: var(--blue-fg);
+  background: var(--blue-bg);
+  font-weight: 600;
+}
+
+.site-nav-icon {
+  flex: none;
+}
+
+.site-nav-count {
+  min-width: 18px;
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--gray-bg);
+  color: var(--gray-fg);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+}
+
+.site-nav-count[hidden] {
+  display: none;
+}
+
+/* the release this server is running, from the top entry of the release log: pinned under the page links, a size under them and in the secondary text color, so it reads as a note rather than a control */
+.version-label {
+  flex: none;
+  padding: 4px 18px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.version-label[hidden] {
+  display: none;
+}
+
+.sidebar-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.sidebar-foot .theme-toggle {
+  flex: 1;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 0 9px;
+}
+
+/* the portrait is at the foot's right, so its menu's right edge meets the panel's */
+.sidebar-foot .account-menu {
+  right: 0;
+  left: auto;
+}
+
+.sidebar-rail .brand-name,
+.sidebar-rail .site-nav-label,
+.sidebar-rail #repo-name,
+.sidebar-rail .theme-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.sidebar-rail .sidebar-head {
+  flex-direction: column;
+  padding: 12px 0 8px;
+}
+
+.sidebar-rail .sidebar-top {
+  align-items: center;
+}
+
+.sidebar-rail .instance-badge {
+  max-width: 100%;
+  padding: 1px 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-rail .repo,
+.sidebar-rail .site-nav-tab {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+/* over the icon's corner */
+.sidebar-rail .site-nav-count {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.sidebar-rail .version-label {
+  padding-inline: 2px;
+  font-size: 11px;
+  text-align: center;
+}
+
+.sidebar-rail .sidebar-foot {
+  flex-direction: column;
+}
+
+.sidebar-rail .theme-toggle {
+  flex: none;
+  justify-content: center;
+  padding: 0;
+}
+
+/* on the rail the menu opens over the page instead */
+.sidebar-rail .account-menu {
+  right: auto;
+  left: 0;
+}
+
+/* the top bar: pinned to the top of the window on every page. Layers, lowest first: the page, the header (10), the left panel (11, or 21 while its account menu is open), the agent drawer (12), the report panel (13), the hover card (20), the toasts (25), the left panel open as a drawer (28, over its backdrop at 27), and the skip link (30). The panels sit under the hover card on purpose: a card from a row they do not cover may overlap their edge, and it is gone as soon as the pointer leaves */
+
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  /* a line that wraps stays at the right, so a popover under one of its buttons keeps its room */
+  justify-content: flex-end;
+  gap: 12px 16px;
+  min-height: 56px;
+  padding: 12px 32px;
+  background: var(--surface);
+  transition: box-shadow 0.15s;
+}
+
+/* only once content has scrolled under it: a bottom line and a soft shadow, drawn as shadows so the header's height never changes */
+.site-header[data-scrolled='true'] {
+  box-shadow: 0 1px 0 var(--line), 0 4px 12px -6px var(--shadow);
+}
+
+/* public/sticky.ts watches this leave the window to know the page has scrolled */
+.header-sentinel {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
 /* a named instance such as dev; the deployed app shows none */
 .instance-badge {
   padding: 1px 6px;
@@ -223,43 +485,7 @@ button {
   display: none;
 }
 
-/* the repository's link and the version label just right of it, one unit that wraps together and
-   follows the name's length. It is never wider than the header: a long name shrinks and ends in an
-   ellipsis, while the label keeps its full width beside it */
-.repo-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.repo-group .repo {
-  min-width: 0;
-}
-
-#repo-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* the release this server is running, from the top entry of the release log: just right of the
-   repository's name (after the title and instance badge on Settings), a size under it and in the
-   secondary text color, so it reads as a note on the name rather than a control */
-.version-label {
-  flex: none;
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.version-label[hidden] {
-  display: none;
-}
-
-/* the header's Sign out, a form so it posts without script; only a page served through the proxy shows it */
+/* Sign out in the account menu, a form so it posts without script; only a page served through the proxy shows it */
 .sign-out {
   display: contents;
 }
@@ -417,7 +643,7 @@ button {
   gap: 4px;
 }
 
-/* the portrait at the far right, a round button holding the header avatar, and the menu it opens: the handle, Settings, and Sign out where the page is signed in */
+/* the portrait in the left panel's foot, a round button holding the viewer's avatar, and the menu it opens: the handle, Reports, Settings, and Sign out where the page is signed in. It opens upward, over the page */
 .account {
   position: relative;
 }
@@ -452,8 +678,7 @@ button {
 
 .account-menu {
   position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
+  bottom: calc(100% + 6px);
   z-index: 20;
   display: flex;
   flex-direction: column;
@@ -809,12 +1034,13 @@ button {
 
 /* phone width: the popover is as wide as the page, wherever its button lands when the header wraps */
 @media (max-width: 720px) {
+  #auto-review-popover,
   #queue-popover,
   #router-popover {
     position: fixed;
     top: calc(var(--header-height, 56px) + 6px);
     right: 16px;
-    left: 16px;
+    left: calc(var(--nav-space) + 16px);
     width: auto;
   }
 }
@@ -1010,7 +1236,7 @@ button {
     position: fixed;
     top: calc(var(--header-height, 56px) + 6px);
     right: 16px;
-    left: 16px;
+    left: calc(var(--nav-space) + 16px);
     width: auto;
   }
 }
@@ -1402,8 +1628,8 @@ button {
   text-transform: uppercase;
 }
 
-/* each table's own column headers stay pinned beneath the page's header while any of the table shows, in windows wide enough that every table fits its box. The boxes around a table give up their clipping scroll here, so the headers pin to the window rather than to a box that never scrolls down. The line is a shadow, as a collapsed border stays behind when its cell is pinned, and the 1px overlap leaves no gap under the header's rounded-up height. A focused control in a row lands below both */
-@media (min-width: 1280px) {
+/* each table's own column headers stay pinned beneath the page's header while any of the table shows, in windows wide enough that every table fits its box: 1280px beside the left panel, so 1504px with the full panel and 1336px with the rail, which a media query can only say as two blocks. The boxes around a table give up their clipping scroll here, so the headers pin to the window rather than to a box that never scrolls down. The line is a shadow, as a collapsed border stays behind when its cell is pinned, and the 1px overlap leaves no gap under the header's rounded-up height. A focused control in a row lands below both */
+@media (min-width: 1504px) {
   .dashboard .card {
     overflow: clip;
   }
@@ -1422,6 +1648,29 @@ button {
 
   .prs tbody,
   .prs tbody * {
+    scroll-margin-top: calc(var(--header-height, 56px) + 44px);
+  }
+}
+
+@media (min-width: 1336px) {
+  :root[data-nav='collapsed'] .dashboard .card {
+    overflow: clip;
+  }
+
+  :root[data-nav='collapsed'] .dashboard .table-box {
+    overflow-x: visible;
+  }
+
+  :root[data-nav='collapsed'] .prs thead th {
+    position: sticky;
+    top: calc(var(--header-height, 56px) - 1px);
+    z-index: 1;
+    background: var(--surface);
+    box-shadow: inset 0 -1px 0 var(--line);
+  }
+
+  :root[data-nav='collapsed'] .prs tbody,
+  :root[data-nav='collapsed'] .prs tbody * {
     scroll-margin-top: calc(var(--header-height, 56px) + 44px);
   }
 }
@@ -2437,9 +2686,7 @@ button.agent:hover {
   color: var(--on-amber-button);
 }
 
-/* the agent drawer: a non-modal panel on the right, below the header at desktop widths so the
-   header's own controls (Refresh, Pause, the theme toggle) stay reachable, and over everything at
-   phone width. The report panel docks to its left, or covers it at phone width */
+/* the agent drawer: a non-modal panel on the right, below the header at desktop widths so the header's own controls (search, Refresh, and Pause) stay reachable, and over everything at phone width. The report panel docks to its left, or covers it at phone width */
 
 .drawer,
 .report-panel {
@@ -3343,8 +3590,15 @@ button.agent:hover {
 @media (max-width: 720px) {
   /* tighter, so the pinned header wraps to as few lines as it can */
   .site-header {
+    justify-content: flex-start;
     gap: 8px;
+    min-height: 52px;
     padding: 10px 16px;
+  }
+
+  /* the dashboard's own name gives its line to the search */
+  .bar-title-wide {
+    display: none;
   }
 
   .site-header .spacer {
@@ -3481,14 +3735,8 @@ button.agent:hover {
 
 /* settings page */
 
-.back-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-}
-
-.page-title {
+.page-title,
+.bar-title {
   margin: 0;
   font-size: 18px;
   font-weight: 700;
@@ -3966,7 +4214,8 @@ select.input {
   font-weight: 600;
 }
 
-@media (min-width: 900px) {
+/* 900px of window beside the full panel */
+@media (min-width: 1124px) {
   .col-heads.person-grid {
     display: grid;
   }
@@ -4964,7 +5213,8 @@ details.disclose > .plain-fieldset {
   display: none;
 }
 
-@media (max-width: 820px) {
+/* 820px of window beside the full panel */
+@media (max-width: 1044px) {
   .settings:has(.settings-shell) {
     padding: 12px 16px 0;
   }
@@ -5147,48 +5397,7 @@ details.disclose > .plain-fieldset {
   gap: 8px;
 }
 
-/* work items (section 13 of DESIGN.md, The pages): the header's nav row, the Work tab, a work item's page, the work item tag on a PR row, and the Create work item and Attach panel */
-
-.site-nav {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px;
-}
-
-.site-nav[hidden] {
-  display: none;
-}
-
-.site-nav-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 5px 10px;
-  border-radius: 6px;
-  color: var(--muted);
-  font-weight: 500;
-}
-
-.site-nav-tab:hover {
-  color: var(--ink);
-  background: var(--gray-bg);
-}
-
-.site-nav-current {
-  color: var(--ink);
-  background: var(--gray-bg);
-  font-weight: 600;
-}
-
-.site-nav-count {
-  color: var(--muted);
-  font-size: 11px;
-}
-
-a.brand {
-  color: var(--ink);
-}
+/* work items (section 13 of DESIGN.md, The pages): the Work tab, a work item's page, the work item tag on a PR row, and the Create work item and Attach panel */
 
 .work-page {
   max-width: 1280px;
@@ -5470,7 +5679,8 @@ tr:focus-within .work-add,
   margin-top: 4px;
 }
 
-@media (max-width: 860px) {
+/* 860px of window beside the full panel */
+@media (max-width: 1084px) {
   .work-columns {
     grid-template-columns: minmax(0, 1fr);
   }

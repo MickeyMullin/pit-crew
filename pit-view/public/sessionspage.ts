@@ -3,20 +3,20 @@
 import type { WorkList } from '../src/work.ts'
 import { byId, h } from './dom.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
-import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
-import { drawNav } from './nav.ts'
+import { drawWorkCount } from './nav.ts'
 import { getJson } from './runapi.ts'
 import { copyFromClick, focusedKey, latestReads, refocus } from './sessionline.ts'
 import { sessionsPage, sessionsRoute } from './sessionsview.ts'
 import type { SessionsAnswer, SessionsFilter } from './sessionsview.ts'
+import { mountSidebar } from './sidebar.ts'
 import { mountStickyHeader } from './sticky.ts'
-import { mountThemeToggle } from './theme.ts'
 import { failText, readWorkList } from './workapi.ts'
 
 const pollMs = 30_000
 
+mountSidebar(document, 'sessions')
+
 const main = byId('main')
-const nav = byId('site-nav')
 const live = byId('agent-live')
 
 const say = (text: string): void => {
@@ -31,7 +31,7 @@ const reads = latestReads()
 const filter: SessionsFilter = { unlinked: false }
 
 const draw = (): void => {
-  drawNav(nav, 'sessions', work, true)
+  drawWorkCount(document, work)
   if (answer === null) {
     main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Sessions'), h('p', { class: 'load-state', role: 'status' }, answerError === '' ? 'Loading the sessions…' : `The sessions could not be read: ${answerError}`))
     return
@@ -72,13 +72,7 @@ main.addEventListener('change', (event) => {
   draw()
 })
 
-void loadInstance().then((info) => {
-  if (info !== null) showInstance(info)
-})
 mountStickyHeader(byId('site-header'))
-mountThemeToggle(byId<HTMLButtonElement>('theme'))
-showSignOut(document)
-showVersion(document)
 draw()
 void loadTimeFormat()
 void reload()

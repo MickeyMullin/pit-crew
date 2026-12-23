@@ -324,9 +324,9 @@ test('Open on the page shows the stored report read-only in the report panel, wi
 
 // ---- where it is linked, and its styles ----
 
-test('the Reports page is a tab of the nav row and a line of the portrait\'s menu, and its panel sits at the page\'s edge in tokens both themes have', async () => {
+test('the Reports page is a link in the left panel and a line of the portrait\'s menu, and its panel sits at the page\'s edge in tokens both themes have', async () => {
   const read = (name: string): Promise<string> => readFile(new URL(`../public/${name}`, import.meta.url), 'utf8')
-  assert.match(await read('index.html'), /<a class="account-item" href="\/reports">Reports<\/a>/)
+  assert.match(await read('sidebar.ts'), /h\('a', \{ class: 'account-item', href: '\/reports' \}, 'Reports'\)/)
   assert.match(await read('reports.html'), /<body class="reports-body"[^>]*>[\s\S]*<aside id="report-panel"/)
   const styles = await read('styles.css')
   assert.match(styles, /\.reports-body \.report-panel \{\n\s*right: 0;/)

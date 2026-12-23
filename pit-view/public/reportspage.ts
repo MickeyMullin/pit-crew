@@ -5,24 +5,24 @@ import type { WorkList } from '../src/work.ts'
 import { byId, h } from './dom.ts'
 import { escapeApplies } from './drawerview.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
-import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
-import { drawNav } from './nav.ts'
+import { drawWorkCount } from './nav.ts'
 import { createReportPanel } from './reportpanel.ts'
 import type { OpenReport } from './reportentries.ts'
 import { countText, filterBar, noFilter, prProblem, reportsList, reportsRoute } from './reportsview.ts'
 import type { FilterName } from './reportsview.ts'
 import { getJson } from './runapi.ts'
 import { focusedKey, latestReads, refocus } from './sessionline.ts'
+import { mountSidebar } from './sidebar.ts'
 import { mountStickyHeader } from './sticky.ts'
-import { mountThemeToggle } from './theme.ts'
 import { failText, readWorkList } from './workapi.ts'
 
 const pollMs = 30_000
 // how long after the last key a search or a PR number is asked for
 const typingMs = 250
 
+mountSidebar(document, 'reports')
+
 const main = byId('main')
-const nav = byId('site-nav')
 const live = byId('agent-live')
 
 const say = (text: string): void => {
@@ -46,7 +46,7 @@ const panel = createReportPanel({ root: byId('report-panel'), nowMs: () => Date.
 const open: OpenReport = (opens, key) => panel.open(opens.name, key, opens.storedId)
 
 const draw = (): void => {
-  drawNav(nav, 'reports', work, true)
+  drawWorkCount(document, work)
   // a redraw gives focus back to the control that had it, by its focus key; Next on the last page and Previous on the first are disabled, so focus goes to the other
   const focused = focusedKey(list, document.activeElement)
   list.replaceChildren(...reportsList(answer, problem, filter, Date.now(), open))
@@ -133,13 +133,7 @@ const loadTimeFormat = async (): Promise<void> => {
   draw()
 }
 
-void loadInstance().then((info) => {
-  if (info !== null) showInstance(info)
-})
 mountStickyHeader(byId('site-header'))
-mountThemeToggle(byId<HTMLButtonElement>('theme'))
-showSignOut(document)
-showVersion(document)
 draw()
 void loadTimeFormat()
 void reload()

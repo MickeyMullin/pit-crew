@@ -63,7 +63,16 @@ test('the headers pin only where the widest table fits its box, scroll bar inclu
   const border = 1
   const scrollBar = 17
   assert.equal(Number.isFinite(widest + side), true)
-  assert.ok(from >= widest + 2 * side + 2 * border + scrollBar, `${from} leaves room for ${widest}`)
+  // the left panel takes its width from the window first
+  const panel = px(/--sidebar-width: (\d+px);/.exec(text)?.[1])
+  const rail = px(/--rail-width: (\d+px);/.exec(text)?.[1])
+  const needed = widest + 2 * side + 2 * border + scrollBar
+  assert.ok(from >= needed + panel, `${from} leaves room for ${widest} beside the full panel`)
+  // folded to the rail, the same rules start sooner, and only while it is folded
+  const { block } = await pinned()
+  const folded = `@media (min-width: ${from - panel + rail}px) {\n${block.replace(/^  (\.[^{,]+)([{,])/gm, "  :root[data-nav='collapsed'] $1$2")}\n}\n`
+  assert.ok(text.includes(folded), 'the rail has the same rules, from its own width')
+  assert.ok(from - panel + rail >= needed + rail)
 })
 
 test('a control focused in a row lands below the pinned header too', async () => {

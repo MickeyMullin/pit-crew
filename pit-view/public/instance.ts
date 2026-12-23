@@ -1,8 +1,10 @@
 // public/instance.ts
-// which instance served the page: a named one, such as dev, is marked in the title and the header
+// which instance served the page: a named one, such as dev, is marked in the title and the left panel
+import type { PersonView } from '../src/derive.ts'
 
 // pid lets pnpm service:status tell the agent's server from a manual start
-export type InstanceInfo = { name: string, configPath: string, pid: number, loginAgent?: { installed: boolean } }
+// repo and viewer are the ones in effect, for the left panel; viewer is null while gh's account is not known yet
+export type InstanceInfo = { name: string, configPath: string, pid: number, loginAgent?: { installed: boolean }, repo?: string, viewer?: PersonView | null }
 
 // the Settings page's line for the optional login agent: whether its plist is installed, with no claim that anything depends on it
 export const loginAgentText = (agent: InstanceInfo['loginAgent']): string =>
@@ -21,7 +23,7 @@ export const loadInstance = async (): Promise<InstanceInfo | null> => {
   }
 }
 
-// once per page load: the title and the header badge, which stays hidden for the default instance
+// once per page load: the title and the left panel's badge, which stays hidden for the default instance
 export const showInstance = (info: InstanceInfo): void => {
   document.title = instanceTitle(document.title, info.name)
   const badge = document.getElementById('instance')
@@ -34,7 +36,7 @@ export const showInstance = (info: InstanceInfo): void => {
 export const signedInAs = (doc: Document): string | null =>
   doc.querySelector('meta[name="pit-view-signed-in"]')?.getAttribute('content') ?? null
 
-// the header's Sign out, shown only on a signed-in page
+// Sign out in the account menu, shown only on a signed-in page
 export const showSignOut = (doc: Document): void => {
   const login = signedInAs(doc)
   const form = doc.getElementById('sign-out')
@@ -60,7 +62,7 @@ export const releaseAnchor = (key: number): string => `release-${key}`
 export const releaseNotesHref = (key: number | null): string =>
   key === null ? '/release-notes.html' : `/release-notes.html#${releaseAnchor(key)}`
 
-// the header's version label, beside the repository's name on the dashboard and the title on Settings and the release notes page; a link to the running release's card on the release notes page, it stays hidden without a version
+// the left panel's version label, under the page links; a link to the running release's card on the release notes page, it stays hidden without a version
 export const showVersion = (doc: Document): void => {
   const version = runningVersion(doc)
   const label = doc.getElementById('version')
