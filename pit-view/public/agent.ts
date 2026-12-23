@@ -15,6 +15,28 @@ export const runnerNames: readonly RunnerName[] = ['claude', 'codex']
 // every runner a run can have, since the drawer names the runner of any run in its history; only claude and codex are offered as a start
 export const runnerLabels: Readonly<Record<RunRunner, string>> = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes', agy: 'Antigravity' }
 
+// how a review in tandem's role ended, in words, for each outcome the conductor records but done
+export const roleOutcomeWords: Readonly<Record<string, string>> = { failed: 'failed', timedOut: 'timed out', stalled: 'stalled', invalidDraft: 'left a draft that failed its checks', unavailable: 'could not start' }
+
+// what became of a report's post, as the auto-review runs and the reports lists say it
+export const postedForms: Readonly<Record<PostForm, string>> = {
+  approve: 'Posted as an approval',
+  requestChanges: 'Posted as a change request',
+  comment: 'Posted as a comment',
+}
+
+export const unpostedWords: Readonly<Record<string, string>> = {
+  noPost: 'Not posted: set to not post',
+  postBlocked: 'Not posted: a permission check refused the post',
+  ghFailed: 'Post failed',
+  ownPr: 'Not posted: your own PR',
+  awaitingAnswer: 'Not posted: waiting for your answer',
+  ciPending: 'Not posted: CI had not finished',
+  headMoved: 'Not posted: the head moved',
+  degraded: 'Not posted: degraded, a reviewer is missing',
+  reportRefused: 'Not posted: Pit View\'s check refused the report',
+}
+
 // the progress bar's labels, in the order the steps run. fix-pr records the same five slots with
 // meanings of its own (section 8, the fix command); every other command's are a review's
 const reviewTitles: Readonly<Record<string, string>> = {

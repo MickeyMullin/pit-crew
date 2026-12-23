@@ -445,7 +445,7 @@ test('the drawer confirms Fix CI with the push warning, the page\'s request star
     const report = await (await fetch(`${h.base}/api/reports/FIX-CI-101.md`)).json() as Record<string, unknown>
     assert.equal(report.raw, 'PR: #101 `fix/webhook-retry` @ `e37eacd`\n')
     const listed = await (await fetch(`${h.base}/api/prs/101/reports`)).json() as Record<string, unknown>[]
-    assert.deepEqual(listed.map((entry) => [entry.name, entry.kind, entry.sha]), [['FIX-CI-101.md', 'fix', 'e37eacd']])
+    assert.deepEqual(listed.map((entry) => [entry.source, entry.name, entry.kind, entry.reviewedCommit]), [['disk', 'FIX-CI-101.md', 'fix', 'e37eacd']])
   } finally {
     await h.cleanup()
   }

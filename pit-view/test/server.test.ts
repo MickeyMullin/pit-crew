@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { defaultAutoReview } from '../src/autoreview.ts'
 import { openCache } from '../src/cache.ts'
+import type { ReportEntry } from '../src/reportlist.ts'
 import type { Config } from '../src/config.ts'
 import type { Notice } from '../src/notify.ts'
 import { serializeReleaseLog } from '../src/releaselog.ts'
@@ -1759,8 +1760,8 @@ test('a closed PR keeps its run history and reports on their own routes, and eve
     assert.equal((await send(`${h.base}/api/prs/106/refresh`, 'POST')).body.outcome, 'closed')
     await h.server.poller.idle()
     const list = async (number: number, what: string): Promise<unknown[]> => (await getJson<unknown[]>(`${h.base}/api/prs/${number}/${what}`)).body
-    // one with run history only, one with a report only, and one with neither
-    assert.deepEqual([(await list(106, 'runs')).length, (await list(106, 'reports')).length], [1, 0])
+    // one with run history and the viewer's own post on GitHub, one with a report only, and one with neither
+    assert.deepEqual([(await list(106, 'runs')).length, (await list(106, 'reports') as ReportEntry[]).map((entry) => [entry.source, entry.prState])], [1, [['github', 'closed']]])
     assert.deepEqual([(await list(97, 'runs')).length, (await list(97, 'reports')).length], [0, 1])
     assert.deepEqual([(await list(95, 'runs')).length, (await list(95, 'reports')).length], [0, 0])
     const children = h.launch.children.length
@@ -2516,12 +2517,13 @@ test('GET /api/prs/<n>/reports lists a PR\'s reports newest first, and GET /api/
     'agents/output/PR-1010.md': reportBody(['P3']),
   } })
   try {
-    const listed = await getJson<{ name: string, modifiedAt: string, sha: string | null, verdict: string | null, tandem: boolean }[]>(`${h.base}/api/prs/101/reports`)
+    const listed = await getJson<ReportEntry[]>(`${h.base}/api/prs/101/reports`)
     assert.equal(listed.status, 200)
-    assert.deepEqual(listed.body.map((entry) => entry.name).sort(), ['PR-101-codex.md', 'PR-101.md'])
-    const own = listed.body.find((entry) => entry.name === 'PR-101.md')!
-    assert.deepEqual([own.sha, own.verdict, own.tandem, Number.isNaN(Date.parse(own.modifiedAt))], ['abc1234', 'changesRequested', true, false])
-    assert.deepEqual(Object.keys(own).sort(), ['kind', 'modifiedAt', 'name', 'sha', 'tandem', 'verdict'])
+    // the draft of the same commit is under its report, not an entry of its own
+    const own = listed.body[0]!
+    assert.deepEqual([listed.body.length, own.source, own.name, own.reviewedCommit, own.verdict, own.tandem, Number.isNaN(Date.parse(own.at))], [1, 'disk', 'PR-101.md', 'abc1234', 'changesRequested', true, false])
+    assert.deepEqual(own.reviewers.map((reviewer) => [reviewer.name, reviewer.verdict, reviewer.model]), [['PR-101-codex.md', 'clean', null]])
+    assert.deepEqual(Object.keys(own).sort(), ['access', 'at', 'degraded', 'fallback', 'id', 'importedFrom', 'isCurrentHead', 'key', 'kind', 'model', 'name', 'notPostedReason', 'outcome', 'posted', 'prClosedAt', 'prNumber', 'prState', 'reviewedCommit', 'reviewers', 'runId', 'source', 'supersededAt', 'tandem', 'title', 'verdict'])
     assert.deepEqual((await getJson<unknown[]>(`${h.base}/api/prs/103/reports`)).body, [])
     assert.equal((await getJson<unknown>(`${h.base}/api/prs/abc/reports`)).status, 400)
 
@@ -2583,8 +2585,8 @@ test('GET /api/prs/<n>/reports lists FIX-<n>.md beside the review reports, and G
   try {
     const output = join(h.home, 'agents', 'output')
     await symlink(join(h.home, 'secret', 'FIX-104.md'), join(output, 'FIX-104.md'))
-    const listed = await getJson<{ name: string, kind: string, sha: string | null, verdict: string | null, tandem: boolean }[]>(`${h.base}/api/prs/101/reports`)
-    assert.deepEqual(listed.body.map((entry) => [entry.name, entry.kind, entry.sha, entry.verdict, entry.tandem]).sort(), [
+    const listed = await getJson<ReportEntry[]>(`${h.base}/api/prs/101/reports`)
+    assert.deepEqual(listed.body.map((entry) => [entry.name, entry.kind, entry.reviewedCommit, entry.verdict, entry.tandem]).sort(), [
       ['FIX-101.md', 'fix', 'aaaaaaa', null, false],
       ['PR-101.md', 'review', 'abc1234', 'changesRequested', false],
     ])

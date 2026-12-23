@@ -2898,6 +2898,49 @@ button.agent:hover {
   font-size: 12px;
 }
 
+/* one entry of the reports list, in the drawer and on the Reports page: where the report is, and a tandem's reviewers under it */
+
+.report-source {
+  display: inline-flex;
+  flex: none;
+  color: var(--muted);
+}
+
+.report-reviewers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 0;
+  padding: 0 0 0 10px;
+  border-left: 2px solid var(--line);
+  font-size: 12px;
+  list-style: none;
+}
+
+.report-reviewer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.report-reviewer-text {
+  flex: 1 1 180px;
+  min-width: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.report-reviewer-name {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.report-reviewers-none {
+  margin: 0;
+  font-size: 12px;
+}
+
 .drawer-list-error {
   display: flex;
   flex-wrap: wrap;
@@ -5097,6 +5140,7 @@ details.disclose > .plain-fieldset {
 
 .site-nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
 }
@@ -5422,6 +5466,61 @@ tr:focus-within .work-add,
 
   .work-page {
     padding: 16px;
+  }
+}
+
+/* the Reports page (section 14 of DESIGN.md, The Reports page) */
+
+.reports-page {
+  max-width: 1440px;
+}
+
+.work-filters .reports-pr {
+  width: 110px;
+  min-width: 0;
+}
+
+.work-filters .reports-select {
+  min-width: 0;
+}
+
+.reports-table tr.has-reviewers td {
+  border-bottom: 0;
+}
+
+.reports-table .report-reviewers-row td {
+  padding-top: 0;
+}
+
+.report-kind {
+  font-weight: 600;
+}
+
+.report-name {
+  min-width: 130px;
+}
+
+.report-pr {
+  min-width: 180px;
+}
+
+.report-written {
+  white-space: nowrap;
+}
+
+.reports-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+/* no drawer is on this page, so the report panel sits at the right edge */
+@media (min-width: 721px) {
+  .reports-body .report-panel {
+    right: 0;
+    width: min(640px, 100vw);
   }
 }
 

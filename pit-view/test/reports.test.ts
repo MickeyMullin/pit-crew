@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { appendFile, mkdir, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { branchReportName, isReportName, listPrReports, listReports, parseFixHead, parseReviewedCommit, parseVerdict, readHead, readReport, reportReadAttempts, ReportReadError } from '../src/reports.ts'
+import { branchReportName, isReportName, listReports, openReportFolder, parseFixHead, parseReviewedCommit, parseVerdict, readHead, readReport, reportHash, reportReadAttempts, ReportReadError } from '../src/reports.ts'
 import { tempDir } from './helpers.ts'
 
 // invented report bodies in the review commands' format
@@ -57,6 +57,9 @@ test('a missing reports folder means no reports', async () => {
 
 // reports on disk for the drawer
 
+// one PR's files as the viewer lists them, a fresh folder reader each time
+const listed = (dir: string, number: number) => openReportFolder().list(dir, number)
+
 const findings = (priorities: string[]): string =>
   `Reviewed commit: \`feat/x\` @ \`abc1234\`\n\n## Summary\n\n${priorities.map((priority) => `- **${priority}**\n  - Something (a.ts)`).join('\n')}\n\n## Findings\n\n${priorities.map((priority) => `**[${priority}] Something**\n\nWhy.\n`).join('\n')}`
 
@@ -72,7 +75,7 @@ test('the verdict is changes requested for any P0, P1 or P2, clean for P3 only o
   assert.equal(parseVerdict('Earlier I called this a [P1] but it is fine.\n\nNo actionable findings.\n'), 'clean')
 })
 
-test('a PR\'s reports are listed newest first with sha, verdict and tandem, and only that PR\'s files', async () => {
+test('a PR\'s reports are listed newest first with sha, verdict, and draft suffix, and only that PR\'s files', async () => {
   const { dir, cleanup } = await tempDir()
   try {
     await write(dir, 'PR-101.md', findings(['P1']))
@@ -85,13 +88,13 @@ test('a PR\'s reports are listed newest first with sha, verdict and tandem, and 
     await write(dir, 'PR-101.txt', 'nope')
     await write(dir, 'PR-101-.md', 'nope')
     await mkdir(join(dir, 'PR-101-dir.md'))
-    assert.deepEqual(await listPrReports(dir, 101), [
-      { name: 'PR-101-codex.md', kind: 'review', modifiedAt: '2026-10-26T13:00:00.000Z', sha: 'abc1234', verdict: 'clean', tandem: true },
-      { name: 'PR-101.md', kind: 'review', modifiedAt: '2026-10-26T12:00:00.000Z', sha: 'abc1234', verdict: 'changesRequested', tandem: true },
+    assert.deepEqual(await listed(dir, 101), [
+      { name: 'PR-101-codex.md', number: 101, kind: 'review', draft: 'codex', modifiedAt: '2026-10-26T13:00:00.000Z', sha: 'abc1234', verdict: 'clean', hash: reportHash(findings(['P3'])) },
+      { name: 'PR-101.md', number: 101, kind: 'review', draft: null, modifiedAt: '2026-10-26T12:00:00.000Z', sha: 'abc1234', verdict: 'changesRequested', hash: reportHash(findings(['P1'])) },
     ])
-    assert.deepEqual((await listPrReports(dir, 102)).map((entry) => [entry.name, entry.tandem]), [['PR-102.md', false]])
-    assert.deepEqual(await listPrReports(dir, 103), [])
-    assert.deepEqual(await listPrReports(join(dir, 'missing'), 101), [])
+    assert.deepEqual((await listed(dir, 102)).map((entry) => [entry.name, entry.draft]), [['PR-102.md', null]])
+    assert.deepEqual(await listed(dir, 103), [])
+    assert.deepEqual(await listed(join(dir, 'missing'), 101), [])
   } finally {
     await cleanup()
   }
@@ -101,7 +104,7 @@ test('a report with no Reviewed commit line or no findings lists with nulls', as
   const { dir, cleanup } = await tempDir()
   try {
     await write(dir, 'PR-105.md', '# Notes\n\nfree text\n')
-    assert.deepEqual((await listPrReports(dir, 105)).map((entry) => [entry.sha, entry.verdict, entry.tandem]), [[null, null, false]])
+    assert.deepEqual((await listed(dir, 105)).map((entry) => [entry.sha, entry.verdict, entry.draft]), [[null, null, null]])
   } finally {
     await cleanup()
   }
@@ -114,7 +117,7 @@ test('a symlink in reportsDir is never listed', async () => {
     await mkdir(join(dir, 'outside'))
     await write(join(dir, 'outside'), 'secret.md', 'top secret')
     await symlink(join(dir, 'outside', 'secret.md'), join(dir, 'reports', 'PR-106.md'))
-    assert.deepEqual(await listPrReports(join(dir, 'reports'), 106), [])
+    assert.deepEqual(await listed(join(dir, 'reports'), 106), [])
   } finally {
     await cleanup()
   }
@@ -125,9 +128,9 @@ test('only files the report endpoint would open are listed, so a listed report a
   try {
     const names = ['PR-107.md', 'PR-107-secondary.md', 'PR-107-r2.v1.md', 'PR-107-a b.md', 'PR-107-é.md', 'PR-107-a..b.md', 'PR-107-a;b.md', 'PR-107-x.md.bak']
     for (const name of names) await write(dir, name, 'Reviewed commit: `x` @ `abc1234`\n')
-    const listed = (await listPrReports(dir, 107)).map((entry) => entry.name).sort()
-    assert.deepEqual(listed, ['PR-107-r2.v1.md', 'PR-107-secondary.md', 'PR-107.md'])
-    for (const name of listed) assert.equal((await readReport(dir, name)).name, name)
+    const names107 = (await listed(dir, 107)).map((entry) => entry.name).sort()
+    assert.deepEqual(names107, ['PR-107-r2.v1.md', 'PR-107-secondary.md', 'PR-107.md'])
+    for (const name of names107) assert.equal((await readReport(dir, name)).name, name)
     // the same rule decides what the endpoint reads
     assert.ok(isReportName('PR-107-r2.v1.md') && !isReportName('PR-107-a..b.md') && !isReportName('PR-107-a b.md'))
   } finally {
@@ -367,7 +370,7 @@ test('reportsDir may itself be a symlink: the configured folder is followed, fil
     await symlink(join(dir, 'real'), join(dir, 'output'))
     await write(join(dir, 'real'), 'PR-101.md', 'ok')
     assert.equal((await readReport(join(dir, 'output'), 'PR-101.md')).raw, 'ok')
-    assert.deepEqual((await listPrReports(join(dir, 'output'), 101)).map((entry) => entry.name), ['PR-101.md'])
+    assert.deepEqual((await listed(join(dir, 'output'), 101)).map((entry) => entry.name), ['PR-101.md'])
   } finally {
     await cleanup()
   }
@@ -380,7 +383,7 @@ const fixReport = (number: number, sha: string): string =>
 
 const at = async (dir: string, name: string, time: string): Promise<void> => utimes(join(dir, name), new Date(time), new Date(time))
 
-test('a PR\'s fix report is listed among its reports, newest first, as kind fix with its head and no verdict or tandem', async () => {
+test('a PR\'s fix report is listed among its reports, newest first, as kind fix with its head and no verdict', async () => {
   const { dir, cleanup } = await tempDir()
   try {
     await write(dir, 'PR-101.md', findings(['P1']))
@@ -390,18 +393,18 @@ test('a PR\'s fix report is listed among its reports, newest first, as kind fix 
     await write(dir, 'PR-101-codex.md', findings(['P3']))
     await at(dir, 'PR-101-codex.md', '2026-10-26T13:00:00Z')
     for (const name of ['FIX-1010.md', 'FIX-10.md', 'FIX-101-old.md', 'FIX-101.md.bak', 'fix-101.md.txt', 'FIX-0101.md']) await write(dir, name, fixReport(101, 'ccccccc'))
-    assert.deepEqual(await listPrReports(dir, 101), [
-      { name: 'FIX-101.md', kind: 'fix', modifiedAt: '2026-10-27T09:00:00.000Z', sha: 'aaaaaaa', verdict: null, tandem: false },
-      { name: 'PR-101-codex.md', kind: 'review', modifiedAt: '2026-10-26T13:00:00.000Z', sha: 'abc1234', verdict: 'clean', tandem: true },
-      { name: 'PR-101.md', kind: 'review', modifiedAt: '2026-10-26T12:00:00.000Z', sha: 'abc1234', verdict: 'changesRequested', tandem: true },
+    assert.deepEqual(await listed(dir, 101), [
+      { name: 'FIX-101.md', number: 101, kind: 'fix', draft: null, modifiedAt: '2026-10-27T09:00:00.000Z', sha: 'aaaaaaa', verdict: null, hash: reportHash(fixReport(101, 'aaaaaaa')) },
+      { name: 'PR-101-codex.md', number: 101, kind: 'review', draft: 'codex', modifiedAt: '2026-10-26T13:00:00.000Z', sha: 'abc1234', verdict: 'clean', hash: reportHash(findings(['P3'])) },
+      { name: 'PR-101.md', number: 101, kind: 'review', draft: null, modifiedAt: '2026-10-26T12:00:00.000Z', sha: 'abc1234', verdict: 'changesRequested', hash: reportHash(findings(['P1'])) },
     ])
-    // a fix report never makes a review report a tandem one, and stands alone
+    // a fix report stands beside a review report, and stands alone
     await write(dir, 'PR-102.md', findings([]))
     await write(dir, 'FIX-102.md', '# no first line\n')
-    assert.deepEqual((await listPrReports(dir, 102)).map((entry) => [entry.name, entry.kind, entry.sha, entry.tandem]), [['FIX-102.md', 'fix', null, false], ['PR-102.md', 'review', 'abc1234', false]].sort((a, b) => String(a[0]).localeCompare(String(b[0]))))
+    assert.deepEqual((await listed(dir, 102)).map((entry) => [entry.name, entry.kind, entry.sha, entry.draft]), [['FIX-102.md', 'fix', null, null], ['PR-102.md', 'review', 'abc1234', null]].sort((a, b) => String(a[0]).localeCompare(String(b[0]))))
     await write(dir, 'FIX-103.md', fixReport(103, 'ddddddd'))
-    assert.deepEqual((await listPrReports(dir, 103)).map((entry) => entry.name), ['FIX-103.md'])
-    assert.deepEqual(await listPrReports(dir, 10), [{ name: 'FIX-10.md', kind: 'fix', modifiedAt: '2026-10-26T12:00:00.000Z', sha: 'ccccccc', verdict: null, tandem: false }])
+    assert.deepEqual((await listed(dir, 103)).map((entry) => entry.name), ['FIX-103.md'])
+    assert.deepEqual(await listed(dir, 10), [{ name: 'FIX-10.md', number: 10, kind: 'fix', draft: null, modifiedAt: '2026-10-26T12:00:00.000Z', sha: 'ccccccc', verdict: null, hash: reportHash(fixReport(101, 'ccccccc')) }])
   } finally {
     await cleanup()
   }
@@ -423,8 +426,8 @@ test('a symlinked fix report is never listed, and FIX-<n>.md is read with the sa
     await write(join(dir, 'outside'), 'FIX-104.md', 'outside')
     await symlink(join(dir, 'outside', 'FIX-104.md'), join(reports, 'FIX-104.md'))
     await mkdir(join(reports, 'FIX-105.md'))
-    assert.deepEqual(await listPrReports(reports, 104), [])
-    assert.deepEqual(await listPrReports(reports, 105), [])
+    assert.deepEqual(await listed(reports, 104), [])
+    assert.deepEqual(await listed(reports, 105), [])
     assert.equal((await readReport(reports, 'FIX-101.md')).raw, fixReport(101, 'aaaaaaa'))
     for (const name of ['FIX-104.md', 'FIX-105.md', 'FIX-999.md']) await assert.rejects(readReport(reports, name), refused('notFound'), name)
     for (const name of ['FIX-101-old.md', 'FIX-101.md.bak', 'FIX-.md', 'FIX-1a.md', 'fix-101.md', 'FIX-101.MD', '../FIX-101.md', 'FIX-1/../FIX-101.md', 'outside/FIX-104.md', 'FIX-101.md\0', 'XFIX-101.md']) {

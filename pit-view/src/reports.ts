@@ -1,7 +1,7 @@
 // src/reports.ts
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { open, readdir, realpath, stat } from 'node:fs/promises'
+import { constants, createReadStream } from 'node:fs'
+import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -73,22 +73,26 @@ export const listReports = async (dir: string): Promise<Set<string>> => {
   }
 }
 
-// reports on disk for the drawer (section 8 of DESIGN.md, Drawer)
+// the report files a PR's Reports and the Reports page list (section 8 of DESIGN.md, Drawer, and section 10, Report storage)
 
 export type ReportVerdict = 'changesRequested' | 'clean'
 
 export type ReportListing = {
   name: string
+  number: number
   // a review's report (PR-<n>.md and its drafts), or fix-pr's (FIX-<n>.md) or fix-ci's (FIX-CI-<n>.md), both of which are a fix's
   kind: 'review' | 'fix'
+  // a tandem draft's suffix, the reviewer's id: codex in PR-101-codex.md; null for a final report
+  draft: string | null
+  // with its milliseconds, cut as the stored reports' times are, so the two compare as text
   modifiedAt: string
   // as the report writes it (short): a review's `Reviewed commit:` SHA, a fix's head from its `PR:`
   // line; null when it has none
   sha: string | null
   // null for a fix report
   verdict: ReportVerdict | null
-  // a tandem draft, or a review report with tandem drafts next to it; false for a fix report
-  tandem: boolean
+  // reportHash of the whole text, which says whether the text is stored already; null for a file over hashedReportBytes or one that could not be read
+  hash: string | null
 }
 
 // fix-pr's and fix-ci's first line: PR: #<number> `<branch>` @ `<short head SHA>`
@@ -101,8 +105,8 @@ export const parseFixHead = (lines: readonly string[]): string | null => {
 
 // how much of a report is read to tell its verdict: the summary index is at the top
 const verdictBytes = 256 * 1024
-// a fix report is read only for its first lines
-const headBytes = 16 * 1024
+// a file over this is read only as far as its verdict; a stored report is never larger (maxStoredReportBytes in src/reportstore.ts)
+const hashedReportBytes = 2 * 1024 * 1024
 
 // the review prompts' own format: the summary index lists `- **P1**` bullets and each finding
 // opens with `**[P1] title**`; any P0, P1 or P2 means changes requested, P3 only or
@@ -118,51 +122,88 @@ export const parseVerdict = (text: string): ReportVerdict | null => {
   return null
 }
 
-// the first bytes of a file, decoded; a multi-byte character cut at the end shows as a replacement
-const readPrefix = async (path: string, bytes: number): Promise<string> => {
-  const handle = await open(path, 'r')
+// the PR and the draft's suffix a report's file name stands for: PR-<n>.md, PR-<n>-<suffix>.md, FIX-<n>.md, and FIX-CI-<n>.md; PR-1010.md is not PR 101's. Only a name the report endpoint would accept, so every listed report can be opened
+const partsOf = (name: string): Pick<ReportListing, 'number' | 'kind' | 'draft'> | null => {
+  if (!isReportName(name)) return null
+  const fix = /^FIX-(?:CI-)?([1-9]\d*)\.md$/.exec(name)
+  if (fix !== null) return { number: Number(fix[1]), kind: 'fix', draft: null }
+  const review = /^PR-([1-9]\d*)(?:-(.+))?\.md$/.exec(name)
+  return review === null ? null : { number: Number(review[1]), kind: 'review', draft: review[2] ?? null }
+}
+
+type FileFacts = Pick<ReportListing, 'sha' | 'verdict' | 'hash'>
+
+// how many files are read at once, so a folder of hundreds never runs out of file descriptors
+const readsAtOnce = 24
+
+// a file's first bytes, whole when it is no larger; a multi-byte character cut at the end shows as a replacement
+const readFacts = async (path: string, kind: ReportListing['kind'], size: number): Promise<FileFacts> => {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
-    const buffer = Buffer.alloc(bytes)
-    const { bytesRead } = await handle.read(buffer, 0, bytes, 0)
-    return buffer.subarray(0, bytesRead).toString('utf8')
+    const whole = size <= hashedReportBytes
+    const buffer = Buffer.alloc(whole ? size : verdictBytes)
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+    const text = buffer.subarray(0, bytesRead).toString('utf8')
+    const head = text.split('\n').slice(0, headLines)
+    return {
+      sha: kind === 'fix' ? parseFixHead(head) : parseReviewedCommit(head),
+      verdict: kind === 'fix' ? null : parseVerdict(text.slice(0, verdictBytes)),
+      hash: whole ? reportHash(text) : null,
+    }
   } finally {
     await handle.close()
   }
 }
 
-// PR-<number>.md and its suffixed drafts PR-<number>-<suffix>.md; PR-1010.md is not PR 101's
-// and only a name the report endpoint would accept, so every listed report can be opened
-const belongsTo = (number: number) => {
-  const own = `PR-${number}.md`
-  const prefix = `PR-${number}-`
-  return (name: string): boolean =>
-    isReportName(name) && (name === own || (name.startsWith(prefix) && name.endsWith('.md') && name.length > prefix.length + 3))
+// the reports folder as the viewer lists it. A file's facts are kept while its size and modified time are unchanged, so a page that asks again every half minute reads only what changed
+export type ReportFolder = {
+  // the report files directly in dir, newest first, every PR's or one's; a missing folder has none, and one that cannot be listed throws. Only regular files are listed, so a symlink never leads out of it. A file that cannot be read is listed with no commit, verdict, or hash, so it is never silently left out
+  list: (dir: string, number?: number) => Promise<ReportListing[]>
 }
 
-// a PR's reports in dir, newest first: its review reports, its fix report, and its CI fix report; a missing folder
-// means none. Only regular files directly in dir are listed, so a symlink never leads out of it
-export const listPrReports = async (dir: string, number: number): Promise<ReportListing[]> => {
-  const files = await listReports(dir)
-  const reviews = [...files].filter(belongsTo(number))
-  const drafts = reviews.some((name) => name !== prReportName(number))
-  const fixes = [fixReportName(number), fixCiReportName(number)].filter((name) => files.has(name))
-  const names = [...reviews, ...fixes]
-  const listed = await Promise.all(names.map(async (name): Promise<ReportListing | null> => {
+export const openReportFolder = (): ReportFolder => {
+  let folder = ''
+  let known = new Map<string, { size: number, mtimeMs: number, facts: FileFacts }>()
+
+  const listOne = async (dir: string, name: string): Promise<ReportListing | null> => {
+    const parts = partsOf(name)
+    if (parts === null) return null
     const path = join(dir, name)
-    const fix = fixes.includes(name)
     try {
-      const [text, info] = await Promise.all([readPrefix(path, fix ? headBytes : verdictBytes), stat(path)])
-      const head = text.split('\n').slice(0, headLines)
-      return fix
-        ? { name, kind: 'fix', modifiedAt: info.mtime.toISOString(), sha: parseFixHead(head), verdict: null, tandem: false }
-        : { name, kind: 'review', modifiedAt: info.mtime.toISOString(), sha: parseReviewedCommit(head), verdict: parseVerdict(text), tandem: drafts }
+      const { size, mtimeMs } = await lstat(path)
+      const held = known.get(name)
+      let facts = held !== undefined && held.size === size && held.mtimeMs === mtimeMs ? held.facts : null
+      if (facts === null) {
+        try {
+          facts = await readFacts(path, parts.kind, size)
+          if (folder === dir) known.set(name, { size, mtimeMs, facts })
+        } catch (error) {
+          if (absent(error)) return null
+          facts = { sha: null, verdict: null, hash: null }
+        }
+      }
+      return { name, ...parts, modifiedAt: new Date(mtimeMs).toISOString(), ...facts }
     } catch (error) {
-      // removed between the listing and the read
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      // removed between the listing and the look
+      if (absent(error)) return null
       throw error
     }
-  }))
-  return listed.filter((entry) => entry !== null).sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt) || a.name.localeCompare(b.name))
+  }
+
+  return {
+    list: async (dir, number) => {
+      if (folder !== dir) {
+        folder = dir
+        known = new Map()
+      }
+      const files = await listReports(dir)
+      for (const name of known.keys()) if (folder === dir && !files.has(name)) known.delete(name)
+      const names = [...files].filter((name) => number === undefined ? partsOf(name) !== null : partsOf(name)?.number === number)
+      const listed: (ReportListing | null)[] = []
+      for (let at = 0; at < names.length; at += readsAtOnce) listed.push(...await Promise.all(names.slice(at, at + readsAtOnce).map((name) => listOne(dir, name))))
+      return listed.filter((entry) => entry !== null).sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt) || a.name.localeCompare(b.name))
+    },
+  }
 }
 
 export const reportNamePattern = /^PR-\d+[A-Za-z0-9._-]*\.md$/

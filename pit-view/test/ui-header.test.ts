@@ -388,7 +388,7 @@ test('viewing as, the Settings gear, and Sign out have left the header row for t
   assert.match(account, /^<div id="account" class="account">\n\s*<button id="account-button" type="button" class="account-button" aria-label="Account menu" title="Account menu" aria-expanded="false" aria-haspopup="dialog" aria-controls="account-menu" data-focus-key="account-button">\n\s*<span id="account-portrait" class="account-portrait"><\/span>\n\s*<\/button>/)
   const menu = account.slice(account.indexOf('<div id="account-menu"'))
   assert.match(menu, /^<div id="account-menu" class="account-menu" role="dialog" aria-label="Account" hidden>/)
-  assert.match(menu, /<p id="account-handle" class="account-handle"><\/p>\n\s*<a class="account-item" href="\/settings\.html">Settings<\/a>\n\s*<form id="sign-out" class="sign-out" method="post" action="\/auth\/sign-out" hidden>\n\s*<button type="submit" class="account-item">Sign out<\/button>\n\s*<\/form>/)
+  assert.match(menu, /<p id="account-handle" class="account-handle"><\/p>\n\s*<a class="account-item" href="\/reports">Reports<\/a>\n\s*<a class="account-item" href="\/settings\.html">Settings<\/a>\n\s*<form id="sign-out" class="sign-out" method="post" action="\/auth\/sign-out" hidden>\n\s*<button type="submit" class="account-item">Sign out<\/button>\n\s*<\/form>/)
   // the sign-out form is the menu's, and the page holds only the one
   assert.equal(html.split('id="sign-out"').length, 2)
   const app = await read('app.ts')

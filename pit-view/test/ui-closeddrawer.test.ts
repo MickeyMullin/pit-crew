@@ -17,7 +17,8 @@ import { defaultConfig } from '../src/config.ts'
 import { deriveClosed, deriveLastReadings, deriveOpenRows } from '../src/derive.ts'
 import type { ClosedRow, ClosedView, LastReadings, OpenRow } from '../src/derive.ts'
 import { agentCell } from '../src/launcher.ts'
-import type { ReportListing } from '../src/reports.ts'
+import type { ReportEntry } from '../src/reportlist.ts'
+import { entryOf } from './fixtures/entries.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { installFakeBrowser, press } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
@@ -50,7 +51,7 @@ const run = (patch: Partial<RunView> = {}): RunView => ({
   result: reviewResult({ target: { repo: scenario.repo, pr: 97 } }), ...patch,
 } as unknown as RunView)
 
-const report = (): ReportListing => ({ name: 'PR-97.md', kind: 'review', modifiedAt: '2026-10-25T14:05:00Z', tandem: false, sha: 'abc1234', verdict: 'changesRequested' }) as unknown as ReportListing
+const report = (): ReportEntry => entryOf({ key: 'disk:PR-97.md', source: 'disk', prNumber: 97, prState: 'closed', id: null, runId: null, name: 'PR-97.md', at: '2026-10-25T14:05:00.000Z', reviewedCommit: 'abc1234', verdict: 'changesRequested' })
 
 const ready = <T>(items: T[]): Loadable<T> => ({ state: 'ready', items })
 
@@ -60,12 +61,12 @@ const find = (view: ClosedView, number: number): ClosedRow => {
   return row
 }
 
-const modelOf = (row: ClosedRow, { runs = ready<RunView>([]), reports = ready<ReportListing>([]), last = null }: { runs?: Loadable<RunView>, reports?: Loadable<ReportListing>, last?: LastReadings | null } = {}) => {
+const modelOf = (row: ClosedRow, { runs = ready<RunView>([]), reports = ready<ReportEntry>([]), last = null }: { runs?: Loadable<RunView>, reports?: Loadable<ReportEntry>, last?: LastReadings | null } = {}) => {
   const shown = closedDrawerRow(row, last)
   return drawerModel({ row: { ...shown, agent: latestCell(shown.agent, runs) }, open: false, runs, reports, confirm: null, closed: { row, last: { state: 'ready', value: last }, nowMs } })
 }
 
-const emptyText = 'This PR has no reports on disk and no run history.'
+const emptyText = 'This PR has no reports and no run history.'
 
 // ---- the model ----
 
@@ -109,7 +110,7 @@ test('the header names the PR, its author, and its branch, with the base and hea
 test('a closed PR with a report, one with run history only, and one with neither each show what they have', async () => {
   const row = find(await closedView(), 97)
   const withReport = modelOf(row, { reports: ready([report()]) })
-  assert.deepEqual([withReport.card, withReport.reports.rows.map((each) => each.name), withReport.closed?.empty, withReport.closed?.noRuns], ['none', ['PR-97.md'], null, 'No run history for this PR.'])
+  assert.deepEqual([withReport.card, withReport.reports.rows.map((each) => each.file), withReport.closed?.empty, withReport.closed?.noRuns], ['none', ['PR-97.md'], null, 'No run history for this PR.'])
   const withRun = modelOf(row, { runs: ready([run(), run({ id: 40 })]) })
   assert.deepEqual([withRun.card, withRun.result?.text, withRun.runs.rows.map((each) => each.id), withRun.closed?.empty], ['result', 'Changes requested', [40], null])
   assert.equal(modelOf(row).closed?.empty, emptyText)
@@ -141,7 +142,7 @@ type Page = {
   hold: () => () => void
 }
 
-type Served = { runs?: RunView[], reports?: ReportListing[], last?: LastReadings | null | 'fail' }
+type Served = { runs?: RunView[], reports?: ReportEntry[], last?: LastReadings | null | 'fail' }
 
 const withPage = async (range: 'today' | 'yesterday', served: Served, check: (page: Page) => Promise<void>): Promise<void> => {
   const view = await closedView()
@@ -215,7 +216,7 @@ for (const [range, number] of [['today', 100], ['yesterday', 97]] as const) {
       assert.deepEqual(buttons(root).filter((name) => !/^(Close agent drawer|Open |Copy resume)/.test(name)), [])
       assert.equal(root.querySelector('[data-start-kind]'), null)
       assert.doesNotMatch(root.textContent, /Nothing can be started|is no longer open/)
-      press(root.querySelector('[data-focus-key="report:PR-97.md"]')!)
+      press(root.querySelector('[data-focus-key="report:disk:PR-97.md"]')!)
       assert.deepEqual(opened, ['PR-97.md'])
       // a Closed row gets no Agent button: the row is the way in, and focus returns to it
       assert.equal(row(number).querySelector('button[data-agent]'), null)
@@ -228,7 +229,7 @@ test('a closed PR with neither says so in plain words, in place of both lists', 
     press(row(95))
     await settle()
     assert.ok(root.textContent.includes(emptyText))
-    assert.doesNotMatch(root.textContent, /Reports on disk|Previous runs|Loading/)
+    assert.doesNotMatch(root.textContent, /No reports for this PR|Previous runs|Loading/)
     assert.match(root.textContent, /The cache no longer holds this PR's last review, CI, and merge readings\./)
   })
 })
@@ -238,7 +239,7 @@ test('a closed PR with run history only shows its latest run and no report', asy
     press(row(97))
     await settle()
     assert.equal(root.querySelector('.drawer-result-text')?.textContent.startsWith('Changes requested'), true)
-    assert.match(root.textContent, /No reports on disk for this PR\./)
+    assert.match(root.textContent, /No reports for this PR\./)
     assert.ok(!root.textContent.includes(emptyText))
   })
 })

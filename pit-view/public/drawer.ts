@@ -1,12 +1,12 @@
 // public/drawer.ts
 // the Agent drawer: a non-modal panel on the right for one open PR. It starts runs behind an inline
 // confirmation, shows the running, waiting and finished cards, the PR's earlier runs and the
-// reports on disk, and reads the live row from the page's feed on every draw, so a patch updates
+// reports (stored, on disk, and on GitHub), and reads the live row from the page's feed on every draw, so a patch updates
 // it in place. drawerview.ts says what every part reads; this file makes the elements, keeps the
 // confirmation's state, and moves focus
 // Opened from a line of the auto-review log it shows the run that line names, or a note in the card's place while that run is loading, could not be read, or is no longer listed, and a back button to the line left of its heading (DESIGN.md section 8, Drawer; the sweep drawer's is the same button, drawerback.ts)
 import type { ClosedRow, LastReadings, OpenRow } from '../src/derive.ts'
-import type { ReportListing } from '../src/reports.ts'
+import type { ReportEntry } from '../src/reportlist.ts'
 import type { RouterView } from '../src/router.ts'
 import { actionBound, actionDoneText, actionOffers, actionRefusalText, actionRequest, closeAsk, p3Ask } from './actionsview.ts'
 import type { ActionConfirmModel, ActionKind, P3Model, PersonChoice } from './actionsview.ts'
@@ -21,7 +21,7 @@ import { drawerBackButton } from './drawerback.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import {
-  runnerBlocked, secondaryBlocked, askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, primaryRunnerPick, refetchKeys, secondaryPick, settledSecondary, settledStart,
+  runnerBlocked, secondaryBlocked, askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, primaryRunnerPick, refetchKeys, reportListKey, secondaryPick, settledSecondary, settledStart,
   nextKey, rereadBound, resumeReadyText, returnSelector,
 } from './drawerview.ts'
 import type { PostAllow } from './agent.ts'
@@ -30,6 +30,8 @@ import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, LastState,
 import { formatSince } from './format.ts'
 import { handoffRows, writeAnswerText, writeHandoffRequest, writeModel } from './handoffview.ts'
 import type { HandoffList } from './handoffview.ts'
+import { chip, entryAge, entryControl, postedPart, reviewersPart, sourceIcon } from './reportentries.ts'
+import type { OpenReport } from './reportentries.ts'
 import type { ReportPanel } from './reportpanel.ts'
 import { createP3Dialog } from './promptdialog.ts'
 import { createRouterCards } from './routercards.ts'
@@ -120,7 +122,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   let shown: number | null = null
   // the log line this drawer was opened from, when it was: where its back button leads and what it does
   let back: { anchor: string, go: () => void } | null = null
-  let reports: Loadable<ReportListing> = { state: 'loading' }
+  let reports: Loadable<ReportEntry> = { state: 'loading' }
   // the PR's handoffs and what Write handoff would do (section 14 of DESIGN.md, Handoffs); read with the reports, and again every 5 seconds while a fork writes one
   let handoffs: { state: 'loading' } | { state: 'error', message: string } | { state: 'ready', list: HandoffList } = { state: 'loading' }
   let handoffsRequest = 0
@@ -161,7 +163,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   // a stop was accepted and the run has not settled yet; and whether to show the session then
   let stopping: number | null = null
   let openAfterStop = false
-  let seen = { runs: '', reports: '', gone: false }
+  let seen = { runs: '', reports: '', list: '', gone: false }
   // while a PR that left the open tables still has a run going, its runs are read again on this timer
   let poll: ReturnType<typeof setTimeout> | undefined
   let goneRunning = false
@@ -922,7 +924,10 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     // a confirmation that is no longer the one this request was sent from (the drawer was closed and reopened, or another confirmation opened) is not touched by its answer
     if (confirm === asked) busy = false
     if (n !== number || confirm !== asked) {
-      if (answer.ok && n === number) void loadRuns()
+      if (answer.ok && n === number) {
+        void loadRuns()
+        void loadReportList()
+      }
       return
     }
     if (answer.ok) {
@@ -934,6 +939,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       // the row arrives as a patch and the card follows it; the heading holds focus meanwhile
       focusKey(null)
       void loadRuns()
+      void loadReportList()
       return
     }
     error = refusalText('post', answer.status, answer.error)
@@ -953,7 +959,10 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     // a confirmation that is no longer the one this request was sent from (the drawer was closed and reopened, or another confirmation opened) is not touched by its answer
     if (confirm === asked) busy = false
     if (n !== number || confirm !== asked) {
-      if (answer.ok && n === number) void loadRuns()
+      if (answer.ok && n === number) {
+        void loadRuns()
+        void loadReportList()
+      }
       return
     }
     if (answer.ok) {
@@ -965,6 +974,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       // the row arrives as a patch and the list follows it; the heading holds focus meanwhile
       focusKey(null)
       void loadRuns()
+      void loadReportList()
       return
     }
     error = refusalText('post', answer.status, answer.error)
@@ -984,7 +994,10 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     // a confirmation that is no longer the one this request was sent from is not touched by its answer
     if (confirm === asked) busy = false
     if (n !== number || confirm !== asked) {
-      if (answer.ok && n === number) void loadRuns()
+      if (answer.ok && n === number) {
+        void loadRuns()
+        void loadReportList()
+      }
       return
     }
     if (answer.ok) {
@@ -996,6 +1009,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       // the row arrives as a patch and the card follows it; the heading holds focus meanwhile
       focusKey(null)
       void loadRuns()
+      void loadReportList()
       return
     }
     error = refusalText('clearMark', answer.status, answer.error)
@@ -1471,8 +1485,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         parts.length === 0 ? null : h('dl', { class: 'drawer-facts' }, parts),
         ci?.stale == null ? null : h('p', { class: 'drawer-note', 'data-fix-ci': 'stale' }, ci.stale),
         fix?.worktree == null ? null : h('p', { class: 'drawer-notice' }, fix.worktree),
-        fix?.report == null ? null : reportButton(fix.report.name, fix.report.openName, 'Open report'),
-        result.report === null ? null : reportButton(result.report.name, result.report.openName, 'Open report'),
+        fix?.report == null ? null : resultReportButton(fix.report.name, fix.report.openName),
+        result.report === null ? null : resultReportButton(result.report.name, result.report.openName),
         postBlock(model),
         clearMarkBlock(model),
         resumeBlock(result.resume, result.copyName, n),
@@ -1481,9 +1495,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   })
 
   // the report panel opens a report by its file name; focus comes back to this button
-  const reportButton = (name: string, label: string, text: string): HTMLButtonElement => {
-    const key = text === 'Open' ? `report:${name}` : `result-report:${name}`
-    const button = h('button', { type: 'button', class: 'button button-small', 'aria-label': label, title: label, 'data-focus-key': key }, text)
+  const resultReportButton = (name: string, label: string): HTMLButtonElement => {
+    const key = `result-report:${name}`
+    const button = h('button', { type: 'button', class: 'button button-small', 'aria-label': label, title: label, 'data-focus-key': key }, 'Open report')
     button.addEventListener('click', () => options.reports.open(name, key))
     return button
   }
@@ -1572,26 +1586,28 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           row.stored === null ? null : model.storedAsk !== null && model.storedAsk.runId === row.stored.runId ? storedBlock(model.storedAsk) : storedButtons(row.stored))))),
   })
 
+  const openReport: OpenReport = (opens, key) => options.reports.open(opens.name, key, opens.storedId)
+
+  // the PR's reports, wherever each is: one row per report or post, a review in tandem's with its reviewers under it (section 8 of DESIGN.md, Drawer, Reports)
   const reportsPart = (model: DrawerModel): Part => ({
     key: 'reports',
     // a report rewritten under the same name (a second Fix session's FIX-<n>.md) has a new time, so it rebuilds
     sig: JSON.stringify([model.reports.state, model.reports.message, model.reports.rows]),
-    build: () => section('reports', 'Reports on disk',
+    build: () => section('reports', 'Reports',
       listState('reports', model.reports.state, model.reports.message, () => void loadReports()),
-      model.reports.state === 'ready' && model.reports.rows.length === 0 ? h('p', { class: 'muted' }, 'No reports on disk for this PR.') : null,
+      model.reports.state === 'ready' && model.reports.rows.length === 0 ? h('p', { class: 'muted' }, 'No reports for this PR.') : null,
       model.reports.rows.length === 0 ? null : h('ul', { class: 'drawer-list' },
-        model.reports.rows.map((row) => {
-          const open = reportButton(row.name, row.openName, 'Open')
-          return h('li', { class: 'drawer-item' },
-            h('span', { class: 'drawer-item-main' },
-              h('span', { class: 'drawer-item-name mono' }, row.name),
-              row.fix ? tag('Fix', 'gray') : null,
-              row.verdict === null ? null : tag(row.verdict.text, row.verdict.tone),
-              row.tandem ? tag('Tandem', 'blue') : null,
-              open),
-            h('span', { class: 'drawer-item-meta' },
-              ageSpan(row.modifiedAt, '', options.nowMs()), row.sha === null ? '' : ` · at ${row.sha}`))
-        }))),
+        model.reports.rows.map((row) => h('li', { class: 'drawer-item', 'data-report': row.key },
+          h('span', { class: 'drawer-item-main' },
+            sourceIcon(row),
+            h('span', { class: 'drawer-item-name' }, row.kind),
+            row.verdict === null ? null : chip(row.verdict),
+            row.chips.map(chip),
+            entryControl(row, openReport)),
+          h('span', { class: 'drawer-item-meta' }, entryAge(row.at, options.nowMs()), ` · ${row.commit} · `, postedPart(row)),
+          row.file === null ? null : h('span', { class: 'drawer-item-meta mono' }, row.file),
+          row.model === null ? null : h('span', { class: 'drawer-item-meta' }, `${row.model.term}: ${row.model.text}`),
+          reviewersPart(row, openReport))))),
   })
 
   // the owning session's last line and age, the newest session linked to the PR
@@ -1851,9 +1867,16 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (n === null) return
     void loadHandoffs()
     void loadOwner()
+    await loadReportList()
+  }
+
+  // the reports list alone; of reads that overlap, only the newest begun is shown
+  const loadReportList = async (): Promise<void> => {
+    const n = number
+    if (n === null) return
     reportsRequest += 1
     const mine = reportsRequest
-    const answer = await getJson<ReportListing[]>(`/api/prs/${n}/reports`)
+    const answer = await getJson<ReportEntry[]>(`/api/prs/${n}/reports`)
     if (mine !== reportsRequest || n !== number) return
     reports = answer.ok && Array.isArray(answer.value)
       ? { state: 'ready', items: answer.value }
@@ -1950,9 +1973,13 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         seen = { ...seen, runs: keys.runs }
         void loadRuns()
       }
+      const list = reportListKey(last)
       if (keys.reports !== seen.reports) {
-        seen = { ...seen, reports: keys.reports }
+        seen = { ...seen, reports: keys.reports, list }
         void loadReports()
+      } else if (list !== seen.list) {
+        seen = { ...seen, list }
+        void loadReportList()
       }
     }
     settleStop(latest())
@@ -1986,7 +2013,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       people = null
       stopping = null
       openAfterStop = false
-      seen = { runs: '', reports: '', gone: false }
+      seen = { runs: '', reports: '', list: '', gone: false }
       clearTimeout(poll)
       goneRunning = false
       runsRequest += 1

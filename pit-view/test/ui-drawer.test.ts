@@ -8,12 +8,14 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import type { OpenRow } from '../src/derive.ts'
 import type { NotPostedReason } from '../src/launcher.ts'
-import type { ReportListing } from '../src/reports.ts'
+import type { ReportEntry } from '../src/reportlist.ts'
+import { entryRow } from '../public/reportentries.ts'
+import { entryOf } from './fixtures/entries.ts'
 import { clearMarkRequest, postRequest, refusalText, rereadRequest, startRequest } from '../public/agent.ts'
 import type { AgentCell, RunView, StartOption, StepSlot } from '../public/agent.ts'
 import {
-  autoRunRows, cardKind, clearMarkAskModel, clearMarkOffer, commentsCheckOn, specialInstructionsSent, standingInstructionsSent, commitModel, readyPointer, cellFromRun, confirmHolds, closeOnOutsidePress, drawerOpenerSelector, outsidePressCloses, rereadBound, rereadOffer, defaultRunner, drawerModel, escapeApplies, escapeTarget, focusKeySelector, latestCell, formatCost, headerModel, loadErrorText, newestNote, mayMoveFocus, noteText, optionOf, quoteAttr, refetchKeys,
-  queuedStopModel, reportName, reportRows, resumeReadyText, returnSelector, runRows, runText, startConfirmModel, startsModel, stepModels, stepsName, stopModel, summaryOf,
+  autoRunRows, cardKind, clearMarkAskModel, clearMarkOffer, commentsCheckOn, specialInstructionsSent, standingInstructionsSent, commitModel, readyPointer, cellFromRun, confirmHolds, closeOnOutsidePress, drawerOpenerSelector, outsidePressCloses, rereadBound, rereadOffer, defaultRunner, drawerModel, escapeApplies, escapeTarget, focusKeySelector, latestCell, formatCost, headerModel, loadErrorText, newestNote, mayMoveFocus, noteText, optionOf, quoteAttr, refetchKeys, reportListKey,
+  queuedStopModel, reportName, resumeReadyText, returnSelector, runRows, runText, startConfirmModel, startsModel, stepModels, stepsName, stopModel, summaryOf,
 } from '../public/drawerview.ts'
 import type { DrawerInput, Loadable } from '../public/drawerview.ts'
 
@@ -429,23 +431,29 @@ test('previous runs list every run but the one the card shows: label, runner, ou
   assert.equal(formatCost(0.5), '$0.50')
 })
 
-test('reports on disk list the name, the short SHA, a verdict chip and a tandem tag, with an Open button named for the file', () => {
-  const listing = (patch: Partial<ReportListing>): ReportListing => ({ name: 'PR-101.md', kind: 'review', modifiedAt: ago(h), sha: null, verdict: null, tandem: false, ...patch })
-  const rows = reportRows([
-    listing({ sha: '755b78b2c4e1', verdict: 'changesRequested', tandem: true }),
-    listing({ name: 'PR-101-secondary.md', verdict: 'clean' }),
-    listing({ name: 'PR-101-notes.md' }),
-  ])
-  assert.deepEqual(rows[0], {
-    name: 'PR-101.md', modifiedAt: ago(h), sha: '755b78b', fix: false, verdict: { text: 'Changes requested', tone: 'red' }, tandem: true, openName: 'Open report PR-101.md',
-  })
-  assert.deepEqual(rows[1]?.verdict, { text: 'Clean', tone: 'green' })
-  assert.equal(rows[2]?.verdict, null)
-  assert.equal(rows[2]?.sha, null)
+test('each report is a row with its short SHA, its verdict, and an Open for the stored report or the file, and a file named for it', () => {
+  const rows = [
+    entryOf({ reviewedCommit: '755b78b2c4e1', isCurrentHead: true, verdict: 'changesRequested', tandem: true }),
+    entryOf({ key: 'disk:PR-101.md', source: 'disk', id: null, runId: null, reviewedCommit: 'abc1234', isCurrentHead: false, verdict: 'clean' }),
+    entryOf({ verdict: null }),
+  ].map(entryRow)
+  assert.deepEqual([rows[0]?.commit, rows[0]?.verdict, rows[0]?.opens, rows[0]?.file], ['at 755b78b, the current head', { text: 'Changes requested', tone: 'red' }, { name: 'PR-101.md', storedId: 12 }, null])
+  assert.deepEqual([rows[1]?.commit, rows[1]?.verdict, rows[1]?.opens, rows[1]?.file], ['at abc1234, not the current head', { text: 'Clean', tone: 'green' }, { name: 'PR-101.md', storedId: null }, 'PR-101.md'])
+  assert.deepEqual([rows[2]?.commit, rows[2]?.verdict], ['no commit recorded', null])
+})
+
+test('the reports list is read again when the head moves, the row is read again, its run posts, or another self-review is the latest, and not when a step moves', () => {
+  const at = (cell: AgentCell | null, patch: Partial<OpenRow> = {}): string => reportListKey({ ...row(cell), ...patch } as OpenRow)
+  const base = at(finished({ posted: false }))
+  assert.equal(at(finished({ posted: false, lastStepAt: ago(s) })), base)
+  assert.notEqual(at(finished({ posted: true })), base)
+  assert.notEqual(at(finished({ posted: false }), { headSha: 'f'.repeat(40) }), base)
+  assert.notEqual(at(finished({ posted: false }), { freshness: { state: 'fresh', fetchedAt: ago(s) } } as unknown as Partial<OpenRow>), base)
+  assert.notEqual(at(finished({ posted: false }), { selfReview: { id: 99 } } as unknown as Partial<OpenRow>), base)
 })
 
 test('the lists say when they are loading, empty or failed, and the model carries each state', () => {
-  const model = (runs: Loadable<RunView>, reports: Loadable<ReportListing>) => drawerModel(input(idle(), { runs, reports }))
+  const model = (runs: Loadable<RunView>, reports: Loadable<ReportEntry>) => drawerModel(input(idle(), { runs, reports }))
   const loading = model({ state: 'loading' }, { state: 'loading' })
   assert.deepEqual([loading.runs.state, loading.reports.state], ['loading', 'loading'])
   const failed = model({ state: 'error', message: 'Could not load runs: Pit View did not answer.' }, { state: 'ready', items: [] })
@@ -916,16 +924,10 @@ test('a Fix session read from the runs list gets the same summary and text the s
   assert.equal(summaryOf({ schema: 'pit-crew/review-result@1', verdict: 'clean', recommendation: null, findings: [], ci: 'green', posted: null, notPostedReason: 'ownPr', report: null } as unknown as RunView['result'])?.kind, 'review')
 })
 
-test('a Fix session\'s report on disk carries a Fix tag and no verdict chip or Tandem tag', () => {
-  const rows = reportRows([
-    { name: 'FIX-101.md', kind: 'fix', modifiedAt: ago(m), sha: 'aaaaaaa', verdict: null, tandem: false },
-    { name: 'PR-101.md', kind: 'review', modifiedAt: ago(h), sha: null, verdict: 'clean', tandem: false },
-  ])
-  assert.deepEqual(rows[0], { name: 'FIX-101.md', modifiedAt: ago(m), sha: 'aaaaaaa', fix: true, verdict: null, tandem: false, openName: 'Open report FIX-101.md' })
-  assert.equal(rows[1]?.fix, false)
-  assert.deepEqual(rows[1]?.verdict, { text: 'Clean', tone: 'green' })
-  // a fix listing never shows a verdict, whatever it carries
-  assert.equal(reportRows([{ name: 'FIX-101.md', kind: 'fix', modifiedAt: ago(m), sha: null, verdict: 'clean', tandem: true }])[0]?.verdict, null)
+test('a fix\'s report says which fix it is, and carries no post and no verdict', () => {
+  const fix = entryRow(entryOf({ kind: 'fix', name: 'FIX-101.md', reviewedCommit: 'aaaaaaa' }))
+  assert.deepEqual([fix.kind, fix.commit, fix.verdict, fix.posted.text, fix.opens], ['Fix report', 'at aaaaaaa', null, 'Never posted', { name: 'FIX-101.md', storedId: 12 }])
+  assert.equal(entryRow(entryOf({ key: 'disk:FIX-CI-101.md', source: 'disk', id: null, kind: 'fix', name: 'FIX-CI-101.md' })).kind, 'CI fix report')
 })
 
 test('a run start names the repository and viewer of the option the confirmation shows, and the confirmation is rebuilt when that option changes', async () => {

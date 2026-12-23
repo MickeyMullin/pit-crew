@@ -1,5 +1,5 @@
 // test/ui-copyreport.test.ts
-// the Copy report button (section 8 of DESIGN.md, Report panel): in the report panel's bar only, with none on the Agent drawer's rows of Reports on disk or its result card, driven through the real public/drawer.ts and public/reportpanel.ts on the fake document in test/fake-dom.ts. The fixture report holds Markdown, tabs, a trailing newline, and non-ASCII characters, and every expected value is a literal written out here
+// the Copy report button (section 8 of DESIGN.md, Report panel): in the report panel's bar only, with none on the Agent drawer's rows of Reports or its result card, driven through the real public/drawer.ts and public/reportpanel.ts on the fake document in test/fake-dom.ts. The fixture report holds Markdown, tabs, a trailing newline, and non-ASCII characters, and every expected value is a literal written out here
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -9,6 +9,7 @@ import type { AgentCell } from '../public/agent.ts'
 import { createDrawer } from '../public/drawer.ts'
 import { createReportPanel } from '../public/reportpanel.ts'
 import { installFakeBrowser, press } from './fake-dom.ts'
+import { entryOf } from './fixtures/entries.ts'
 import type { FakeElement } from './fake-dom.ts'
 
 const repo = 'octo-example/orbit'
@@ -44,8 +45,8 @@ const rowOf = (): OpenRow => ({
 } as unknown as OpenRow)
 
 const listing = [
-  { name: 'PR-101.md', kind: 'review', modifiedAt: '2026-10-28T14:05:00Z', sha: '755b78b', verdict: null, tandem: false },
-  { name: 'FIX-101.md', kind: 'fix', modifiedAt: '2026-10-28T14:30:00Z', sha: null, verdict: null, tandem: false },
+  entryOf({ key: 'database:12', name: 'PR-101.md', at: '2026-10-28T14:05:00.000Z', reviewedCommit: '755b78b' }),
+  entryOf({ key: 'database:13', id: 13, name: 'FIX-101.md', kind: 'fix', at: '2026-10-28T14:30:00.000Z' }),
 ]
 
 const fixCellOf = (): AgentCell => ({
@@ -129,7 +130,7 @@ const served = (): Response => json(200, { name: 'PR-101.md', modifiedAt: '2026-
 
 const copyIn = (root: FakeElement): FakeElement[] => root.querySelectorAll('button').filter((button) => button.getAttribute('aria-label') === 'Copy report' || (button.getAttribute('data-focus-key') ?? '').startsWith('copy-'))
 
-test('the Agent drawer carries no Copy report button: not on any row of Reports on disk, not on the result card, and not on a fix session\'s result', async () => {
+test('the Agent drawer carries no Copy report button: not on any row of Reports, not on the result card, and not on a fix session\'s result', async () => {
   for (const cell of [cellOf, fixCellOf]) {
     await withDrawer(cell, async (page) => {
       // Open stays: one on each of the two listed reports, and Open report on the result card

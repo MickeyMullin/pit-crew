@@ -32,7 +32,7 @@ import type { ItemLinks } from './sessionlines.ts'
 import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, QueueSettings, RunnerName, RunRunner } from './config.ts'
-import { closedSearchLimited, commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError } from './github.ts'
+import { closedSearchLimited, commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError, viewerPosts } from './github.ts'
 import type { RawClosedPr, RawOpenPr, Runner } from './github.ts'
 import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
 import { createDispatchClient, fileDispatchToken, followDispatch } from './dispatch.ts'
@@ -53,7 +53,9 @@ import { createNotifier, noDeliver, systemDeliver, systemExec, toasts } from './
 import type { Deliver } from './notify.ts'
 import { createPoller, systemTimers } from './poller.ts'
 import type { Patch, Poller, Timers } from './poller.ts'
-import { listPrReports, readReport, ReportReadError } from './reports.ts'
+import { openReportFolder, readReport, ReportReadError } from './reports.ts'
+import { githubEntries, newestFirst, reportEntries, reportFiltersOf, reportPage } from './reportlist.ts'
+import type { EntryPr } from './reportlist.ts'
 import { createReportSweeper, openReportStore } from './reportstore.ts'
 import { readReleaseLog, readRunningRelease, releaseLogName } from './releaselog.ts'
 import type { IngestContext, ReportKind, ReportStore } from './reportstore.ts'
@@ -777,6 +779,11 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let settleMarks: ((repo: string, prs: readonly RawOpenPr[], readStartedMs: number) => void) | null = null
   // the runs whose settle is storing their report and then posting it: the cycle's retry leaves them to it, so their stored report exists before any post is recorded on it
   const settling = new Set<number>()
+  // the ingests under way, by run id: a run's end reaches the page before its report is stored, so a list of its PR's reports waits for that ingest and never answers without it
+  const ingesting = new Map<number, { repo: string, number: number, done: Promise<unknown> }>()
+  const ingested = async (repo: string, number?: number): Promise<void> => {
+    await Promise.allSettled([...ingesting.values()].filter((one) => one.repo === repo && (number === undefined || one.number === number)).map((one) => one.done))
+  }
   // every run of the repository whose checked report still waits for that post, posted now, unawaited: the runs recovery settled, and any whose post never started because the server stopped first. Older runs are tried too, so one a newer run has superseded meanwhile is recorded as not posted rather than left waiting
   const postWaitingChecked = (repo: string): void => {
     const posting = postChecked
@@ -1019,7 +1026,9 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     onSettled: async (run) => {
       settling.add(run.id)
       try {
-        const stored = await reports.ingestRun(run, reportContext(run.repo))
+        const ingest = reports.ingestRun(run, reportContext(run.repo))
+        ingesting.set(run.id, { repo: run.repo, number: run.number, done: ingest })
+        const stored = await ingest.finally(() => ingesting.delete(run.id))
         // the rows went out when the run settled, before its report was stored; a self-review among what is stored changes its row
         if (stored.some((report) => report.kind === 'self')) poller.queueingChanged()
         // a Fix or Update session's handoff, stored at the head it was written at; a failure is logged and settles the run all the same
@@ -1746,8 +1755,50 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   const reportsFolder = (): string => expandHome(effective().reportsDir, home)
 
+  const reportFolder = openReportFolder()
+
+  // what the cache knows of a PR a report is about, read once per PR for one answer: an open row, a PR of the closed search, or one the cache still holds after it left both
+  const entryPrs = (repo: string): (number: number) => EntryPr => {
+    const config = effective()
+    const view = cache.readView(repo)
+    const open = new Map(view.open.map((row) => [row.number, row.pr]))
+    const closed = new Map((view.closed?.result.prs ?? []).map((pr) => [pr.number, pr]))
+    const known = new Map<number, EntryPr>()
+    return (number) => {
+      const before = known.get(number)
+      if (before !== undefined) return before
+      const row = open.get(number)
+      const gone = row === undefined ? closed.get(number) : undefined
+      const held = row === undefined ? cache.readPr(repo, number) : null
+      const pr = row ?? gone ?? held?.pr
+      const found: EntryPr = pr === undefined
+        ? { title: null, state: 'unknown', closedAt: null, headOid: null, own: false }
+        : { title: pr.title, state: row !== undefined ? 'open' : gone !== undefined ? 'closed' : held?.state ?? 'unknown', closedAt: gone?.closedAt ?? null, headOid: row?.headRefOid ?? held?.headOid ?? null, own: isMine(pr, config) }
+      known.set(number, found)
+      return found
+    }
+  }
+
+  // a PR's reports (section 3 of DESIGN.md, HTTP API): what is stored, what is in the reports folder and not stored yet, and the viewer's own posts as the cache has them, newest first. A read of the folder, the table, and the cache: nothing is imported, and GitHub is never asked. The folder is listed first, so a file imported meanwhile is its row and never both
   const listReportsFor = async (res: ServerResponse, raw: string): Promise<void> => {
-    json(res, 200, await listPrReports(reportsFolder(), prNumber(raw)))
+    const number = prNumber(raw)
+    const { repo, viewer } = effective()
+    await ingested(repo, number)
+    const files = await reportFolder.list(reportsFolder(), number)
+    const pr = entryPrs(repo)
+    const held = cache.readPr(repo, number)
+    const posts = held === null ? [] : viewerPosts(held.pr, viewer).posts
+    json(res, 200, newestFirst([...reportEntries(reports.summaries(repo, number), files, pr), ...githubEntries(posts, number, pr)]))
+  }
+
+  // the Reports page's list (section 14 of DESIGN.md, The Reports page): every stored report of the repository in effect and every file not stored yet, narrowed by the query and one page at a time
+  const listReportsPage = async (res: ServerResponse, url: URL): Promise<void> => {
+    const filters = reportFiltersOf(url.searchParams)
+    if ('error' in filters) throw new HttpError(400, filters.error)
+    const { repo } = effective()
+    await ingested(repo)
+    const files = await reportFolder.list(reportsFolder())
+    json(res, 200, reportPage(repo, reportEntries(reports.summaries(repo), files, entryPrs(repo)), filters))
   }
 
   // a PR's latest stored report, for an agent that fixes its findings (section 3 of DESIGN.md, HTTP API): the PR's files in the reports folder are imported first, the same import a refresh cycle makes, so a report written a moment ago is found; when that import fails or is not whole (a folder that cannot be listed, a file of the PR that cannot be read or is too large), the answer is the table's, and importProblem says why. Nothing else is written, and GitHub is never asked
@@ -2261,6 +2312,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     reportLatestShort: (_req, res, url, match) => serveLatestReport(res, url, match[1] ?? ''),
     prLast: (_req, res, _url, match) => serveLast(res, match[1] ?? ''),
     closed: (_req, res, url) => serveClosed(res, url),
+    reports: (_req, res, url) => listReportsPage(res, url),
     report: (_req, res, _url, match) => serveReport(res, match[1] ?? ''),
     storedReport: (_req, res, _url, match) => serveStoredReport(res, match[1] ?? ''),
     runStop: (req, res, _url, match) => stopRun(req, res, match[1] ?? ''),
@@ -2354,6 +2406,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     sessionsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/sessions.html', signedIn),
     inboxPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/inbox.html', signedIn),
     ticketsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/tickets.html', signedIn),
+    reportsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/reports.html', signedIn),
     plansPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/plans.html', signedIn),
     prsPage: (_req, res, _url, _match, { signedIn }) => serveStatic(res, '/index.html', signedIn),
     home: (_req, res, _url, _match, { signedIn }) => serveStatic(res, effective().homePage === 'board' ? '/board.html' : '/index.html', signedIn),

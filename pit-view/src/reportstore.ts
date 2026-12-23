@@ -82,6 +82,9 @@ export type StoredReport = {
   ingestedAt: string
 }
 
+// a stored report without its text and its findings, for a list of many
+export type ReportSummary = Omit<StoredReport, 'body' | 'findings'>
+
 // what the cache knows of one PR when a report of it is stored: whether it is open, closed (with when), or unknown to the cache, whether it is the viewer's own, and its head branch
 export type PrFacts = { state: 'open' | 'closed' | 'unknown', closedAt: string | null, own: boolean, headRef: string | null }
 
@@ -110,6 +113,8 @@ export type ReportStore = {
   recordRowPost: (repo: string, number: number, hash: string, posted: Posted) => void
   // a repository's reports, or one PR's, oldest first
   list: (repo: string, number?: number) => StoredReport[]
+  // the same rows, oldest first, without their bodies and findings
+  summaries: (repo: string, number?: number) => ReportSummary[]
   // a repository's stored reviews and self-reviews by PR, the last written first
   reviews: (repo: string) => Map<number, StoredReview[]>
   // one stored report by its id, or null when there is none or it is another repository's
@@ -144,7 +149,7 @@ const text = (row: Row, key: string): string | null => typeof row[key] === 'stri
 const num = (row: Row, key: string): number | null => row[key] === null || row[key] === undefined ? null : Number(row[key])
 const json = <T>(row: Row, key: string): T | null => typeof row[key] === 'string' ? JSON.parse(row[key]) as T : null
 
-const toReport = (row: Row): StoredReport => ({
+const toSummary = (row: Row): ReportSummary => ({
   id: Number(row.id),
   repo: String(row.repo),
   prNumber: Number(row.pr_number),
@@ -169,7 +174,6 @@ const toReport = (row: Row): StoredReport => ({
   outcome: String(row.outcome) as ReportOutcome,
   models: json<RunModels>(row, 'models'),
   verdict: text(row, 'verdict'),
-  findings: json<unknown[]>(row, 'findings'),
   fixAttempts: num(row, 'fix_attempts'),
   ci: text(row, 'ci'),
   postedForm: text(row, 'posted_form'),
@@ -182,10 +186,11 @@ const toReport = (row: Row): StoredReport => ({
   bodyHash: String(row.body_hash),
   prClosedAt: text(row, 'pr_closed_at'),
   supersededAt: text(row, 'superseded_at'),
-  body: String(row.body),
   createdAt: String(row.created_at),
   ingestedAt: String(row.ingested_at),
 })
+
+const toReport = (row: Row): StoredReport => ({ ...toSummary(row), findings: json<unknown[]>(row, 'findings'), body: String(row.body) })
 
 // the columns a new row is written with, by name; every other column takes its default
 type NewReport = Omit<StoredReport, 'id' | 'supersededAt'>
@@ -196,6 +201,9 @@ const columnOf: Record<keyof NewReport, string> = {
   outcome: 'outcome', models: 'models', verdict: 'verdict', findings: 'findings', fixAttempts: 'fix_attempts', ci: 'ci', postedForm: 'posted_form', postedUrl: 'posted_url', postedAt: 'posted_at',
   notPostedReason: 'not_posted_reason', ingest: 'ingest', fileName: 'file_name', fileMtime: 'file_mtime', bodyHash: 'body_hash', prClosedAt: 'pr_closed_at', body: 'body', createdAt: 'created_at', ingestedAt: 'ingested_at',
 }
+
+// what a summary reads: every column but the two that hold a report's whole text and findings
+const summaryColumns = ['id', 'superseded_at', ...Object.values(columnOf).filter((column) => column !== 'body' && column !== 'findings')].join(', ')
 
 const valueOf = (value: unknown): SQLInputValue => {
   if (typeof value === 'boolean') return value ? 1 : 0
@@ -607,6 +615,10 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     ? all('SELECT * FROM reports WHERE repo = $repo ORDER BY id', { repo })
     : all('SELECT * FROM reports WHERE repo = $repo AND pr_number = $number ORDER BY id', { repo, number })).map(toReport)
 
+  const summaries = (repo: string, number?: number): ReportSummary[] => (number === undefined
+    ? all(`SELECT ${summaryColumns} FROM reports WHERE repo = $repo ORDER BY id`, { repo })
+    : all(`SELECT ${summaryColumns} FROM reports WHERE repo = $repo AND pr_number = $number ORDER BY id`, { repo, number })).map(toSummary)
+
   // only the columns detection and the guard read, never the bodies
   const reviews = (repo: string): Map<number, StoredReview[]> => {
     const found = new Map<number, StoredReview[]>()
@@ -657,6 +669,7 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     recordRunNotPosted,
     recordRowPost,
     list,
+    summaries,
     reviews,
     byId,
     bodyOf,

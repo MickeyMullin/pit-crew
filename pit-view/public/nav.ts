@@ -1,9 +1,9 @@
 // public/nav.ts
-// the nav row in the header (section 13 of DESIGN.md, The pages): Board, Work, Plans, Tickets, Sessions, Inbox, and PRs, in that order. A tab whose page has not been built has no address and is left out, never shown dead. The row appears only while work items are on, so an instance without them keeps the header it always had
+// the nav row in the header (section 13 of DESIGN.md, The pages): Board, Work, Plans, Tickets, Sessions, Inbox, Reports, and PRs, in that order. A tab whose page has not been built has no address and is left out, never shown dead. The row appears only while work items are on, so an instance without them keeps the header it always had
 import type { WorkList } from '../src/work.ts'
 import { h } from './dom.ts'
 
-export type TabKey = 'board' | 'work' | 'plans' | 'tickets' | 'sessions' | 'inbox' | 'prs'
+export type TabKey = 'board' | 'work' | 'plans' | 'tickets' | 'sessions' | 'inbox' | 'reports' | 'prs'
 // path null: the tab's page has not landed, so the tab is not drawn; otherwise the page's path after its leading /
 export type Tab = { key: TabKey, label: string, path: string | null }
 
@@ -14,6 +14,7 @@ export const navTabs: readonly Tab[] = [
   { key: 'tickets', label: 'Tickets', path: 'tickets' },
   { key: 'sessions', label: 'Sessions', path: 'sessions' },
   { key: 'inbox', label: 'Inbox', path: 'inbox' },
+  { key: 'reports', label: 'Reports', path: 'reports' },
   // the PR page's own address, which shows it whatever the home page at / is
   { key: 'prs', label: 'PRs', path: 'prs' },
 ]

@@ -21,7 +21,8 @@ export const isUnlinkedSession = (session: Pick<SessionListing, 'prNumbers' | 'w
 export const filterSessionRows = (sessions: readonly SessionListing[], filter: SessionsFilter): SessionListing[] =>
   filter.unlinked ? sessions.filter(isUnlinkedSession) : [...sessions]
 
-const githubPull = (repo: string, number: number): string | null => /^[\w.-]+\/[\w.-]+$/.test(repo) ? `https://github.com/${repo}/pull/${number}` : null
+// a PR's address on GitHub; null when the repository is not an owner and a name
+export const githubPull = (repo: string, number: number): string | null => /^[\w.-]+\/[\w.-]+$/.test(repo) ? `https://github.com/${repo}/pull/${number}` : null
 
 const prCell = (session: SessionListing, repo: string): HTMLElement => {
   if (session.prNumbers.length === 0) return h('td', { class: 'muted' }, 'none')

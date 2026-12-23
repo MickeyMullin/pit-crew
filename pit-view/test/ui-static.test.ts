@@ -160,7 +160,7 @@ const pngSignature = '89504e470d0a1a0a'
 
 test('every page links the favicon sizes, the Apple touch icon, and the manifest, and no page leaves an empty icon link', async () => {
   const pages = (await readdir(publicDir)).filter((file) => file.endsWith('.html'))
-  assert.deepEqual(pages.sort(), ['board.html', 'inbox.html', 'index.html', 'plans.html', 'release-notes.html', 'sessions.html', 'settings.html', 'tickets.html', 'work.html'])
+  assert.deepEqual(pages.sort(), ['board.html', 'inbox.html', 'index.html', 'plans.html', 'release-notes.html', 'reports.html', 'sessions.html', 'settings.html', 'tickets.html', 'work.html'])
   for (const name of pages) {
     const head = (await read(name)).split('</head>')[0]!
     assert.doesNotMatch(head, /rel="icon"[^>]*href="data:/, `${name} has no empty icon link that hides the favicon`)

@@ -6,14 +6,16 @@ import type { ClosedRow, IssueKind, LastReadings, MineRow, OpenRow, OtherRow, Re
 import type { RecordedRole, RunModels } from '../src/models.ts'
 import type { ConsolidationRecord, Disposition, RecordFinding } from '../src/tandem.ts'
 import type { SessionStart } from '../src/cache.ts'
-import type { ReportListing } from '../src/reports.ts'
+import type { ReportEntry } from '../src/reportlist.ts'
 import { actionConfirmModel, actionOffers, p3Model } from './actionsview.ts'
 import type { ActionConfirm, ActionConfirmModel, ActionKind, ActionOffer, P3Model, PersonChoice } from './actionsview.ts'
-import { commandLine, doneTone, runnerLabels, sentence, stepTitle } from './agent.ts'
+import { commandLine, doneTone, postedForms, roleOutcomeWords, runnerLabels, sentence, stepTitle, unpostedWords } from './agent.ts'
 import type { AgentCell, AgentResult, ClearMarkOffer, DoneTone, FixPromptAsk, PostForm, SecondaryAsk, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
 import type { ModelPick, StartChoices } from '../src/launcher.ts'
 import { formatCached, shortSha } from './format.ts'
+import { entryRow } from './reportentries.ts'
+import type { EntryRow } from './reportentries.ts'
 import { safeHref } from './safeurl.ts'
 
 export type Loadable<T> = { state: 'loading' } | { state: 'error', message: string } | { state: 'ready', items: T[] }
@@ -475,9 +477,6 @@ const capitalized = (word: string): string => `${word.slice(0, 1).toUpperCase()}
 
 // where a role's model came from, for a run whose start read a slot; a run recorded before the source was, and a start that reads no slot, has none
 const choiceWords: Readonly<Record<string, string>> = { slot: 'from its slot', override: 'a per-run override', fallback: 'the fallback in the agent settings', launcher: 'the tandem launcher\'s default', resumed: 'the session it resumed' }
-
-// how a review in tandem's role ended, in words, for each outcome the conductor records but done
-const roleOutcomeWords: Readonly<Record<string, string>> = { failed: 'failed', timedOut: 'timed out', stalled: 'stalled', invalidDraft: 'left a draft that failed its checks', unavailable: 'could not start' }
 
 // a role the conductor recorded carries its attempt; a role recorded before the conductor does not
 const conducted = (models: RunModels): boolean => models.roles.some((role) => role.attempt !== undefined)
@@ -1400,24 +1399,6 @@ const autoReasons: Readonly<Record<string, string>> = {
   dependabot: 'Dependabot',
 }
 
-const postedForms: Readonly<Record<PostForm, string>> = {
-  approve: 'Posted as an approval',
-  requestChanges: 'Posted as a change request',
-  comment: 'Posted as a comment',
-}
-
-const unpostedWords: Readonly<Record<string, string>> = {
-  noPost: 'Not posted: set to not post',
-  postBlocked: 'Not posted: a permission check refused the post',
-  ghFailed: 'Post failed',
-  ownPr: 'Not posted: your own PR',
-  awaitingAnswer: 'Not posted: waiting for your answer',
-  ciPending: 'Not posted: CI had not finished',
-  headMoved: 'Not posted: the head moved',
-  degraded: 'Not posted: degraded, a reviewer is missing',
-  reportRefused: 'Not posted: Pit View\'s check refused the report',
-}
-
 export const autoPostedText = (reason: string): string => unpostedWords[reason] ?? 'No'
 
 const autoPostedWords = (run: RunView): string => {
@@ -1445,34 +1426,6 @@ export const autoRunRows = (runs: readonly RunView[], stored: StoredButtonsModel
     startedAt: run.status === 'queued' || (run.status !== 'running' && run.pid === null) ? null : run.startedAt,
     finishedAt: run.finishedAt,
   }))
-
-// reports on disk: a review's carries its verdict and a Tandem tag; a Fix session's a Fix tag and
-// no verdict
-export type ReportRow = {
-  name: string
-  modifiedAt: string
-  sha: string | null
-  fix: boolean
-  verdict: { text: string, tone: Tone } | null
-  tandem: boolean
-  openName: string
-}
-
-export const reportRows = (reports: readonly ReportListing[]): ReportRow[] =>
-  reports.map((report) => {
-    const fix = report.kind === 'fix'
-    return {
-      name: report.name,
-      modifiedAt: report.modifiedAt,
-      sha: report.sha === null ? null : shortSha(report.sha),
-      fix,
-      verdict: fix ? null : report.verdict === 'changesRequested'
-        ? { text: 'Changes requested', tone: 'red' }
-        : report.verdict === 'clean' ? { text: 'Clean', tone: 'green' } : null,
-      tandem: !fix && report.tandem,
-      openName: `Open report ${report.name}`,
-    }
-  })
 
 // a failed read in words, for the runs and reports lists
 export const loadErrorText = (what: string, status: number, error: string | null): string => {
@@ -1509,7 +1462,7 @@ const lastFacts = (last: LastReadings, nowMs: number): [string, string][] => [
   ['Last read', formatCached(last.asOf, nowMs)],
 ]
 
-const closedModel = ({ row, last, nowMs }: ClosedInput, runs: Loadable<RunView>, reports: Loadable<ReportListing>): ClosedModel => {
+const closedModel = ({ row, last, nowMs }: ClosedInput, runs: Loadable<RunView>, reports: Loadable<ReportEntry>): ClosedModel => {
   const held = last.state === 'ready' ? last.value : null
   const noRuns = runs.state === 'ready' && runs.items.length === 0
   return {
@@ -1522,7 +1475,7 @@ const closedModel = ({ row, last, nowMs }: ClosedInput, runs: Loadable<RunView>,
     ],
     last: { state: last.state, message: last.state === 'error' ? last.message : null },
     lastNote: last.state === 'ready' && last.value === null ? 'The cache no longer holds this PR\'s last review, CI, and merge readings.' : null,
-    empty: noRuns && reports.state === 'ready' && reports.items.length === 0 ? 'This PR has no reports on disk and no run history.' : null,
+    empty: noRuns && reports.state === 'ready' && reports.items.length === 0 ? 'This PR has no reports and no run history.' : null,
     noRuns: noRuns ? 'No run history for this PR.' : null,
   }
 }
@@ -1536,7 +1489,7 @@ export type NextAction =
   | { kind: 'copyResume', text: string, command: string, name: string }
   | { kind: 'reread', text: string }
   | { kind: 'post', text: string }
-  // opens the report panel: on a stored report when storedId is set (name then only titles it), else on the latest run's report in the reports folder, as the Reports on disk list's Open does
+  // opens the report panel: on a stored report when storedId is set (name then only titles it), else on the latest run's report in the reports folder, as the Reports list's Open does
   | { kind: 'report', text: string, name: string, openName: string, storedId: number | null }
 
 // rule names the table row that chose the actions (M1 to M16 for Mine; O0a to O0d, a live run's controls and a blocked post, then O1 to O5 for Others'), or null when no row's state holds; actions is empty for a row that offers nothing, and the section is then hidden
@@ -1668,7 +1621,7 @@ export type DrawerInput = {
   // false once the PR has left the open tables; the last row stays shown
   open: boolean
   runs: Loadable<RunView>
-  reports: Loadable<ReportListing>
+  reports: Loadable<ReportEntry>
   confirm: Confirm | null
   // the people the config lists, for a review request's choice; read when that is asked
   people?: readonly PersonChoice[]
@@ -1720,7 +1673,7 @@ export type DrawerModel = {
   runs: { state: Loadable<RunView>['state'], message: string | null, rows: RunRow[] }
   // the PR's auto-review runs, once the runs are read; empty with none
   autoRuns: AutoRunRow[]
-  reports: { state: Loadable<ReportListing>['state'], message: string | null, rows: ReportRow[] }
+  reports: { state: Loadable<ReportEntry>['state'], message: string | null, rows: EntryRow[] }
 }
 
 export const drawerModel = (input: DrawerInput): DrawerModel => {
@@ -1773,7 +1726,7 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
     reports: {
       state: reports.state,
       message: reports.state === 'error' ? reports.message : null,
-      rows: reports.state === 'ready' ? reportRows(reports.items) : [],
+      rows: reports.state === 'ready' ? reports.items.map(entryRow) : [],
     },
   }
 }
@@ -1976,6 +1929,10 @@ export const refetchKeys = (cell: AgentCell | null): { runs: string, reports: st
     reports: [cell.runId, cell.status === 'running'].join('|'),
   }
 }
+
+// when to ask for the reports list alone again: the head moved, which changes whether each report is at it; the latest run's report was posted; the row was read from GitHub again, which imports the reports folder and may bring a post; or another self-review is the latest
+export const reportListKey = (row: Pick<OpenRow, 'headSha' | 'agent'> & { freshness?: { fetchedAt: string }, selfReview?: { id: number | null } }): string =>
+  [row.headSha, row.freshness?.fetchedAt ?? null, row.agent?.posted ?? null, row.selfReview?.id ?? null].join('|')
 
 // a run's start or end is announced once by the page's live region; this is the drawer's own
 // line for a stop that finished while the owner asked to open the session
