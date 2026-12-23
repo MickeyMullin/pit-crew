@@ -3654,7 +3654,7 @@ button.agent:hover {
   }
 }
 
-/* release notes page: one card per release, newest first, the running one marked */
+/* release notes page: one card per release under its day's heading, newest first, the running one marked */
 
 .release-notes {
   max-width: 880px;
@@ -3669,6 +3669,32 @@ button.agent:hover {
 }
 
 .releases[hidden] {
+  display: none;
+}
+
+.release-controls {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.release-day-heading {
+  margin: 0;
+  font-size: 15px;
+}
+
+.release-day-toggle {
+  flex-wrap: wrap;
+}
+
+.release-day-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.release-day-body[hidden] {
   display: none;
 }
 
@@ -6020,6 +6046,10 @@ tr:focus-within .work-add,
 
 .research-head .work-heading {
   margin: 0;
+}
+
+.research-will {
+  font-size: 12px;
 }
 
 .inbox-rename {

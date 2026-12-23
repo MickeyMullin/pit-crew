@@ -50,15 +50,26 @@ export const runText = (run: ResearchRun, nowMs: number): string => {
   return `Run ${run.id} (${who}) ended ${when} ago: ${plural(run.verdicts ?? 0, 'verdict', 'verdicts')} posted as batch ${run.batch}${left}.`
 }
 
-// the Inbox's Research panel: the schedule, the latest run, why a start would be refused, and Run research now
+// what a press of Run research now does, said from what the run does (src/research.ts and prompts/research/research-items.md, whose 45 minutes a test keeps in step)
+export const willText = (will: ResearchView['will']): string => {
+  if (will.openLines === 0) return 'No register line is open, so Run research now records a finished run and starts no session.'
+  const session = `${will.runner === 'claude' ? 'Claude Code' : 'Codex'} session (${will.model === null ? 'its default model' : `model ${will.model}`})`
+  const open = plural(will.openLines, 'open register line', 'open register lines')
+  const takes = will.openLines > will.linesPerRun ? `up to ${will.linesPerRun} of the ${open}` : will.openLines === 1 ? `the ${open}` : `all ${open}`
+  const order = will.openLines === 1 ? '.' : `${will.openLines > will.linesPerRun ? ':' : ','} first those never researched (today's ranked ones in rank order, then the highest numbers), then those researched longest ago.`
+  return `Run research now starts one ${session} in your clone at once. It takes ${takes}${order} It is told to only read the repository and GitHub (a git fetch is its one write to the clone), and no database, environment, or cloud account. When it ends, Pit View writes a verdict and its evidence onto each line it reached, replacing any that line had, and links register lines to work items by ticket key. It starts no new line after 45 minutes, Pit View stops it at ${will.stopAfterMinutes}, and lines it does not reach wait for the next run.`
+}
+
+// the Inbox's Research panel: the schedule, the latest run, why a start would be refused, Run research now, and what pressing it does
 export const researchPanel = (view: ResearchView | null, state: ResearchPanelState, nowMs: number): HTMLElement => {
   const latest = view?.runs[0] ?? null
   const blocked = view?.blocked ?? null
   return h('section', { class: 'research-panel card', 'aria-label': 'Research', 'data-research': '' },
     h('div', { class: 'research-head' },
       h('h2', { class: 'work-heading' }, 'Research'),
-      h('button', { type: 'button', class: 'button button-small', 'data-research-start': '', disabled: view === null || state.busy || blocked !== null, title: blocked }, state.busy ? 'Starting…' : 'Run research now')),
+      h('button', { type: 'button', class: 'button button-small', 'data-research-start': '', 'aria-describedby': view === null ? null : 'research-will', disabled: view === null || state.busy || blocked !== null, title: blocked }, state.busy ? 'Starting…' : 'Run research now')),
     view === null ? h('p', { class: 'muted' }, 'The research run could not be read.') : [
+      h('p', { id: 'research-will', class: 'muted research-will', 'data-research-will': '' }, willText(view.will)),
       h('p', { class: 'muted', 'data-research-schedule': '' }, scheduleText(view, nowMs)),
       latest === null ? h('p', { class: 'muted' }, 'No research run yet.') : h('p', { 'data-research-run': String(latest.id) }, runText(latest, nowMs)),
       blocked === null || view.running !== null ? null : h('p', { class: 'muted', 'data-research-blocked': '' }, `A run cannot start now: ${blocked}.`),

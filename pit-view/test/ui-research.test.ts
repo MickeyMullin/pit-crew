@@ -1,11 +1,12 @@
 // test/ui-research.test.ts
 // research on register lines on the fake document (section 16 of DESIGN.md, Research on register lines): an Inbox line shows its verdict as a chip and its evidence as text, a line with none shows nothing, and the Research panel says the schedule, the latest run, and why a start is refused, and its button sends one POST with the page's token. Every line and run is invented, and this is the fake document, not a browser
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import type { ResearchRun, ResearchView } from '../src/research.ts'
 import type { InboxAnswer, InboxLine } from '../src/triage.ts'
 import { emptyInboxState, inboxPage } from '../public/inboxview.ts'
-import { researchPanel, runText, startResearch, verdictTone } from '../public/verdictview.ts'
+import { researchPanel, runText, startResearch, verdictTone, willText } from '../public/verdictview.ts'
 import { installFakeBrowser } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
 
@@ -38,6 +39,7 @@ const viewOf = (over: Partial<ResearchView> = {}): ResearchView => ({
   blocked: null,
   running: null,
   runs: [runOf()],
+  will: { runner: 'claude', model: 'sonnet', openLines: 57, linesPerRun: 40, stopAfterMinutes: 60 },
   ...over,
 })
 
@@ -109,4 +111,30 @@ test('Run research now sends one POST to /api/research/runs with the page\'s tok
   } finally {
     browser.restore()
   }
+})
+
+test('the panel says beside Run research now what the click will do, and the button names that text as its description', () => {
+  const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
+  try {
+    const root = browser.document.createElement('div')
+    root.replaceChildren(researchPanel(viewOf(), { busy: false, error: null }, now) as unknown as FakeElement)
+    const help = root.querySelector('[data-research-will]')!
+    assert.equal(help.textContent, willText(viewOf().will))
+    assert.equal(root.querySelector('[data-research-start]')!.getAttribute('aria-describedby'), help.getAttribute('id'))
+    assert.equal(willText(viewOf().will), 'Run research now starts one Claude Code session (model sonnet) in your clone at once. It takes up to 40 of the 57 open register lines: first those never researched (today\'s ranked ones in rank order, then the highest numbers), then those researched longest ago. It is told to only read the repository and GitHub (a git fetch is its one write to the clone), and no database, environment, or cloud account. When it ends, Pit View writes a verdict and its evidence onto each line it reached, replacing any that line had, and links register lines to work items by ticket key. It starts no new line after 45 minutes, Pit View stops it at 60, and lines it does not reach wait for the next run.')
+    const codex = willText({ ...viewOf().will, runner: 'codex', model: null, openLines: 1 })
+    assert.match(codex, /^Run research now starts one Codex session \(its default model\) in your clone at once\. It takes the 1 open register line\./)
+    assert.match(willText({ ...viewOf().will, openLines: 3 }), /It takes all 3 open register lines, /)
+    assert.equal(willText({ ...viewOf().will, openLines: 0 }), 'No register line is open, so Run research now records a finished run and starts no session.')
+    // with the read failed there is nothing to say about the click
+    root.replaceChildren(researchPanel(null, { busy: false, error: null }, now) as unknown as FakeElement)
+    assert.equal(root.querySelector('[data-research-will]'), null)
+  } finally {
+    browser.restore()
+  }
+})
+
+test('the 45 minutes the helper text gives is the research command\'s own limit', () => {
+  const prompt = readFileSync(new URL('../../prompts/research/research-items.md', import.meta.url), 'utf8')
+  assert.match(prompt, /once 45 minutes have passed, start no more lines/)
 })

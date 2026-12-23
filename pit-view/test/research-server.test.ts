@@ -125,6 +125,7 @@ test('a research run over invented lines reads them from the API and posts one b
     assert.deepEqual(detail.registerLines?.map((line) => [line.number, line.verdict, line.evidence]), [[1, ...verdicts[1]!]])
 
     const view = body<ResearchView>(await ask(server.port, 'GET', '/api/research'))
+    assert.deepEqual(view.will, { runner: 'claude', model: 'sonnet', openLines: 3, linesPerRun: 40, stopAfterMinutes: 60 })
     assert.deepEqual([view.running, view.runs.map((each) => [each.id, each.status, each.batch])], [null, [[run.id, 'done', ended.batch]]])
   } finally {
     await cleanup()
@@ -239,6 +240,7 @@ test('the schedule starts one run a day inside its hours, on the runner it names
   try {
     assert.equal((await ask(server.port, 'POST', '/api/intake/batches', page(server), JSON.stringify(meeting))).status, 201)
     const view = body<ResearchView>(await ask(server.port, 'GET', '/api/research'))
+    assert.deepEqual([view.will.runner, view.will.model], ['codex', null])
     assert.deepEqual([view.settings, view.next], [{ enabled: true, hours, runner: 'codex' }, new Date(Date.parse(scenario.now)).toISOString()])
     await server.research!.tick()
     assert.equal(launch.children.length, 1)

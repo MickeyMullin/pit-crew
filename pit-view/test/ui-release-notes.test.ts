@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import type { ReleaseNotes } from '../public/releasenotesview.ts'
 import { countText, dayText, isRunning, stateText, taskHref } from '../public/releasenotesview.ts'
 import { installFakeBrowser } from './fake-dom.ts'
-import type { FakeElement } from './fake-dom.ts'
+import type { FakeBrowser, FakeElement } from './fake-dom.ts'
 
 const answer = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
@@ -30,7 +30,7 @@ const notes = (over: Partial<ReleaseNotes> = {}): ReleaseNotes => ({
 let imports = 0
 
 // loads the page's markup into the fake document and runs its module once, against a fetch that answers the notes given
-const openPage = async (body: unknown, status = 200, hash = ''): Promise<{ byId: (id: string) => FakeElement, asked: string[], restore: () => void }> => {
+const openPage = async (body: unknown, status = 200, hash = ''): Promise<{ byId: (id: string) => FakeElement, document: FakeBrowser['document'], window: FakeBrowser['window'], asked: string[], restore: () => void }> => {
   const asked: string[] = []
   const fake = installFakeBrowser((async (input: string) => {
     const url = String(input)
@@ -45,7 +45,7 @@ const openPage = async (body: unknown, status = 200, hash = ''): Promise<{ byId:
   await import(target.href)
   await settle()
   await settle()
-  return { byId: (id) => fake.document.getElementById(id) as FakeElement, asked, restore: fake.restore }
+  return { byId: (id) => fake.document.getElementById(id) as FakeElement, asked, document: fake.document, window: fake.window, restore: fake.restore }
 }
 
 const texts = (root: FakeElement, selector: string): string[] => root.querySelectorAll(selector).map((element) => element.textContent)
@@ -156,5 +156,130 @@ test('opened at a release\'s card, as the header\'s version label opens it, the 
     } finally {
       page.restore()
     }
+  }
+})
+
+// the dates' open state, newest first: whether each date's body shows, with its button's aria-expanded saying the same
+const openDates = (page: Awaited<ReturnType<typeof openPage>>): string[] =>
+  page.byId('releases').querySelectorAll('.release-day').filter((day) => {
+    const toggle = day.querySelector('.release-day-toggle')!
+    const body = day.querySelector('.release-day-body')!
+    assert.equal(toggle.getAttribute('aria-expanded'), String(!body.hidden))
+    assert.equal(toggle.getAttribute('aria-controls'), body.getAttribute('id'))
+    return !body.hidden
+  }).map((day) => day.getAttribute('data-day')!)
+
+const press = (page: Awaited<ReturnType<typeof openPage>>, selector: string): void => {
+  page.byId('releases').querySelector(selector)!.dispatch('click')
+}
+
+const threeDates = (): ReleaseNotes => notes({
+  entries: [
+    ...notes().entries,
+    { key: 0, version: 'v 2026 Dec 12', date: '2026-12-12', branch: 'night-crew/z', tasks: [{ id: 2, title: 'Invented task 2', date: '2026-12-12' }] },
+  ],
+})
+
+test('releases are grouped by date, each date a heading with its release and task counts, and only the newest date is open', async () => {
+  const page = await openPage(threeDates())
+  try {
+    const list = page.byId('releases')
+    assert.deepEqual(list.querySelectorAll('.release-day').map((day) => day.getAttribute('data-day')), ['2026-12-16', '2026-12-15', '2026-12-12'])
+    assert.deepEqual(texts(list, '.release-day-date'), ['2026 Dec 16', '2026 Dec 15', '2026 Dec 12'])
+    assert.deepEqual(texts(list, '.release-day-count'), ['1 release · 1 task', '2 releases · 2 tasks', '1 release · 1 task'])
+    assert.deepEqual(list.querySelectorAll('.release-day').map((day) => day.querySelectorAll('.release-card').map((card) => card.id)), [['release-3'], ['release-2', 'release-1'], ['release-0']])
+    // a date is an h2, and its releases are h3s under it
+    assert.equal(list.querySelectorAll('h2.release-day-heading').length, 3)
+    assert.equal(list.querySelectorAll('h3.release-title').length, 4)
+    assert.deepEqual(openDates(page), ['2026-12-16'])
+  } finally {
+    page.restore()
+  }
+})
+
+test('a date opens and closes by its heading, and Expand all and Collapse all do every date', async () => {
+  const page = await openPage(threeDates())
+  try {
+    press(page, '[data-day="2026-12-15"] .release-day-toggle')
+    assert.deepEqual(openDates(page), ['2026-12-16', '2026-12-15'])
+    press(page, '[data-day="2026-12-16"] .release-day-toggle')
+    assert.deepEqual(openDates(page), ['2026-12-15'])
+    // a click on the words inside the button is the button's
+    press(page, '[data-day="2026-12-15"] .release-day-date')
+    assert.deepEqual(openDates(page), [])
+    assert.deepEqual(texts(page.byId('releases'), '.release-controls button'), ['Expand all', 'Collapse all'])
+    press(page, '[data-expand-all]')
+    assert.deepEqual(openDates(page), ['2026-12-16', '2026-12-15', '2026-12-12'])
+    press(page, '[data-collapse-all]')
+    assert.deepEqual(openDates(page), [])
+  } finally {
+    page.restore()
+  }
+})
+
+test('an address naming a release opens that release\'s date before it scrolls, at load and when the hash changes, and again when the version label is pressed for the hash the address already has', async () => {
+  const page = await openPage(threeDates(), 200, '#release-1')
+  try {
+    assert.deepEqual(openDates(page), ['2026-12-16', '2026-12-15'])
+    assert.equal(page.byId('release-1').scrolled.length, 1)
+    // the date is open by the time the card is scrolled to
+    const card = page.byId('release-0')
+    let openAtScroll: boolean | null = null
+    card.scrollIntoView = () => {
+      openAtScroll = !card.closest('.release-day-body')!.hidden
+    }
+    page.window.location.hash = '#release-0'
+    page.window.fire('hashchange')
+    assert.equal(openAtScroll, true)
+    assert.deepEqual(openDates(page), ['2026-12-16', '2026-12-15', '2026-12-12'])
+    // a hash naming no release changes nothing
+    press(page, '[data-collapse-all]')
+    page.window.location.hash = '#main'
+    page.window.fire('hashchange')
+    assert.deepEqual(openDates(page), [])
+    // the label's link to the hash already there fires no hashchange
+    page.window.location.hash = '#release-1'
+    const label = page.document.createElement('a')
+    label.setAttribute('href', '/release-notes.html#release-1')
+    page.document.body.appendChild(label)
+    label.dispatch('click')
+    assert.deepEqual(openDates(page), ['2026-12-15'])
+    assert.equal(page.byId('release-1').scrolled.length, 2)
+  } finally {
+    page.restore()
+  }
+})
+
+test('a task number in a title or a summary opens its task when the log lists that task, and any other number stays text', async () => {
+  const title = 'Follows #7, not #500, and not example/orbit#8'
+  const summary = 'Landed #9. Closes (#7).'
+  const body = notes({ entries: [notes().entries[0]!, { ...notes().entries[1]!, tasks: [{ id: 8, title, date: '2026-12-15', summary }, { id: 7, title: 'Invented task 7', date: '2026-12-14' }] }] })
+  const page = await openPage(body)
+  try {
+    const list = page.byId('releases')
+    assert.ok(texts(list, '.release-task-title').includes(title))
+    assert.ok(texts(list, '.release-task-summary').includes(summary))
+    const links = list.querySelectorAll('a.release-ref')
+    assert.deepEqual(links.map((link) => [link.textContent, link.getAttribute('href')]), [['#7', 'https://board.example.test/tasks/7'], ['#9', 'https://board.example.test/tasks/9'], ['#7', 'https://board.example.test/tasks/7']])
+    assert.ok(links.every((link) => link.getAttribute('target') === '_blank' && link.getAttribute('rel') === 'noopener'))
+  } finally {
+    page.restore()
+  }
+  const unlinked = await openPage({ ...body, dispatchUrl: null })
+  try {
+    assert.equal(unlinked.byId('releases').querySelectorAll('a').length, 0)
+  } finally {
+    unlinked.restore()
+  }
+})
+
+test('nothing the page draws repeats the top bar\'s name as a heading', async () => {
+  const page = await openPage(notes())
+  try {
+    const list = page.byId('releases')
+    assert.equal(list.querySelectorAll('h1').length, 0)
+    assert.ok([...texts(list, 'h2'), ...texts(list, 'h3')].every((heading) => !/release notes/i.test(heading)))
+  } finally {
+    page.restore()
   }
 })
