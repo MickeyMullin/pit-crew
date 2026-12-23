@@ -7,7 +7,7 @@ import type { StoredTicket } from '../src/intake.ts'
 import { writeJiraRead } from '../src/jira.ts'
 import { csvState, importTickets, parseExport, setCsvViewer } from '../src/ticketimport.ts'
 import type { ImportResult } from '../src/ticketimport.ts'
-import { ticketTime } from '../src/tickettime.ts'
+import { jiraSource, rowStands, ticketTime } from '../src/tickettime.ts'
 import { ticketRows, viewerNames } from '../src/tickets.ts'
 import { openWorkStore } from '../src/workstore.ts'
 import { tempDir } from './helpers.ts'
@@ -236,3 +236,14 @@ test('the viewer\'s tickets are known by the name chosen from the export, with n
   setCsvViewer(db, null)
   assert.deepEqual([csvState(db).viewer, mine()], [null, []])
 }))
+
+test('a row the Jira reader wrote is as new as the later of its read and its Updated', () => {
+  const row = { source: jiraSource, updated: '2026-12-22T15:00:00.000Z', fetched_at: '2026-12-22T12:00:00.000Z' }
+  assert.equal(rowStands(row, '2026-12-22T13:00:00Z', 'UTC'), true)
+  assert.equal(rowStands(row, '2026-12-22T16:00:00Z', 'UTC'), false)
+})
+
+test('a time with an offset no zone has is no time', () => {
+  for (const offset of ['-99:99', '+15:00', '+02:75']) assert.equal(ticketTime(`2026-12-22T12:00:00${offset}`, 'UTC'), null, offset)
+  assert.equal(ticketTime('2026-12-22T12:00:00+14:00', 'UTC'), '2026-12-21T22:00:00.000Z')
+})

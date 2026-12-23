@@ -29,6 +29,8 @@ export const ticketTime = (text: string, timeZone: string): string | null => {
     hours = hours % 12 + (half === 'pm' ? 12 : 0)
   }
   if (date === null || hours > 23 || number(5) > 59 || number(6) > 59) return null
+  // no zone is further than 14 hours from UTC
+  if (iso?.[9] !== undefined && (number(10) * 60 + number(11) > 14 * 60 || number(11) > 59)) return null
   const past = number(6) * 1000 + (iso === null ? 0 : Number((iso[7] ?? '').padEnd(3, '0')))
   const minutes = hours * 60 + number(5)
   if (iso?.[8] === undefined && iso?.[9] === undefined) return new Date(instantAt(date, minutes, timeZone) + past).toISOString()
@@ -44,9 +46,11 @@ const millis = (value: unknown, timeZone: string): number | null => {
   return time === null ? null : Date.parse(time)
 }
 
-// whether a stored row stands against an export's or a batch's reading, whose Updated is given. A row the Jira reader wrote is as new as the read, since it says what Jira held then; any other is as new as its own Updated. A later one stands, and so does any dated one against a reading with no time, or one that cannot be read, since nothing then shows the reading to be newer
+// whether a stored row stands against an export's or a batch's reading, whose Updated is given. A row the Jira reader wrote is as new as the later of the read, since it says what Jira held then, and its Updated, which a skewed clock may put after it; any other is as new as its own Updated. A later one stands, and so does any dated one against a reading with no time, or one that cannot be read, since nothing then shows the reading to be newer
 export const rowStands = (row: Row, updated: string | null, timeZone: string): boolean => {
-  const stored = millis(row.source === jiraSource ? row.fetched_at : row.updated, timeZone)
+  const read = row.source === jiraSource ? millis(row.fetched_at, timeZone) : null
+  const updatedAt = millis(row.updated, timeZone)
+  const stored = read === null ? updatedAt : Math.max(read, updatedAt ?? read)
   const given = millis(updated, timeZone)
   return stored !== null && (given === null || stored > given)
 }
