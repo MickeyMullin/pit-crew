@@ -1,5 +1,5 @@
 // public/releasenotes.ts
-// the release notes page (release-notes.html): reads GET /api/release-notes once at load and shows every release, newest first and grouped by day, through public/releasenotesview.ts, opens and closes the days, and opens the day of the card the address names before scrolling to it; the left panel is every page's (public/sidebar.ts)
+// the release notes page (release-notes.html): reads GET /api/release-notes once at load and shows every release, grouped by day with the newest day first, through public/releasenotesview.ts, opens and closes the days, and opens the day of the card the address names before scrolling to it; the left panel is every page's (public/sidebar.ts)
 import { byId, setText } from './dom.ts'
 import { releaseDays, setDayOpen, stateText } from './releasenotesview.ts'
 import type { ReleaseNotes } from './releasenotesview.ts'

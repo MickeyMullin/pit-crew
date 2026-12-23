@@ -250,26 +250,53 @@ test('an address naming a release opens that release\'s date before it scrolls, 
   }
 })
 
-test('a task number in a title or a summary opens its task when the log lists that task, and any other number stays text', async () => {
-  const title = 'Follows #7, not #500, and not example/orbit#8'
-  const summary = 'Landed #9. Closes (#7).'
-  const body = notes({ entries: [notes().entries[0]!, { ...notes().entries[1]!, tasks: [{ id: 8, title, date: '2026-12-15', summary }, { id: 7, title: 'Invented task 7', date: '2026-12-14' }] }] })
+test('every bare task number in a title or a summary opens its task, listed by the log or not, while a repository\'s number and anything that is not a whole number stay text', async () => {
+  // each text with the numbers in it that are links
+  const cases: [string, number[]][] = [
+    ['Follows #7, #1200, and (#1209).', [7, 1200, 1209]],
+    ['#1210 starts it, and #3\'s fix ends it: #4.', [1210, 3, 4]],
+    ['Covers #5/#6/#7 and #8-#9', [5, 6, 7, 8, 9]],
+    ['Not example/orbit#8, orbit#12, my-repo-#13, or orbit#14/#15', []],
+    ['Colors #1a2b3c, #000000, and #12ab, a heading at page/#16, the entity &#17;, C#18, ##19, #20th, #21.5, and #22-bit', []],
+  ]
+  const tasks = cases.map(([title], at) => ({ id: at + 1, title, date: '2026-12-15', summary: title }))
+  const body = notes({ entries: [{ ...notes().entries[1]!, tasks }] })
   const page = await openPage(body)
   try {
     const list = page.byId('releases')
-    assert.ok(texts(list, '.release-task-title').includes(title))
-    assert.ok(texts(list, '.release-task-summary').includes(summary))
-    const links = list.querySelectorAll('a.release-ref')
-    assert.deepEqual(links.map((link) => [link.textContent, link.getAttribute('href')]), [['#7', 'https://board.example.test/tasks/7'], ['#9', 'https://board.example.test/tasks/9'], ['#7', 'https://board.example.test/tasks/7']])
-    assert.ok(links.every((link) => link.getAttribute('target') === '_blank' && link.getAttribute('rel') === 'noopener'))
+    const titles = list.querySelectorAll('.release-task-title')
+    const summaries = list.querySelectorAll('.release-task-summary')
+    cases.forEach(([text, ids], at) => {
+      for (const element of [titles[at]!, summaries[at]!]) {
+        // linking changes no character of the text
+        assert.equal(element.textContent, text)
+        assert.deepEqual(element.querySelectorAll('a.release-ref').map((link) => [link.textContent, link.getAttribute('href')]), ids.map((id) => [`#${id}`, `https://board.example.test/tasks/${id}`]), text)
+      }
+    })
+    assert.ok(list.querySelectorAll('a.release-ref').every((link) => link.getAttribute('target') === '_blank' && link.getAttribute('rel') === 'noopener'))
   } finally {
     page.restore()
   }
   const unlinked = await openPage({ ...body, dispatchUrl: null })
   try {
     assert.equal(unlinked.byId('releases').querySelectorAll('a').length, 0)
+    assert.deepEqual(texts(unlinked.byId('releases'), '.release-task-title'), cases.map(([text]) => text))
   } finally {
     unlinked.restore()
+  }
+})
+
+test('the dates are in date order and only the newest is open, when an entry written with an earlier date sits above newer ones', async () => {
+  const entry = (key: number, date: string) => ({ key, version: `v ${key}`, date, branch: `night-crew/${key}`, tasks: [] })
+  const page = await openPage(notes({ entries: [entry(4, '2026-12-12'), entry(3, '2026-12-16'), entry(2, '2026-12-12'), entry(1, '2026-12-15')] }))
+  try {
+    const days = page.byId('releases').querySelectorAll('.release-day')
+    assert.deepEqual(days.map((day) => day.getAttribute('data-day')), ['2026-12-16', '2026-12-15', '2026-12-12'])
+    assert.deepEqual(openDates(page), ['2026-12-16'])
+    // within a date the releases keep the log's order
+    assert.deepEqual(days[2]!.querySelectorAll('.release-card').map((card) => card.id), ['release-4', 'release-2'])
+  } finally {
+    page.restore()
   }
 })
 

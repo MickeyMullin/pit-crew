@@ -34,32 +34,35 @@ export const countText = (count: number): string => count === 1 ? '1 task' : `${
 const taskLink = (url: string, id: number, className: string): HTMLElement =>
   h('a', { class: className, href: safeHref(url), ...newTab, title: `Open task ${id} on the Dispatch board` }, `#${id}`)
 
-// a title or a summary as text, with each #number of a task the log lists linked to it; any other number, such as a pull request's or one that follows a repository's name, stays text
-const withRefs = (text: string, dispatchUrl: string | null, listed: ReadonlySet<number>): (HTMLElement | string)[] => {
+// a title or a summary as text, with each bare #number linked to that task, whether or not the log lists it. A number right after a name is that repository's (owner/repo#12 or repo#12) and stays text, and so does anything that is not a whole number token, such as #12ab, #000000, or #1.5. A slash or a hyphen before the # joins it to what came before, so it links only straight after a bare number (#5/#6 or #8-#9)
+const withRefs = (text: string, dispatchUrl: string | null): (HTMLElement | string)[] => {
   const parts: (HTMLElement | string)[] = []
   let from = 0
-  for (const match of text.matchAll(/(?<![\w/#-])#(\d+)\b/g)) {
+  let bareEnd = -1
+  for (const match of text.matchAll(/(?<![\p{L}\p{N}_&#])#([1-9]\d*)(?![\p{L}\p{N}_]|[.-][\p{L}\p{N}_])/gu)) {
+    if ('/-'.includes(text[match.index - 1] ?? ' ') && bareEnd !== match.index - 1) continue
+    bareEnd = match.index + match[0].length
     const id = Number(match[1])
-    const href = listed.has(id) ? taskHref(dispatchUrl, id) : null
+    const href = taskHref(dispatchUrl, id)
     if (href === null) continue
     parts.push(text.slice(from, match.index), taskLink(href, id, 'release-ref'))
-    from = match.index + match[0].length
+    from = bareEnd
   }
   parts.push(text.slice(from))
   return parts.filter((part) => part !== '')
 }
 
-const taskItem = (task: ReleaseTask, dispatchUrl: string | null, listed: ReadonlySet<number>): HTMLElement => {
+const taskItem = (task: ReleaseTask, dispatchUrl: string | null): HTMLElement => {
   const href = taskHref(dispatchUrl, task.id)
   return h('li', { class: 'release-task' },
     h('div', { class: 'release-task-line' },
       href === null ? h('span', { class: 'release-task-id mono' }, `#${task.id}`) : taskLink(href, task.id, 'release-task-id mono'),
-      h('span', { class: 'release-task-title' }, withRefs(task.title, dispatchUrl, listed)),
+      h('span', { class: 'release-task-title' }, withRefs(task.title, dispatchUrl)),
       h('span', { class: 'release-task-date muted small' }, dayText(task.date))),
-    task.summary === undefined ? null : h('p', { class: 'release-task-summary muted' }, withRefs(task.summary, dispatchUrl, listed)))
+    task.summary === undefined ? null : h('p', { class: 'release-task-summary muted' }, withRefs(task.summary, dispatchUrl)))
 }
 
-export const releaseCard = (entry: ReleaseEntry, notes: Pick<ReleaseNotes, 'running' | 'dispatchUrl'>, listed: ReadonlySet<number>): HTMLElement => {
+export const releaseCard = (entry: ReleaseEntry, notes: Pick<ReleaseNotes, 'running' | 'dispatchUrl'>): HTMLElement => {
   const running = isRunning(entry, notes.running)
   const titleId = `release-${entry.key}-title`
   return h('section', { class: running ? 'release-card release-running' : 'release-card', id: releaseAnchor(entry.key), 'aria-labelledby': titleId },
@@ -69,11 +72,11 @@ export const releaseCard = (entry: ReleaseEntry, notes: Pick<ReleaseNotes, 'runn
       h('span', { class: 'release-count muted small' }, countText(entry.tasks.length))),
     entry.tasks.length === 0
       ? h('p', { class: 'release-empty muted' }, 'No tasks were listed for this release.')
-      : h('ul', { class: 'release-tasks' }, entry.tasks.map((task) => taskItem(task, notes.dispatchUrl, listed))))
+      : h('ul', { class: 'release-tasks' }, entry.tasks.map((task) => taskItem(task, notes.dispatchUrl))))
 }
 
 // one day's releases under a heading that opens and closes them
-const releaseDay = (date: string, entries: ReleaseEntry[], open: boolean, notes: Pick<ReleaseNotes, 'running' | 'dispatchUrl'>, listed: ReadonlySet<number>): HTMLElement => {
+const releaseDay = (date: string, entries: ReleaseEntry[], open: boolean, notes: Pick<ReleaseNotes, 'running' | 'dispatchUrl'>): HTMLElement => {
   const bodyId = `release-day-${date}`
   const releases = entries.length === 1 ? '1 release' : `${entries.length} releases`
   return h('section', { class: 'release-day', 'data-day': date },
@@ -82,7 +85,7 @@ const releaseDay = (date: string, entries: ReleaseEntry[], open: boolean, notes:
         svg([['path', { d: 'M6 9l6 6 6-6' }]], { stroke: '2.6' }),
         h('span', { class: 'release-day-date' }, dayText(date)),
         h('span', { class: 'release-day-count muted small' }, `${releases} · ${countText(entries.reduce((sum, entry) => sum + entry.tasks.length, 0))}`))),
-    h('div', { class: 'release-day-body', id: bodyId, hidden: !open }, entries.map((entry) => releaseCard(entry, notes, listed))))
+    h('div', { class: 'release-day-body', id: bodyId, hidden: !open }, entries.map((entry) => releaseCard(entry, notes))))
 }
 
 export const setDayOpen = (day: Element, open: boolean): void => {
@@ -97,16 +100,15 @@ export const stateText = (notes: ReleaseNotes): string | null => {
   return notes.problem === null ? 'No releases are listed yet.' : `The release log could not be read: ${notes.problem}`
 }
 
-// the page's whole content: Expand all and Collapse all, then the days in the log's order, which is newest first, with only the first one open; nothing without a release
+// the page's whole content: Expand all and Collapse all, then the days, newest date first whatever order the log lists them in (an entry can be written with an earlier date than one under it), with only the newest open and each day's releases in the log's order; nothing without a release
 export const releaseDays = (notes: ReleaseNotes): HTMLElement[] => {
   if (notes.entries.length === 0) return []
   const days = new Map<string, ReleaseEntry[]>()
   for (const entry of notes.entries) days.set(entry.date, [...days.get(entry.date) ?? [], entry])
-  const listed = new Set(notes.entries.flatMap((entry) => entry.tasks.map((task) => task.id)))
   return [
     h('div', { class: 'release-controls' },
       h('button', { type: 'button', class: 'button button-small', 'data-expand-all': '' }, 'Expand all'),
       h('button', { type: 'button', class: 'button button-small', 'data-collapse-all': '' }, 'Collapse all')),
-    ...[...days].map(([date, entries], index) => releaseDay(date, entries, index === 0, notes, listed)),
+    ...[...days].sort(([a], [b]) => b.localeCompare(a)).map(([date, entries], index) => releaseDay(date, entries, index === 0, notes)),
   ]
 }
