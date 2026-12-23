@@ -2204,6 +2204,12 @@ button.agent:hover {
   color: var(--amber-fg);
 }
 
+/* a copy control at the end of a line of the drawer's content: set off from the words, and centered on them */
+.copy-inline {
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
 /* the textarea copyText selects when the clipboard is refused; never seen */
 .copy-buffer {
   position: fixed;

@@ -127,16 +127,16 @@ type Case = { name: string, number: number, kind: StartKind, stack?: Stack, go: 
 
 // the controls after Cancel and Start are listed in the order they had before the row moved
 const cases: Case[] = [
-  { name: 'a review of someone else\'s PR', number: 113, kind: 'default', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
-  { name: 'a review in tandem', number: 113, kind: 'tandem', go: 'Start', after: ['confirm-primary-runner', 'confirm-primary-model', 'confirm-secondary-runner', 'confirm-secondary-model', 'confirm-extra-on'] },
-  { name: 'a re-review', number: 106, kind: 'default', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
-  { name: 'a re-review in tandem', number: 106, kind: 'tandem', go: 'Start', after: ['confirm-primary-runner', 'confirm-primary-model', 'confirm-secondary-runner', 'confirm-secondary-model', 'confirm-extra-on'] },
-  { name: 'a self-review', number: 104, kind: 'default', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-comments', 'confirm-extra-on'] },
-  { name: 'a self-review in tandem', number: 104, kind: 'tandem', go: 'Start', after: ['confirm-primary-runner', 'confirm-primary-model', 'confirm-secondary-runner', 'confirm-secondary-model', 'confirm-extra-on'] },
-  { name: 'a stack review', number: 111, kind: 'stack', stack: { position: 2, size: 3 }, go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
-  { name: 'a relevancy check', number: 104, kind: 'relevancy', go: 'Start', after: ['confirm-runner:claude', 'confirm-runner:codex'] },
-  { name: 'a Fix session', number: 101, kind: 'fix', go: 'Start fix session', after: ['confirm-provider:', 'confirm-provider:claude', 'confirm-provider:codex', 'confirm-context-fresh'], busy: 'Starting fix session…' },
-  { name: 'a Fix CI start', number: 101, kind: 'fixCi', go: 'Start Fix CI', after: ['confirm-runner:claude', 'confirm-runner:codex'], busy: 'Starting Fix CI…', failing: true },
+  { name: 'a review of someone else\'s PR', number: 113, kind: 'default', go: 'Start', after: ['copy-command', 'confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
+  { name: 'a review in tandem', number: 113, kind: 'tandem', go: 'Start', after: ['copy-command', 'confirm-primary-runner', 'confirm-primary-model', 'confirm-secondary-runner', 'confirm-secondary-model', 'confirm-extra-on'] },
+  { name: 'a re-review', number: 106, kind: 'default', go: 'Start', after: ['copy-command', 'confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
+  { name: 'a re-review in tandem', number: 106, kind: 'tandem', go: 'Start', after: ['copy-command', 'confirm-primary-runner', 'confirm-primary-model', 'confirm-secondary-runner', 'confirm-secondary-model', 'confirm-extra-on'] },
+  { name: 'a self-review', number: 104, kind: 'default', go: 'Start', after: ['copy-command', 'confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-comments', 'confirm-extra-on'] },
+  { name: 'a self-review in tandem', number: 104, kind: 'tandem', go: 'Start', after: ['copy-command', 'confirm-primary-runner', 'confirm-primary-model', 'confirm-secondary-runner', 'confirm-secondary-model', 'confirm-extra-on'] },
+  { name: 'a stack review', number: 111, kind: 'stack', stack: { position: 2, size: 3 }, go: 'Start', after: ['copy-command', 'confirm-runner:claude', 'confirm-runner:codex', 'confirm-model', 'confirm-extra-on'] },
+  { name: 'a relevancy check', number: 104, kind: 'relevancy', go: 'Start', after: ['copy-command', 'confirm-runner:claude', 'confirm-runner:codex'] },
+  { name: 'a Fix session', number: 101, kind: 'fix', go: 'Start fix session', after: ['copy-command', 'confirm-provider:', 'confirm-provider:claude', 'confirm-provider:codex', 'confirm-context-fresh'], busy: 'Starting fix session…' },
+  { name: 'a Fix CI start', number: 101, kind: 'fixCi', go: 'Start Fix CI', after: ['copy-command', 'confirm-runner:claude', 'confirm-runner:codex'], busy: 'Starting Fix CI…', failing: true },
 ]
 
 // the PR with its Unit tests check failed on its head, as the CI failing chip reads it

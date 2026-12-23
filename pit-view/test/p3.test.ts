@@ -15,6 +15,8 @@ import { fixMismatch, newPrBranchOf, resolveP3Request } from '../src/launcher.ts
 import type { FixResult } from '../src/launcher.ts'
 import { maxP3s, maxP3Title, p3OfferOf, p3Prompt, p3Requests, p3Scan, p3sOf, reviewP3s } from '../src/p3.ts'
 import { scenario } from './fixtures/scenario.ts'
+import { installClipboard, recordTimers } from './fake-clipboard.ts'
+import type { Clipboard } from './fake-clipboard.ts'
 import { installFakeBrowser, press } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
 import { openPage1 } from './helpers.ts'
@@ -295,6 +297,9 @@ test('in the real drawer, Show P3 prompt opens the dialog with the prompt and se
     }
     return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
   }) as typeof fetch)
+  const clipboard: Clipboard = { written: [], refuse: false }
+  const recorded = recordTimers()
+  const restoreClipboard = installClipboard(clipboard, fake.document as unknown as { execCommand?: (command: string) => boolean })
   try {
     const root = fake.document.createElement('aside')
     fake.document.body.appendChild(root)
@@ -307,6 +312,14 @@ test('in the real drawer, Show P3 prompt opens the dialog with the prompt and se
     const byKey = (key: string): FakeElement | null => root.querySelector(`[data-focus-key="${key}"]`)
     assert.equal(root.querySelector('#drawer-p3')?.textContent, 'P3 findings')
     assert.deepEqual(root.querySelectorAll('.drawer-p3-findings li').map((item) => item.textContent), ['First invented P3', 'Second invented P3'])
+    // the findings copy as the numbered list they are shown as, here and in the confirmation below
+    const copyFindings = async (): Promise<string[]> => {
+      clipboard.written.length = 0
+      press(byKey('copy-p3-findings')!)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      return [...clipboard.written]
+    }
+    assert.deepEqual(await copyFindings(), ['1. First invented P3\n2. Second invented P3'])
     // Resolve P3s sits in this section, not among the other actions
     assert.equal(root.querySelectorAll('[data-focus-key="action:resolveP3"]').length, 1)
     press(byKey('p3-prompt')!)
@@ -322,11 +335,14 @@ test('in the real drawer, Show P3 prompt opens the dialog with the prompt and se
     press(byKey('action:resolveP3')!)
     assert.match(root.querySelector('#drawer-confirm-heading')?.textContent ?? '', /in a new PR from docs\/local-setup-p3 into main\?/)
     assert.equal(root.querySelector('#drawer-p3')?.closest('section')?.querySelectorAll('.drawer-p3-findings li').length, 2)
+    assert.deepEqual(await copyFindings(), ['1. First invented P3\n2. Second invented P3'])
     assert.equal(sent.length, 0)
     press(byKey('confirm-go')!)
     for (let i = 0; i < 4; i += 1) await new Promise<void>((resolve) => setImmediate(resolve))
     assert.deepEqual(sent.map((request) => [request.url, request.body?.action, request.body?.branch]), [['/api/prs/102/actions', 'resolveP3', 'docs/local-setup-p3']])
   } finally {
+    recorded.restore()
+    restoreClipboard()
     fake.restore()
   }
 })

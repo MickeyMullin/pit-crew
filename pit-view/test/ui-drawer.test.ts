@@ -1552,7 +1552,7 @@ test('the run details name standing instructions, special instructions, or both 
 
 test('the drawer draws each line with its own label, never words that say where the text came from', async () => {
   const source = await readFile(join(import.meta.dirname, '..', 'public', 'drawer.ts'), 'utf8')
-  assert.match(source, /extra\.map\(\(line\) => h\('p', \{ class: 'drawer-extra', 'data-extra-kind': line\.kind \}, h\('span', \{ class: 'drawer-label' \}, `\$\{line\.term\}: `\), line\.text\)\)/)
+  assert.match(source, /extra\.map\(\(line\) => h\('p', \{ class: 'drawer-extra', 'data-extra-kind': line\.kind \}, h\('span', \{ class: 'drawer-label' \}, `\$\{line\.term\}: `\), line\.text, copyTextButton\(/)
   const view = await readFile(join(import.meta.dirname, '..', 'public', 'drawerview.ts'), 'utf8')
   assert.doesNotMatch(view, /from Settings'|typed for this run/)
 })

@@ -1,6 +1,7 @@
 // public/routercards.ts
 // the fix router's cards in the Agent drawer's Next Action section (section 15 of DESIGN.md; routerview.ts says what each reads): one for each thing the router sees on the PR, with Start, a reply box for a session's question, and Dismiss. A card is kept while its record is there, so a patch never takes an answer being typed
 import type { RouterView } from '../src/router.ts'
+import { copyTextButton, listText } from './copyreport.ts'
 import { h, setText, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import { cardRequest, cardsOf, refusedText } from './routerview.ts'
@@ -79,8 +80,9 @@ export const createRouterCards = ({ token, router, say, changed }: Deps): Router
         build: () => h('div', { class: 'router-words' },
           card.seen === null ? null : h('p', {}, card.seen),
           h('p', { class: card.tone === 'warn' ? 'warn-text' : 'muted' }, card.stands),
-          card.question === null ? null : h('p', { class: 'drawer-question', 'data-router-question': '' }, card.question),
+          card.question === null ? null : h('p', { class: 'drawer-question', 'data-router-question': '' }, card.question, copyTextButton('question', card.question, `copy-router-question:${card.id}`, say)),
           card.findings.length === 0 ? null : h('ul', { class: 'auto-list' }, card.findings.map((finding) => h('li', {}, finding))),
+          card.findings.length === 0 ? null : copyTextButton('findings', listText(card.findings), `copy-router-findings:${card.id}`, say),
           card.newPr === null ? null : h('p', { class: 'muted' }, card.newPr),
           card.approval === null ? null : h('p', { class: 'warn-text' }, card.approval)),
       },

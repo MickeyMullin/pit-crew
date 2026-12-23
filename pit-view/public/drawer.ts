@@ -16,7 +16,7 @@ import type { ProviderPick } from './contextview.ts'
 import type { ContextAnswer, ContextState } from './contextview.ts'
 import type { AgentCell, FixPromptAsk, PostForm, RunView, StartKind } from './agent.ts'
 import { copyText, tickTimers, timerLine } from './agentcell.ts'
-import { copyPromptButton } from './copyreport.ts'
+import { copyPromptButton, copyTextButton, listText } from './copyreport.ts'
 import { drawerBackButton } from './drawerback.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
@@ -303,7 +303,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       paintConfirm()
     })
     return h('span', { 'data-confirm': 'standing' },
-      h('span', { class: 'confirm-detail' }, standing.note),
+      h('span', { class: 'confirm-detail' }, standing.note, copyTextButton('standing instructions', standing.text, 'copy-standing', options.say)),
       h('pre', { class: 'drawer-prompt mono', 'data-confirm': 'standing-text', tabindex: '0', 'aria-label': standing.label }, standing.text),
       h('label', { class: 'confirm-runner' }, omit, standing.omit.label),
       h('span', { id: 'drawer-standing-detail', class: 'muted confirm-detail' }, standing.omit.detail))
@@ -329,9 +329,15 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     return h('span', {}, label, input, h('span', { id: 'drawer-extra-detail', class: 'muted confirm-detail' }, box.detail))
   }
 
+  // the command a post's confirmation names, with its copy control
+  const commandFact = (command: string): HTMLElement => h('span', {}, command, copyTextButton('command', command, 'copy-command', options.say))
+
+  const extraNames: Readonly<Record<ExtraLine['kind'], string>> = { standing: 'standing instructions', special: 'special instructions', relevancy: 'prompt', p3: 'P3 findings' }
+
   // the instructions a run used, a line for each of its standing and its special instructions, kept as written with their line breaks
-  const extraDetail = (extra: ExtraLine[]): HTMLElement | null =>
-    extra.length === 0 ? null : h('div', { 'data-extra-instructions': '' }, extra.map((line) => h('p', { class: 'drawer-extra', 'data-extra-kind': line.kind }, h('span', { class: 'drawer-label' }, `${line.term}: `), line.text)))
+  // each line's text has its copy control; `at` is where the lines are, for its focus key, and `of` names the run in a list of runs, so no two controls there read the same
+  const extraDetail = (extra: ExtraLine[], at: string, of = ''): HTMLElement | null =>
+    extra.length === 0 ? null : h('div', { 'data-extra-instructions': '' }, extra.map((line) => h('p', { class: 'drawer-extra', 'data-extra-kind': line.kind }, h('span', { class: 'drawer-label' }, `${line.term}: `), line.text, copyTextButton(`${extraNames[line.kind]}${of}`, line.text, `copy-extra:${at}:${line.kind}`, options.say))))
 
   // the roles and models a run recorded, with a flag for a fallback or a degraded review
   const modelsDetail = (line: ModelsLine): HTMLElement =>
@@ -352,16 +358,16 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     line === null ? [] : [{ key: 'jumped', sig: line, build: () => jumpedDetail(line) as HTMLElement }]
 
   // a review in tandem's consolidation record: a line per reviewer, then each dropped or lowered finding with its reason; nothing for a run without one
-  const recordDetail = (view: RecordView | null): HTMLElement | null =>
+  const recordDetail = (view: RecordView | null, at: string, of = ''): HTMLElement | null =>
     view === null ? null : h('div', { class: 'drawer-extra', 'data-record': '' },
-      h('p', {}, h('span', { class: 'drawer-label' }, 'Consolidation: '), view.summary.join(' · ')),
+      h('p', {}, h('span', { class: 'drawer-label' }, 'Consolidation: '), view.summary.join(' · '), copyTextButton(`consolidation${of}`, [view.summary.join(' · '), ...view.details.length === 0 ? [] : [listText(view.details)]].join('\n'), `copy-record:${at}`, options.say)),
       view.details.length === 0 ? null : h('ul', { class: 'drawer-record-details' }, view.details.map((line) => h('li', {}, line))))
 
   const modelsParts = (line: ModelsLine): Part[] =>
     [{ key: 'models', sig: JSON.stringify(line), build: () => modelsDetail(line) }]
 
-  const extraParts = (extra: ExtraLine[]): Part[] =>
-    extra.length === 0 ? [] : [{ key: 'extra', sig: JSON.stringify(extra), build: () => extraDetail(extra) as HTMLElement }]
+  const extraParts = (extra: ExtraLine[], at: string): Part[] =>
+    extra.length === 0 ? [] : [{ key: 'extra', sig: JSON.stringify(extra), build: () => extraDetail(extra, at) as HTMLElement }]
 
   const startConfirmBlock = (ask: StartConfirmModel): HTMLElement => {
     const command = h('code', { class: 'confirm-command mono', 'data-confirm': 'command' }, ask.command)
@@ -421,7 +427,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       ['Secondary reviewer', reviewerPicker('secondary', 'Secondary reviewer', ask.reviewers.secondary)],
     ]
     const modelFact: Node = ask.secondary === null ? h('span', { 'data-confirm': 'model' }, ask.model) : h('span', {}, h('span', { 'data-confirm': 'model' }, ask.model), h('br'), h('span', { 'data-confirm': 'secondary' }, ask.secondary))
-    const list = facts([['Command', command], ...(ask.reviewers === null ? [['Runner', runner] as [string, Node]] : []), ['Model', modelFact], ...(ask.reviewers !== null ? reviewerRows : picker === null ? [] : [['Pick a model', picker] as [string, Node]]), ...(ask.freshBox === null || ask.session === null ? [] : [['Session', freshBlock(ask.session, ask.freshBox)] as [string, Node]]), ...(confirm?.type === 'start' && followsContext(confirm.kind) ? [['Session', contextBlock()] as [string, Node]] : []), ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.standing === null ? [] : [[ask.standing.label, standingBlock(ask.standing)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
+    const list = facts([['Command', h('span', {}, command, copyTextButton('command', () => command.textContent ?? '', 'copy-command', options.say))], ...(ask.reviewers === null ? [['Runner', runner] as [string, Node]] : []), ['Model', modelFact], ...(ask.reviewers !== null ? reviewerRows : picker === null ? [] : [['Pick a model', picker] as [string, Node]]), ...(ask.freshBox === null || ask.session === null ? [] : [['Session', freshBlock(ask.session, ask.freshBox)] as [string, Node]]), ...(confirm?.type === 'start' && followsContext(confirm.kind) ? [['Session', contextBlock()] as [string, Node]] : []), ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.standing === null ? [] : [[ask.standing.label, standingBlock(ask.standing)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
     if (ask.reviewers === null) list.querySelector('dt:nth-of-type(2)')?.setAttribute('id', 'drawer-runner-term')
     // a start that pushes is told apart from a review's by its caution treatment, a plain line
     // about the push, and a Start that names the session
@@ -445,6 +451,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       ask.secondaryNotice === null ? null : h('p', { class: 'confirm-sources warn-text', 'data-confirm': 'secondary-notice' }, ask.secondaryNotice),
       ask.sameModel === null ? null : h('p', { class: 'confirm-sources', 'data-confirm': 'same-model' }, ask.sameModel),
       ask.sources === null ? null : h('p', { class: 'confirm-sources' }, ask.sources),
+      ask.prompt === null ? null : h('p', { class: 'drawer-label' }, 'Fix prompt', copyPromptButton(ask.prompt, 'copy-confirm-prompt', options.say)),
       ask.prompt === null ? null : h('pre', { class: 'drawer-prompt mono', 'data-confirm': 'prompt' }, ask.prompt),
       caution ? h('p', { id: 'drawer-confirm-caution', class: 'confirm-caution-line' }, ask.caution) : null,
       ask.replaces === null ? null : h('p', { class: 'confirm-sources', 'data-confirm': 'replaces' }, ask.replaces),
@@ -504,7 +511,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       ...(ask.p3 === null ? [] : [
         ['New branch', h('code', { class: 'mono' }, ask.p3.branch)] as [string, Node],
         ['New PR targets', h('code', { class: 'mono' }, ask.p3.base)] as [string, Node],
-        ['P3 findings', h('ol', { class: 'drawer-p3-findings' }, ask.p3.findings.map((finding) => h('li', {}, finding)))] as [string, Node],
+        ['P3 findings', h('span', {}, h('ol', { class: 'drawer-p3-findings' }, ask.p3.findings.map((finding) => h('li', {}, finding))), copyTextButton('P3 findings', listText(ask.p3.findings, true), 'copy-p3-findings', options.say))] as [string, Node],
       ]),
       ...(ask.session === null ? [] : [['Runner', followsContext(ask.action) ? providerBlock() : ask.session.runner] as [string, Node | string], ['Model', h('span', { 'data-confirm': 'action-model' }, ask.session.model)] as [string, Node]]),
       ...(followsContext(ask.action) ? [['Session', contextBlock()] as [string, Node]] : []),
@@ -1107,8 +1114,15 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         const question = model.nextQuestion
         parts.push({
           key: 'next-question',
-          create: () => h('p', { class: 'drawer-question', 'data-next-question': '' }),
-          update: (node) => setText(node, question),
+          // the words change in place, so the control beside them copies what they say at the click
+          create: () => {
+            const words = h('span', { 'data-next-question': '' })
+            return h('p', { class: 'drawer-question' }, words, copyTextButton('question', () => words.textContent ?? '', 'copy-next-question', options.say))
+          },
+          update: (node) => {
+            const words = node.querySelector<HTMLElement>('[data-next-question]')
+            if (words !== null) setText(words, question)
+          },
         })
       }
       if (model.next.length > 0) parts.push({
@@ -1189,7 +1203,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         const start = resolve === null ? null : h('button', { type: 'button', class: 'button', disabled: resolve.reason !== undefined, 'aria-describedby': resolve.reason === undefined ? null : reasonId, 'data-focus-key': 'action:resolveP3' }, resolve.text)
         start?.addEventListener('click', () => void askAction('resolveP3'))
         return section('p3', 'P3 findings',
-          h('p', { class: 'drawer-label' }, p3.line),
+          h('p', { class: 'drawer-label' }, p3.line, copyTextButton('P3 findings', listText(p3.findings, true), 'copy-p3-findings', options.say)),
           h('ol', { class: 'drawer-p3-findings' }, p3.findings.map((finding) => h('li', {}, finding))),
           p3.omitted === null ? null : h('p', { class: 'drawer-reason', 'data-p3-omitted': '' }, p3.omitted),
           href === null ? null : h('p', { class: 'drawer-reason' }, h('a', { ...newTab, href }, p3.linkText)),
@@ -1252,7 +1266,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         parts.push({
           key: 'note',
           sig: JSON.stringify(note),
-          build: () => h('p', { class: 'drawer-run-note' }, h('span', { class: 'drawer-label' }, `${note.label}: `), note.note),
+          build: () => h('p', { class: 'drawer-run-note' }, h('span', { class: 'drawer-label' }, `${note.label}: `), note.note, copyTextButton('note', note.note, 'copy-run-note', options.say)),
         })
       }
       // a hermes run whose two copies of the OpenRouter key differed at its launch says so while it runs
@@ -1261,7 +1275,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         sig: warning,
         build: () => h('p', { class: 'drawer-notice', 'data-key-warning': '' }, h('span', { class: 'drawer-label' }, 'Key warning: '), warning),
       }))
-      parts.push(...jumpedParts(running.jumped), ...extraParts(running.extra), ...modelsParts(running.models), ...sessionParts(running.session))
+      parts.push(...jumpedParts(running.jumped), ...extraParts(running.extra, 'running'), ...modelsParts(running.models), ...sessionParts(running.session))
       parts.push({
         key: 'actions',
         sig: JSON.stringify([stopConfirmAsk ? ['confirm', model.stop] : settling ? 'settling' : 'buttons', cell.runId, model.stopsEnabled]),
@@ -1312,7 +1326,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
             h('p', { class: 'drawer-run-line' }, cell.startedAt === null ? 'queued' : ageSpan(cell.startedAt, 'queued ', options.nowMs()), ` · ${queued.runnerLabel}`)),
         },
         { key: 'note', sig: JSON.stringify(queued.note), build: () => h('p', { class: 'drawer-run-note' }, queued.note) },
-        ...extraParts(queued.extra),
+        ...extraParts(queued.extra, 'queued'),
         {
           key: 'actions',
           sig: JSON.stringify([asking ? ['confirm', model.stop] : 'button', cell.runId, model.stopsEnabled]),
@@ -1352,7 +1366,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       return h('div', { class: 'confirm', role: 'group', 'aria-labelledby': 'drawer-confirm-heading' },
         h('h4', { id: 'drawer-confirm-heading', class: 'confirm-heading' }, ask.heading),
         h('p', { class: 'confirm-title' }, ask.title),
-        facts([['Report', ask.report], ['Command', ask.command], ['On GitHub', ask.effect], ['Bound to', ask.bound]]),
+        facts([['Report', ask.report], ['Command', commandFact(ask.command)], ['On GitHub', ask.effect], ['Bound to', ask.bound]]),
         errorLine(),
         confirmActions(ask.confirm, 'primary', () => void doPost()))
     }
@@ -1388,11 +1402,11 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       const waiting = model.waiting
       return h('section', { class: 'drawer-section drawer-card drawer-waiting', 'aria-labelledby': 'drawer-waiting-title' },
         h('h3', { id: 'drawer-waiting-title', class: 'drawer-section-title' }, 'Waiting for your answer'),
-        h('p', { class: 'drawer-question' }, waiting?.question ?? ''),
+        waiting === null ? null : h('p', { class: 'drawer-question' }, waiting.question, copyTextButton('question', waiting.question, 'copy-question', options.say)),
         waiting === null ? null : jumpedDetail(waiting.jumped),
-        waiting === null ? null : extraDetail(waiting.extra),
+        waiting === null ? null : extraDetail(waiting.extra, 'waiting'),
         waiting === null ? null : modelsDetail(waiting.models),
-        waiting === null ? null : recordDetail(waiting.record),
+        waiting === null ? null : recordDetail(waiting.record, 'waiting'),
         waiting === null ? null : sessionDetail(waiting.session),
         waiting === null ? null : resumeBlock(waiting.resume, waiting.copyName, n),
         rereadBlock(model))
@@ -1416,7 +1430,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   // a relevancy check's verdict and reason, then the next step it points at
   const relevancyBlock = (relevancy: RelevancyModel, cell: AgentCell | null): HTMLElement =>
     h('div', { class: 'drawer-relevancy', 'data-relevancy': relevancy.verdict.toLowerCase() },
-      h('p', { class: 'drawer-relevancy-reason' }, h('span', { class: 'drawer-label' }, `${relevancy.verdict}: `), relevancy.reason),
+      h('p', { class: 'drawer-relevancy-reason' }, h('span', { class: 'drawer-label' }, `${relevancy.verdict}: `), relevancy.reason, relevancy.reason === '' ? null : copyTextButton('reason', relevancy.reason, 'copy-relevancy-reason', options.say)),
       relevancy.updates === null ? null : h('p', { class: 'drawer-note' }, relevancy.updates),
       relevancy.close === null ? null : h('p', { class: 'drawer-note', 'data-close-pointer': '' }, relevancy.close),
       relevancy.prompt === null ? null : promptBlock({ prompt: relevancy.prompt }, cell))
@@ -1438,11 +1452,11 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         if (fix.outcomes !== null) parts.push(h('div', { class: 'drawer-fact' }, h('dt', {}, 'Outcome'), h('dd', {}, fix.outcomes)))
         if (ci?.addressed != null) parts.push(h('div', { class: 'drawer-fact' }, h('dt', {}, 'Fixed'), h('dd', {}, ci.addressed)))
         if (ci != null && ci.flaky.length > 0) {
-          parts.push(h('div', { class: 'drawer-fact', 'data-fix-ci': 'flaky' }, h('dt', {}, 'Flaky or infrastructure, not re-run'), h('dd', {},
+          parts.push(h('div', { class: 'drawer-fact', 'data-fix-ci': 'flaky' }, h('dt', {}, 'Flaky or infrastructure, not re-run', copyTextButton('flaky checks', listText(ci.flaky), 'copy-flaky', options.say)), h('dd', {},
             h('ul', { class: 'drawer-checks' }, ci.flaky.map((line) => h('li', {}, line))))))
         }
         if (ci != null && ci.tooling.length > 0) {
-          parts.push(h('div', { class: 'drawer-fact', 'data-fix-ci': 'tooling' }, h('dt', {}, 'Tooling fixes needed'), h('dd', {},
+          parts.push(h('div', { class: 'drawer-fact', 'data-fix-ci': 'tooling' }, h('dt', {}, 'Tooling fixes needed', copyTextButton('tooling fixes', listText(ci.tooling), 'copy-tooling', options.say)), h('dd', {},
             h('ul', { class: 'drawer-checks' }, ci.tooling.map((line) => h('li', {}, line))))))
         }
         if (fix.checks.length > 0) {
@@ -1462,12 +1476,12 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           result.commit.moved && result.stale === null ? ' (head has moved)' : null),
           h('span', { class: 'drawer-meta' }, ` · ${result.runnerLabel}`),
           result.cost === null ? null : h('span', { class: 'drawer-meta' }, ` · ${result.cost}`)),
-        result.note === null ? null : h('p', { class: 'drawer-note' }, result.note),
+        result.note === null ? null : h('p', { class: 'drawer-note' }, result.note, copyTextButton('note', result.note, 'copy-result-note', options.say)),
         result.keyWarnings.map((warning) => h('p', { class: 'drawer-notice', 'data-key-warning': '' }, h('span', { class: 'drawer-label' }, 'Key warning: '), warning)),
         jumpedDetail(result.jumped),
-        extraDetail(result.extra),
+        extraDetail(result.extra, 'result'),
         modelsDetail(result.models),
-        recordDetail(result.record),
+        recordDetail(result.record, 'result'),
         sessionDetail(result.session),
         result.retry === null ? null : retryBlock(result.retry),
         result.notPosted === null ? null : h('p', { class: 'drawer-notice', 'data-post-not-made': '' }, result.notPosted),
@@ -1476,7 +1490,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         result.ready === null ? null : h('p', { class: 'drawer-note', 'data-ready-pointer': '' }, result.ready),
         result.relevancy === null ? null : relevancyBlock(result.relevancy, latest()),
         fix?.pushed == null ? null : h('div', { class: 'drawer-pushed' },
-          h('p', { class: 'drawer-label' }, 'Pushed to ', h('code', { class: 'mono' }, fix.pushed.branch)),
+          h('p', { class: 'drawer-label' }, 'Pushed to ', h('code', { class: 'mono' }, fix.pushed.branch), fix.pushed.commits.length === 0 ? null : copyTextButton('commits', fix.pushed.commits.map((commit) => `${commit.sha} ${commit.subject}`).join('\n'), 'copy-commits', options.say)),
           h('ul', { class: 'drawer-commits' }, fix.pushed.commits.map((commit) => h('li', {},
             h('code', { class: 'mono drawer-commit-sha' }, commit.sha), ' ', h('span', {}, commit.subject))))),
         fix?.newPr == null ? null : h('p', { class: 'drawer-label', 'data-new-pr': '' }, safeHref(fix.newPr.url) === null
@@ -1539,9 +1553,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           h('span', { class: 'drawer-item-meta' },
             `${row.runner} · `, ageSpan(row.startedAt, 'started ', options.nowMs()), row.cost === null ? '' : ` · ${row.cost}`),
           jumpedDetail(row.jumped),
-          extraDetail(row.extra),
+          extraDetail(row.extra, `run-${row.id}`, ` of run ${row.id}`),
           modelsDetail(row.models),
-          recordDetail(row.record),
+          recordDetail(row.record, `run-${row.id}`, ` of run ${row.id}`),
           sessionDetail(row.session))))),
   })
 
@@ -1552,7 +1566,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       h('h4', { id: 'drawer-confirm-heading', class: 'confirm-heading' }, ask.heading),
       h('p', { class: 'confirm-title' }, ask.title),
       ask.headMoved === null ? null : h('p', { class: 'confirm-moved', 'data-stored-moved': '' }, ask.headMoved),
-      facts([['Report', ask.report], ['Command', ask.command], ['On GitHub', ask.effect], ['CI', ask.ci], ['Bound to', ask.bound]]),
+      facts([['Report', ask.report], ['Command', commandFact(ask.command)], ['On GitHub', ask.effect], ['CI', ask.ci], ['Bound to', ask.bound]]),
       errorLine(),
       confirmActions(ask.confirm, 'primary', () => void doStoredPost(), ask.fresh))
 

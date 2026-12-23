@@ -187,7 +187,8 @@ test('drawer.ts draws the block from the model and wires its controls to the rea
   // the copy control is the drawer's two-square glyph and puts the exact text on the clipboard through the one helper
   assert.match(source, /copyPromptButton\(relevancy\.prompt\.text, 'copy-relevancy-prompt', options\.say\)/)
   const copy = await readFile(join(import.meta.dirname, '..', 'public', 'copyreport.ts'), 'utf8')
-  assert.match(copy, /export const copyPromptButton = [^\n]*\n[^\n]*'aria-label': 'Copy prompt'[^\n]*squares\(\)/)
+  assert.match(copy, /export const copyPromptButton = [^\n]*copyTextButton\('prompt', text, key, say\)/)
+  assert.match(copy, /export const copyTextButton = [^\n]*\n[^\n]*'aria-label': `Copy \$\{what\}`[^\n]*squares\(\)/)
   assert.match(copy, /await copyText\(text\)/)
   // the Fix session button asks the Fix confirmation with the prompt the block shows, and only its own Start sends anything
   assert.match(source, /askStart\('fix', \{ runId: cell\.runId, text: relevancy\.prompt\.text \}\)/)
