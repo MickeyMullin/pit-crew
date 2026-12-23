@@ -12,7 +12,7 @@
     "start": "node src/server.ts",
     "dev": "PIT_VIEW_INSTANCE=dev node src/server.ts",
     "test": "node --test \"test/**/*.test.ts\"",
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && node scripts/client-names.ts",
     "token:new": "node src/token-new.ts",
     "intake:sheet": "node src/intake-sheet.ts",
     "service:install": "node scripts/service.ts install",

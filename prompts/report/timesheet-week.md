@@ -2,7 +2,7 @@
 
 This task renders one Sunday-to-Saturday week of company-timesheet rows from work already recorded. It files nothing: never write to Skuld, and never edit or delete Skuld entries to match what is printed. Skuld is read only, to total hours.
 
-Arguments: an optional week (a date inside it, `last week`, or `this week`; default is the current Sunday-to-Saturday week), optional `tsv`, optional `show` (or `view`; see Show what is on disk), optional `reset <day>` or `reset week` (see Saved hand edits), optional `usage <day> $<dollars>` or `rate $<dollars>` passed through to any `timesheet-day` preview, optional client and project name (default `PortCity Logistics - Dispatch Intelligence Platform II`; for any other project use the name the user gives, and ask if there is none), and any chat edit requests.
+Arguments: an optional week (a date inside it, `last week`, or `this week`; default is the current Sunday-to-Saturday week), optional `tsv`, optional `show` (or `view`; see Show what is on disk), optional `reset <day>` or `reset week` (see Saved hand edits), optional `usage <day> $<dollars>` or `rate $<dollars>` passed through to any `timesheet-day` preview, optional client and project name (default `{{CLIENT_COMPANY}} - {{CLIENT_PROJECT}}`; for any other project use the name the user gives, and ask if there is none), and any chat edit requests.
 
 ## Show what is on disk (`show`)
 
@@ -37,7 +37,7 @@ The user edits rows by hand and expects those edits to survive reruns. Keep them
 
 ## Default output: the Markdown table
 
-A one-line header naming the client and project and the week (`PortCity Logistics - Dispatch Intelligence Platform II, week of Sun 11/15/2026`), then a table with columns date, hours, task, tickets, one row per day Sunday through Saturday, and a total row. Then the one-line Skuld total check and the flags. Reprint the whole table after every change. This is the iteration view; write no TSV file unless `tsv` is given.
+A one-line header naming the client and project and the week (`{{CLIENT_COMPANY}} - {{CLIENT_PROJECT}}, week of Sun 11/15/2026`), then a table with columns date, hours, task, tickets, one row per day Sunday through Saturday, and a total row. Then the one-line Skuld total check and the flags. Reprint the whole table after every change. This is the iteration view; write no TSV file unless `tsv` is given.
 
 The task text follows the note rules in `timesheet-day.md`: real work first, `PR reviews` last, `; ` between items, `, ` inside an item, never `and`, no parentheticals, no PR numbers for the user's own work, no standup words, no small one-off fixes. Hold chat edits to the same rules. Ticket keys are written in full and separated by `, `.
 

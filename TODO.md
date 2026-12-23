@@ -59,7 +59,7 @@ to them — and can be deleted whenever.
 
 Tandem mode (`prompts/review/tandem.md`) currently needs each agent launched by hand: `/review-pr 805 --tandem` in Claude Code and `$review-pr 805 --tandem-secondary` in Codex, with the user telling the primary when the secondary is done. The next step is for the primary to start the secondary itself, in the background, pinned to the primary's SHA and worktree, and to treat the process exiting as the done signal.
 
-Smoke-tested 2026-10-07 against a throwaway meridian worktree, codex-cli 0.151.0:
+Smoke-tested 2026-10-07 against a throwaway worktree, codex-cli 0.151.0:
 
 - **`-s read-only -C <worktree>` covers everything a secondary reads.** Worktree files, `git rev-parse`/`git log` (even though the worktree's `.git` lives outside the workspace), and files outside the workspace such as a context file all worked.
 - **Read-only blocks the network and every write.** `gh` failed with `error connecting to api.github.com`, `git fetch` failed, and writes inside the worktree and to `{{HOME}}/agents/output/` both failed with `Operation not permitted`.

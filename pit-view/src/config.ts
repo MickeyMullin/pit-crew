@@ -266,7 +266,7 @@ const toActionsWorkflows = (value: unknown): string[] => {
 
 // the same values as config.example.json; a test keeps the two in step
 export const defaultConfig = (): Config => ({
-  repo: 'Port-City/meridian',
+  repo: 'Example-Freight/example-app',
   viewer: '',
   people: [],
   tickets: [

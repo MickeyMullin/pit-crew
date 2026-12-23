@@ -1,7 +1,7 @@
 // test/releaselog.test.ts
 // the release log (src/releaselog.ts): the version's words, the Eastern day, the file's checks, the
 // label's reader, the writer's keys and day numbers, the committed file itself, and pnpm
-// release:entry against real git in a scratch repository with invented branches
+// release:entry against real git in a scratch repository with invented branches and an invented client
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
@@ -498,6 +498,47 @@ test('a conflict whose other lines git merged on its own is still rebuilt, in th
     assert.equal(await s.run([]), 0)
     assert.equal(s.lines.at(-2), 'renumbered this branch\'s entry from v 2026 Dec 15 (2) (key 2) to v 2026 Dec 15 (3) (key 3)')
     assert.deepEqual((await s.read()).entries.map((e) => [e.key, e.branch, e.tasks.map((task) => task.title)]), [[3, 'night-crew/b', ['Invented task 12']], [2, 'night-crew/a', ['Invented task 11']], [1, 'night-crew/x', ['Invented task 13, renamed']]])
+  } finally {
+    await s.cleanup()
+  }
+})
+
+test('a client name in a task\'s title or summary never reaches the log, one master already holds is replaced too, and one in the branch\'s name is refused', async () => {
+  const s = await scratch()
+  try {
+    // before the .env is there, the writer says the names were not looked for, and one gets in
+    s.board.tasks.get(11)!.title = 'Fix the invented lamp (Quill-Harbor/lantern#1296)'
+    await s.branchWith('night-crew/a', 11)
+    assert.ok(s.lines.some((line) => /^ERR the client's names were NOT looked for in the release log: ~\/\.config\/pit-crew\/\.env: the file is not there$/.test(line)))
+    s.land('night-crew/a')
+    assert.equal((await s.read()).entries[0]?.tasks[0]?.title, 'Fix the invented lamp (Quill-Harbor/lantern#1296)')
+    await mkdir(join(s.dir, '.config', 'pit-crew'), { recursive: true })
+    await writeFile(join(s.dir, '.config', 'pit-crew', '.env'), 'CLIENT_NAME=Quill Harbor\nCLIENT_REPO=Quill-Harbor/lantern\nCLIENT_TICKET_PREFIX=QHX\n')
+    // the next branch's entry has stand-ins, and so has the released one, which is not refused as a rewrite
+    s.board.finish(11, '2026-12-15T16:00:00Z')
+    s.board.tasks.get(12)!.title = 'Show QHX-12 for quillharbor'
+    s.git('switch', '--quiet', '-c', 'night-crew/b', 'master')
+    assert.equal(await s.run(['--check']), 1)
+    assert.equal(await s.run(['--task', '12=Reads the Lantern page.']), 0, s.lines.join('\n'))
+    const { entries } = await s.read()
+    assert.deepEqual(entries.map((e) => e.tasks), [
+      [{ id: 12, title: 'Show EXF-12 for Example Freight', date: '2026-12-15', summary: 'Reads the example-app page.' }],
+      [{ id: 11, title: 'Fix the invented lamp (Example-Freight/example-app#1296)', date: '2026-12-15' }],
+    ])
+    assert.equal(await s.run(['--check']), 0, s.lines.join('\n'))
+    assert.equal(await s.run([]), 0)
+    s.git('add', '.')
+    s.git('commit', '--quiet', '-m', 'b log')
+    // a branch named after the client is refused without printing the name's value, and nothing is written
+    const before = await readFile(s.logFile, 'utf8')
+    assert.equal(await s.run(['--branch', 'fix/quill-harbor', '--task', '13']), 1)
+    s.git('switch', '--quiet', '-c', 'fix/quill-harbor', 'master')
+    const landed = await readFile(s.logFile, 'utf8')
+    assert.equal(await s.run(['--task', '13']), 1)
+    assert.match(s.lines.at(-1)!, /^ERR release log not written: the entry with key 2 would hold one of the client's names \(CLIENT_NAME, CLIENT_REPO in ~\/\.config\/pit-crew\/\.env\)/)
+    assert.ok(!/quill/i.test(s.lines.at(-1)!))
+    assert.equal(await readFile(s.logFile, 'utf8'), landed)
+    assert.notEqual(before, landed)
   } finally {
     await s.cleanup()
   }

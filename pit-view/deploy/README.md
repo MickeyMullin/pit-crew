@@ -84,6 +84,8 @@ git add release-log.json
 
 The writer reads the Dispatch board from that shell, at `--board <url>`, else `DISPATCH_URL`, else `dispatchUrl` in the instance's config, sending `DISPATCH_TOKEN` as its bearer token when it is set, and prints the tasks it listed; read them before committing. `pnpm release:entry --check` confirms the file is current without reading the board.
 
+The client's names in a title or a summary are replaced with made-up ones from the values in `~/.config/pit-crew/.env`; with no such file the writer says they were not looked for, so read the printed tasks for them.
+
 What stays manual: running the writer before a branch's last commit (no hook, check, or worker step runs it yet), naming the branch's tasks with `--task`, and, for the task links on the page, setting `dispatchUrl` by hand in `~/.config/pit-view/config.json` (the Settings page carries it over but does not edit it), then `pnpm service:restart`.
 
 ## Service commands

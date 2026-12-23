@@ -17,6 +17,11 @@
 # review against it, and once it works, bring the tested version back here without
 # hand-editing paths and without risking a real home path reaching git history.
 #
+# The client's names go back to their {{CLIENT_...}} placeholders the same way, in
+# prompts only, from the values the render recorded in deploy/, else from
+# ~/.config/pit-crew/.env. A prompt rendered as a stop notice, because its values
+# were missing, has nothing to bring back and is skipped.
+#
 # Usage:
 #   scripts/sanitize.sh              # sanitize deploy/ back over the sources
 #   scripts/sanitize.sh --dry-run    # report what would change, write nothing
@@ -40,7 +45,7 @@ for arg in "$@"; do
   case "$arg" in
     --dry-run) dry_run=1 ;;
     --force)   force=1 ;;
-    -h|--help) sed -n '2,29p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,34p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "error: unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -77,6 +82,45 @@ if [[ ! -d "$deploy_dir" ]]; then
   exit 1
 fi
 
+# shellcheck source=scripts/client-env.sh
+. "$repo_root/scripts/client-env.sh"
+client_load "$deploy_dir/$client_record_name"
+client_render_args
+client_restore_args
+
+hash_file() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    sha256sum "$1" | awk '{print $1}'
+  fi
+}
+
+# Two prompts cannot be brought back, and both are found before anything is written.
+# One was edited as a stop notice: writing it over the source would replace the
+# prompt with the notice, and skipping it would lose the edit. The other holds the
+# client's real names with no value known to turn back, so its names would go
+# straight into the sources.
+while IFS= read -r f; do
+  rel="${f#"$deploy_dir"/}"
+  if client_is_stop "$f"; then
+    if [[ -f "$deploy_dir/.manifest" ]] && ! grep -qxF "$(hash_file "$f") $rel" "$deploy_dir/.manifest"; then
+      echo "error: $rel was rendered as a stop notice and then edited." >&2
+      echo "       A notice cannot be brought back. Make the change in the source instead," >&2
+      echo "       then render over the notice. Nothing has been written." >&2
+      exit 1
+    fi
+  elif [[ -f "$repo_root/$rel" && -n "$(client_missing "$repo_root/$rel")" ]]; then
+    echo "error: $rel holds client values that cannot be turned back into placeholders." >&2
+    echo "       Missing from $client_env_file:" >&2
+    for key in $(client_missing "$repo_root/$rel"); do
+      echo "         $key: $(client_problem "$key")" >&2
+    done
+    echo "       Nothing has been written." >&2
+    exit 1
+  fi
+done < <(find "$deploy_dir/prompts" -type f -name '*.md' 2>/dev/null | sort)
+
 # Applying would overwrite the sources. That is recoverable through git only if
 # the sources are committed, so uncommitted work in them blocks the run -- but
 # only when there is actually something to write. Checking up front would refuse
@@ -98,6 +142,11 @@ ensure_sources_clean() {
 echo "repo:       $repo_root"
 echo "deploy dir: $deploy_dir"
 echo "$home_substitute -> {{HOME}}"
+if [[ "${#client_restore[@]}" -gt 0 ]]; then
+  echo "client values -> {{CLIENT_*}}"
+else
+  echo "client values: none known, so none are turned back"
+fi
 [[ "$dry_run" -eq 1 ]] && echo "mode:       dry run (nothing will be written)"
 echo
 
@@ -111,11 +160,7 @@ refresh_manifest() {
   local f
   : > "$deploy_dir/.manifest"
   while IFS= read -r f; do
-    if command -v shasum >/dev/null 2>&1; then
-      echo "$(shasum -a 256 "$f" | awk '{print $1}') ${f#$deploy_dir/}" >> "$deploy_dir/.manifest"
-    else
-      echo "$(sha256sum "$f" | awk '{print $1}') ${f#$deploy_dir/}" >> "$deploy_dir/.manifest"
-    fi
+    echo "$(hash_file "$f") ${f#"$deploy_dir"/}" >> "$deploy_dir/.manifest"
   done < <(find "$deploy_dir" -type f ! -name .manifest | sort)
   echo "Render manifest refreshed; deploy/ and the sources are in sync."
 }
@@ -131,10 +176,25 @@ added=0
 # the live copy comes back to the sources without this script being taught about
 # it. Mirrors deploy-reviews.sh, which renders the same way.
 sanitize_tree() {
-  local root="$1" pattern="${2:-*.md}" f rel staged
+  local root="$1" pattern="${2:-*.md}" f rel staged render
+  render=(-e "s|{{HOME}}|$home_substitute|g")
+  if [[ "$root" == "prompts" && "${#client_restore[@]}" -gt 0 ]]; then
+    render+=("${client_render[@]}")
+  fi
   [[ -d "$deploy_dir/$root" ]] || return 0
   while IFS= read -r f; do
-    rel="${f#$deploy_dir/}"
+    rel="${f#"$deploy_dir"/}"
+    if [[ "$root" == "prompts" ]] && client_is_stop "$f"; then
+      echo "  - $rel (stop notice, nothing to bring back)"
+      continue
+    fi
+    # A source that renders to exactly this file has nothing to take from it. Asked
+    # before sanitizing, because two placeholders can share one value, and turning
+    # that value back could then name the other one.
+    if [[ -f "$repo_root/$rel" ]] && sed "${render[@]}" "$repo_root/$rel" | cmp -s - "$f"; then
+      unchanged=$((unchanged + 1))
+      continue
+    fi
     # Stage under the full relative path, not the basename: the skill trees are
     # <name>/SKILL.md, so a dozen files share one basename and staging by it
     # would have them overwrite each other.
@@ -142,12 +202,16 @@ sanitize_tree() {
     mkdir -p "$(dirname "$staged")"
 
     sed "s|$home_substitute|{{HOME}}|g" "$f" > "$staged"
+    if [[ "$root" == "prompts" && "${#client_restore[@]}" -gt 0 ]]; then
+      sed -E "${client_restore[@]}" "$staged" > "$staged.client"
+      mv "$staged.client" "$staged"
+    fi
 
     # Prove the round trip before trusting it: re-rendering what we just produced
     # must reproduce the deploy file byte for byte. If it does not, the file held
     # something this simple substitution cannot represent -- a literal {{HOME}},
     # say -- and writing it over the source would silently change meaning.
-    if ! sed "s|{{HOME}}|$home_substitute|g" "$staged" | cmp -s - "$f"; then
+    if ! sed "${render[@]}" "$staged" | cmp -s - "$f"; then
       echo "error: round trip failed for $rel" >&2
       echo "       sanitizing then re-rendering does not reproduce the original." >&2
       echo "       Inspect that file by hand; nothing has been written." >&2
@@ -210,6 +274,28 @@ if grep -rl "$home_substitute" "$repo_root/prompts" "$repo_root/commands" "$repo
 fi
 
 echo "No real home path remains in the sources."
+
+# The same for the client's names, as they are written in the .env or the record. A
+# two- or three-letter code is matched as a whole word. pnpm check, in pit-view/,
+# reads every tracked file and also catches the names spelled another way.
+for key in $client_keys; do
+  value="$(client_value "$key")"
+  [[ -n "$value" ]] || continue
+  match=(-rlFi)
+  if [[ "${#value}" -lt 4 ]]; then match=(-rlFw); fi
+  if grep "${match[@]}" -e "$value" "$repo_root/prompts" "$repo_root/commands" "$repo_root/bin" >/dev/null 2>&1; then
+    echo >&2
+    echo "error: the value of $key remains in the sources after sanitizing:" >&2
+    grep "${match[@]}" -e "$value" "$repo_root/prompts" "$repo_root/commands" "$repo_root/bin" >&2
+    echo "       DO NOT COMMIT. Fix these before going further." >&2
+    exit 1
+  fi
+done
+if [[ "${#client_restore[@]}" -gt 0 ]]; then
+  echo "No client value remains in the sources."
+else
+  echo "No client values are known, so the sources were NOT checked for them."
+fi
 
 refresh_manifest
 
