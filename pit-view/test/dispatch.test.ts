@@ -57,13 +57,31 @@ test('a refused connection is an unreachable error that says where, and an error
   const world = fakeDispatch()
   const client = createDispatchClient({ baseUrl: fakeDispatchUrl, token: noToken, fetch: world.fetch })
   world.down = true
-  await assert.rejects(client.listProject(fakeProject), (error: Error) => error instanceof DispatchError && error.kind === 'unreachable' && error.message.includes(fakeDispatchUrl) && /ECONNREFUSED/.test(error.message))
+  await assert.rejects(client.listProject(fakeProject), (error: Error) => error instanceof DispatchError && error.kind === 'unreachable' && !error.sent && error.message.includes(fakeDispatchUrl) && /ECONNREFUSED/.test(error.message))
   world.down = false
   world.failWith = { status: 401, error: 'Invalid token' }
   await assert.rejects(client.listProject(fakeProject), (error: Error) => error instanceof DispatchError && error.kind === 'status' && error.status === 401 && /Invalid token/.test(error.message) && /dispatch\.json/.test(error.message))
   world.failWith = null
   const odd = createDispatchClient({ baseUrl: fakeDispatchUrl, token: noToken, fetch: async () => ({ status: 200, ok: true, text: async () => '{"not":"a list"}' }) })
   await assert.rejects(odd.listProject(fakeProject), (error: Error) => error instanceof DispatchError && error.kind === 'answer')
+})
+
+test('a claim whose connection was lost or timed out may have reached Dispatch, and the task\'s log says which claims were made', async () => {
+  const world = fakeDispatch()
+  const { id } = world.add({ title: 'Invented' })
+  const client = createDispatchClient({ baseUrl: fakeDispatchUrl, token: noToken, fetch: world.fetch })
+  for (const [lose, sent] of [['refused', false], ['late', true], [500, true], ['down', true]] as const) {
+    world.loseClaim = lose
+    await assert.rejects(client.claim(id, { actor: 'pit-view', session: `s-${lose}` }), (error: Error) => error instanceof DispatchError && error.sent === sent, String(lose))
+  }
+  world.down = false
+  await client.release(id, 'pit-view')
+  const freed = await client.readTask(id)
+  assert.deepEqual(freed?.claims, [{ actor: 'pit-view', session: 's-500' }, { actor: 'pit-view', session: 's-down' }])
+  // who has it now, and who last gave it back
+  assert.deepEqual([freed?.holder, freed?.releasedBy], [null, 'pit-view'])
+  await client.claim(id, { actor: 'invented-agent', session: 's-now' })
+  assert.deepEqual((await client.readTask(id))?.holder, { actor: 'invented-agent', session: 's-now' })
 })
 
 test('parseTask refuses what is not a task and keeps only the fields Pit View reads', () => {
@@ -73,6 +91,12 @@ test('parseTask refuses what is not a task and keeps only the fields Pit View re
   const task = parseTask({ id: 3, title: 'Invented', status: 'open', secret: 'dropped', readiness: { ready: true, blockers: [{ code: 'policy', reason: 'manual' }] } })
   assert.deepEqual(task?.readiness.blockers, [{ code: 'policy', taskId: null, title: null, reason: 'manual' }])
   assert.equal(Object.hasOwn(task ?? {}, 'secret'), false)
+})
+
+test('a task carries the model size Dispatch suggests, and none for one it does not name or a size Pit View does not know', () => {
+  const task = { id: 5, title: 'Invented task', status: 'open', project: fakeProject }
+  for (const size of ['small', 'medium', 'large', 'epic']) assert.equal(parseTask({ ...task, suggestedModel: size })?.suggestedModel, size)
+  for (const size of [undefined, null, '', 'huge', 3]) assert.equal('suggestedModel' in parseTask({ ...task, suggestedModel: size })!, false, String(size))
 })
 
 test('the token is read from dispatch.json in the config folder through the guarded open, and sent as a bearer', async () => {

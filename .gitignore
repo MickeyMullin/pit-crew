@@ -2,6 +2,11 @@
 # Local only — never commit.
 deploy/
 
+# The client's real names. They belong in ~/.config/pit-crew/.env, outside every checkout; this only keeps a stray copy out of git.
+.env
+.env.*
+!.env.example
+
 # dev
 .worktrees/
 

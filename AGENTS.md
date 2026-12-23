@@ -8,6 +8,8 @@ Read this before editing any file here.
 literal placeholder `{{HOME}}`. Violating this is the single failure mode this repo is
 built to prevent — it has already required one history rewrite.
 
+**Nor may the client's names.** This repository is public. A prompt writes the client, its code, repository, project, ticket prefix, and the company on the timesheet as `{{CLIENT_NAME}}`, `{{CLIENT_CODE}}`, `{{CLIENT_REPO}}`, `{{CLIENT_PROJECT}}`, `{{CLIENT_TICKET_PREFIX}}`, and `{{CLIENT_COMPANY}}`; anything else uses an invented name. The real values live only in the user's `~/.config/pit-crew/.env`, which every clone and worktree reads; [.env.example](.env.example) says what each one is. Never write one into a commit message, a task title, a test, or the release log, and never fill in or edit that file yourself.
+
 ## Two trees, two directions
 
 | Tree | Committed? | Contains | Purpose |
@@ -21,6 +23,8 @@ Files move between them **only** via scripts, never by hand:
 - `scripts/deploy-reviews.sh` — sources → `deploy/`, substituting `{{HOME}}` → `$HOME`. Add `--install` to also install the command wrappers for every supported agent found on the machine (`--install=<agent>` for a subset), and to create `~/agents/prompts` and `~/agents/bin` as symlinks into `deploy/` when either is missing. It never replaces one that is already there: a symlink elsewhere, or a real file or directory, is reported with the commands that fix it, and the run exits 1 after doing everything else.
 - `scripts/sanitize.sh` — `deploy/` → sources, substituting `$HOME` → `{{HOME}}`.
 
+Both also carry the client's names, `{{CLIENT_...}}` in prompts, from `~/.config/pit-crew/.env` through the shared `scripts/client-env.sh`. When a prompt needs a value that is missing, or still the example's, `deploy-reviews.sh` renders it as a notice that stops the agent, warns, and still exits 0; `sanitize.sh` never brings such a notice back.
+
 Both verify their own output and exit non-zero on failure. Both are idempotent. Before
 overwriting anything, `deploy-reviews.sh` copies it into `backups/<timestamp>/` and
 prints the restore command; it also refuses to run when `deploy/` holds edits that never
@@ -28,7 +32,7 @@ reached the sources, since rendering would discard them.
 
 Exit codes: `0` success, `1` error, `2` bad usage, `3` (`sanitize.sh --dry-run` only) pending changes exist. For `deploy-reviews.sh --install`, `1` also covers an install left incomplete by an `~/agents` link it would not replace.
 
-`scripts/test-deploy-reviews.sh` tests `deploy-reviews.sh` against a throwaway home, touching nothing real; run it after changing that script.
+`scripts/test-deploy-reviews.sh` tests `deploy-reviews.sh`, and the client's names through `sanitize.sh`, against a throwaway home, touching nothing real; run it after changing either script or `scripts/client-env.sh`.
 
 ## Pit View (`pit-view/`)
 
@@ -53,9 +57,11 @@ The one rule covers it too. No real home path may be committed under `pit-view/`
 | Rebuild the deployed copy | Run `scripts/deploy-reviews.sh` |
 | Set up a fresh machine | Follow README.md's "Setting up a machine": `scripts/deploy-reviews.sh --install` renders, installs, and links `~/agents/prompts` and `~/agents/bin` |
 | `--install` exited 1 over an `~/agents` link | Show the user what it printed and let them run the fix. Never move, delete, or repoint an existing link, file, or directory there yourself: it may be another checkout's render or someone's only copy of their work |
-| Change `scripts/deploy-reviews.sh` | Edit it, then run `scripts/test-deploy-reviews.sh` and `shellcheck scripts/deploy-reviews.sh` |
+| Change `scripts/deploy-reviews.sh`, `sanitize.sh`, or `client-env.sh` | Edit it, then run `scripts/test-deploy-reviews.sh` and `shellcheck -x scripts/*.sh` |
+| A prompt says it is not set up, or a deploy warns that client values are missing | Tell the user which values are named and that they go in `~/.config/pit-crew/.env`, then `scripts/deploy-reviews.sh`. Do not fill them in or guess them |
+| Add a client value a prompt needs | Add the key to `scripts/client-env.sh`, `exampleValues` in `pit-view/src/clientnames.ts`, `.env.example`, and the README's table; a test keeps the first three in step |
 | Change Pit View | Read `pit-view/DESIGN.md` first, edit in `pit-view/`, run `pnpm test` and `pnpm check` from `pit-view/`, then merge, push, and deploy to `~/app` per `pit-view/deploy/README.md` once no runs or sweeps are queued or running (wait or pause rather than restarting over active runs). Neither root script is involved |
-| Commit work | Run `git diff -- prompts commands bin` and confirm no real path appears, then commit |
+| Commit work | Run `git diff -- prompts commands bin` and confirm no real path or client name appears, run `pnpm check` in `pit-view/`, then commit |
 
 ## Prohibitions
 
@@ -80,7 +86,8 @@ The one rule covers it too. No real home path may be committed under `pit-view/`
 
 - `scripts/deploy-reviews.sh` exits 0, or you ran `scripts/sanitize.sh` and it exits 0.
 - `git grep -I "$HOME" -- prompts commands bin scripts` returns nothing.
-- For a change to `scripts/deploy-reviews.sh`, also: `scripts/test-deploy-reviews.sh` passes.
+- `pnpm check` in `pit-view/` passes. It also looks for the client's names in every tracked file; when it prints SKIPPED, there was no `.env` to check against, so say so.
+- For a change to `scripts/deploy-reviews.sh`, `sanitize.sh`, or `client-env.sh`, also: `scripts/test-deploy-reviews.sh` passes.
 - For a change under `pit-view/`, also: `pnpm test` and `pnpm check` pass in `pit-view/`, and `grep -rI --exclude-dir=node_modules "$HOME" pit-view` returns nothing.
 - Verified changes are committed, landed, and deployed per the table above rather than left uncommitted, with a concise summary of what changed and what ran in your closing note.
 

@@ -36,7 +36,7 @@ test('the check reads only whether a regular file is at ~/.claude/commands/<comm
   const temp = await tempDir()
   try {
     const home = temp.dir
-    assert.deepEqual(claudeCommands, ['review-pr', 'review-stack', 'review-dependabot', 'review-dependabot-sweep', 'relevancy-pr', 'fix-pr', 'fix-ci', 'update-pr', 'research-items'])
+    assert.deepEqual(claudeCommands, ['review-pr', 'review-stack', 'review-dependabot', 'review-dependabot-sweep', 'relevancy-pr', 'fix-pr', 'fix-ci', 'update-pr', 'research-items', 'build-item'])
     assert.equal(claudeCommandFile('/home/tester', 'update-pr'), '/home/tester/.claude/commands/update-pr.md')
     // nothing installed: every command is missing
     assert.deepEqual([...readMissingCommands(home, isRegularFile)], claudeCommands)
@@ -48,7 +48,7 @@ test('the check reads only whether a regular file is at ~/.claude/commands/<comm
     await symlink(join(home, 'elsewhere.md'), join(folder, 'fix-pr.md'))
     await mkdir(join(folder, 'update-pr.md'))
     await symlink(join(home, 'gone.md'), join(folder, 'review-stack.md'))
-    assert.deepEqual([...readMissingCommands(home, isRegularFile)], ['review-stack', 'review-dependabot', 'review-dependabot-sweep', 'relevancy-pr', 'fix-ci', 'update-pr', 'research-items'])
+    assert.deepEqual([...readMissingCommands(home, isRegularFile)], ['review-stack', 'review-dependabot', 'review-dependabot-sweep', 'relevancy-pr', 'fix-ci', 'update-pr', 'research-items', 'build-item'])
     // installing the rest, the dangling link's target included, leaves the folder at update-pr.md, which is still no command
     for (const command of claudeCommands.filter((name) => name !== 'update-pr')) await writeFile(join(folder, `${command}.md`), '')
     assert.deepEqual([...readMissingCommands(home, isRegularFile)], ['update-pr'])
@@ -84,9 +84,9 @@ test('a start that runs on Claude alone is disabled with the reason, and one tha
   const plain = starts.find((option) => option.kind === 'default')
   assert.deepEqual([tandem?.unavailable, tandem?.commandMissing], [reason, reason])
   assert.deepEqual([plain?.unavailable, plain?.commandMissing], [null, reason])
-  // a Fix session is Claude's alone too
+  // a Fix session and a CI fix can run on Codex, so neither is disabled
   const fix = startOptions(prOf(101), config, null, false, null, [], false, undefined, missing('fix-pr')).find((option) => option.kind === 'fix')
-  assert.equal(fix?.unavailable, missingCommandText('fix-pr'))
+  assert.deepEqual([fix?.unavailable, fix?.commandMissing], [null, missingCommandText('fix-pr')])
   // a relevancy check, a stack review, and a Dependabot review are refused only for their own command
   const relevancy = startOptions(prOf(101), config, null, false, null, [], false, undefined, missing('relevancy-pr')).find((option) => option.kind === 'relevancy')
   assert.deepEqual([relevancy?.unavailable, relevancy?.commandMissing], [null, missingCommandText('relevancy-pr')])
@@ -115,9 +115,12 @@ test('the drawer shows the reason under a disabled button, and the confirmation 
   assert.equal(startConfirmModel(row, installed, 'default', 'claude')?.refusal, null)
 })
 
-test('Update branch and Resolve conflicts stay on the row, disabled with the reason, while update-pr is not installed, and their confirmation cannot be confirmed', () => {
-  const refused = agentCell(prOf(101), config, undefined, undefined, null, null, undefined, [], undefined, undefined, missing('update-pr'))
-  assert.equal(refused.updateRefusal, missingCommandText('update-pr'))
+test('Update branch and Resolve conflicts stay on the row, disabled with both reasons, while neither Claude nor Codex can run update-pr, and their confirmation cannot be confirmed', () => {
+  const refused = agentCell(prOf(101), config, undefined, undefined, null, null, undefined, [], undefined, undefined, missing('update-pr'), { codex: 'Codex is not signed in' })
+  assert.equal(refused.updateRefusal, `${missingCommandText('update-pr')}; Codex is not signed in`)
+  // either one is enough
+  assert.equal(agentCell(prOf(101), config, undefined, undefined, null, null, undefined, [], undefined, undefined, missing('update-pr')).updateRefusal, undefined)
+  assert.equal(agentCell(prOf(101), config, undefined, undefined, null, null, undefined, [], undefined, undefined, undefined, { codex: 'Codex is not signed in' }).updateRefusal, undefined)
   // review-pr alone missing leaves the Update session alone
   assert.equal(agentCell(prOf(101), config, undefined, undefined, null, null, undefined, [], undefined, undefined, missing('review-pr')).updateRefusal, undefined)
   const row = (agent: OpenRow['agent']): OpenRow => ({
@@ -125,7 +128,7 @@ test('Update branch and Resolve conflicts stay on the row, disabled with the rea
     headRef: 'fix/retry', baseRef: 'main', primaryBase: true, headOid: '755b78b', headSha: '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7',
     merge: { state: 'blocked', label: 'blocked' }, issues: [{ kind: 'conflicts' }], reviewers: [], selfReview: { state: 'none' }, agent,
   } as unknown as OpenRow)
-  const reason = 'The Claude command /update-pr is not installed: ~/.claude/commands/update-pr.md is missing. Install it with scripts/deploy-reviews.sh --install in pit-crew.'
+  const reason = 'The Claude command /update-pr is not installed: ~/.claude/commands/update-pr.md is missing. Install it with scripts/deploy-reviews.sh --install in pit-crew; Codex is not signed in.'
   const offers = actionOffers(row(refused), true).filter((offer) => offer.action === 'update' || offer.action === 'resolveConflicts')
   assert.deepEqual(offers, [{ action: 'update', text: 'Update branch', reason }, { action: 'resolveConflicts', text: 'Resolve conflicts', reason }])
   const ask = (action: 'update' | 'resolveConflicts'): ActionConfirm => ({ type: 'action', action, repo: scenario.repo, viewer: scenario.viewer, reviewer: '', headSha: '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7', baseRef: 'main' })
@@ -199,14 +202,14 @@ test('in the real drawer, a Claude-only start is a disabled button with its reas
   })
 })
 
-test('in the real drawer, Update branch and Resolve conflicts are disabled with the reason while update-pr is not installed, and enabled once it is', async () => {
+test('in the real drawer, Update branch and Resolve conflicts are disabled with the reason while neither provider can run update-pr, and enabled once one can', async () => {
   const rowWith = (agent: OpenRow['agent']): OpenRow => ({
     number: 101, url: 'https://example.test/pull/101', title: 'Invented title', author: { login: scenario.viewer, alias: 'You' }, section: 'mine', group: 'changes',
     headRef: 'fix/retry', baseRef: 'main', primaryBase: true, headOid: '755b78b', headSha: '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7',
     merge: { state: 'blocked', label: 'blocked' }, issues: [{ kind: 'conflicts' }], reviewers: [], selfReview: { state: 'none' }, agent,
   } as unknown as OpenRow)
-  const reason = 'The Claude command /update-pr is not installed: ~/.claude/commands/update-pr.md is missing. Install it with scripts/deploy-reviews.sh --install in pit-crew.'
-  await throughDrawer(rowWith(agentCell(prOf(101), config, undefined, undefined, null, null, undefined, [], undefined, undefined, missing('update-pr'))), async (root) => {
+  const reason = 'The Claude command /update-pr is not installed: ~/.claude/commands/update-pr.md is missing. Install it with scripts/deploy-reviews.sh --install in pit-crew; Codex is not signed in.'
+  await throughDrawer(rowWith(agentCell(prOf(101), config, undefined, undefined, null, null, undefined, [], undefined, undefined, missing('update-pr'), { codex: 'Codex is not signed in' })), async (root) => {
     for (const action of ['update', 'resolveConflicts']) {
       const button = root.querySelector(`[data-focus-key="action:${action}"]`)
       assert.equal(button?.disabled, true, action)

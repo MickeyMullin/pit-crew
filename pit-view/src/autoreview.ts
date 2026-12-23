@@ -650,6 +650,8 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
 
   // the owner's session has ended when its folder holds a result it did not hold when the run settled, one no longer asking a question. This reads as settled only: it releases what the waiting run held and never changes the outcome recorded, since only the owner's re-read does that
   const sessionEnded = async (session: Session): Promise<boolean> => {
+    // a run let go unproved may write its result before its process exits, so its result proves nothing until that process is known to be gone
+    if (session.unprovedExit != null) return false
     const text = await fs.readFile(join(expandHome(session.dir, home), 'result.json')).catch(() => null)
     if (text === null) return false
     const parsed = parseResult(text)
@@ -668,6 +670,8 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
 
   // never with --force: a worktree that refuses holds something unexpected, so it stays, and the row says so. Each path has one removal at a time
   const remove = (kind: WorktreeKind, id: number, path: string): Promise<void> => {
+    // git does not refuse a directory a live process works in, so the worktree of a run let go unproved waits, whatever else settled it, for the first sweep after its process is known to be gone
+    if (rowOf(kind, id)?.unprovedExit != null) return Promise.resolve()
     const key = `${kind}-${id}`
     const running = removing.get(key)
     if (running !== undefined) return running

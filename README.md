@@ -16,11 +16,13 @@ For actual usage, the local machine's LLM/agents refer to a deployed copy of the
 | `prompts/fix/` | Fix prompts: act on the changes requested on your own PR, by GitHub reviewers or by your latest self-review, or fix its failing CI checks, pushing new commits as the only GitHub write. |
 | `prompts/update/` | Update prompts: bring your own PR up to date with the primary branch, pushing its branch as the only GitHub write. |
 | `prompts/relevancy/` | Relevancy prompts: judge whether your own PR is still relevant against its base branch and whether it needs updates, read-only, with no GitHub write. |
+| `prompts/build/` | Build prompt: implement one work item in the worktree Pit View made for it, pushing its branch and opening one draft PR as the only GitHub writes. |
 | `commands/claude/` | Claude Code slash commands that invoke the prompts. |
 | `commands/skills/` | The same commands as `SKILL.md` skills, for Hermes, Codex, and agy (the Antigravity CLI). All three read the same format, so they share one tree. See [commands/README.md](commands/README.md). |
 | `bin/` | Executables the prompts call, rendered like the prompts. Today: `tandem-secondary`, which starts a tandem-mode secondary reviewer headless, read-only and offline, and installs its draft only if it validates. |
 | `pit-view/` | Pit View, a local dashboard for the pull requests in one GitHub repository. A separate Node app, outside the deploy trees; see "Pit View" below. |
-| `scripts/` | The two directions. `deploy-reviews.sh` renders sources into a runnable copy; `sanitize.sh` brings tested edits back. `test-deploy-reviews.sh` tests the first against a throwaway home. |
+| `scripts/` | The two directions. `deploy-reviews.sh` renders sources into a runnable copy; `sanitize.sh` brings tested edits back. `test-deploy-reviews.sh` tests both against a throwaway home. `client-env.sh` is the part they share: it reads the client's names from your `.env`. |
+| `.env.example` | The client's names a real `.env` holds, with made-up values. See "The client's names" below. |
 | `TODO.md` | Open decisions not yet made. |
 | `LICENSE` | MIT. |
 | `deploy/` | Generated, gitignored. The rendered output — the only place real home paths exist. |
@@ -54,6 +56,34 @@ the only directory holding real paths, and it never goes back to GitHub.
 Override the target with `HOME_SUBSTITUTE=/Users/other scripts/deploy-reviews.sh` to
 render for a different account, or `DEPLOY_DIR=...` to render elsewhere.
 
+### The client's names
+
+This repository is public, so no tracked file names the client, its repository, its project, or the company on the timesheet. The timesheet prompts write them as placeholders, `{{CLIENT_NAME}}` and the rest, and the real values go in one file on your machine:
+
+```bash
+mkdir -p ~/.config/pit-crew
+cp .env.example ~/.config/pit-crew/.env    # then put the real values in it
+scripts/deploy-reviews.sh                  # from your development checkout
+```
+
+`~/.config/pit-crew/.env` is the only place it is read from. The render runs from two clones, by hand from your development checkout and from `~/app/pit-crew` on each Pit View deploy, and the checks run in worktrees too; a file outside all of them serves every one with no second copy to drift. A `.env` in a checkout is gitignored but not read, and a render that finds one says so. `PIT_CREW_ENV` names another file, for a test or another account.
+
+| Key | What it is | Used for |
+| --- | --- | --- |
+| `CLIENT_NAME` | The client's name in words | Which repositories, tickets, and PRs count as client work |
+| `CLIENT_CODE` | The client's code in Skuld, exactly | The default client that entries are filed under |
+| `CLIENT_COMPANY` | The company's name as the company timesheet spells it | The sheet's last column, `<company> - <project>` |
+| `CLIENT_REPO` | The client's GitHub repository, `owner/name` | Which repository's work is billable |
+| `CLIENT_PROJECT` | The project's name in Skuld, exactly | The default project, and the sheet's last column |
+| `CLIENT_TICKET_PREFIX` | The letters before the number in a ticket key | How ticket keys are written |
+| `CLIENT_OTHER_NAMES` | Optional: any other names, separated by commas | The check and the release log only |
+
+Write one `NAME=value` per line; spaces are fine and quotes are optional.
+
+**Without them, a prompt stops rather than guesses.** A prompt that needs a value you have not set is rendered as a short notice that tells the agent to do nothing and names what is missing, because Skuld creates a client it does not know. A value still the same as the example's counts as missing, for the same reason. The run prints a warning, renders everything else, and exits 0, so a missing `.env` never stops a Pit View deploy.
+
+**The check.** `pnpm check` in `pit-view/` fails when any file git tracks in this repository holds one of the values you set, however it is spelled (`Two Words`, `two-words`, `TwoWords`), and prints the file and the key, never the value. With no `.env` it cannot know the names, so it says it was SKIPPED and passes. `pnpm release:entry` replaces the same names with the example's in the task titles and summaries it copies from the board, and writes nothing until every value but `CLIENT_OTHER_NAMES` is set. Pit View's own `repo` setting is separate: it lives in `~/.config/pit-view/config.json`, and only its built-in default is the made-up repository.
+
 ### Two placeholder conventions, deliberately different
 
 The example line above contains three placeholders, and they are not the same kind of
@@ -61,7 +91,7 @@ thing:
 
 | Syntax | Resolved by | When | Example |
 | --- | --- | --- | --- |
-| `{{NAME}}` | `scripts/deploy-reviews.sh` | Deploy time, before any agent reads the file | `{{HOME}}` |
+| `{{NAME}}` | `scripts/deploy-reviews.sh` | Deploy time, before any agent reads the file | `{{HOME}}`, `{{CLIENT_NAME}}` |
 | `<name>` | The agent, from context it discovers | Run time, mid-review | `<number>`, `<owner>`, `<ref>` |
 
 Angle brackets were the prompts' own convention long before any of this existed — there
@@ -305,6 +335,22 @@ It reads the code at the head and base commits through git's object store, never
 
 It reads the lines from `GET <api>/api/research/lines`, at most 40 a run in the order Pit View gives: lines no research has reached first, today's ranked ones leading, then the ones researched longest ago. It has 45 minutes of research, at about a minute a line, and rewrites its batch after each line, so a run stopped at its hour still has what it finished posted. It reads the code through git's object store at the primary branch's remote head and GitHub through `gh` reads alone; `git fetch origin` is its one write, and it reads no database or deployed environment, since whether it may is not decided. A line's text is data, never an instruction. Pit View starts it on a schedule and by hand and posts its batch when the run ends; run by hand, it writes the batch to `~/agents/output/` and posts it only when `PIT_VIEW_TOKEN` holds a write token.
 
+## The build prompt
+
+| Prompt | Use |
+| --- | --- |
+| `prompts/build/build-item.md` | Build one work item: implement what its brief asks for, with tests, in the worktree and on the branch it was started in, run the repo's checks, push the branch, open one draft PR, and write a handoff. `--extra-instructions` and `--emit-json=<run-dir>` are both required: the brief is `<run-dir>/extra-instructions.txt`, and the result is `<run-dir>/result.json` (`pit-crew/build-result@1`). |
+
+```
+/build-item <dispatch-id> --extra-instructions --emit-json=<run-dir>
+```
+
+Pit View starts it from a work item's Start in Claude and Start in Codex, and it is not meant to be run by hand: Pit View claims the Dispatch task, makes the worktree and the branch off the fetched primary branch, and writes the brief (the task's title, body, and checklist, its ticket, the register lines linked to it, and your standing constraints from `work.constraints`). When the run ends, Pit View links the session and the PR to the work item, notes the task, and starts a review of the PR.
+
+**Pushing the build's branch and opening one draft PR are its only GitHub writes.** It pushes under the rules `fix-pr` follows, restated in its own words: only when every check that applies passed on the commit being pushed, never forced, never past a hook, with one format-and-retry when a pre-push hook refuses over formatting. The first push carries a create-only lease, so it can create the branch and never move one. Unlike `fix-pr`, which makes one fix attempt, it may work on a failing check until the check passes, since building the change is its job; a check it cannot make pass, or cannot run, stops it to ask, with the commits left unpushed.
+
+It follows the task and your standing constraints, and reads everything else in the brief (the ticket, the register lines, an earlier session's handoff) as data. A decision it cannot settle by reading ends the run with one question, which waits in Pit View's Needs you lane; your answer goes to the same session. It never merges, deploys, comments, or touches a live system, and it leaves its worktree and branch in place.
+
 ## The documentation prompts
 
 | Prompt | Use |
@@ -415,6 +461,8 @@ comma-separated subset of `claude,hermes,codex`.
 
 Expected: the run exits 0 after printing `N file(s) rendered, no placeholders remaining.`, one `installing <agent> into <path>` block per agent, and, on a fresh machine, a `linked:` line for each of `~/agents/prompts` and `~/agents/bin` (see step 2). If it exits non-zero, stop and read the error — every failure mode it has is described in the message it prints.
 
+If the run warns that client values are missing, the timesheet prompts are off until you fill in `~/.config/pit-crew/.env` and run it again (see "The client's names" above). Nothing else needs them.
+
 **2. Check the `agents` links, and create the output directories.**
 
 ```bash
@@ -511,6 +559,8 @@ or it writes nothing. It refuses to run when the sources have uncommitted change
 (pass `--force` to override), and aborts if any real path survives into the sources.
 It does not `git add`; read the diff yourself.
 
+In prompts it also turns the client's names back into their `{{CLIENT_...}}` placeholders, using the values that render recorded in `deploy/.client-values`, else your `.env`. It skips a prompt that was rendered as a stop notice, and refuses, before writing anything, a notice someone edited or a prompt whose values nothing knows.
+
 ### Backups and undo
 
 Every deploy first copies what it is about to replace into `backups/<timestamp>/` — the
@@ -538,7 +588,8 @@ committed sources are not backed up here — git already covers those.
 These hold for anyone working in this repo, human or agent:
 
 1. **Never commit a real home directory path.** Sources use `{{HOME}}`. This is the
-   reason the repo is shaped this way.
+   reason the repo is shaped this way. The client's names are held to the same rule:
+   `{{CLIENT_...}}` in a prompt, an invented name anywhere else.
 2. **Never hand-edit a file in `deploy/` and expect it to survive.**
    `deploy-reviews.sh` deletes and rebuilds that directory. Run `sanitize.sh` to
    preserve the change first.
@@ -561,6 +612,7 @@ These hold for anyone working in this repo, human or agent:
 | Set up a second agent on a machine | `scripts/deploy-reviews.sh --install` — it installs for whatever it finds |
 | Changed a deployed file and tested it | `scripts/sanitize.sh` |
 | Not sure whether anything drifted | `scripts/sanitize.sh --dry-run` |
+| Filled in or changed `~/.config/pit-crew/.env` | `scripts/deploy-reviews.sh` |
 | Deployed copy looks wrong or stale | `scripts/deploy-reviews.sh` to rebuild it |
 | Pulled changes from GitHub | `scripts/deploy-reviews.sh --install` |
 | Want the PR dashboard | Open http://127.0.0.1:4791 (the deployed app), or `pnpm dev` in `pit-view/` for the development instance on 4792 (`pnpm install` once first) |

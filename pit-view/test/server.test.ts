@@ -196,6 +196,10 @@ test('the event stream registers the client, starts the active cycle and streams
     patches.forEach((patch, index) => assert.equal(patch.version, index + 1))
     assert.equal(patches[0]?.sync?.cycle?.trigger, 'active')
     assert.equal(patches[patches.length - 1]?.sync?.cycle?.state, 'finished')
+    // the fix router looks at what the cycle read, and its page part follows
+    patches.push(await stream.patch())
+    assert.deepEqual(patches[patches.length - 1]?.router?.items.map((item) => [item.number, item.kind, item.state]), [[101, 'changesRequested', 'open']])
+    assert.equal(patches[patches.length - 1]?.router?.enabled, false)
     assert.equal(h.server.clients.size(), 1)
 
     // the cache now answers with everything the patches carried
@@ -315,6 +319,8 @@ test('an idle page counts as paused: no active cycle, no interval, and its first
     assert.deepEqual((await send(`${h.base}/api/clients/tab-1`, 'POST', { visible: true, paused: false, idle: false })).body, { active: true, cycle: 1 })
     await stream.untilCycleEnds()
     await h.server.poller.idle()
+    // what the fix router saw in the cycle
+    assert.equal((await stream.patch()).router?.items.length, 1)
     assert.equal(h.time.pending(), 2, 'the keepalive and the interval timer')
 
     // going idle while visible clears the interval timer and nextCycleAt, as pausing does
@@ -552,7 +558,7 @@ test('GET /api/models serves the effective registry, the pinned fallback, each s
     assert.equal(first.status, 200)
     assert.deepEqual(first.body.registry.map((entry) => entry.id), ['sonnet', 'opus', 'gpt-6.1-terra', 'gpt-6.1-sol', 'deepseek-flash', 'kimi-code', 'qwen-coder-flash', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium'])
     assert.equal(first.body.fallback.id, 'kimi-code')
-    assert.deepEqual(first.body.slots, { review: ['sonnet', 'gpt-6.1-terra'], stack: 'sonnet', sweep: 'sonnet', autoReviewHuman: ['sonnet', 'gpt-6.1-terra'], autoReviewBot: 'sonnet', consolidator: 'sonnet' })
+    assert.deepEqual(first.body.slots, { review: ['sonnet', 'gpt-6.1-terra'], stack: 'sonnet', sweep: 'sonnet', autoReviewHuman: ['sonnet', 'gpt-6.1-terra'], autoReviewBot: 'sonnet', consolidator: 'sonnet', build: 'sonnet' })
     assert.deepEqual(first.body.warnings, [])
     const { body: stored } = await getJson<Config>(`${h.base}/api/config`)
     assert.equal((await saveConfigAs(h.server, { ...stored, models: { slots: { stack: 'ghost', review: ['opus', 'gpt-6.1-sol'] } } })).status, 200)
@@ -2117,7 +2123,7 @@ test('the view\'s Agent cell lists the starts a row offers, and the run list car
   }
 })
 
-test('a fix session starts only on the viewer\'s own PR: fix-pr with Claude, never --no-post, after the identity check; others\' PRs 422, Codex 400', async () => {
+test('a fix session starts only on the viewer\'s own PR: fix-pr on Claude or Codex, never --no-post, after the identity check; others\' PRs 422, Hermes and agy 400', async () => {
   const h = await setup({ config: { cloneDir: '~/dev/orbit', agent: { runner: 'codex', claudeModel: 'sonnet' } } })
   try {
     await filled(h)
@@ -2128,7 +2134,7 @@ test('a fix session starts only on the viewer\'s own PR: fix-pr with Claude, nev
     for (const number of [103, 104, 120]) assert.ok(!(rowIn(view, number)?.agent?.starts ?? []).some((start) => start.kind === 'fix'), `#${number}`)
     for (const number of [113, 106, 114, 115]) assert.ok(!(rowIn(view, number)?.agent?.starts ?? []).some((start) => start.kind === 'fix'), `#${number}`)
     assert.deepEqual(rowIn(view, 101)?.agent?.starts.find((start) => start.kind === 'fix'), {
-      kind: 'fix', label: 'Fix session', button: 'Fix requested changes', command: 'fix-pr', args: ['101'], runners: ['claude'],
+      kind: 'fix', label: 'Fix session', button: 'Fix requested changes', command: 'fix-pr', args: ['101'], runners: ['claude', 'codex'],
       posts: { kind: 'push', text: 'Pushes new commits to fix/webhook-retry on GitHub. It posts no replies or reviews, and stops to ask when a request needs judgment.' },
       repo: scenario.repo,
       viewer: 'vera-quill',
@@ -2145,16 +2151,18 @@ test('a fix session starts only on the viewer\'s own PR: fix-pr with Claude, nev
     assert.equal(others.status, 422)
     assert.match(String(others.body.error), /Fix session is offered only on your own PRs, and #113 is not yours/)
     assert.equal((await send(url(114), 'POST', { repo: scenario.repo, kind: 'fix', runner: 'claude' }, token(h))).status, 422)
-    const codex = await send(url(101), 'POST', { repo: scenario.repo, kind: 'fix', runner: 'codex' }, token(h))
-    assert.equal(codex.status, 400)
-    assert.match(String(codex.body.error), /Fix session runs with Claude only/)
-    assert.equal((await send(url(113), 'POST', { repo: scenario.repo, kind: 'fix', runner: 'codex' }, token(h))).status, 400)
+    for (const runner of ['hermes', 'agy']) {
+      const refused = await send(url(101), 'POST', { repo: scenario.repo, kind: 'fix', runner }, token(h))
+      assert.equal(refused.status, 400, runner)
+      assert.match(String(refused.body.error), /Fix session runs on Claude or Codex/)
+    }
+    assert.equal((await send(url(113), 'POST', { repo: scenario.repo, kind: 'fix', runner: 'codex' }, token(h))).status, 422)
     assert.equal((await send(url(101), 'POST', { repo: scenario.repo, kind: 'fix' })).status, 403)
     assert.equal(h.launch.children.length, 0)
     assert.equal(githubCalls(h.runner).filter((call) => call.args[1] === 'user').length, 0)
 
-    // with no runner it is Claude's, whatever the configured default is
-    const started = await send(url(101), 'POST', { repo: scenario.repo, kind: 'fix' }, token(h))
+    // held to Claude it is Claude's, whatever the configured default is
+    const started = await send(url(101), 'POST', { repo: scenario.repo, kind: 'fix', runner: 'claude' }, token(h))
     assert.equal(started.status, 200)
     assert.deepEqual([started.body.runner, started.body.command, started.body.args, started.body.label, started.body.tandem], ['claude', 'fix-pr', ['101'], 'Fix session', false])
     assert.match(lastWrite(h), /"\/fix-pr 101 --emit-json=[^"]+"/)
@@ -2336,7 +2344,7 @@ test('a stale jump is the ordinary start, and the server refuses a jump on a Fix
   }
 })
 
-test('Start in a fresh session: the server offers it on a review-pr start of a PR with an earlier review session, passes it to the launcher, and refuses one that is not true or false, or on a start that is not review-pr', async () => {
+test('Start in a fresh session: the server offers it on a review-pr start of a PR with an earlier review session, passes it to the launcher, and refuses one that is not true or false, or on a start that continues no session', async () => {
   const h = await setup({ config: { cloneDir: '~/dev/orbit', maxConcurrentReviews: 3 } })
   try {
     await filled(h)
@@ -2352,9 +2360,9 @@ test('Start in a fresh session: the server offers it on a review-pr start of a P
     const starts = rowIn((await getJson<View>(`${h.base}/api/view`)).body, 106)?.agent?.starts ?? []
     assert.equal(starts.find((start) => start.kind === 'default')?.resumable?.runId, first.id)
     assert.equal((await send(url(106), 'POST', { repo: scenario.repo, kind: 'default', freshSession: 'yes' }, token(h))).status, 400)
-    const fix = await send(url(101), 'POST', { repo: scenario.repo, kind: 'fix', freshSession: true }, token(h))
-    assert.equal(fix.status, 422)
-    assert.match(String(fix.body.error), /Start in a fresh session is offered only on/)
+    const relevancy = await send(url(101), 'POST', { repo: scenario.repo, kind: 'relevancy', freshSession: true }, token(h))
+    assert.equal(relevancy.status, 422)
+    assert.match(String(relevancy.body.error), /Start in a fresh session is offered only on/)
     assert.equal(h.launch.children.length, 0)
     const fresh = await send(url(106), 'POST', { repo: scenario.repo, kind: 'default', freshSession: true }, token(h))
     assert.equal(fresh.status, 200)
@@ -2441,7 +2449,8 @@ test('a start whose Claude command file is missing is offered disabled with the 
     const before = await view()
     const starts = rowIn(before, 106)?.agent?.starts ?? []
     assert.deepEqual(starts.map((start) => [start.kind, start.unavailable, start.commandMissing ?? null]), [['tandem', reason('review-pr'), reason('review-pr')], ['default', null, reason('review-pr')]])
-    assert.equal(rowIn(before, 101)?.agent?.updateRefusal, reason('update-pr'))
+    // Codex can run update-pr, so the buttons stay
+    assert.equal(rowIn(before, 101)?.agent?.updateRefusal, undefined)
     assert.equal(before.sweeps.start.commandMissing, reason('review-dependabot-sweep'))
     // the server refuses every start on Claude, and a Codex start of the same command is not refused
     for (const body of [{ repo: scenario.repo }, { repo: scenario.repo, kind: 'tandem' }, { repo: scenario.repo, kind: 'default', runner: 'claude' }]) {
@@ -2450,7 +2459,7 @@ test('a start whose Claude command file is missing is offered disabled with the 
       assert.equal(refused.body.error, reason('review-pr'))
     }
     const sha = h.server.cache.readView(scenario.repo).open.find((entry) => entry.number === 101)!.pr.headRefOid
-    const update = { action: 'update', repo: scenario.repo, viewer: scenario.viewer, headSha: sha, base: 'main' }
+    const update = { action: 'update', repo: scenario.repo, viewer: scenario.viewer, headSha: sha, base: 'main', runner: 'claude' }
     const updateRefused = await send(`${h.base}/api/prs/101/actions`, 'POST', update, { ...token(h), Origin: h.base })
     assert.equal(updateRefused.status, 422)
     assert.equal(updateRefused.body.error, reason('update-pr'))

@@ -1346,6 +1346,28 @@ const headOf = (world: World, number: number): string => {
   return row.pr.headRefOid
 }
 
+test('the worktree of a run or a sweep let go unproved stays while its process may still run, whatever result.json that process writes and whether or not its PR closed, and goes with the first sweep after', async () => {
+  const world = await setup()
+  try {
+    const run = seedRun(world, { number: 9001, status: 'failed', pid: 4501 })
+    const sweep = seedSweep(world, { status: 'stopped', pid: 4502 })
+    const gone = [await seedWorktree(world, 'run', run.id), await seedWorktree(world, 'sweep', sweep.id)]
+    world.server.cache.updateRun(run.id, { unprovedExit: { pid: 4501, startedAt: 'start-4501' } })
+    world.server.cache.updateSweep(sweep.id, { unprovedExit: { pid: 4502, startedAt: 'start-4502' } })
+    const dir = join(world.home, '.local', 'state', 'pit-view', 'runs', String(run.id))
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'result.json'), JSON.stringify(reviewResult({ target: { repo: scenario.repo, pr: 9001 }, posted: null, notPostedReason: 'noPost' })))
+    await tick(world)
+    assert.deepEqual(world.git.verbs('worktree', 'remove'), [])
+    world.server.cache.updateRun(run.id, { unprovedExit: null })
+    world.server.cache.updateSweep(sweep.id, { unprovedExit: null })
+    await tick(world)
+    assert.deepEqual(removedNames(world), gone.map((path) => basename(path)).sort())
+  } finally {
+    await world.cleanup()
+  }
+})
+
 const otherRepo = 'octo-example/another'
 
 const removedNames = (world: World): string[] => world.git.verbs('worktree', 'remove').map((call) => basename(call.args[4] ?? '')).sort()

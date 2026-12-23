@@ -314,6 +314,9 @@ test('a failed run shows why in words, with the detail kept, and a stopped run s
   assert.equal(noteText('noReport'), 'The run said it was done, but its report file is missing.')
   // the command's own error is shown as it came
   assert.equal(noteText('gh could not read the PR'), 'gh could not read the PR')
+  // an advisory, a finding set aside or prose flagged, reads as one that changed nothing
+  assert.equal(noteText('noResult: no result.json · advisory: Set aside: one finding'), 'The run ended without a valid result file: no result.json · For your attention, and it changed no outcome: Set aside: one finding')
+  assert.equal(noteText('advisory: Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten'), 'For your attention, and it changed no outcome: Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten')
   assert.equal(noteText(null), null)
   assert.equal(noteText('  '), null)
   const stopped = drawerModel(input(finished({ status: 'stopped', text: 'Stopped', note: null, result: null })))
@@ -937,7 +940,7 @@ test('a run start names the repository and viewer of the option the confirmation
   const source = await readFile(join(import.meta.dirname, '..', 'public', 'drawer.ts'), 'utf8')
   // the confirmation's signature holds every option, so a change of repository rebuilds it too
   assert.match(source, /sig: JSON\.stringify\(\[model\.starts,/)
-  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && option\.resumable !== undefined, second\)\)/)
+  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && \(option\.resumable !== undefined \|\| followsContext\(asked\.kind\)\), second, asked\.provider\)\)/)
 })
 
 // an Update session's finished run: its method and why, the push, and its conflicts and checks
@@ -1510,7 +1513,7 @@ test('the real caller builds the confirmation closed and sends through the one r
   assert.match(source, /'data-confirm': 'standing-text'/)
   assert.match(source, /standing: model\.confirm\.standing === null \? null : \{ \.\.\.model\.confirm\.standing, omit: '' \}/)
   // the request is built from the two rules
-  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && option\.resumable !== undefined, second\)\)/)
+  assert.match(source, /startRequest\(n, asked\.kind, sent\.runner, option\.repo, option\.viewer, options\.token, commentsCheckOn\(asked, option\), specialInstructionsSent\(asked, option\), jump && option\.jump !== undefined, asked\.fixPrompt, sent\.model, standingInstructionsSent\(asked, option\), asked\.freshSession === true && \(option\.resumable !== undefined \|\| followsContext\(asked\.kind\)\), second, asked\.provider\)\)/)
   // the checkbox rebuilds the confirmation (it shows or hides the box), so its state is in the signature and the text is not
   assert.match(source, /extraBox: model\.confirm\.extraBox === null \? null : model\.confirm\.extraBox\.checked/)
   assert.match(source, /name: 'drawer-extra-on'/)

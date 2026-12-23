@@ -86,7 +86,7 @@ const count = (cache: Cache): number => Number(cache.db.prepare('SELECT count(*)
 // the cache
 
 test('the reports tables are as versions 24 and 25 made them: version 24 added the reports and report_sweeps tables, version 25 the repository of each sweep, and neither changed a GitHub table, nor did version 26, 28, 29, 31, 32, or 33 after them, while versions 27 and 30 did', () => {
-  assert.equal(schemaVersion, 33)
+  assert.equal(schemaVersion, 34)
   assert.equal(githubTablesVersion, 30)
   const cache = openCache({ path: ':memory:', clock: fakeTime().clock })
   const columns = cache.db.prepare('PRAGMA table_info(reports)').all().map((column) => String(column.name))
@@ -228,7 +228,7 @@ test('a tandem whose two reviewers ran on two models stores its final report and
     assert.deepEqual({ ...final, id: 0 }, {
       id: 0, repo, prNumber: 106, runId: run.id, groupId: `run-${run.id}`, kind: 'review', command: 'review-pr', role: 'consolidator', slot: null, attempt: 1, tandem: true, degraded: false,
       reviewedOid: heads[106], headRef: reportCases.tandem.branch, model: 'opus', modelId: 'opus', runner: 'claude', provider: 'anthropic', modelAccess: 'claudeSubscription', modelChoice: null, fallback: false,
-      outcome: 'done', models: reportCases.tandem.run.models, verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'] }], fixAttempts: 1, ci: 'green',
+      outcome: 'done', models: reportCases.tandem.run.models, verdict: 'changesRequested', findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'], file: 'src/retry.ts', line: 12, body: 'The retry loop sleeps a fixed second, so a failing call is retried at full rate.' }], fixAttempts: 1, ci: 'green',
       postedForm: 'requestChanges', postedUrl: 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-1', postedAt: run.finishedAt, notPostedReason: null,
       ingest: 'result', fileName: 'PR-106.md', fileMtime: isoOf(Date.parse(monday) + 60_000), bodyHash: reportHash(body), prClosedAt: null, supersededAt: null, body,
       createdAt: isoOf(Date.parse(monday) + 60_000), ingestedAt: isoOf(w.time.clock.now()),

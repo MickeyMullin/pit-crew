@@ -1,8 +1,9 @@
 // test/launcher.test.ts
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { appendFile, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { confirmHolds, drawerModel, storedAskModel } from '../public/drawerview.ts'
 import type { Confirm } from '../public/drawerview.ts'
@@ -18,9 +19,11 @@ import {
   agentCell, childEnv, currentOffers, claudeInvocation, codexInvocation, codexNote, createLauncher, createReviewLine, defaultRun, descendantGroups, doneText, emptyStream, gitConfigEnv,
   emptySteps, fixOfferOf, foldStream, foldSteps, isHttpUrl, isTandemRun, judge, LaunchError, notOffered, parsePs, parseResult, parseStepEvent, procsFrom, remoteNamesRepo,
   modelLabels, noteKind, postRefused, requestText, reviewFits, runners, runView, shellPath, startOptions, stepsOf, systemFs, updateRequest,
-  codexSandboxArgs,
+  codexSandboxArgs, advisoryNote, splitAdvisory, withAdvisory, unprovedLookups,
 } from '../src/launcher.ts'
 import type { Launcher, LaunchSpec, ReviewResult, RunResultJson, StartRequest, StepEvent } from '../src/launcher.ts'
+import type { KeyHolder } from '../src/keyholder.ts'
+import { profileEnvPath } from '../src/openrouter.ts'
 import { createPoller } from '../src/poller.ts'
 import type { Patch } from '../src/poller.ts'
 import { scenario } from './fixtures/scenario.ts'
@@ -435,7 +438,7 @@ test('each start says which runners it works with and what it does on GitHub', a
   const nothing = { kind: 'nothing', text: 'Posts nothing; writes the report only.' }
   const push = { kind: 'push', text: 'Pushes new commits to feat/sync-status-endpoint on GitHub. It posts no replies or reviews, and stops to ask when a request needs judgment.' }
   const reads = { kind: 'nothing', text: 'Posts nothing and changes nothing: it reads the PR and its base branch and says whether the PR is still needed and whether it needs updates.' }
-  assert.deepEqual(await posts(104), { default: [['claude', 'codex'], nothing], tandem: [['claude', 'codex'], nothing], stack: [['claude', 'codex'], stack], relevancy: [['claude', 'codex'], reads], fix: [['claude'], push] })
+  assert.deepEqual(await posts(104), { default: [['claude', 'codex'], nothing], tandem: [['claude', 'codex'], nothing], stack: [['claude', 'codex'], stack], relevancy: [['claude', 'codex'], reads], fix: [['claude', 'codex'], push] })
   assert.deepEqual((await posts(114)).default, [['claude', 'codex'], { kind: 'autoApprove', text: 'Posts its report to the PR as @vera-quill and may approve the PR automatically.' }])
 })
 
@@ -630,6 +633,12 @@ test('posted.url must be an absolute http or https URL, so a hostile result.json
   assert.match(settled.note ?? '', /^noResult: result.json: posted must be/)
 })
 
+test('an unproved recovery settles failed without accepting a result written by the still-live process', () => {
+  const parsed = parseResult(JSON.stringify(reviewResult({ status: 'done' })))
+  const judgement = judge({ stopped: false, restarted: true, unproved: 'the pid lookup failed', exit: null, reportExists: true, denials: [], lastEvent: null, parsed })
+  assert.deepEqual(judgement, { status: 'failed', note: 'serverRestarted: the pid lookup failed', result: null })
+})
+
 // settling
 
 test('settling reads result.json alone: done, failed, needsInput, noResult, noReport, permissionDenied, stopped, serverRestarted', () => {
@@ -706,9 +715,9 @@ test('a clone is recognized by any remote naming the repo, over https or ssh', (
 // the launcher, with fake processes and a real temp folder
 
 // missing holds the Claude commands not installed, which a test may change while the launcher runs; none when left out
-type HarnessOptions = { config?: Partial<Config>, launch?: FakeLaunch, gh?: FakeRunner, keepRuns?: number, missing?: { current: ReadonlySet<string> } }
+type HarnessOptions = { config?: Partial<Config>, launch?: FakeLaunch, gh?: FakeRunner, keepRuns?: number, missing?: { current: ReadonlySet<string> }, keyHolder?: KeyHolder }
 
-const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(), keepRuns, missing }: HarnessOptions = {}) => {
+const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(), keepRuns, missing, keyHolder }: HarnessOptions = {}) => {
   const temp = await tempDir()
   // resolved, so the reports folder's real path is still under it on macOS
   const home = await realpath(temp.dir)
@@ -740,6 +749,7 @@ const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(
       env: launch.deps.env,
       newSessionId: launch.deps.newSessionId,
       ...(missing === undefined ? {} : { missingCommands: () => missing.current }),
+      ...(keyHolder === undefined ? {} : { keyHolder }),
       onWatch: (run) => watched.push(run.id),
       onChange,
       line: createReviewLine({ config: () => settings.current, timers: time.timers, ...(onQueueing === undefined ? {} : { onQueueing }) }),
@@ -878,7 +888,7 @@ test('a start checks gh\'s account, spawns Claude in cloneDir with a clean envir
   }
 })
 
-test('a tandem start is no longer Claude only: with Codex configured it runs the conductor as its consolidator, its first reviewer goes on Codex through its choice, another runner for the run itself is refused, and a Fix session stays refused', async () => {
+test('a tandem start is no longer Claude only: with Codex configured it runs the conductor as its consolidator, its first reviewer goes on Codex through its choice, another runner for the run itself is refused', async () => {
   const h = await harness({ config: { agent: { runner: 'codex', claudeModel: 'sonnet' } } })
   try {
     const tandem = request(106, { args: ['106', '--tandem'], label: 'Tandem review' })
@@ -895,7 +905,6 @@ test('a tandem start is no longer Claude only: with Codex configured it runs the
     h.launch.children.at(-1)!.exit(0)
     await h.launcher.settled(picked.id)
     await assert.rejects(h.launcher.start({ ...tandem, runner: 'codex' }), (error: unknown) => error instanceof LaunchError && error.code === 'tandemRunner')
-    await assert.rejects(h.launcher.start(request(106, { command: 'fix-pr', args: ['106'], label: 'Fix', runner: 'codex' })), (error: unknown) => error instanceof LaunchError && error.code === 'fixRunner')
   } finally {
     await h.cleanup()
   }
@@ -1070,7 +1079,7 @@ test('an Update session started through the launcher is never a tandem: no --tan
 test('a scheduled tandem whose reviewer stops to ask settles as failed with the question as its reason, and the same stop in a manual tandem stays a stop to ask', async () => {
   const h = await harness()
   try {
-    const stop = reviewResult({ status: 'needsInput', question: 'The secondary failed: consolidate without it?', reviewed: null, verdict: null, findings: [], report: null })
+    const stop = reviewResult({ status: 'needsInput', question: 'The secondary failed: consolidate without it?', reviewed: null, verdict: null, findings: [], posted: null, notPostedReason: 'awaitingAnswer', report: null })
     const scheduled = request(106, { args: ['106', '--tandem', '--no-post'] })
     const queued = h.launcher.queueScheduled(scheduled, join(h.home, 'dev', 'orbit'), { tick: h.cache.createTick(scenario.repo).id, reason: 'new', headOid: 'f00dfacecafebeefdeadbeef0123456789abcdef', posting: false })
     const started = await h.launcher.startScheduled(queued.id, scheduled, { args: scheduled.args, posting: false }, async () => join(h.home, 'agents', 'worktrees', `run-${queued.id}`))
@@ -1337,6 +1346,377 @@ test('a recovered run whose start time matches, or cannot be read for its live p
     assert.deepEqual([(await within(settled)).status, noteKind(h.cache.getRun(run.id)?.note ?? null)], ['failed', 'noResult'])
   } finally {
     launcher.close()
+    await h.cleanup()
+  }
+})
+
+// a restart whose own lookup of a live pid's start time fails: the run is watched while it is asked again, not settled as if another process held the pid
+const unprovedRun = async (h: Harness, failure: 'rejects' | 'empty') => {
+  const run = await h.launcher.start(request())
+  const child = h.launch.children.at(-1)!
+  h.launcher.close()
+  h.launch.startTimeFailure = failure
+  const launcher = h.make()
+  h.watched.length = 0
+  await launcher.recover()
+  return { run, child, pid: child.pid, launcher }
+}
+
+// one poll of a watched folder, run to its end: the next one is armed
+const pollOnce = async (h: Harness): Promise<void> => {
+  h.time.advance(10 * second)
+  await waitFor(() => h.time.nextAt() === h.time.clock.now() + 10 * second)
+}
+
+const failureText = (failure: 'rejects' | 'empty'): string => failure === 'rejects' ? 'rejects' : 'gives nothing for its live pid'
+
+for (const failure of ['rejects', 'empty'] as const) {
+  test(`a restart whose start time lookup ${failureText(failure)} watches the run again, holding its slot, and proves it once a later poll's lookup answers`, async () => {
+    const h = await harness({ config: { maxConcurrentReviews: 1 } })
+    const { run, child, pid, launcher } = await unprovedRun(h, failure)
+    try {
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      assert.deepEqual(h.watched, [run.id])
+      // its slot is held, so the next review waits
+      const queued = await launcher.start(request(113, { label: 'Review' }))
+      assert.equal(queued.status, 'queued')
+      for (let poll = 0; poll < 3; poll++) {
+        await pollOnce(h)
+      }
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      assert.equal(h.cache.getRun(queued.id)?.status, 'queued')
+      // the lookup answers again with the recorded start time, and the run, proved, is watched past the bound
+      h.launch.startTimeFailure = null
+      h.time.advance(10 * second)
+      await quiet()
+      h.launch.startTimeFailure = failure
+      for (let poll = 0; poll < unprovedLookups + 2; poll++) {
+        await pollOnce(h)
+      }
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      assert.deepEqual(h.launch.kills, [])
+      // its process ends, and it settles from its result.json, freeing its slot
+      h.launch.startTimeFailure = null
+      await h.report(106)
+      await child.result(reviewResult())
+      h.launch.alive.delete(pid)
+      const settled = launcher.settled(run.id)
+      h.time.advance(10 * second)
+      assert.equal((await within(settled)).status, 'done')
+      await waitFor(() => h.cache.getRun(queued.id)?.status === 'running')
+    } finally {
+      launcher.close()
+      await h.cleanup()
+    }
+  })
+
+  test(`a restart whose start time lookup ${failureText(failure)} settles the run as gone once a later lookup finds another start time or no process`, async () => {
+    for (const ending of ['replaced', 'exited'] as const) {
+      const h = await harness()
+      const { run, pid, launcher } = await unprovedRun(h, failure)
+      try {
+        h.time.advance(10 * second)
+        await quiet()
+        assert.equal(h.cache.getRun(run.id)?.status, 'running', ending)
+        h.launch.startTimeFailure = null
+        if (ending === 'replaced') h.launch.startTimes.set(pid, 'a replacement')
+        else h.launch.alive.delete(pid)
+        const settled = launcher.settled(run.id)
+        h.time.advance(10 * second)
+        assert.deepEqual([(await within(settled)).status, noteKind(h.cache.getRun(run.id)?.note ?? null)], ['failed', 'noResult'], ending)
+        assert.deepEqual(h.launch.kills, [], ending)
+      } finally {
+        launcher.close()
+        await h.cleanup()
+      }
+    }
+  })
+
+  test(`a restart whose start time lookup ${failureText(failure)} at every try settles the run as serverRestarted after ${unprovedLookups} tries, unsignaled, and frees its slot`, async () => {
+    const h = await harness({ config: { maxConcurrentReviews: 1 } })
+    const { run, pid, launcher } = await unprovedRun(h, failure)
+    try {
+      const queued = await launcher.start(request(113, { label: 'Review' }))
+      assert.equal(queued.status, 'queued')
+      // the restart's lookup was the first try, so the polls make the rest
+      for (let poll = 1; poll < unprovedLookups - 1; poll++) {
+        await pollOnce(h)
+      }
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      const settled = launcher.settled(run.id)
+      h.time.advance(10 * second)
+      const final = await within(settled)
+      assert.equal(final.status, 'failed')
+      assert.match(final.note ?? '', new RegExp(`^serverRestarted: the start time of live pid ${pid} could not be read in ${unprovedLookups} tries after the restart`))
+      assert.deepEqual(h.launch.kills, [])
+      assert.ok(h.launch.alive.has(pid), 'the process is never signaled')
+      await waitFor(() => h.cache.getRun(queued.id)?.status === 'running')
+    } finally {
+      launcher.close()
+      await h.cleanup()
+    }
+  })
+
+  test(`a restart whose start time lookup ${failureText(failure)} at every try fails the run as serverRestarted even when it has written a done result.json, which proves no exit`, async () => {
+    const h = await harness({ config: { maxConcurrentReviews: 1 } })
+    const { run, child, pid, launcher } = await unprovedRun(h, failure)
+    try {
+      await h.report(106)
+      await child.result(reviewResult())
+      for (let poll = 1; poll < unprovedLookups - 1; poll++) {
+        await pollOnce(h)
+      }
+      assert.equal(h.cache.getRun(run.id)?.status, 'running', 'a result written by a live process settles nothing')
+      const settled = launcher.settled(run.id)
+      h.time.advance(10 * second)
+      const final = await within(settled)
+      assert.deepEqual([final.status, noteKind(final.note), final.result], ['failed', 'serverRestarted', null])
+      assert.match(final.note ?? '', /could not be read in \d+ tries after the restart/)
+      assert.deepEqual(h.launch.kills, [])
+      assert.ok(h.launch.alive.has(pid))
+    } finally {
+      launcher.close()
+      await h.cleanup()
+    }
+  })
+
+  test(`a hermes run whose restart lookup ${failureText(failure)} at every try leaves its files as written while its process may run, refuses Re-read result, and clears them of keys once the process is gone`, async () => {
+    const h = await harness()
+    const key = 'sk-or-v1-INVENTEDinventedinventedinvented0c4f1a'
+    try {
+      const run = await h.launcher.start(request())
+      const child = h.launch.children.at(-1)!
+      h.launcher.close()
+      h.cache.updateRun(run.id, { runner: 'hermes', resume: 'cd ~/dev/orbit && hermes -p pitview chat --resume local-0001' })
+      await mkdir(dirname(profileEnvPath(h.home, 'pitview')), { recursive: true })
+      await writeFile(profileEnvPath(h.home, 'pitview'), `OPENROUTER_API_KEY=${key}\n`, { mode: 0o600 })
+      const stderr = join(h.stateDir, 'runs', String(run.id), 'stderr.log')
+      await writeFile(stderr, `auth failed for ${key}\n`)
+      h.launch.startTimeFailure = failure
+      const launcher = h.make()
+      await launcher.recover()
+      try {
+        for (let poll = 1; poll < unprovedLookups - 1; poll++) {
+          await pollOnce(h)
+        }
+        const settled = launcher.settled(run.id)
+        h.time.advance(10 * second)
+        assert.equal(noteKind((await within(settled)).note), 'serverRestarted')
+        await quiet()
+        // the process may still be writing, so nothing it wrote is rewritten, and what it appends stays in the same file
+        await appendFile(stderr, `retrying with ${key}\n`)
+        assert.equal(await readFile(stderr, 'utf8'), `auth failed for ${key}\nretrying with ${key}\n`)
+        await assert.rejects(launcher.reread(run.id), (error: unknown) => error instanceof LaunchError && error.code === 'busy')
+        h.time.advance(10 * second)
+        await quiet()
+        assert.match(await readFile(stderr, 'utf8'), new RegExp(key))
+        // its process goes, and the next check clears every key from its files
+        h.launch.alive.delete(child.pid)
+        h.time.advance(10 * second)
+        await waitFor(() => !readFileSync(stderr, 'utf8').includes(key))
+        assert.equal(await readFile(stderr, 'utf8'), 'auth failed for [key]\nretrying with [key]\n')
+        assert.deepEqual(h.launch.kills, [])
+      } finally {
+        launcher.close()
+      }
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test(`Stop on a run whose restart lookup ${failureText(failure)} signals nothing, and a run never proved settles as serverRestarted, not stopped`, async () => {
+    const h = await harness()
+    const { run, pid, launcher } = await unprovedRun(h, failure)
+    try {
+      const settled = launcher.settled(run.id)
+      assert.equal(launcher.stop(run.id).status, 'running')
+      for (let poll = 1; poll < unprovedLookups - 1; poll++) {
+        h.time.advance(10 * second)
+        await quiet()
+      }
+      assert.deepEqual(h.launch.kills, [])
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      h.time.advance(10 * second)
+      const final = await within(settled)
+      assert.deepEqual([final.status, noteKind(final.note)], ['failed', 'serverRestarted'])
+      assert.deepEqual(h.launch.kills, [])
+      assert.ok(h.launch.alive.has(pid))
+    } finally {
+      launcher.close()
+      await h.cleanup()
+    }
+  })
+}
+
+// a run let go unproved: its restart's lookup and every poll's after it gave no start time for its live pid
+const letGo = async (h: Harness, launcher: Launcher, id: number): Promise<Run> => {
+  for (let poll = 1; poll < unprovedLookups - 1; poll++) {
+    await pollOnce(h)
+  }
+  const settled = launcher.settled(id)
+  h.time.advance(10 * second)
+  const final = await within(settled)
+  await quiet()
+  return final
+}
+
+const refusedAsBusy = (error: unknown): boolean => error instanceof LaunchError && error.code === 'busy' && /let go without proof/.test(error.message)
+
+for (const runner of ['claude', 'codex'] as const) {
+  test(`a ${runner} run let go unproved cannot be read again, though it writes a done result.json, until its process is known to be gone, across restarts of the server`, async () => {
+    const h = await harness()
+    try {
+      const run = await h.launcher.start(request(106, { runner }))
+      const child = h.launch.children.at(-1)!
+      h.launcher.close()
+      h.cache.updateRun(run.id, { resume: 'cd ~/dev/orbit && resume local-0001' })
+      h.launch.startTimeFailure = 'empty'
+      const first = h.make()
+      await first.recover()
+      assert.equal(noteKind((await letGo(h, first, run.id)).note), 'serverRestarted')
+      assert.deepEqual(h.cache.getRun(run.id)?.unprovedExit, { pid: child.pid, startedAt: `start-${child.pid}` })
+      await h.report(106)
+      await child.result(reviewResult())
+      await assert.rejects(first.reread(run.id), refusedAsBusy)
+      // a lookup that answers with the recorded start time proves the process is still the run's, so the refusal stands
+      h.launch.startTimeFailure = null
+      h.time.advance(10 * second)
+      await quiet()
+      await assert.rejects(first.reread(run.id), refusedAsBusy)
+      await first.close()
+      // the next server refuses before it has recovered and after, for as long as the process lives
+      const again = h.make()
+      await assert.rejects(again.reread(run.id), refusedAsBusy)
+      await again.recover()
+      h.time.advance(10 * second)
+      await quiet()
+      await assert.rejects(again.reread(run.id), refusedAsBusy)
+      assert.equal(h.cache.getRun(run.id)?.status, 'failed')
+      // another process has the pid, so the run's has gone, and what it wrote is final
+      h.launch.startTimes.set(child.pid, 'a replacement')
+      h.time.advance(10 * second)
+      await waitFor(() => h.cache.getRun(run.id)?.unprovedExit === null)
+      assert.equal((await again.reread(run.id)).status, 'done')
+      assert.deepEqual(h.launch.kills, [])
+    } finally {
+      await h.cleanup()
+    }
+  })
+}
+
+test('a hermes run let go unproved, whose server closes before its process is gone, is cleared by the next server with the keys of its launch, the report its result names included, and its key holder is released only then', async () => {
+  const launchKey = 'sk-or-v1-INVENTEDinventedinventedinvented0c4f1a'
+  const laterKey = 'sk-or-v1-INVENTEDinventedinventedinvented77be20'
+  const released: string[] = []
+  const h = await harness({ keyHolder: { hold: async () => {}, fetch: async () => ({ file: null, env: launchKey }), release: async (name) => void released.push(name) } })
+  try {
+    const run = await h.launcher.start(request())
+    const child = h.launch.children.at(-1)!
+    h.launcher.close()
+    h.cache.updateRun(run.id, { runner: 'hermes', resume: 'cd ~/dev/orbit && hermes -p pitview chat --resume local-0001' })
+    // the key was replaced while the run went on, so only the holder still has the one it was launched with
+    await mkdir(dirname(profileEnvPath(h.home, 'pitview')), { recursive: true })
+    await writeFile(profileEnvPath(h.home, 'pitview'), `OPENROUTER_API_KEY=${laterKey}\n`, { mode: 0o600 })
+    const stderr = join(child.runDir, 'stderr.log')
+    const report = join(h.home, 'agents', 'output', 'PR-106.md')
+    const holding = (path: string): boolean => readFileSync(path, 'utf8').includes(launchKey)
+    await writeFile(stderr, `auth failed for ${launchKey}\n`)
+    h.launch.startTimeFailure = 'rejects'
+    const first = h.make()
+    await first.recover()
+    await letGo(h, first, run.id)
+    await first.close()
+    // written after the settle, and between the two servers
+    await writeFile(report, `Reviewed commit: \`x\` @ \`f00dfac\`\n${launchKey}\n`)
+    await child.result(reviewResult())
+    await appendFile(join(child.runDir, 'result.json'), ' ')
+    const next = h.make()
+    await next.recover()
+    h.time.advance(10 * second)
+    await quiet()
+    assert.ok(holding(stderr) && holding(report), 'nothing is rewritten while the process may still write')
+    assert.deepEqual(released, [])
+    await assert.rejects(next.reread(run.id), refusedAsBusy)
+    h.launch.alive.delete(child.pid)
+    h.time.advance(10 * second)
+    await waitFor(() => h.cache.getRun(run.id)?.unprovedExit === null)
+    assert.ok(!holding(stderr) && !holding(report))
+    assert.equal(await readFile(stderr, 'utf8'), 'auth failed for [key]\n')
+    await waitFor(() => released.length > 0)
+    assert.deepEqual(released, [`runs-${run.id}`])
+    assert.equal((await next.reread(run.id)).status, 'done')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a run let go unproved whose process went while no server ran is cleared as the next server starts, and one whose row refuses the write is cleared again at the next check', async () => {
+  const h = await harness()
+  const { run, pid, launcher } = await unprovedRun(h, 'empty')
+  try {
+    await letGo(h, launcher, run.id)
+    await launcher.close()
+    h.launch.alive.delete(pid)
+    h.cache.db.exec('CREATE TRIGGER refuse BEFORE UPDATE OF unproved_exit ON runs BEGIN SELECT RAISE(ABORT, \'refused\'); END')
+    const next = h.make()
+    await next.recover()
+    h.time.advance(0)
+    await quiet()
+    assert.notEqual(h.cache.getRun(run.id)?.unprovedExit, null)
+    h.cache.db.exec('DROP TRIGGER refuse')
+    h.time.advance(10 * second)
+    await waitFor(() => h.cache.getRun(run.id)?.unprovedExit === null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a run let go unproved whose settle the database refuses still waits on its process, and a Stop that then records its ending records that too', async () => {
+  const h = await harness()
+  const { run, pid, launcher } = await unprovedRun(h, 'empty')
+  try {
+    h.cache.db.exec('CREATE TRIGGER refuse BEFORE UPDATE OF status ON runs BEGIN SELECT RAISE(ABORT, \'refused\'); END')
+    await letGo(h, launcher, run.id)
+    assert.deepEqual([h.cache.getRun(run.id)?.status, h.cache.getRun(run.id)?.unprovedExit], ['running', null])
+    h.cache.db.exec('DROP TRIGGER refuse')
+    assert.equal(launcher.stop(run.id).status, 'stopped')
+    assert.equal(h.cache.getRun(run.id)?.unprovedExit?.pid, pid)
+    assert.deepEqual(h.launch.kills, [])
+    h.launch.alive.delete(pid)
+    h.time.advance(10 * second)
+    await waitFor(() => h.cache.getRun(run.id)?.unprovedExit === null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a hermes review in tandem let go unproved has its parts\' files cleared of keys once its process is gone, and records no roles before', async () => {
+  const key = 'sk-or-v1-INVENTEDinventedinventedinvented0c4f1a'
+  const h = await harness()
+  try {
+    const run = await h.launcher.start(request())
+    const child = h.launch.children.at(-1)!
+    h.launcher.close()
+    h.cache.updateRun(run.id, { args: ['106', '--tandem'] })
+    await mkdir(dirname(profileEnvPath(h.home, 'pitview')), { recursive: true })
+    await writeFile(profileEnvPath(h.home, 'pitview'), `OPENROUTER_API_KEY=${key}\n`, { mode: 0o600 })
+    const role = { role: 'reviewer', slot: 1, attempt: 1, id: 'kimi-code', runner: 'hermes', provider: 'openrouter', model: 'kimi', fallback: false, outcome: 'done' }
+    await writeFile(join(child.runDir, 'conductor.json'), JSON.stringify({ schema: 'pit-view/conductor@1', roles: [role] }))
+    const part = join(child.runDir, 'reviewers', '1-1', 'stderr.log')
+    await mkdir(dirname(part), { recursive: true })
+    await writeFile(part, `auth failed for ${key}\n`)
+    h.launch.startTimeFailure = 'empty'
+    const launcher = h.make()
+    await launcher.recover()
+    const final = await letGo(h, launcher, run.id)
+    assert.equal(noteKind(final.note), 'serverRestarted')
+    assert.equal(final.models?.roles[0]?.id, 'sonnet', 'its row keeps the models it was launched with')
+    assert.match(await readFile(part, 'utf8'), new RegExp(key))
+    h.launch.alive.delete(child.pid)
+    h.time.advance(10 * second)
+    await waitFor(() => h.cache.getRun(run.id)?.unprovedExit === null)
+    assert.equal(await readFile(part, 'utf8'), 'auth failed for [key]\n')
+  } finally {
     await h.cleanup()
   }
 })
@@ -2080,6 +2460,34 @@ test('a stop asked while a run is still being launched signals it once it is wat
     await h.cleanup()
   }
 })
+
+for (const [command, args] of [['review-pr', ['106']], ['fix-pr', ['106', '--source=local']]] as const) {
+  test(`a stop asked while a ${command} run is still being launched ends it stopped when its setup then fails, with nothing spawned, and frees its PR`, async () => {
+    const launch = fakeLaunch()
+    let stop: () => void = () => {}
+    launch.deps.fs = {
+      ...launch.deps.fs,
+      mkdir: async () => {
+        stop()
+        throw new Error('invented: ENOSPC')
+      },
+    }
+    const h = await harness({ launch, config: { maxConcurrentReviews: 1 } })
+    try {
+      stop = () => void h.launcher.stop(h.watched[0]!)
+      const run = await h.launcher.start(request(106, { command, args: [...args] }))
+      assert.deepEqual([run.status, run.note], ['stopped', null])
+      assert.equal(h.cache.getRun(run.id)?.status, 'stopped')
+      assert.equal(h.launch.children.length, 0)
+      // the PR and its slot are free: the next start is launched, and fails on the same disk with no stop asked
+      stop = () => {}
+      const next = await h.launcher.start(request(106, { command, args: [...args] }))
+      assert.deepEqual([next.status, next.note], ['failed', 'spawnFailed: invented: ENOSPC'])
+    } finally {
+      await h.cleanup()
+    }
+  })
+}
 
 test('a tandem review counts as one review, and fix and update sessions neither count nor queue', async () => {
   const h = await harness()
@@ -4521,13 +4929,13 @@ const selfReviewRun = (pr: RawOpenPr, patch: Partial<Run> = {}, result: Record<s
   result: reviewResult({ target: { repo: scenario.repo, pr: pr.number }, reviewed: { kind: 'commit', sha: pr.headRefOid }, posted: null, notPostedReason: 'noPost', ...result }) as unknown as RunResultJson, ...patch,
 })
 
-test('a fix start is offered on the viewer\'s own PR when GitHub has a request to act on or a finished self-review for its head has findings, Claude only and without --no-post; never on others\' or bots\' PRs, and never the default', async () => {
+test('a fix start is offered on the viewer\'s own PR when GitHub has a request to act on or a finished self-review for its head has findings, on Claude or Codex and without --no-post; never on others\' or bots\' PRs, and never the default', async () => {
   const config = baseConfig()
   const fixOf = async (number: number, runs: readonly Run[] = [], viewer = config) => startOptions(await prOf(number), viewer, null, false, null, runs).find((option) => option.kind === 'fix')
   // 101 has changes requested: offered with no run at all, and its sources say GitHub is the one
   const remote = await fixOf(101)
   assert.ok(remote !== undefined)
-  assert.deepEqual([remote.label, remote.button, remote.command, remote.args, remote.runners, remote.posts.kind, remote.unavailable], ['Fix session', 'Fix requested changes', 'fix-pr', ['101'], ['claude'], 'push', null])
+  assert.deepEqual([remote.label, remote.button, remote.command, remote.args, remote.runners, remote.posts.kind, remote.unavailable], ['Fix session', 'Fix requested changes', 'fix-pr', ['101'], ['claude', 'codex'], 'push', null])
   assert.deepEqual(remote.fix, { remote: true, selfReview: null, relevancy: null })
   assert.ok(!remote.args.includes('--no-post'))
   assert.equal(notOffered('fix', await prOf(101), config, null), null)
@@ -4706,13 +5114,13 @@ test('a fix run settles from its result: done needs its report on disk, a stop b
   assert.deepEqual([refused.status, refused.note], ['failed', '! [rejected] HEAD -> fix/webhook-retry (non-fast-forward)'])
 })
 
-test('the launcher refuses fix-ci on any runner but Claude itself, whatever the server sent, before anything runs', async () => {
+test('the launcher refuses fix-ci on Hermes and agy itself, whatever the server sent, before anything runs', async () => {
   const h = await harness({ config: { agent: { runner: 'codex', claudeModel: 'sonnet' } } })
   try {
     const fixCi = request(101, { command: 'fix-ci', args: ['101'], label: 'Fix CI' })
-    const refused = (error: unknown): boolean => error instanceof LaunchError && error.code === 'fixRunner' && error.message === 'Fix CI runs with Claude only; send runner claude or leave it out'
-    await assert.rejects(h.launcher.start(fixCi), refused)
-    await assert.rejects(h.launcher.start({ ...fixCi, runner: 'codex' }), refused)
+    const refused = (error: unknown): boolean => error instanceof LaunchError && error.code === 'fixRunner' && error.message === 'Fix CI runs on Claude or Codex; send runner claude or codex, or leave it out'
+    await assert.rejects(h.launcher.start({ ...fixCi, runner: 'hermes' }), refused)
+    await assert.rejects(h.launcher.start({ ...fixCi, runner: 'agy' }), refused)
     assert.equal(h.launch.children.length, 0)
     const run = await h.launcher.start({ ...fixCi, runner: 'claude' })
     assert.deepEqual(h.launch.children[0]!.writes.map((line) => JSON.parse(line).message.content), [`/fix-ci 101 --emit-json=${join(h.stateDir, 'runs', String(run.id))}`])
@@ -4723,13 +5131,13 @@ test('the launcher refuses fix-ci on any runner but Claude itself, whatever the 
   }
 })
 
-test('a fix run starts as fix-pr with Claude only, settles from FIX-<n>.md, and Codex is refused before anything runs', async () => {
+test('a fix run starts as fix-pr, settles from FIX-<n>.md, and Hermes and agy are refused before anything runs', async () => {
   const h = await harness({ config: { agent: { runner: 'codex', claudeModel: 'sonnet' } } })
   try {
     const fix = request(101, { command: 'fix-pr', args: ['101'], label: 'Fix session' })
-    const refused = (error: unknown): boolean => error instanceof LaunchError && error.code === 'fixRunner' && /Fix session runs with Claude only/.test(error.message)
-    await assert.rejects(h.launcher.start(fix), refused)
-    await assert.rejects(h.launcher.start({ ...fix, runner: 'codex' }), refused)
+    const refused = (error: unknown): boolean => error instanceof LaunchError && error.code === 'fixRunner' && /Fix session runs on Claude or Codex/.test(error.message)
+    await assert.rejects(h.launcher.start({ ...fix, runner: 'hermes' }), refused)
+    await assert.rejects(h.launcher.start({ ...fix, runner: 'agy' }), refused)
     assert.equal(h.launch.children.length, 0)
     const run = await h.launcher.start({ ...fix, runner: 'claude' })
     const child = h.launch.children[0]!
@@ -6057,7 +6465,7 @@ test('any other denial still fails the run as permissionDenied: a guarantee abou
     ['a review that names no report', [deniedPost], askedAboutIt({ report: null }), {}, true],
     ['a report that is not on disk', [deniedPost], askedAboutIt(), {}, false],
     ['a result that says it would never post', [deniedPost], askedAboutIt({ notPostedReason: 'noPost' }), {}, true],
-    ['a result that says the post landed', [deniedPost], reviewResult({ verdict: 'clean', findings: [] }), {}, true],
+    ['a result that says the post landed', [deniedPost], reviewResult({ verdict: 'clean', findings: [], posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-1' } }), {}, true],
   ]
   for (const [name, denials, result, start, reported] of cases) {
     const h = await harness()
@@ -6343,8 +6751,10 @@ test('a run records the hash of the report it finished with, and a re-read recor
   try {
     await h.report(106)
     const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
-    const written = await readFile(reportFile, 'utf8')
     const blocked = await settledWith(h, [deniedPost], askedAboutIt())
+    // the report is hashed as it stands once its ## Findings section is rendered from the run's findings list
+    const written = await readFile(reportFile, 'utf8')
+    assert.equal(written, 'Reviewed commit: `x` @ `f00dfac`\n\n## Findings\n\nNo actionable findings.\n\n---\n')
     assert.equal(blocked.reportHash, sha256(written))
     assert.equal(h.cache.getRun(blocked.id)?.reportHash, sha256(written))
     assert.equal(blocked.postAttemptedAt, null)
@@ -7035,4 +7445,185 @@ test('a start time read while a child was reaped with nothing to hear it is disc
   } finally {
     await h.cleanup()
   }
+})
+
+test('the Agent cell names Codex as the provider of a new session only while it is the one that would run', async () => {
+  const pr = await prOf(101)
+  const config: Config = { ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit' }
+  const on = (runner: 'claude' | 'codex', available: Record<string, string> = {}) => agentCell(pr, { ...config, agent: { ...config.agent, runner } }, undefined, undefined, null, null, undefined, [], undefined, undefined, undefined, available).sessionRunner
+  assert.deepEqual([on('claude'), on('codex'), on('claude', { claude: 'Claude is not signed in' }), on('codex', { codex: 'Codex is not signed in' })], [undefined, 'codex', 'codex', undefined])
+})
+
+// a single review's findings are the list in its result.json (section 8 of DESIGN.md, Structured findings)
+
+test('a single review\'s stored report has its Findings section rendered from its list, and prose stating a finding the list leaves out is flagged on the run\'s note as an advisory, changing nothing else', async () => {
+  const h = await harness()
+  try {
+    await h.report(106)
+    const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
+    await writeFile(reportFile, 'Reviewed commit: `x` @ `f00dfac`\n\n## Summary\n\n- **P1**\n  - Retry loop never backs off (src/retry.ts)\n\n## Findings\n\n**[P1] Retry loop never backs off**\n\nAs the review wrote it.\n\n## Notes\n\n**[P2] Data loss on retry**\n\n---\n\n- Merge recommendation: fix before merge\n')
+    const run = await settledWith(h, [], reviewResult())
+    assert.equal(run.status, 'done')
+    assert.equal(run.note, 'advisory: The report\'s prose appears to state a finding its findings list does not hold, which Pit View ignored: "**[P2] Data loss on retry**"')
+    assert.equal((run.result as ReviewResult).verdict, 'changesRequested')
+    const written = await readFile(reportFile, 'utf8')
+    assert.ok(written.includes('## Findings\n\n**[P1] Retry loop never backs off**\n\nThe retry loop sleeps a fixed second, so a failing call is retried at full rate.\n\n## Notes'), written)
+    assert.ok(written.endsWith('---\n\n- Merge recommendation: fix before merge\n'), written)
+    assert.equal(run.reportHash, sha256(written))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a single review with no findings and a do not merge recommendation is a finished review, with no advisory', async () => {
+  const h = await harness()
+  try {
+    await h.report(106)
+    const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
+    await writeFile(reportFile, 'Reviewed commit: `x` @ `f00dfac`\n\n## Summary\n\nNo actionable findings.\n\n## Findings\n\nNo actionable findings.\n\n---\n\n- Merge recommendation: do not merge\n')
+    const run = await settledWith(h, [], reviewResult({ verdict: 'clean', findings: [], posted: { form: 'approve', url: 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-1' } }))
+    assert.equal(run.status, 'done')
+    assert.equal(run.note, null)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a review-pr result with no findings key fails as noResult, and one whose findings are not data fails as badResult, each for the owner to see', async () => {
+  const h = await harness()
+  try {
+    await h.report(106)
+    const missing = reviewResult()
+    delete missing.findings
+    const run = await settledWith(h, [], missing)
+    assert.equal(run.status, 'failed')
+    assert.match(run.note ?? '', /^noResult: result\.json: findings is missing: a review lists its findings in result\.json, \[\] when it found none/)
+  } finally {
+    await h.cleanup()
+  }
+  const again = await harness()
+  try {
+    await again.report(106)
+    const run = await settledWith(again, [], reviewResult({ findings: [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'] }] }))
+    assert.equal(run.status, 'failed')
+    assert.match(run.note ?? '', /^badResult: its findings are not listed as data: findings\[0\]/)
+  } finally {
+    await again.cleanup()
+  }
+})
+
+test('a denied post never lets a findings list that is not data settle as a finished review: the list is judged first', () => {
+  const base = { stopped: false, restarted: false, exit: { code: 0, signal: null, error: null }, reportExists: true, lastEvent: null, postDenied: true, mayPost: true, denials: ['Bash'] }
+  const legacy = [{ priority: 'P1', summary: 'Retry loop never backs off', files: ['src/retry.ts'] }]
+  const blocked = (findings: unknown) => judge({ ...base, parsed: parseResult(JSON.stringify(reviewResult({ findings, posted: null, notPostedReason: null }))) })
+  const settled = blocked(legacy)
+  assert.equal(settled.status, 'failed')
+  assert.match(settled.note ?? '', /^badResult: its findings are not listed as data: findings\[0\]/)
+  // the same denied post with the list as data stands as a finished review whose post Post it may make
+  const standing = blocked(reviewResult().findings)
+  assert.equal(standing.status, 'done')
+  assert.equal((standing.result as ReviewResult).notPostedReason, 'postBlocked')
+  // and a worker that recorded the refusal itself and stopped to ask is judged the same way
+  const asked = judge({ ...base, denials: [], parsed: parseResult(JSON.stringify(reviewResult({ status: 'needsInput', question: 'Allow the post?', findings: legacy, posted: null, notPostedReason: 'postBlocked' }))) })
+  assert.match(asked.note ?? '', /^badResult: its findings are not listed as data/)
+})
+
+test('a single review gets the findings check script in its folder, and a post it made is judged against what the check passed', async () => {
+  const report = 'Reviewed commit: `x` @ `f00dfac`\n\n## Summary\n\n- **P1**\n  - Retry loop never backs off (src/retry.ts)\n\n## Findings\n\nAs first written.\n'
+  const posted = async (after: (child: ReturnType<typeof fakeLaunch>['children'][number], reportFile: string) => Promise<void>): Promise<Run> => {
+    const h = await harness()
+    try {
+      await h.report(106)
+      const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
+      await writeFile(reportFile, report)
+      const run = await h.launcher.start(request(106))
+      const child = h.launch.children.at(-1)!
+      const script = await readFile(join(child.runDir, 'check-findings.sh'), 'utf8')
+      assert.ok(script.startsWith('#!/bin/sh\n'), script)
+      assert.ok(script.includes('/src/findingscheck.ts\''), script)
+      assert.ok(script.includes(`'${child.runDir}' "$@"`), script)
+      await child.result(reviewResult())
+      await after(child, reportFile)
+      const settled = h.launcher.settled(run.id)
+      child.exit(0)
+      return await settled
+    } finally {
+      await h.cleanup()
+    }
+  }
+  // the check ran before the post, as the prompt has it, and covers the report and the list the run finished with
+  const checked = await posted(async () => {})
+  assert.equal(checked.status, 'done')
+  assert.equal(checked.note, null)
+  const why = (words: string): string => `badResult: it posted a report its findings check did not cover: ${words}, so what was posted may not be the checked findings`
+  // no check at all
+  const unchecked = await posted(async (child) => rm(join(child.runDir, 'findings-check.json')))
+  assert.deepEqual([unchecked.status, unchecked.note], ['failed', why('it ran no passing findings check')])
+  // the report edited after the check passed
+  const edited = await posted(async (_child, reportFile) => writeFile(reportFile, `${await readFile(reportFile, 'utf8')}\nAn edit after the check.\n`))
+  assert.deepEqual([edited.status, edited.note], ['failed', why('the report changed after the check passed')])
+  // a result that lists other findings than the check passed
+  const other = await posted(async (child) => writeFile(join(child.runDir, 'result.json'), JSON.stringify(reviewResult({ findings: [{ ...(reviewResult().findings as object[])[0], priority: 'P2' }] }))))
+  assert.equal(other.status, 'failed')
+  assert.ok(other.note?.startsWith(why('the check passed other findings than its result.json lists')), other.note ?? '')
+})
+
+test('a review in tandem gets no findings check script, since its parts never post their own text', async () => {
+  const h = await harness()
+  try {
+    await h.launcher.start(request(106, { args: ['106', '--tandem'] }))
+    const child = h.launch.children.at(-1)!
+    await assert.rejects(readFile(join(child.runDir, 'check-findings.sh'), 'utf8'))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a review-pr verdict and the form of its post follow from its findings list: a clean verdict beside a listed P1, an approval with a P1, and a request for changes with none each fail as badResult', () => {
+  const base = { stopped: false, restarted: false, exit: { code: 0, signal: null, error: null }, reportExists: true, denials: [], lastEvent: null }
+  const judged = (patch: Record<string, unknown>) => judge({ ...base, parsed: parseResult(JSON.stringify(reviewResult(patch))) })
+  const url = 'https://github.com/octo-example/orbit/pull/106#pullrequestreview-1'
+  assert.deepEqual([judged({ verdict: 'clean', posted: null, notPostedReason: 'noPost' }).status, judged({ verdict: 'clean', posted: null, notPostedReason: 'noPost' }).note], ['failed', 'badResult: its verdict is clean, but its findings list (P1) gives changesRequested'])
+  assert.equal(judged({ verdict: 'changesRequested', posted: { form: 'approve', url } }).note, 'badResult: it posted an approval, but its findings list (P1) requests changes')
+  assert.equal(judged({ verdict: 'clean', findings: [], posted: { form: 'requestChanges', url } }).note, 'badResult: it posted a request for changes, but its findings list (no findings) has no P0, P1, or P2')
+  // a P3 alone is clean, and a comment is a form either verdict may take
+  const p3 = [{ ...(reviewResult().findings as object[])[0], priority: 'P3' }]
+  assert.equal(judged({ verdict: 'clean', findings: p3, posted: { form: 'approve', url } }).status, 'done')
+  assert.equal(judged({ verdict: 'changesRequested', posted: { form: 'comment', url } }).status, 'done')
+  // a run that wrote no report has no verdict to compare
+  assert.equal(judged({ status: 'failed', verdict: null, findings: [], posted: null, notPostedReason: null, report: null, error: 'no PR' }).note, 'no PR')
+})
+
+test('the prose a single review\'s findings check flagged before the post reaches the run\'s note, though rendering removed it from the report', async () => {
+  const h = await harness()
+  try {
+    await h.report(106)
+    const reportFile = join(h.home, 'agents', 'output', 'PR-106.md')
+    // a finding stated only in the ## Findings section the run wrote, which the check's rendering replaces
+    await writeFile(reportFile, 'Reviewed commit: `x` @ `f00dfac`\n\n## Summary\n\n- **P1**\n  - Retry loop never backs off (src/retry.ts)\n\n## Findings\n\n**[P1] Retry loop never backs off**\n\nAs first written.\n\n**[P2] Data loss on retry**\n\nStated only here.\n')
+    const run = await settledWith(h, [], reviewResult())
+    assert.ok(!(await readFile(reportFile, 'utf8')).includes('Data loss on retry'))
+    assert.equal(run.status, 'done')
+    assert.equal(run.note, 'advisory: The report\'s prose appears to state a finding its findings list does not hold, which Pit View ignored: "**[P2] Data loss on retry**"')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('every finding set aside reaches the note, however many there are and however long their reasons', () => {
+  const lines = Array.from({ length: 30 }, (_, at) => `Set aside: Reviewer 1's P2 "Finding ${at + 1}", dismissed as incorrect: ${'reason '.repeat(40)}end ${at + 1}`)
+  const { advisory } = splitAdvisory(withAdvisory('unattendedStop: x', advisoryNote(lines)))
+  assert.equal(advisory, lines.join(' · '))
+  assert.equal(advisoryNote([]), null)
+})
+
+test('a judgment\'s own note and the advisory are kept together, and each reader takes them apart again', () => {
+  const advisory = advisoryNote(['Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten'])
+  const joined = withAdvisory('unattendedStop: The record check found a problem', advisory)
+  assert.equal(joined, 'unattendedStop: The record check found a problem · advisory: Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten')
+  assert.deepEqual(splitAdvisory(joined), { note: 'unattendedStop: The record check found a problem', advisory: 'Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten' })
+  assert.deepEqual(splitAdvisory(advisory), { note: null, advisory: 'Set aside: Reviewer 2\'s P1 "Data loss", dismissed as out of date: the sync was rewritten' })
+  assert.deepEqual(splitAdvisory('noResult: no result.json'), { note: 'noResult: no result.json', advisory: null })
+  assert.equal(withAdvisory(null, advisory), advisory)
+  assert.equal(withAdvisory('noResult: x', null), 'noResult: x')
 })

@@ -58,7 +58,8 @@ test('the poll cycle reads the project: a PR whose title carries a task\'s ticke
     const retry = list.items.find((item) => item.id === ids.retry)
     assert.equal(retry?.ticketKey, 'ORB-251')
     assert.deepEqual(retry?.prs.map((pr) => [pr.number, pr.state, pr.origin]), [[101, 'open', 'auto']])
-    assert.equal(retry?.stage, 'waitingOnReview')
+    // its PR has a standing change request, which the fix router sees and would work on, so it is not waiting on a reviewer
+    assert.equal(retry?.stage, 'building')
     // a draft PR's item is Building
     const fuzzy = list.items.find((item) => item.id === ids.fuzzy)
     assert.deepEqual(fuzzy?.prs.map((pr) => [pr.number, pr.state]), [[103, 'draft']])
@@ -70,7 +71,7 @@ test('the poll cycle reads the project: a PR whose title carries a task\'s ticke
     assert.equal(list.unlinked.find((pr) => pr.number === 109)?.reason, null)
     assert.equal(list.items.find((item) => item.id === ids.blocked)?.stage, 'blocked')
     // filters
-    assert.deepEqual(body<WorkList>(await ask(server.port, 'GET', '/api/work?stage=building')).items.map((item) => item.id), [ids.fuzzy])
+    assert.deepEqual(body<WorkList>(await ask(server.port, 'GET', '/api/work?stage=building')).items.map((item) => item.id), [ids.retry, ids.fuzzy])
     assert.deepEqual(body<WorkList>(await ask(server.port, 'GET', '/api/work?ticket=orb-251')).items.map((item) => item.id), [ids.retry])
     assert.deepEqual(body<WorkList>(await ask(server.port, 'GET', '/api/work?q=session%20keys')).items.map((item) => item.id), [ids.keysA, ids.keysB])
     assert.equal((await ask(server.port, 'GET', '/api/work?stage=nonsense')).status, 400)
@@ -197,7 +198,10 @@ test('with Dispatch unreachable, the PR page answers as it does with work items 
     const normalize = (text: string, run: { server: { port: number, token: string }, home: string }): unknown => JSON.parse(text.split(run.home).join('{home}').split(run.server.token).join('{token}').split(`:${run.server.port}`).join(':{port}'))
     const view = await ask(down.server.port, 'GET', '/api/view')
     assert.equal(view.status, 200)
-    assert.deepEqual(normalize(view.body, down), normalize((await ask(off.server.port, 'GET', '/api/view')).body, off))
+    // the work queue shows only while work items are on, and with nothing to queue it is all that differs
+    const { queue, ...rest } = normalize(view.body, down) as { queue?: { waiting: number, state: string } }
+    assert.deepEqual([queue?.state, queue?.waiting], ['off', 0])
+    assert.deepEqual(rest, normalize((await ask(off.server.port, 'GET', '/api/view')).body, off))
     // and it holds the PRs, so the comparison is of a real page, not of two empty ones
     const shown = body<{ mine: { groups: { rows: unknown[] }[] }, others: { groups: { rows: unknown[] }[] } }>(view)
     assert.equal([...shown.mine.groups, ...shown.others.groups].reduce((count, group) => count + group.rows.length, 0), scenario.openTotal)

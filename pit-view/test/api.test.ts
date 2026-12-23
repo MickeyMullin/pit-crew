@@ -34,7 +34,7 @@ const sampleOf = (entry: RouteEntry): string => {
   return entry.id === 'events' ? `${path}?client=probe` : path
 }
 
-const githubWrites = ['prAction', 'runStart', 'runPost', 'sweepStart', 'sweepPost', 'runNow', 'configSave']
+const githubWrites = ['prAction', 'runStart', 'runPost', 'sweepStart', 'sweepPost', 'runNow', 'configSave', 'deliver', 'routerSwitch', 'routerStart', 'routerReply', 'workStart', 'buildAnswer', 'queueSwitch', 'queueRun']
 
 test('the route table is sound, and its rules refuse a GitHub write that takes a token, a write a read token may call, and a read that is not a GET', () => {
   assert.deepEqual(tableProblems(routeTable), [])
@@ -69,6 +69,9 @@ const audit: Record<string, boolean> = {
   workLinkRemove: false,
   workChecklist: false,
   workVerify: false,
+  workStart: true,
+  buildAnswer: true,
+  buildStop: false,
   intakePost: false,
   researchStart: false,
   registerPatch: false,
@@ -76,6 +79,14 @@ const audit: Record<string, boolean> = {
   registerMerge: false,
   decisionAsk: false,
   handoffWrite: false,
+  deliver: true,
+  deliverStop: false,
+  routerSwitch: true,
+  routerStart: true,
+  routerReply: true,
+  routerDismiss: false,
+  queueSwitch: true,
+  queueRun: true,
 }
 
 // the writes a write token may call: work items, the intake's, and the decision model's ask, which write to the work store (and Dispatch) and never to GitHub

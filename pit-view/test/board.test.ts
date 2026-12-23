@@ -6,6 +6,7 @@ import { explainStage, laneOfStage, lanes } from '../src/board.ts'
 import type { CardAction, Lane, ReasonInput } from '../src/board.ts'
 import { agentWindowMs, stageOf, stages } from '../src/work.ts'
 import type { Stage, StageInput } from '../src/work.ts'
+import type { BuildFact } from '../src/buildstore.ts'
 import { boardLanes } from '../public/boardview.ts'
 
 const now = Date.parse('2026-10-26T14:00:00.000Z')
@@ -19,6 +20,8 @@ const facts = (fixture: Fixture): { stage: StageInput, reason: ReasonInput } => 
 }
 
 const pr = (number: number, state: ReasonInput['prs'][number]['state'], approvedMergeable = false) => ({ number, state, approvedMergeable })
+
+const build = (status: BuildFact['status'], patch: Partial<BuildFact> = {}): BuildFact => ({ id: 1, status, runner: 'codex', model: null, branch: 'feat/invented', startedAt: ago(5 * 60_000), question: null, note: null, pr: null, ...patch })
 
 // one invented work item per row of the stage table, and some rows twice, for each rule of the row: the stage it must be in, the lane it must be drawn in, what its reason must say, and its action
 const cases: { name: string, fixture: Fixture, stage: Stage, lane: Lane, reason: RegExp, action: CardAction }[] = [
@@ -34,9 +37,15 @@ const cases: { name: string, fixture: Fixture, stage: Stage, lane: Lane, reason:
   { name: 'a draft PR', fixture: { prs: [pr(109, 'draft')], links: 1, linkKinds: ['pr'] }, stage: 'building', lane: 'agentsWorking', reason: /^Building: #109 is still a draft\.$/, action: { kind: 'open' } },
   { name: 'a branch and no PR', fixture: { branches: 1, links: 1, linkKinds: ['branch'] }, stage: 'building', lane: 'agentsWorking', reason: /^Building: a branch is linked and has no PR yet\.$/, action: { kind: 'open' } },
   { name: 'a blocker', fixture: { ready: false, blockers: ['waits on #1', 'Invented parent'] }, stage: 'blocked', lane: 'blocked', reason: /^Blocked: waits on #1; Invented parent\.$/, action: { kind: 'open' } },
-  { name: 'ready with nothing linked', fixture: {}, stage: 'ready', lane: 'readyToStart', reason: /^Dispatch marks it ready, and nothing is linked or started yet\.$/, action: { kind: 'open' } },
+  { name: 'ready with nothing linked', fixture: {}, stage: 'ready', lane: 'readyToStart', reason: /^Dispatch marks it ready, and nothing is linked or started yet\.$/, action: { kind: 'start' } },
   { name: 'a manual task', fixture: { ready: false }, stage: 'planned', lane: 'readyToStart', reason: /^Planned: Dispatch does not mark it ready, so it waits for you to look first\.$/, action: { kind: 'open' } },
-  { name: 'ready with a ticket and a register line linked', fixture: { links: 2, linkKinds: ['ticket', 'register'] }, stage: 'planned', lane: 'readyToStart', reason: /^Planned: a ticket and a register line are linked, and no work has started\.$/, action: { kind: 'open' } },
+  { name: 'ready with a ticket and a register line linked', fixture: { links: 2, linkKinds: ['ticket', 'register'] }, stage: 'planned', lane: 'readyToStart', reason: /^Planned: a ticket and a register line are linked, and no work has started\.$/, action: { kind: 'start' } },
+  { name: 'a handoff linked and Dispatch not ready', fixture: { ready: false, links: 1, linkKinds: ['handoff'] }, stage: 'planned', lane: 'readyToStart', reason: /^Planned: Dispatch does not mark it ready/, action: { kind: 'open' } },
+  { name: 'a build that runs', fixture: { build: build('running'), branches: 1, links: 1, linkKinds: ['branch'] }, stage: 'agentsWorking', lane: 'agentsWorking', reason: /^A build on Codex is running, started 5 minutes ago\.$/, action: { kind: 'open' } },
+  { name: 'a build that ended with a question', fixture: { build: build('needsInput', { question: 'Which  one?\nThis?' }), branches: 1, sessions: [{ lastAt: ago(60_000), question: false }], links: 2, linkKinds: ['branch', 'session'] }, stage: 'needsYou', lane: 'needsYou', reason: /^The build on Codex stopped with a question: Which one\? This\?$/, action: { kind: 'reply', pr: null } },
+  { name: 'a build that failed', fixture: { build: build('failed', { note: 'noResult: it ended' }) }, stage: 'needsYou', lane: 'needsYou', reason: /^The last build, on Codex, failed: noResult: it ended$/, action: { kind: 'start' } },
+  { name: 'a build that was stopped, on a promoted item', fixture: { build: build('stopped', { note: null }), links: 1, linkKinds: ['register'] }, stage: 'planned', lane: 'readyToStart', reason: /no work has started\. The last build, on Codex, was stopped\.$/, action: { kind: 'start' } },
+  { name: 'a build that finished with its draft PR', fixture: { build: build('done'), prs: [pr(111, 'draft')], links: 1, linkKinds: ['pr'] }, stage: 'building', lane: 'agentsWorking', reason: /^Building: #111 is still a draft\.$/, action: { kind: 'open' } },
   { name: 'a PR closed without merging', fixture: { prs: [pr(110, 'closed')], links: 1, linkKinds: ['pr'] }, stage: 'planned', lane: 'readyToStart', reason: /^Planned: #110 was closed without a merge seen, and nothing is open\.$/, action: { kind: 'open' } },
 ]
 

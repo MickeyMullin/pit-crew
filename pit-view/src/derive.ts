@@ -565,7 +565,9 @@ export const otherGroup = (pr: RawOpenPr, issues: readonly Issue[], merge: Merge
   // Conflicts here is the chip's own old test, mergeable CONFLICTING: the Conflicts chip a DIRTY status raises, like Behind and Blocked by GitHub, moves no Others row
   // CI is not a prerequisite for a review: CI failing and CI not run show as chips and in Merge state, and move no Others row
   if (pr.mergeable === 'CONFLICTING') return 'waitingOnAuthor'
-  if (has('changesRequested') && !updatedSinceChangesRequest(pr)) return 'waitingOnAuthor'
+  const requestingChanges = countedReviews(pr).filter((review) => review.state === 'CHANGES_REQUESTED')
+  const viewerOnlyChangesReRequested = isRequestedOfViewer(pr, config) && requestingChanges.length > 0 && requestingChanges.every((review) => same(review.author?.login, config.viewer))
+  if (has('changesRequested') && !updatedSinceChangesRequest(pr) && !viewerOnlyChangesReRequested) return 'waitingOnAuthor'
   // the viewer's move only when asked (a pending request naming the viewer's login) or when commits landed since the viewer's latest review; everything else is the author's turn. A description edit alone keeps a PR reviewed at its head here (its Re-review flag is only a label); the author requesting the viewer is what moves it
   return isViewersTurn(pr, config.viewer) ? 'yourMove' : 'waitingOnAuthor'
 }

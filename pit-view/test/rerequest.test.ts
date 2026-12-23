@@ -125,7 +125,7 @@ test('CI failing or not run moves nothing on its own: a pushed PR is still the v
   }
 })
 
-test('a changes request by the viewer still waits on the author until a push or a description edit answers it, and a re-request alone does not', async () => {
+test('a changes request by the viewer waits on the author until a push or a re-request of the viewer, and conflicts still hold it in Waiting on author', async () => {
   // #118: the viewer requested changes at the head at 2026-10-26T13:50:04Z
   const asked = (await allOpen()).find((pr) => pr.number === 118)
   assert.ok(asked)
@@ -140,7 +140,17 @@ test('a changes request by the viewer still waits on the author until a push or 
   }
   assert.equal(of().group, 'waitingOnAuthor')
   assert.equal(of(edit).group, 'waitingOnAuthor')
-  assert.equal(of((pr) => reRequest(pr, '2026-10-26T14:01:00Z')).group, 'waitingOnAuthor')
+  assert.equal(of((pr) => reRequest(pr, '2026-10-26T14:01:00Z')).group, 'yourMove')
+  assert.equal(of((pr) => reRequest(pr, '2026-10-26T14:01:00Z'), failGate).group, 'yourMove')
+  assert.equal(of((pr) => reRequest(pr, '2026-10-26T14:01:00Z'), (pr) => { pr.mergeable = 'CONFLICTING' }).group, 'waitingOnAuthor')
+  // when another reviewer also has an unanswered change request, re-requesting only the viewer keeps it waiting on the author until a push or description edit
+  const otherChanges = (pr: RawOpenPr): void => {
+    const other = { author: { login: 'sam-tran' }, state: 'CHANGES_REQUESTED' as const, submittedAt: '2026-10-26T13:55:00Z', commit: { oid: pr.headRefOid } }
+    pr.latestReviews.nodes.push(other)
+    pr.latestOpinionatedReviews.nodes.push(other)
+  }
+  assert.equal(of(otherChanges, (pr) => reRequest(pr, '2026-10-26T14:01:00Z')).group, 'waitingOnAuthor')
+  assert.equal(of(otherChanges, edit, (pr) => reRequest(pr, '2026-10-26T14:01:00Z')).group, 'yourMove')
   assert.equal(of(edit, (pr) => reRequest(pr, '2026-10-26T14:01:00Z')).group, 'yourMove')
   assert.equal(of(edit, (pr) => reRequest(pr, '2026-10-26T14:01:00Z'), failGate).group, 'yourMove')
 })

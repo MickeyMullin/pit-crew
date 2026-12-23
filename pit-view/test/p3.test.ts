@@ -205,9 +205,9 @@ test('an offer whose post names more than maxP3s findings says how many it leave
 
 // the session and its result
 
-test('a Resolve P3s session is fix-pr pinned to the confirmed head and primary branch, with --new-pr and the findings as its extra instructions, on Claude', () => {
-  const request = resolveP3Request(scenario.repo, 102, head, 'main', 'docs/local-setup-p3', 'The P3 findings...')
-  assert.deepEqual([request.command, request.args, request.label, request.runner, request.extraInstructions], ['fix-pr', ['102', `--head=${head}`, '--new-pr=docs/local-setup-p3', '--new-pr-base=main', '--extra-instructions'], 'Resolve P3s', 'claude', { source: 'p3', text: 'The P3 findings...' }])
+test('a Resolve P3s session is fix-pr pinned to the confirmed head and primary branch, with --new-pr and the findings as its extra instructions, on the runner it is given', () => {
+  const request = resolveP3Request(scenario.repo, 102, head, 'main', 'docs/local-setup-p3', 'The P3 findings...', 'codex')
+  assert.deepEqual([request.command, request.args, request.label, request.runner, request.extraInstructions], ['fix-pr', ['102', `--head=${head}`, '--new-pr=docs/local-setup-p3', '--new-pr-base=main', '--extra-instructions'], 'Resolve P3s', 'codex', { source: 'p3', text: 'The P3 findings...' }])
   assert.equal(newPrBranchOf(request.args), 'docs/local-setup-p3')
   assert.equal(newPrBranchOf(['102']), null)
 })

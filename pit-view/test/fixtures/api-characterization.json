@@ -38,6 +38,22 @@
       },
       "now": "2026-10-26T14:05:38Z",
       "autoReview": null,
+      "router": {
+        "enabled": false,
+        "policies": {
+          "conflict": "auto",
+          "selfReview": "auto",
+          "changesRequested": "auto",
+          "ci": "auto"
+        },
+        "markReady": true,
+        "maxRounds": 5,
+        "maxRunning": 2,
+        "timeoutMinutes": 30,
+        "running": 0,
+        "needsYou": 0,
+        "items": []
+      },
       "tiles": {
         "yourMove": 0,
         "mineChangesRequested": 0,
@@ -772,7 +788,8 @@
           "gpt-6.1-terra"
         ],
         "autoReviewBot": "sonnet",
-        "consolidator": "sonnet"
+        "consolidator": "sonnet",
+        "build": "sonnet"
       },
       "warnings": [],
       "hermes": {
@@ -1116,6 +1133,22 @@
       },
       "now": "2026-10-26T14:05:38Z",
       "autoReview": null,
+      "router": {
+        "enabled": false,
+        "policies": {
+          "conflict": "auto",
+          "selfReview": "auto",
+          "changesRequested": "auto",
+          "ci": "auto"
+        },
+        "markReady": true,
+        "maxRounds": 5,
+        "maxRunning": 2,
+        "timeoutMinutes": 30,
+        "running": 0,
+        "needsYou": 0,
+        "items": []
+      },
       "tiles": {
         "yourMove": 0,
         "mineChangesRequested": 0,
@@ -1850,7 +1883,8 @@
           "gpt-6.1-terra"
         ],
         "autoReviewBot": "sonnet",
-        "consolidator": "sonnet"
+        "consolidator": "sonnet",
+        "build": "sonnet"
       },
       "warnings": [],
       "hermes": {
@@ -2194,6 +2228,22 @@
       },
       "now": "2026-10-26T14:05:38Z",
       "autoReview": null,
+      "router": {
+        "enabled": false,
+        "policies": {
+          "conflict": "auto",
+          "selfReview": "auto",
+          "changesRequested": "auto",
+          "ci": "auto"
+        },
+        "markReady": true,
+        "maxRounds": 5,
+        "maxRunning": 2,
+        "timeoutMinutes": 30,
+        "running": 0,
+        "needsYou": 0,
+        "items": []
+      },
       "tiles": {
         "yourMove": 0,
         "mineChangesRequested": 0,
@@ -2916,7 +2966,8 @@
           "gpt-6.1-terra"
         ],
         "autoReviewBot": "sonnet",
-        "consolidator": "sonnet"
+        "consolidator": "sonnet",
+        "build": "sonnet"
       },
       "warnings": [],
       "hermes": {

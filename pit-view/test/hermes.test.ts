@@ -287,8 +287,8 @@ if (mode.startsWith('result')) {
   }
   const variant = mode.split(' ')[1]
   if (variant === 'error') Object.assign(base, { status: 'failed', report: null, error: 'the provider said: bad key ' + fakeKey + ' and ' + other })
-  if (variant === 'summary') base.findings = [{ priority: 'P2', summary: 'a finding that quotes ' + fakeKey + ' and ' + other, files: [] }]
-  if (variant === 'nested') base.findings = [{ priority: 'P3', summary: 'plain', files: ['a.ts'], evidence: { lines: [['x', fakeKey]], [other]: other }, [fakeKey]: 1 }]
+  if (variant === 'summary') base.findings = [{ priority: 'P3', summary: 'a finding that quotes ' + fakeKey + ' and ' + other, files: [], file: null, line: null, body: 'It quotes ' + fakeKey + ' in its body too.' }]
+  if (variant === 'nested') base.findings = [{ priority: 'P3', summary: 'plain', files: ['a.ts'], file: 'a.ts', line: 1, body: 'plain', evidence: { lines: [['x', fakeKey]], [other]: other }, [fakeKey]: 1 }]
   fs.writeFileSync(path.join(process.env.HOME, 'agents', 'output', 'PR-' + number + '.md'), 'Reviewed commit: feat/x @ f00dfac\\n')
   fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(base))
   for (const line of lines) out(line)
@@ -321,7 +321,7 @@ if (mode.startsWith('escaped ')) {
   const result = {
     schema: 'pit-crew/review-result@1', command: 'review-pr', status: 'done', target: { repo: '${scenario.repo}', pr: number },
     reviewed: { kind: 'commit', sha: 'f00dfacecafebeefdeadbeef0123456789abcdef' }, verdict: 'clean', recommendation: null,
-    findings: where === 'result' ? [{ priority: 'P2', summary: 'a finding that quotes @@K0@@ and @@K1@@', files: [] }] : [],
+    findings: where === 'result' ? [{ priority: 'P3', summary: 'a finding that quotes @@K0@@ and @@K1@@', files: [], file: null, line: null, body: 'It quotes @@K0@@ and @@K1@@ in its body too.' }] : [],
     ci: null, fixAttempts: 0, posted: null, notPostedReason: 'noPost', report: where === 'report' ? '~/agents/output/PR-' + number + '-@@K0@@.md' : '~/agents/output/PR-' + number + '.md', question: null, error: null,
   }
   fs.writeFileSync(path.join(dir, 'result.json'), escaped(JSON.stringify(result)))
@@ -908,7 +908,7 @@ test('a result a resumed hermes session writes after the run failed is read agai
     await writeFile(join(h.home, 'agents', 'output', `PR-${number}.md`), 'Reviewed commit: feat/x @ f00dfac\n')
     await writeFile(join(dir, 'result.json'), JSON.stringify({
       schema: 'pit-crew/review-result@1', command: 'review-pr', status: 'failed', target: { repo: scenario.repo, pr: number }, reviewed: null, verdict: null, recommendation: null,
-      findings: [{ priority: 'P2', summary: `quotes ${fakeKey} and ${otherKey}`, files: [] }], ci: null, fixAttempts: 0, posted: null, notPostedReason: null, report: null, question: null,
+      findings: [{ priority: 'P2', summary: `quotes ${fakeKey} and ${otherKey}`, files: [], file: null, line: null, body: `It quotes ${fakeKey} in its body.` }], ci: null, fixAttempts: 0, posted: null, notPostedReason: null, report: null, question: null,
       error: `bad key ${fakeKey} and ${otherKey}`,
     }))
     await writeFile(join(dir, 'events.jsonl'), `${JSON.stringify({ at: '2026-01-01T00:00:00Z', step: 'review', state: 'started', note: `with ${fakeKey} and ${otherKey}` })}\n`)
@@ -1769,6 +1769,27 @@ test('a hermes run found again after a restart whose holder is not answering yet
     const shown = JSON.stringify([final, h.cache.getRun(run.id), runView(final), h.logs])
     assert.ok(!holdsKey(shown, [fakeKey, otherKey]))
     holdsNoPiece(shown, 'the row, the resume field, the drawer, or the log')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a hermes sweep an earlier server let go unproved is cleared of keys at the next start once its process is gone, and waits on nothing after', async () => {
+  const h = await setup()
+  try {
+    const sweep = h.cache.createSweep({
+      repo: scenario.repo, command: 'review-dependabot-sweep', args: [scenario.repo], label: 'Dependabot sweep', runner: 'hermes', cwd: '~/dev/orbit', sessionId: null, pid: null, pidStartedAt: null,
+      startedAt: new Date().toISOString(), lastStepAt: null, step: null, stepState: null, finishedAt: null, status: 'failed', result: null, note: 'serverRestarted: unproved', costUsd: null, resume: null,
+    }, (id) => `~/.local/state/pit-view/sweeps/${id}`)
+    const dir = join(h.home, '.local', 'state', 'pit-view', 'sweeps', String(sweep.id))
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'stderr.log'), `auth failed for ${fakeKey}\n`)
+    // this test's own process, under another start time, so another process holds the pid
+    h.cache.updateSweep(sweep.id, { unprovedExit: { pid: process.pid, startedAt: 'Thu Jan  1 00:00:00 1970' } })
+    await h.sweeps.recover()
+    for (let waited = 0; waited < 200 && h.cache.getSweep(sweep.id)?.unprovedExit !== null; waited++) await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(h.cache.getSweep(sweep.id)?.unprovedExit, null)
+    assert.equal(await readFile(join(dir, 'stderr.log'), 'utf8'), 'auth failed for [key]\n')
   } finally {
     await h.cleanup()
   }
