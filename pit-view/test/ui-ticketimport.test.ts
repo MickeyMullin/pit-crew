@@ -242,3 +242,9 @@ test('choosing your name sends it and reads the tickets again; a refusal is show
     assert.match(page.by('[data-import-error]').textContent, /refused in words/)
   })
 })
+
+test('a file held over the page outlines it, in the color focus has in both themes', async () => {
+  const css = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8')
+  assert.match(css, /\[data-drop\] \.tickets-page \{[^}]*outline: 2px dashed var\(--focus\)/)
+  assert.match(await readFile(new URL('../public/tickets.html', import.meta.url), 'utf8'), /<main id="main" class="work-page tickets-page">/)
+})
