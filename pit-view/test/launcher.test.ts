@@ -28,12 +28,12 @@ import { createPoller } from '../src/poller.ts'
 import type { Patch } from '../src/poller.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { sweepRequest } from '../src/sweeps.ts'
-import { conductorCall, fakeLaunch, fakeRemotes, fakeRunner, fakeTime, fixCommits, armedGate as gate, gatedGh, githubCalls, quiet, refusableClone, waitFor, within, fixHead, fixPushedHead, fixRequest, fixResult, fixtureRunner, ok, openPage1, openPage2, reviewResult, tempDir, updateHead, updateResult } from './helpers.ts'
+import { autoReviewOn, conductorCall, fakeLaunch, fakeRemotes, fakeRunner, fakeTime, fixCommits, armedGate as gate, gatedGh, githubCalls, quiet, refusableClone, waitFor, within, fixHead, fixPushedHead, fixRequest, fixResult, fixtureRunner, ok, openPage1, openPage2, reviewResult, tempDir, updateHead, updateResult } from './helpers.ts'
 import type { FakeLaunch, FakeRunner } from './helpers.ts'
 
 const second = 1000
 
-const baseConfig = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit' })
+const baseConfig = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit', autoReview: autoReviewOn() })
 
 const fixturePrs = async (): Promise<Map<number, RawOpenPr>> => {
   const nodes = [...(await openPage1()).data.repository!.pullRequests.nodes, ...(await openPage2()).data.repository!.pullRequests.nodes]

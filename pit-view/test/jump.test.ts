@@ -13,7 +13,7 @@ import { agentCell, createLauncher, createReviewLine, createSweepLauncher, Launc
 import type { StartRequest } from '../src/launcher.ts'
 import { createSweepMemory, sweepRequest, sweepsView } from '../src/sweeps.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { conductorCall, fakeLaunch, fixtureRunner, fakeTime, openPage1, openPage2, quiet, tempDir, waitFor } from './helpers.ts'
+import { autoReviewOn, conductorCall, fakeLaunch, fixtureRunner, fakeTime, openPage1, openPage2, quiet, tempDir, waitFor } from './helpers.ts'
 
 // Start immediately (jump queue): section 8 of DESIGN.md, Launching runs, Review cap, Start immediately, and section 10, Scheduler, Past the cap
 
@@ -26,7 +26,7 @@ const prOf = async (number: number): Promise<RawOpenPr> => {
   return pr
 }
 
-const baseConfig = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit' })
+const baseConfig = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit', autoReview: autoReviewOn() })
 
 // the review engine and the sweep engine over one line, as the server makes them, with fake processes and a real temp folder
 const harness = async (config: Partial<Config> = {}) => {

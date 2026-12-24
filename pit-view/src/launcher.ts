@@ -7,7 +7,7 @@ import { basename, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Cache, KeyWarning, MarkCleared, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, SessionStart, Sweep, SweepChanges, SweepRowReport, UnprovedExit } from './cache.ts'
 import { defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, registryRunners, resumeLimitBytes, tildePath } from './config.ts'
-import type { AgentSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
+import type { AgentSettings, AutoReviewSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
 import { listVerdict, structuredFindingsProblem, unlistedFindings, unlistedWords, withRenderedFindings } from './findings.ts'
 import type { StructuredFinding } from './findings.ts'
 import { findingsCheckFile, findingsCheckSchema, findingsCheckScript, findingsCheckScriptText, sha256Of } from './findingscheck.ts'
@@ -939,6 +939,14 @@ const registryReviews: readonly string[] = ['review-pr', 'review-stack', 'review
 // the posting switch for a scheduled run's kind under this config: post.dependabot for a sweep or a Dependabot run, and post.others for any other. A config with no autoReview key gives no leave to post
 export const postSwitchOn = (reason: QueueReason | null, config: Config): boolean =>
   (reason === 'dependabot' ? config.autoReview?.post.dependabot : config.autoReview?.post.others) === true
+
+// whether auto-review's settings opt in to a scheduled run's kind: dependabot for a sweep or a Dependabot run, own for a self-review, and others for any other
+export const optedIn = (reason: QueueReason | null, auto: AutoReviewSettings): boolean =>
+  reason === 'dependabot' ? auto.dependabot : reason === 'selfReview' ? auto.own : auto.others
+
+// whether this config still lets a scheduled run of this kind start: auto-review is on, and so is the kind's opt-in. A config with no autoReview key is off
+export const autoReviewStarts = (reason: QueueReason | null, config: Config): boolean =>
+  config.autoReview?.enabled === true && optedIn(reason, config.autoReview)
 
 export const claudeInvocation = (spec: LaunchSpec): Invocation => ({
   command: 'claude',
@@ -3680,7 +3688,7 @@ export type Launcher<T extends Session = Run> = {
   close: () => Promise<void>
   // scheduled starts (section 10 of DESIGN.md, One review cap): the row, queued in its own table and never in the line
   queueScheduled: (request: StartRequest, cwd: string, fields: ScheduledFields) => T
-  // starts a queued scheduled row through the same checks, turn, slot, and launch as any start, or leaves it queued when a new review would wait or gh cannot confirm the viewer. The slot is held before prepare runs, which makes the worktree and answers with its path; a failure there fails the run as worktreeFailed and gives the slot back. The arguments in changes are what the run was built with; the launch adds --no-post if the run's posting switch is off by its spawn, and settles the flag and the text on the standing instructions in effect then
+  // starts a queued scheduled row through the same checks, turn, slot, and launch as any start, or leaves it queued when a new review would wait, auto-review or the run's opt-in is off, or gh cannot confirm the viewer. The slot is held before prepare runs, which makes the worktree and answers with its path; a failure there fails the run as worktreeFailed and gives the slot back. The arguments in changes are what the run was built with; the launch puts the row back in the queue if auto-review or the run's opt-in is off by its spawn, adds --no-post if its posting switch is, and settles the flag and the text on the standing instructions in effect then
   startScheduled: (id: number, request: StartRequest, changes: RunChanges, prepare: (run: T) => Promise<string>) => Promise<T | null>
   // drops a queued scheduled row that will not start
   skipQueued: (id: number, note: string) => T
@@ -5024,15 +5032,15 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
   }
 
-  // a launch that no longer fits at the last moment before its spawn: nothing has started, so a stop asked meanwhile ends it here, and otherwise its row reads queued again, since when it first waited, and it stands at the head of the line. A write the database refuses throws, for the launch to fail it. Either way the end of the launch releases its slot and reads the queue again
-  const notStarted = (run: T, request: StartRequest, admitted: Admitted, waitingSince: string): T => {
+  // a launch that no longer fits, or a scheduled one turned off, at the last moment before its spawn: nothing has started, so a stop asked meanwhile ends it here, and otherwise its row reads queued again, since when it first waited, and it stands at the head of the line. A write the database refuses throws, for the launch to fail it. Either way the end of the launch releases its slot and reads the queue again
+  const notStarted = (run: T, request: StartRequest, admitted: Admitted, waitingSince: string, why: string): T => {
     const stopAsked = launching.get(run.id) === true
     launching.delete(run.id)
     if (stopAsked) return end(run, { status: 'stopped', finishedAt: now() }, 'stopped before it started')
     const back = store.update(run.id, { status: 'queued', startedAt: waitingSince })
     // a scheduled row waits in its own table, never in the line
     if (back.origin === 'manual') line.putBack(lineEntry(back, request, admitted.viewer))
-    log(`${noun} ${run.id}: not started, the cap is now lower; it waits again ${back.origin === 'manual' ? 'at the head of the queue' : 'in its own table'}`)
+    log(`${noun} ${run.id}: not started, ${why}; it waits again ${back.origin === 'manual' ? 'at the head of the queue' : 'in its own table'}`)
     changed(back)
     return back
   }
@@ -5315,10 +5323,12 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         const current = options.config()
         const why = unbound(request.repo, admitted.viewer, current)
         if (why !== null) throw new Error(`not started: ${why}`)
+        // off means no new runs: a scheduled run whose auto-review or opt-in was turned off during its start goes back to its own table, as one whose opt-in went off while it waited stays there. Read ahead of the pair, so a run that is not to start does not fail over it
+        if (run.origin === 'auto' && !autoReviewStarts(run.reason, current)) return notStarted(run, request, admitted, queuedSince ?? run.startedAt, 'auto-review or its opt-in is now off')
         const pairNote = tandemRefusal(run, request, current)
         if (pairNote !== null) throw new LaunchError('tandemPair', pairNote.slice('tandemPair: '.length))
         // the owner's jump goes past the cap by choice, so the cap never sends it back
-        if (admitted.jump !== true && !line.fitsAtSpawn(admitted.attempt, admitted.slot, current)) return notStarted(run, request, admitted, queuedSince ?? run.startedAt)
+        if (admitted.jump !== true && !line.fitsAtSpawn(admitted.attempt, admitted.slot, current)) return notStarted(run, request, admitted, queuedSince ?? run.startedAt, 'the cap is now lower')
         // the row says what the process is about to be told, and a start the cap took back above leaves its row as it was
         if (scheduledText) run = store.update(run.id, { args: argsUnderText(run.args, extra), extraInstructions: extra })
         // a scheduled run built to post keeps that leave only while its switch is still on, and otherwise takes --no-post here. This only ever adds the flag: a switch turned on since never takes it away, so a run built without leave to post stays without it. A manual run answers to no switch
@@ -6067,7 +6077,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const fresh = store.get(id)
       if (fresh === null || fresh.status !== 'queued') return fresh
       line.admit()
-      if (waited || line.waits('review', current) || unbound(request.repo, config.viewer, current) !== null || postHeld(request) !== null || heldReason(request) !== null) return fresh
+      if (waited || line.waits('review', current) || !autoReviewStarts(fresh.reason, current) || unbound(request.repo, config.viewer, current) !== null || postHeld(request) !== null || heldReason(request) !== null) return fresh
       const attempt = line.reserve('review')
       line.opened(1)
       turn.decided()

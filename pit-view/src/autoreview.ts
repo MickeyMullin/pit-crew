@@ -9,7 +9,7 @@ import { attentionOrder, isBotLogin, isMine, isViewersTurn, reviewedAtHead, view
 import type { OpenRow, OtherRow } from './derive.ts'
 import { fetchViewerLogin, GhError, viewerPosts } from './github.ts'
 import type { Gh, RawOpenPr, Runner, ViewerPost } from './github.ts'
-import { defaultRun, gitConfigEnv, isDependabot, isTandemRun, LaunchError, mayPost, parseResult, remoteNamesRepo, reviewInstructions, stepsOf, takesExtraInstructions, withExtraInstructions } from './launcher.ts'
+import { defaultRun, gitConfigEnv, isDependabot, isTandemRun, LaunchError, mayPost, optedIn, parseResult, remoteNamesRepo, reviewInstructions, stepsOf, takesExtraInstructions, withExtraInstructions } from './launcher.ts'
 import type { Launcher, LauncherFs, StartRequest } from './launcher.ts'
 import { resolveModels } from './models.ts'
 import type { Poller, Timers } from './poller.ts'
@@ -929,7 +929,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     return await afterStart('sweep', started)
   }
 
-  // a start the cap took back at the last moment leaves its row queued with a fresh worktree, which goes, since it starts over when it next fits; a tandem refused at the spawn for its pair leaves its row failed with a worktree no process ever used, which goes too. What the row is now says how the pass goes on: running, it goes on; still queued, the cap or the login held it back, which holds for every row behind it, so the pass ends; failed, the row has left the line and counts toward the pass's bound; any other end (stopped by the owner) leaves the line and the pass goes on
+  // a start the cap took back at the last moment, or one whose auto-review or opt-in was turned off during it, leaves its row queued with a fresh worktree, which goes, since it starts over when it next fits; a tandem refused at the spawn for its pair leaves its row failed with a worktree no process ever used, which goes too. What the row is now says how the pass goes on: running, it goes on; still queued, the cap or the login held it back, which holds for every row behind it, so the pass ends, or its opt-in is off, which holds for its own kind alone, so the pass goes on; failed, the row has left the line and counts toward the pass's bound; any other end (stopped by the owner) leaves the line and the pass goes on
   const afterStart = async (kind: WorktreeKind, session: Session | null): Promise<StartOutcome> => {
     if (session !== null && session.worktree !== null && (session.status === 'queued' || (session.status === 'failed' && session.note?.startsWith('tandemPair:') === true))) await remove(kind, session.id, expandHome(session.worktree, home))
     if (session?.status === 'running') return 'running'
@@ -937,8 +937,11 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     return session?.status === 'failed' ? 'failed' : 'dropped'
   }
 
-  const optedIn = (reason: QueueReason | null, auto: AutoReviewSettings): boolean =>
-    reason === 'dependabot' ? auto.dependabot : reason === 'selfReview' ? auto.own : auto.others
+  // the log's line for a queued row passed over because its opt-in is off
+  const logOptedOut = (kind: WorktreeKind, row: Session): void => logDecision(() => {
+    const pr = kind === 'run' ? row as Run : null
+    return { repo: row.repo, lane: pr === null ? 'sweep' : 'pr', number: pr?.number ?? null, title: titleOf(row.repo, pr?.number), decision: 'skipped', reason: 'optedOut', head: pr?.headOid ?? null, run: { kind, id: row.id }, tick: row.tick, at: now() }
+  })
 
   // whether the last tick's record forbids starting: it skipped as identityMismatch, githubUnreachable, or noClone, so nothing since has vouched for the login or the clone. A tick in flight has no skip recorded yet, so its own start step passes. A record that cannot be read does not block, as it does not keep the clock from going
   const blockedByLastTick = (repo: string): boolean => {
@@ -1000,8 +1003,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
       if (budget(auto).count === 0) break
       // one whose opt-in has been turned off since it was queued cannot start, so it is ahead of no one: it stays queued in its place, and the next that can start goes
       if (!optedIn(row.reason, auto)) {
-        const pr = candidate.kind === 'run' ? row as Run : null
-        logDecision(() => ({ repo, lane: pr === null ? 'sweep' : 'pr', number: pr?.number ?? null, title: titleOf(repo, pr?.number), decision: 'skipped', reason: 'optedOut', head: pr?.headOid ?? null, run: { kind: candidate.kind, id: row.id }, tick: row.tick, at: now() }))
+        logOptedOut(candidate.kind, row)
         continue
       }
       // the row's own end is not a trigger for another pass: this one goes on, or stops, by itself
@@ -1013,7 +1015,13 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
       } finally {
         ownStarts.delete(key)
       }
-      if (outcome === 'queued') break
+      if (outcome === 'queued') {
+        // one put back because its own opt-in went off during its start is ahead of no one either, so the next goes; anything else that leaves a row queued holds for every row behind it. Auto-review turned off altogether ends the pass
+        const after = config().autoReview
+        if (after === undefined || !after.enabled || optedIn(row.reason, after)) break
+        logOptedOut(candidate.kind, row)
+        continue
+      }
       if (outcome === 'failed') {
         failures += 1
         if (failures >= failedStartsPerPass) break

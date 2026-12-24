@@ -972,7 +972,7 @@ test('post.dependabot turned off while the worktree is added: the scheduled swee
 
 test('a scheduled Dependabot PR run reads post.dependabot at the spawn, not post.others', async () => {
   const startHeld = async (post: AutoReviewSettings['post']): Promise<{ args: string[], posting: boolean, stdin: string }> => {
-    const world = await setup({ auto: { others: false, post: { others: true, dependabot: true } } })
+    const world = await setup({ auto: { others: false, dependabot: true, post: { others: true, dependabot: true } } })
     try {
       const tickRow = world.server.cache.createTick(scenario.repo)
       const request = { repo: scenario.repo, number: 900, command: 'review-dependabot', args: ['900'], label: 'Review' }
@@ -2396,7 +2396,7 @@ test('a sweep whose rows match the open heads is not queued again; a failed one 
 // a Codex run
 
 test('a scheduled Codex review that is not a tandem takes the clone\'s .git and the worktree\'s metadata folder as its roots, and a finished one\'s resume names the clone\'s', async () => {
-  const world = await setup({ auto: { others: false } })
+  const world = await setup()
   try {
     // a scheduled human review is a tandem on Claude, so the Codex path is reached by a queued row that is not one
     const tickRow = world.server.cache.createTick(scenario.repo)
@@ -2620,7 +2620,7 @@ test('Run now passes a queued run whose opt-in is off too, and the sweep behind 
   }
 })
 
-test('within one tick, an opt-in turned off while a run is being started passes the rest of that kind, queued by that same tick, and a later run that can start starts', async () => {
+test('within one tick, an opt-in turned off while a run is being started puts that run back, passes the rest of that kind, queued by that same tick, and a later run that can start starts', async () => {
   const world = await setup({ auto: { others: true, own: true, concurrency: 2 }, config: { maxConcurrentReviews: 4 } })
   try {
     let release = (): void => {}
@@ -2629,6 +2629,8 @@ test('within one tick, an opt-in turned off while a run is being started passes 
     })
     world.time.advance(15 * minute)
     await waitFor(() => world.git.verbs('worktree', 'add').length === 1)
+    const starting = running(world)[0]
+    assert.ok(starting)
     await saveAuto(world, { others: false })
     const older = queuedOthers(world)
     const own = queuedOwn(world)
@@ -2637,8 +2639,130 @@ test('within one tick, an opt-in turned off while a run is being started passes 
     release()
     await world.server.scheduler.idle()
     assert.equal(world.server.cache.getRun(own[0]!.id)?.status, 'running')
-    for (const run of older) assert.equal(world.server.cache.getRun(run.id)?.status, 'queued')
-    assert.equal(running(world).length, 2)
+    for (const run of [starting, ...older]) assert.equal(world.server.cache.getRun(run.id)?.status, 'queued')
+    assert.ok(running(world).every((run) => run.reason === 'selfReview'))
+    assert.equal(world.launch.children.length, running(world).length)
+  } finally {
+    await world.cleanup()
+  }
+})
+
+// off means no new runs, through a start's own awaits too: each save here lands while the start is held at one git step, before its worktree exists (the fetch, the add) or after it (the launch's own last reads)
+
+// the next tick's start, held at one git step while a change is saved, and then let go
+const changeWhileHeld = async (world: World, hold: GitHold, change: () => Promise<void>): Promise<void> => {
+  const held = Promise.withResolvers<void>()
+  world.git.state[hold] = held.promise
+  const before = world.git.verbs(...heldVerbs[hold]).length
+  world.time.advance(15 * minute)
+  await waitFor(() => world.git.verbs(...heldVerbs[hold]).length === before + 1)
+  await change()
+  world.git.state[hold] = null
+  held.resolve()
+  await world.server.scheduler.idle()
+}
+
+for (const hold of ['holdFetch', 'holdAdd', 'holdRevParse'] as const) {
+  // Codex, whose launch reads the clone's git folders after the worktree is made, so every step has a start to hold
+  const codex = { agent: { runner: 'codex' as const, claudeModel: 'sonnet' } }
+
+  test(`auto-review turned off during a start (${hold}): nothing spawns, the sweep waits again with no worktree and no slot, and it starts once auto-review is back on`, async () => {
+    const world = await setup({ auto: { others: false, dependabot: true, dailyLimit: 1 }, config: codex })
+    try {
+      await changeWhileHeld(world, hold, () => saveAuto(world, { enabled: false }))
+      const sweep = world.server.cache.allSweeps()[0]
+      assert.ok(sweep)
+      assert.equal(sweep.status, 'queued')
+      assert.equal(sweep.pid, null)
+      assert.equal(sweep.worktree, null)
+      assert.equal(sweep.note, null)
+      assert.equal(world.git.state.worktrees.size, 0)
+      assert.equal(world.launch.children.length, 0)
+      assert.equal(world.server.launcher.queueing().review, false)
+      // the save starts it at once, and the start that did not run took nothing from the day's limit of one
+      await saveAuto(world, { enabled: true })
+      await world.server.scheduler.idle()
+      assert.equal(world.server.cache.getSweep(sweep.id)?.status, 'running')
+      assert.equal(world.launch.children.length, 1)
+    } finally {
+      await world.cleanup()
+    }
+  })
+
+  test(`the sweep's opt-in turned off during its start (${hold}): nothing spawns and it stays queued`, async () => {
+    const world = await setup({ auto: { others: false, dependabot: true }, config: codex })
+    try {
+      await changeWhileHeld(world, hold, () => saveAuto(world, { dependabot: false }))
+      const sweep = world.server.cache.allSweeps()[0]
+      assert.equal(sweep?.status, 'queued')
+      assert.equal(sweep?.worktree, null)
+      assert.equal(world.git.state.worktrees.size, 0)
+      assert.equal(world.launch.children.length, 0)
+    } finally {
+      await world.cleanup()
+    }
+  })
+}
+
+test('auto-review turned off during a tandem\'s start puts it back and starts nothing behind it; another kind\'s opt-in turned off leaves the start alone', async () => {
+  const world = await setup({ auto: { others: true, own: true, concurrency: 2 }, config: { maxConcurrentReviews: 4 } })
+  try {
+    await changeWhileHeld(world, 'holdAdd', () => saveAuto(world, { enabled: false }))
+    assert.equal(world.launch.children.length, 0)
+    assert.ok(autoRuns(world).length > 1)
+    assert.ok(autoRuns(world).every((run) => run.status === 'queued' && run.worktree === null))
+  } finally {
+    await world.cleanup()
+  }
+  const other = await setup({ auto: { others: true, own: true, concurrency: 1 } })
+  try {
+    await changeWhileHeld(other, 'holdAdd', () => saveAuto(other, { own: false }))
+    assert.equal(other.launch.children.length, 1)
+    assert.notEqual(running(other)[0]?.reason, 'selfReview')
+  } finally {
+    await other.cleanup()
+  }
+})
+
+test('auto-review turned off and on again during a start leaves that start to go on, and a Stop asked as it is turned off ends it stopped', async () => {
+  const world = await setup({ auto: { concurrency: 1 } })
+  try {
+    await changeWhileHeld(world, 'holdAdd', async () => {
+      await saveAuto(world, { enabled: false })
+      await saveAuto(world, { enabled: true })
+    })
+    assert.equal(world.launch.children.length, 1)
+    assert.equal(running(world).length, 1)
+  } finally {
+    await world.cleanup()
+  }
+  const stopped = await setup({ auto: { concurrency: 1 } })
+  try {
+    let id = 0
+    await changeWhileHeld(stopped, 'holdAdd', async () => {
+      id = running(stopped)[0]!.id
+      await saveAuto(stopped, { enabled: false })
+      await stopped.server.launcher.stop(id)
+    })
+    assert.equal(stopped.server.cache.getRun(id)?.status, 'stopped')
+    assert.equal(stopped.launch.children.length, 0)
+    assert.equal(stopped.git.state.worktrees.size, 0)
+  } finally {
+    await stopped.cleanup()
+  }
+})
+
+test('a start given back for its opt-in, with its tandem pair saved invalid too, stays queued and does not fail over the pair', async () => {
+  const world = await setup({ auto: { concurrency: 1 } })
+  try {
+    await changeWhileHeld(world, 'holdAdd', async () => {
+      const stored = await (await fetch(`${world.server.url}/api/config`)).json() as Config
+      const body = JSON.stringify({ ...stored, models: { slots: { autoReviewHuman: ['sonnet', 'sonnet'] } }, autoReview: { ...stored.autoReview, others: false } })
+      const answer = await fetch(`${world.server.url}/api/config`, { method: 'PUT', headers: headers(world), body })
+      assert.equal(answer.status, 200, await answer.text())
+    })
+    assert.equal(world.launch.children.length, 0)
+    assert.ok(autoRuns(world).every((run) => run.status === 'queued'))
   } finally {
     await world.cleanup()
   }

@@ -15,7 +15,7 @@ import type { LauncherFs, SessionFile, StartRequest } from '../src/launcher.ts'
 import type { HermesState } from '../src/openrouter.ts'
 import { toConfig, toForm } from '../public/settings-form.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { fakeLaunch, fakeTime, fixtureRunner, reviewResult, tempDir } from './helpers.ts'
+import { autoReviewOn, fakeLaunch, fakeTime, fixtureRunner, reviewResult, tempDir } from './helpers.ts'
 import type { FakeChild, FakeLaunch } from './helpers.ts'
 
 const megabyte = 1024 * 1024
@@ -23,7 +23,7 @@ const earlierSession = '11111111-2222-4333-8444-555555555555'
 const newSession = '00000000-0000-4000-8000-000000000001'
 const earlierHead = 'abcdef0123456789abcdef0123456789abcdef01'
 
-const baseConfig = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit', maxConcurrentReviews: 5 })
+const baseConfig = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit', maxConcurrentReviews: 5, autoReview: autoReviewOn() })
 
 type Lookup = { runner: RunRunner, run: Pick<Run, 'id' | 'sessionId' | 'cwd'> }
 
