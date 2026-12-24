@@ -5165,6 +5165,47 @@ fieldset.field.setting > legend {
   color: var(--muted);
 }
 
+/* a Maintenance item: what it does on the left, its buttons on the right, and its preview under both */
+.maint-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 16px;
+  padding: 10px 0 0;
+}
+
+.maint-title {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.maint-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: 8px;
+}
+
+.maint-preview {
+  grid-column: 1 / -1;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--amber-bg);
+  font-size: 13px;
+}
+
+.maint-preview[hidden] {
+  display: none;
+}
+
+.maint-preview p {
+  margin: 0;
+}
+
+.maint-preview ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
 .status-list dd {
   margin: 0;
   overflow-wrap: anywhere;
@@ -5306,6 +5347,10 @@ details.disclose > .plain-fieldset {
   }
 
   .status-box.status-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .maint-item {
     grid-template-columns: minmax(0, 1fr);
   }
 

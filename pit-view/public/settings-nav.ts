@@ -194,6 +194,7 @@ export const settingEntries: readonly SettingEntry[] = [
   { pane: 'status', label: 'Reviewer timeout', target: 'status-reviewer-timeout' },
   { pane: 'status', label: 'Conductor wake', target: 'status-conductor-wake' },
   { pane: 'maintenance', label: 'Maintenance', target: null },
+  { pane: 'maintenance', label: 'Clean stale reviews, branches, worktrees and sessions', target: 'maintenance-clean' },
 ]
 
 export const maxFound = 12

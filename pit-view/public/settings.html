@@ -817,7 +817,27 @@
         <p class="pane-lede">One-off housekeeping. Nothing here runs on Save, and each item will preview what it would do before it acts.</p>
         <section id="maintenance-group" class="group" aria-label="Maintenance items">
           <div class="group-body">
-            <p id="maintenance-empty" class="hint">Nothing here yet.</p>
+            <div class="maint-item" role="group" aria-labelledby="maintenance-clean-heading">
+              <div>
+                <h3 id="maintenance-clean-heading" class="maint-title">Clean stale reviews, branches, worktrees and sessions</h3>
+                <p id="maintenance-clean-hint" class="hint">Not available yet: what counts as stale is still to be decided, so Clean up is off and nothing is removed.</p>
+              </div>
+              <div class="maint-actions">
+                <button id="maintenance-clean" type="button" class="button" aria-expanded="false" aria-controls="maintenance-clean-preview">Preview</button>
+                <button id="maintenance-clean-run" type="button" class="button" aria-describedby="maintenance-clean-hint" disabled>Clean up…</button>
+              </div>
+              <div id="maintenance-clean-preview" class="maint-preview" hidden>
+                <p><strong>Nothing to preview yet.</strong> Before this item does anything, these need an answer:</p>
+                <ul>
+                  <li>Reviews: which reports count as stale.</li>
+                  <li>Branches: which are in scope, and when one counts as stale.</li>
+                  <li>Worktrees: those in <code>~/agents/worktrees/</code>, Pit View's own in <code>~/.local/state/pit-view/worktrees/</code>, or both, and when one counts as stale.</li>
+                  <li>Sessions: which count as stale.</li>
+                  <li>Whether a preview always comes before a cleanup.</li>
+                  <li>Whether anything unpushed or ambiguous is ever removed.</li>
+                </ul>
+              </div>
+            </div>
           </div>
         </section>
       </section>

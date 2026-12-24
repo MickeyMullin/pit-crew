@@ -188,10 +188,11 @@ type Page = {
 }
 
 let imports = 0
-const withPage = async (stored: Record<string, unknown>, check: (page: Page) => Promise<void>, options: { hash?: string, put?: { status: number, body: unknown } } = {}): Promise<void> => {
+const withPage = async (stored: Record<string, unknown>, check: (page: Page) => Promise<void>, options: { hash?: string, put?: { status: number, body: unknown }, requests?: string[] } = {}): Promise<void> => {
   const puts: Record<string, unknown>[] = []
   const fake = installFakeBrowser((async (input: string, init?: RequestInit) => {
     const url = String(input)
+    options.requests?.push(url)
     if (url === '/api/config' && init?.method === 'PUT') {
       puts.push(JSON.parse(String(init.body)) as Record<string, unknown>)
       const put = options.put ?? { status: 200, body: JSON.parse(String(init.body)) }
@@ -461,6 +462,48 @@ test('each pane\'s Reset to defaults is disabled at its defaults and named by it
     assert.equal(page.by('reset-general').disabled, true)
   })
   for (const pane of ['people', 'dashboard', 'status', 'maintenance']) assert.doesNotMatch(settingsHtml, new RegExp(`id="reset-${pane}"`), pane)
+})
+
+test('Maintenance\'s cleanup item is preview-only: Preview shows and hides what is still to be decided, Clean up is disabled with its reason, and neither asks the server for anything or marks the pane', async () => {
+  const requests: string[] = []
+  await withPage(stored(), async (page) => {
+    assert.deepEqual(page.shown(), ['maintenance'])
+    assert.equal(page.by('maintenance-clean-heading').textContent, 'Clean stale reviews, branches, worktrees and sessions')
+    const [preview, run, panel] = [page.by('maintenance-clean'), page.by('maintenance-clean-run'), page.by('maintenance-clean-preview')]
+    assert.equal(run.disabled, true)
+    assert.equal(run.getAttribute('aria-describedby'), 'maintenance-clean-hint')
+    assert.match(page.by('maintenance-clean-hint').textContent, /^Not available yet: what counts as stale is still to be decided/)
+    assert.equal(panel.hidden, true)
+    assert.equal(preview.getAttribute('aria-expanded'), 'false')
+    assert.equal(preview.getAttribute('aria-controls'), 'maintenance-clean-preview')
+    const before = requests.length
+    press(preview)
+    assert.equal(panel.hidden, false)
+    assert.equal(preview.getAttribute('aria-expanded'), 'true')
+    assert.equal(preview.textContent, 'Hide')
+    press(preview)
+    assert.equal(panel.hidden, true)
+    assert.equal(preview.getAttribute('aria-expanded'), 'false')
+    assert.equal(preview.textContent, 'Preview')
+    press(run)
+    await settle()
+    assert.deepEqual(requests.slice(before), [])
+    assert.equal(page.by('save-bar').hidden, true)
+  }, { hash: '#maintenance', requests })
+  assert.match(settingsHtml, /<div id="maintenance-clean-preview" class="maint-preview" hidden>\s*<p><strong>Nothing to preview yet\.<\/strong>[^]*?unpushed or ambiguous[^]*?<\/ul>/)
+  // both are plain buttons, so neither submits the form
+  for (const id of ['maintenance-clean', 'maintenance-clean-run']) assert.match(settingsHtml, new RegExp(`<button id="${id}" type="button"`))
+})
+
+test('Find a setting opens the cleanup item in Maintenance with focus on Preview', async () => {
+  assert.deepEqual(findSettings(settingEntries, 'stale worktrees', noHints).map((entry) => entry.target), ['maintenance-clean'])
+  await withPage(stored(), async (page) => {
+    typeInto(page.by('settings-find'), 'stale worktrees')
+    page.key(page.by('settings-find'), 'Enter')
+    assert.deepEqual(page.shown(), ['maintenance'])
+    assert.equal(page.hash(), 'maintenance/maintenance-clean')
+    assert.equal(page.focused(), 'maintenance-clean')
+  })
 })
 
 test('the resume size limit, which has no field, is shown read-only in Keys and status under This instance, is found by Find a setting, marks no pane, and a save from any pane carries it over unchanged', async () => {

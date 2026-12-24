@@ -257,6 +257,14 @@ const mountPanes = (): void => {
       more.hidden = !open
     })
   }
+  // Maintenance's cleanup item (section 6 of DESIGN.md, Settings page): Preview only shows or hides what is still to be decided. Clean up has no handler and stays disabled until the owner says what stale means
+  const preview = byId('maintenance-clean')
+  preview.addEventListener('click', () => {
+    const open = preview.getAttribute('aria-expanded') !== 'true'
+    preview.setAttribute('aria-expanded', String(open))
+    setText(preview, open ? 'Hide' : 'Preview')
+    byId('maintenance-clean-preview').hidden = !open
+  })
   const find = byId<HTMLInputElement>('settings-find')
   find.addEventListener('input', () => showFound(find.value))
   find.addEventListener('keydown', (event) => {

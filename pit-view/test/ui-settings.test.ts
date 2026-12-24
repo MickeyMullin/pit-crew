@@ -1199,7 +1199,7 @@ test('the stylesheet styles the panes, their groups and rows, the sidebar\'s mar
   for (const name of [
     'settings-shell', 'settings-nav', 'settings-find', 'find-key', 'find-results', 'nav-list', 'nav-link', 'nav-group', 'nav-sep', 'nav-dirty', 'nav-count', 'settings-pick', 'settings-panes',
     'pane', 'pane-head', 'pane-title', 'pane-lede', 'pane-reset', 'readonly-tag', 'group', 'group-heading', 'group-sub', 'setting', 'setting-control', 'more-btn', 'more-text', 'inline-unit', 'unit',
-    'slots-table', 'slot-name', 'slot-runs', 'review-post-table', 'cell-check', 'pill', 'pill-off', 'status-box', 'status-list', 'disclose', 'disclose-sum', 'save-errors',
+    'slots-table', 'slot-name', 'slot-runs', 'review-post-table', 'cell-check', 'pill', 'pill-off', 'status-box', 'status-list', 'maint-item', 'maint-title', 'maint-actions', 'maint-preview', 'disclose', 'disclose-sum', 'save-errors',
     'auto-now', 'auto-now-label', 'check', 'day-chips', 'day-chip', 'time-range', 'notice', 'posting-as', 'hint-lines', 'warn-text',
   ]) {
     assert.ok(html.includes(name), `${name} is used by the page`)
@@ -1211,7 +1211,7 @@ test('the stylesheet styles the panes, their groups and rows, the sidebar\'s mar
   assert.match(css, /\.auto-now\[data-tone='warn'\]/)
   assert.match(css, /\.notice\[data-tone='warn'\]/)
   assert.match(css, /\.notice\[hidden\]/)
-  for (const hidden of ['pane', 'save-bar', 'nav-count', 'nav-dirty', 'more-text', 'find-results']) assert.match(css, new RegExp(`\\.${hidden}\\[hidden\\]`), hidden)
+  for (const hidden of ['pane', 'save-bar', 'nav-count', 'nav-dirty', 'more-text', 'find-results', 'maint-preview']) assert.match(css, new RegExp(`\\.${hidden}\\[hidden\\]`), hidden)
   assert.match(css, /\.nav-link\[aria-current='page'\]/)
   // at the narrow width the pane list gives way to the select, but Find a setting stays, so / still has somewhere to go
   const narrow = css.slice(css.lastIndexOf('@media (max-width: 1044px)'))
