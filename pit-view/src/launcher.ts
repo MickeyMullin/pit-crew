@@ -53,7 +53,10 @@ export type StepName = 'resolveBase' | 'review' | 'consolidate' | 'writeReport' 
 export const stepNames: readonly StepName[] = ['resolveBase', 'review', 'consolidate', 'writeReport', 'post']
 export type StepState = 'started' | 'done' | 'skipped'
 export const stepStates: readonly StepState[] = ['started', 'done', 'skipped']
-export type StepEvent = { at: string, step: StepName, state: StepState, note: string | null }
+// a review step's line may name the reviewer of a review in tandem it is about: such a line says where that reviewer is and never where the step is
+export type ReviewPart = 'primary' | 'secondary'
+export const reviewParts: readonly ReviewPart[] = ['primary', 'secondary']
+export type StepEvent = { at: string, step: StepName, state: StepState, note: string | null, part?: ReviewPart }
 
 export type ResultStatus = 'done' | 'failed' | 'needsInput'
 export type Priority = 'P0' | 'P1' | 'P2' | 'P3'
@@ -694,13 +697,19 @@ export const parseStepEvent = (line: string): StepEvent | null => {
   }
   if (!isObject(value) || typeof value.at !== 'string' || Number.isNaN(Date.parse(value.at))) return null
   if (!stepNames.includes(value.step as StepName) || !stepStates.includes(value.state as StepState)) return null
-  return { at: value.at, step: value.step as StepName, state: value.state as StepState, note: typeof value.note === 'string' ? value.note : null }
+  const event: StepEvent = { at: value.at, step: value.step as StepName, state: value.state as StepState, note: typeof value.note === 'string' ? value.note : null }
+  if (event.step !== 'review' || value.part === undefined || value.part === null) return event
+  // a part that is neither reviewer is no line at all: read without its part, one reviewer's end would end the whole step
+  return reviewParts.includes(value.part as ReviewPart) ? { ...event, part: value.part as ReviewPart } : null
 }
 
 // the five fixed step slots of a run, in order; the latest event per step wins, so a step the
 // command records again replaces its earlier line
 export type StepSlotState = 'pending' | StepState
-export type StepSlot = { step: StepName, state: StepSlotState, at: string | null, note: string | null }
+// one reviewer's lane in a review in tandem: its own newest line
+export type StepLane = { part: ReviewPart, state: StepState, at: string, note: string | null }
+// lanes is on the review slot alone, in the order of reviewParts, and only once a line has named a part
+export type StepSlot = { step: StepName, state: StepSlotState, at: string | null, note: string | null, lanes?: StepLane[] }
 
 export const emptySteps = (): StepSlot[] => stepNames.map((step) => ({ step, state: 'pending', at: null, note: null }))
 
@@ -708,9 +717,30 @@ export const foldSteps = (steps: readonly StepSlot[], events: readonly StepEvent
   const next = steps.map((slot) => ({ ...slot }))
   for (const event of events) {
     const slot = next.find((candidate) => candidate.step === event.step)
-    if (slot !== undefined) Object.assign(slot, { state: event.state, at: event.at, note: event.note })
+    if (slot === undefined) continue
+    if (event.part !== undefined) {
+      const lane: StepLane = { part: event.part, state: event.state, at: event.at, note: event.note }
+      slot.lanes = reviewParts.flatMap((part) => part === lane.part ? [lane] : slot.lanes?.filter((other) => other.part === part) ?? [])
+      continue
+    }
+    // a step begun again after it ended is a new pass (the re-review after a fix), which the earlier pass's lanes say nothing about
+    if (event.state === 'started' && (slot.state === 'done' || slot.state === 'skipped')) delete slot.lanes
+    Object.assign(slot, { state: event.state, at: event.at, note: event.note })
   }
   return next
+}
+
+// the run's last step as new lines leave it: any line moves its time, and only a line about a step itself, never one about a reviewer, moves the step and its state
+const lastStepOf = (events: readonly StepEvent[]): { lastStepAt?: string, step?: StepName, stepState?: StepState } => {
+  const latest = events.at(-1)
+  const step = events.findLast((event) => event.part === undefined)
+  return { ...(latest === undefined ? {} : { lastStepAt: latest.at }), ...(step === undefined ? {} : { step: step.step, stepState: step.state }) }
+}
+
+// a run's steps with every note, a lane's included, passed through text
+const withStepNotes = (steps: readonly StepSlot[], text: (note: string) => string): StepSlot[] => {
+  const noted = <N extends { note: string | null }>(one: N): N => one.note === null ? one : { ...one, note: text(one.note) }
+  return steps.map((slot) => ({ ...noted(slot), ...(slot.lanes === undefined ? {} : { lanes: slot.lanes.map(noted) }) }))
 }
 
 // a run never recorded as having stepped reads as five pending slots, never as an error
@@ -4188,9 +4218,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       // a hermes child may put a key into a step's note, so every whole key is taken out of each line before it is parsed and folded; ask the holder patiently so a recovered run whose holder is not listening yet never stores its launch key in a step note
       const eventsText = eventsBytes.subarray(0, eventsEnd).toString('utf8')
       const events = (entry.row.runner === 'hermes' ? withoutKeys(eventsText, await hermesSecrets(entry.id, true), false) : eventsText).split('\n').map(parseStepEvent).filter((event) => event !== null)
-      const latest = events.at(-1)
-      if (latest !== undefined) {
-        Object.assign(changes, { lastStepAt: latest.at, step: latest.step, stepState: latest.state })
+      if (events.length > 0) {
+        Object.assign(changes, lastStepOf(events))
         entry.steps = foldSteps(entry.steps, events)
         // a note or time that moved on an unchanged step still changes the row
         if (JSON.stringify(entry.steps) !== JSON.stringify(run.steps)) changes.steps = entry.steps
@@ -4622,7 +4651,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const keySession = entry.row.runner === 'hermes' && storedSession !== null && holdsKey(storedSession, secrets) ? { sessionId: null, resume: null } : {}
     const currentSteps = (started as Partial<Session> | null)?.steps ?? null
     const clearedSteps = entry.row.runner === 'hermes' && currentSteps !== null && secrets.length > 0
-      ? currentSteps.map((slot) => slot.note === null ? slot : { ...slot, note: replaceKeys(slot.note, secrets) })
+      ? withStepNotes(currentSteps, (note) => replaceKeys(note, secrets))
       : null
     const keySteps = clearedSteps !== null && JSON.stringify(clearedSteps) !== JSON.stringify(currentSteps) ? { steps: clearedSteps } : {}
     const launchNote = warnings.get(entry.id) ?? recorded.find((one) => one.kind === 'keyMismatch')?.text ?? null
@@ -5884,9 +5913,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       // the later steps too: every line of events.jsonl, folded from the start
       const eventsText = await ownText(join(dir, 'events.jsonl'))
       const events = (eventsText === null ? '' : withoutKeys(eventsText, secrets, false)).split('\n').map(parseStepEvent).filter((event) => event !== null)
-      const latest = events.at(-1)
-      if (latest !== undefined) {
-        Object.assign(changes, { steps: foldSteps(emptySteps(), events), lastStepAt: latest.at, step: latest.step, stepState: latest.state })
+      if (events.length > 0) {
+        Object.assign(changes, { steps: foldSteps(emptySteps(), events), ...lastStepOf(events) })
       }
       if (closed) return refuse('the server has closed')
       const updated = store.update(id, changes)

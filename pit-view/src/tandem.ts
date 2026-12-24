@@ -9,7 +9,7 @@ import { contextAround, namesInText, normalizeForScan } from './models.ts'
 import { isStructured, listVerdict, structuredFindingsProblem, unlistedFindings, unlistedWords, withRenderedFindings } from './findings.ts'
 import type { StructuredFinding } from './findings.ts'
 import { parseResult } from './launcher.ts'
-import type { NotPostedReason, Parsed, Priority, ReviewResult, StepName, StepState } from './launcher.ts'
+import type { NotPostedReason, Parsed, Priority, ReviewPart, ReviewResult, StepName, StepState } from './launcher.ts'
 import type { Timers } from './poller.ts'
 import { reportHash } from './reports.ts'
 import type { DecisionPlan } from './decisionlog.ts'
@@ -607,14 +607,26 @@ const reviewResultIn = async (fs: TandemFs, dir: string): Promise<{ value: Revie
   return parsed.value.schema === 'pit-crew/review-result@1' ? { value: parsed.value, problem: null } : { value: null, problem: `its result is a ${parsed.value.schema}, not a review result` }
 }
 
+// the lane a reviewer's lines go in, by its slot: a review in tandem pairs a primary with a secondary, and a reviewer past those has none
+const partOfSlot = (slot: number): ReviewPart | null => slot === 1 ? 'primary' : slot === 2 ? 'secondary' : null
+
+// how an attempt that left no draft ended, in the words a missing reviewer's lane says it in
+const missingEnd: Readonly<Record<AttemptEnd, string>> = { succeeded: 'ended', failed: 'failed', timedOut: 'timed out', stalled: 'stalled', invalid: 'wrote a draft that failed its checks', unavailable: 'could not start' }
+
 export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<TandemEnd> => {
   const { fs, clock } = deps
   const now = (): string => new Date(clock.now()).toISOString()
   let writes: Promise<void> = Promise.resolve()
   // events.jsonl lines, one at a time and in order
-  const event = (step: StepName, state: StepState, note: string | null = null): Promise<void> => {
-    writes = writes.then(() => fs.append(join(plan.runDir, 'events.jsonl'), `${JSON.stringify({ at: now(), step, state, note })}\n`)).catch((error: unknown) => deps.log(`cannot write events.jsonl: ${(error as Error).message}`))
+  const event = (step: StepName, state: StepState, note: string | null = null, part: ReviewPart | null = null): Promise<void> => {
+    writes = writes.then(() => fs.append(join(plan.runDir, 'events.jsonl'), `${JSON.stringify({ at: now(), step, state, note, ...(part === null ? {} : { part }) })}\n`)).catch((error: unknown) => deps.log(`cannot write events.jsonl: ${(error as Error).message}`))
     return writes
+  }
+  // where one reviewer is: a line naming its part, which moves its lane and never the review step. A reviewer past the second has no part, so what is said of it goes on the step's note as it runs, and its end is only counted when the step ends
+  const reviewerEvent = (slot: number, state: StepState, note: string | null = null): void => {
+    const part = partOfSlot(slot)
+    if (part !== null) void event('review', state, note, part)
+    else if (state === 'started' && note !== null) void event('review', 'started', note)
   }
   const roles: ConductorRole[] = []
   const statusChecks: StatusCheckLine[] = []
@@ -715,16 +727,24 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
       return check
     },
     onEvent: (seen: ConductorEvent) => {
-      const name = seen.key === 'consolidator' ? 'The consolidator' : `Reviewer ${seen.slot}`
+      const reviewer = seen.key !== 'consolidator'
+      const name = reviewer ? `Reviewer ${seen.slot}` : 'The consolidator'
+      const say = (note: string): void => reviewer ? reviewerEvent(seen.slot, 'started', note) : void event(step, 'started', note)
       if (seen.kind === 'statusChecked') {
         statusChecks.push({ slot: seen.key.startsWith('reviewer') ? seen.slot : null, attempt: seen.attempt, at: now(), answer: seen.answer, line: seen.line })
         const note = `${name} stalled; status check: ${seen.line}`
         deps.log(note)
-        void event(step, 'started', note)
+        say(note)
       } else if (seen.kind === 'started' && seen.fallback) {
-        void event(step, 'started', `${name}: retrying on the pinned fallback`)
+        say(`${name}: retrying on the pinned fallback`)
+      } else if (seen.kind === 'started' && reviewer) {
+        reviewerEvent(seen.slot, 'started')
       } else if (seen.kind === 'ended' && seen.end !== 'succeeded') {
-        void event(step, 'started', `${name}: ${seen.end === 'timedOut' ? 'timed out' : seen.end === 'invalid' ? 'its draft failed its checks' : seen.end}`)
+        say(`${name}: ${seen.end === 'timedOut' ? 'timed out' : seen.end === 'invalid' ? 'its draft failed its checks' : seen.end}`)
+      } else if (seen.kind === 'ended' && reviewer) {
+        reviewerEvent(seen.slot, 'done', `${name}: draft written`)
+      } else if (seen.kind === 'missing' && reviewer) {
+        reviewerEvent(seen.slot, 'skipped', `${name}: no draft, ${seen.attempts.map((attempt) => `${attempt.fallback ? 'the pinned fallback ' : ''}${missingEnd[attempt.end]}`).join(', then ')}`)
       }
     },
     settings: plan.settings,
@@ -771,6 +791,7 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
     await fs.write(draftOf(launch), text)
     await fs.write(join(launch.dir, 'result.json'), resultText)
     await renderDraft(launch, reviewer.slot, text, listed.value)
+    reviewerEvent(reviewer.slot, 'done', `Reviewer ${reviewer.slot}: draft reused from the run it retries`)
     reused.set(reviewer.slot, { launch, outcome: { key: `reviewer-${reviewer.slot}`, role: 'reviewer', slot: reviewer.slot, state: 'succeeded', launch, attempts: [{ attempt: reuse.attempt, fallback: reuse.fallback, end: 'succeeded', detail: 'reused from the run it retries', startedAt: null, endedAt: now() }] } })
   }
   const running = plan.reviewers.filter((reviewer) => !reused.has(reviewer.slot))

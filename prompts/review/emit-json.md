@@ -15,7 +15,7 @@ Files:
 
 Progress, `<run-dir>/events.jsonl`:
 
-- Append one line each time a step starts, finishes, or is skipped. Each line is one JSON object on a single line, ending in a newline, with exactly these four fields:
+- Append one line each time a step starts, finishes, or is skipped. Each line is one JSON object on a single line, ending in a newline, with exactly these four fields, and, only on a reviewer's own `review` line under tandem mode (below), a fifth, `part`:
 
 ```
 { "at": "<ISO 8601 UTC>", "step": "resolveBase" | "review" | "consolidate" | "writeReport" | "post", "state": "started" | "done" | "skipped", "note": "<text>" | null }
@@ -33,6 +33,18 @@ Progress, `<run-dir>/events.jsonl`:
   - `writeReport`: writing the report file, unsuffixed under tandem mode.
   - `post`: deciding the post and making it, under the calling prompt's posting rules. The calling prompt marks where it starts.
 - Each step records `started` and then `done`, or a single `skipped` whose `note` gives the reason, such as `no tandem review`, `the PR is yours: nothing is posted on it`, `no PR exists for this branch`, `run with --no-post`, or `the head moved since the review: nothing is posted`. The last is the calling prompt's: a post skipped because the PR's head, re-read before the post, was no longer the commit reviewed. A run skipped for it still ends `"done"`, with its report written and `notPostedReason` `"headMoved"`. Append `started` when you begin the step and `done` when it is complete; never append both together after the fact.
+- **Under tandem mode, each reviewer also has `review` lines of its own**, which carry `part` as a fifth field: `"primary"` for you, `"secondary"` for the secondary. They are extra lines beside the step's own, which are recorded as above and never carry `part`, and they say where that reviewer is, never where the step is:
+
+```
+{"at":"2026-10-28T14:03:12Z","step":"review","state":"started","note":null,"part":"secondary"}
+```
+
+  - `started` when that reviewer begins: yours with the step's own `started`, the secondary's when you launch it or give the user its invocation to start.
+  - `done` when its draft is ready: yours with the step's own `done`, the secondary's once its draft has passed the checks in `tandem.md`, which may fall after the step's own `done` and during `consolidate`.
+  - `skipped`, with the reason in `note`, when it ends with no draft you can use: here it may follow `started`. Append it before you stop to ask about that secondary. One that is run again records `started` again.
+  - With more than one secondary, they share the one `secondary` part: `started` once at the first launch, and `done` once every one of them is done.
+  - The note rule below holds here in full: a line names a reviewer by its `part` alone, never by a model, provider, agent, or launcher entry id.
+  - No other step's line carries `part`, and neither does any line of a run without tandem mode: the single-agent re-review after a fix, and a part of a review that `conductor.md` describes, whose reviewers' lines Pit View writes itself.
 - `note` is a short plain-text remark, or null. Use it for a skip's reason, and on `done` for what the caller should see without opening the report, such as the form a post took. It never names a model, provider, or agent.
 - **Append only.** Never rewrite, reorder, or delete a line, including one that turned out to be wrong; append a new one instead. A shell append (`>>`) is the simplest means. If your only means of writing a file rewrites it whole, keep every earlier line byte for byte and add the new line at the end.
 - **A step run again is appended again.** When the calling prompt runs its steps a second time within the same run (the re-review after fix mode's fix re-runs the whole prompt, from `resolveBase`), or a continued session resumes a step, append the new lines after the earlier ones. The newest line for a step is its current state. Fix mode's own work (fixing, verifying, committing, pushing) is not a step: it falls between the first pass's `post` and the second pass's `resolveBase`.

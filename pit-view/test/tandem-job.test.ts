@@ -179,7 +179,7 @@ const world = async (behave: (launch: ChildLaunch) => Behavior, reviewers = 2, p
     return watched
   }
   const json = async (name: string): Promise<Record<string, unknown>> => JSON.parse(await readFile(join(runDir, name), 'utf8')) as Record<string, unknown>
-  const events = async (): Promise<{ step: string, state: string, note: string | null }[]> => (await readFile(join(runDir, 'events.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
+  const events = async (): Promise<{ step: string, state: string, note: string | null, part?: string }[]> => (await readFile(join(runDir, 'events.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
   return { plan, deps, spawned, logged, groups, settle, runUntil, json, events, runDir, reportFile, cleanup, time, drift }
 }
 
@@ -223,7 +223,10 @@ test('a review of two reviewers starts both on the pinned commit, consolidates t
       ['reviewer', 2, 1, 'gpt-6.1-terra', false, 'done'],
       ['consolidator', null, 1, 'sonnet', false, 'done'],
     ])
-    const steps = (await w.events()).map((event) => `${event.step}:${event.state}`)
+    const lanes = (await w.events()).filter((event) => event.part !== undefined)
+    assert.deepEqual(lanes.filter((event) => event.part === 'primary').map((event) => [event.step, event.state, event.note]), [['review', 'started', null], ['review', 'done', 'Reviewer 1: draft written']])
+    assert.deepEqual(lanes.filter((event) => event.part === 'secondary').map((event) => [event.step, event.state, event.note]), [['review', 'started', null], ['review', 'done', 'Reviewer 2: draft written']])
+    const steps = (await w.events()).filter((event) => event.part === undefined).map((event) => `${event.step}:${event.state}`)
     assert.deepEqual(steps.filter((step) => !step.startsWith('review:started')), ['resolveBase:started', 'resolveBase:done', 'review:done', 'consolidate:started', 'consolidate:done', 'writeReport:started', 'writeReport:done', 'post:skipped'])
   } finally {
     await w.cleanup()
@@ -237,6 +240,8 @@ test('a review of three reviewers starts three, and the consolidator reads three
     assert.equal((await w.settle(done)).status, 'done')
     assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Reviewer 3', 'Consolidator'])
     assert.equal(((await w.json('drafts.json')).drafts as unknown[]).length, 3)
+    // the third has no lane, and its end is not written as the step's
+    assert.deepEqual((await w.events()).filter((event) => event.step === 'review' && event.part === undefined).map((event) => [event.state, event.note]), [['started', '3 reviewers'], ['done', '3 of 3 drafts']])
   } finally {
     await w.cleanup()
   }
@@ -261,6 +266,13 @@ test('a reviewer that fails twice leaves a degraded review on the surviving draf
     assert.deepEqual((conductor.roles as { slot: number | null, attempt: number, fallback: boolean, outcome: string }[]).map((role) => [role.slot, role.attempt, role.fallback, role.outcome]), [[1, 1, false, 'done'], [2, 1, false, 'invalidDraft'], [2, 2, true, 'invalidDraft'], [null, 1, false, 'done']])
     const review = (await w.events()).filter((event) => event.step === 'review').at(-1)
     assert.equal(review?.note, '1 of 2 drafts: Reviewer 2 is missing')
+    assert.deepEqual((await w.events()).filter((event) => event.part === 'secondary').map((event) => [event.state, event.note]), [
+      ['started', null],
+      ['started', 'Reviewer 2: its draft failed its checks'],
+      ['started', 'Reviewer 2: retrying on the pinned fallback'],
+      ['started', 'Reviewer 2: its draft failed its checks'],
+      ['skipped', 'Reviewer 2: no draft, wrote a draft that failed its checks, then the pinned fallback wrote a draft that failed its checks'],
+    ])
   } finally {
     await w.cleanup()
   }
@@ -443,7 +455,7 @@ test('a clean report with ordinary degraded-path prose is handed on to Pit View\
   }
 })
 
-test('a stalled reviewer gets a status check whose one line is the review step\'s newest note and a line of the conductor\'s own log', async () => {
+test('a stalled reviewer gets a status check whose one line is its own lane\'s note and a line of the conductor\'s own log', async () => {
   const quiet: Behavior = { exitAfterMs: 9 * minute, grows: false, files: { 'draft.md': draftText([]), 'result.json': reviewResult({ findings: [] }) } }
   const w = await world(healthy({ 'Reviewer 2': quiet }))
   try {
@@ -451,6 +463,7 @@ test('a stalled reviewer gets a status check whose one line is the review step\'
     await w.settle(done)
     const notes = (await w.events()).filter((event) => event.step === 'review').map((event) => event.note)
     assert.ok(notes.includes('Reviewer 2 stalled; status check: working: reading the diff'), notes.join(' | '))
+    assert.equal((await w.events()).find((event) => event.note === 'Reviewer 2 stalled; status check: working: reading the diff')?.part, 'secondary')
     assert.ok(w.logged.includes('Reviewer 2 stalled; status check: working: reading the diff'), w.logged.join(' | '))
     const check = w.spawned.find((child) => child.role === 'statusCheck')
     assert.equal(check?.dir, join(w.runDir, 'status/2-1-1'))
@@ -472,6 +485,7 @@ test('a retry reuses the surviving draft of the degraded run it retries: that re
     const end = await w.settle(runTandem(plan, w.deps))
     assert.equal(end.status, 'done')
     assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 2', 'Consolidator'])
+    assert.deepEqual((await w.events()).filter((event) => event.part === 'primary').map((event) => [event.state, event.note]), [['done', 'Reviewer 1: draft reused from the run it retries']])
     // the reused draft is copied with its result.json, and its Findings section rendered from that list
     assert.equal(await readFile(join(w.runDir, 'reviewers/1-1/draft.md'), 'utf8'), withRenderedFindings(draftText([]), []))
     assert.equal(await readFile(join(w.runDir, 'reviewers/1-1/result.json'), 'utf8'), reviewResult({ findings: [] }))

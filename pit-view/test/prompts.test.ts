@@ -611,3 +611,15 @@ test('emit-json requires a findings list on every result, and a review-pr entry 
   assert.match(pr, /A review with no findings may still recommend `do not merge` in its closing notes/)
   assert.match(pr, /With `--emit-json`, the findings check `emit-json\.md` describes comes first: when `<run-dir>\/check-findings\.sh` exists, post nothing in any form until it has passed/)
 })
+
+test('emit-json gives each reviewer of a tandem review its own review lines by part, the primary writes them all, and no line names a model', async () => {
+  const emit = await read('prompts/review/emit-json.md')
+  assert.match(emit, /with exactly these four fields, and, only on a reviewer's own `review` line under tandem mode \(below\), a fifth, `part`:/)
+  const rule = lineFrom(emit, '- **Under tandem mode, each reviewer also has `review` lines of its own**')
+  assert.match(rule, /`"primary"` for you, `"secondary"` for the secondary/)
+  assert.match(rule, /never where the step is/)
+  assert.match(emit, /a line names a reviewer by its `part` alone, never by a model, provider, agent, or launcher entry id/)
+  assert.match(emit, /It never names a model, provider, or agent\./)
+  assert.match(emit, /a secondary writes no JSON: its one file is its draft/)
+  assert.match(await read('prompts/review/tandem.md'), /You alone write them; a secondary writes no JSON\./)
+})

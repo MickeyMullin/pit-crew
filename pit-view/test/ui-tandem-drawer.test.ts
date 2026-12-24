@@ -2,11 +2,13 @@
 // what the drawer shows of a review in tandem the conductor ran (section 8 of DESIGN.md, Drawer): the Models line naming each reviewer by its slot, a retry on the pinned fallback, and the consolidator, flagged when the fallback stood in and when the review ended degraded; the consolidation record in a line per reviewer ("Reviewer 2 raised 2, both dropped") with each dropped or lowered finding's file:line and reason, and nothing when there is no record; and the Posted words for a degraded review. Every model and finding here is invented
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { emptySteps, foldSteps } from '../src/launcher.ts'
+import type { StepEvent } from '../src/launcher.ts'
 import type { RunModels } from '../src/models.ts'
 import type { ConsolidationRecord } from '../src/tandem.ts'
 import { retryRequest } from '../public/agent.ts'
 import type { AgentCell, RunView } from '../public/agent.ts'
-import { autoPostedText, modelsLine, notPostedText, recordView, retryOffer, runRows, waitingModel } from '../public/drawerview.ts'
+import { autoPostedText, laneModels, modelsLine, notPostedText, recordView, retryOffer, runRows, waitingModel } from '../public/drawerview.ts'
 
 const reviewer = (slot: number, attempt: number, id: string, runner: 'claude' | 'codex' | 'hermes', outcome: string | null) =>
   ({ role: 'reviewer', id, runner, provider: 'invented', model: id, fallback: attempt === 2, slot, attempt, outcome })
@@ -104,4 +106,15 @@ test('a degraded review in tandem offers Retry on its missing reviewer while the
   const request = retryRequest(106, 41, 'octo-example/orbit', 'vera-quill', 't')
   assert.equal(request.url, '/api/prs/106/runs')
   assert.deepEqual(JSON.parse(String(request.init.body)), { kind: 'tandem', repo: 'octo-example/orbit', viewer: 'vera-quill', retryOf: 41 })
+})
+
+test('the lanes read pending until a reviewer is named, missing for one with no draft, and are none for a run whose lines name no part', () => {
+  const steps = (events: StepEvent[]) => foldSteps(emptySteps(), events)
+  const at = '2026-10-28T14:00:00Z'
+  assert.deepEqual(laneModels(steps([{ at, step: 'review', state: 'started', note: '2 reviewers' }])), [])
+  const one = laneModels(steps([{ at, step: 'review', state: 'skipped', note: 'Reviewer 2: no draft, timed out', part: 'secondary' }]))
+  assert.deepEqual(one.map((lane) => [lane.label, lane.state, lane.text, lane.note]), [
+    ['Primary reviewer', 'pending', 'pending', null],
+    ['Secondary reviewer', 'skipped', 'missing', 'Reviewer 2: no draft, timed out'],
+  ])
 })

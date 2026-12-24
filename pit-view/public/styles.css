@@ -2977,6 +2977,54 @@ button.agent:hover {
   color: var(--muted);
 }
 
+/* a review in tandem's two reviewers, one lane each under the steps, marked as the steps are */
+
+.drawer-lanes {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.drawer-lane {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  gap: 2px 6px;
+  align-items: baseline;
+  padding: 4px 0 4px 8px;
+  border-left: 3px solid var(--line-control);
+  font-size: 12px;
+}
+
+.drawer-lane-note {
+  grid-column: 2 / -1;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.drawer-lane[data-state='done'] {
+  border-left-color: var(--green-fg);
+}
+
+.drawer-lane[data-state='done'] .drawer-step-mark {
+  color: var(--green-fg);
+}
+
+.drawer-lane[data-state='started'] {
+  border-left-color: var(--blue-fg);
+  border-left-style: double;
+}
+
+.drawer-lane[data-state='started'] .drawer-step-mark {
+  color: var(--blue-fg);
+}
+
+.drawer-lane[data-state='skipped'] {
+  border-left-style: dashed;
+  border-left-color: var(--muted);
+}
+
 .drawer-run-note,
 .drawer-note,
 .drawer-question {
