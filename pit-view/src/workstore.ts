@@ -146,7 +146,8 @@ const findingFields = ['verdict', 'evidence'] as const
 type FindingField = typeof findingFields[number]
 // what a column both writers wrote holds by the batches replayed so far, and the batch that wrote it last
 type LastWrite = { value: string | null, kind: string, batch: number }
-type SplitLine = { stated: Finding, research: Finding, last: Partial<Record<FindingField, LastWrite>> }
+// unreadRun: a research batch that cannot be read replaced the research pair, so what the replay holds of an earlier run no longer stands
+type SplitLine = { stated: Finding, research: Finding, last: Partial<Record<FindingField, LastWrite>>, unreadRun: boolean }
 
 // the register's two pairs of verdict and evidence, what its source states and what research found, filled in from the stored batches: each is replayed in order onto the lines it named, a research batch onto the research pair, which it replaces whole, and any other onto the stated pair, field by field. A merge is replayed at the time it was made, since the older line took what the copy then held. A batch stored before version 2 kept no answer, so its items with no number go to the line that first held their key, every merge having come later.
 // A batch that cannot be read is made up for from the register: beside the pairs, the replay keeps what the one verdict and the one evidence column would hold, and where the register holds something else, a batch that cannot be read wrote it, so it goes to the pair that batch writes
@@ -154,7 +155,7 @@ const splitEvidence = (db: DatabaseSync): void => {
   for (const column of ['stated_verdict', 'stated_evidence', 'research_verdict', 'research_evidence']) db.exec(`ALTER TABLE register ADD COLUMN ${column} TEXT`)
   const textOf = (value: unknown): string | null => typeof value === 'string' ? value : null
   const rows = new Map(db.prepare('SELECT number, verdict, evidence, first_batch, last_batch FROM register ORDER BY number').all().map((row) => [Number(row.number), { verdict: textOf(row.verdict), evidence: textOf(row.evidence), firstBatch: Number(row.first_batch ?? 0), lastBatch: Number(row.last_batch ?? 0) }]))
-  const lines = new Map([...rows.keys()].map((number): [number, SplitLine] => [number, { stated: { verdict: null, evidence: null }, research: { verdict: null, evidence: null }, last: {} }]))
+  const lines = new Map([...rows.keys()].map((number): [number, SplitLine] => [number, { stated: { verdict: null, evidence: null }, research: { verdict: null, evidence: null }, last: {}, unreadRun: false }]))
   const { merges, above, firstHolder } = mergeHistory(db)
   // the first batch of each line or of any line merged into it, whose values it may hold
   const firstBatch = new Map([...rows].map(([number, row]) => [number, row.firstBatch]))
@@ -190,9 +191,11 @@ const splitEvidence = (db: DatabaseSync): void => {
       if (kind !== 'research') line.stated[field] = held[field]
     }
     // a run's verdict and evidence are one finding, so half of it never joins half of an earlier run's: the other half is what the register holds when research wrote that too, and is otherwise lost
-    if (found.some(({ kind }) => kind === 'research')) {
+    if (line.unreadRun || found.some(({ kind }) => kind === 'research')) {
       const half = (field: FindingField): string | null => line.last[field]?.kind === 'research' ? line.last[field].value : null
       line.research = { verdict: half('verdict'), evidence: half('evidence') }
+      // a run whose finding is lost whole still replaced the earlier one, here and in a line this one is merged into
+      line.unreadRun = line.research.verdict === null && line.research.evidence === null
     }
   }
 
@@ -204,7 +207,10 @@ const splitEvidence = (db: DatabaseSync): void => {
       // the copy's row still says what it held at the merge unless a later batch named it by its number
       if (rows.get(copy)!.lastBatch < reached) makeUp(copy)
       to.stated = { verdict: from.stated.verdict ?? to.stated.verdict, evidence: from.stated.evidence ?? to.stated.evidence }
-      if (from.research.verdict !== null || from.research.evidence !== null) to.research = { ...from.research }
+      if (from.unreadRun || from.research.verdict !== null || from.research.evidence !== null) {
+        to.research = { ...from.research }
+        to.unreadRun = from.unreadRun
+      }
       for (const field of findingFields) if ((from.last[field]?.value ?? null) !== null) to.last[field] = { ...from.last[field]! }
     }
   }
@@ -212,6 +218,13 @@ const splitEvidence = (db: DatabaseSync): void => {
     // the merges made before the batch. One of the batch's own time came first when the batch's answer gives the copy's key to a line above the copy
     const { id, kind, receivedAt } = batch
     if (receivedAt !== null) replayMerges(merges.findLastIndex((merge) => merge.at < receivedAt || (merge.at === receivedAt && merge.kind === kind && above(merge.copy).includes(Number(answered(batch, merge.key))))) + 1, id)
+    // a run gives every line it names a verdict and evidence, so one that cannot be read replaced the pair of each line its answer named. With no answer kept it may have named any line on file, and an earlier run's evidence is not vouched for
+    if (batch.items === null && kind === 'research') {
+      const named = batch.numbers === null ? null : new Set(Object.values(batch.numbers).map(Number))
+      for (const [number, line] of lines) {
+        if (named === null ? (line.research.verdict !== null || line.research.evidence !== null) && rows.get(number)!.lastBatch >= id : named.has(number)) line.unreadRun = true
+      }
+    }
     for (const item of batch.items ?? []) {
       const line = lines.get(numberNamed(batch, item) ?? firstHolder.get(keyId(kind, String(item.key))) ?? NaN)
       if (line === undefined) continue
@@ -220,7 +233,10 @@ const splitEvidence = (db: DatabaseSync): void => {
         line.last[field] = { value: textOf(item[field]), kind, batch: id }
         if (kind !== 'research') line.stated[field] = textOf(item[field])
       }
-      if (kind === 'research' && given.length > 0) line.research = { verdict: textOf(item.verdict), evidence: textOf(item.evidence) }
+      if (kind === 'research' && given.length > 0) {
+        line.research = { verdict: textOf(item.verdict), evidence: textOf(item.evidence) }
+        line.unreadRun = false
+      }
     }
   }
   replayMerges(merges.length, Infinity)
