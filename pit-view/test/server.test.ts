@@ -215,7 +215,7 @@ test('the event stream registers the client, starts the active cycle and streams
     const hidden = await stream.patch()
     assert.equal(hidden.version, patches.length + 1)
     assert.deepEqual(hidden.sync?.ui, { activeClients: 0, nextCycleAt: null })
-    assert.equal(h.time.pending(), 2, 'only the keepalive timer and the daily worktree cleanup are left')
+    assert.equal(h.time.pending(), 1, 'only the keepalive timer is left')
 
     // returning within 30 seconds of the last start shows the cache and starts nothing
     assert.deepEqual((await send(`${h.base}/api/clients/tab-1`, 'POST', { visible: true, paused: false })).body, { active: true, cycle: null })
@@ -229,7 +229,7 @@ test('the event stream registers the client, starts the active cycle and streams
 
     stream.close()
     await until(() => h.server.clients.size() === 0)
-    assert.equal(h.time.pending(), 1, 'no client, no timer but the daily worktree cleanup')
+    assert.equal(h.time.pending(), 0, 'no client, no timers')
     assert.equal(githubCalls(h.runner).length, calls)
   } finally {
     await h.cleanup()
@@ -322,12 +322,12 @@ test('an idle page counts as paused: no active cycle, no interval, and its first
     await h.server.poller.idle()
     // what the fix router saw in the cycle
     assert.equal((await stream.patch()).router?.items.length, 1)
-    assert.equal(h.time.pending(), 3, 'the keepalive, the interval timer, and the daily worktree cleanup')
+    assert.equal(h.time.pending(), 2, 'the keepalive and the interval timer')
 
     // going idle while visible clears the interval timer and nextCycleAt, as pausing does
     assert.deepEqual((await send(`${h.base}/api/clients/tab-1`, 'POST', { visible: true, paused: false, idle: true })).body, { active: false, cycle: null })
     assert.deepEqual((await stream.patch()).sync?.ui, { activeClients: 0, nextCycleAt: null })
-    assert.equal(h.time.pending(), 2, 'only the keepalive timer and the daily worktree cleanup are left')
+    assert.equal(h.time.pending(), 1, 'only the keepalive timer is left')
     const calls = githubCalls(h.runner).length
     h.time.advance(3 * 60 * 60_000)
     assert.equal(githubCalls(h.runner).length, calls)
@@ -357,7 +357,7 @@ test('POST /api/refresh starts a cycle whatever the clients, or joins the runnin
     runner.release()
     await h.server.poller.idle()
     assert.equal(h.server.cache.latestCycle(scenario.repo)?.state, 'finished')
-    assert.equal(h.time.pending(), 1, 'only the daily worktree cleanup')
+    assert.equal(h.time.pending(), 0)
   } finally {
     await h.cleanup()
   }

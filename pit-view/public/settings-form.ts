@@ -451,7 +451,7 @@ export const defaultWakeSeconds = 30
 export const reviewerTimeoutText = (minutes: number | undefined): string => minutes === undefined ? `${defaultTimeoutMinutes} minutes (the default)` : `${minutes} minute${minutes === 1 ? '' : 's'}`
 export const conductorWakeText = (seconds: number | undefined): string => seconds === undefined ? `${defaultWakeSeconds} seconds (the default)` : `${seconds} seconds`
 
-// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, decision, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, dispatchUrl, sheet, research, and context) are carried over from the config it loaded
+// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, decision, autoReviewLogDays, autoReviewUnusedWorktrees, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, dispatchUrl, sheet, research, and context) are carried over from the config it loaded
 export const toConfig = (form: Form, base: Config): Config => {
   const config: Config = {
     repo: form.repo.trim(),
@@ -510,6 +510,7 @@ export const toConfig = (form: Form, base: Config): Config => {
   // so are a review in tandem's reviewer timeout and conductor wake
   if (base.reviewerTimeoutMinutes !== undefined) config.reviewerTimeoutMinutes = base.reviewerTimeoutMinutes
   if (base.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = base.conductorWakeSeconds
+  if (base.autoReviewUnusedWorktrees !== undefined) config.autoReviewUnusedWorktrees = base.autoReviewUnusedWorktrees
   if (base.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = base.resumeSessionLimitMb
   // both empty leaves work items off and the key out
   const dispatchUrl = form.workDispatchUrl.trim().replace(/\/+$/, '')

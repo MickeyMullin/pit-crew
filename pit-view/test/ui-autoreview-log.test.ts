@@ -211,3 +211,16 @@ test('the config value: absent means the default, a whole number of days from 1 
   assert.equal(toConfig(toForm(saved, () => 'id'), saved).autoReviewLogDays, 30)
   assert.equal('autoReviewLogDays' in toConfig(toForm(defaultConfig(), () => 'id'), defaultConfig()), false)
 })
+
+test('autoReviewUnusedWorktrees has no default: absent stays absent, both fields are needed, and the Settings page carries it over on save', () => {
+  const read = (value?: unknown) => validateConfig({ ...defaultConfig(), ...(value === undefined ? {} : { autoReviewUnusedWorktrees: value }) }).autoReviewUnusedWorktrees
+  assert.equal(read(), undefined)
+  for (const days of [1, 365]) assert.deepEqual(read({ days, whenOff: false }), { days, whenOff: false })
+  for (const days of [0, 366, 1.5, '7', null, undefined]) assert.throws(() => read({ days, whenOff: true }), /autoReviewUnusedWorktrees\.days must be a whole number of days from 1 to 365/)
+  for (const whenOff of ['yes', null, undefined]) assert.throws(() => read({ days: 7, whenOff }), /autoReviewUnusedWorktrees\.whenOff must be true or false/)
+  for (const bad of [7, null, []]) assert.throws(() => read(bad), /autoReviewUnusedWorktrees must be an object/)
+  assert.throws(() => read({ days: 7, whenOff: true, hours: 1 }), /autoReviewUnusedWorktrees/)
+  const saved: Config = { ...defaultConfig(), autoReviewUnusedWorktrees: { days: 7, whenOff: true } }
+  assert.deepEqual(toConfig(toForm(saved, () => 'id'), saved).autoReviewUnusedWorktrees, { days: 7, whenOff: true })
+  assert.equal('autoReviewUnusedWorktrees' in toConfig(toForm(defaultConfig(), () => 'id'), defaultConfig()), false)
+})

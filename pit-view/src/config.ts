@@ -150,6 +150,8 @@ export type Config = {
   autoReview?: AutoReviewSettings
   // how many days the auto-review log keeps; absent means autoReviewLogDays in src/autoreviewlog.ts
   autoReviewLogDays?: number
+  // when the worktree of a failed auto-review run no one uses is removed (section 10 of DESIGN.md, Worktrees, Unused worktrees); absent, as it is until the owner decides, means never by age
+  autoReviewUnusedWorktrees?: UnusedWorktrees
   // a review in tandem's reviewer timeout and how often its conductor wakes (section 8 of DESIGN.md, Launching runs, Tandem); absent means the defaults in src/tandem.ts
   reviewerTimeoutMinutes?: number
   conductorWakeSeconds?: number
@@ -384,7 +386,7 @@ const personKeys = ['login', 'alias', 'initials', 'color', 'avatar', 'jiraNames'
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'sheet', 'research', 'context', 'router', 'queue',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'autoReviewUnusedWorktrees', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'sheet', 'research', 'context', 'router', 'queue',
 ] as const
 
 // the decision setting: an object of confidence, a number above 0 and at most 1, and shadow, true or false, either left out for its default
@@ -408,6 +410,19 @@ const toLogDays = (value: unknown): number =>
   Number.isInteger(value) && (value as number) >= logDaysRange.min && (value as number) <= logDaysRange.max
     ? value as number
     : fail(`config.autoReviewLogDays must be a whole number of days from ${logDaysRange.min} to ${logDaysRange.max}`)
+
+// the cleanup of unused worktrees: after how many days unused one goes, and whether that runs while auto-review is off. Both are the owner's to decide, so neither has a default and the key takes both or is left out
+export type UnusedWorktrees = { days: number, whenOff: boolean }
+export const unusedDaysRange = { min: 1, max: 365 } as const
+
+const toUnusedWorktrees = (value: unknown): UnusedWorktrees => {
+  const path = 'config.autoReviewUnusedWorktrees'
+  if (!isObject(value)) return fail(`${path} must be an object with days and whenOff`)
+  onlyKeys(value, ['days', 'whenOff'], path)
+  const days = wholeIn(value.days, unusedDaysRange, `${path}.days must be a whole number of days from ${unusedDaysRange.min} to ${unusedDaysRange.max}`)
+  if (typeof value.whenOff !== 'boolean') return fail(`${path}.whenOff must be true or false`)
+  return { days, whenOff: value.whenOff }
+}
 
 // the largest session file a re-review resumes, in megabytes (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): a whole number from 1 to 1024, and 6 when the key is absent
 export const defaultResumeSessionLimitMb = 6
@@ -879,6 +894,7 @@ export const validateConfig = (input: unknown): Config => {
   if (input.notifications !== undefined) config.notifications = toNotifications(input.notifications)
   if (input.autoReview !== undefined) config.autoReview = toAutoReview(input.autoReview)
   if (input.autoReviewLogDays !== undefined) config.autoReviewLogDays = toLogDays(input.autoReviewLogDays)
+  if (input.autoReviewUnusedWorktrees !== undefined) config.autoReviewUnusedWorktrees = toUnusedWorktrees(input.autoReviewUnusedWorktrees)
   if (input.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = toResumeLimit(input.resumeSessionLimitMb)
   if (input.work !== undefined) config.work = toWork(input.work)
   if (input.homePage !== undefined) config.homePage = oneOf(input, 'homePage', homePages, 'config')

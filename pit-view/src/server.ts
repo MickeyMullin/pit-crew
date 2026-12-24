@@ -26,7 +26,7 @@ import { noneMissing, readMissingCommands } from './commands.ts'
 import { readRunnerAvailability, runnersUnread, systemRunnerProbe } from './runners.ts'
 import type { RunnerAvailability } from './runners.ts'
 import { sessionFiles } from './sessionfiles.ts'
-import { sessionFreshMs, startSessions } from './sessions.ts'
+import { startSessions } from './sessions.ts'
 import { createSessionLines, filterSessions, listingOf, owningSessionOf, pageOfSessions, searchSessions, sessionFiltersOf, sessionPageSize, workItemOf } from './sessionlines.ts'
 import type { ItemLinks } from './sessionlines.ts'
 import type { MissingCommands } from './commands.ts'
@@ -1218,12 +1218,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     launcher,
     sweepLauncher,
     storedReviews,
-    // a scan that failed answers with what the last one found, which cannot say a session was not resumed since, so it is refused here
-    sessionUses: async (repo) => {
-      const { scannedAt, sessions: found } = await sessions.list(repo)
-      if (scannedAt === null || clock.now() - Date.parse(scannedAt) >= sessionFreshMs) throw new Error('the sessions could not be scanned')
-      return found.map(({ sessionId, cwd, lastAt }) => ({ sessionId, cwd: cwd === null ? null : expandHome(cwd, home), lastAt }))
-    },
+    sessionUses: async (repo) => (await sessions.rescanned(repo)).map(({ sessionId, cwd, lastAt }) => ({ sessionId, cwd: cwd === null ? null : expandHome(cwd, home), lastAt })),
     log,
     ...(autoLog === null ? {} : { autoLog }),
   })

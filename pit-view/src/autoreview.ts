@@ -2,7 +2,7 @@
 import { basename, dirname, join } from 'node:path'
 import type { Cache, QueueReason, Run, RunStatus, Session, Sweep, Tick, TickChanges, TickSkip, TickState } from './cache.ts'
 import { expandHome, tildePath, weekdayNames } from './config.ts'
-import type { ActiveHours, AutoReviewSettings, Clock, Config, WeekdayName } from './config.ts'
+import type { ActiveHours, AutoReviewSettings, Clock, Config, UnusedWorktrees, WeekdayName } from './config.ts'
 import { logDaysOf, sessionEntry, tickEntry } from './autoreviewlog.ts'
 import type { AutoReviewLog, NewLogEntry } from './autoreviewlog.ts'
 import { attentionOrder, isBotLogin, isMine, isViewersTurn, reviewedAtHead, viewerRequestedAt } from './derive.ts'
@@ -417,16 +417,13 @@ export const selectOrphanWorktrees = (input: OrphanInput): { remove: WorktreeEnt
   return { remove, keep }
 }
 
-// how long the worktree of a failed or needsInput run or sweep stays with no one using it, from the later of its finish and its last session's activity (section 10, Worktrees, Unused worktrees). A proposed default the owner may change (section 11)
-export const unusedAfterMs = 7 * day
-
 // an agent session as far as the cleanup reads it: its id, where it started as an absolute path, and its last activity
 export type SessionUse = { sessionId: string, cwd: string | null, lastAt: string | null }
 
-// whether no one has used an ended run's or sweep's worktree for that long. paths are the worktree's spellings, as recorded and as git resolves it; a session counts as its use when it is the run's own or started in the worktree, as a fork of it there does. An end or an activity whose time cannot be read leaves it in use
-export const isWorktreeUnused = (ended: { finishedAt: string | null, sessionId: string | null }, paths: readonly string[], sessions: readonly SessionUse[], nowMs: number): boolean => {
+// whether no one has used an ended run's or sweep's worktree for that many days, from the later of its finish and its last session's activity (section 10, Worktrees, Unused worktrees). paths are the worktree's spellings, as recorded and as git resolves it; a session counts as its use when it is the run's own or started in the worktree, as a fork of it there does. An end or an activity whose time cannot be read leaves it in use
+export const isWorktreeUnused = (ended: { finishedAt: string | null, sessionId: string | null }, paths: readonly string[], sessions: readonly SessionUse[], days: number, nowMs: number): boolean => {
   const uses = sessions.filter(({ sessionId, cwd }) => sessionId === ended.sessionId || (cwd !== null && paths.some((path) => cwd === path || cwd.startsWith(`${path}/`))))
-  return [ended.finishedAt, ...uses.map((use) => use.lastAt)].every((at) => at !== null && nowMs - Date.parse(at) >= unusedAfterMs)
+  return [ended.finishedAt, ...uses.map((use) => use.lastAt)].every((at) => at !== null && nowMs - Date.parse(at) >= days * day)
 }
 
 // names in the folder that git no longer lists, for the popover; never deleted
@@ -483,7 +480,7 @@ export type SchedulerOptions = {
 }
 
 export type Scheduler = {
-  // the sweep at server startup, in the background, and the timers: the next tick's, and the daily sweep's, which runs whether or not auto-review is on; no GitHub call
+  // the sweep at server startup, in the background, and the timers: the next tick's, and the daily sweep's while the config has the cleanup of unused worktrees in effect; no GitHub call
   start: () => void
   // Run now: the tick it started or joined, or null while auto-review is off
   runNow: () => { started: boolean, tick: number } | null
@@ -713,16 +710,24 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     return track(job)
   }
 
-  // whether a kept worktree's run or sweep ended and no one has used it since for long enough to go. The sessions are read only for one whose finish is that long past, and its row, its repository, and its queue again after them, with no other read between that and the removal, so a run queued, a re-read, or a save meanwhile is seen
+  // the owner's setting for unused worktrees while it is in effect: null when the key is absent, or when it leaves the time auto-review is off out
+  const unusedPolicy = (): UnusedWorktrees | null => {
+    const { autoReview, autoReviewUnusedWorktrees: policy } = config()
+    return policy !== undefined && (policy.whenOff || autoReview?.enabled === true) ? policy : null
+  }
+
+  // whether a kept worktree's run or sweep failed and no one has used it since for long enough to go. The sessions are read only for one whose finish is that long past, and the setting, its row, its repository, and its queue again after them, with no other read between that and the removal, so a run queued, a re-read, or a save meanwhile is seen
   const isUnused = async (entry: WorktreeEntry): Promise<boolean> => {
     const unusedWith = (sessions: readonly SessionUse[]): boolean => {
+      const policy = unusedPolicy()
       const row = rowOf(entry.kind, entry.id)
-      if (row === null || (row.status !== 'needsInput' && row.status !== 'failed') || row.repo !== config().repo) return false
+      // one that waits for input is never touched for its age
+      if (policy === null || row?.status !== 'failed' || row.repo !== config().repo) return false
       // a newer one that waits to start settles this one once it does, and until then this one is left as it is
       const waiting: readonly Session[] = entry.kind === 'run' ? cache.queuedRuns().filter((run) => run.number === (row as Run).number) : cache.queuedSweeps()
       if (waiting.some((other) => other.repo === row.repo && other.id > row.id)) return false
       const paths = row.worktree === null ? [entry.path] : [entry.path, expandHome(row.worktree, home)]
-      return isWorktreeUnused(row, paths, sessions, clock.now())
+      return isWorktreeUnused(row, paths, sessions, policy.days, clock.now())
     }
     if (options.sessionUses === undefined || !unusedWith([])) return false
     try {
@@ -797,14 +802,20 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     return track(sweeping)
   }
 
-  // the regular cleanup's own clock: the same sweep once a day from the server's start, whether or not auto-review is on or inside its hours, since a tick is what sweeps otherwise
+  // the regular cleanup's own clock: the same sweep once a day while the setting for unused worktrees is in effect, inside auto-review's hours or not, since a tick is what sweeps otherwise. Each plan arms it once, or clears it when the setting goes
   let cleanupTimer: unknown = null
-  const armCleanup = (): void => {
+  const clearCleanup = (): void => {
+    if (cleanupTimer !== null) timers.clear(cleanupTimer)
+    cleanupTimer = null
+  }
+  const keepCleanup = (): void => {
+    if (stopped || unusedPolicy() === null) return clearCleanup()
+    if (cleanupTimer !== null) return
     cleanupTimer = timers.set(() => {
       cleanupTimer = null
-      if (stopped) return
+      if (stopped || unusedPolicy() === null) return
       void sweepWorktrees()
-      armCleanup()
+      keepCleanup()
     }, day)
   }
 
@@ -1237,6 +1248,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
       }
     }
     keepDay()
+    keepCleanup()
     announce()
   }
 
@@ -1378,7 +1390,6 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
   return {
     start: () => {
       void sweepWorktrees()
-      armCleanup()
       plan()
     },
     runNow: () => {
@@ -1404,8 +1415,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
       stopped = true
       disarm()
       clearDay()
-      if (cleanupTimer !== null) timers.clear(cleanupTimer)
-      cleanupTimer = null
+      clearCleanup()
     },
   }
 }

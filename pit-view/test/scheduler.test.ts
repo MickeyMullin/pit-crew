@@ -1548,6 +1548,9 @@ test('at startup, whether or not auto-review is on, the sweep removes the worktr
 
 const day = 24 * 60 * minute
 
+// the owner's setting, which has no default
+const cleanup = { autoReviewUnusedWorktrees: { days: 7, whenOff: true } }
+
 // a run seeded as failed or waiting whose PR stays open at its head, with its own session and its worktree
 const seedKept = async (world: World, number: number, status: 'failed' | 'needsInput'): Promise<Run> => {
   const run = seedRun(world, { number, status, pid: 7000 + number, head: headOf(world, number) })
@@ -1572,30 +1575,35 @@ const advanceDays = async (world: World, days: number): Promise<void> => {
   }
 }
 
-test('with auto-review off, the daily cleanup removes the worktree of a failed or waiting run or sweep no one used for seven days, never forced, names the clone in its resume command, and changes no outcome', async () => {
-  const world = await setup({ auto: { enabled: false } })
+test('with auto-review off, the daily cleanup removes the worktree of a failed run or sweep no one used for the days set, never forced, names the clone in its resume command, and changes no outcome; one waiting for input is never touched', async () => {
+  const world = await setup({ auto: { enabled: false }, config: cleanup })
   try {
     await listed(world)
     const failedRun = await seedKept(world, 111, 'failed')
     const waiting = await seedKept(world, 113, 'needsInput')
-    const sweep = seedSweep(world, { status: 'needsInput', pid: 7300 })
-    await seedWorktree(world, 'sweep', sweep.id)
+    // the waiting sweep is the newer one, so neither settles the other
+    const failedSweep = seedSweep(world, { status: 'failed', pid: null })
+    await seedWorktree(world, 'sweep', failedSweep.id)
+    const waitingSweep = seedSweep(world, { status: 'needsInput', pid: null })
+    await seedWorktree(world, 'sweep', waitingSweep.id)
     await writeSession(world, failedRun, Date.parse(failedRun.finishedAt!))
     const githubCalls = world.gh.calls.length
     await advanceDays(world, 6)
     assert.deepEqual(removedNames(world), [])
     await advanceDays(world, 1)
-    assert.deepEqual(removedNames(world), [`run-${failedRun.id}`, `run-${waiting.id}`, `sweep-${sweep.id}`].sort())
+    assert.deepEqual(removedNames(world), [`run-${failedRun.id}`, `sweep-${failedSweep.id}`])
     assert.ok(world.git.verbs('worktree', 'remove').every((call) => !call.args.includes('--force')))
-    for (const run of [failedRun, waiting]) {
-      const after = world.server.cache.getRun(run.id)
-      assert.equal(after?.status, run.status)
-      assert.equal(after?.worktree, null)
-      assert.match(after?.resume ?? '', /^cd ~\/dev\/orbit && /)
-    }
-    // the question still stands, and with it the hold on new sweeps
-    assert.equal(world.server.cache.getSweep(sweep.id)?.status, 'needsInput')
-    assert.equal(world.server.scheduler.view()?.sweepHold, 'needsInput')
+    const after = world.server.cache.getRun(failedRun.id)
+    assert.equal(after?.status, 'failed')
+    assert.equal(after?.worktree, null)
+    assert.match(after?.resume ?? '', /^cd ~\/dev\/orbit && /)
+    // however long they wait
+    await advanceDays(world, 30)
+    assert.deepEqual(removedNames(world), [`run-${failedRun.id}`, `sweep-${failedSweep.id}`])
+    const still = world.server.cache.getRun(waiting.id)
+    assert.equal(still?.worktree, waiting.worktree)
+    assert.equal(still?.resume, waiting.resume)
+    assert.notEqual(world.server.cache.getSweep(waitingSweep.id)?.worktree, null)
     assert.equal(world.gh.calls.length, githubCalls)
     assert.equal(ticks(world).length, 0)
   } finally {
@@ -1604,7 +1612,7 @@ test('with auto-review off, the daily cleanup removes the worktree of a failed o
 })
 
 test('the sweep at a server start removes an unused worktree too', async () => {
-  const world = await setup({ auto: { enabled: false } })
+  const world = await setup({ auto: { enabled: false }, config: cleanup })
   try {
     await listed(world)
     const run = await seedKept(world, 111, 'failed')
@@ -1619,7 +1627,7 @@ test('the sweep at a server start removes an unused worktree too', async () => {
 })
 
 test('a session resumed after its run ended keeps the worktree until seven days after its last activity', async () => {
-  const world = await setup({ auto: { enabled: false } })
+  const world = await setup({ auto: { enabled: false }, config: cleanup })
   try {
     await listed(world)
     const run = await seedKept(world, 111, 'failed')
@@ -1636,7 +1644,7 @@ test('a session resumed after its run ended keeps the worktree until seven days 
 })
 
 test('a run queued behind it, or a process that may still run, keeps an unused worktree; a refused removal keeps it with worktreeKept', async () => {
-  const world = await setup({ auto: { enabled: false } })
+  const world = await setup({ auto: { enabled: false }, config: cleanup })
   try {
     await listed(world)
     const behind = await seedKept(world, 111, 'failed')
@@ -1660,7 +1668,7 @@ test('a run queued behind it, or a process that may still run, keeps an unused w
 
 test('an unused worktree stays when the sessions cannot be read, since no one can say it was not resumed', async () => {
   // a folder where the work store's file goes, so it cannot be opened
-  const world = await setup({ auto: { enabled: false }, before: async ({ home }) => {
+  const world = await setup({ auto: { enabled: false }, config: cleanup, before: async ({ home }) => {
     await mkdir(join(home, '.local', 'state', 'pit-view', 'work.sqlite'), { recursive: true })
   } })
   try {
@@ -1674,7 +1682,7 @@ test('an unused worktree stays when the sessions cannot be read, since no one ca
 })
 
 test('a run queued while the sessions are being read keeps its predecessor\'s worktree: the row and the queue are read again before the removal', async () => {
-  const world = await setup({ auto: { enabled: false } })
+  const world = await setup({ auto: { enabled: false }, config: cleanup })
   try {
     await listed(world)
     const run = await seedKept(world, 111, 'failed')
@@ -1693,6 +1701,72 @@ test('a run queued while the sessions are being read keeps its predecessor\'s wo
     assert.ok(reads >= 2)
     assert.deepEqual(removedNames(world), [])
     assert.equal(cache.getRun(run.id)?.worktree, run.worktree)
+  } finally {
+    await world.cleanup()
+  }
+})
+
+test('nothing is removed for its age while the owner has not set the time: no key, no daily sweep, whether auto-review is on or off', async () => {
+  for (const enabled of [false, true]) {
+    // no opt-in, so no tick starts a retry that would settle the run
+    const world = await setup({ auto: { enabled, others: false } })
+    try {
+      await listed(world)
+      const run = await seedKept(world, 111, 'failed')
+      const sweeps = world.git.verbs('worktree', 'prune').length
+      await advanceDays(world, 40)
+      if (!enabled) assert.equal(world.git.verbs('worktree', 'prune').length, sweeps)
+      await world.restart()
+      assert.deepEqual(removedNames(world), [], `enabled ${enabled}`)
+      assert.equal(world.server.cache.getRun(run.id)?.worktree, run.worktree)
+    } finally {
+      await world.cleanup()
+    }
+  }
+})
+
+test('with whenOff false the cleanup waits while auto-review is off, a restart included, and runs once it is on; a save arms and clears the daily sweep', async () => {
+  const world = await setup({ auto: { enabled: false, others: false }, config: { autoReviewUnusedWorktrees: { days: 7, whenOff: false } } })
+  const save = async (change: (config: Config) => Config): Promise<void> => {
+    const stored = await (await fetch(`${world.server.url}/api/config`)).json() as Config
+    const answer = await fetch(`${world.server.url}/api/config`, { method: 'PUT', headers: headers(world), body: JSON.stringify(change(stored)) })
+    assert.equal(answer.status, 200)
+    await world.server.scheduler.idle()
+  }
+  try {
+    await listed(world)
+    const run = await seedKept(world, 111, 'failed')
+    await advanceDays(world, 10)
+    await world.restart()
+    assert.deepEqual(removedNames(world), [])
+    const idle = world.time.pending()
+    await save((config) => ({ ...config, autoReviewUnusedWorktrees: { days: 7, whenOff: true } }))
+    assert.equal(world.time.pending(), idle + 1)
+    await save((config) => ({ ...config, autoReviewUnusedWorktrees: { days: 7, whenOff: false } }))
+    assert.equal(world.time.pending(), idle)
+    await save((config) => ({ ...config, autoReview: { ...config.autoReview!, enabled: true } }))
+    await advanceDays(world, 1)
+    assert.deepEqual(removedNames(world), [`run-${run.id}`])
+  } finally {
+    await world.cleanup()
+  }
+})
+
+test('a session resumed seconds after another scan is still seen: the cleanup decides only on a scan of its own', async () => {
+  const world = await setup({ auto: { enabled: false }, config: cleanup })
+  try {
+    await listed(world)
+    const run = await seedKept(world, 111, 'failed')
+    await writeSession(world, run, Date.parse(run.finishedAt!))
+    await advanceDays(world, 6)
+    // ten seconds before the seventh day's sweep, a read scans; the owner resumes the session right after it
+    world.time.advance(day - 10_000)
+    assert.equal((await fetch(`${world.server.url}/api/sessions`)).status, 200)
+    await writeSession(world, run, world.time.clock.now())
+    world.time.advance(10_000)
+    await world.server.scheduler.idle()
+    assert.deepEqual(removedNames(world), [])
+    assert.equal(world.server.cache.getRun(run.id)?.worktree, run.worktree)
   } finally {
     await world.cleanup()
   }

@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { startServer } from '../src/server.ts'
 import { claudeProjectName } from '../src/sessionfiles.ts'
-import { createSessionScanner, linkPrs, remoteUrls, systemScanIo, urlNamesRepo, worktreesOf } from '../src/sessions.ts'
+import { createSessionScanner, linkPrs, remoteUrls, startSessions, systemScanIo, urlNamesRepo, worktreesOf } from '../src/sessions.ts'
 import type { PrRefs, RunRef, ScanIo, SessionRecord } from '../src/sessions.ts'
 import { openWorkStore } from '../src/workstore.ts'
 import { ask } from './api-world.ts'
@@ -787,3 +787,32 @@ test('a work store that cannot be opened leaves Pit View running and the session
     await server.close()
   }
 }))
+
+test('rescanned answers only from a scan begun after it was asked, and throws when that scan fails, where list answers from the last one', async () => {
+  const { dir: home, cleanup } = await tempDir()
+  const held = Promise.withResolvers<void>()
+  let scans = 0
+  let broken = false
+  const io: ScanIo = { ...systemScanIo, list: async (dir) => {
+    if (dir === join(home, '.claude', 'projects')) {
+      scans += 1
+      if (scans === 1) await held.promise
+      if (broken) throw new Error('the folder cannot be read')
+    }
+    return systemScanIo.list(dir)
+  } }
+  const service = startSessions({ open: () => openWorkStore({ stateDir: home }), home, config: () => ({ repo }), runs: () => [], prs: () => ({ defaultBranch: 'main', prs: [] }), clock: { now: () => 0 }, log: () => {}, io })
+  try {
+    // the scan at start is under way, and is not the one that answers
+    const asked = service.rescanned(repo)
+    held.resolve()
+    assert.deepEqual(await asked, [])
+    assert.equal(scans, 2)
+    broken = true
+    assert.deepEqual((await service.list(repo)).sessions, [])
+    await assert.rejects(service.rescanned(repo), /cannot be read/)
+  } finally {
+    await service.close()
+    await cleanup()
+  }
+})

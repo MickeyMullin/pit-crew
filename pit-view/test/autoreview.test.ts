@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   buildQueue, defaultAutoReview, isActiveAt, isReviewedAtHead, isWorktreeUnused, nextActiveStart, parseWorktreeList, recheckQueued, retryDecision, sameHead,
-  selectOrphanWorktrees, startBudget, startedToday, unlistedDirectories, unusedAfterMs, weekdayNames, worktreePath,
+  selectOrphanWorktrees, startBudget, startedToday, unlistedDirectories, weekdayNames, worktreePath,
 } from '../src/autoreview.ts'
 import type { ActiveHours, AutoRun, AutoSweep, AutoReviewSettings, OrphanInput, QueueInput, Recheck } from '../src/autoreview.ts'
 import { defaultConfig } from '../src/config.ts'
@@ -1160,13 +1160,12 @@ test('the listed paths are compared as given, so a caller passes git\'s resolved
   assert.equal(orphans({ listed: [`${dir}/run-1`], dir: `${dir}/`, runs: [], sweeps: [], openPrs: [] }).remove.length, 1)
 })
 
-test('a kept worktree is unused seven days after the later of its finish and its last session\'s activity', () => {
+test('a kept worktree is unused the days it is given after the later of its finish and its last session\'s activity', () => {
   const finished = Date.parse('2026-10-26T14:01:00Z')
   const days = (count: number): string => new Date(finished + count * 24 * 60 * minuteMs).toISOString()
-  assert.equal(unusedAfterMs, 7 * 24 * 60 * minuteMs)
   const paths = [`${dir}/run-1`, '/fixture/link/run-1']
   const ended = { finishedAt: days(0), sessionId: 'own' }
-  const unused = (sessions: Parameters<typeof isWorktreeUnused>[2], after: number, patch: Partial<typeof ended> | { finishedAt: null } | { sessionId: null } = {}): boolean => isWorktreeUnused({ ...ended, ...patch }, paths, sessions, finished + after * 24 * 60 * minuteMs)
+  const unused = (sessions: Parameters<typeof isWorktreeUnused>[2], after: number, patch: Partial<typeof ended> | { finishedAt: null } | { sessionId: null } = {}): boolean => isWorktreeUnused({ ...ended, ...patch }, paths, sessions, 7, finished + after * 24 * 60 * minuteMs)
   assert.equal(unused([], 6.99), false)
   assert.equal(unused([], 7), true)
   // the run's own last write is not a use

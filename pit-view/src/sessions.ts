@@ -846,6 +846,8 @@ export type SessionService = {
   problem: string | null
   list: (repo: string) => Promise<{ repo: string, scannedAt: string | null, sessions: SessionView[] }>
   get: (repo: string, key: string) => Promise<SessionView | null>
+  // the sessions as a scan begun after the call finds them, for a caller about to act on one not having been used: it joins no scan already under way, and a scan that fails throws
+  rescanned: (repo: string) => Promise<SessionView[]>
   close: () => Promise<void>
 }
 
@@ -861,7 +863,7 @@ export const startSessions = (options: Omit<SessionScannerOptions, 'db'> & { ope
     const refuse = async (): Promise<never> => {
       throw new Error(problem)
     }
-    return { problem, list: refuse, get: refuse, close: async () => {} }
+    return { problem, list: refuse, get: refuse, rescanned: refuse, close: async () => {} }
   }
   const scanner = createSessionScanner({ ...options, db: store.db })
   scanner.scan().catch(() => {})
@@ -881,6 +883,11 @@ export const startSessions = (options: Omit<SessionScannerOptions, 'db'> & { ope
       await fresh()
       const record = scanner.get(repo, key)
       return record === null ? null : sessionView(record, home)
+    },
+    rescanned: async (repo) => {
+      await scanner.idle()
+      await scanner.scan()
+      return scanner.list(repo).map((record) => sessionView(record, home))
     },
     close: async () => {
       await scanner.idle()
