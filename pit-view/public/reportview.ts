@@ -123,16 +123,21 @@ ${sheet(theme)}
 export const reportSub = (modifiedAt: string | null, ageText: (iso: string) => string): string =>
   modifiedAt === null ? '' : `modified ${ageText(modifiedAt)}`
 
-// where a report is read from: a file in the reports folder by its name, or a row of the stored reports by its id
-export type ReportSource = { kind: 'report', name: string } | { kind: 'stored', id: number }
+// where what the panel shows is read from: a report file in the reports folder by its name, a row of the stored reports by its id, or a stored handoff by its id
+export type ReportSource = { kind: 'report', name: string } | { kind: 'stored', id: number } | { kind: 'handoff', id: number }
 
-export const reportUrl = (source: ReportSource): string =>
-  source.kind === 'report' ? `/api/reports/${encodeURIComponent(source.name)}` : `/api/stored-reports/${source.id}`
+export const reportUrl = (source: ReportSource): string => {
+  if (source.kind === 'report') return `/api/reports/${encodeURIComponent(source.name)}`
+  return source.kind === 'stored' ? `/api/stored-reports/${source.id}` : `/api/handoffs/${source.id}`
+}
 
-// a failed fetch of one report, in words
-export const reportError = (name: string, status: number, error: string | null, stored = false): string => {
+// a failed fetch of one report or handoff, in words
+export const reportError = (name: string, status: number, error: string | null, kind: ReportSource['kind'] = 'report'): string => {
   if (status === 0) return `Could not open ${name}: Pit View did not answer.`
-  if (status === 404) return stored ? `${name} is no longer stored in Pit View.` : `${name} is no longer in the reports folder.`
+  if (status === 404) {
+    if (kind === 'handoff') return `${name} is not stored in Pit View.`
+    return kind === 'stored' ? `${name} is no longer stored in Pit View.` : `${name} is no longer in the reports folder.`
+  }
   if (status === 413) return `${name} is too large to show here.`
   const detail = (error ?? '').trim()
   return detail === '' ? `Could not open ${name}: Pit View answered ${status}.` : `Could not open ${name}: ${detail}`

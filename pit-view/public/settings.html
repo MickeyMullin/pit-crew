@@ -10,15 +10,18 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest" crossorigin="use-credentials">
 <script>
-  // before first paint: the stored theme, or System; public/theme.ts owns the key and values
+  // before first paint: the stored theme, or System, and the left panel folded or not; public/theme.ts and public/sidebar.ts own the keys and values
   ;(() => {
     let theme = 'system'
+    let nav = 'expanded'
     try {
       const stored = window.localStorage.getItem('pit-view.theme')
       if (stored === 'light' || stored === 'dark') theme = stored
+      if (window.localStorage.getItem('pit-view.nav') === 'collapsed') nav = 'collapsed'
     } catch {
-      // blocked storage means System
+      // blocked storage means System, and the full panel
     }
+    document.documentElement.dataset.nav = nav
     document.documentElement.dataset.theme = theme
     document.documentElement.style.colorScheme = theme === 'system' ? 'light dark' : theme
   })()
@@ -34,26 +37,12 @@
 <body>
 <a class="skip-link" href="#main">Skip to the settings</a>
 
+<aside id="sidebar" class="sidebar" aria-label="Navigation"></aside>
+
 <header id="site-header" class="site-header">
-  <a class="back-link" href="/">
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 12H5"></path><path d="M11 6l-6 6 6 6"></path></svg>
-    Dashboard
-  </a>
   <h1 class="page-title">Settings</h1>
-  <span id="instance" class="instance-badge mono" title="A separate instance, with its own port, config and cache" hidden></span>
-  <a id="version" class="version-label" href="/release-notes.html" hidden></a>
   <div class="spacer"></div>
   <span id="config-path" class="config-path mono" title="The settings file this page reads and writes"></span>
-  <button id="theme" type="button" class="icon-button theme-toggle" aria-label="Theme: System. Switch to light" title="Theme: System. Switch to light">
-    <svg class="theme-icon theme-icon-system" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"></circle><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"></path></svg>
-    <svg class="theme-icon theme-icon-light" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="M4.9 4.9l1.4 1.4"></path><path d="M17.7 17.7l1.4 1.4"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="M4.9 19.1l1.4-1.4"></path><path d="M17.7 6.3l1.4-1.4"></path></svg>
-    <svg class="theme-icon theme-icon-dark" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"></path></svg>
-  </button>
-  <form id="sign-out" class="sign-out" method="post" action="/auth/sign-out" hidden>
-    <button type="submit" class="icon-button" aria-label="Sign out">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><path d="M16 17l5-5-5-5"></path><path d="M21 12H9"></path></svg>
-    </button>
-  </form>
 </header>
 
 <main id="main" class="settings">
@@ -178,6 +167,7 @@
               <ul id="suggestions-list" class="suggestions-list" aria-labelledby="suggestions-heading"></ul>
             </div>
             <p class="hint">Anyone not listed gets their GitHub avatar and login. New authors and reviewers are suggested here the first time they appear in a PR. You always show as You.</p>
+            <p id="people-jira-hint" class="hint">Jira names are the display names Jira gives a person as a ticket's assignee, one a line. The Tickets tab then shows their tickets under their alias and avatar, and the names on your own login's row make those tickets yours. Leave them empty for anyone with no tickets.</p>
           </div>
         </section>
         <section id="bots-group" class="group" aria-labelledby="bots-group-heading">
@@ -827,7 +817,27 @@
         <p class="pane-lede">One-off housekeeping. Nothing here runs on Save, and each item will preview what it would do before it acts.</p>
         <section id="maintenance-group" class="group" aria-label="Maintenance items">
           <div class="group-body">
-            <p id="maintenance-empty" class="hint">Nothing here yet.</p>
+            <div class="maint-item" role="group" aria-labelledby="maintenance-clean-heading">
+              <div>
+                <h3 id="maintenance-clean-heading" class="maint-title">Clean stale reviews, branches, worktrees and sessions</h3>
+                <p id="maintenance-clean-hint" class="hint">Not available yet: what counts as stale is still to be decided, so Clean up is off and nothing is removed.</p>
+              </div>
+              <div class="maint-actions">
+                <button id="maintenance-clean" type="button" class="button" aria-expanded="false" aria-controls="maintenance-clean-preview">Preview</button>
+                <button id="maintenance-clean-run" type="button" class="button" aria-describedby="maintenance-clean-hint" disabled>Clean up…</button>
+              </div>
+              <div id="maintenance-clean-preview" class="maint-preview" hidden>
+                <p><strong>Nothing to preview yet.</strong> Before this item does anything, these need an answer:</p>
+                <ul>
+                  <li>Reviews: which reports count as stale.</li>
+                  <li>Branches: which are in scope, and when one counts as stale.</li>
+                  <li>Worktrees: those in <code>~/agents/worktrees/</code>, Pit View's own in <code>~/.local/state/pit-view/worktrees/</code>, or both, and when one counts as stale.</li>
+                  <li>Sessions: which count as stale.</li>
+                  <li>Whether a preview always comes before a cleanup.</li>
+                  <li>Whether anything unpushed or ambiguous is ever removed.</li>
+                </ul>
+              </div>
+            </div>
           </div>
         </section>
       </section>

@@ -251,6 +251,27 @@ test('validateConfig accepts people, a local avatar and notifications', () => {
   assert.deepEqual(config.notifications, { enabled: false, kinds: ['changesRequested'] })
 })
 
+test('a person may hold the Jira display names they appear under: trimmed, once each in any case, and left out when there is none', () => {
+  const person = { login: 'octo-friend', alias: 'Friend', initials: 'OF', color: '#0F766E', avatar: 'initials' }
+  const people = (...entries: object[]): unknown => validateConfig({ ...defaultConfig(), people: entries }).people
+  assert.deepEqual(people({ ...person, jiraNames: [' Pat Example ', 'Example, Pat', 'PAT EXAMPLE'] }), [{ ...person, jiraNames: ['Pat Example', 'Example, Pat'] }])
+  // a config from before the setting, and one that names nobody, read the same
+  assert.deepEqual(people(person), [person])
+  assert.deepEqual(people({ ...person, jiraNames: [] }), [person])
+  const refused: [unknown, RegExp][] = [
+    ['Pat Example', /^ConfigError: people\[0\]\.jiraNames must be a list of names$/],
+    [[7], /^ConfigError: people\[0\]\.jiraNames must be a string/],
+    [[' '], /^ConfigError: people\[0\]\.jiraNames must not be empty/],
+    [['x'.repeat(201)], /^ConfigError: people\[0\]\.jiraNames must be at most 200 characters/],
+    [['Pat\nExample'], /^ConfigError: people\[0\]\.jiraNames must be plain text/],
+  ]
+  for (const [jiraNames, message] of refused) assert.throws(() => people({ ...person, jiraNames }), message)
+  // one row for each login, in any case
+  assert.throws(() => people(person, { ...person, login: 'Octo-Friend' }), /^ConfigError: people\[1\]\.login repeats people\[0\]$/)
+  // one name stands for one person
+  assert.throws(() => people({ ...person, jiraNames: ['Pat Example'] }, { ...person, login: 'octo-other', jiraNames: ['pat example'] }), /^ConfigError: people\[1\]\.jiraNames must not hold pat example, which people\[0\] has$/)
+})
+
 test('timeFormat defaults to 12h, also for a config file that lacks it, and takes only 12h or 24h', async () => {
   assert.equal(defaultConfig().timeFormat, '12h')
   const { dir, cleanup } = await tempDir()

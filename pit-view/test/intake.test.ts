@@ -28,7 +28,7 @@ const withIntake = async (run: (intake: Intake, store: WorkStore, time: { now: n
   const time = { now: Date.parse(at) }
   const store = openWorkStore({ stateDir: dir })
   try {
-    await run(openIntake({ db: store.db, clock: { now: () => time.now } }), store, time)
+    await run(openIntake({ db: store.db, clock: { now: () => time.now }, timeZone: 'America/New_York' }), store, time)
   } finally {
     store.close()
     await cleanup()
@@ -162,9 +162,9 @@ test('tickets replace the stored snapshot of the keys they name and leave the re
     { key: 'ABC-2', summary: 'Invented two', status: 'To Do', statusCategory: 'new', assignee: 'viewer', parent: 'ABC-1', updated: at },
   ] }), 'cowork')
   time.now += 3_600_000
-  intake.importBatch(meeting([], { source: { kind: 'jira', id: 'tickets-2' }, tickets: [{ key: 'ABC-1', status: 'Done', statusCategory: 'done' }] }), 'cowork')
+  intake.importBatch(meeting([], { source: { kind: 'jira', id: 'tickets-2' }, tickets: [{ key: 'ABC-1', status: 'Done', statusCategory: 'done', updated: '2026-12-16T16:00:00.000Z' }] }), 'cowork')
   const [one, two] = intake.tickets()
-  assert.deepEqual(one, { key: 'ABC-1', summary: null, status: 'Done', statusCategory: 'done', assignee: null, parent: null, url: null, updated: null, fetchedAt: '2026-12-16T16:12:00.000Z', source: 'jira' })
+  assert.deepEqual(one, { key: 'ABC-1', summary: null, status: 'Done', statusCategory: 'done', assignee: null, parent: null, url: null, updated: '2026-12-16T16:00:00.000Z', fetchedAt: '2026-12-16T16:12:00.000Z', source: 'jira' })
   assert.deepEqual(two, { key: 'ABC-2', summary: 'Invented two', status: 'To Do', statusCategory: 'new', assignee: 'viewer', parent: 'ABC-1', url: null, updated: at, fetchedAt: at, source: 'meeting' })
 }))
 

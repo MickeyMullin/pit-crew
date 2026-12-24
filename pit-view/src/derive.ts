@@ -773,6 +773,20 @@ export const markedStackMembers = (prs: readonly (StackMark & Omit<BasePr, 'numb
   return members
 }
 
+// the top of the stack GitHub marks this PR as part of: the one open member whose branch no other member is based on. Which end of a stack GitHub numbers 1 is read from the members themselves, so the answer is null when there are too few of them to tell, or when the topmost open member is not at the stack's own end, since the layers above it are then not among these PRs
+export const markedStackTop = (prs: readonly (StackMark & Omit<BasePr, 'number'>)[], number: number): number | null => {
+  const members = markedStackMembers(prs, number)
+  const layers = prs.filter((pr) => members.has(pr.number))
+  const tops = layers.filter((pr) => !layers.some((other) => other.number !== pr.number && other.baseRefName === pr.headRefName))
+  const top = tops[0]
+  if (top === undefined || tops.length !== 1) return null
+  const place = markedStack(top)
+  const below = layers.find((other) => other.number !== top.number && other.headRefName === top.baseRefName)
+  const under = below === undefined ? null : markedStack(below)
+  if (place === null || under === null) return null
+  return place.position === (place.position > under.position ? place.size : 1) ? top.number : null
+}
+
 // the indication for a PR whose base ref is another open PR's head ref. Recomputed over every open PR, since a PR's base may live on another page; a PR whose head is the default branch (a fork's main) never counts as a base. For a PR GitHub does not mark, walk base links down to a PR whose base is not an open PR's branch: that PR is position 1, and the chain's size is the number of PRs that reach it. A PR GitHub marks (`marked` holds the stacks it marks) takes its position and size from its marker instead, and the page prints only the PR it is based on beside its stack chip
 export const deriveBasedOn = (prs: readonly BasePr[], defaultBranch: string | null, marked: ReadonlyMap<number, Stack>): Map<number, BasedOn> => {
   const byHead = new Map<string, BasePr>()

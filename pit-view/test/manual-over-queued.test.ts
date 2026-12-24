@@ -12,7 +12,7 @@ import { agentCell, createLauncher, createReviewLine, createSweepLauncher, Launc
 import type { StartRequest } from '../src/launcher.ts'
 import { sweepRequest } from '../src/sweeps.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { fakeLaunch, fixtureRunner, fakeTime, openPage1, openPage2, quiet, tempDir, waitFor } from './helpers.ts'
+import { autoReviewOn, fakeLaunch, fixtureRunner, fakeTime, openPage1, openPage2, quiet, tempDir, waitFor } from './helpers.ts'
 
 // a manual start on a PR whose only in-flight run is an auto-review run still waiting in the scheduler's queue: section 8 of DESIGN.md, Launching runs, Concurrency, Over a queued auto-review run, and section 10, Scheduler. The launcher with both engines over one line, a real cache, and fake processes; the server route and the real scheduler are driven in test/manual-over-queued-server.test.ts
 
@@ -25,7 +25,7 @@ const prOf = async (number: number): Promise<RawOpenPr> => {
   return pr
 }
 
-const baseConfig = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit' })
+const baseConfig = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit', autoReview: autoReviewOn() })
 
 const harness = async (config: Partial<Config> = {}) => {
   const temp = await tempDir()

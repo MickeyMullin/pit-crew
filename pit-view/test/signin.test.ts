@@ -1103,22 +1103,16 @@ test('the client ID, the secret, and the signing key reach no log, no API answer
   }
 })
 
-test('both pages carry a hidden sign-out form, which a signed-in page shows', async () => {
-  for (const name of ['index.html', 'settings.html']) {
-    const html = await readFile(join(import.meta.dirname, '..', 'public', name), 'utf8')
-    assert.match(html, /<form id="sign-out" class="sign-out" method="post" action="\/auth\/sign-out" hidden>/, name)
-  }
+test('the panel every page builds carries a hidden sign-out form, which a signed-in page shows', async () => {
+  const panel = await readFile(join(import.meta.dirname, '..', 'public', 'sidebar.ts'), 'utf8')
+  assert.match(panel, /h\('form', \{ id: 'sign-out', class: 'sign-out', method: 'post', action: '\/auth\/sign-out', hidden: true \}/)
   const form = { hidden: true, title: '' }
   const doc = (content: string | null) => ({
     querySelector: (selector: string) => selector === 'meta[name="pit-view-signed-in"]' && content !== null ? { getAttribute: (name: string) => name === 'content' ? content : null } : null,
     getElementById: (id: string) => id === 'sign-out' ? form : null,
   })
-  // each page shows it at load, and the stylesheet's display for the form gives way to hidden
-  for (const name of ['app.ts', 'settings.ts']) {
-    const source = await readFile(join(import.meta.dirname, '..', 'public', name), 'utf8')
-    assert.match(source, /import \{[^}]*\bshowSignOut\b[^}]*\} from '\.\/instance\.ts'/, name)
-    assert.match(source, /^showSignOut\(document\)$/m, name)
-  }
+  // the panel shows it at load on a signed-in page, and the stylesheet's display for the form gives way to hidden
+  assert.match(panel, /^  showSignOut\(doc\)$/m)
   const css = await readFile(join(import.meta.dirname, '..', 'public', 'styles.css'), 'utf8')
   assert.match(css, /\.sign-out\[hidden\] \{\s*display: none;\s*\}/)
   assert.equal(signedInAs(doc(null) as unknown as Document), null)

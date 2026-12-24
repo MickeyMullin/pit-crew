@@ -136,3 +136,57 @@ test('the Settings page\'s Home page choice: PRs by default and left out of the 
   assert.throws(() => validateConfig({ ...base, homePage: 'work' }), /config\.homePage must be one of prs, board/)
   assert.equal(paneOfField('homePage'), 'dashboard')
 })
+
+test('a card\'s ticket key is a link to it in Jira in a new tab, and plain text with no address or one the page refuses; every card has a Plan lines button, its own by focus key', () => {
+  const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
+  try {
+    const card = (ticketUrl: string | null) => {
+      const root = browser.document.createElement('main')
+      root.append(...boardPage({ ...list, items: [{ ...items[0]!, ticketUrl }] }, { verify: null, doneOpen: false }) as unknown as FakeElement[])
+      return root.querySelector('article[data-work="1401"]')!
+    }
+    const linked = card('https://example.atlassian.net/browse/ORB-401')
+    const chip = linked.querySelector('a[data-ticket="ORB-401"]')!
+    assert.deepEqual([chip.getAttribute('href'), chip.getAttribute('target'), chip.getAttribute('rel'), chip.textContent, chip.getAttribute('data-focus-key')], ['https://example.atlassian.net/browse/ORB-401', '_blank', 'noopener', 'ORB-401 · In Progress', 'board-ticket:1401'])
+    for (const url of [null, 'javascript:alert(1)']) {
+      const plain = card(url)
+      assert.equal(plain.querySelector('a[data-ticket]'), null)
+      assert.equal(plain.querySelector('[data-ticket]')!.textContent, 'ORB-401 · In Progress')
+    }
+    const button = linked.querySelector('button[data-open-plan="1401"]')!
+    assert.deepEqual([button.textContent, button.getAttribute('data-focus-key')], ['Plan lines', 'board-plan:1401'])
+  } finally {
+    browser.restore()
+  }
+})
+
+// every element of a drawn Board that the keyboard can reach
+const focusable = 'a, button, input, select, textarea, summary, [tabindex], [contenteditable]'
+
+test('every focusable control a drawn Board has carries a focus key of its own, so a redraw can give it focus back', () => {
+  const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
+  try {
+    const linkedUrl = 'https://example.atlassian.net/browse/ORB-401'
+    // every card action, a ticket link, both Start buttons, an open Verify, the Done disclosure, and two unlinked PRs
+    const every: WorkList = {
+      ...list,
+      items: [
+        ...items.map((item) => ({ ...item, ticketKey: 'ORB-401', ticketUrl: linkedUrl })),
+        itemOf({ id: 1411, stage: 'ready', stageLabel: 'Ready', lane: 'readyToStart', reason: 'Ready.', action: { kind: 'start' } }),
+        itemOf({ id: 1412, stage: 'needsYou', stageLabel: 'Needs you', lane: 'needsYou', reason: 'A question.', action: { kind: 'reply', pr: null } }),
+        itemOf({ id: 1413, stage: 'verify', stageLabel: 'Verify', lane: 'verify', reason: 'Merged.', action: { kind: 'verify' } }),
+      ],
+      unlinked: [...list.unlinked, { number: 114, title: 'Invented second change', url: 'https://github.com/example/orbit/pull/114', tickets: [], reason: null }],
+    }
+    const root = browser.document.createElement('main')
+    root.append(...boardPage(every, { verify: { id: 1409, note: '', busy: false, error: '' }, doneOpen: true }) as unknown as FakeElement[])
+    const controls = root.querySelectorAll(focusable)
+    const said = (element: FakeElement): string => `${element.tag} "${element.textContent}" in #${element.closest('article')?.getAttribute('data-work') ?? 'no card'}`
+    assert.ok(controls.length > 40, `${controls.length} controls`)
+    assert.deepEqual(controls.filter((element) => (element.getAttribute('data-focus-key') ?? '') === '').map(said), [])
+    const keys = controls.map((element) => element.getAttribute('data-focus-key'))
+    assert.deepEqual(keys.filter((key, index) => keys.indexOf(key) !== index), [])
+  } finally {
+    browser.restore()
+  }
+})

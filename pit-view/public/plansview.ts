@@ -1,10 +1,10 @@
 // public/plansview.ts
 // the Plans tab (section 16 of DESIGN.md, The Plans tab), as elements made from GET /api/plans: the source documents, the statement of work first, each line with the work items behind it, their stages, and what the source itself states, and a line with nothing behind it marked; or the work items under their milestones. Pure but for the elements: each control carries a data attribute that public/planspage.ts acts on, every string from a source or from Dispatch is set as text, never as HTML, and a link out is made only through the page's URL check. Nothing here writes anywhere
-import type { PlanDocument, PlanMilestone, PlanRow, PlansAnswer } from '../src/plans.ts'
+import type { PlanDocument, PlanMilestone, PlanRow, PlansAnswer, TextLink } from '../src/plans.ts'
 import { h, newTab } from './dom.ts'
 import { formatAge } from './format.ts'
 import { safeHref } from './safeurl.ts'
-import { stageChip } from './workview.ts'
+import { stageChip, ticketAnchor } from './workview.ts'
 
 export const plansRoute = '/api/plans'
 
@@ -47,10 +47,29 @@ const groupControl = (doc: PlanDocument, chosen: string, ownGroup: string | null
     button(allGroups, 'All', doc.rows.length))
 }
 
+// one of a line's ticket keys as a chip, linked to Jira when it has an address
+export const ticketChip = (row: PlanRow, key: string): HTMLElement => {
+  const chip = ticketAnchor(key, row.links.tickets[key], `ticket:${row.number}:${key}`, 'chip chip-small chip-link tone-gray mono') ?? h('span', { class: 'chip chip-small tone-gray mono' }, key)
+  chip.setAttribute('data-ticket', key)
+  return chip
+}
+
+// a text as written, with each ticket key in it that has an address a link
+export const linkedText = (text: string, links: readonly TextLink[], focusKey: string): (string | HTMLElement)[] => {
+  const parts: (string | HTMLElement)[] = []
+  let from = 0
+  for (const { at, length, url } of links) {
+    const key = text.slice(at, at + length)
+    parts.push(text.slice(from, at), ticketAnchor(key, url, `${focusKey}:${at}`) ?? key)
+    from = at + length
+  }
+  return [...parts, text.slice(from)].filter((part) => part !== '')
+}
+
 const ticketsCell = (row: PlanRow): HTMLElement => {
   if (row.tickets.length === 0 && row.prs.length === 0) return h('td', { class: 'muted' }, 'none')
   return h('td', {}, h('span', { class: 'chips' },
-    ...row.tickets.map((key) => h('span', { class: 'chip chip-small tone-gray mono', 'data-ticket': key }, key)),
+    ...row.tickets.map((key) => ticketChip(row, key)),
     ...row.prs.map((number) => h('span', { class: 'chip chip-small tone-gray mono', 'data-pr': number }, `#${number}`))))
 }
 
@@ -64,13 +83,13 @@ const behindCell = (row: PlanRow): HTMLElement => {
     ' ', stageChip(item.stage, item.stageLabel))))
 }
 
-// what the source itself says about the line: the sheet's Status and Evidence text, as written
+// what the source itself says about the line: the sheet's Status and Evidence text, as written, with the ticket keys in it linking to Jira
 const statedCell = (row: PlanRow): HTMLElement => {
   const { status, evidence } = row.stated
   if (status === null && evidence === null) return h('td', { class: 'muted' }, 'nothing')
   return h('td', { class: 'plans-stated' },
-    status === null ? null : h('div', { class: 'plans-stated-status' }, status),
-    evidence === null ? null : h('div', { class: 'muted plans-stated-evidence' }, evidence))
+    status === null ? null : h('div', { class: 'plans-stated-status' }, linkedText(status, row.links.status, `stated:${row.number}:status`)),
+    evidence === null ? null : h('div', { class: 'muted plans-stated-evidence' }, linkedText(evidence, row.links.evidence, `stated:${row.number}:evidence`)))
 }
 
 export const planRow = (row: PlanRow, weeks: boolean): HTMLElement =>
@@ -157,7 +176,7 @@ const viewControl = (view: PlansView): HTMLElement => {
   return h('div', { class: 'segmented', role: 'group', 'aria-label': 'Group the plans' }, button('sources', 'By source document'), button('milestones', 'By milestone'))
 }
 
-// the tab: its heading, the note when there is one, the grouping, and the documents or the milestones
+// the tab: the note when there is one, the grouping, and the documents or the milestones
 export const plansPage = (answer: PlansAnswer, filter: PlansFilter, nowMs: number): HTMLElement[] => {
   const body = filter.view === 'sources'
     ? answer.documents.length === 0
@@ -167,7 +186,6 @@ export const plansPage = (answer: PlansAnswer, filter: PlansFilter, nowMs: numbe
       ? [h('p', { class: 'work-empty muted' }, answer.work === 'off' ? 'Work items are off, so there is no milestone to show.' : 'No work item yet.')]
       : answer.milestones.map(milestoneSection)
   return [
-    h('h1', { class: 'work-page-title' }, 'Plans'),
     answer.note === null ? null : h('p', { class: 'work-note', role: 'status' }, answer.note),
     h('div', { class: 'work-filters' }, viewControl(filter.view)),
     ...body,

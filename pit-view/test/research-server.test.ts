@@ -133,6 +133,7 @@ test('a research run over invented lines reads them from the API and posts one b
     assert.deepEqual(detailAfter.registerLines?.map((line) => [line.number, line.verdict, line.evidence, line.statedVerdict, line.statedEvidence]), [[1, ...verdicts[1]!, null, 'Invented source words 1']])
 
     const view = body<ResearchView>(await ask(server.port, 'GET', '/api/research'))
+    assert.deepEqual(view.will, { runner: 'claude', model: 'sonnet', openLines: 3, linesPerRun: 40, stopAfterMinutes: 60 })
     assert.deepEqual([view.running, view.runs.map((each) => [each.id, each.status, each.batch])], [null, [[run.id, 'done', ended.batch]]])
   } finally {
     await cleanup()
@@ -247,6 +248,7 @@ test('the schedule starts one run a day inside its hours, on the runner it names
   try {
     assert.equal((await ask(server.port, 'POST', '/api/intake/batches', page(server), JSON.stringify(meeting))).status, 201)
     const view = body<ResearchView>(await ask(server.port, 'GET', '/api/research'))
+    assert.deepEqual([view.will.runner, view.will.model], ['codex', null])
     assert.deepEqual([view.settings, view.next], [{ enabled: true, hours, runner: 'codex' }, new Date(Date.parse(scenario.now)).toISOString()])
     await server.research!.tick()
     assert.equal(launch.children.length, 1)
@@ -275,7 +277,7 @@ test('a run the last server left running is settled from its folder once its res
     const time = fakeTime()
     const launch = fakeLaunch()
     const store = openWorkStore({ stateDir: join(dir, 'state') })
-    const intake = openIntake({ db: store.db, clock: time.clock })
+    const intake = openIntake({ db: store.db, clock: time.clock, timeZone: 'America/New_York' })
     intake.importBatch(meeting, 'tester')
     await mkdir(join(dir, 'clone'))
     const config = () => ({ repo: scenario.repo, cloneDir: join(dir, 'clone'), agent: { runner: 'claude' as const, claudeModel: 'sonnet' } }) as unknown as ReturnType<Parameters<typeof createResearch>[0]['config']>
@@ -324,7 +326,7 @@ test('a run the last server left running past its hour is stopped while its pid 
     const time = fakeTime()
     const launch = fakeLaunch()
     const store = openWorkStore({ stateDir: join(dir, 'state') })
-    const intake = openIntake({ db: store.db, clock: time.clock })
+    const intake = openIntake({ db: store.db, clock: time.clock, timeZone: 'America/New_York' })
     intake.importBatch(meeting, 'tester')
     await mkdir(join(dir, 'clone'))
     const config = () => ({ repo: scenario.repo, cloneDir: join(dir, 'clone'), agent: { runner: 'claude' as const, claudeModel: 'sonnet' } }) as unknown as ReturnType<Parameters<typeof createResearch>[0]['config']>

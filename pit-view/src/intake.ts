@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLInputValue, SQLOutputValue } from 'node:sqlite'
 import type { Clock } from './config.ts'
 import { readSheetOwners } from './sheetowner.ts'
+import { rowStands } from './tickettime.ts'
 
 export const intakeSchema = 'pit-view/intake@1'
 export const sourceKinds = ['meeting', 'sow', 'jira', 'research', 'planner'] as const
@@ -351,7 +352,7 @@ export const lastSheetRead = (db: DatabaseSync, sourceId: string): number | null
   return at === null ? null : Date.parse(at)
 }
 
-export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): Intake => {
+export const openIntake = ({ db, clock, timeZone }: { db: DatabaseSync, clock: Clock, timeZone: string }): Intake => {
   const byNumber = db.prepare('SELECT * FROM register WHERE number = ?')
   const ownKey = db.prepare('SELECT * FROM register WHERE source_kind = ? AND ext_key = ?')
   const formerKey = db.prepare('SELECT register.* FROM register_keys JOIN register ON register.number = register_keys.number WHERE register_keys.source_kind = ? AND register_keys.ext_key = ?')
@@ -452,9 +453,14 @@ export const openIntake = ({ db, clock }: { db: DatabaseSync, clock: Clock }): I
           rank.run(id, index + 1, number, entry.why)
         })
       }
-      // the snapshot of each ticket named, replaced whole
+      // the snapshot of each ticket named, replaced whole unless what is stored is newer, or is dated and the batch's is not
+      const stored = db.prepare('SELECT source, updated, fetched_at FROM tickets WHERE key = ?')
       const ticket = db.prepare('INSERT OR REPLACE INTO tickets (key, summary, status, status_category, assignee, parent_key, url, updated, fetched_at, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      for (const entry of batch.tickets) ticket.run(entry.key, entry.summary, entry.status, entry.statusCategory, entry.assignee, entry.parent, entry.url, entry.updated, receivedAt, kind)
+      for (const entry of batch.tickets) {
+        const row = stored.get(entry.key)
+        if (row !== undefined && rowStands(row, entry.updated, timeZone)) continue
+        ticket.run(entry.key, entry.summary, entry.status, entry.statusCategory, entry.assignee, entry.parent, entry.url, entry.updated, receivedAt, kind)
+      }
       // fromEntries defines each key as an own property, __proto__ included, so the answer and the stored repeat carry every key
       const result = { batch: id, numbers: Object.fromEntries(numbers) as Record<string, number>, added, updated, tickets: batch.tickets.length }
       db.prepare('UPDATE intake_batches SET result = ? WHERE id = ?').run(JSON.stringify(result), id)

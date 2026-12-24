@@ -7,8 +7,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { startServer } from '../src/server.ts'
 import { claudeProjectName } from '../src/sessionfiles.ts'
-import { createSessionLines, filterSessions, lastLineOf, lineLimit, owningSessionOf, readLastLine, resumeOf, sessionFiltersOf, startedInOf, systemLineIo, workItemOf } from '../src/sessionlines.ts'
-import type { ItemLinks, LineIo, SessionListing } from '../src/sessionlines.ts'
+import { createSessionLines, filterSessions, lastLineOf, lineLimit, owningSessionOf, pageOfSessions, readLastLine, resumeOf, searchSessions, sessionFiltersOf, startedInOf, systemLineIo, workItemOf } from '../src/sessionlines.ts'
+import type { ItemLinks, LineIo, SessionListing, SessionListPage } from '../src/sessionlines.ts'
 import type { SessionView } from '../src/sessions.ts'
 import type { WorkItemDetail, WorkList } from '../src/work.ts'
 import { ask } from './api-world.ts'
@@ -234,7 +234,7 @@ test('a session\'s work item is the one it is linked to as a session, else the f
 
 test('the filters: days, a PR, a work item, and unlinked, each narrowing; anything else is refused', () => {
   const now = Date.parse('2026-11-15T12:00:00.000Z')
-  const listing = (key: string, over: Partial<SessionListing>): SessionListing => ({ ...view({ key, provider: 'claude', sessionId: key }), startedIn: 'Claude', resume: null, workItem: null, lastLine: null, ...over })
+  const listing = (key: string, over: Partial<SessionListing>): SessionListing => ({ ...view({ key, provider: 'claude', sessionId: key }), startedIn: 'Claude', resume: null, workItem: null, lastLine: null, heldPrs: [], ...over })
   const item = itemOf(5, { prs: [prLink(101)] })
   const workItem = { id: 5, title: item.title, ticketKey: null, stage: item.stage, stageLabel: item.stageLabel }
   const all = [
@@ -255,6 +255,60 @@ test('the filters: days, a PR, a work item, and unlinked, each narrowing; anythi
   assert.deepEqual(sessionFiltersOf(new URLSearchParams('days=14&pr=%23101&work=5&unlinked=true')), { days: 14, pr: 101, work: 5, unlinked: true })
   // a bad value, an unknown name (a misspelled filter never answers the whole list), and a repeated name are refused
   for (const bad of ['days=0', 'days=366', 'days=x', 'pr=0', 'pr=abc', 'work=-1', 'unlinked=yes', 'works=5', 'day=14', 'pr=1&pr=2']) assert.ok('error' in sessionFiltersOf(new URLSearchParams(bad)), bad)
+})
+
+test('the provider and started by filters narrow with the others, and the query reads them, the search, and the page', () => {
+  const now = Date.parse('2026-11-15T12:00:00.000Z')
+  const row = (key: string, provider: SessionView['provider'], origin: SessionView['origin'], lastAt = '2026-11-14T12:00:00.000Z') => ({ ...view({ key, provider, sessionId: key, origin, lastAt }), workItem: null })
+  const all = [row('c-found', 'claude', 'discovered'), row('c-own', 'claude', 'pitview'), row('x-own', 'codex', 'pitview'), row('h-found', 'hermes', 'discovered'), row('c-old', 'claude', 'pitview', '2026-10-01T12:00:00.000Z')]
+  const keys = (query: string): string[] => {
+    const filters = sessionFiltersOf(new URLSearchParams(query))
+    assert.ok(!('error' in filters), query)
+    return filterSessions(all, filters, [], now).map((session) => session.key)
+  }
+  assert.deepEqual(keys('provider=claude'), ['c-found', 'c-own', 'c-old'])
+  assert.deepEqual(keys('provider=codex'), ['x-own'])
+  assert.deepEqual(keys('provider=hermes'), ['h-found'])
+  assert.deepEqual(keys('origin=pitview&days=14'), ['c-own', 'x-own'])
+  assert.deepEqual(keys('origin=discovered'), ['c-found', 'h-found'])
+  assert.deepEqual(keys('origin=pitview&provider=claude&days=14'), ['c-own'])
+  assert.deepEqual(sessionFiltersOf(new URLSearchParams('q=+Invented++RETRY+&provider=codex&origin=pitview&page=3')), { words: ['invented', 'retry'], provider: 'codex', origin: 'pitview', page: 3, size: 50 })
+  assert.deepEqual(sessionFiltersOf(new URLSearchParams('page=1&size=200')), { page: 1, size: 200 })
+  // an empty search is none, and no page asked for is none answered
+  assert.deepEqual(sessionFiltersOf(new URLSearchParams('q=+')), {})
+  for (const bad of ['provider=agy', 'provider=', 'origin=disk', 'page=0', 'page=x', 'page=1.5', 'page=1&size=0', 'page=1&size=201', 'size=20', 'q=a&q=b']) assert.ok('error' in sessionFiltersOf(new URLSearchParams(bad)), bad)
+})
+
+test('the search keeps a session with every word in its title, last line, or branch, in any case, and in nothing else of it', async () => {
+  const said = new Map([['a', 'Pushed the invented retry fix.'], ['b', 'Invented summary sent.']])
+  const read: string[] = []
+  const lines = { lineOf: async (session: SessionView) => { read.push(session.key); const text = said.get(session.key); return text === undefined ? null : { text, at: null } } }
+  const all = [
+    view({ key: 'a', provider: 'claude', sessionId: 'id-a', title: 'Invented crane', branch: 'fix/hoist', cwd: '~/dev/elsewhere' }),
+    view({ key: 'b', provider: 'claude', sessionId: 'id-b', title: null, branch: 'main' }),
+    view({ key: 'c', provider: 'codex', sessionId: 'id-c', title: 'Crane notes', branch: null }),
+  ]
+  const keys = async (...words: string[]): Promise<string[]> => (await searchSessions(all, words, lines)).map((session) => session.key)
+  assert.deepEqual(await keys('crane'), ['a', 'c'])
+  assert.deepEqual(await keys('retry'), ['a'])
+  assert.deepEqual(await keys('hoist'), ['a'])
+  // the words may be found in different parts, but each must be found
+  assert.deepEqual(await keys('crane', 'pushed', 'fix/'), ['a'])
+  assert.deepEqual(await keys('crane', 'summary'), [])
+  assert.deepEqual(await keys('elsewhere'), [])
+  // with no search, no line is read
+  read.length = 0
+  assert.deepEqual(await keys(), ['a', 'b', 'c'])
+  assert.deepEqual(read, [])
+})
+
+test('a page holds its share of the matches in order, and one past the last answers the last', () => {
+  const all = Array.from({ length: 120 }, (_, index) => index)
+  const first = pageOfSessions(all, 1, 50)
+  assert.deepEqual([first.total, first.page, first.pages, first.size, first.sessions.length, first.sessions[0]], [120, 1, 3, 50, 50, 0])
+  assert.deepEqual([pageOfSessions(all, 2, 50).sessions[0], pageOfSessions(all, 3, 50).sessions], [50, all.slice(100)])
+  assert.deepEqual([pageOfSessions(all, 9, 50).page, pageOfSessions(all, 9, 50).sessions.length], [3, 20])
+  assert.deepEqual(pageOfSessions([], 4, 50), { total: 0, page: 1, pages: 1, size: 50, sessions: [] })
 })
 
 // a throwaway home with a clone of the scenario's repository and three invented Claude sessions in it: one on PR #101's branch, one on the primary branch, and one older than 14 days
@@ -312,6 +366,10 @@ test('on a started server: the Sessions tab\'s read lists the last 14 days with 
     assert.deepEqual(onPr.prNumbers, [101])
     assert.deepEqual([onPr.workItem?.id, onPr.workItem?.ticketKey], [retry, 'ORB-251'])
     assert.equal(onPr.startedIn, 'Desktop app')
+    // what the cache holds of each linked PR, which the Sessions tab opens a drawer on
+    assert.deepEqual(onPr.heldPrs.map((pr) => pr.number), [101])
+    assert.ok((onPr.heldPrs[0]?.title ?? '') !== '')
+    assert.deepEqual(listed.sessions[1]!.heldPrs, [])
     assert.equal(onPr.resume, `cd ~/dev/orbit && claude --resume ${ids.onPr} --fork-session`)
     assert.deepEqual(onPr.lastLine, { text: 'Pushed the invented retry fix.', at: '2026-10-26T13:00:00.000Z' })
     const free = listed.sessions[1]!
@@ -323,6 +381,25 @@ test('on a started server: the Sessions tab\'s read lists the last 14 days with 
     assert.deepEqual(await keys(`work=${retry}`), [`claude:${ids.onPr}`])
     assert.equal((await ask(server.port, 'GET', '/api/sessions?days=0')).status, 400)
     assert.equal((await ask(server.port, 'GET', `/api/sessions?works=${retry}`)).status, 400)
+    // the search reads the title, the last line, and the branch of every match, and a page is cut from what every filter keeps
+    assert.deepEqual(await keys('days=14&q=pushed+RETRY'), [`claude:${ids.onPr}`])
+    assert.deepEqual(await keys('days=14&q=webhook-retry'), [`claude:${ids.onPr}`])
+    assert.deepEqual(await keys('q=invented+answer'), [`claude:${ids.old}`])
+    assert.deepEqual(await keys('days=14&provider=codex'), [])
+    assert.deepEqual(await keys('origin=discovered'), [`claude:${ids.onPr}`, `claude:${ids.free}`, `claude:${ids.old}`])
+    const paged = async (query: string): Promise<SessionListPage> => JSON.parse((await ask(server.port, 'GET', `/api/sessions?${query}`)).body) as SessionListPage
+    const second = await paged('page=2&size=1')
+    assert.deepEqual([second.repo, second.total, second.page, second.pages, second.size, second.sessions.map((session) => session.key)], [scenario.repo, 3, 2, 3, 1, [`claude:${ids.free}`]])
+    assert.deepEqual(second.sessions[0], free)
+    // the search finds a session that is not on the page asked for, and the page past the last is the last
+    const found = await paged('q=answer&page=3&size=1')
+    assert.deepEqual([found.total, found.page, found.pages, found.sessions.map((session) => session.key)], [1, 1, 1, [`claude:${ids.old}`]])
+    // a caller that asks for no page gets every match, and no page fields
+    assert.deepEqual(Object.keys(listed).sort(), ['repo', 'scannedAt', 'sessions'])
+    assert.equal((await ask(server.port, 'GET', '/api/sessions?provider=agy')).status, 400)
+    // the catalog names every filter a caller may give
+    const catalog = (JSON.parse((await ask(server.port, 'GET', '/api/routes')).body) as { routes: { path: string, description: string }[] }).routes.find((route) => route.path === '/api/sessions')
+    for (const name of ['days', 'pr', 'work', 'unlinked', 'provider', 'origin', 'q', 'page', 'size']) assert.match(catalog?.description ?? '', new RegExp(`\\b${name}\\b`))
     // one session by its key answers as the list does
     assert.deepEqual(JSON.parse((await ask(server.port, 'GET', `/api/sessions/claude:${ids.onPr}`)).body), onPr)
     // the work item carries its owning session's line, on the list and on its own
@@ -335,6 +412,7 @@ test('on a started server: the Sessions tab\'s read lists the last 14 days with 
     const page = await ask(server.port, 'GET', '/sessions')
     assert.equal(page.status, 200)
     assert.match(page.body, /sessions fixture/)
+    assert.equal((await ask(server.port, 'GET', '/sessions?q=retry&page=2')).status, 200, 'the address the page keeps its filters in is served too')
   } finally {
     await server.close()
     await cleanup()

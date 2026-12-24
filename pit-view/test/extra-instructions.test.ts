@@ -43,6 +43,10 @@ const gatedFs = (gates: Map<string, Gate>): Partial<LauncherFs> => ({
     await passGate(gates, basename(path))
     await systemFs.writeFile(path, text)
   },
+  writeOwn: async (path, text) => {
+    await passGate(gates, basename(path))
+    await systemFs.writeOwn(path, text)
+  },
 })
 
 const setup = async (config: Partial<Config> = {}): Promise<Harness> => {
@@ -1011,7 +1015,7 @@ test('a scheduled sweep held at its fetch while a default is set takes no flag, 
 })
 
 test('a scheduled Dependabot review held on its way to the spawn while a default is set takes no flag, since its command does not read one', async () => {
-  const h = await schedulerSetup({ others: false, own: false }, {})
+  const h = await schedulerSetup({ others: false, own: false, dependabot: true }, {})
   try {
     const tickRow = h.server.cache.createTick(scenario.repo)
     const request = { repo: scenario.repo, number: 900, command: 'review-dependabot', args: ['900', '--no-post'], label: 'Review' }

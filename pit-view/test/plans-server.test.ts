@@ -11,7 +11,7 @@ import type { RegisterLine } from '../src/intake.ts'
 import { intakeSheet } from '../src/intake-sheet.ts'
 import { sheetBatch } from '../src/sheet.ts'
 import type { SheetPost } from '../src/intake-sheet.ts'
-import type { PlansAnswer } from '../src/plans.ts'
+import type { PlanItemAnswer, PlansAnswer } from '../src/plans.ts'
 import { hashToken } from '../src/tokens.ts'
 import type { WorkList } from '../src/work.ts'
 import { ask, startPlain } from './api-world.ts'
@@ -289,5 +289,62 @@ test('a sheet imported before keys led with the source id is matched by name on 
     assert.equal(dump(store), before)
   } finally {
     await cleanup()
+  }
+})
+
+test('with a site in the config\'s Jira ticket system, GET /api/plans gives each ticket key, in the Tickets column and inside the stated text, its address by the link template; a system that is off, or one with no site, gives none', async () => {
+  const jira = { enabled: true, kind: 'jira', name: 'Jira', source: 'title-then-branch', pattern: '\\b[a-z]+-\\d+\\b', baseUrl: 'https://example.atlassian.net/', linkTemplate: '{baseUrl}/jira/browse/{key}' }
+  const linksWith = async (system: typeof jira): Promise<{ tickets: Record<string, string>, evidence: string[][] }> => {
+    const { server, home, cleanup } = await startPlain({ config: { sheet, tickets: [system] }, files: { 'tokens.json': tokensFile } })
+    try {
+      const file = join(home, 'invented-sow.csv')
+      await writeFile(file, sheetCsv)
+      assert.equal((await run(home, { PIT_VIEW_PORT: String(server.port), PIT_VIEW_TOKEN: writeToken }, [file])).code, 0)
+      const row = body<PlansAnswer>(await ask(server.port, 'GET', '/api/plans')).documents[0]!.rows[0]!
+      return { tickets: row.links.tickets, evidence: row.links.evidence.map((one) => [row.stated.evidence!.slice(one.at, one.at + one.length), one.url]) }
+    } finally {
+      await cleanup()
+    }
+  }
+  const first = 'https://example.atlassian.net/jira/browse/PLN-11'
+  const second = 'https://example.atlassian.net/jira/browse/PLN-12'
+  assert.deepEqual(await linksWith(jira), { tickets: { 'PLN-11': first, 'PLN-12': second }, evidence: [['PLN-11', first], ['PLN-12', second]] })
+  assert.deepEqual(await linksWith({ ...jira, enabled: false }), { tickets: {}, evidence: [] })
+  assert.deepEqual(await linksWith({ ...jira, baseUrl: '' }), { tickets: {}, evidence: [] })
+})
+
+test('GET /api/work/{id}/plan gives one item\'s plan lines and milestone, and GET /api/work and the item carry the ticket\'s address from the ticket settings; an item that is not there is 404, and with work items off it is 409', async () => {
+  const jira = { enabled: true, kind: 'jira', name: 'Jira', source: 'title-then-branch', pattern: '\\b[a-z]+-\\d+\\b', baseUrl: 'https://example.atlassian.net/', linkTemplate: '{baseUrl}/browse/{key}' }
+  const world = fakeDispatch()
+  const milestone = world.add({ title: 'Invented phase one', kind: 'milestone' })
+  const planner = world.add({ title: 'Invented planner build', parentId: milestone.id, externalTicket: { system: 'jira', key: 'PLN-11', url: null } })
+  const lone = world.add({ title: 'Invented lone task' })
+  const { server, home, cleanup } = await startPlain({ config: { work, sheet, tickets: [jira] }, files: { 'tokens.json': tokensFile }, extra: { dispatch: { fetch: world.fetch, socket: null } } })
+  try {
+    await server.poller.idle()
+    await server.work?.refresh()
+    const file = join(home, 'invented-sow.csv')
+    await writeFile(file, sheetCsv)
+    assert.equal((await run(home, { PIT_VIEW_PORT: String(server.port), PIT_VIEW_TOKEN: writeToken }, [file])).code, 0)
+    const address = 'https://example.atlassian.net/browse/PLN-11'
+    const list = body<WorkList>(await ask(server.port, 'GET', '/api/work'))
+    assert.deepEqual(list.items.filter((item) => item.id === planner.id || item.id === lone.id).map((item) => item.ticketUrl), [address, null])
+    assert.equal(body<{ ticketUrl: string }>(await ask(server.port, 'GET', `/api/work/${planner.id}`)).ticketUrl, address)
+    const answer = await ask(server.port, 'GET', `/api/work/${planner.id}/plan`)
+    assert.equal(answer.status, 200)
+    const plan = body<PlanItemAnswer>(answer)
+    assert.deepEqual([plan.id, plan.ticketUrl, plan.milestone?.title, plan.note], [planner.id, address, 'Invented phase one', null])
+    assert.ok(plan.lines.length > 0)
+    assert.ok(plan.lines.every((line) => line.tickets.includes('PLN-11') && line.document.title === 'Invented statement of work'))
+    assert.deepEqual(body<PlanItemAnswer>(await ask(server.port, 'GET', `/api/work/${lone.id}/plan`)).lines, [])
+    assert.equal((await ask(server.port, 'GET', '/api/work/999999/plan')).status, 404)
+  } finally {
+    await cleanup()
+  }
+  const off = await startPlain({ config: { sheet } })
+  try {
+    assert.equal((await ask(off.server.port, 'GET', '/api/work/1/plan')).status, 409)
+  } finally {
+    await off.cleanup()
   }
 })

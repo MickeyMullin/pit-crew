@@ -1,5 +1,5 @@
 // test/ui-autoreview-log-panel.test.ts
-// the auto-review log panel, the real public/autoreviewlog.ts against the fake document in test/fake-dom.ts: it reads the log when it opens, its heading takes focus, its three filters are labeled selects, a run link closes it and opens that run's drawer, a closed PR's run opens it too, a repaint keeps focus on the same control, a line shows its model, the empty and failed states, Escape and Close put focus back on the header button, and a change in the scheduler's state reads the log again. The Settings page's line names the days the config keeps, and the page's markup and wiring, the documents' default days, and the panel's styles are read from the sources. Every fixture is invented, and every expected string is written out here
+// the auto-review log panel, the real public/autoreviewlog.ts against the fake document in test/fake-dom.ts: it reads the log when it opens, its heading takes focus, its three filters are labeled selects, a run link opens that run's drawer, a closed PR's run opens it too, a repaint keeps focus on the same control, a line shows its model, the empty and failed states, Escape and Close put focus back on the header button, and a change in the scheduler's state reads the log again. The Settings page's line names the days the config keeps, and the page's markup and wiring, the documents' default days, and the panel's styles are read from the sources. Every fixture is invented, and every expected string is written out here
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -8,6 +8,7 @@ import type { View } from '../src/poller.ts'
 import { createAutoReviewLogPanel } from '../public/autoreviewlog.ts'
 import type { LogRunLink } from '../public/autoreviewlogview.ts'
 import { setTimeFormat } from '../public/format.ts'
+import { mountSlideOuts } from '../public/slideout.ts'
 import { installFakeBrowser, press } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
 
@@ -72,6 +73,7 @@ const withPanel = async (body: { status: number, value: unknown }, check: (page:
       openRun: (link) => opened.push(link),
       returnTo: () => header as unknown as HTMLElement,
     })
+    mountSlideOuts(doc as unknown as Document)
     await check({
       root,
       header,
@@ -111,7 +113,7 @@ test('opening the log reads it, focuses its heading, and lists its lines newest 
   })
 })
 
-test('a run link closes the log and opens that run\'s drawer, a closed PR\'s run opens it too, and a sweep opens the sweep drawer', async () => {
+test('a run link opens that run\'s drawer and leaves the log open under it, a closed PR\'s run opens it too, and a sweep opens the sweep drawer', async () => {
   await withPanel({ status: 200, value: { days: 14, entries: entries() } }, async ({ root, panel, opened }) => {
     panel.open()
     await settle()
@@ -119,7 +121,7 @@ test('a run link closes the log and opens that run\'s drawer, a closed PR\'s run
     assert.deepEqual(links.map((link) => link.getAttribute('aria-label')), ['Open the Agent drawer of #106, run 41', 'Open the Agent drawer of #99, run 40 (the PR is closed)', 'Open the sweep drawer at sweep 7'])
     assert.deepEqual(texts(root, '.auto-log-muted'), [])
     press(links[0] as FakeElement)
-    assert.equal(root.hidden, true)
+    assert.equal(root.hidden, false)
     assert.deepEqual(opened.map((link) => [link.kind, link.id, link.number, link.closed, link.title]), [['run', 41, 106, false, 'feat(nav): an invented change']])
     panel.open()
     await settle()
@@ -258,10 +260,11 @@ test('an empty log says so, and a log that cannot be read says that and offers T
   })
 })
 
-test('Escape, the close button, and Close each shut the log and put focus back on the header\'s Auto-review button', async () => {
+test('Escape, a press outside, the close button, and Close each shut the log and put focus back on the header\'s Auto-review button', async () => {
   await withPanel({ status: 200, value: { days: 14, entries: entries() } }, async ({ root, header, document, panel }) => {
     for (const shut of [
       () => root.dispatch('keydown', { key: 'Escape' }),
+      () => document.body.dispatch('pointerdown'),
       () => press(root.querySelector('button[aria-label="Close the auto-review log"]') as FakeElement),
       () => press(root.querySelector('button[data-auto-log-close]') as FakeElement),
     ]) {
@@ -273,9 +276,10 @@ test('Escape, the close button, and Close each shut the log and put focus back o
       // by id, not the element itself: a failing comparison of two fake elements would make assert print their whole cyclic tree
       assert.equal(document.activeElement?.id, header.getAttribute('id'))
     }
-    // another key does nothing
+    // another key does nothing, nor does a press inside
     panel.open()
     root.dispatch('keydown', { key: 'Enter' })
+    root.dispatch('pointerdown')
     assert.equal(root.hidden, false)
     await settle()
   })
@@ -336,7 +340,7 @@ test('the Settings page names the days the log keeps: the config\'s value, or th
 
 // the page's markup and wiring, read from the sources, since the header menu and app.ts need a real browser
 
-test('the page holds the log as a hidden, labeled panel beside the drawers, and the header button carries the focus key a drawer opened from the log returns to', () => {
+test('the page holds the log as a hidden, labeled panel beside the drawers, and a drawer opened from the log returns focus to the link that opened it', () => {
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8')
   assert.match(html, /<aside id="auto-log" class="drawer auto-log" role="dialog" aria-modal="false" aria-labelledby="auto-log-heading" hidden><\/aside>/)
   assert.match(html, /<button id="auto-review-button" [^>]*data-focus-key="auto-review-button"/)
@@ -346,10 +350,10 @@ test('the page holds the log as a hidden, labeled panel beside the drawers, and 
   const app = readFileSync(new URL('../public/app.ts', import.meta.url), 'utf8')
   assert.ok(app.includes('openRun: openLoggedRun({ drawer, sweepDrawer, seedRuns, backToLog: (entryId) => logPanel.restore(entryId) }),'))
   assert.ok(app.includes('logPanel.update()'))
-  // the opener returns focus to the same button, whichever drawer it opens
+  // the opener returns focus to the link pressed, whichever drawer it opens
   const opener = readFileSync(new URL('../public/autoreviewlogopen.ts', import.meta.url), 'utf8')
-  assert.ok(opener.includes("sweepDrawer.open({ key: opener }, { sweepId: link.id, back: { anchor: link.anchor, go: () => backToLog(link.entryId) } })"))
-  assert.ok(opener.includes("drawer.open(link.number, { key: opener, number: link.number }, undefined, { runId: link.id, title: link.title, back: { anchor: link.anchor, go: () => backToLog(link.entryId) } })"))
+  assert.ok(opener.includes("sweepDrawer.open({ key: link.key }, { sweepId: link.id, back: { anchor: link.anchor, go: () => backToLog(link.entryId) } })"))
+  assert.ok(opener.includes("drawer.open(link.number, { key: link.key, number: link.number }, undefined, { runId: link.id, title: link.title, back: { anchor: link.anchor, go: () => backToLog(link.entryId) } })"))
 })
 
 // the documents and the stylesheet say what the code does, so neither can drift from it unnoticed

@@ -8,7 +8,9 @@ import { parseResult } from '../src/launcher.ts'
 import type { SweepOffer } from '../src/launcher.ts'
 import { sweepStartOf, sweepView } from '../src/sweeps.ts'
 import type { SweepsView } from '../src/sweeps.ts'
+import { slideOutsOf } from '../public/slideout.ts'
 import { createSweepDrawer } from '../public/sweepdrawer.ts'
+import type { SweepDrawerOptions } from '../public/sweepdrawer.ts'
 import { installFakeBrowser, press } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
 import { sweepResult, sweepRow } from './helpers.ts'
@@ -74,7 +76,7 @@ type Page = {
   offers: (next: Record<number, SweepOffer | null>) => void
 }
 
-const withPage = async (offers: Record<number, SweepOffer | null>, check: (page: Page) => Promise<void>, replies: { post?: Response | (() => Response | Promise<Response>) } = {}, sweeps: Sweep[] = [sweepRecord(3, [row214, row215])]): Promise<void> => {
+const withPage = async (offers: Record<number, SweepOffer | null>, check: (page: Page) => Promise<void>, replies: { post?: Response | (() => Response | Promise<Response>), openPr?: SweepDrawerOptions['openPr'] } = {}, sweeps: Sweep[] = [sweepRecord(3, [row214, row215])]): Promise<void> => {
   const sent: Sent[] = []
   const said: string[] = []
   const fake = installFakeBrowser((async (input: string, init?: RequestInit) => {
@@ -97,6 +99,7 @@ const withPage = async (offers: Record<number, SweepOffer | null>, check: (page:
       sweeps: () => view,
       say: (text) => said.push(text),
       reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
+      ...(replies.openPr === undefined ? {} : { openPr: replies.openPr }),
     })
     drawer.open({ key: 'sweep-status' }, { sweepId: 3 })
     await settle()
@@ -200,16 +203,39 @@ test('a moved head: the confirmation says so in plain text and offers Cancel and
   })
 })
 
-test('Cancel and Escape post nothing and close the confirmation, before Escape closes the drawer', async () => {
+test('a PR of the sweep that the page holds has Open PR, which hands its number and focus key over; the number stays a link to GitHub, and a PR the page does not hold has none', async () => {
+  const opened: [number, string][] = []
+  await withPage({}, async (page) => {
+    const buttons = page.root.querySelectorAll('button').filter((button) => button.textContent === 'Open PR')
+    assert.deepEqual(buttons.map((button) => button.getAttribute('aria-label')), ['Open the drawer of #214'])
+    press(buttons[0]!)
+    assert.deepEqual(opened, [[214, 'sweep-pr:214']])
+    assert.equal(page.root.querySelector('#sweep-row-214')!.querySelector('a.pr-link')!.getAttribute('target'), '_blank')
+    assert.equal(page.drawer.isOpen(), true)
+  }, { openPr: { holds: (number) => number === 214, open: (number, key) => void opened.push([number, key]) } })
+})
+
+test('Cancel, Escape, and a press outside post nothing and close the confirmation, before the drawer', async () => {
   await withPage({ 214: offerOf() }, async (page) => {
     press(page.button('Approve'))
     press(page.button('Cancel'))
     assert.doesNotMatch(page.text(), /Post the stored report/)
     assert.deepEqual(page.buttons(), ['Approve', 'Comment'])
     press(page.button('Comment'))
-    assert.equal(page.drawer.escape(), true)
+    assert.equal(slideOutsOf(page.document as unknown as Document).escape(), true)
     assert.doesNotMatch(page.text(), /Post the stored report/)
     assert.equal(page.drawer.isOpen(), true)
+    press(page.button('Comment'))
+    const outs = slideOutsOf(page.document as unknown as Document)
+    outs.press(null)
+    assert.doesNotMatch(page.text(), /Post the stored report/)
+    assert.equal(page.drawer.isOpen(), true)
+    press(page.button('Comment'))
+    assert.equal(outs.makeWay(), false)
+    assert.doesNotMatch(page.text(), /Post the stored report/)
+    assert.equal(page.drawer.isOpen(), true)
+    outs.press(null)
+    assert.equal(page.drawer.isOpen(), false)
     assert.deepEqual(page.writes(), [])
   })
 })

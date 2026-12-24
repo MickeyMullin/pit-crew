@@ -28,12 +28,12 @@ import { createPoller } from '../src/poller.ts'
 import type { Patch } from '../src/poller.ts'
 import { scenario } from './fixtures/scenario.ts'
 import { sweepRequest } from '../src/sweeps.ts'
-import { conductorCall, fakeLaunch, fakeRemotes, fakeRunner, fakeTime, fixCommits, armedGate as gate, gatedGh, githubCalls, quiet, refusableClone, waitFor, within, fixHead, fixPushedHead, fixRequest, fixResult, fixtureRunner, ok, openPage1, openPage2, reviewResult, tempDir, updateHead, updateResult } from './helpers.ts'
+import { autoReviewOn, conductorCall, fakeLaunch, fakeRemotes, fakeRunner, fakeTime, fixCommits, armedGate as gate, gatedGh, githubCalls, quiet, refusableClone, waitFor, within, fixHead, fixPushedHead, fixRequest, fixResult, fixtureRunner, ok, openPage1, openPage2, reviewResult, tempDir, updateHead, updateResult } from './helpers.ts'
 import type { FakeLaunch, FakeRunner } from './helpers.ts'
 
 const second = 1000
 
-const baseConfig = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit' })
+const baseConfig = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit', autoReview: autoReviewOn() })
 
 const fixturePrs = async (): Promise<Map<number, RawOpenPr>> => {
   const nodes = [...(await openPage1()).data.repository!.pullRequests.nodes, ...(await openPage2()).data.repository!.pullRequests.nodes]
@@ -728,6 +728,7 @@ const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(
   const changes: Run[] = []
   // the ids the launcher announced as its own to watch, in order
   const watched: number[] = []
+  const logged: string[] = []
   const settings = { current: { ...baseConfig(), ...config } }
   const stateDir = join(home, '.local', 'state', 'pit-view')
   // every launcher made, a restart's included, so cleanup waits for what each still has in flight
@@ -752,6 +753,7 @@ const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(
       ...(keyHolder === undefined ? {} : { keyHolder }),
       onWatch: (run) => watched.push(run.id),
       onChange,
+      log: (line) => logged.push(line),
       line: createReviewLine({ config: () => settings.current, timers: time.timers, ...(onQueueing === undefined ? {} : { onQueueing }) }),
     })
     made.push(launcher)
@@ -764,7 +766,7 @@ const harness = async ({ config = {}, launch = fakeLaunch(), gh = fixtureRunner(
     cache.close()
     await temp.cleanup()
   }
-  return { home, time, cache, launcher, make, changes, watched, settings, stateDir, launch, gh, report, cleanup }
+  return { home, time, cache, launcher, make, changes, watched, logged, settings, stateDir, launch, gh, report, cleanup }
 }
 
 // a review in tandem pins the PR's head, which the server's start passes as head
@@ -2899,7 +2901,8 @@ test('close waits for a launch the queue let go in the background: its writes to
   launch.deps.fs = {
     ...launch.deps.fs,
     writeOwn: async (path, text) => {
-      await writes.wait()
+      // the write before the spawn, which holds no pid, is let through
+      if ((JSON.parse(text) as { pid: unknown }).pid !== null) await writes.wait()
       await writeOwn(path, text)
     },
   }
@@ -3086,12 +3089,12 @@ test('a scheduled start whose clone check ends after the close ends nothing: nei
 test('a launch still before its spawn at the close spawns nothing: close waits for its local work, and no process, watch, poll timer, or row write follows; its row stays running with no pid for the next start to settle', async () => {
   const launch = fakeLaunch()
   const writes = gate()
-  const writeFile = launch.deps.fs.writeFile
+  const writeOwn = launch.deps.fs.writeOwn
   launch.deps.fs = {
     ...launch.deps.fs,
-    writeFile: async (path, text) => {
+    writeOwn: async (path, text) => {
       if (path.endsWith('request.json')) await writes.wait()
-      await writeFile(path, text)
+      await writeOwn(path, text)
     },
   }
   const h = await harness({ launch })
@@ -4263,7 +4266,7 @@ test('a queued review whose pid cannot be written after its spawn keeps its slot
   }
 })
 
-// a launch whose request.json writes that carry a pid throw, as a full disk's would, while the one made before the spawn, with no pid, succeeds; only the first `left.count` of them throw. The writes made once the process exists go through writeOwn
+// a launch whose request.json writes that carry a pid throw, as a full disk's would, while the one made before the spawn, with no pid, succeeds; only the first `left.count` of them throw. Every write of it goes through writeOwn
 const refusedPidFile = (left = { count: Number.POSITIVE_INFINITY }): FakeLaunch => {
   const launch = fakeLaunch()
   const writeRunFile = launch.deps.fs.writeOwn
@@ -4279,6 +4282,31 @@ const refusedPidFile = (left = { count: Number.POSITIVE_INFINITY }): FakeLaunch 
   }
   return launch
 }
+
+test('a start whose request.json is refused before its spawn logs the refusal and fails as spawnFailed with nothing spawned, and its PR is free for the next start', async () => {
+  const launch = fakeLaunch()
+  const { writeOwn } = launch.deps.fs
+  let refuses = true
+  launch.deps.fs = {
+    ...launch.deps.fs,
+    writeOwn: async (path, text) => {
+      if (refuses && path.endsWith('request.json')) throw new Error('ENOSPC: no space left on device, write')
+      await writeOwn(path, text)
+    },
+  }
+  const h = await harness({ launch })
+  try {
+    const run = await within(h.launcher.start(request(106)))
+    assert.deepEqual([run.status, run.note], ['failed', 'spawnFailed: ENOSPC: no space left on device, write'])
+    assert.equal(h.cache.getRun(run.id)?.status, 'failed')
+    assert.deepEqual(h.launch.children, [])
+    assert.deepEqual(h.logged.filter((line) => line.includes('request.json')), [`run ${run.id}: cannot write request.json: ENOSPC: no space left on device, write`])
+    refuses = false
+    assert.equal((await within(h.launcher.start(request(106)))).status, 'running')
+  } finally {
+    await h.cleanup()
+  }
+})
 
 // the server goes away and a new one starts over the same cache and folders, as a restart would
 const restart = async (h: Awaited<ReturnType<typeof harness>>, old: ReturnType<typeof h.make>): Promise<ReturnType<typeof h.make>> => {
@@ -4364,6 +4392,92 @@ test('a start whose request.json refuses its pid is found by a restart from its 
   }
 })
 
+// what a run's request.json may hold that is no record: nothing, a record cut short, and JSON that is no object; null is no file at all
+const unusableRequests: [string, string | null][] = [['empty', ''], ['cut short', '{\n  "runner": "claude",\n  "pid": 40'], ['not an object', 'null'], ['missing', null]]
+
+const spoilRequest = async (path: string, text: string | null): Promise<void> => text === null ? rm(path) : writeFile(path, text)
+
+for (const [what, text] of unusableRequests) {
+  test(`a restart that finds a live run's request.json ${what} watches the run again from the pid and the start time on its row, holding its slot`, async () => {
+    const h = await harness({ config: { maxConcurrentReviews: 1 } })
+    let restarted: ReturnType<typeof h.make> | null = null
+    try {
+      const run = await within(h.launcher.start(request(106)))
+      const child = h.launch.children[0]!
+      assert.deepEqual([h.cache.getRun(run.id)?.pid, h.cache.getRun(run.id)?.pidStartedAt], [child.pid, `start-${child.pid}`])
+      await spoilRequest(join(child.runDir, 'request.json'), text)
+      restarted = await restart(h, h.launcher)
+      assert.deepEqual(h.watched, [run.id])
+      assert.equal(h.cache.getRun(run.id)?.status, 'running')
+      assert.equal((await restarted.start(request(113, { label: 'Review' }))).status, 'queued')
+      const settled = restarted.settled(run.id)
+      child.exit(1)
+      h.time.advance(10 * second)
+      assert.equal((await within(settled)).status, 'failed')
+    } finally {
+      restarted?.close()
+      await h.cleanup()
+    }
+  })
+
+  test(`a restart that finds a live run's request.json ${what}, with no pid or start time on its row, settles it as serverRestarted, its process neither watched nor signaled, and watches the next run again`, async () => {
+    const h = await harness()
+    let unrecorded = true
+    const launcher = failingWrites(h, (_id, changes) => unrecorded && pidWrite(changes))
+    let restarted: ReturnType<typeof h.make> | null = null
+    try {
+      const run = await within(launcher.start(request(106)))
+      unrecorded = false
+      const next = await within(launcher.start(request(113, { label: 'Review' })))
+      const child = h.launch.children[0]!
+      assert.deepEqual([h.cache.getRun(run.id)?.pid, h.cache.getRun(run.id)?.pidStartedAt], [null, null])
+      await spoilRequest(join(child.runDir, 'request.json'), text)
+      restarted = await restart(h, launcher)
+      assert.deepEqual([h.cache.getRun(run.id)?.status, h.cache.getRun(run.id)?.note], ['failed', 'serverRestarted'])
+      assert.deepEqual(h.watched, [next.id])
+      assert.ok(h.launch.alive.has(child.pid))
+      assert.deepEqual(h.launch.kills, [])
+    } finally {
+      launcher.close()
+      restarted?.close()
+      await h.cleanup()
+    }
+  })
+
+  for (const ending of ['its process ends', 'a restart finds its process gone'] as const) {
+    test(`a review in tandem whose request.json is ${what} still settles when ${ending}, each role's outcome on its row, and the file is left as it is`, async () => {
+      const h = await harness()
+      let restarted: ReturnType<typeof h.make> | null = null
+      try {
+        const run = await within(h.launcher.start(request(106, { args: ['106', '--tandem'], label: 'Tandem re-review', runner: 'claude' })))
+        const next = await within(h.launcher.start(request(113, { label: 'Review' })))
+        const child = h.launch.children[0]!
+        const path = join(child.runDir, 'request.json')
+        const role = { role: 'reviewer', slot: 1, attempt: 1, id: 'sonnet', runner: 'claude', provider: 'anthropic', model: 'sonnet', fallback: false, outcome: 'timedOut' }
+        await writeFile(join(child.runDir, 'conductor.json'), JSON.stringify({ schema: 'pit-view/conductor@1', degraded: true, roles: [role] }))
+        await spoilRequest(path, text)
+        if (ending === 'its process ends') {
+          const settled = h.launcher.settled(run.id)
+          child.exit(1)
+          await within(settled)
+        } else {
+          h.launch.alive.delete(child.pid)
+          restarted = await restart(h, h.launcher)
+          // the runs after it in the same recovery are taken up too
+          assert.deepEqual(h.watched, [next.id])
+        }
+        const row = h.cache.getRun(run.id)
+        assert.equal(row?.status, 'failed')
+        assert.deepEqual(row?.models, { roles: [role], degraded: true })
+        assert.equal(await readFile(path, 'utf8').catch(() => null), text)
+      } finally {
+        restarted?.close()
+        await h.cleanup()
+      }
+    })
+  }
+}
+
 test('a restart whose cache read of a live review throws still watches it again and counts it against the cap', async () => {
   const h = await harness({ config: { maxConcurrentReviews: 1 } })
   let restarted: ReturnType<typeof h.make> | null = null
@@ -4427,14 +4541,9 @@ test('request.json takes the pid as soon as the process exists, and a write of i
   const left = { count: 1 }
   const launch = refusedPidFile(left)
   const written: unknown[] = []
-  const writeRunFile = launch.deps.fs.writeFile
   const writeOwnFile = launch.deps.fs.writeOwn
   launch.deps.fs = {
     ...launch.deps.fs,
-    writeFile: async (path, text) => {
-      if (path.endsWith('request.json')) written.push((JSON.parse(text) as { pid: unknown }).pid)
-      return writeRunFile(path, text)
-    },
     writeOwn: async (path, text) => {
       if (path.endsWith('request.json')) written.push((JSON.parse(text) as { pid: unknown }).pid)
       return writeOwnFile(path, text)

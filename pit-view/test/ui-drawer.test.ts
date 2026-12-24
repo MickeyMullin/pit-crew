@@ -1,7 +1,5 @@
 // test/ui-drawer.test.ts
-// the Agent drawer's words and shapes (public/drawerview.ts): every state of the cards, the start
-// buttons and their confirmation, the step bar, the lists, what is refetched and when, where focus
-// goes and what Escape closes
+// the Agent drawer's words and shapes (public/drawerview.ts): every state of the cards, the start buttons and their confirmation, the step bar, the lists, what is refetched and when, where focus goes
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -14,7 +12,7 @@ import { entryOf } from './fixtures/entries.ts'
 import { clearMarkRequest, postRequest, refusalText, rereadRequest, startRequest } from '../public/agent.ts'
 import type { AgentCell, RunView, StartOption, StepSlot } from '../public/agent.ts'
 import {
-  autoRunRows, cardKind, clearMarkAskModel, clearMarkOffer, commentsCheckOn, specialInstructionsSent, standingInstructionsSent, commitModel, readyPointer, cellFromRun, confirmHolds, closeOnOutsidePress, drawerOpenerSelector, outsidePressCloses, rereadBound, rereadOffer, defaultRunner, drawerModel, escapeApplies, escapeTarget, focusKeySelector, latestCell, formatCost, headerModel, loadErrorText, newestNote, mayMoveFocus, noteText, optionOf, quoteAttr, refetchKeys, reportListKey,
+  autoRunRows, cardKind, clearMarkAskModel, clearMarkOffer, commentsCheckOn, specialInstructionsSent, standingInstructionsSent, commitModel, readyPointer, cellFromRun, confirmHolds, drawerOpenerSelector, rereadBound, rereadOffer, defaultRunner, drawerModel, escapeApplies, focusKeySelector, latestCell, formatCost, headerModel, loadErrorText, newestNote, mayMoveFocus, noteText, optionOf, quoteAttr, refetchKeys, reportListKey,
   queuedStopModel, reportName, resumeReadyText, returnSelector, runRows, runText, startConfirmModel, startsModel, stepModels, stepsName, stopModel, summaryOf,
 } from '../public/drawerview.ts'
 import type { DrawerInput, Loadable } from '../public/drawerview.ts'
@@ -489,33 +487,9 @@ test('focus goes back to the control that opened the drawer, else the PR link, e
   assert.equal(returnSelector(null, 101, present('tr[data-pr="101"] [data-focus="pr"]')), 'tr[data-pr="101"] [data-focus="pr"]')
 })
 
-test('Escape closes the report panel first, then a confirmation, then the drawer, and never a confirmation mid-request', () => {
-  assert.equal(escapeTarget({ report: true, confirm: true, busy: false, drawer: true }), 'report')
-  assert.equal(escapeTarget({ report: false, confirm: true, busy: false, drawer: true }), 'confirm')
-  assert.equal(escapeTarget({ report: false, confirm: false, busy: false, drawer: true }), 'drawer')
-  assert.equal(escapeTarget({ report: false, confirm: true, busy: true, drawer: true }), null)
-  assert.equal(escapeTarget({ report: false, confirm: false, busy: false, drawer: false }), null)
-})
-
-test('a press outside the drawer closes it, unless it is in a panel, on a drawer opener, or mid-request', () => {
-  assert.equal(outsidePressCloses({ inPanel: false, opener: false, busy: false }), true)
-  // the page behind, its header and its tables: outside
-  assert.equal(outsidePressCloses({ inPanel: false, opener: false, busy: true }), false)
-  // inside the drawer, a confirmation included, or inside its report panel
-  assert.equal(outsidePressCloses({ inPanel: true, opener: false, busy: false }), false)
-  assert.equal(outsidePressCloses({ inPanel: true, opener: false, busy: true }), false)
-  // another row's Agent cell: the click switches the drawer to that row
-  assert.equal(outsidePressCloses({ inPanel: false, opener: true, busy: false }), false)
-  assert.equal(outsidePressCloses({ inPanel: false, opener: true, busy: true }), false)
-})
-
-test('the page closes the drawer on a press outside it and leaves the controls that open a drawer to their own click', async () => {
+test('every control that opens a drawer is named, so a press on it is left to its own click', async () => {
   const read = (name: string): Promise<string> => readFile(join(import.meta.dirname, '..', 'public', name), 'utf8')
-  const [app, drawer, tables, notices] = [await read('app.ts'), await read('drawer.ts'), await read('tables.ts'), await read('notices.ts')]
-  // the press is caught on the page, and the drawer owns the guard for a request on its way
-  assert.match(app, /addEventListener\('pointerdown', \(event\) => \{/)
-  assert.match(app, /closeOnOutsidePress\(\[drawer, sweepDrawer\], target\)/)
-  assert.match(drawer, /if \(number === null \|\| !outsidePressCloses\(\{ \.\.\.where, busy \}\)\) return false\s+close\(\)/)
+  const [app, tables, notices] = [await read('app.ts'), await read('tables.ts'), await read('notices.ts')]
   // every control that opens a drawer is named, so none of them closes it first
   for (const attribute of ['data-agent="open"', 'data-open-agent', 'data-fix-session', 'data-sweep', 'data-notice-open']) {
     assert.ok(drawerOpenerSelector.includes(attribute), attribute)
@@ -1321,56 +1295,6 @@ test('the report path a confirmation names comes from the server\'s offer, never
   assert.doesNotMatch(ask?.effect ?? '', /\.ssh/)
 })
 
-// the real caller: the page's one pointerdown handler hands the press to both drawers through closeOnOutsidePress; a fake drawer stands in for each, applying the same guard the drawers apply
-const pressOn = (...matching: string[]) => ({ closest: (selector: string) => selector.split(', ').some((part) => matching.includes(part)) ? {} : null })
-
-const fakeDrawer = (open: boolean, busy = false) => {
-  const state = { open, closes: 0 }
-  return {
-    state,
-    isOpen: () => state.open,
-    outside: (where: { inPanel: boolean, opener: boolean }): boolean => {
-      if (!state.open || !outsidePressCloses({ ...where, busy })) return false
-      state.open = false
-      state.closes += 1
-      return true
-    },
-  }
-}
-
-test('a press outside the open sweep drawer closes it; one inside it, its confirmation, or the report panel does not', () => {
-  const sweep = fakeDrawer(true)
-  const agent = fakeDrawer(false)
-  assert.equal(closeOnOutsidePress([agent, sweep], pressOn('#sweep-drawer')), false)
-  assert.equal(closeOnOutsidePress([agent, sweep], pressOn('#report-panel')), false)
-  assert.equal(sweep.state.open, true)
-  assert.equal(closeOnOutsidePress([agent, sweep], pressOn()), true)
-  assert.equal(sweep.state.open, false)
-  assert.equal(closeOnOutsidePress([agent, sweep], pressOn()), false)
-})
-
-test('a press on another sweep control switches the sweep drawer instead of closing it, and a request on its way keeps it open', () => {
-  const sweep = fakeDrawer(true)
-  assert.equal(closeOnOutsidePress([fakeDrawer(false), sweep], pressOn('button[data-sweep]')), false)
-  assert.equal(sweep.state.closes, 0)
-  const busy = fakeDrawer(true, true)
-  assert.equal(closeOnOutsidePress([busy], pressOn()), false)
-  assert.equal(busy.state.open, true)
-})
-
-test('the Agent drawer still closes on an outside press through the same handler', () => {
-  const agent = fakeDrawer(true)
-  assert.equal(closeOnOutsidePress([agent, fakeDrawer(false)], pressOn('#drawer')), false)
-  assert.equal(closeOnOutsidePress([agent, fakeDrawer(false)], pressOn()), true)
-})
-
-test('the page wires both drawers to the one handler, and the sweep drawer owns its guard like the Agent drawer', async () => {
-  const read = (name: string): Promise<string> => readFile(join(import.meta.dirname, '..', 'public', name), 'utf8')
-  const [app, sweep] = [await read('app.ts'), await read('sweepdrawer.ts')]
-  assert.match(app, /closeOnOutsidePress\(\[drawer, sweepDrawer\], target\)/)
-  assert.match(sweep, /if \(!isOpen \|\| !outsidePressCloses\(\{ \.\.\.where, busy \}\)\) return false\s+close\(\)/)
-})
-
 // the Special instructions box: every review start offers it behind a checkbox that starts unchecked
 
 const offering = (standing: string, kinds: readonly string[] = ['default', 'tandem', 'stack']): AgentCell => {
@@ -1502,10 +1426,11 @@ test('a Fix session, an update, and a Dependabot review show no box, no standing
 
 test('the real caller builds the confirmation closed and sends through the one rule, and the drawer repaints on a toggle without losing the caret', async () => {
   const source = await readFile(join(import.meta.dirname, '..', 'public', 'drawer.ts'), 'utf8')
-  // a new ask opens with the box unchecked and no typed text, and nothing but the confirmation holds either
+  // a new ask opens with the box unchecked and no typed text, but for text a live update left behind, which it takes: the second place that sets either
   assert.match(source, /confirm = \{ type: 'start', kind, runner: defaultRunner\(option, cell\.action\.runner\), \.\.\.\(fixPrompt === undefined \? \{\} : \{ fixPrompt \}\) \}/)
-  assert.equal(source.match(/extraText:/g)?.length, 1)
-  assert.equal(source.match(/extraOn:/g)?.length, 1)
+  assert.equal(source.match(/extraText:/g)?.length, 2)
+  assert.equal(source.match(/extraOn:/g)?.length, 2)
+  assert.match(source, /if \(special !== undefined\) \{\n\s+kept\.delete\('special'\)\n\s+confirm = \{ \.\.\.confirm, extraOn: true, extraText: special\.text \}/)
   // the omit checkbox lives only in the confirmation too: one place sets it, and a new ask leaves it out, so it opens unchecked
   assert.equal(source.match(/omitStanding:/g)?.length, 1)
   assert.match(source, /confirm = \{ \.\.\.confirm, omitStanding: omit\.checked \}/)
@@ -1552,7 +1477,7 @@ test('the run details name standing instructions, special instructions, or both 
 
 test('the drawer draws each line with its own label, never words that say where the text came from', async () => {
   const source = await readFile(join(import.meta.dirname, '..', 'public', 'drawer.ts'), 'utf8')
-  assert.match(source, /extra\.map\(\(line\) => h\('p', \{ class: 'drawer-extra', 'data-extra-kind': line\.kind \}, h\('span', \{ class: 'drawer-label' \}, `\$\{line\.term\}: `\), line\.text\)\)/)
+  assert.match(source, /extra\.map\(\(line\) => h\('p', \{ class: 'drawer-extra', 'data-extra-kind': line\.kind \}, h\('span', \{ class: 'drawer-label' \}, `\$\{line\.term\}: `\), line\.text, copyTextButton\(/)
   const view = await readFile(join(import.meta.dirname, '..', 'public', 'drawerview.ts'), 'utf8')
   assert.doesNotMatch(view, /from Settings'|typed for this run/)
 })

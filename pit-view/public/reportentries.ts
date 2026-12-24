@@ -147,7 +147,7 @@ export type OpenReport = (opens: Opens, focusKey: string) => void
 
 const openButton = (opens: Opens, focusKey: string, open: OpenReport): HTMLElement => {
   const name = `Open report ${opens.name}`
-  const button = h('button', { type: 'button', class: 'button button-small', 'aria-label': name, title: name, 'data-focus-key': focusKey }, 'Open')
+  const button = h('button', { type: 'button', class: 'button button-small', 'aria-label': name, title: name, 'data-open-report': '', 'data-focus-key': focusKey }, 'Open')
   button.addEventListener('click', () => open(opens, focusKey))
   return button
 }

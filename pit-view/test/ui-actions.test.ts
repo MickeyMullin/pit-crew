@@ -15,7 +15,7 @@ import {
   actionBound, actionConfirmModel, actionDoneText, actionHolds, actionOffers, actionRefusalText, actionRequest, reviewerChoices,
 } from '../public/actionsview.ts'
 import type { ActionConfirm, PersonChoice } from '../public/actionsview.ts'
-import { confirmHolds, drawerModel, escapeTarget } from '../public/drawerview.ts'
+import { confirmHolds, drawerModel } from '../public/drawerview.ts'
 import { cellModel, showsMerge } from '../public/agent.ts'
 import type { AgentCell } from '../public/agent.ts'
 import type { DrawerInput } from '../public/drawerview.ts'
@@ -211,11 +211,6 @@ test('the done line names the PR and says the row is refreshing', () => {
   assert.equal(actionDoneText(101, { type: 'action', action: 'markReady', repo: shown, viewer: 'vera-quill', reviewer: '', headSha: '', baseRef: '' }, people), '#101: marked ready for review. The row is refreshing.')
   assert.equal(actionDoneText(101, { type: 'action', action: 'convertToDraft', repo: shown, viewer: 'vera-quill', reviewer: '', headSha: '', baseRef: '' }, people), '#101: converted to a draft. The row is refreshing.')
   assert.equal(actionDoneText(101, { type: 'action', action: 'requestReview', repo: shown, viewer: 'vera-quill', reviewer: 'sam-tran', headSha: '', baseRef: '' }, people), '#101: review requested from Sam. The row is refreshing.')
-})
-
-test('Escape cancels an action\'s confirmation before closing the drawer, and not while its request is on its way', () => {
-  assert.equal(escapeTarget({ report: false, confirm: true, busy: false, drawer: true }), 'confirm')
-  assert.equal(escapeTarget({ report: false, confirm: true, busy: true, drawer: true }), null)
 })
 
 // the page cannot be run here, so the wiring is checked in the source: a button click only asks, and the one place that sends is the confirmation's own Confirm button

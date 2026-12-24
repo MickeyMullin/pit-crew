@@ -1,5 +1,5 @@
 // test/ui-copyreport.test.ts
-// the Copy report button (section 8 of DESIGN.md, Report panel): in the report panel's bar only, with none on the Agent drawer's rows of Reports or its result card, driven through the real public/drawer.ts and public/reportpanel.ts on the fake document in test/fake-dom.ts. The fixture report holds Markdown, tabs, a trailing newline, and non-ASCII characters, and every expected value is a literal written out here
+// the Copy button (section 8 of DESIGN.md, Report panel), Copy report or, for a handoff, Copy handoff: in the report panel's bar only, with none on the Agent drawer's rows of Reports or its result card, driven through the real public/drawer.ts and public/reportpanel.ts on the fake document in test/fake-dom.ts. The fixture report holds Markdown, tabs, a trailing newline, and non-ASCII characters, and every expected value is a literal written out here
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -8,9 +8,12 @@ import type { OpenRow } from '../src/derive.ts'
 import type { AgentCell } from '../public/agent.ts'
 import { createDrawer } from '../public/drawer.ts'
 import { createReportPanel } from '../public/reportpanel.ts'
+import type { ReportPanel } from '../public/reportpanel.ts'
 import { installFakeBrowser, press } from './fake-dom.ts'
+import { installClipboard, recordTimers } from './fake-clipboard.ts'
+import type { Clipboard, Timer } from './fake-clipboard.ts'
 import { entryOf } from './fixtures/entries.ts'
-import type { FakeElement } from './fake-dom.ts'
+import type { FakeDocument, FakeElement } from './fake-dom.ts'
 
 const repo = 'octo-example/orbit'
 const head = '755b78b2c4e1f0a9d3b6e8c7a5f4d2e1b0c9a8f7'
@@ -60,37 +63,26 @@ const fixCellOf = (): AgentCell => ({
 
 const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
 
-type Clipboard = { written: string[], refuse: boolean }
-
-// the clipboard is the browser's: navigator.clipboard.writeText, then the textarea and execCommand where it is refused
-const installClipboard = (clipboard: Clipboard, document: { execCommand?: (command: string) => boolean }): () => void => {
-  const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: { clipboard: { writeText: (text: string) => clipboard.refuse ? Promise.reject(new Error('refused')) : Promise.resolve(void clipboard.written.push(text)) } },
+// the Agent drawer opened on PR 101, its Open buttons wired to the report panel it is given
+const openDrawer = async (document: FakeDocument, cell: () => AgentCell, reports: ReportPanel): Promise<FakeElement> => {
+  const root = document.createElement('aside')
+  document.body.appendChild(root)
+  const drawer = createDrawer({
+    root: root as unknown as HTMLElement,
+    token: 'token-1',
+    nowMs: () => Date.parse('2026-10-28T15:00:00Z'),
+    rowOf: (number) => number === 101 ? { ...rowOf(), agent: cell() } : undefined,
+    repo: () => repo,
+    viewer: () => 'viewer',
+    say: () => undefined,
+    reports,
+    sweepLink: () => null,
+    openSweep: () => undefined,
   })
-  document.execCommand = (command: string) => command === 'copy' && !clipboard.refuse
-  return () => {
-    if (before === undefined) delete (globalThis as Record<string, unknown>).navigator
-    else Object.defineProperty(globalThis, 'navigator', before)
-  }
-}
-
-// setTimeout is recorded and never fires on its own, so the two-second revert runs only when a test runs it and nothing outlives the fake page
-type Timer = { run: () => void, ms: number, cleared: boolean }
-
-const recordTimers = (): { timers: Timer[], restore: () => void } => {
-  const timers: Timer[] = []
-  const before = globalThis.setTimeout
-  const beforeClear = globalThis.clearTimeout
-  // a cleared timer never fires: running it does nothing, as the real one would not have
-  globalThis.setTimeout = ((run: () => void, ms: number) => {
-    const timer: Timer = { run: () => { if (!timer.cleared) run() }, ms, cleared: false }
-    timers.push(timer)
-    return timers.length
-  }) as unknown as typeof setTimeout
-  globalThis.clearTimeout = ((id: number) => { const timer = timers[id - 1]; if (timer !== undefined) timer.cleared = true }) as unknown as typeof clearTimeout
-  return { timers, restore: () => { globalThis.setTimeout = before; globalThis.clearTimeout = beforeClear } }
+  drawer.open(101, { key: 'agent:101', number: 101 }, 'default')
+  await settle()
+  await settle()
+  return root
 }
 
 // the drawer, with the run's cell as the test says; every request is recorded
@@ -103,27 +95,22 @@ const withDrawer = async (cell: () => AgentCell, check: (page: { root: FakeEleme
     return json(200, [])
   }) as typeof fetch)
   try {
-    const root = fake.document.createElement('aside')
-    fake.document.body.appendChild(root)
-    const drawer = createDrawer({
-      root: root as unknown as HTMLElement,
-      token: 'token-1',
-      nowMs: () => Date.parse('2026-10-28T15:00:00Z'),
-      rowOf: (number) => number === 101 ? { ...rowOf(), agent: cell() } : undefined,
-      repo: () => repo,
-      viewer: () => 'viewer',
-      say: () => undefined,
-      reports: { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined },
-      sweepLink: () => null,
-      openSweep: () => undefined,
-    })
-    drawer.open(101, { key: 'agent:101', number: 101 }, 'default')
-    await settle()
-    await settle()
+    const root = await openDrawer(fake.document, cell, { open: () => undefined, openHandoff: () => undefined, close: () => undefined, isOpen: () => false, refresh: () => undefined })
     await check({ root, sent })
   } finally {
     fake.restore()
   }
+}
+
+const handoffName = 'Handoff for #101 at 755b78b'
+const handoffRaw = '# Handoff: PR #101 fix(retry)\n\n## What was asked\n\n> naïve café — “quoted” ✓ 日本語\n\n\t<b>not html</b>\n'
+const olderNote = 'Written at an older head, `755b78b`; the PR\'s head is now `0c1d2e3`, so what came after it is not in this handoff.'
+const servedHandoff = (): Response => json(200, { id: 5, name: handoffName, note: olderNote, modifiedAt: '2026-10-28T14:05:00Z', html: '<h1>x</h1>', raw: handoffRaw })
+
+const handoffListing = {
+  number: 101, head, write: null, sessionsProblem: null,
+  offer: { mode: 'generated', text: 'Assembles a generated pack, since no session is linked.', sessionKey: null },
+  handoffs: [{ id: 5, name: handoffName, prNumber: 101, kind: 'session', headSha: head, shortHead: '755b78b', sessionKey: null, runId: 7, command: 'fix-pr', dispatchId: null, createdAt: '2026-10-28T14:05:00Z', actor: null, current: false, note: olderNote }],
 }
 
 const served = (): Response => json(200, { name: 'PR-101.md', modifiedAt: '2026-10-28T14:05:00Z', html: '<h1>x</h1>', raw })
@@ -151,13 +138,13 @@ test('on the result card Open report stands alone, as before: no row of actions 
 })
 
 // the report panel: the one place the button lives; it reads the report through the route Open uses
-const withPanel = async (answer: () => Response, check: (page: { buttons: () => FakeElement[], open: (storedId?: number) => Promise<void>, text: () => string, said: string[], clipboard: Clipboard, sent: Sent[], timers: Timer[] }) => Promise<void>): Promise<void> => {
+const withPanel = async (answer: (url: string) => Response | Promise<Response>, check: (page: { buttons: () => FakeElement[], open: (storedId?: number) => Promise<void>, openHandoff: () => Promise<void>, drawer: () => Promise<FakeElement>, view: (label: string) => FakeElement, text: () => string, said: string[], clipboard: Clipboard, sent: Sent[], timers: Timer[] }) => Promise<void>): Promise<void> => {
   const said: string[] = []
   const clipboard: Clipboard = { written: [], refuse: false }
   const sent: Sent[] = []
   const fake = installFakeBrowser((async (input: string, init?: RequestInit) => {
     sent.push({ url: String(input), method: init?.method ?? 'GET' })
-    return answer()
+    return answer(String(input))
   }) as typeof fetch)
   const restoreClipboard = installClipboard(clipboard, fake.document as unknown as { execCommand?: (command: string) => boolean })
   const recorded = recordTimers()
@@ -171,11 +158,15 @@ const withPanel = async (answer: () => Response, check: (page: { buttons: () => 
     fake.document.body.appendChild(root)
     // the page ships the panel hidden
     root.hidden = true
-    const panel = createReportPanel({ root: root as unknown as HTMLElement, nowMs: () => Date.parse('2026-10-28T15:00:00Z'), onClosed: () => undefined, say: (text) => said.push(text) })
-    const buttons = (): FakeElement[] => root.querySelectorAll('button').filter((button) => button.getAttribute('aria-label') === 'Copy report')
+    const panel = createReportPanel({ root: root as unknown as HTMLElement, nowMs: () => Date.parse('2026-10-28T15:00:00Z'), say: (text) => said.push(text) })
+    const buttons = (): FakeElement[] => root.querySelectorAll('button').filter((button) => (button.getAttribute('aria-label') ?? '').startsWith('Copy '))
     await check({
       buttons,
       open: async (storedId) => { panel.open('PR-101.md', null, storedId); await settle(); await settle() },
+      openHandoff: async () => { panel.openHandoff(5, handoffName, null); await settle(); await settle() },
+      // the real drawer over this panel, as app.ts builds the two
+      drawer: () => openDrawer(fake.document, cellOf, panel),
+      view: (label) => root.querySelectorAll('button').find((button) => button.textContent === label) as FakeElement,
       text: () => root.textContent,
       said, clipboard, sent, timers: recorded.timers,
     })
@@ -365,6 +356,113 @@ test('two successful copies in a row leave one live revert timer, and the second
     live[0]?.run()
     assert.equal(button.getAttribute('data-copied'), null)
     assert.equal(button.querySelectorAll('rect').length, 2)
+  })
+})
+
+test('a handoff in the report panel carries the same button, named Copy handoff, and it copies the stored document alone, in either view', async () => {
+  await withPanel(servedHandoff, async (page) => {
+    await page.openHandoff()
+    assert.match(page.text(), /Written at an older head/, 'the panel shows the note above the document')
+    for (const view of ['Rendered', 'Raw']) {
+      press(page.view(view))
+      assert.equal(page.buttons().length, 1)
+      const button = page.buttons()[0] as FakeElement
+      assert.equal(button.getAttribute('aria-label'), 'Copy handoff')
+      assert.equal(button.getAttribute('title'), 'Copy handoff')
+      assert.equal(button.textContent, '')
+      assert.match(button.getAttribute('class') ?? '', /\bcopy-report\b/, 'the report button\'s square')
+      page.clipboard.written.length = 0
+      page.said.length = 0
+      page.sent.length = 0
+      press(button)
+      await settle()
+      await settle()
+      // byte for byte, without the panel's own note
+      assert.deepEqual(page.clipboard.written, [handoffRaw])
+      assert.deepEqual(page.said, ['Handoff copied'])
+      assert.deepEqual(page.sent, [{ url: '/api/handoffs/5', method: 'GET' }])
+      assert.equal(button.getAttribute('data-copied'), 'true')
+    }
+  })
+})
+
+test('a handoff that is gone or changed when the button is clicked copies nothing and says why; one that never loaded has no button', async () => {
+  let answer = servedHandoff
+  await withPanel(() => answer(), async (page) => {
+    await page.openHandoff()
+    for (const [status, message, expected] of [
+      [404, 'no such handoff', `Could not copy: ${handoffName} is not stored in Pit View.`],
+      [410, 'its stored copy has changed', `Could not copy: Could not open ${handoffName}: its stored copy has changed`],
+    ] as const) {
+      answer = () => json(status, { error: message })
+      page.said.length = 0
+      press(page.buttons()[0] as FakeElement)
+      await settle()
+      await settle()
+      assert.deepEqual(page.clipboard.written, [])
+      assert.deepEqual(page.said, [expected])
+    }
+    await page.openHandoff()
+    assert.equal(page.buttons().length, 0)
+  })
+})
+
+test('the button follows what the panel shows, and a copy still reading when another document opens copies the one it was clicked on', async () => {
+  let release: (() => void) | null = null
+  let hold = false
+  await withPanel((url) => {
+    if (url.startsWith('/api/handoffs/')) return servedHandoff()
+    if (!hold) return served()
+    return new Promise((resolve) => { release = () => resolve(served()) })
+  }, async (page) => {
+    await page.open()
+    assert.deepEqual(page.buttons().map((button) => button.getAttribute('aria-label')), ['Copy report'])
+    hold = true
+    press(page.buttons()[0] as FakeElement)
+    await settle()
+    await page.openHandoff()
+    assert.deepEqual(page.buttons().map((button) => button.getAttribute('aria-label')), ['Copy handoff'])
+    page.said.length = 0
+    release!()
+    await settle()
+    await settle()
+    assert.deepEqual(page.clipboard.written, [raw])
+    assert.deepEqual(page.said, ['Report copied'])
+    // the late copy leaves the handoff's own button alone
+    assert.equal(page.buttons()[0]?.getAttribute('data-copied'), null)
+    press(page.buttons()[0] as FakeElement)
+    await settle()
+    await settle()
+    assert.deepEqual(page.clipboard.written, [raw, handoffRaw])
+  })
+})
+
+test('every document the drawer opens in the report panel can be copied there: a report and a handoff, each through its own Open button', async () => {
+  await withPanel((url) => {
+    if (url.endsWith('/prs/101/reports')) return json(200, listing)
+    if (url.endsWith('/prs/101/handoffs')) return json(200, handoffListing)
+    if (url === '/api/handoffs/5') return servedHandoff()
+    if (url.startsWith('/api/stored-reports/') || url.startsWith('/api/reports/')) return served()
+    return json(200, [])
+  }, async (page) => {
+    const drawer = await page.drawer()
+    const copied: string[] = []
+    const opens = drawer.querySelectorAll('button').filter((button) => button.textContent === 'Open')
+    assert.equal(opens.length, 3, 'two reports and one handoff')
+    for (const open of opens) {
+      press(open)
+      await settle()
+      await settle()
+      assert.equal(page.buttons().length, 1)
+      copied.push(page.buttons()[0]?.getAttribute('aria-label') ?? '')
+      press(page.buttons()[0] as FakeElement)
+      await settle()
+      await settle()
+    }
+    assert.deepEqual(copied.toSorted(), ['Copy handoff', 'Copy report', 'Copy report'])
+    assert.deepEqual(page.clipboard.written.toSorted(), [handoffRaw, raw, raw].toSorted())
+    // the button is the panel's alone: the drawer's rows still have none
+    assert.deepEqual(copyIn(drawer), [])
   })
 })
 

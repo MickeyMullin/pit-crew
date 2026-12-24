@@ -83,7 +83,7 @@ export const paneOfField = (key: FieldKey): PaneName => {
   return defaultPane
 }
 
-// the pane each saved setting is edited in; settings the page carries over (allowedHosts, agent, autoReviewLogDays, resumeSessionLimitMb, and dispatchUrl) are edited in none. autoReview is split below, since its concurrency is edited in Reviews
+// the pane each saved setting is edited in; settings the page carries over (allowedHosts, agent, autoReviewLogDays, autoReviewUnusedWorktrees, resumeSessionLimitMb, and dispatchUrl) are edited in none. autoReview is split below, since its concurrency is edited in Reviews
 const configPanes: Readonly<Record<string, PaneName>> = {
   repo: 'general', viewer: 'general', refreshSeconds: 'general', idleMinutes: 'general', todayStartsAt: 'general', density: 'general', timeFormat: 'general',
   people: 'people', tickets: 'people', bots: 'people',
@@ -137,6 +137,7 @@ export const settingEntries: readonly SettingEntry[] = [
   { pane: 'general', label: 'Stop when idle after', target: 'f-idleMinutes' },
   { pane: 'general', label: '"Today" starts at', target: 'f-todayStartsAt' },
   { pane: 'people', label: 'People', target: 'add-person' },
+  { pane: 'people', label: 'Jira names', target: 'people-group' },
   { pane: 'people', label: 'Bots', target: 'f-bots' },
   { pane: 'people', label: 'Ticket systems', target: 'add-ticket' },
   { pane: 'dashboard', label: 'Workflows', target: 'f-actionsWorkflows' },
@@ -193,6 +194,7 @@ export const settingEntries: readonly SettingEntry[] = [
   { pane: 'status', label: 'Reviewer timeout', target: 'status-reviewer-timeout' },
   { pane: 'status', label: 'Conductor wake', target: 'status-conductor-wake' },
   { pane: 'maintenance', label: 'Maintenance', target: null },
+  { pane: 'maintenance', label: 'Clean stale reviews, branches, worktrees and sessions', target: 'maintenance-clean' },
 ]
 
 export const maxFound = 12

@@ -2,23 +2,23 @@
 import { basename, dirname, join } from 'node:path'
 import type { Cache, QueueReason, Run, RunStatus, Session, Sweep, Tick, TickChanges, TickSkip, TickState } from './cache.ts'
 import { expandHome, tildePath, weekdayNames } from './config.ts'
-import type { ActiveHours, AutoReviewSettings, Clock, Config, WeekdayName } from './config.ts'
+import type { ActiveHours, AutoReviewSettings, Clock, Config, UnusedWorktrees, WeekdayName } from './config.ts'
 import { logDaysOf, sessionEntry, tickEntry } from './autoreviewlog.ts'
 import type { AutoReviewLog, NewLogEntry } from './autoreviewlog.ts'
 import { attentionOrder, isBotLogin, isMine, isViewersTurn, reviewedAtHead, viewerRequestedAt } from './derive.ts'
 import type { OpenRow, OtherRow } from './derive.ts'
 import { fetchViewerLogin, GhError, viewerPosts } from './github.ts'
 import type { Gh, RawOpenPr, Runner, ViewerPost } from './github.ts'
-import { defaultRun, gitConfigEnv, isDependabot, isTandemRun, LaunchError, mayPost, parseResult, remoteNamesRepo, reviewInstructions, stepsOf, takesExtraInstructions, withExtraInstructions } from './launcher.ts'
+import { defaultRun, gitConfigEnv, isDependabot, isTandemRun, LaunchError, mayPost, optedIn, parseResult, remoteNamesRepo, reviewInstructions, stepsOf, takesExtraInstructions, withExtraInstructions } from './launcher.ts'
 import type { Launcher, LauncherFs, StartRequest } from './launcher.ts'
 import { resolveModels } from './models.ts'
 import type { Poller, Timers } from './poller.ts'
 import type { StoredReview } from './reportstore.ts'
 import { sweepCommand, sweepRequest } from './sweeps.ts'
-import { addDays, clockChangeOn, instantAt, iso, localDateOf, minute, minutesOfDay, startOfDate, startOfDay, weekdayOf } from './time.ts'
+import { addDays, clockChangeOn, day, instantAt, iso, localDateOf, minute, minutesOfDay, startOfDate, startOfDay, weekdayOf } from './time.ts'
 import type { LocalDate } from './time.ts'
 
-// auto-review (section 10 of DESIGN.md). The pure half comes first: qualification, the queue, the retry rule, the daily limit, and the worktree sweep's selection, each function taking its inputs explicitly (rows, settings, run records, the clock as a number, and report lookups) and doing no I/O. The scheduler runtime after it is what calls them: createScheduler holds the one timer, runs the ticks, and starts each run in a worktree of its own through the launcher's engine, with every outside dependency passed in
+// auto-review (section 10 of DESIGN.md). The pure half comes first: qualification, the queue, the retry rule, the daily limit, and the worktree sweep's selection, each function taking its inputs explicitly (rows, settings, run records, the clock as a number, and report lookups) and doing no I/O. The scheduler runtime after it is what calls them: createScheduler holds the timers, runs the ticks, and starts each run in a worktree of its own through the launcher's engine, with every outside dependency passed in
 
 export { weekdayNames }
 export type { ActiveHours, AutoReviewSettings, WeekdayName }
@@ -417,6 +417,15 @@ export const selectOrphanWorktrees = (input: OrphanInput): { remove: WorktreeEnt
   return { remove, keep }
 }
 
+// an agent session as far as the cleanup reads it: its id, where it started as an absolute path, and its last activity
+export type SessionUse = { sessionId: string, cwd: string | null, lastAt: string | null }
+
+// whether no one has used an ended run's or sweep's worktree for that many days, from the later of its finish and its last session's activity (section 10, Worktrees, Unused worktrees). paths are the worktree's spellings, as recorded and as git resolves it; a session counts as its use when it is the run's own or started in the worktree, as a fork of it there does. An end or an activity whose time cannot be read leaves it in use
+export const isWorktreeUnused = (ended: { finishedAt: string | null, sessionId: string | null }, paths: readonly string[], sessions: readonly SessionUse[], days: number, nowMs: number): boolean => {
+  const uses = sessions.filter(({ sessionId, cwd }) => sessionId === ended.sessionId || (cwd !== null && paths.some((path) => cwd === path || cwd.startsWith(`${path}/`))))
+  return [ended.finishedAt, ...uses.map((use) => use.lastAt)].every((at) => at !== null && nowMs - Date.parse(at) >= days * day)
+}
+
 // names in the folder that git no longer lists, for the popover; never deleted
 export const unlistedDirectories = (names: readonly string[], dir: string, listed: readonly string[]): string[] => {
   const folder = trimSlashes(dir)
@@ -462,6 +471,8 @@ export type SchedulerOptions = {
   log?: (line: string) => void
   // stored reports are imported before each tick; a failed import prevents the guard deciding from an incomplete table
   storedReviews: StoredReviews
+  // the repository's agent sessions as they are now, which say whether a kept worktree has been used since its run ended; it throws when they cannot be read. When it does, or is left out, no worktree is removed as unused
+  sessionUses?: (repo: string) => Promise<readonly SessionUse[]>
   // how long a fetch that failed waits before its one more try
   fetchRetryMs?: number
   // the auto-review log: every decision below is written to it, and it decides nothing; none is written when left out
@@ -469,7 +480,7 @@ export type SchedulerOptions = {
 }
 
 export type Scheduler = {
-  // the sweep at server startup, in the background, and the one timer; no GitHub call
+  // the sweep at server startup, in the background, and the timers: the next tick's, and the daily sweep's while the config has the cleanup of unused worktrees in effect; no GitHub call
   start: () => void
   // Run now: the tick it started or joined, or null while auto-review is off
   runNow: () => { started: boolean, tick: number } | null
@@ -486,7 +497,7 @@ export type Scheduler = {
   tracked: () => number
   // resolves once no tick, sweep, or worktree removal is in progress
   idle: () => Promise<void>
-  // clears the timer; a tick in progress starts nothing more
+  // clears the timers; a tick in progress starts nothing more
   stop: () => void
 }
 
@@ -699,6 +710,35 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     return track(job)
   }
 
+  // the owner's setting for unused worktrees while it is in effect: null when the key is absent, or when it leaves the time auto-review is off out
+  const unusedPolicy = (): UnusedWorktrees | null => {
+    const { autoReview, autoReviewUnusedWorktrees: policy } = config()
+    return policy !== undefined && (policy.whenOff || autoReview?.enabled === true) ? policy : null
+  }
+
+  // whether a kept worktree's run or sweep failed and no one has used it since for long enough to go. The sessions are read only for one whose finish is that long past, and the setting, its row, its repository, and its queue again after them, with no other read between that and the removal, so a run queued, a re-read, or a save meanwhile is seen
+  const isUnused = async (entry: WorktreeEntry): Promise<boolean> => {
+    const unusedWith = (sessions: readonly SessionUse[]): boolean => {
+      const policy = unusedPolicy()
+      const row = rowOf(entry.kind, entry.id)
+      // one that waits for input is never touched for its age
+      if (policy === null || row?.status !== 'failed' || row.repo !== config().repo) return false
+      // a newer one that waits to start settles this one once it does, and until then this one is left as it is
+      const waiting: readonly Session[] = entry.kind === 'run' ? cache.queuedRuns().filter((run) => run.number === (row as Run).number) : cache.queuedSweeps()
+      if (waiting.some((other) => other.repo === row.repo && other.id > row.id)) return false
+      const paths = row.worktree === null ? [entry.path] : [entry.path, expandHome(row.worktree, home)]
+      return isWorktreeUnused(row, paths, sessions, policy.days, clock.now())
+    }
+    if (options.sessionUses === undefined || !unusedWith([])) return false
+    try {
+      const sessions = await options.sessionUses(config().repo)
+      return !stopped && unusedWith(sessions)
+    } catch (error) {
+      log(`auto-review: left ${tildePath(entry.path, home)} in place: cannot tell whether its session was resumed: ${messageOf(error)}`)
+      return false
+    }
+  }
+
   // the sweep (section 10, Worktrees): only what git lists directly inside the folder, by its record, and never a GitHub call
   const sweepOnce = async (): Promise<void> => {
     const settings = config()
@@ -718,7 +758,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     const runs = cache.allRuns()
     const sweeps = cache.allSweeps()
     const cached = cache.readView(settings.repo)
-    const { remove: doomed } = selectOrphanWorktrees({
+    const { remove: doomed, keep } = selectOrphanWorktrees({
       repo: settings.repo,
       listed: parseWorktreeList(listing.stdout),
       dir,
@@ -731,13 +771,21 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
       if (stopped) return
       await remove(entry.kind, entry.id, entry.path)
     }
+    for (const entry of keep) {
+      if (stopped) return
+      if (await isUnused(entry)) await remove(entry.kind, entry.id, entry.path)
+    }
     if (stopped) return
     const pruned = await git(['-C', clone, 'worktree', 'prune'])
     if (pruned.code !== 0) log(`auto-review: cannot prune worktree metadata: ${firstLine(pruned.stderr)}`)
     const relisted = await git(['-C', clone, 'worktree', 'list', '--porcelain'])
     if (relisted.code !== 0 || stopped) return
     const listed = parseWorktreeList(relisted.stdout)
-    unlisted = unlistedDirectories(await fs.list(folder), dir, listed)
+    const names = await fs.list(folder)
+    if (stopped) return
+    // a daily sweep may overlap a start, whose worktree git may list only after it was asked, so a live row's folder is never reported
+    const liveNames = new Set([...cache.allRuns().filter(isLive).map((run) => `run-${run.id}`), ...cache.allSweeps().filter(isLive).map((sweep) => `sweep-${sweep.id}`)])
+    unlisted = unlistedDirectories(names, dir, listed).filter((name) => !liveNames.has(name))
     // a row whose worktree git no longer lists has none, whatever took it
     const known = new Set(listed.filter((path) => dirname(path) === dir).map((path) => basename(path)))
     const forget = async (kind: WorktreeKind, session: Session): Promise<void> => {
@@ -752,6 +800,23 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
   const sweepWorktrees = (): Promise<void> => {
     sweeping = sweeping.then(sweepOnce).catch((error: unknown) => log(`auto-review: the worktree sweep failed: ${messageOf(error)}`)).finally(announce)
     return track(sweeping)
+  }
+
+  // the regular cleanup's own clock: the same sweep once a day while the setting for unused worktrees is in effect, inside auto-review's hours or not, since a tick is what sweeps otherwise. Each plan arms it once, or clears it when the setting goes
+  let cleanupTimer: unknown = null
+  const clearCleanup = (): void => {
+    if (cleanupTimer !== null) timers.clear(cleanupTimer)
+    cleanupTimer = null
+  }
+  const keepCleanup = (): void => {
+    if (stopped || unusedPolicy() === null) return clearCleanup()
+    if (cleanupTimer !== null) return
+    cleanupTimer = timers.set(() => {
+      cleanupTimer = null
+      if (stopped || unusedPolicy() === null) return
+      void sweepWorktrees()
+      keepCleanup()
+    }, day)
   }
 
   // the worktree a run starts in: the slot is already held, so the fetch and the add happen with the cap as it will be
@@ -864,7 +929,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     return await afterStart('sweep', started)
   }
 
-  // a start the cap took back at the last moment leaves its row queued with a fresh worktree, which goes, since it starts over when it next fits; a tandem refused at the spawn for its pair leaves its row failed with a worktree no process ever used, which goes too. What the row is now says how the pass goes on: running, it goes on; still queued, the cap or the login held it back, which holds for every row behind it, so the pass ends; failed, the row has left the line and counts toward the pass's bound; any other end (stopped by the owner) leaves the line and the pass goes on
+  // a start the cap took back at the last moment, or one whose auto-review or opt-in was turned off during it, leaves its row queued with a fresh worktree, which goes, since it starts over when it next fits; a tandem refused at the spawn for its pair leaves its row failed with a worktree no process ever used, which goes too. What the row is now says how the pass goes on: running, it goes on; still queued, the cap or the login held it back, which holds for every row behind it, so the pass ends, or its opt-in is off, which holds for its own kind alone, so the pass goes on; failed, the row has left the line and counts toward the pass's bound; any other end (stopped by the owner) leaves the line and the pass goes on
   const afterStart = async (kind: WorktreeKind, session: Session | null): Promise<StartOutcome> => {
     if (session !== null && session.worktree !== null && (session.status === 'queued' || (session.status === 'failed' && session.note?.startsWith('tandemPair:') === true))) await remove(kind, session.id, expandHome(session.worktree, home))
     if (session?.status === 'running') return 'running'
@@ -872,8 +937,11 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
     return session?.status === 'failed' ? 'failed' : 'dropped'
   }
 
-  const optedIn = (reason: QueueReason | null, auto: AutoReviewSettings): boolean =>
-    reason === 'dependabot' ? auto.dependabot : reason === 'selfReview' ? auto.own : auto.others
+  // the log's line for a queued row passed over because its opt-in is off
+  const logOptedOut = (kind: WorktreeKind, row: Session): void => logDecision(() => {
+    const pr = kind === 'run' ? row as Run : null
+    return { repo: row.repo, lane: pr === null ? 'sweep' : 'pr', number: pr?.number ?? null, title: titleOf(row.repo, pr?.number), decision: 'skipped', reason: 'optedOut', head: pr?.headOid ?? null, run: { kind, id: row.id }, tick: row.tick, at: now() }
+  })
 
   // whether the last tick's record forbids starting: it skipped as identityMismatch, githubUnreachable, or noClone, so nothing since has vouched for the login or the clone. A tick in flight has no skip recorded yet, so its own start step passes. A record that cannot be read does not block, as it does not keep the clock from going
   const blockedByLastTick = (repo: string): boolean => {
@@ -935,8 +1003,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
       if (budget(auto).count === 0) break
       // one whose opt-in has been turned off since it was queued cannot start, so it is ahead of no one: it stays queued in its place, and the next that can start goes
       if (!optedIn(row.reason, auto)) {
-        const pr = candidate.kind === 'run' ? row as Run : null
-        logDecision(() => ({ repo, lane: pr === null ? 'sweep' : 'pr', number: pr?.number ?? null, title: titleOf(repo, pr?.number), decision: 'skipped', reason: 'optedOut', head: pr?.headOid ?? null, run: { kind: candidate.kind, id: row.id }, tick: row.tick, at: now() }))
+        logOptedOut(candidate.kind, row)
         continue
       }
       // the row's own end is not a trigger for another pass: this one goes on, or stops, by itself
@@ -948,7 +1015,13 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
       } finally {
         ownStarts.delete(key)
       }
-      if (outcome === 'queued') break
+      if (outcome === 'queued') {
+        // one put back because its own opt-in went off during its start is ahead of no one either, so the next goes; anything else that leaves a row queued holds for every row behind it. Auto-review turned off altogether ends the pass
+        const after = config().autoReview
+        if (after === undefined || !after.enabled || optedIn(row.reason, after)) break
+        logOptedOut(candidate.kind, row)
+        continue
+      }
       if (outcome === 'failed') {
         failures += 1
         if (failures >= failedStartsPerPass) break
@@ -1183,6 +1256,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
       }
     }
     keepDay()
+    keepCleanup()
     announce()
   }
 
@@ -1349,6 +1423,7 @@ export const createScheduler = (options: SchedulerOptions): Scheduler => {
       stopped = true
       disarm()
       clearDay()
+      clearCleanup()
     },
   }
 }

@@ -2,16 +2,18 @@
 // the Dependabot sweep drawer: a non-modal panel on the right for the repository's sweeps, not for one PR. It starts a sweep behind an inline confirmation, shows the queued, running, waiting, and finished card of the sweep it is on (the whole sweep-result@1: counts, one card per PR, the merge order, and the summary's path), offers the post button on a PR's card when the offers that come with the sweeps hold one for that PR's stored report, whether or not the PR has a row on the page (section 10 of DESIGN.md, Posting), and lists the earlier sweeps. It reads the sweeps from the page's feed on every draw, so a patch updates it in place. sweepview.ts says what every part reads; this file makes the elements, keeps the confirmation's state, and moves focus
 // Opened from a sweep line of the auto-review log it shows a back button to that line left of its heading, the Agent drawer's button (drawerback.ts; DESIGN.md section 8, Drawer and Sweeps)
 import { copyText, tickTimers, timerLine } from './agentcell.ts'
+import { copyTextButton, listText } from './copyreport.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import { drawerBackButton } from './drawerback.ts'
 import type { Keyed, Part } from './dom.ts'
-import { focusKeySelector, mayMoveFocus, escapeTarget, outsidePressCloses, pickModel } from './drawerview.ts'
+import { focusKeySelector, mayMoveFocus, pickModel } from './drawerview.ts'
 import { formatDuration, formatSince } from './format.ts'
 import type { ReportPanel } from './reportpanel.ts'
 import { sendRun } from './runapi.ts'
 import { postAllowOf, refusalText } from './agent.ts'
 import type { PostAllow, PostForm } from './agent.ts'
 import { safeHref } from './safeurl.ts'
+import { slideOutsOf } from './slideout.ts'
 import { keepFocusClear, trackBarHeight } from './sticky.ts'
 import {
   defaultSweepRunner, settledSweepStart, shownSweep, sweepCards, sweepConfirmModel, sweepConfirmSignature, sweepList, sweepListSignature, sweepQueuedModel, sweepRefusal, sweepResultModel, sweepRunningModel, sweepStartRequest,
@@ -37,6 +39,8 @@ export type SweepDrawerOptions = {
   sweeps: () => SweepsView | null
   say: (text: string) => void
   reports: ReportPanel
+  // opens a PR's drawer over this one, for a PR the page holds; left out where there is none to open
+  openPr?: { holds: (number: number) => boolean, open: (number: number, key: string) => void }
 }
 
 export type SweepDrawer = {
@@ -45,9 +49,6 @@ export type SweepDrawer = {
   close: () => void
   update: () => void
   isOpen: () => boolean
-  escape: () => boolean
-  // a press on the page: closes the drawer when the press starts outside it and its report panel, off the controls that open a drawer, and with no request on its way; false otherwise
-  outside: (where: { inPanel: boolean, opener: boolean }) => boolean
   // whether a request of this drawer's is on its way
   busy: () => boolean
   focusKey: (key: string | null, force?: boolean) => void
@@ -79,8 +80,6 @@ export const updateSweepAges = (root: ParentNode, nowMs: number): void => {
 export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
   const { root } = options
 
-  let isOpen = false
-  let opener: SweepOpener | null = null
   // the sweep shown: null follows the newest
   let shownId: number | null = null
   // the PR whose card is marked and whether it is still to be scrolled to
@@ -157,6 +156,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
 
   const startConfirmBlock = (view: SweepsView, asked: Extract<Confirm, { type: 'start' }>): HTMLElement => {
     const model = sweepConfirmModel(view.start, asked.runner, asked.model)
+    const command = h('code', { class: 'confirm-command mono', 'data-confirm': 'command' }, model.command)
     confirmedRepo = model.repo
     confirmedViewer = model.viewer
     const runner: Node | string = model.runners.length === 1
@@ -182,7 +182,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     })
     const list = facts([
       ['Repository', model.repo],
-      ['Command', h('code', { class: 'confirm-command mono', 'data-confirm': 'command' }, model.command)],
+      ['Command', h('span', {}, command, copyTextButton('command', () => command.textContent ?? '', 'copy-command', options.say))],
       ['Runner', runner], ['Model', h('span', { 'data-confirm': 'model' }, model.model)],
       ['Pick a model', picker],
       ['Runs', model.serial],
@@ -493,7 +493,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
         parts.push({
           key: 'note',
           sig: JSON.stringify(note),
-          build: () => h('p', { class: 'drawer-run-note' }, h('span', { class: 'drawer-label' }, `${note.label}: `), note.note),
+          build: () => h('p', { class: 'drawer-run-note' }, h('span', { class: 'drawer-label' }, `${note.label}: `), note.note, copyTextButton('note', note.note, 'copy-run-note', options.say)),
         })
       }
       model.keyWarnings.forEach((warning, index) => parts.push({
@@ -534,7 +534,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
       const waiting = sweepWaitingModel(sweep)
       return h('section', { class: 'drawer-section drawer-card drawer-waiting', 'aria-labelledby': 'sweep-waiting-title' },
         h('h3', { id: 'sweep-waiting-title', class: 'drawer-section-title' }, 'Waiting for your answer'),
-        h('p', { class: 'drawer-question' }, waiting.question),
+        h('p', { class: 'drawer-question' }, waiting.question, copyTextButton('question', waiting.question, 'copy-question', options.say)),
         resumeBlock(waiting.resume))
     },
   })
@@ -561,7 +561,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
       h('h4', { id: 'sweep-confirm-heading', class: 'confirm-heading' }, model.heading),
       h('p', { class: 'confirm-title' }, model.title),
       model.headMoved === null ? null : h('p', { class: 'confirm-moved', 'data-sweep-moved': '' }, model.headMoved),
-      facts([['Report', model.report], ['Command', model.command], ['On GitHub', model.effect], ['CI', model.ci], ['Bound to', model.bound]]),
+      facts([['Report', model.report], ['Command', h('span', {}, model.command, copyTextButton('command', model.command, 'copy-command', options.say))], ['On GitHub', model.effect], ['CI', model.ci], ['Bound to', model.bound]]),
       errorLine(),
       confirmActions(model.confirm, 'primary', () => void doPost()))
   }
@@ -578,6 +578,16 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     }))
   }
 
+  // the way to the PR's own drawer, over this one; the number beside it stays a link to GitHub
+  const prButton = (number: number): HTMLElement | null => {
+    const openPr = options.openPr
+    if (openPr === undefined || !openPr.holds(number)) return null
+    const key = `sweep-pr:${number}`
+    const button = h('button', { type: 'button', class: 'button button-small', 'aria-label': `Open the drawer of #${number}`, title: `Open the drawer of #${number}`, 'data-focus-key': key }, 'Open PR')
+    button.addEventListener('click', () => openPr.open(number, key))
+    return button
+  }
+
   const rowCard = (row: SweepRowModel, sweep: SweepView): HTMLElement => {
     const href = safeHref(row.url)
     const target = marked === row.number
@@ -585,7 +595,8 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
       h('div', { class: 'sweep-row-head' },
         href === null ? h('span', { class: 'mono' }, `#${row.number}`) : h('a', { ...newTab, class: 'pr-link mono', href }, `#${row.number}`),
         h('span', { class: 'sweep-row-title' }, row.title),
-        h('code', { class: 'mono sweep-row-head-sha', title: 'Head the sweep read' }, row.head)),
+        h('code', { class: 'mono sweep-row-head-sha', title: 'Head the sweep read' }, row.head),
+        prButton(row.number)),
       row.bump === '' ? null : h('p', { class: 'sweep-row-bump' }, row.bump),
       h('p', { class: 'sweep-row-chips' },
         row.recommendation === null ? null : tag(row.recommendation.text, row.recommendation.tone),
@@ -593,10 +604,11 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
         postChip(row),
         row.reused ? tag('Reused', 'gray') : null,
         row.escalation === null ? null : tag('Escalated', 'amber')),
-      row.escalation === null ? null : h('p', { class: 'sweep-row-note' }, h('span', { class: 'drawer-label' }, 'Escalation: '), row.escalation),
+      row.escalation === null ? null : h('p', { class: 'sweep-row-note' }, h('span', { class: 'drawer-label' }, 'Escalation: '), row.escalation, copyTextButton(`escalation for #${row.number}`, row.escalation, `copy-escalation:${row.number}`, options.say)),
       row.findings.length === 0 ? null : h('ul', { class: 'sweep-findings' },
         row.findings.map((finding) => h('li', {}, tag(finding.priority, finding.tone), ' ', finding.summary))),
-      row.notes === '' ? null : h('p', { class: 'sweep-row-note' }, row.notes),
+      row.findings.length === 0 ? null : h('p', { class: 'sweep-row-note copy-line' }, copyTextButton(`findings for #${row.number}`, listText(row.findings.map((finding) => `${finding.priority} ${finding.summary}`)), `copy-findings:${row.number}`, options.say)),
+      row.notes === '' ? null : h('p', { class: 'sweep-row-note' }, row.notes, copyTextButton(`notes for #${row.number}`, row.notes, `copy-notes:${row.number}`, options.say)),
       row.report === null ? null : h('p', { class: 'sweep-row-report' },
         row.report.name === null
           ? h('code', { class: 'mono' }, row.report.path)
@@ -609,7 +621,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
   const resultCard = (sweep: SweepView): Part => ({
     key: 'result',
     // the scroll to a marked card is not in the signature: it must not rebuild the card, which would drop focus. The rows' offers and a post's confirmation are, so a changed offer redraws its buttons; a confirmation it no longer matches has already been dropped
-    sig: JSON.stringify([sweep, marked, (sweep.result?.rows ?? []).map((row) => offerOf(row.number)), confirm?.type === 'post' ? confirm : null]),
+    sig: JSON.stringify([sweep, marked, (sweep.result?.rows ?? []).map((row) => [offerOf(row.number), options.openPr?.holds(row.number) === true]), confirm?.type === 'post' ? confirm : null]),
     build: () => {
       const model = sweepResultModel(sweep)
       const order = model.order.length === 0 ? null : h('ol', { class: 'sweep-order' },
@@ -627,7 +639,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
           model.finishedAt === null ? null : h('span', { class: 'drawer-meta' }, ' · ', ageSpan(model.finishedAt, 'finished ', options.nowMs())),
           h('span', { class: 'drawer-meta' }, ` · ${model.runnerLabel}`),
           model.cost === null ? null : h('span', { class: 'drawer-meta' }, ` · ${model.cost}`)),
-        model.note === null ? null : h('p', { class: 'drawer-note' }, model.note),
+        model.note === null ? null : h('p', { class: 'drawer-note' }, model.note, copyTextButton('note', model.note, 'copy-result-note', options.say)),
         model.keyWarnings.map((warning) => h('p', { class: 'drawer-notice', 'data-key-warning': '' }, h('span', { class: 'drawer-label' }, 'Key warning: '), warning)),
         model.empty ? h('p', { class: 'muted', role: 'status' }, 'Nothing to sweep: no open Dependabot PRs were found, so nothing was reviewed or posted.') : null,
         model.counts === null ? null : h('dl', { class: 'sweep-counts' },
@@ -638,7 +650,7 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
           h('p', { class: 'drawer-label' }, 'Summary'),
           h('code', { class: 'confirm-command mono drawer-command', tabindex: '0', 'data-summary-path': '' }, model.summaryPath),
           copyButton('Copy the summary path', model.summaryPath, 'Summary path copied', 'copy-summary')),
-        order === null ? null : h('div', { class: 'sweep-merge' }, h('p', { class: 'drawer-label' }, 'Merge order and actions'), order),
+        order === null ? null : h('div', { class: 'sweep-merge' }, h('p', { class: 'drawer-label' }, 'Merge order and actions', copyTextButton('merge order', listText(model.order.map((step) => [step.action, step.prs.map((number) => `#${number}`).join(', ')].filter((part) => part !== '').join(' ')), true), 'copy-merge-order', options.say)), order),
         model.rows.length === 0 ? null : h('div', { class: 'sweep-rows' },
           h('p', { class: 'drawer-label' }, `Pull requests · ${model.rows.length}`),
           h('ul', { class: 'drawer-list sweep-row-list' }, model.rows.map((row) => rowCard(row, sweep)))),
@@ -737,8 +749,32 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     postAllow = null
   }
 
+  const slideOut = slideOutsOf(document).create({
+    root,
+    heading,
+    closed: () => {
+      back = null
+      backButton.show(null)
+      confirm = null
+      postAllow = null
+      busy = false
+      stopping = null
+      marked = null
+      scrollPending = false
+    },
+    // a confirmation closes before the drawer, on Escape and on a press outside alike
+    escape: () => {
+      if (confirm === null || busy) return false
+      cancelConfirm()
+      return true
+    },
+    asking: () => confirm !== null,
+    busy: () => busy,
+  })
+  const close = (): void => slideOut.close()
+
   const update = (): void => {
-    if (!isOpen) return
+    if (!slideOut.isOpen()) return
     const view = sweeps()
     if (view === null) return
     // a sweep that was stopping has settled
@@ -755,10 +791,8 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
   }
 
   const open = (from: SweepOpener | null, show: { sweepId?: number, pr?: number, ask?: boolean, back?: SweepBack } = {}): void => {
-    opener = from
     back = show.back ?? null
-    if (!isOpen) {
-      isOpen = true
+    if (!slideOut.isOpen()) {
       confirm = null
       confirmFrom = null
       postAllow = null
@@ -770,29 +804,9 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     shownId = show.sweepId ?? null
     marked = show.pr ?? null
     scrollPending = show.pr !== undefined
-    root.hidden = false
-    update()
-    heading.focus({ preventScroll: true })
+    slideOut.open((scope) => from === null ? null : scope.querySelector<HTMLElement>(focusKeySelector(from.key)), update)
     if (show.ask === true && !busy) askStart()
     if (scrollPending) render()
-  }
-
-  const close = (): void => {
-    if (!isOpen) return
-    isOpen = false
-    back = null
-    backButton.show(null)
-    confirm = null
-    postAllow = null
-    busy = false
-    stopping = null
-    marked = null
-    scrollPending = false
-    root.hidden = true
-    options.reports.close()
-    const returnTo = opener
-    opener = null
-    if (returnTo !== null) document.querySelector<HTMLElement>(focusKeySelector(returnTo.key))?.focus({ preventScroll: true })
   }
 
   closeButton.addEventListener('click', close)
@@ -801,21 +815,8 @@ export const createSweepDrawer = (options: SweepDrawerOptions): SweepDrawer => {
     open,
     close,
     update,
-    isOpen: () => isOpen,
-    escape: () => {
-      const target = escapeTarget({ report: options.reports.isOpen(), confirm: confirm !== null, busy, drawer: isOpen })
-      if (target === 'report') options.reports.close()
-      else if (target === 'confirm') cancelConfirm()
-      else if (target === 'drawer') close()
-      else return false
-      return true
-    },
-    outside: (where) => {
-      if (!isOpen || !outsidePressCloses({ ...where, busy })) return false
-      close()
-      return true
-    },
-    busy: () => isOpen && busy,
+    isOpen: slideOut.isOpen,
+    busy: () => slideOut.isOpen() && busy,
     focusKey,
   }
 }

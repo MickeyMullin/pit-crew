@@ -29,6 +29,12 @@ const prStateTones: Readonly<Record<PrState, Tone>> = { open: 'blue', draft: 'gr
 
 const chip = (label: string, tone: Tone, attrs: Record<string, string> = {}): HTMLSpanElement => h('span', { ...attrs, class: `chip chip-small tone-${tone}` }, label)
 
+// a ticket key as a link to it in Jira, in a new tab, or null when it has no address or one the page's URL check refuses
+export const ticketAnchor = (key: string, url: string | null | undefined, focusKey: string, cls: string | null = null, label: string = key): HTMLElement | null => {
+  const href = safeHref(url)
+  return href === null ? null : h('a', { ...newTab, class: cls, href, 'data-focus-key': focusKey, title: `Open ${key.toUpperCase()} in Jira` }, label)
+}
+
 export const stageChip = (stage: Stage, label: string): HTMLSpanElement => chip(label, stageTones[stage], { 'data-stage': stage })
 export const prStateChip = (state: PrState): HTMLSpanElement => chip(prStateLabels[state], prStateTones[state], { 'data-state': state })
 
@@ -51,7 +57,7 @@ export const itemsTable = (items: readonly WorkItemView[], total: number): HTMLE
     h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Item'), h('th', { scope: 'col' }, 'Ticket'), h('th', { scope: 'col' }, 'Stage'), h('th', { scope: 'col' }, 'PRs'))),
     h('tbody', {}, items.map((item) => h('tr', { 'data-work': item.id },
       h('td', {}, h('a', { class: 'work-title-link', href: `/work/${item.id}` }, h('span', { class: 'mono muted' }, `#${item.id}`), ' ', item.title)),
-      h('td', { class: 'mono' }, item.ticketKey ?? ''),
+      h('td', { class: 'mono' }, item.ticketKey === null ? '' : ticketAnchor(item.ticketKey, item.ticketUrl, `ticket:${item.id}`) ?? item.ticketKey),
       h('td', {}, stageChip(item.stage, item.stageLabel)),
       h('td', {}, item.prs.length === 0 ? h('span', { class: 'muted' }, 'none') : prChips(item.prs))))))))
 }
@@ -66,15 +72,15 @@ export const unlinkedSection = (unlinked: readonly UnlinkedPr[]): HTMLElement =>
       ? h('p', { class: 'work-empty muted' }, 'Every open PR is on a work item.')
       : h('div', { class: 'card' }, h('div', { class: 'table-box' }, h('table', { class: 'work-table', 'aria-label': 'Unlinked PRs' },
         h('tbody', {}, unlinked.map((pr) => h('tr', { 'data-unlinked': pr.number },
-          h('td', {}, prLink(pr.number, pr.url), ' ', pr.title),
+          h('td', {}, prLink(pr.number, pr.url, `unlinked-pr:${pr.number}`), ' ', pr.title),
           h('td', { class: 'muted' }, unlinkedReason(pr)),
           h('td', { class: 'work-actions' },
-            h('button', { type: 'button', class: 'button button-small', 'data-work-create': pr.number }, 'Create work item'),
-            h('button', { type: 'button', class: 'button button-small', 'data-work-attach': pr.number }, 'Attach')))))))))
+            h('button', { type: 'button', class: 'button button-small', 'data-work-create': pr.number, 'data-focus-key': `unlinked-create:${pr.number}` }, 'Create work item'),
+            h('button', { type: 'button', class: 'button button-small', 'data-work-attach': pr.number, 'data-focus-key': `unlinked-attach:${pr.number}` }, 'Attach')))))))))
 
-const prLink = (number: number, url: string | null): HTMLElement => {
+const prLink = (number: number, url: string | null, focusKey: string | null = null): HTMLElement => {
   const href = safeHref(url)
-  return href === null ? h('span', { class: 'mono' }, `#${number}`) : h('a', { ...newTab, class: 'mono', href }, `#${number}`)
+  return href === null ? h('span', { class: 'mono' }, `#${number}`) : h('a', { ...newTab, class: 'mono', href, 'data-focus-key': focusKey }, `#${number}`)
 }
 
 // the Work tab: the note, the filters, the list, and the unlinked PRs
@@ -87,7 +93,6 @@ export const workListPage = (list: WorkList, filter: WorkFilter): HTMLElement[] 
   search.value = filter.q
   const shown = filterItems(list.items, filter)
   const parts: (HTMLElement | null)[] = [
-    h('h1', { class: 'work-page-title' }, 'Work'),
     list.note === null ? null : h('p', { class: 'work-note', role: 'status' }, list.note),
     h('div', { class: 'work-filters' }, stageSelect, search, h('span', { class: 'section-count' }, `${shown.length} of ${list.items.length}`)),
     h('div', { id: 'work-items' }, itemsTable(shown, list.items.length)),
@@ -101,7 +106,7 @@ export type TaskState = { state: 'loading' } | { state: 'ok', task: WorkTask } |
 
 const panel = (key: string, title: string, ...children: (Node | string | null)[]): HTMLElement =>
   h('section', { class: 'work-panel', 'data-panel': key, 'aria-labelledby': `work-panel-${key}` },
-    h('h2', { id: `work-panel-${key}`, class: 'work-panel-title' }, title),
+    h('h3', { id: `work-panel-${key}`, class: 'work-panel-title' }, title),
     ...children)
 
 const taskProblem = (task: TaskState): HTMLElement | null => {
@@ -142,7 +147,7 @@ const deliveryPanel = (item: WorkItemDetail, repo: string, attachError: string):
         h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'PR'), h('th', { scope: 'col' }, 'State'), h('th', { scope: 'col' }, 'Linked'), h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, 'Actions')))),
         h('tbody', {}, item.prs.map((pr) => h('tr', { 'data-pr-link': pr.linkId },
           h('td', {},
-            h('button', { type: 'button', class: 'work-pr-open', 'data-open-pr': pr.number, title: 'Open the PR\'s drawer' }, h('span', { class: 'mono' }, `#${pr.number}`), ' ', pr.title ?? ''),
+            h('button', { type: 'button', class: 'work-pr-open', 'data-open-pr': pr.number, 'data-focus-key': `work-pr:${pr.number}`, title: 'Open the PR\'s drawer' }, h('span', { class: 'mono' }, `#${pr.number}`), ' ', pr.title ?? ''),
             ' ', prLink(pr.number, pr.url ?? githubPull(repo, pr.number))),
           h('td', {}, prStateChip(pr.state)),
           h('td', { class: 'muted' }, linkedHow(item.links.find((link) => link.id === pr.linkId) ?? { origin: pr.origin, actor: null })),
@@ -223,9 +228,9 @@ export const workItemPage = ({ item, task, repo, nowMs, attachError, busyItems, 
   const parts: (HTMLElement | null)[] = [
     h('p', { class: 'work-crumbs' }, h('a', { href: '/work' }, 'Work'), ` / Work item #${item.id}`),
     h('div', { class: 'work-item-head' },
-      h('h1', { class: 'work-page-title' }, item.title),
+      h('h2', { class: 'work-page-title' }, item.title),
       stageChip(item.stage, item.stageLabel),
-      item.ticketKey === null ? null : chip(item.ticketKey, 'blue', { class: 'mono' }),
+      item.ticketKey === null ? null : ticketAnchor(item.ticketKey, item.ticketUrl, `ticket:${item.id}`, 'chip chip-small chip-link tone-blue mono') ?? chip(item.ticketKey, 'blue', { class: 'mono' }),
       href === null ? h('span', { class: 'muted' }, `Dispatch #${item.id}`) : h('a', { ...newTab, href }, `Dispatch #${item.id}`)),
     item.blockers.length === 0 ? null : h('p', { class: 'work-problem' }, `Blocked: ${item.blockers.map((blocker) => blocker.reason ?? blocker.title ?? blocker.code).join('; ')}`),
     h('div', { class: 'work-columns' },

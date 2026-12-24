@@ -28,29 +28,117 @@ const inboxShape = (db: DatabaseSync): void => {
 
 type Finding = { verdict: string | null, evidence: string | null }
 
-// the register's two pairs of verdict and evidence, what its source states and what research found, filled in from the stored batches: each is replayed in order onto the lines it named, a research batch onto the research pair, which it replaces whole, and any other onto the stated pair, field by field. A merge is replayed at the time it was made, since the older line took what the copy then held. A batch stored before version 2 kept no answer, so its items with no number are found by their source kind and key. A line no readable batch named has only what the register holds, which goes to the pair its last batch writes
+type MergeMade = { copy: number, into: number, at: string, kind: string, key: string }
+type StoredBatch = { id: number, kind: string, receivedAt: string | null, items: Record<string, unknown>[], numbers: Record<string, unknown> }
+
+// the stored batches whose payload can be read, in order
+const storedBatches = function* (db: DatabaseSync): Generator<StoredBatch> {
+  for (const row of db.prepare('SELECT id, source_kind, received_at, payload, result FROM intake_batches ORDER BY id').iterate()) {
+    let items: unknown
+    let numbers: Record<string, unknown>
+    try {
+      items = (JSON.parse(String(row.payload)) as { items?: unknown } | null)?.items
+      numbers = (JSON.parse(String(row.result ?? '{}')) as { numbers?: Record<string, unknown> } | null)?.numbers ?? {}
+    } catch {
+      continue
+    }
+    if (!Array.isArray(items)) continue
+    yield { id: Number(row.id), kind: String(row.source_kind), receivedAt: row.received_at === null ? null : String(row.received_at), items: items.filter((item) => typeof item === 'object' && item !== null), numbers }
+  }
+}
+
+// the line an item names by the batch's answer or by its own number, or null when it gave only a key and no answer was kept
+const numberNamed = ({ numbers }: StoredBatch, item: Record<string, unknown>): number | null => {
+  const named = Object.hasOwn(numbers, String(item.key)) ? numbers[String(item.key)] : item.number
+  return typeof named === 'number' ? named : null
+}
+
+const keyId = (kind: unknown, key: unknown): string => JSON.stringify([kind, key])
+
+// what the register still says of the merges made in it: the merges in the order they were made, the lines above each merged one, nearest first, and the line that first held each key.
+// Times alone cannot order merges, since two can carry the same one, so what each merge wrote settles it. A merge gives the copy's key to the older line, names the copy merged:<its number>:<key>, and puts the key the older line gave up into register_keys, where later merges change only the number, to that of the line now at the top. So of the merges of one time, those into a line come before the line's own, and those into the same line go by when the key each gave it was given up in turn
+const mergeHistory = (db: DatabaseSync): { merges: MergeMade[], above: (number: number) => number[], firstHolder: Map<string, number> } => {
+  const rows = db.prepare('SELECT number, source_kind, ext_key, first_batch, dismissed_at, merged_into FROM register ORDER BY number').all().map((row) => {
+    const number = Number(row.number)
+    const own = String(row.ext_key)
+    const into = row.merged_into === null ? null : Number(row.merged_into)
+    const prefix = `merged:${number}:`
+    return { number, kind: String(row.source_kind), key: into !== null && own.startsWith(prefix) ? own.slice(prefix.length) : own, firstBatch: row.first_batch, at: String(row.dismissed_at ?? ''), into }
+  })
+  const parent = new Map(rows.map((row) => [row.number, row.into]))
+  const above = (number: number): number[] => {
+    const found: number[] = []
+    for (let next = parent.get(number) ?? null; next !== null && !found.includes(next); next = parent.get(next) ?? null) found.push(next)
+    return found
+  }
+  const former = db.prepare('SELECT source_kind, ext_key, number FROM register_keys ORDER BY created_at, rowid').all().map((row) => ({ kind: String(row.source_kind), id: keyId(row.source_kind, row.ext_key), top: Number(row.number) }))
+  const givenUp = new Map(former.map((row, index) => [row.id, index]))
+  const turn = (merge: MergeMade): number => givenUp.get(keyId(merge.kind, merge.key)) ?? former.length
+  const merges = rows.flatMap(({ number, kind, key, at, into }): MergeMade[] => into === null ? [] : [{ copy: number, into, at, kind, key }])
+    .sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : above(b.copy).length - above(a.copy).length || turn(a) - turn(b) || b.copy - a.copy)
+
+  // a line nothing was merged into only ever held the one key
+  const firstMerge = new Map<number, MergeMade>()
+  for (const merge of merges) if (!firstMerge.has(merge.into)) firstMerge.set(merge.into, merge)
+  const firstHolder = new Map(rows.filter((row) => !firstMerge.has(row.number)).map((row) => [keyId(row.kind, row.key), row.number]))
+  // a former key no merge handed on is the first key of a line merged into, given up in that line's first merge. The lines and keys under one top line pair off in the order those merges were made
+  const handed = new Set(merges.map((merge) => keyId(merge.kind, merge.key)))
+  const holders = new Map<string, number[]>()
+  for (const { kind, into } of firstMerge.values()) {
+    const top = keyId(kind, above(into).at(-1) ?? into)
+    holders.set(top, [...holders.get(top) ?? [], into])
+  }
+  const keys = new Map<string, string[]>()
+  for (const { kind, id, top } of former) if (!handed.has(id)) keys.set(keyId(kind, top), [...keys.get(keyId(kind, top)) ?? [], id])
+  // where a readable batch first named each key, for first merges of one time: a batch numbers the lines it adds in the order of its items
+  const named = new Map<string, { batch: number, number: number | null }>()
+  if (merges.length > 0) {
+    for (const batch of storedBatches(db)) {
+      for (const item of batch.items) {
+        const id = keyId(batch.kind, String(item.key))
+        if (!named.has(id)) named.set(id, { batch: batch.id, number: numberNamed(batch, item) })
+      }
+    }
+  }
+  const namedOrder = new Map([...named.keys()].map((id, index) => [id, index]))
+  const firstBatch = new Map(rows.map((row) => [row.number, row.firstBatch === null ? null : Number(row.firstBatch)]))
+  for (const [top, waiting] of holders) {
+    const left = keys.get(top) ?? []
+    while (waiting.length > 0) {
+      const { at } = firstMerge.get(waiting[0]!)!
+      const lines = waiting.splice(0, waiting.filter((number) => firstMerge.get(number)!.at === at).length)
+      const ids = left.splice(0, lines.length)
+      const pair = (id: string, number: number): void => {
+        firstHolder.set(id, number)
+        ids.splice(ids.indexOf(id), 1)
+        lines.splice(lines.indexOf(number), 1)
+      }
+      if (lines.length > 1) {
+        for (const id of [...ids]) {
+          const number = named.get(id)?.number ?? null
+          if (number !== null && lines.includes(number)) pair(id, number)
+        }
+        for (const id of ids.filter((one) => named.has(one)).sort((a, b) => namedOrder.get(a)! - namedOrder.get(b)!)) {
+          const number = lines.filter((line) => firstBatch.get(line) === named.get(id)!.batch).sort((a, b) => a - b)[0]
+          if (number !== undefined) pair(id, number)
+        }
+      }
+      for (const id of [...ids]) if (lines[0] !== undefined) pair(id, lines[0])
+    }
+  }
+  return { merges, above, firstHolder }
+}
+
+// the register's two pairs of verdict and evidence, what its source states and what research found, filled in from the stored batches: each is replayed in order onto the lines it named, a research batch onto the research pair, which it replaces whole, and any other onto the stated pair, field by field. A merge is replayed at the time it was made, since the older line took what the copy then held. A batch stored before version 2 kept no answer, so its items with no number go to the line that first held their key, every merge having come later. A line no readable batch named has only what the register holds, which goes to the pair its last batch writes
 const splitEvidence = (db: DatabaseSync): void => {
   for (const column of ['stated_verdict', 'stated_evidence', 'research_verdict', 'research_evidence']) db.exec(`ALTER TABLE register ADD COLUMN ${column} TEXT`)
   const empty = (): Finding => ({ verdict: null, evidence: null })
   const textOf = (value: unknown): string | null => typeof value === 'string' ? value : null
-  const rows = db.prepare('SELECT number, source_kind, ext_key, verdict, evidence, last_batch, dismissed_at, merged_into FROM register ORDER BY number').all()
+  const rows = db.prepare('SELECT number, verdict, evidence, last_batch FROM register ORDER BY number').all()
   const lines = new Map(rows.map((row) => [Number(row.number), { stated: empty(), research: empty(), named: false }]))
-  const merges = rows.filter((row) => row.merged_into !== null).map((row) => ({ copy: Number(row.number), kind: String(row.source_kind), key: String(row.ext_key), into: Number(row.merged_into), at: String(row.dismissed_at ?? '') })).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : b.copy - a.copy)
-  // the line that first held each key, which is the one a batch from before version 2 named, since every merge came later. A merge made its copy's key merged:<its number>:<key>, so the earliest merge of a key names its first holder; the key the older line gave up went into register_keys as the merge was made, and later merges moved only the number there, so that key's first holder is the older line of the merge that wrote it, not the line it now names
-  const firstHolder = new Map<string, number>()
-  const hold = (kind: unknown, key: unknown, number: number): void => {
-    firstHolder.set(JSON.stringify([kind, key]), number)
-  }
-  for (const row of rows) hold(row.source_kind, row.ext_key, Number(row.number))
-  const unmatched = [...merges]
-  for (const former of db.prepare('SELECT source_kind, ext_key, number, created_at FROM register_keys ORDER BY created_at, rowid').all()) {
-    const index = unmatched.findIndex((merge) => merge.kind === former.source_kind && merge.at >= String(former.created_at))
-    hold(former.source_kind, former.ext_key, index === -1 ? Number(former.number) : unmatched.splice(index, 1)[0]!.into)
-  }
-  for (const { copy, kind, key } of [...merges].reverse()) hold(kind, key.replace(`merged:${copy}:`, ''), copy)
-  const mergeUntil = (at: string | null): void => {
-    while (merges.length > 0 && (at === null || merges[0]!.at < at)) {
-      const { copy, into } = merges.shift()!
+  const { merges, above, firstHolder } = mergeHistory(db)
+  const replayMerges = (count: number): void => {
+    for (const { copy, into } of merges.splice(0, count)) {
       const from = lines.get(copy)
       const to = lines.get(into)
       if (from === undefined || to === undefined) continue
@@ -59,32 +147,24 @@ const splitEvidence = (db: DatabaseSync): void => {
       to.named ||= from.named
     }
   }
-  const kinds = new Map<number, string>()
-  for (const batch of db.prepare('SELECT id, source_kind, received_at, payload, result FROM intake_batches ORDER BY id').iterate()) {
-    kinds.set(Number(batch.id), String(batch.source_kind))
-    if (batch.received_at !== null) mergeUntil(String(batch.received_at))
-    let items: unknown
-    let numbers: Record<string, unknown>
-    try {
-      items = (JSON.parse(String(batch.payload)) as { items?: unknown } | null)?.items
-      numbers = (JSON.parse(String(batch.result ?? '{}')) as { numbers?: Record<string, unknown> } | null)?.numbers ?? {}
-    } catch {
-      continue
+  for (const batch of storedBatches(db)) {
+    // the merges made before the batch. One of the batch's own time came first when the batch's answer gives the copy's key to a line above the copy
+    const { receivedAt } = batch
+    if (receivedAt !== null) {
+      replayMerges(merges.findLastIndex(({ copy, at, kind, key }) => at < receivedAt || (at === receivedAt && kind === batch.kind && Object.hasOwn(batch.numbers, key) && above(copy).includes(Number(batch.numbers[key])))) + 1)
     }
-    if (!Array.isArray(items)) continue
-    for (const item of items as (Record<string, unknown> | null)[]) {
-      if (typeof item !== 'object' || item === null) continue
-      const key = String(item.key)
-      const line = lines.get(Number(Object.hasOwn(numbers, key) ? numbers[key] : item.number ?? firstHolder.get(JSON.stringify([batch.source_kind, key]))))
+    for (const item of batch.items) {
+      const line = lines.get(numberNamed(batch, item) ?? firstHolder.get(keyId(batch.kind, String(item.key))) ?? NaN)
       if (line === undefined) continue
       line.named = true
-      if (batch.source_kind !== 'research') {
+      if (batch.kind !== 'research') {
         if ('verdict' in item) line.stated.verdict = textOf(item.verdict)
         if ('evidence' in item) line.stated.evidence = textOf(item.evidence)
       } else if ('verdict' in item || 'evidence' in item) line.research = { verdict: textOf(item.verdict), evidence: textOf(item.evidence) }
     }
   }
-  mergeUntil(null)
+  replayMerges(merges.length)
+  const kinds = new Map(db.prepare('SELECT id, source_kind FROM intake_batches').all().map((row) => [Number(row.id), String(row.source_kind)]))
   const fill = db.prepare('UPDATE register SET stated_verdict = ?, stated_evidence = ?, research_verdict = ?, research_evidence = ? WHERE number = ?')
   for (const row of rows) {
     const line = lines.get(Number(row.number))!
@@ -208,8 +288,27 @@ export const migrationList: readonly Migration[] = [
       'CREATE INDEX queue_log_time ON queue_log (repo, last_at)',
     ].join('; '),
   },
-  // version 17 (section 16 of DESIGN.md, Two writers of a verdict): what a line's source states and what research found, apart, so neither writer replaces the other's. The verdict and evidence columns of version 1, which both wrote, are kept as they were and no longer read or written
-  { from: 16, to: 17, run: (db) => splitEvidence(db) },
+  // version 17 (the CSV import, section 16 of DESIGN.md): each import of a Jira export, the import that last held each ticket, and the name the export gives the viewer, one row
+  {
+    from: 16,
+    to: 17,
+    sql: [
+      'CREATE TABLE csv_imports (id INTEGER PRIMARY KEY AUTOINCREMENT, imported_at TEXT NOT NULL, actor TEXT, tickets INTEGER NOT NULL)',
+      'CREATE TABLE csv_tickets (key TEXT PRIMARY KEY, import_id INTEGER NOT NULL)',
+      'CREATE TABLE csv_viewer (id INTEGER PRIMARY KEY, name TEXT NOT NULL)',
+    ].join('; '),
+  },
+  // version 18 (section 16 of DESIGN.md, The CSV import): the assignee the import that last held a ticket named, kept apart from the ticket's row, which a newer reading may hold. A function, since it fills the name in from each row an import still holds
+  {
+    from: 17,
+    to: 18,
+    run: (db) => {
+      db.exec('ALTER TABLE csv_tickets ADD COLUMN assignee TEXT')
+      db.exec("UPDATE csv_tickets SET assignee = (SELECT assignee FROM tickets WHERE tickets.key = csv_tickets.key AND tickets.source = 'jira-csv')")
+    },
+  },
+  // version 19 (section 16 of DESIGN.md, Two writers of a verdict): what a line's source states and what research found, apart, so neither writer replaces the other's. The verdict and evidence columns of version 1, which both wrote, are kept as they were and no longer read or written
+  { from: 18, to: 19, run: (db) => splitEvidence(db) },
 ]
 
 export const schemaVersion = 1 + migrationList.length

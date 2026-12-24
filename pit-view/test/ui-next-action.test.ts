@@ -9,6 +9,7 @@ import type { AgentCell, StartOption } from '../public/agent.ts'
 import { createDrawer } from '../public/drawer.ts'
 import { drawerModel, nextActions } from '../public/drawerview.ts'
 import type { DrawerInput, NextAction } from '../public/drawerview.ts'
+import { slideOutsOf } from '../public/slideout.ts'
 import { installFakeBrowser, press } from './fake-dom.ts'
 import type { FakeElement } from './fake-dom.ts'
 
@@ -376,7 +377,7 @@ test('Squash and merge in Next Action is a copy: the Actions section keeps its o
 
     press(root.querySelector('[data-focus-key="next:action:merge"]')!)
     await settle()
-    assert.equal(drawer.escape(), true, 'Escape cancels the confirmation before it closes the drawer')
+    assert.equal(slideOutsOf(document).escape(), true, 'Escape cancels the confirmation before it closes the drawer')
     assert.equal(drawer.isOpen(), true)
     assert.equal(active()?.dataset.focusKey, 'next:action:merge')
     assert.deepEqual(sent, [], 'asking sends nothing')

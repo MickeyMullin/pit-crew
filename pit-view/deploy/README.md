@@ -69,7 +69,7 @@ pnpm service:restart
 pnpm service:status
 ```
 
-`pnpm service:restart` kicks the running agent (`launchctl kickstart -k`) and waits for it to answer again. The header's version label, beside the repository's name, then shows the top entry of the pulled `release-log.json`, and links to that entry on the release notes page, which lists every entry; a deploy writes nothing to that file and reads no board. Run `pnpm service:install` instead when `deploy/com.mickey.pit-view.plist` changed, or after upgrading or moving Node, since the plist pins the Node binary that ran the install.
+`pnpm service:restart` kicks the running agent (`launchctl kickstart -k`) and waits for it to answer again. The left panel's version label, under the page links, then shows the top entry of the pulled `release-log.json`, and links to that entry on the release notes page, which lists every entry; a deploy writes nothing to that file and reads no board. Run `pnpm service:install` instead when `deploy/com.mickey.pit-view.plist` changed, or after upgrading or moving Node, since the plist pins the Node binary that ran the install.
 
 ## Release notes
 

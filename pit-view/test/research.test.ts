@@ -152,7 +152,7 @@ test('when a line was last researched is read from the research batches the regi
   const { dir, cleanup } = await tempDir()
   try {
     const store = openWorkStore({ stateDir: join(dir, 'state') })
-    const intake = openIntake({ db: store.db, clock: fakeTime().clock })
+    const intake = openIntake({ db: store.db, clock: fakeTime().clock, timeZone: 'America/New_York' })
     intake.importBatch({ schema: 'pit-view/intake@1', source: { kind: 'meeting', id: 'invented-1', title: 'Invented' }, items: [1, 2, 3].map((n) => ({ key: `invented/${n}`, text: `Invented line ${n}` })) }, 'tester')
     const research = (id: string, numbers: number[]) => intake.importBatch({ schema: 'pit-view/intake@1', source: { kind: 'research', id, title: id }, items: numbers.map((number) => ({ key: `research/${number}`, number, verdict: 'Done', evidence: 'invented' })) }, 'research-items')
     const first = research('research-a', [1, 2]).batch

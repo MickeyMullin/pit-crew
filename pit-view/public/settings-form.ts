@@ -30,6 +30,8 @@ export type PersonForm = {
   avatarMode: AvatarMode
   // the image path under ~, used when avatarMode is image
   avatarPath: string
+  // the Jira display names they appear under, one a line; empty for someone with none
+  jiraNames: string
 }
 
 export type TicketForm = TicketSystem & { id: string }
@@ -361,7 +363,18 @@ const personForm = (person: Person, id: string): PersonForm => {
     color: person.color,
     avatarMode: mode,
     avatarPath: mode === 'image' ? person.avatar : '',
+    jiraNames: (person.jiraNames ?? []).join('\n'),
   }
+}
+
+// one name a line, since a display name may hold a comma; trimmed, and once each in any case
+export const parseJiraNames = (text: string): string[] => {
+  const names: string[] = []
+  for (const line of text.split(/\r\n?|\n/)) {
+    const name = line.trim()
+    if (name !== '' && !names.some((known) => known.toLowerCase() === name.toLowerCase())) names.push(name)
+  }
+  return names
 }
 
 export const parseBots = (text: string): string[] => {
@@ -438,18 +451,23 @@ export const defaultWakeSeconds = 30
 export const reviewerTimeoutText = (minutes: number | undefined): string => minutes === undefined ? `${defaultTimeoutMinutes} minutes (the default)` : `${minutes} minute${minutes === 1 ? '' : 's'}`
 export const conductorWakeText = (seconds: number | undefined): string => seconds === undefined ? `${defaultWakeSeconds} seconds (the default)` : `${seconds} seconds`
 
-// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, decision, autoReviewLogDays, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, dispatchUrl, sheet, research, and context) are carried over from the config it loaded
+// the config PUT /api/config receives: only known keys, trimmed; settings the page does not edit (allowedHosts, agent, decision, autoReviewLogDays, autoReviewUnusedWorktrees, resumeSessionLimitMb, reviewerTimeoutMinutes, conductorWakeSeconds, dispatchUrl, sheet, research, and context) are carried over from the config it loaded
 export const toConfig = (form: Form, base: Config): Config => {
   const config: Config = {
     repo: form.repo.trim(),
     viewer: form.viewer.trim(),
-    people: form.people.map((person) => ({
-      login: person.login.trim(),
-      alias: person.alias.trim(),
-      initials: person.initials.trim(),
-      color: person.color.trim(),
-      avatar: person.avatarMode === 'image' ? person.avatarPath.trim() : person.avatarMode,
-    })),
+    people: form.people.map((person) => {
+      const jiraNames = parseJiraNames(person.jiraNames)
+      return {
+        login: person.login.trim(),
+        alias: person.alias.trim(),
+        initials: person.initials.trim(),
+        color: person.color.trim(),
+        avatar: person.avatarMode === 'image' ? person.avatarPath.trim() : person.avatarMode,
+        // left out when empty, as the server reads it
+        ...(jiraNames.length === 0 ? {} : { jiraNames }),
+      }
+    }),
     tickets: form.tickets.map(({ id: _id, ...system }) => ({
       ...system,
       name: system.name.trim(),
@@ -492,6 +510,7 @@ export const toConfig = (form: Form, base: Config): Config => {
   // so are a review in tandem's reviewer timeout and conductor wake
   if (base.reviewerTimeoutMinutes !== undefined) config.reviewerTimeoutMinutes = base.reviewerTimeoutMinutes
   if (base.conductorWakeSeconds !== undefined) config.conductorWakeSeconds = base.conductorWakeSeconds
+  if (base.autoReviewUnusedWorktrees !== undefined) config.autoReviewUnusedWorktrees = base.autoReviewUnusedWorktrees
   if (base.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = base.resumeSessionLimitMb
   // both empty leaves work items off and the key out
   const dispatchUrl = form.workDispatchUrl.trim().replace(/\/+$/, '')
@@ -566,6 +585,17 @@ const regexError = (pattern: string): string | null => {
   }
 }
 
+// the same rules as toJiraNames and toPeople in src/config.ts, which a test keeps in step: plain text of at most 200 characters, and no name an earlier person has
+const jiraNamesError = (text: string, earlier: readonly PersonForm[]): string | null => {
+  for (const [index, name] of parseJiraNames(text).entries()) {
+    if (/[\u0000-\u001f\u007f]/.test(name)) return `Name ${index + 1} must be plain text.`
+    if ([...name].length > 200) return `Name ${index + 1} is longer than 200 characters.`
+    const holder = earlier.findIndex((other) => parseJiraNames(other.jiraNames).some((known) => known.toLowerCase() === name.toLowerCase()))
+    if (holder >= 0) return `${name} is already person ${holder + 1}\u2019s name.`
+  }
+  return null
+}
+
 const personErrors = (person: PersonForm, index: number, people: readonly PersonForm[]): FieldError[] => {
   const at = (name: string, message: string): FieldError => ({ field: `people.${index}.${name}`, message })
   const errors: FieldError[] = []
@@ -584,6 +614,8 @@ const personErrors = (person: PersonForm, index: number, people: readonly Person
     if (!path.startsWith('~/')) errors.push(at('avatarPath', 'Give a path under your home folder, starting with ~/.'))
     else if (!imagePattern.test(path)) errors.push(at('avatarPath', 'Use a PNG, JPEG, GIF, WebP or AVIF image.'))
   }
+  const names = jiraNamesError(person.jiraNames, people.slice(0, index))
+  if (names !== null) errors.push(at('jiraNames', names))
   return errors
 }
 
@@ -901,6 +933,7 @@ export const newPerson = (id: string, login = ''): PersonForm => ({
   color: colorFor(login === '' ? id : login),
   avatarMode: 'github',
   avatarPath: '',
+  jiraNames: '',
 })
 
 export type Suggestion = { login: string, avatarUrl: string, count: number }

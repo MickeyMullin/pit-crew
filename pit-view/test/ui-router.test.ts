@@ -162,6 +162,39 @@ test('a question has a reply box: the answer being typed outlives every patch an
   })
 })
 
+test('an answer being typed stays in sight when a live update takes its question away, with why, and nothing can send it', async () => {
+  for (const [items, why] of [[[], /The question is no longer waiting/], [[question({ canReply: false, state: 'routed', runId: 13 })], /The question is no longer waiting/]] as const) {
+    await withDrawer(routerOf([question()]), { status: 200, body: {} }, async ({ show, card, sent, close, open }) => {
+      typeInto(card(4).querySelector('textarea')!, 'No, the new one.')
+      card(4).querySelector('textarea')!.focus()
+      show(routerOf([...items]))
+      assert.equal(card(4).querySelector('textarea')!.value, 'No, the new one.')
+      assert.match(card(4).textContent, why)
+      assert.equal(card(4).querySelectorAll('button').some((button) => button.textContent === 'Send answer'), false)
+      close()
+      await open()
+      assert.equal(card(4).querySelector('textarea')!.value, 'No, the new one.')
+      press(buttonOf(card(4), 'Cancel'))
+      assert.ok((card(4)?.querySelector('textarea') ?? null) === null)
+      assert.deepEqual(sent, [])
+    })
+  }
+})
+
+test('an answer that was sent is not kept when its question goes, and one changed while it was on its way is', async () => {
+  for (const after of [null, 'No, wait.']) {
+    await withDrawer(routerOf([question()]), { status: 200, body: {} }, async ({ show, card }) => {
+      typeInto(card(4).querySelector('textarea')!, 'No, the new one.')
+      press(buttonOf(card(4), 'Send answer'))
+      if (after !== null) typeInto(card(4).querySelector('textarea')!, after)
+      show(routerOf([]))
+      assert.ok(card(4) === undefined, 'nothing is said to be unsent while the answer is on its way')
+      await settle()
+      assert.equal(card(4)?.querySelector('textarea')?.value ?? null, after)
+    })
+  }
+})
+
 test('a question the run and the router both hold is said once in Next Action, on the card that answers it', async () => {
   const waiting = { state: 'done', status: 'needsInput', runId: 12, question: 'Keep the old retry limit?', resume: 'claude --resume invented', extraInstructions: null, sessionStart: null, jumped: null } as unknown as Partial<AgentCell>
   await withDrawer(routerOf([question()]), { status: 200, body: {} }, async ({ root, show }) => {
@@ -283,7 +316,7 @@ test('the log filters by PR, decision, and day, and its panel opens a run and re
     await settle()
     assert.equal(reads, 2)
     press(root.querySelector('[data-auto-log-run]')!)
-    assert.deepEqual([opened, panel.isOpen()], [[12], false])
+    assert.deepEqual([opened, panel.isOpen()], [[12], true], 'the drawer opens over the log')
   } finally {
     fake.restore()
   }
@@ -297,5 +330,5 @@ test('the page holds the button beside Auto-review and the log beside the drawer
   assert.ok(html.indexOf('id="auto-review"') < html.indexOf('id="router"') && html.indexOf('id="router"') < html.indexOf('id="notifications"'))
   for (const id of ['router', 'router-button', 'router-count', 'router-popover', 'router-log']) assert.equal(html.split(`id="${id}"`).length, 2, id)
   const app = read('app.ts')
-  for (const line of ['routerMenu.update()', 'routerLog.update()', 'router: () => feed.view?.router ?? null,', "opener: 'router-button'"]) assert.ok(app.includes(line), line)
+  for (const line of ['routerMenu.update()', 'routerLog.update()', 'router: () => feed.view?.router ?? null,', 'openRun: openLoggedRun({ drawer, sweepDrawer, seedRuns, backToLog: (entryId) => routerLog.restore(entryId) }),']) assert.ok(app.includes(line), line)
 })

@@ -17,7 +17,6 @@ import type { ConsolidationRecord } from '../src/tandem.ts'
 import { doneTone } from '../public/agent.ts'
 import type { RunView } from '../public/agent.ts'
 import { autoRunRows, clearMarkAskModel, drawerModel } from '../public/drawerview.ts'
-import { defaultAutoReview } from '../src/autoreview.ts'
 import type { Config } from '../src/config.ts'
 import type { OpenRow } from '../src/derive.ts'
 import type { RawOpenResponse } from '../src/github.ts'
@@ -25,7 +24,7 @@ import type { Patch, View } from '../src/poller.ts'
 import { startServer } from '../src/server.ts'
 import type { PitServer } from '../src/server.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { failed, fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, ok, singlePr, tempDir, updateResult } from './helpers.ts'
+import { autoReviewOn, failed, fakeLaunch, fakeRunner, fakeTime, field, fixtureRunner, ok, singlePr, tempDir, updateResult } from './helpers.ts'
 import type { Call, FakeLaunch, FakeRunner, FakeTime } from './helpers.ts'
 
 // every GitHub write below goes to a fake gh; nothing here can reach a real PR
@@ -1469,7 +1468,7 @@ const updateBody = async (number: number): Promise<{ action: 'update', viewer: s
   return { action: 'update', viewer: scenario.viewer, headSha: sha, base }
 }
 
-const withClone: Partial<Config> = { cloneDir: '~/dev/orbit' }
+const withClone: Partial<Config> = { cloneDir: '~/dev/orbit', autoReview: autoReviewOn() }
 
 const userCalls = (runner: FakeRunner): number => runner.calls.filter((call) => call.args[0] === 'api' && call.args[1] === 'user').length
 
@@ -3082,7 +3081,7 @@ test('no stored report is offered, and none posts, for a posted run, a run that 
 // a run allowed to post that posted nothing because CI had not finished or the head moved: its stored report reaches the same server path, with the same checks
 
 // posting on for others' PRs, so a scheduled run of #106 starts with no --no-post
-const postingHarness = async (behavior: Behavior = {}): Promise<Harness> => setup({ config: { ...withClone, autoReview: { ...defaultAutoReview(), post: { others: true, dependabot: false } } }, runner: ghWorld(behavior) })
+const postingHarness = async (behavior: Behavior = {}): Promise<Harness> => setup({ config: { ...withClone, autoReview: autoReviewOn({ post: { others: true, dependabot: false } }) }, runner: ghWorld(behavior) })
 
 test('a run allowed to post whose CI had not finished offers its stored report, and the click posts it once through the same path', async () => {
   const behavior: Behavior = { bodies: [] }
@@ -4045,7 +4044,7 @@ const refusedResult = { verdict: 'changesRequested', findings: [{ priority: 'P1'
 
 test('an auto-review whose own post GitHub refused offers its stored report, and the click posts it once: a second click and a restart post nothing', async () => {
   const runner = ghWorld({ bodies: [] })
-  let h = await setup({ config: { ...withClone, autoReview: { ...defaultAutoReview(), post: { others: true, dependabot: false } } }, runner })
+  let h = await setup({ config: { ...withClone, autoReview: autoReviewOn({ post: { others: true, dependabot: false } }) }, runner })
   try {
     const { id, sha } = await storedRun(h, { posting: true, result: refusedResult })
     assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null)
@@ -4085,7 +4084,7 @@ test('two clicks on a refused post\'s report at once post it once', async () => 
   const gate = new Promise<void>((resolve) => {
     open = resolve
   })
-  const h = await setup({ config: { ...withClone, autoReview: { ...defaultAutoReview(), post: { others: true, dependabot: false } } }, runner: ghWorld({ gate }) })
+  const h = await setup({ config: { ...withClone, autoReview: autoReviewOn({ post: { others: true, dependabot: false } }) }, runner: ghWorld({ gate }) })
   try {
     const { id, sha } = await storedRun(h, { posting: true, result: refusedResult })
     const first = postIt(h, id, storedBody(106, sha, sha, 'requestChanges'))
@@ -4103,7 +4102,7 @@ test('two clicks on a refused post\'s report at once post it once', async () => 
 })
 
 test('a refused post\'s report whose mark is on offers nothing, refuses the click with no gh call, and reads as a post that may have landed', async () => {
-  const h = await setup({ config: { ...withClone, autoReview: { ...defaultAutoReview(), post: { others: true, dependabot: false } } }, runner: ghWorld({ bodies: [] }) })
+  const h = await setup({ config: { ...withClone, autoReview: autoReviewOn({ post: { others: true, dependabot: false } }) }, runner: ghWorld({ bodies: [] }) })
   try {
     const { id, sha } = await storedRun(h, { posting: true, result: refusedResult })
     h.server.cache.updateRun(id, { postAttemptedAt: '2026-10-26T14:04:00Z' })
@@ -4137,7 +4136,7 @@ test('an auto-review whose own post failed with an unknown outcome (timeout, net
     'the post did not go through',
     null,
   ]) {
-    const h = await setup({ config: { ...withClone, autoReview: { ...defaultAutoReview(), post: { others: true, dependabot: false } } }, runner: ghWorld({ bodies: [] }) })
+    const h = await setup({ config: { ...withClone, autoReview: autoReviewOn({ post: { others: true, dependabot: false } }) }, runner: ghWorld({ bodies: [] }) })
     try {
       const { id, sha } = await storedRun(h, { posting: true, result: { ...refusedResult, error } })
       assert.equal(h.server.cache.getRun(id)?.postAttemptedAt, null, String(error))

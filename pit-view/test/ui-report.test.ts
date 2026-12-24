@@ -128,6 +128,8 @@ test('the header line and the errors read in plain words', () => {
   assert.equal(reportSub(null, () => 'x'), '')
   assert.equal(reportError('PR-101.md', 0, null), 'Could not open PR-101.md: Pit View did not answer.')
   assert.equal(reportError('PR-101.md', 404, 'no report named PR-101.md'), 'PR-101.md is no longer in the reports folder.')
+  assert.equal(reportError('PR-101.md', 404, 'no stored report 42', 'stored'), 'PR-101.md is no longer stored in Pit View.')
+  assert.equal(reportError('Handoff for #101', 404, 'no such handoff', 'handoff'), 'Handoff for #101 is not stored in Pit View.')
   assert.equal(reportError('PR-101.md', 413, null), 'PR-101.md is too large to show here.')
   assert.equal(reportError('PR-101.md', 400, 'a report is named like PR-101.md'), 'Could not open PR-101.md: a report is named like PR-101.md')
   assert.equal(reportError('PR-101.md', 500, null), 'Could not open PR-101.md: Pit View answered 500.')

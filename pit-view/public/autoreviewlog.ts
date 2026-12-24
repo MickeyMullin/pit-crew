@@ -1,11 +1,12 @@
 // public/autoreviewlog.ts
-// the auto-review log panel (autoreviewlogview.ts says what each line reads): opened with Log in the header's Auto-review menu, a non-modal panel on the right where the drawer sits, its lines fetched when it opens and again when the scheduler's state changes, three labeled filters, and a run link that opens that run's drawer, whose back button shows the log again at that line (restore). Escape and Close shut it and put focus back on the header's Auto-review button. The router log (routerlog.ts) and the queue log (queuelog.ts) are the same panel over other sources
+// the auto-review log panel (autoreviewlogview.ts says what each line reads): opened with Log in the header's Auto-review menu, a slide-out (slideout.ts) on the right where the drawer sits, its lines fetched when it opens and again when the scheduler's state changes, three labeled filters, and a run link that opens that run's drawer over it, whose back button shows the log again at that line (restore). Escape, a press outside, and Close shut it and put focus back on the header's Auto-review button. The router log (routerlog.ts) and the queue log (queuelog.ts) are the same panel over other sources
 import type { LogEntry } from '../src/autoreviewlog.ts'
 import type { View } from '../src/poller.ts'
 import { entryAnchor, logModel, noFilters } from './autoreviewlogview.ts'
 import type { LogChoice, LogFilters, LogModel, LogReading, LogRunLink } from './autoreviewlogview.ts'
 import { h, setText, svg } from './dom.ts'
 import { getJson } from './runapi.ts'
+import { slideOutsOf } from './slideout.ts'
 
 export type AutoReviewLogPanel = {
   open: () => void
@@ -38,7 +39,7 @@ export type LogPanelDeps = {
   nowMs: () => number
   view: () => View | null
   isOpen: (number: number) => boolean
-  // a run link was pressed: the panel has closed, and the run's drawer opens
+  // a run link was pressed: the run's drawer opens over the log
   openRun: (link: LogRunLink) => void
   // where focus goes back to when the panel closes
   returnTo: () => HTMLElement | null
@@ -82,6 +83,16 @@ export const createLogPanel = <Entry>(source: LogSource<Entry>, { root, nowMs, v
     body,
     foot)
 
+  const slideOut = slideOutsOf(document).create({
+    root,
+    heading,
+    closed: () => {
+      request += 1
+      landOn = null
+      body.replaceChildren()
+    },
+  })
+
   const stateKey = (): string => JSON.stringify(source.state(view()) ?? null)
 
   const fillSelect = (select: HTMLSelectElement, choices: readonly LogChoice[], value: string): void => {
@@ -99,11 +110,8 @@ export const createLogPanel = <Entry>(source: LogSource<Entry>, { root, nowMs, v
     const run = line.run
     let runPart: HTMLElement | null = null
     if (run !== null && run.opens) {
-      const button = h('button', { type: 'button', class: 'link-button mono', 'aria-label': run.name, title: run.name, 'data-auto-log-run': `${run.kind}-${run.id}`, 'data-auto-log-key': run.key }, run.text)
-      button.addEventListener('click', () => {
-        close()
-        openRun(run)
-      })
+      const button = h('button', { type: 'button', class: 'link-button mono', 'aria-label': run.name, title: run.name, 'data-auto-log-run': `${run.kind}-${run.id}`, 'data-auto-log-key': run.key, 'data-focus-key': run.key }, run.text)
+      button.addEventListener('click', () => openRun(run))
       runPart = button
     } else if (run !== null) runPart = h('span', { class: 'mono auto-log-muted', title: run.name }, run.text)
     return h('li', { id: line.anchor, class: 'auto-log-line' },
@@ -178,34 +186,22 @@ export const createLogPanel = <Entry>(source: LogSource<Entry>, { root, nowMs, v
     paint()
   }
 
-  const close = (returnFocus = false): void => {
-    if (root.hidden) return
-    request += 1
-    root.hidden = true
-    landOn = null
-    body.replaceChildren()
-    if (returnFocus) returnTo()?.focus({ preventScroll: true })
-  }
+  const close = (returnFocus = false): void => slideOut.close(returnFocus)
 
   const open = (): void => {
-    const wasOpen = !root.hidden
-    root.hidden = false
-    if (!wasOpen) {
+    if (!slideOut.isOpen()) {
       load = { state: 'loading' }
       filters = { ...noFilters }
     }
-    paint()
-    heading.focus({ preventScroll: true })
+    slideOut.open(returnTo, paint)
     void read()
   }
 
   // the log again for a back button: open as ever, without the clean start of a first opening, so the filters stay as they were
   const restore = (entryId: number): void => {
     landOn = entryId
-    root.hidden = false
     load = { state: 'loading' }
-    paint()
-    heading.focus({ preventScroll: true })
+    slideOut.open(returnTo, paint)
     void read()
   }
 
@@ -222,19 +218,12 @@ export const createLogPanel = <Entry>(source: LogSource<Entry>, { root, nowMs, v
   })
   closeButton.addEventListener('click', () => close(true))
   foot.querySelector('button')?.addEventListener('click', () => close(true))
-  // Escape on anything in the panel closes it, and only it
-  root.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return
-    event.preventDefault()
-    event.stopPropagation()
-    close(true)
-  })
 
   return {
     open,
     restore,
     close,
-    isOpen: () => !root.hidden,
+    isOpen: slideOut.isOpen,
     update: () => {
       if (root.hidden) return
       if (stateKey() !== readFor) void read()

@@ -4,16 +4,15 @@ import type { View } from '../src/poller.ts'
 import type { WorkItemDetail, WorkList, WorkTask } from '../src/work.ts'
 import { byId, h } from './dom.ts'
 import { createDrawer } from './drawer.ts'
-import { closeOnOutsidePress, escapeApplies } from './drawerview.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
-import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
-import { drawNav } from './nav.ts'
+import { drawWorkCount } from './nav.ts'
 import { createReportPanel } from './reportpanel.ts'
 import { createChecklistChanges } from './serial.ts'
 import { getJson, readToken } from './runapi.ts'
 import { findClosedRow, findOpenRow } from './state.ts'
+import { mountSidebar } from './sidebar.ts'
+import { mountSlideOuts, slideOutsOf } from './slideout.ts'
 import { mountStickyHeader } from './sticky.ts'
-import { mountThemeToggle } from './theme.ts'
 import { emptyBuildPanel } from './buildview.ts'
 import type { BuildRunner } from './buildview.ts'
 import { answerBuild, attachPr, checkItem, detachLink, failText, readBuilds, readWorkItem, readWorkList, readWorkTask, startBuild, stopBuild } from './workapi.ts'
@@ -28,9 +27,10 @@ import { refreshReads, routeOf } from './workroute.ts'
 const listPollMs = 30_000
 const viewPollMs = 10_000
 
+mountSidebar(document, 'work')
+
 const token = readToken(document)
 const main = byId('main')
-const nav = byId('site-nav')
 const live = byId('agent-live')
 const route = routeOf(window.location.pathname)
 
@@ -84,9 +84,9 @@ const drawListItems = (): void => {
 }
 
 const draw = (): void => {
-  drawNav(nav, 'work', list, true)
+  drawWorkCount(document, list)
   if (route.kind === 'unknown') {
-    main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Work'), loadState('No such page: work item pages are /work/<id>.'), h('p', {}, h('a', { href: '/work' }, 'All work items')))
+    main.replaceChildren(loadState('No such page: work item pages are /work/<id>.'), h('p', {}, h('a', { href: '/work' }, 'All work items')))
     return
   }
   if (route.kind === 'list') {
@@ -176,7 +176,6 @@ const reload = async (periodic = false): Promise<void> => {
 const reportPanel = createReportPanel({
   root: byId('report-panel'),
   nowMs: () => Date.now(),
-  onClosed: (key) => drawer.focusKey(key, true),
   say,
 })
 const drawer = createDrawer({
@@ -267,8 +266,9 @@ main.addEventListener('click', (event) => {
   const open = target.closest<HTMLElement>('[data-open-pr]')
   if (open !== null) {
     const number = Number(open.dataset.openPr)
-    if (drawer.number() === number && drawer.isOpen()) return drawer.close()
-    drawer.open(number, { key: `work-pr:${number}`, number })
+    if (!slideOutsOf(document).makeWay('drawer')) return
+    if (drawer.number() === number) return drawer.close()
+    drawer.open(number, { key: open.dataset.focusKey ?? '', number })
     return
   }
   const starts = target.closest<HTMLElement>('[data-build-start]')
@@ -336,27 +336,9 @@ main.addEventListener('submit', (event) => {
   })
 })
 
-// Escape closes the drawer, and a press outside it closes it, as on the PR page
-document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || popover.isOpen()) return
-  const target = event.target instanceof Element ? event.target : null
-  const applies = escapeApplies({ tag: target?.tagName ?? '', editable: target instanceof HTMLElement && target.isContentEditable, inPanel: target?.closest('#drawer, #report-panel') != null })
-  if (applies && drawer.escape()) event.preventDefault()
-})
-document.addEventListener('pointerdown', (event) => {
-  if (!drawer.isOpen()) return
-  const target = event.target instanceof Element ? event.target : null
-  if (target?.closest('[data-open-pr]') != null) return
-  closeOnOutsidePress([drawer], target)
-}, { capture: true })
-
-void loadInstance().then((info) => {
-  if (info !== null) showInstance(info)
-})
+// Escape and a press outside, for every slide-out on the page; last, so what opens over them takes Escape first
+mountSlideOuts(document)
 mountStickyHeader(byId('site-header'))
-mountThemeToggle(byId<HTMLButtonElement>('theme'))
-showSignOut(document)
-showVersion(document)
 draw()
 void loadTimeFormat()
 void Promise.all([reload(), route.kind === 'item' ? loadTask(route.id) : Promise.resolve(), loadView()]).then(draw)

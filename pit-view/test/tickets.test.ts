@@ -4,7 +4,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { StoredTicket } from '../src/intake.ts'
 import type { JiraReadRecord } from '../src/jira.ts'
-import { isDone, isMine, mismatchesOf, snapshotAtOf, ticketLinkOf, ticketRows, viewerNames } from '../src/tickets.ts'
+import { defaultConfig } from '../src/config.ts'
+import { assigneesOf, chosenNameOf, isDone, isMine, mismatchesOf, snapshotAtOf, ticketLinkOf, ticketRows, viewerNames } from '../src/tickets.ts'
 import type { TicketWorkInput } from '../src/tickets.ts'
 import type { PrFact } from '../src/work.ts'
 
@@ -127,4 +128,30 @@ test('a ticket links to its own url, else to the Jira reader\'s site, else throu
 test('the snapshot\'s age is the newest batch that carried tickets even when no snapshot row is left', () => {
   assert.equal(snapshotAtOf([ticket('A-1', { source: 'jira-api', fetchedAt: '2026-12-17T09:00:00.000Z' })], '2026-12-15T09:00:00.000Z'), '2026-12-15T09:00:00.000Z')
   assert.equal(snapshotAtOf([ticket('A-1', { fetchedAt: '2026-12-16T09:00:00.000Z' })], '2026-12-15T09:00:00.000Z'), '2026-12-16T09:00:00.000Z')
+})
+
+test('an assignee mapped in Settings is that person, in any case; the viewer\'s own names make their tickets theirs, and an unmapped assignee is nobody listed', () => {
+  const person = (login: string, alias: string, jiraNames?: string[]) => ({ login, alias, initials: alias.slice(0, 2).toUpperCase(), color: '#0F766E', avatar: 'initials', ...jiraNames === undefined ? {} : { jiraNames } })
+  const config = { ...defaultConfig(), viewer: 'Vera-Quill', people: [person('vera-quill', 'Vera', ['Vera Example', 'Example, Vera']), person('pat-example', 'Patty', ['Pat Example']), person('lee-example', 'Lee')] }
+  const assignees = assigneesOf(config)
+  assert.deepEqual(assignees.viewer, ['Vera Example', 'Example, Vera'])
+  const tickets = [ticket('ORB-1', { assignee: ' vera example ' }), ticket('ORB-2', { assignee: 'PAT EXAMPLE' }), ticket('ORB-3', { assignee: 'Sam Example' }), ticket('ORB-4', { assignee: null }), ticket('ORB-5', { assignee: 'Example, Vera' }), ticket('ORB-6', { assignee: 'Lee' })]
+  const rows = ticketRows({ tickets, items: null, prs: [], viewer: viewerNames(null, null, assignees.viewer), jira: null, personOf: assignees.personOf })
+  assert.deepEqual(rows.map((row) => [row.key, row.mine, row.person?.login ?? null, row.person?.alias ?? null]), [['ORB-1', true, 'vera-quill', 'You'], ['ORB-2', false, 'pat-example', 'Patty'], ['ORB-3', false, null, null], ['ORB-4', false, null, null], ['ORB-5', true, 'vera-quill', 'You'], ['ORB-6', false, null, null]])
+  // the row keeps the name Jira gave
+  assert.equal(rows[1]!.assignee, 'PAT EXAMPLE')
+})
+
+test('the name chosen from an export counts only while the viewer has no names in Settings and it is not another person\'s', () => {
+  const people = [{ login: 'pat-example', alias: 'Patty', initials: 'PE', color: '#0F766E', avatar: 'initials', jiraNames: ['Pat Example'] }]
+  const unmapped = assigneesOf({ ...defaultConfig(), viewer: 'vera-quill', people })
+  assert.deepEqual([chosenNameOf('Vera Example', unmapped), chosenNameOf('pat example', unmapped), chosenNameOf(null, unmapped)], ['Vera Example', null, null])
+  const mapped = assigneesOf({ ...defaultConfig(), viewer: 'pat-example', people })
+  assert.equal(chosenNameOf('Vera Example', mapped), null)
+})
+
+test('a name Settings gives another person is never one of the viewer\'s own, whatever says it is', () => {
+  const people = [{ login: 'pat-example', alias: 'Patty', initials: 'PE', color: '#0F766E', avatar: 'initials', jiraNames: ['Pat Example'] }, { login: 'vera-quill', alias: 'Vera', initials: 'VQ', color: '#0F766E', avatar: 'initials', jiraNames: ['Vera Example'] }]
+  const assignees = assigneesOf({ ...defaultConfig(), viewer: 'vera-quill', people })
+  assert.deepEqual(assignees.ownNames(['viewer', 'pat example', 'vera example', 'sam example']), ['viewer', 'vera example', 'sam example'])
 })

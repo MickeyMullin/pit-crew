@@ -1,5 +1,5 @@
 // public/boardpage.ts
-// the Board (board.html, served at /board, and at / when the homePage setting is board; section 13 of DESIGN.md, The Board). GET /api/work is read at load, after every change made here, and every 30 seconds while the page is in view and nothing on it is being typed in. A card's Merge or Reply opens the PR page's own drawer, fed by GET /api/view, read at load and every 10 seconds while the drawer is open; Verify closes the Dispatch task with a note; the header's Work queue button is the PR page's, over GET /api/queue, read with the list; the unlinked PRs take Create work item and Attach as on the Work tab
+// the Board (board.html, served at /board, and at / when the homePage setting is board; section 13 of DESIGN.md, The Board). GET /api/work is read at load, after every change made here, and every 30 seconds while the page is in view and nothing on it is being typed in. A card, or its Plan lines button, opens the plan drawer (public/plandrawer.ts), read again with the list while open. A card's Merge or Reply opens the PR page's own drawer, fed by GET /api/view, read at load and every 10 seconds while the drawer is open; Verify closes the Dispatch task with a note; the header's Work queue button is the PR page's, over GET /api/queue, read with the list; the unlinked PRs take Create work item and Attach as on the Work tab
 import type { View } from '../src/poller.ts'
 import type { QueueView } from '../src/queue.ts'
 import type { WorkList } from '../src/work.ts'
@@ -7,17 +7,20 @@ import { boardPage } from './boardview.ts'
 import type { BoardState } from './boardview.ts'
 import { byId, h } from './dom.ts'
 import { createDrawer } from './drawer.ts'
-import { closeOnOutsidePress, escapeApplies } from './drawerview.ts'
+import { plainCardOf } from './drawerview.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
-import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
-import { drawNav } from './nav.ts'
+import { drawWorkCount } from './nav.ts'
+import { createPlanDrawer } from './plandrawer.ts'
 import { createQueueLogPanel } from './queuelog.ts'
 import { createQueueMenu } from './queuemenu.ts'
 import { createReportPanel } from './reportpanel.ts'
+import { selectsTextIn } from './rowclick.ts'
 import { getJson, readToken } from './runapi.ts'
+import { focusedKey, refocus } from './sessionline.ts'
 import { findClosedRow, findOpenRow } from './state.ts'
+import { mountSidebar } from './sidebar.ts'
+import { mountSlideOuts, slideOutsOf } from './slideout.ts'
 import { mountStickyHeader } from './sticky.ts'
-import { mountThemeToggle } from './theme.ts'
 import type { BuildRunner } from './buildview.ts'
 import { failText, readWorkList, startBuild, verifyItem } from './workapi.ts'
 import { createWorkPopover } from './workform.ts'
@@ -26,9 +29,10 @@ import type { FormMode } from './workform.ts'
 const listPollMs = 30_000
 const viewPollMs = 10_000
 
+mountSidebar(document, 'board')
+
 const token = readToken(document)
 const main = byId('main')
-const nav = byId('site-nav')
 const live = byId('agent-live')
 
 const say = (text: string): void => {
@@ -43,12 +47,22 @@ let view: View | null = null
 const popover = createWorkPopover(document)
 
 const draw = (): void => {
-  drawNav(nav, 'board', list, true)
+  drawWorkCount(document, list)
   if (list === null) {
-    main.replaceChildren(h('h1', { class: 'work-page-title' }, 'Board'), h('p', { class: 'load-state', role: 'status' }, listError === '' ? 'Loading the work items…' : `The work items could not be read: ${listError}`))
+    main.replaceChildren(h('p', { class: 'load-state', role: 'status' }, listError === '' ? 'Loading the work items…' : `The work items could not be read: ${listError}`))
     return
   }
+  // a redraw gives focus back to the control that had it, by its focus key, and the Verify note keeps its caret and its own scroll (its text is in state)
+  const focused = focusedKey(main, document.activeElement)
+  const before = main.querySelector<HTMLTextAreaElement>('[data-verify-note]')
+  const place = before === null ? null : { id: before.dataset.verifyNote, start: before.selectionStart, end: before.selectionEnd, top: before.scrollTop }
   main.replaceChildren(...boardPage(list, state, Date.now()))
+  const after = main.querySelector<HTMLTextAreaElement>('[data-verify-note]')
+  if (place !== null && after !== null && after.dataset.verifyNote === place.id) {
+    after.setSelectionRange(place.start, place.end)
+    after.scrollTop = place.top
+  }
+  refocus(main, focused)
 }
 
 // the work queue (section 20 of DESIGN.md), read with the list; one that could not be read stays as it was. Only the newest read is kept, so a slow one never puts an older switch back
@@ -66,6 +80,7 @@ const loadQueue = async (): Promise<void> => {
 
 const reload = async (): Promise<void> => {
   void loadQueue()
+  void planDrawer.refresh()
   const answer = await readWorkList()
   if (answer.ok) {
     list = answer.value
@@ -78,11 +93,18 @@ const reload = async (): Promise<void> => {
   draw()
 }
 
+const planDrawer = createPlanDrawer({ root: byId('plan-drawer') })
+// a card's plan drawer: another card switches it, and the card it shows closes it
+const togglePlan = (id: number): void => {
+  if (!slideOutsOf(document).makeWay('plan-drawer')) return
+  if (planDrawer.id() === id) return planDrawer.close()
+  planDrawer.open(id)
+}
+
 // the PR page's drawer, for a card's Merge or Reply
 const reportPanel = createReportPanel({
   root: byId('report-panel'),
   nowMs: () => Date.now(),
-  onClosed: (key) => drawer.focusKey(key, true),
   say,
 })
 const drawer = createDrawer({
@@ -99,7 +121,7 @@ const drawer = createDrawer({
   openSweep: () => {},
 })
 
-// the header's work queue button and the queue log, as on the PR page; the log and the drawer never show together
+// the header's work queue button and the queue log, as on the PR page
 const queueLog = createQueueLogPanel({
   root: byId('queue-log'),
   nowMs: () => Date.now(),
@@ -119,8 +141,7 @@ const queueMenu = createQueueMenu({
     void reload()
   },
   onLog: () => {
-    drawer.close()
-    queueLog.open()
+    if (slideOutsOf(document).makeWay('queue-log')) queueLog.open()
   },
   say,
 })
@@ -195,12 +216,14 @@ main.addEventListener('click', (event) => {
   const open = target.closest<HTMLElement>('[data-open-pr]')
   if (open !== null) {
     const number = Number(open.dataset.openPr)
-    if (drawer.number() === number && drawer.isOpen()) return drawer.close()
-    queueLog.close()
-    drawer.open(number, { key: `board-pr:${number}`, number })
+    if (!slideOutsOf(document).makeWay('drawer')) return
+    if (drawer.number() === number) return drawer.close()
+    drawer.open(number, { key: open.dataset.focusKey ?? '', number })
     void loadView()
     return
   }
+  const plans = target.closest<HTMLElement>('[data-open-plan]')
+  if (plans !== null) return togglePlan(Number(plans.dataset.openPlan))
   const starts = target.closest<HTMLElement>('[data-build-start]')
   if (starts !== null) return void sendStart(Number(starts.dataset.buildStart), starts.dataset.runner === 'codex' ? 'codex' : 'claude')
   const verify = target.closest<HTMLElement>('[data-board-verify]')
@@ -218,7 +241,12 @@ main.addEventListener('click', (event) => {
     state.verify = null
     draw()
     main.querySelector<HTMLElement>(`[data-board-verify="${id}"]`)?.focus()
+    return
   }
+  // the card itself, off its links, buttons, and Verify form; a drag that selected text in it opens nothing
+  if (event.defaultPrevented || (event.button ?? 0) !== 0) return
+  const card = plainCardOf<HTMLElement>(target)
+  if (card !== null && !selectsTextIn(card)) togglePlan(Number(card.dataset.work))
 })
 
 main.addEventListener('input', (event) => {
@@ -240,27 +268,9 @@ main.addEventListener('toggle', (event) => {
   if (target?.classList.contains('board-done') === true) state.doneOpen = target.open
 }, { capture: true })
 
-// Escape closes the drawer, and a press outside it closes it, as on the PR page
-document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || popover.isOpen()) return
-  const target = event.target instanceof Element ? event.target : null
-  const applies = escapeApplies({ tag: target?.tagName ?? '', editable: target instanceof HTMLElement && target.isContentEditable, inPanel: target?.closest('#drawer, #report-panel') != null })
-  if (applies && drawer.escape()) event.preventDefault()
-})
-document.addEventListener('pointerdown', (event) => {
-  if (!drawer.isOpen()) return
-  const target = event.target instanceof Element ? event.target : null
-  if (target?.closest('[data-open-pr]') != null) return
-  closeOnOutsidePress([drawer], target)
-}, { capture: true })
-
-void loadInstance().then((info) => {
-  if (info !== null) showInstance(info)
-})
+// Escape and a press outside, for every slide-out on the page; last, so what opens over them takes Escape first
+mountSlideOuts(document)
 mountStickyHeader(byId('site-header'))
-mountThemeToggle(byId<HTMLButtonElement>('theme'))
-showSignOut(document)
-showVersion(document)
 draw()
 void loadTimeFormat()
 void Promise.all([reload(), loadView()])

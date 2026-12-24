@@ -5,8 +5,8 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createDrawer } from '../public/drawer.ts'
-import { closeOnOutsidePress } from '../public/drawerview.ts'
 import { mountRowClicks } from '../public/rowclick.ts'
+import { slideOutsOf } from '../public/slideout.ts'
 import { createSweepDrawer } from '../public/sweepdrawer.ts'
 import { renderTable } from '../public/tables.ts'
 import { defaultConfig } from '../src/config.ts'
@@ -38,7 +38,7 @@ type Page = {
   drawerRoot: FakeElement
   drawer: ReturnType<typeof createDrawer>
   sweepDrawer: ReturnType<typeof createSweepDrawer>
-  // what the click did beside opening: the runs announced so far are noted, and the log closes
+  // what the click did beside opening: the runs announced so far are noted
   did: string[]
   sent: string[]
   // leaves the next POST without its answer
@@ -81,7 +81,7 @@ const withPage = async (check: (page: Page) => Promise<void>, { agentColumn = tr
     })
     const sweepDrawer = createSweepDrawer({ root: sweepRoot as unknown as HTMLElement, token: 'token-1', nowMs: () => nowMs, sweeps: () => null, say: () => undefined, reports })
     const did: string[] = []
-    mountRowClicks({ drawer, sweepDrawer, logPanel: { close: () => { did.push('log') } }, seedRuns: () => { did.push('seed') } })
+    mountRowClicks({ drawer, makeWay: () => slideOutsOf(document).makeWay('drawer'), seedRuns: () => { did.push('seed') } })
     const row = (number: number): FakeElement => {
       const found = doc.querySelector(`tr[data-pr="${number}"][data-table]`)
       assert.ok(found)
@@ -107,7 +107,7 @@ for (const [number, section] of [[101, 'Mine'], [106, 'Others\'']] as const) {
       assert.equal(drawer.number(), number)
       assert.equal(drawerRoot.hidden, false)
       assert.match(drawerRoot.textContent, new RegExp(`Agent for #${number}`))
-      assert.deepEqual(did, ['seed', 'log'])
+      assert.deepEqual(did, ['seed'])
       // an open row takes no keyboard focus of its own: its Agent button is the keyboard path
       assert.equal(row(number).getAttribute('tabindex'), null)
       // it starts nothing and asks nothing
@@ -179,31 +179,33 @@ test('a drag that selects text in the row does not open it; a selection elsewher
 
 for (const [number, section] of [[101, 'Mine'], [106, 'Others\'']] as const) {
   test(`a second click on the open drawer's ${section} row closes it with the close control's focus return, and a third opens it again`, async () => {
-    await withPage(async ({ row, drawer, drawerRoot, sweepDrawer, did, sent, document }) => {
+    await withPage(async ({ row, drawer, drawerRoot, did, sent, document }) => {
       const area = row(number).querySelector('td.col-activity') ?? row(number)
       press(area)
       await settle()
       did.length = 0
       // as in a browser, the press comes first, and it must leave the drawer for the click to close
-      assert.equal(closeOnOutsidePress([drawer, sweepDrawer], area as unknown as Element), false)
+      assert.equal(slideOutsOf(document as unknown as Document).press(area as unknown as Element), false)
       assert.equal(drawer.number(), number)
       press(area)
       assert.deepEqual([drawer.number(), drawer.isOpen(), drawerRoot.hidden], [null, false, true])
       assert.equal(document.activeElement?.getAttribute('data-focus-key'), `agent-open:${number}`)
-      // closing notes no runs, closes no log, and sends nothing
+      // closing notes no runs and sends nothing
       assert.deepEqual([did, sent], [[], []])
       press(area)
-      assert.deepEqual([drawer.number(), drawerRoot.hidden, did], [number, false, ['seed', 'log']])
+      assert.deepEqual([drawer.number(), drawerRoot.hidden, did], [number, false, ['seed']])
     })
   })
 }
 
-test('a second click closes the drawer with its confirmation, which sends nothing and is gone when the drawer opens again', async () => {
+test('a click on the open drawer\'s row closes a confirmation first, which sends nothing, and the drawer on the next click', async () => {
   await withPage(async ({ row, drawer, drawerRoot, sent }) => {
     press(row(101))
     await settle()
     press(drawerRoot.querySelector('[data-focus-key="start:tandem"]')!)
     assert.ok(drawerRoot.querySelector('[data-confirm="command"]'))
+    press(row(101))
+    assert.deepEqual([drawer.isOpen(), drawerRoot.querySelector('[data-confirm="command"]') === null], [true, true])
     press(row(101))
     assert.equal(drawer.isOpen(), false)
     press(row(101))
@@ -214,14 +216,15 @@ test('a second click closes the drawer with its confirmation, which sends nothin
   })
 })
 
-test('a click on another row switches the drawer to that PR, and a second click there closes it', async () => {
+test('a click on another row closes a confirmation first, the next switches the drawer to that PR, and one more there closes it', async () => {
   await withPage(async ({ row, drawer, drawerRoot }) => {
     press(row(101))
     await settle()
     press(drawerRoot.querySelector('[data-focus-key="start:tandem"]')!)
     press(row(106))
+    assert.deepEqual([drawer.number(), drawerRoot.querySelector('[data-confirm="command"]') === null], [101, true])
+    press(row(106))
     assert.equal(drawer.number(), 106)
-    assert.equal(drawerRoot.querySelector('[data-confirm="command"]'), null)
     press(row(106))
     assert.equal(drawer.isOpen(), false)
   })
@@ -295,8 +298,8 @@ test('a click on a row while the drawer\'s request is on its way changes nothing
 })
 
 test('a press on plain row area is an opener\'s press, so it closes no drawer before its click; a press on the row\'s link or control closes it as before', async () => {
-  await withPage(async ({ row, drawer, sweepDrawer }) => {
-    const pressed = (target: FakeElement): boolean => closeOnOutsidePress([drawer, sweepDrawer], target as unknown as Element)
+  await withPage(async ({ row, drawer, document }) => {
+    const pressed = (target: FakeElement): boolean => slideOutsOf(document as unknown as Document).press(target as unknown as Element)
     press(row(101))
     assert.equal(pressed(row(106).querySelector('.title-text')!), false)
     assert.equal(pressed(row(106)), false)
@@ -329,8 +332,8 @@ test('the sweep drawer gives way to the PR drawer', async () => {
   })
 })
 
-test('the page mounts the handler with its own drawers and log, and its rows show the pointer', async () => {
+test('the page mounts the handler with its own drawer, making way for it, and its rows show the pointer', async () => {
   const read = (name: string): Promise<string> => readFile(join(import.meta.dirname, '..', 'public', name), 'utf8')
-  assert.match(await read('app.ts'), /mountRowClicks\(\{ drawer, sweepDrawer, logPanel: logs, seedRuns \}\)/)
+  assert.match(await read('app.ts'), /mountRowClicks\(\{ drawer, makeWay: \(\) => slides\.makeWay\('drawer'\), seedRuns \}\)/)
   assert.match(await read('styles.css'), /\.prs tr\[data-pr\] \{\n\s+cursor: pointer;\n\}/)
 })

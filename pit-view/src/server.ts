@@ -27,14 +27,14 @@ import { readRunnerAvailability, runnersUnread, systemRunnerProbe } from './runn
 import type { RunnerAvailability } from './runners.ts'
 import { sessionFiles } from './sessionfiles.ts'
 import { startSessions } from './sessions.ts'
-import { createSessionLines, filterSessions, listingOf, owningSessionOf, sessionFiltersOf, workItemOf } from './sessionlines.ts'
+import { createSessionLines, filterSessions, listingOf, owningSessionOf, pageOfSessions, searchSessions, sessionFiltersOf, sessionPageSize, workItemOf } from './sessionlines.ts'
 import type { ItemLinks } from './sessionlines.ts'
 import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
 import type { Clock, Config, QueueSettings, RunnerName, RunRunner } from './config.ts'
 import { closedSearchLimited, commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError, viewerPosts } from './github.ts'
 import type { RawClosedPr, RawOpenPr, Runner } from './github.ts'
-import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack } from './derive.ts'
+import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack, viewerView } from './derive.ts'
 import { createDispatchClient, fileDispatchToken, followDispatch } from './dispatch.ts'
 import type { Fetch, SocketFactory } from './dispatch.ts'
 import type { ClosedAnswer } from './derive.ts'
@@ -85,6 +85,7 @@ import type { Triage } from './triage.ts'
 import { triageHandlers } from './triageroutes.ts'
 import { createJiraReader, jiraFilePath, readJiraFile } from './jira.ts'
 import type { JiraFetch, JiraReader } from './jira.ts'
+import { maxImportBytes } from './ticketimport.ts'
 import { ticketHandlers } from './ticketroutes.ts'
 import { planHandlers } from './planroutes.ts'
 import { assemblePack, openHandoffStore, readPlainFile } from './handoffs.ts'
@@ -118,6 +119,7 @@ import { haikuCheck } from './decisioncheck.ts'
 import { openWorkStore } from './workstore.ts'
 import type { WorkStore } from './workstore.ts'
 import type { Run, Session, Sweep } from './cache.ts'
+import { ticketLinkOf } from './tickets.ts'
 import { createWork, isStage, prFactOfClosed, prFactOfOpen, WorkError } from './work.ts'
 import type { Work, WorkFilters, WorkItemView } from './work.ts'
 
@@ -206,7 +208,7 @@ export type ServerOptions = {
   routerOnByDefault?: boolean
   // what GET /api names as the version; package.json's when absent
   version?: string
-  // the committed release log whose top entry the header's version label shows; main passes pit-view/release-log.json, and a server started without one shows no label
+  // the committed release log whose top entry the left panel's version label shows; main passes pit-view/release-log.json, and a server started without one shows no label
   releaseLogPath?: string
   // routes a test adds after the real table, with their handlers, to show the bearer rules on a route no real entry has yet; never set outside tests
   extraRoutes?: readonly ExtraRoute[]
@@ -300,20 +302,37 @@ const maxBody = 1024 * 1024
 // the pages served at an address of their own rather than as a file: through the proxy without a session, each leads to sign-in as a file page does
 const pageRoutes: readonly string[] = ['workPage', 'workItemPage', 'boardPage', 'sessionsPage', 'inboxPage', 'ticketsPage', 'prsPage', 'home']
 
+// a request's body, refused once it passes the limit; the stream is left open, so the refusal can still be answered on it
+const readBody = async (req: IncomingMessage, limit: number, refusal: string): Promise<Buffer> => {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+    size += chunk.length
+    if (size > limit) throw new HttpError(413, refusal)
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
 // JSON bodies only: the content type also makes a cross-origin write need a preflight, which fails
 const readJson = async (req: IncomingMessage): Promise<unknown> => {
   if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'send the body as application/json')
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length
-    if (size > maxBody) throw new HttpError(413, 'body too large')
-    chunks.push(chunk)
-  }
+  const body = await readBody(req, maxBody, 'body too large')
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return JSON.parse(body.toString('utf8'))
   } catch {
     throw new HttpError(400, 'body is not valid JSON')
+  }
+}
+
+// a CSV exported from Jira (section 16 of DESIGN.md, The CSV import), the one body that is not JSON: text/csv needs a preflight as JSON does, and the limit is the import's own
+const readCsv = async (req: IncomingMessage): Promise<string> => {
+  if (!/^text\/csv\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'send the file as text/csv')
+  const body = await readBody(req, maxImportBytes, `the file is larger than ${maxImportBytes / 1024 / 1024} MB`)
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(body)
+  } catch {
+    throw new HttpError(400, 'the file is not UTF-8 text; export it from Jira again as CSV')
   }
 }
 
@@ -377,7 +396,7 @@ export const injectToken = (html: string, token: string): string => injectMeta(h
 // a page served through the proxy names who signed in, so it can offer Sign out
 export const signedInMeta = 'pit-view-signed-in'
 
-// the release this start is running, the top entry of the committed release log, for the header's version label
+// the release this start is running, the top entry of the committed release log, for the left panel's version label
 export const versionMeta = 'pit-view-version'
 
 // that release's key, so the label links to its own card on the release notes page (`#release-<key>`), the second entry of a day included
@@ -636,7 +655,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let usageOff = ''
   try {
     workStore = openWorkStore({ stateDir: options.stateDir })
-    intake = openIntake({ db: workStore.db, clock })
+    intake = openIntake({ db: workStore.db, clock, timeZone: options.timeZone })
     handoffs = openHandoffStore({ db: workStore.db, stateDir: options.stateDir, home, clock, log })
     deliveries = openDeliveryStore({ db: workStore.db, clock })
     routerStore = openRouterStore({ db: workStore.db, clock })
@@ -858,6 +877,12 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     afterRead: (repo, prs, readStartedMs) => settleMarks?.(repo, prs, readStartedMs),
   })
 
+  // what gives a ticket key its address on the Tickets and Plans tabs, the Board, and the work pages: the enabled Jira ticket systems of the config in effect, and its repository
+  const ticketLinks = (): { systems: Config['tickets'], repo: string } => {
+    const config = effective()
+    return { systems: config.tickets.filter((system) => system.enabled && system.kind === 'jira'), repo: config.repo }
+  }
+
   // an Update session's PR is read again once the session settles, and its row arrives as a patch
   // work items read the PRs the poller derives and the runs the cache holds; Dispatch is reached only through options.dispatch
   const dispatchToken = fileDispatchToken(dirname(options.configPath), tildePath(join(dirname(options.configPath), 'dispatch.json'), home), log)
@@ -882,6 +907,10 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       runsFor: (repo, number) => cache.runsFor(repo, number),
       runById: (id) => cache.getRun(id),
       build: (id) => builds?.fact(id) ?? null,
+      ticketLink: (key) => {
+        const { systems, repo } = ticketLinks()
+        return ticketLinkOf(key, null, null, systems, repo)
+      },
       afterSync: () => {
         attachLines()
         // the work items have just been read, so the queue looks at them
@@ -895,7 +924,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   if (workStore !== null) {
     const jiraFile = jiraFilePath(dirname(options.configPath))
     const jiraShown = tildePath(jiraFile, home)
-    jira = createJiraReader({ db: workStore.db, file: () => readJiraFile(jiraFile, jiraShown), fetch: (options.jira ?? { fetch: noJira }).fetch, clock, log })
+    jira = createJiraReader({ db: workStore.db, file: () => readJiraFile(jiraFile, jiraShown), fetch: (options.jira ?? { fetch: noJira }).fetch, clock, timeZone: options.timeZone, log })
   }
   // the research run on register lines (section 16 of DESIGN.md, Research on register lines): pit-crew's research-items, spawned as Write handoff's fork is, with the few variables every run's child gets, on its own schedule; its runs are recorded in the work store and its verdicts posted into the register as a research batch
   let research: Research | null = null
@@ -1189,6 +1218,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     launcher,
     sweepLauncher,
     storedReviews,
+    sessionUses: async (repo) => (await sessions.rescanned(repo)).map(({ sessionId, cwd, lastAt }) => ({ sessionId, cwd: cwd === null ? null : expandHome(cwd, home), lastAt })),
     log,
     ...(autoLog === null ? {} : { autoLog }),
   })
@@ -2276,16 +2306,25 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   const withSessions = async <T extends WorkItemView>(items: readonly T[], all: Awaited<ReturnType<typeof sessionsNow>>): Promise<T[]> =>
     Promise.all(items.map(async (item) => ({ ...item, session: await owningSessionOf(all, item, sessionLines) })))
   const runResume = (runId: number): string | null => cache.getRun(runId)?.resume ?? null
-  // GET /api/sessions: the sessions, each with where it started, its resume command, its work item, and its last line, narrowed by the query's filters
+  // the title of a PR the cache holds, open or closed, or null for one it holds nothing of; the cache is read once for one answer
+  const heldTitles = (): (number: number) => string | null => {
+    const facts = entryPrs(effective().repo)
+    return (number) => facts(number).title
+  }
+  // GET /api/sessions: the sessions, each with where it started, its resume command, its work item, its last line, and those of its PRs the cache holds, narrowed by the query's filters and search, and one page of them when a page is asked for
   const listSessions = async (res: ServerResponse, url: URL): Promise<void> => {
     const filters = sessionFiltersOf(url.searchParams)
     if ('error' in filters) throw new HttpError(400, filters.error)
     const listed = await sessionsAnswer(() => sessions.list(effective().repo))
     const items = sessionItems()
-    // the filters narrow before any last line is read, so a line is read only for a session answered
-    const shown = new Set(filterSessions(listed.sessions.map((session) => ({ ...session, startedIn: '', resume: null, workItem: workItemOf(session, items), lastLine: null })), filters, items, clock.now()).map((session) => session.key))
-    const listings = await Promise.all(listed.sessions.filter((session) => shown.has(session.key)).map((session) => listingOf(session, { items, lines: sessionLines, runResume })))
-    json(res, 200, { ...listed, sessions: listings })
+    // the filters narrow before any last line is read, so a line is read only for a session answered or searched
+    const kept = filterSessions(listed.sessions.map((session) => ({ ...session, workItem: workItemOf(session, items) })), filters, items, clock.now())
+    const found = await searchSessions(kept, filters.words ?? [], sessionLines)
+    // a caller that asks for no page gets every match
+    const answered = filters.page === undefined ? { sessions: found } : pageOfSessions(found, filters.page, filters.size ?? sessionPageSize)
+    const heldTitle = heldTitles()
+    const listings = await Promise.all(answered.sessions.map((session) => listingOf(session, { items, lines: sessionLines, runResume, heldTitle })))
+    json(res, 200, { ...listed, ...answered, sessions: listings })
   }
 
   // every route's handler, registered by the id of its entry in the table (src/api.ts); the types make an entry without a handler, or a handler without an entry, an error
@@ -2337,27 +2376,30 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     session: async (_req, res, _url, match) => {
       const found = await sessionsAnswer(() => sessions.get(effective().repo, decodedKey(match[1] ?? '')))
       if (found === null) throw new HttpError(404, 'no such session')
-      json(res, 200, await listingOf(found, { items: sessionItems(), lines: sessionLines, runResume }))
+      json(res, 200, await listingOf(found, { items: sessionItems(), lines: sessionLines, runResume, heldTitle: heldTitles() }))
     },
     models: async (_req, res) => {
       const hermes = await readHermes()
       await readRunners().catch(() => runnersNow)
       json(res, 200, { ...modelsView(effective().models), hermes, starts: slotStartsView(effective(), hermes) })
     },
-    instance: async (_req, res) => json(res, 200, { name: options.instance ?? '', configPath: tildePath(options.configPath, home), pid: process.pid, loginAgent: { installed: await options.launch.fs.exists(loginAgentFile(home)) } }),
+    // the repository and the viewer fill the left panel on every page; no viewer while gh's account is not known yet
+    instance: async (_req, res) => {
+      const installed = await options.launch.fs.exists(loginAgentFile(home))
+      const config = effective()
+      json(res, 200, { name: options.instance ?? '', configPath: tildePath(options.configPath, home), pid: process.pid, loginAgent: { installed }, repo: config.repo, viewer: config.viewer === '' ? null : viewerView(config) })
+    },
     openRouterKey: async (_req, res) => {
       await readHermes()
       json(res, 200, await keyView())
     },
     usage: (_req, res) => json(res, 200, usage?.view() ?? unavailableUsageView(usageOff, clock.now())),
-    // the release notes page's data: the committed log as it is on disk now, the release this start
-    // is running (marked on the page), and the board's address for the task links when the config
-    // carries one; a read, no token
+    // the release notes page's data: the committed log as it is on disk now, the release this start is running (marked on the page), and the board's address for the task links: dispatchUrl, else work.dispatchUrl, else none; a read, no token
     releaseNotes: async (_req, res) => {
       const { log: notes, problem } = options.releaseLogPath === undefined
         ? { log: null, problem: 'this server was started without a release log' }
         : await readReleaseLog(options.releaseLogPath)
-      json(res, 200, { running: running.release, dispatchUrl: effective().dispatchUrl ?? null, entries: notes?.entries ?? [], problem })
+      json(res, 200, { running: running.release, dispatchUrl: effective().dispatchUrl ?? effective().work?.dispatchUrl ?? null, entries: notes?.entries ?? [], problem })
     },
     configRead: (_req, res) => json(res, 200, stored),
     configSave: (req, res) => putConfig(req, res),
@@ -2430,13 +2472,15 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
         const config = effective()
         return [...poller.openRows().map(prFactOfOpen), ...(cache.readView(config.repo).closed?.result.prs ?? []).map((pr) => prFactOfClosed(deriveClosedRow(pr, config)))]
       },
-      links: () => {
-        const config = effective()
-        return { systems: config.tickets.filter((system) => system.enabled && system.kind === 'jira'), repo: config.repo }
-      },
+      links: ticketLinks,
+      config: effective,
+      clock,
+      timeZone: options.timeZone,
+      readCsv,
+      readJson,
       json,
     }),
-    ...planHandlers({ intake: () => intake, db: () => workStore?.db ?? null, work: () => work, ownGroup: () => effective().sheet?.ownGroup ?? null, json }),
+    ...planHandlers({ intake: () => intake, db: () => workStore?.db ?? null, work: () => work, ownGroup: () => effective().sheet?.ownGroup ?? null, links: ticketLinks, ticketPattern: () => effective().sheet?.ticketPattern, json }),
     ...handoffHandlers({
       store: () => handoffs,
       writer: handoffWriter,
@@ -2573,6 +2617,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
 
   dispatch = (req, res) => {
     handle(req, res).catch((error: unknown) => {
+      // what is left of a refused body is read and dropped, so a caller still sending a large file gets the answer rather than a closed connection
+      req.resume()
       const status = error instanceof HttpError ? error.status : 500
       // the path alone: a query can hold GitHub's sign-in code
       if (status === 500) log(`${req.method} ${(req.url ?? '').split('?')[0]}: ${messageOf(error)}`)

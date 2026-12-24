@@ -2,7 +2,7 @@
 // what a Fix session, Update branch, or Resolve conflicts starts in (section 14 of DESIGN.md, The context rule), as pure functions of what GET /api/prs/{number}/context answers: the confirmation's Session line and its fresh box, the notice of a delivery that waits, and what each earlier run ran in. drawer.ts makes the elements. Nothing here reads the DOM or the clock
 import type { ContextAnswer } from '../src/contextroutes.ts'
 import type { AgentCell } from '../src/launcher.ts'
-import type { ContextPreviews } from '../src/context.ts'
+import type { ContextPreview, ContextPreviews } from '../src/context.ts'
 import { runnerLabels, sentence, tokenHeader } from './agent.ts'
 import type { RunRequest } from './agent.ts'
 import type { Confirm, DrawerModel } from './drawerview.ts'
@@ -26,21 +26,46 @@ export const providerDetail = 'A session goes on only with the provider that wro
 const previewsOf = (state: ContextState, provider: ProviderPick | undefined): ContextPreviews | null =>
   state.state !== 'ready' ? null : provider === undefined ? state.answer : state.answer.on[provider]
 
-// the drawer's model with the confirmation of a start that follows the context rule on the provider it would run on: the one picked, else the one the preview names. Until the preview is read, a start held to neither says so
-export const withProvider = (model: DrawerModel, state: ContextState, confirm: Confirm | null, cell: Pick<AgentCell, 'models' | 'starts'> | null): DrawerModel => {
+type ProviderCell = Pick<AgentCell, 'models' | 'starts' | 'updateCommandMissing'>
+
+// why Claude cannot find the command this confirmation starts, or undefined when it can
+const claudeMissing = (confirm: Confirm | null, cell: ProviderCell | null): string | undefined => {
+  if (cell === null || (confirm?.type !== 'start' && confirm?.type !== 'action')) return undefined
+  const what = confirm.type === 'start' ? confirm.kind : confirm.action
+  return !followsContext(what) ? undefined : what === 'fix' ? cell.starts.find((option) => option.kind === 'fix')?.commandMissing : cell.updateCommandMissing
+}
+
+// the previews are read for the PR, not for one command, so they do not know when Claude lacks the command this confirmation starts. The start then passes Claude over, as one held to Codex does, and the preview shown is that one; a start held to Claude cannot start, and its preview says why
+export const contextFor = (state: ContextState, confirm: Confirm | null, cell: ProviderCell | null): ContextState => {
+  const missing = claudeMissing(confirm, cell)
+  if (state.state !== 'ready' || missing === undefined) return state
+  const refused: ContextPreview = { mode: 'none', runner: null, text: `Cannot start now: ${missing}.`, sessionKey: null, cwd: null, cwdWhy: null, passed: [] }
+  const { on } = state.answer
+  return { state: 'ready', answer: { ...state.answer, ...on.codex, on: { ...on, claude: { choice: refused, fresh: refused } } } }
+}
+
+// the runner and the model a start would run on, as the Model line names them: "Claude · Sonnet"
+const providerModel = (runner: ProviderPick, models: AgentCell['models']): string => `${runner === 'claude' ? 'Claude' : 'Codex'} · ${models[runner]}`
+
+// the drawer's model with the confirmation of a start that follows the context rule on the provider it would run on: the one picked, else the one the preview names. While the preview is not read, or cannot be, a start held to neither names both, since it may run on either
+export const withProvider = (model: DrawerModel, state: ContextState, confirm: Confirm | null, cell: ProviderCell | null): DrawerModel => {
   if (cell === null || (confirm?.type !== 'start' && confirm?.type !== 'action') || !followsContext(confirm.type === 'start' ? confirm.kind : confirm.action)) return model
   const { provider } = confirm
-  const previews = previewsOf(state, provider)
+  const claudeGone = claudeMissing(confirm, cell)
+  const previews = previewsOf(contextFor(state, confirm, cell), provider)
   const preview = previews === null ? null : confirm.freshSession === true ? previews.fresh : previews.choice
-  const runner = provider ?? preview?.runner ?? null
+  const runner = provider ?? (preview !== null ? preview.runner : claudeGone === undefined ? null : 'codex')
   const label = runner === null ? 'Chosen when it starts' : runnerLabels[runner]
-  const text = runner === null ? 'The model of the provider it runs on' : cell.models[runner]
   const none = preview?.mode === 'none' ? preview.text : null
-  const missing = provider === 'claude' ? cell.starts.find((option) => option.kind === 'fix')?.commandMissing : undefined
+  // known from the row, so it holds before the preview is read too
+  const refusal = provider === 'claude' && claudeGone !== undefined ? sentence(claudeGone) : none
+  const text = refusal !== null
+    ? 'None, since it cannot start now'
+    : runner !== null ? providerModel(runner, cell.models) : `${providerModel('claude', cell.models)} or ${providerModel('codex', cell.models)}, whichever knows the PR`
   return {
     ...model,
-    confirm: model.confirm === null ? null : { ...model.confirm, runnerLabel: label, model: text, command: `${runner === 'codex' ? '$' : '/'}${model.confirm.command.slice(1)}`, refusal: confirm.type === 'start' && missing !== undefined ? sentence(missing) : none },
-    actionAsk: model.actionAsk === null ? null : { ...model.actionAsk, session: { runner: label, model: text }, canConfirm: model.actionAsk.canConfirm && none === null },
+    confirm: model.confirm === null ? null : { ...model.confirm, runnerLabel: label, model: text, command: `${runner === 'codex' ? '$' : '/'}${model.confirm.command.slice(1)}`, refusal },
+    actionAsk: model.actionAsk === null ? null : { ...model.actionAsk, session: { runner: label, model: text }, canConfirm: model.actionAsk.canConfirm && refusal === null, refusal },
   }
 }
 

@@ -121,6 +121,9 @@ test('Update branch and Resolve conflicts stay on the row, disabled with both re
   // either one is enough
   assert.equal(agentCell(prOf(101), config, undefined, undefined, null, null, undefined, [], undefined, undefined, missing('update-pr')).updateRefusal, undefined)
   assert.equal(agentCell(prOf(101), config, undefined, undefined, null, null, undefined, [], undefined, undefined, undefined, { codex: 'Codex is not signed in' }).updateRefusal, undefined)
+  // Claude's file missing alone refuses nothing, and is carried so that the confirmation names Codex's model
+  assert.equal(agentCell(prOf(101), config, undefined, undefined, null, null, undefined, [], undefined, undefined, missing('update-pr')).updateCommandMissing, missingCommandText('update-pr'))
+  assert.equal('updateCommandMissing' in agentCell(prOf(101), config, undefined, undefined), false)
   // review-pr alone missing leaves the Update session alone
   assert.equal(agentCell(prOf(101), config, undefined, undefined, null, null, undefined, [], undefined, undefined, missing('review-pr')).updateRefusal, undefined)
   const row = (agent: OpenRow['agent']): OpenRow => ({

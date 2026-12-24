@@ -133,13 +133,12 @@ const batchHeading = (batch: InboxAnswer['batches'][number]): HTMLElement => {
     ' ', h('span', { class: 'muted' }, `· ${batch.sourceKind}${batch.receivedAt === null ? '' : ` · received ${batch.receivedAt.slice(0, 16).replace('T', ' ')}`} · ${batch.lines.length}`))
 }
 
-// the tab: its heading and counts, the Research panel when the page has one, the note when Promote and Attach cannot work, today's ranked lines, then every other line by batch, newest first
+// the tab: its counts, the Research panel when the page has one, the note when Promote and Attach cannot work, today's ranked lines, then every other line by batch, newest first
 export const inboxPage = (answer: InboxAnswer, items: readonly WorkItemView[], state: InboxState, research: HTMLElement | null = null): HTMLElement[] => {
   const line = (each: InboxLine): HTMLElement => inboxLine(each, answer, items, state)
   const empty = answer.counts.waiting === 0
   return [
-    h('h1', { class: 'work-page-title' }, 'Inbox', ' ', h('span', { class: 'muted' }, `· ${answer.counts.waiting} waiting`)),
-    h('p', { class: 'muted inbox-counts' }, `${answer.counts.linked} on a work item, ${answer.counts.dismissed} dismissed.`),
+    h('p', { class: 'muted inbox-counts' }, `${answer.counts.waiting} waiting, ${answer.counts.linked} on a work item, ${answer.counts.dismissed} dismissed.`),
     research,
     answer.note === null ? null : h('p', { class: 'work-note', role: 'status' }, answer.note),
     empty ? h('p', { class: 'work-empty muted' }, 'Nothing is waiting: every register line is on a work item or dismissed.') : null,

@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { access, appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Clock } from '../src/config.ts'
+import { defaultAutoReview } from '../src/autoreview.ts'
+import type { AutoReviewSettings, Clock } from '../src/config.ts'
 import type { RawClosedResponse, RawOpenPr, RawOpenResponse, RawPrState, RawSingleResponse, Runner, RunOptions, RunResult } from '../src/github.ts'
 import { checkFindingsBeforePost, findingsCheckScript, findingsListFile } from '../src/findingscheck.ts'
 import { systemFs } from '../src/launcher.ts'
@@ -12,6 +13,9 @@ import type { Timers } from '../src/poller.ts'
 import type { ChildLaunch, TandemPlan } from '../src/tandem.ts'
 import type { LaunchDeps } from '../src/server.ts'
 import { scenario } from './fixtures/scenario.ts'
+
+// auto-review on with every opt-in, for a test that starts scheduled rows itself: with it off, or a row's opt-in off, no scheduled row starts
+export const autoReviewOn = (patch: Partial<AutoReviewSettings> = {}): AutoReviewSettings => ({ ...defaultAutoReview(), enabled: true, others: true, own: true, dependabot: true, ...patch })
 
 const fixtures = join(import.meta.dirname, 'fixtures')
 

@@ -4,7 +4,6 @@
 import type { Config } from '../src/config.ts'
 import type { ClosedAnswer } from '../src/derive.ts'
 import type { Patch, View } from '../src/poller.ts'
-import { createAccountMenu } from './accountmenu.ts'
 import { announcements } from './agent.ts'
 import { tickTimers, updateAgentCells } from './agentcell.ts'
 import { createAutoReviewLogPanel } from './autoreviewlog.ts'
@@ -12,13 +11,11 @@ import { openLoggedRun } from './autoreviewlogopen.ts'
 import { createAutoReviewMenu } from './autoreviewmenu.ts'
 import { byId, setText } from './dom.ts'
 import { createDrawer } from './drawer.ts'
-import { closeOnOutsidePress, escapeApplies } from './drawerview.ts'
 import { initialControls } from './filters.ts'
 import { parseTimeFormat, setTimeFormat } from './format.ts'
 import { requestNew } from './getnew.ts'
 import { createHoverCard } from './hovercard.ts'
 import { createIdleTracker } from './idle.ts'
-import { loadInstance, showInstance, showSignOut, showVersion } from './instance.ts'
 import { createLive } from './live.ts'
 import { openNotice } from './noticeopen.ts'
 import { createNotices } from './notices.ts'
@@ -37,11 +34,12 @@ import { findClosedRow, findOpenRow, openRows } from './state.ts'
 import { lastUpdateOf, readLastUpdate, writeLastUpdate } from './schedule.ts'
 import type { ScheduleStorage } from './schedule.ts'
 import { configChannel } from './settings-form.ts'
+import { mountSlideOuts, slideOutsOf } from './slideout.ts'
 import { syncStatus } from './status.ts'
 import { createSweepDrawer, updateSweepAges } from './sweepdrawer.ts'
 import { sweepAnnounceKey, sweepAnnouncement, sweepLinkFor } from './sweepview.ts'
+import { mountSidebar } from './sidebar.ts'
 import { mountStickyHeader } from './sticky.ts'
-import { mountThemeToggle } from './theme.ts'
 
 const pausedKey = 'pit-view.paused'
 
@@ -62,6 +60,8 @@ const writePaused = (paused: boolean): void => {
     // the page still pauses; only a reload forgets it
   }
 }
+
+const sidebar = mountSidebar(document, 'prs')
 
 const clientId = crypto.randomUUID()
 // the view as page.ts holds it, with the patches taken so far applied; null until the first view
@@ -203,7 +203,7 @@ const page = createPage({
       updateSweepAges(document, nowMs())
       // one part failing must not stop the rest of the page drawing
       try {
-        accountMenu.update()
+        sidebar.show({ repo: view.repo, viewer: view.viewer })
         autoReviewMenu.update()
         routerMenu.update()
         queueMenu.update()
@@ -373,13 +373,11 @@ const say = (text: string): void => {
   live.textContent = live.textContent === text ? `${text}\u00a0` : text
 }
 
-// the drawer opens from an Agent cell or the changes-requested banner, never starts anything by
-// itself, and sends runs with this start's token. The report panel sits beside it
+// the drawer opens from an Agent cell or the changes-requested banner, never starts anything by itself, and sends runs with this start's token. The report panel sits beside it. A control of the page that shows a slide-out asks slides to make way first; one inside a slide-out opens over it
+const slides = slideOutsOf(document)
 const reportPanel = createReportPanel({
   root: byId('report-panel'),
   nowMs,
-  // back to the Open button that showed the report or the heading of the drawer it was opened from
-  onClosed: (key) => (sweepDrawer.isOpen() ? sweepDrawer : drawer).focusKey(key, true),
   say,
 })
 
@@ -399,13 +397,12 @@ const drawer = createDrawer({
     return feed.view === null || row === undefined ? null : sweepLinkFor(feed.view.sweeps.items, number, row.headOid)
   },
   openSweep: (link) => {
-    drawer.close()
-    sweepDrawer.open({ key: `sweep-link:${link.number}` }, { sweepId: link.sweepId, pr: link.number })
+    if (slides.free('sweep-drawer')) sweepDrawer.open({ key: 'sweep-open' }, { sweepId: link.sweepId, pr: link.number })
   },
   router: () => feed.view?.router ?? null,
 })
 
-// work items on this page (section 13 of DESIGN.md, The pages): the nav row and each open row's work item tag, both only while work items are on
+// work items on this page (section 13 of DESIGN.md, The pages): the count beside Work and each open row's work item tag, both only while work items are on
 const prWork = mountPrWork({
   doc: document,
   token: readToken(document),
@@ -416,16 +413,6 @@ const prWork = mountPrWork({
   },
 })
 
-// the header's portrait at the far right: its menu holds the handle, Settings, and the Sign out form that showSignOut reveals on a signed-in page
-const accountMenu = createAccountMenu({
-  root: byId('account'),
-  button: byId<HTMLButtonElement>('account-button'),
-  portrait: byId('account-portrait'),
-  menu: byId('account-menu'),
-  handle: byId('account-handle'),
-  viewer: () => feed.view?.viewer ?? null,
-})
-
 // the header's auto-review button: hidden until the config has autoReview; its popover lists the last ticks and offers Run now
 const autoReviewMenu = createAutoReviewMenu({
   root: byId('auto-review'),
@@ -434,13 +421,8 @@ const autoReviewMenu = createAutoReviewMenu({
   token: readToken(document),
   nowMs,
   view: () => feed.view,
-  // the log takes the drawer's place: neither drawer shows beside it
   onLog: () => {
-    drawer.close()
-    sweepDrawer.close()
-    routerLog.close()
-    queueLog.close()
-    logPanel.open()
+    if (slides.makeWay('auto-log')) logPanel.open()
   },
 })
 
@@ -453,16 +435,11 @@ const routerMenu = createRouterMenu({
   token: readToken(document),
   router: () => feed.view?.router ?? null,
   onLog: () => {
-    drawer.close()
-    sweepDrawer.close()
-    logPanel.close()
-    queueLog.close()
-    routerLog.open()
+    if (slides.makeWay('router-log')) routerLog.open()
   },
   openPr: (number) => {
+    if (!slides.makeWay('drawer')) return
     seedRuns()
-    sweepDrawer.close()
-    logs.close()
     drawer.open(number, { key: 'router-button', number })
   },
 })
@@ -478,15 +455,12 @@ const queueMenu = createQueueMenu({
   // the feed brings what a press changed
   changed: () => {},
   onLog: () => {
-    drawer.close()
-    sweepDrawer.close()
-    logs.close()
-    queueLog.open()
+    if (slides.makeWay('queue-log')) queueLog.open()
   },
   say,
 })
 
-// the sweep drawer is the repository's, not one PR's: the bot group's Run sweep and status open it, and so does the broom beside a Dependabot PR's agent button. It and the PR drawer never show together
+// the sweep drawer is the repository's, not one PR's: the bot group's Run sweep and status open it, and so does the broom beside a Dependabot PR's agent button. A PR of a sweep opens its own drawer over it
 const sweepDrawer = createSweepDrawer({
   root: byId('sweep-drawer'),
   token: readToken(document),
@@ -494,9 +468,17 @@ const sweepDrawer = createSweepDrawer({
   sweeps: () => feed.view === null ? null : feed.view.sweeps,
   say,
   reports: reportPanel,
+  openPr: {
+    holds: (number) => feed.view !== null && (findOpenRow(feed.view, number) !== undefined || findClosedRow(feed.view, number, page.custom()) !== undefined),
+    open: (number, key) => {
+      if (!slides.free('drawer')) return
+      seedRuns()
+      drawer.open(number, { key, number })
+    },
+  },
 })
 
-// the auto-review log (section 10 of DESIGN.md, The log): opened from the header's Auto-review menu, it sits where the drawers sit and shows apart from them. A run link closes it and opens that run's drawer, whose close puts focus back on the header's Auto-review button
+// the auto-review log (section 10 of DESIGN.md, The log): opened from the header's Auto-review menu, it sits where the drawers sit. A run link opens that run's drawer over it, and closing that drawer shows the log again
 const logPanel = createAutoReviewLogPanel({
   root: byId('auto-log'),
   nowMs,
@@ -512,7 +494,7 @@ const routerLog = createRouterLogPanel({
   nowMs,
   view: () => feed.view,
   isOpen: (number) => feed.view !== null && findOpenRow(feed.view, number) !== undefined,
-  openRun: openLoggedRun({ drawer, sweepDrawer, seedRuns, backToLog: (entryId) => routerLog.restore(entryId), opener: 'router-button' }),
+  openRun: openLoggedRun({ drawer, sweepDrawer, seedRuns, backToLog: (entryId) => routerLog.restore(entryId) }),
   returnTo: () => document.getElementById('router-button'),
 })
 // the queue log: the same panel over what the work queue started and left
@@ -522,15 +504,6 @@ const queueLog = createQueueLogPanel({
   queue: () => feed.view?.queue ?? null,
   returnTo: () => document.getElementById('queue-button'),
 })
-// whatever takes their place closes all three
-const logs = {
-  close: (): void => {
-    logPanel.close()
-    routerLog.close()
-    queueLog.close()
-  },
-}
-
 // the header's bell, its panel, and the toasts (section 6 of DESIGN.md, Notifications area); another tab's marks show here at once
 const notices = createNotices({
   root: byId('notifications'),
@@ -542,7 +515,7 @@ const notices = createNotices({
   phone: () => getComputedStyle(byId('notifications-panel')).getPropertyValue('--phone-width').trim() === '1',
   windowWidth: () => document.documentElement.clientWidth,
   holds: (number) => feed.view !== null && (findOpenRow(feed.view, number) !== undefined || findClosedRow(feed.view, number, page.custom()) !== undefined),
-  open: openNotice({ drawer, sweepDrawer, logPanel: logs, seedRuns }),
+  open: openNotice({ drawer, makeWay: () => slides.makeWay('drawer'), seedRuns }),
   storage: () => window.localStorage,
   timers: { set: (run, ms) => setTimeout(run, ms), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },
 })
@@ -555,8 +528,7 @@ document.addEventListener('click', (event) => {
   if (sweep === null) return
   const pr = sweep.dataset.sweepPr
   const id = sweep.dataset.sweepId
-  drawer.close()
-  logs.close()
+  if (!slides.makeWay('sweep-drawer')) return
   if (sweep.dataset.sweep === 'start') {
     // a start that cannot run now still opens the drawer, which says why
     sweepDrawer.open({ key: 'sweep-start' }, { ask: sweep.getAttribute('aria-disabled') !== 'true' })
@@ -575,10 +547,8 @@ document.addEventListener('click', (event) => {
   // the banner's Fix session opens the drawer with that start's confirmation already asked
   const fix = target?.closest<HTMLButtonElement>('button[data-fix-session]') ?? null
   if (cell !== null || banner !== null || fix !== null) {
+    if (!slides.makeWay('drawer')) return
     seedRuns()
-    // the PR drawer and the sweep drawer never show together, nor either with the log
-    sweepDrawer.close()
-    logs.close()
   }
   // a Merge button opens the drawer with the Squash and merge confirmation already asked; nothing is sent until that confirmation's own button
   if (cell !== null) drawer.open(Number(cell.dataset.pr), { key: `agent-open:${cell.dataset.pr}`, number: Number(cell.dataset.pr) }, cell.dataset.agentAsk === 'merge' ? 'merge' : undefined)
@@ -587,30 +557,10 @@ document.addEventListener('click', (event) => {
 })
 
 // a click anywhere else in a PR's row opens the same drawer, a Closed row's read-only, or closes the one that already shows that PR
-mountRowClicks({ drawer, sweepDrawer, logPanel: logs, seedRuns })
+mountRowClicks({ drawer, makeWay: () => slides.makeWay('drawer'), seedRuns })
 
-// Escape closes what is topmost: the report panel, a confirmation in the drawer, then the drawer
-document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.defaultPrevented) return
-  const target = event.target instanceof Element ? event.target : null
-  // a text field of the page behind keeps its own Escape (a search box clears itself)
-  const applies = escapeApplies({
-    tag: target?.tagName ?? '',
-    editable: target instanceof HTMLElement && target.isContentEditable,
-    inPanel: target?.closest('#drawer, #sweep-drawer, #report-panel') != null,
-  })
-  if (applies && (drawer.escape() || sweepDrawer.escape())) event.preventDefault()
-})
-
-// a press outside the PR drawer or the sweep drawer closes it, with Escape's focus return, through the one handler both share (closeOnOutsidePress). A press inside the drawer or its report panel is the drawer's own, and one on a control that opens a drawer is left to that control: another row's Agent cell switches this drawer to its row rather than closing and reopening it. A request on its way keeps the drawer open, as it does for Escape
-const takesFocus = 'a[href], button, input, select, textarea, [tabindex], [contenteditable=""]'
-document.addEventListener('pointerdown', (event) => {
-  if (!drawer.isOpen() && !sweepDrawer.isOpen()) return
-  const target = event.target instanceof Element ? event.target : null
-  const closed = closeOnOutsidePress([drawer, sweepDrawer], target)
-  // focus went back to the control that opened the drawer, as Escape's close does; a press on a control that takes focus outside is left to move it there, and a press on plain page area would only drop it on the body, so that press does not undo the return
-  if (closed && (target === null || target.closest(takesFocus) === null)) event.preventDefault()
-}, { capture: true })
+// Escape and a press outside, for every slide-out on the page; last, so the header's menus and panels take Escape before them
+mountSlideOuts(document)
 
 byId('pause').addEventListener('click', () => {
   ui.paused = !ui.paused
@@ -647,12 +597,6 @@ try {
 }
 
 mountStickyHeader(byId('site-header'))
-mountThemeToggle(byId<HTMLButtonElement>('theme'))
-showSignOut(document)
-showVersion(document)
-void loadInstance().then((info) => {
-  if (info !== null) showInstance(info)
-})
 
 // the stream first, so no patch is missed; the view follows once it opens
 live.start()

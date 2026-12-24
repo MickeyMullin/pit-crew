@@ -59,7 +59,7 @@ const settle = async (): Promise<void> => {
 type Sent = { method: string, url: string, body: Record<string, unknown> | null }
 
 // the real drawer on the fake page over PR 101, the viewer's own, with the context answer the server would give, which a test may change
-const withDrawer = async (context: { current: ContextAnswer | null }, reply: { status: number, body: unknown }, run: (at: { root: FakeElement, sent: Sent[], said: string[], key: (key: string) => FakeElement | undefined, text: (name: string) => string }) => Promise<void>, history: Run[] = []): Promise<void> => {
+const withDrawer = async (context: { current: ContextAnswer | null }, reply: { status: number, body: unknown }, run: (at: { root: FakeElement, sent: Sent[], said: string[], key: (key: string) => FakeElement | undefined, text: (name: string) => string }) => Promise<void>, history: Run[] = [], cell: Partial<AgentCell> = {}, held: Promise<void> | null = null): Promise<void> => {
   const sent: Sent[] = []
   const said: string[] = []
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -68,6 +68,7 @@ const withDrawer = async (context: { current: ContextAnswer | null }, reply: { s
       sent.push({ method: init.method, url: input, body: init.body === undefined ? null : JSON.parse(String(init.body)) as Record<string, unknown> })
       return json(reply.body, reply.status)
     }
+    if (input.endsWith('/context')) await held
     if (input.endsWith('/context')) return context.current === null ? json({ error: 'invented' }, 500) : json(context.current)
     return input.endsWith('/runs') ? json(history.map(runView)) : json([])
   }) as typeof fetch)
@@ -75,7 +76,7 @@ const withDrawer = async (context: { current: ContextAnswer | null }, reply: { s
   try {
     const root = fake.document.createElement('aside')
     fake.document.body.appendChild(root)
-    const agent = agentCell(pr101, config, history[0], undefined, null, null, undefined, history) as AgentCell
+    const agent = { ...agentCell(pr101, config, history[0], undefined, null, null, undefined, history), ...cell } as AgentCell
     const row = {
       number: 101, section: 'mine', url: 'https://example.test/pull/101', title: 'Invented title', author: { login: scenario.viewer, alias: 'Vera' }, headRef: 'fix/webhook-retry', baseRef: 'main', primaryBase: true, headOid: 'a'.repeat(40), headSha: 'a'.repeat(40),
       merge: { state: 'conflicts', label: 'Conflicts' }, issues: [{ kind: 'conflicts', label: 'Conflicts' }], group: 'changesRequested', agent,
@@ -182,13 +183,92 @@ test('the Runner choice holds a Fix session to a provider: the command, the mode
 test('left to the context rule, the confirmation shows the provider the preview names, and the request names none', () => withDrawer({ current: answerWith({ choice: onCodex }) }, { status: 200, body: { id: 9 } }, async ({ sent, key, text }) => {
   press(key('action:update')!)
   await settle()
-  assert.equal(text('action-model'), config.agent.codexModel ?? text('action-model'))
-  assert.notEqual(text('action-model'), config.agent.claudeModel)
+  assert.equal(text('action-model'), 'Codex · Codex default')
   assert.equal(text('context'), handoffText)
   press(key('confirm-go')!)
   await settle()
   assert.equal('runner' in sent[0]!.body!, false)
 }))
+
+for (const [name, open, line, models] of [
+  ['Fix session', 'start:fix', 'model', { claude: 'Opus', codex: 'gpt-6.1-terra' }],
+  ['Update branch', 'action:update', 'action-model', { claude: 'Opus', codex: 'gpt-6.1-terra' }],
+  ['Resolve conflicts', 'action:resolveConflicts', 'action-model', { claude: 'Opus', codex: 'gpt-6.1-terra' }],
+] as const) {
+  test(`${name}'s Model line names the runner and the model before Start is pressed, and follows the Runner choice`, () => withDrawer({ current: answerWith() }, { status: 200, body: { id: 9 } }, async ({ root, key, text }) => {
+    press(key(open)!)
+    await settle()
+    const pick = (at: number): void => tick((root.querySelectorAll('input[name="drawer-provider"]') as unknown as FakeElement[])[at]!)
+    assert.equal(text(line), 'Claude · Opus')
+    pick(2)
+    assert.equal(text(line), 'Codex · gpt-6.1-terra')
+    pick(1)
+    assert.equal(text(line), 'Claude · Opus')
+  }, [], { models }))
+
+  test(`${name}'s Model line names both runners' models while the preview is read, and when it cannot be`, async () => {
+    const both = 'Claude · Opus or Codex · gpt-6.1-terra, whichever knows the PR'
+    let answer = (): void => {}
+    const held = new Promise<void>((resolve) => { answer = resolve })
+    await withDrawer({ current: answerWith() }, { status: 200, body: { id: 9 } }, async ({ key, text }) => {
+      press(key(open)!)
+      await settle()
+      assert.equal(text(line), both)
+      assert.equal(key('confirm-go')!.disabled, false)
+      answer()
+      await settle()
+      assert.equal(text(line), 'Claude · Opus')
+    }, [], { models }, held)
+    await withDrawer({ current: null }, { status: 200, body: { id: 9 } }, async ({ key, text }) => {
+      press(key(open)!)
+      await settle()
+      assert.equal(text(line), both)
+      assert.equal(key('confirm-go')!.disabled, false)
+    }, [], { models })
+  })
+}
+
+test('while Claude lacks update-pr, Update branch and Resolve conflicts name Codex and its session, and a Fix session still names Claude', () => withDrawer({ current: answerWith() }, { status: 200, body: { id: 9 } }, async ({ key, text }) => {
+  for (const open of ['action:update', 'action:resolveConflicts']) {
+    press(key(open)!)
+    await settle()
+    assert.equal(text('action-model'), 'Codex · Codex default')
+    assert.equal(text('context'), handoffText)
+    press(key('confirm-cancel')!)
+    await settle()
+  }
+  press(key('start:fix')!)
+  await settle()
+  assert.equal(text('model'), 'Claude · Sonnet')
+  assert.equal(text('context'), forkText)
+}, [], { updateCommandMissing: 'Invented reason' }))
+
+for (const open of ['action:update', 'action:resolveConflicts']) {
+  // the refusal comes from the row, so it holds with the preview read and with one that cannot be
+  for (const [when, current] of [['read', answerWith()], ['not readable', null]] as const) {
+    test(`while Claude lacks update-pr, ${open} held to Claude is refused with the reason and sends nothing, and Codex can be picked instead, with the preview ${when}`, () => withDrawer({ current }, { status: 200, body: { id: 9 } }, async ({ root, sent, key, text }) => {
+      press(key(open)!)
+      await settle()
+      const pick = (at: number): void => tick((root.querySelectorAll('input[name="drawer-provider"]') as unknown as FakeElement[])[at]!)
+      assert.equal(key('confirm-go')!.disabled, false)
+      pick(1)
+      assert.equal(text('refusal'), 'The invented reason.')
+      assert.equal(text('action-model'), 'None, since it cannot start now')
+      if (current !== null) assert.equal(text('context'), 'Cannot start now: the invented reason.')
+      assert.equal(key('confirm-go')!.disabled, true)
+      press(key('confirm-go')!)
+      await settle()
+      assert.equal(sent.length, 0)
+      pick(2)
+      assert.equal(text('refusal'), '')
+      assert.equal(text('action-model'), 'Codex · Codex default')
+      assert.equal(key('confirm-go')!.disabled, false)
+      press(key('confirm-go')!)
+      await settle()
+      assert.equal(sent[0]!.body!.runner, 'codex')
+    }, [], { updateCommandMissing: 'the invented reason' }))
+  }
+}
 
 test('Update branch held to a provider sends it, and a preview in which no provider can run refuses the start', async () => {
   await withDrawer({ current: answerWith() }, { status: 200, body: { id: 9 } }, async ({ root, sent, key }) => {
@@ -212,6 +292,7 @@ test('Update branch held to a provider sends it, and a preview in which no provi
     press(key('confirm-cancel')!)
     press(key('action:update')!)
     await settle()
+    assert.equal(text('action-model'), 'None, since it cannot start now')
     assert.equal(key('confirm-go')!.disabled, true)
   })
 })

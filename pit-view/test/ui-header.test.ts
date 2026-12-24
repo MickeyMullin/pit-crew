@@ -13,6 +13,7 @@ import { popoverModel, robotState } from '../public/autoreviewbar.ts'
 import { setTimeFormat } from '../public/format.ts'
 import { releaseAnchor, releaseNotesHref, runningReleaseKey, runningVersion, showSignOut, showVersion } from '../public/instance.ts'
 import { drawSyncStatus } from '../public/render.ts'
+import { mountSidebar } from '../public/sidebar.ts'
 import { syncStatus } from '../public/status.ts'
 import { installFakeBrowser } from './fake-dom.ts'
 import type { FakeDocument, FakeElement } from './fake-dom.ts'
@@ -153,7 +154,7 @@ test('the portrait is named for the account it opens', () => {
   assert.equal(accountLabel('vera-quill'), 'Account menu for @vera-quill')
 })
 
-// the account menu's elements nested as index.html nests them, in a fake page with or without the proxy's signed-in marker
+// the account menu's elements nested as public/sidebar.ts nests them, in a fake page with or without the proxy's signed-in marker
 const accountPage = (document: FakeDocument, signedIn: string | null) => {
   const el = (tag: string, attrs: Record<string, string> = {}, ...children: (FakeElement | string)[]): FakeElement => {
     const element = document.createElement(tag)
@@ -256,17 +257,17 @@ for (const [name, signedIn, entries] of [
 // the header's elements in document order, each by the id or class that marks it
 const headerOrder = (html: string): string[] => {
   const header = html.slice(html.indexOf('<header id="site-header"'), html.indexOf('</header>'))
-  const marks = ['class="brand"', 'class="control repo"', 'id="version"', 'class="spacer"', 'class="sync-group"', 'id="sync-status"', 'id="sync-live"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"', 'class="page-search"', 'id="auto-review"', 'id="notifications"', 'id="theme"', 'id="account"']
+  const marks = ['class="bar-title bar-title-wide"', 'id="offline-badge"', 'class="spacer"', 'class="sync-group"', 'id="sync-status"', 'id="sync-live"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"', 'class="page-search"', 'id="auto-review"', 'id="notifications"']
   for (const mark of marks) assert.ok(header.includes(mark), `the header holds ${mark}`)
   return [...marks].sort((a, b) => header.indexOf(a) - header.indexOf(b))
 }
 
-test('the header reads brand, repository, its version, then, from the spacer on, search, sync status with the Refresh and Pause pair right after it, robot, bell, theme, and the portrait last, so the tab order follows what is seen', async () => {
+test('the top bar reads the page\'s name and the Offline badge, then, from the spacer on, search, sync status with the Refresh and Pause pair right after it, robot, and the bell last, so the tab order follows what is seen', async () => {
   const html = await read('index.html')
-  assert.deepEqual(headerOrder(html), ['class="brand"', 'class="control repo"', 'id="version"', 'class="spacer"', 'class="page-search"', 'class="sync-group"', 'id="sync-status"', 'id="sync-live"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"', 'id="auto-review"', 'id="notifications"', 'id="theme"', 'id="account"'])
+  assert.deepEqual(headerOrder(html), ['class="bar-title bar-title-wide"', 'id="offline-badge"', 'class="spacer"', 'class="page-search"', 'class="sync-group"', 'id="sync-status"', 'id="sync-live"', 'class="refresh-pause"', 'id="refresh"', 'id="pause"', 'id="auto-review"', 'id="notifications"'])
   const header = html.slice(html.indexOf('<header id="site-header"'), html.indexOf('</header>'))
-  // the portrait's block closes the header
-  assert.match(header, /<div id="account" class="account">[\s\S]*<\/div>\n\s*<\/div>\n$/)
+  // the bell's block closes the header
+  assert.match(header, /<div id="notifications" class="notifications">[\s\S]*<\/div>\n\s*<\/div>\n$/)
   // Refresh and Pause share one wrapper and nothing else does, and it closes the sync status's group, which the robot follows
   const pair = header.slice(header.indexOf('<div class="refresh-pause">'), header.indexOf('<div id="auto-review"'))
   assert.match(pair, /^<div class="refresh-pause">\n\s*<button id="refresh" type="button" class="icon-button" aria-label="Refresh now" title="Refresh now">[\s\S]*<button id="pause" type="button" class="icon-button pause" aria-pressed="false" aria-label="Pause updates" title="Pause updates">[\s\S]*<\/button>\n\s*<\/div>\n\s*<\/div>\n\s*$/)
@@ -372,30 +373,48 @@ test('nothing in the stylesheet paints behind the robot or blends it into the he
   assert.match(css.slice(css.indexOf('.auto-review-button[data-robot=\'resting\'] {')), /^[^}]*color: var\(--muted\);/)
 })
 
+// the left panel as public/sidebar.ts builds it on the dashboard, with the server's version tags in the page when given
+const withPanel = async (metas: Record<string, string>, check: (doc: FakeDocument) => void): Promise<void> => {
+  const fake = installFakeBrowser((async () => new Response('{}', { status: 404 })) as typeof fetch)
+  try {
+    fake.document.loadPage(await read('index.html'))
+    for (const [name, content] of Object.entries(metas)) {
+      const meta = fake.document.createElement('meta')
+      meta.setAttribute('name', name)
+      meta.setAttribute('content', content)
+      fake.document.documentElement.append(meta)
+    }
+    mountSidebar(fake.document as unknown as Document, 'prs')
+    check(fake.document)
+  } finally {
+    fake.restore()
+  }
+}
+
 test('the repository link has no chevron, and still goes to the Repository field with its tooltip', async () => {
-  const html = await read('index.html')
-  const repo = html.slice(html.indexOf('<a class="control repo"'), html.indexOf('</a>', html.indexOf('<a class="control repo"')))
-  assert.match(repo, /^<a class="control repo" href="\/settings\.html#general\/f-repo" title="Change the repository in Settings">\n\s*<span id="repo-name">…<\/span>\n\s*$/)
-  assert.doesNotMatch(repo, /<svg/)
+  await withPanel({}, (doc) => {
+    const repo = doc.querySelector('a.repo')!
+    assert.deepEqual([repo.getAttribute('href'), repo.title, repo.textContent], ['/settings.html#general/f-repo', 'Change the repository in Settings', '…'])
+    // the one glyph is the repository's own, before its name
+    assert.deepEqual(repo.children.map((child) => child.tag), ['svg', 'span'])
+  })
 })
 
-test('viewing as, the Settings gear, and Sign out have left the header row for the portrait\'s menu', async () => {
+test('the portrait\'s menu holds the handle, Reports, Settings, and the page\'s one Sign out form, and none of it is in the top bar', async () => {
   const html = await read('index.html')
   const header = html.slice(html.indexOf('<header id="site-header"'), html.indexOf('</header>'))
-  assert.doesNotMatch(header, /viewing as|class="viewing-as"|id="viewer"/)
+  assert.doesNotMatch(header, /viewing as|class="viewing-as"|id="viewer"|id="account"|id="theme"|id="sign-out"/)
   assert.doesNotMatch(header, /aria-label="Settings"/)
-  const account = header.slice(header.indexOf('<div id="account"'))
-  assert.match(account, /^<div id="account" class="account">\n\s*<button id="account-button" type="button" class="account-button" aria-label="Account menu" title="Account menu" aria-expanded="false" aria-haspopup="dialog" aria-controls="account-menu" data-focus-key="account-button">\n\s*<span id="account-portrait" class="account-portrait"><\/span>\n\s*<\/button>/)
-  const menu = account.slice(account.indexOf('<div id="account-menu"'))
-  assert.match(menu, /^<div id="account-menu" class="account-menu" role="dialog" aria-label="Account" hidden>/)
-  assert.match(menu, /<p id="account-handle" class="account-handle"><\/p>\n\s*<a class="account-item" href="\/reports">Reports<\/a>\n\s*<a class="account-item" href="\/settings\.html">Settings<\/a>\n\s*<form id="sign-out" class="sign-out" method="post" action="\/auth\/sign-out" hidden>\n\s*<button type="submit" class="account-item">Sign out<\/button>\n\s*<\/form>/)
-  // the sign-out form is the menu's, and the page holds only the one
-  assert.equal(html.split('id="sign-out"').length, 2)
+  await withPanel({}, (doc) => {
+    const button = doc.getElementById('account-button')!
+    assert.deepEqual(['aria-label', 'title', 'aria-expanded', 'aria-haspopup', 'aria-controls', 'data-focus-key'].map((name) => button.getAttribute(name)), ['Account menu', 'Account menu', 'false', 'dialog', 'account-menu', 'account-button'])
+    const menu = doc.getElementById('account-menu')!
+    assert.deepEqual([menu.getAttribute('role'), menu.getAttribute('aria-label'), menu.hidden], ['dialog', 'Account', true])
+    assert.deepEqual(menu.children.map((child) => [child.tag, child.id || child.getAttribute('href')]), [['p', 'account-handle'], ['a', '/reports'], ['a', '/settings.html'], ['form', 'sign-out']])
+    assert.equal(doc.querySelectorAll('#sign-out').length, 1)
+  })
   const app = await read('app.ts')
-  assert.match(app, /import \{ createAccountMenu \} from '\.\/accountmenu\.ts'/)
-  assert.match(app, /accountMenu\.update\(\)/)
-  const render = await read('render.ts')
-  assert.doesNotMatch(render, /byId\('viewer'\)/)
+  assert.match(app, /sidebar\.show\(\{ repo: view\.repo, viewer: view\.viewer \}\)/)
 })
 
 test('the auto-review button is the robot: a drawn still icon, the animation, and the amber dot, none of them read aloud', async () => {
@@ -433,22 +452,17 @@ test('the stylesheet plays the animation only while working and never under redu
   assert.doesNotMatch(css, /\.viewing-as|\.viewer-login|\.auto-review-button\[data-tone/)
 })
 
-test('the version label sits just right of the repository link, outside it, and on Settings and the release notes after the title and instance badge, a link to the release notes hidden until the page reads a version', async () => {
-  const html = await read('index.html')
-  const label = '<a id="version" class="version-label" href="/release-notes.html" hidden></a>'
-  // the link and the label are one group, so they wrap together; the label is not part of the repository's link
-  assert.match(html, new RegExp(`<div class="repo-group">\\n\\s*<a class="control repo" href="/settings\\.html#general/f-repo" title="Change the repository in Settings">\\n\\s*<span id="repo-name">…</span>\\n\\s*</a>\\n\\s*${label}\\n\\s*</div>\\n\\s*<nav id="site-nav" class="site-nav" aria-label="Pages" hidden></nav>\\n\\s*<div class="spacer"></div>`))
-  const settings = await read('settings.html')
-  assert.match(settings, new RegExp(`<h1 class="page-title">Settings</h1>\\n\\s*<span id="instance" class="instance-badge mono"[^>]*hidden></span>\\n\\s*${label}\\n\\s*<div class="spacer"></div>`))
-  const notes = await read('release-notes.html')
-  assert.match(notes, new RegExp(`<h1 class="page-title">Release notes</h1>\\n\\s*<span id="instance" class="instance-badge mono"[^>]*hidden></span>\\n\\s*${label}\\n\\s*<div class="spacer"></div>`))
-  for (const [name, page] of [['index.html', html], ['settings.html', settings], ['release-notes.html', notes]] as const) assert.equal(page.split('id="version"').length, 2, name)
-  // each page fills it at load
-  for (const name of ['app.ts', 'settings.ts', 'releasenotes.ts']) {
-    const source = await read(name)
-    assert.match(source, /import \{[^}]*\bshowVersion\b[^}]*\} from '\.\/instance\.ts'/, name)
-    assert.match(source, /^showVersion\(document\)$/m, name)
-  }
+test('the version label sits under the page links, apart from the repository link, and is hidden until the page reads a version', async () => {
+  await withPanel({}, (doc) => {
+    const aside = doc.getElementById('sidebar')!
+    assert.deepEqual(aside.children.map((child) => child.className), ['sidebar-scroll', 'sidebar-foot'])
+    assert.deepEqual(aside.children[0]?.children.map((child) => child.id || child.className), ['sidebar-head', 'sidebar-top', 'site-nav', 'version'])
+    assert.equal(doc.getElementById('version')!.hidden, true)
+  })
+  await withPanel({ 'pit-view-version': 'v 2026 Dec 15 (2)', 'pit-view-release': '2' }, (doc) => {
+    const label = doc.getElementById('version')!
+    assert.deepEqual([label.tag, label.hidden, label.textContent, label.getAttribute('href')], ['a', false, 'v 2026 Dec 15 (2)', '/release-notes.html#release-2'])
+  })
   // main hands the server the committed log beside src/
   const server = await readFile(join(import.meta.dirname, '..', 'src', 'server.ts'), 'utf8')
   assert.match(server, /releaseLogPath: fileURLToPath\(new URL\(`\.\.\/\$\{releaseLogName\}`, import\.meta\.url\)\)/)
@@ -469,15 +483,10 @@ test('the version label is smaller than the repository name and in the secondary
   assert.match(rule('.control,\n.icon-button,\n.button'), /font: 500 13px var\(--font-ui\);/)
   assert.match(css, /--muted: light-dark\(#[0-9A-F]{6}, #[0-9A-F]{6}\);/)
   assert.match(css, /\.version-label\[hidden\] \{\s*display: none;\s*\}/)
-  // the group holds them 8px apart at every width and never lets the label wrap away from the name
-  assert.match(rule('.repo-group'), /display: flex;\s*align-items: center;\s*gap: 8px;/)
-  assert.doesNotMatch(css, /\.repo-group \{[^}]*flex-wrap: wrap/)
-  // never wider than the header: the group and the link may shrink, the name ends in an ellipsis, and the label never shrinks
-  assert.match(rule('.repo-group'), /min-width: 0;\s*max-width: 100%;/)
-  assert.match(rule('.repo-group .repo'), /min-width: 0;/)
-  assert.match(rule('#repo-name'), /min-width: 0;\s*overflow: hidden;\s*text-overflow: ellipsis;\s*white-space: nowrap;/)
+  // a repository name too long for the panel ends in an ellipsis, and the label never shrinks
+  assert.match(rule('.sidebar-top .repo'), /min-width: 0;/)
+  assert.match(rule('\n#repo-name'), /min-width: 0;\s*overflow: hidden;\s*text-overflow: ellipsis;\s*white-space: nowrap;/)
   assert.match(label, /flex: none;/)
-  assert.doesNotMatch(label, /margin/)
 })
 
 test('the label shows the version the server wrote into the page, links to that release\'s own card on the release notes page, with a tooltip that says it opens the release notes, and stays hidden without one', () => {

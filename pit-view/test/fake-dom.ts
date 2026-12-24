@@ -58,7 +58,7 @@ export type FakeElement = {
   dispatch: (type: string, init?: { key?: string, button?: number, repeat?: boolean }) => boolean
   // the nearest element, this one included, that the selector matches
   closest: (selector: string) => FakeElement | null
-  focus: () => void
+  focus: (options?: { preventScroll?: boolean }) => void
   setSelectionRange: (start: number, end: number) => void
   select: () => void
   scrollIntoView: (options?: { block?: string }) => void
@@ -75,6 +75,8 @@ export type FakeDocument = {
   documentElement: FakeElement
   body: FakeElement
   activeElement: FakeElement | null
+  // whether the last focus() asked the browser not to scroll to the element
+  focusKeptScroll: boolean
   title: string
   createElement: (tag: string) => FakeElement
   createElementNS: (namespace: string, tag: string) => FakeElement
@@ -311,6 +313,7 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
       const present = force ?? !attrs.has(name)
       if (present) attrs.set(name, attrs.get(name) ?? '')
       else attrs.delete(name)
+      doc.settleFocus()
       return present
     },
     appendChild: (node) => {
@@ -375,8 +378,11 @@ const makeElement = (doc: FakeDocument, tag: string): FakeElement => {
       }
       return null
     },
-    focus: () => {
+    // as in a browser, an element in an inert part of the page cannot take focus
+    focus: (options) => {
+      if (element.closest('[inert]') !== null) return
       doc.activeElement = element
+      doc.focusKeptScroll = options?.preventScroll === true
     },
     setSelectionRange: (start, end) => {
       element.selectionStart = start
@@ -417,6 +423,7 @@ export const makeDocument = (): FakeDocument => {
     documentElement: undefined as unknown as FakeElement,
     body: undefined as unknown as FakeElement,
     activeElement: null,
+    focusKeptScroll: false,
     title: '',
     createElement: (tag) => makeElement(doc, tag),
     createElementNS: (_namespace, tag) => makeElement(doc, tag),
@@ -431,9 +438,9 @@ export const makeDocument = (): FakeDocument => {
     hear: (event) => {
       for (const listener of heard.get(event.type) ?? []) listener(event)
     },
-    // as in a browser, focus falls back to the body when the focused element leaves the page
+    // as in a browser, focus falls back to the body when the focused element leaves the page or becomes inert
     settleFocus: () => {
-      if (doc.activeElement !== null && !doc.activeElement.isConnected) doc.activeElement = doc.body
+      if (doc.activeElement !== null && (!doc.activeElement.isConnected || doc.activeElement.closest('[inert]') !== null)) doc.activeElement = doc.body
     },
     // puts the elements of a served page's markup that carry an id in the document, each with its own tag and attributes, so the code under test finds the same ids and tags the real page has and throws for one it lacks. Their nesting is not kept
     loadPage: (html) => {
@@ -455,7 +462,7 @@ export const makeDocument = (): FakeDocument => {
 }
 
 // fire runs the listeners the page added to window, such as hashchange, with the hash already set as a browser sets it
-export type FakeBrowser = { document: FakeDocument, window: { location: { hash: string }, fire: (type: string) => void }, restore: () => void }
+export type FakeBrowser = { document: FakeDocument, window: { location: { hash: string, pathname: string, search: string }, fire: (type: string) => void }, restore: () => void }
 
 // installs the fake as the page's globals, with the fetch the test supplies; restore puts back what was there
 export const installFakeBrowser = (fetchImpl: typeof fetch, hash = ''): FakeBrowser => {
@@ -480,6 +487,16 @@ export const installFakeBrowser = (fetchImpl: typeof fetch, hash = ''): FakeBrow
       },
       set hash(next: string) {
         this.read = next === '' || next.startsWith('#') ? next : `#${next}`
+      },
+      pathname: '/',
+      search: '',
+    },
+    // the address a page writes for itself, a path with or without a query
+    history: {
+      replaceState: (_state: unknown, _title: string, address: string) => {
+        const url = new URL(address, 'http://page.test')
+        win.location.pathname = url.pathname
+        win.location.search = url.search
       },
     },
     addEventListener: (type: string, listener: Listener) => {

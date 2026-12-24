@@ -1,13 +1,13 @@
 // test/sessions.test.ts
 // the session scanners (section 14 of DESIGN.md, The session scanners): invented Claude, Codex, and Hermes session files in a throwaway home, the rows and PR links they produce, the bytes each scan reads, the sessions of other repositories left out, and GET /api/sessions on a started server
 import assert from 'node:assert/strict'
-import { appendFile, mkdir, stat, symlink, utimes, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { startServer } from '../src/server.ts'
 import { claudeProjectName } from '../src/sessionfiles.ts'
-import { createSessionScanner, linkPrs, remoteUrls, systemScanIo, urlNamesRepo, worktreesOf } from '../src/sessions.ts'
+import { createSessionScanner, linkPrs, remoteUrls, startSessions, systemScanIo, urlNamesRepo, worktreesOf } from '../src/sessions.ts'
 import type { PrRefs, RunRef, ScanIo, SessionRecord } from '../src/sessions.ts'
 import { openWorkStore } from '../src/workstore.ts'
 import { ask } from './api-world.ts'
@@ -787,3 +787,97 @@ test('a work store that cannot be opened leaves Pit View running and the session
     await server.close()
   }
 }))
+
+test('rescanned answers only from a scan begun after it was asked, and throws when that scan fails, where list answers from the last one', async () => {
+  const { dir: home, cleanup } = await tempDir()
+  const held = Promise.withResolvers<void>()
+  let scans = 0
+  let broken = false
+  const io: ScanIo = { ...systemScanIo, list: async (dir) => {
+    if (dir === join(home, '.claude', 'projects')) {
+      scans += 1
+      if (scans === 1) await held.promise
+      if (broken) throw new Error('the folder cannot be read')
+    }
+    return systemScanIo.list(dir)
+  } }
+  const service = startSessions({ open: () => openWorkStore({ stateDir: home }), home, config: () => ({ repo }), runs: () => [], prs: () => ({ defaultBranch: 'main', prs: [] }), clock: { now: () => 0 }, log: () => {}, io })
+  try {
+    // the scan at start is under way, and is not the one that answers
+    const asked = service.rescanned(repo)
+    held.resolve()
+    assert.deepEqual(await asked, [])
+    assert.equal(scans, 2)
+    broken = true
+    assert.deepEqual((await service.list(repo)).sessions, [])
+    await assert.rejects(service.rescanned(repo), /cannot be read/)
+  } finally {
+    await service.close()
+    await cleanup()
+  }
+})
+
+test('rescanned throws when the real readers meet something that is there and cannot be read, in every source, and list goes on without it; what is only missing is no failure', async () => {
+  const { dir: home, cleanup } = await tempDir()
+  const clone = join(home, 'dev', 'orbit')
+  const folder = join(home, '.claude', 'projects', 'invented')
+  const day = join(home, '.codex', 'sessions', '2026', '11', '02')
+  const profile = join(home, '.hermes', 'profiles', 'reviews')
+  const session = 'c0000000-0000-4000-8000-000000000041'
+  await mkdir(join(clone, '.git', 'worktrees', 'run-1'), { recursive: true })
+  await writeFile(join(clone, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+  await writeFile(join(clone, '.git', 'config'), `[remote "origin"]\n\turl = https://github.com/${repo}.git\n`)
+  await writeFile(join(clone, '.git', 'worktrees', 'run-1', 'gitdir'), `${join(home, 'gone', '.git')}\n`)
+  const service = startSessions({ open: () => openWorkStore({ stateDir: home }), home, config: () => ({ repo, cloneDir: clone }), runs: () => [], prs: () => ({ defaultBranch: 'main', prs: [] }), clock: { now: () => 0 }, log: () => {} })
+  try {
+    // no agent has a folder yet, and a linked worktree's own folder is gone
+    assert.deepEqual(await service.rescanned(repo), [])
+    await mkdir(folder, { recursive: true })
+    await mkdir(day, { recursive: true })
+    await mkdir(profile, { recursive: true })
+    await writeFile(join(home, '.claude', 'projects', '.DS_Store'), '')
+    await writeFile(join(folder, `${session}.jsonl`), `${JSON.stringify({ type: 'user', cwd: clone, timestamp: '2026-11-02T09:00:00.000Z' })}\n`)
+    // a database with no sessions table holds no session
+    new DatabaseSync(join(home, '.hermes', 'state.db')).close()
+    assert.deepEqual((await service.rescanned(repo)).map((found) => found.sessionId), [session])
+    for (const path of [join(home, '.claude', 'projects'), folder, join(home, '.codex', 'sessions'), day, join(home, '.hermes', 'profiles'), profile, join(clone, '.git', 'config'), join(clone, '.git', 'worktrees'), join(clone, '.git', 'worktrees', 'run-1', 'gitdir')]) {
+      const { mode } = await stat(path)
+      await chmod(path, 0o000)
+      try {
+        await assert.rejects(service.rescanned(repo), /the scan could not read ~\/.*EACCES/, path)
+        // every other read goes on with what the scans have found
+        assert.deepEqual((await service.list(repo)).sessions.map((found) => found.sessionId), [session], path)
+      } finally {
+        await chmod(path, mode)
+      }
+      assert.equal((await service.rescanned(repo)).length, 1, path)
+    }
+    await chmod(folder, 0o600)
+    await assert.rejects(service.rescanned(repo), /could not read .*EACCES/, 'names without their times')
+    await chmod(folder, 0o700)
+    await writeFile(join(profile, 'state.db'), 'not a database, and long enough to be read as one'.repeat(20))
+    await assert.rejects(service.rescanned(repo), /could not read ~\/\.hermes\/profiles\/reviews\/state\.db/)
+  } finally {
+    await service.close()
+    await cleanup()
+  }
+})
+
+test('rescanned gives a Hermes session with no recorded activity no last activity, since its start says nothing of a resume; list still shows its start', async () => {
+  const { dir: home, cleanup } = await tempDir()
+  await mkdir(join(home, '.hermes'), { recursive: true })
+  const db = new DatabaseSync(join(home, '.hermes', 'state.db'))
+  db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at REAL NOT NULL, last_activity_at REAL)')
+  db.prepare('INSERT INTO sessions VALUES (?, ?, ?), (?, ?, ?)').run('h_unknown', 1793614000, null, 'h_known', 1793614000, 1793617600)
+  db.close()
+  const runs = ['h_unknown', 'h_known'].map((sessionId, index) => ({ id: index + 1, repo, runner: 'hermes', sessionId, number: 7 }))
+  const service = startSessions({ open: () => openWorkStore({ stateDir: home }), home, config: () => ({ repo }), runs: () => runs, prs: () => ({ defaultBranch: 'main', prs: [] }), clock: { now: () => 0 }, log: () => {} })
+  try {
+    const times = (sessions: readonly { sessionId: string, lastAt: string | null }[]) => Object.fromEntries(sessions.map(({ sessionId, lastAt }) => [sessionId, lastAt === null ? null : Date.parse(lastAt) / 1000]))
+    assert.deepEqual(times(await service.rescanned(repo)), { h_unknown: null, h_known: 1793617600 })
+    assert.deepEqual(times((await service.list(repo)).sessions), { h_unknown: 1793614000, h_known: 1793617600 })
+  } finally {
+    await service.close()
+    await cleanup()
+  }
+})

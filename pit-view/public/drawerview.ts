@@ -597,6 +597,10 @@ export const newestNote = (steps: readonly StepSlot[], command: string | null = 
   return { label: stepTitle(command, newest.step), note: newest.note }
 }
 
+// the stack review from another PR a cell's run is, null when the run is the PR's own: a card built from one of the PR's own runs keeps the row's stackRun, which is then about another run
+export const stackReviewOf = (cell: AgentCell): NonNullable<AgentCell['stackRun']> | null =>
+  cell.stackRun != null && cell.stackRun.runId === cell.runId ? cell.stackRun : null
+
 export type RunningModel = {
   extra: ExtraLine[]
   models: ModelsLine
@@ -622,7 +626,9 @@ export const keyWarningLines = (warnings: readonly { text: string }[] | undefine
 
 export const runningModel = (row: Pick<OpenRow, 'headOid'>, cell: AgentCell): RunningModel => {
   const steps = stepModels(cell.steps, cell.command)
-  const sha = shortSha(row.headOid)
+  // a stack review from another PR reads its top layer, so it is that layer's head, and none at all when the top is not known, never this PR's
+  const review = stackReviewOf(cell)
+  const sha = shortSha(review === null ? row.headOid : review.headSha ?? '')
   return {
     label: cell.label,
     tandem: cell.tandem,
@@ -682,9 +688,20 @@ export const queuedStopModel = (number: number, cell: Pick<AgentCell, 'label' | 
 // the Re-read result action on the latest-run card: for a failed run or one waiting for an answer that has a session to resume, since only a session someone resumed can have changed its result.json
 export type RereadOffer = { button: string, disabled: boolean, reason: string | null, runId: number }
 
+// whether the run on the card is one whose result a resumed session can have changed, whichever PR it is a run of
+const rereadable = (cell: AgentCell): boolean =>
+  cell.runId !== null && cell.resume !== null && (cell.status === 'failed' || cell.status === 'needsInput')
+
 export const rereadOffer = (cell: AgentCell, open: boolean, number: number): RereadOffer | null => {
-  if (cell.runId === null || cell.resume === null || (cell.status !== 'failed' && cell.status !== 'needsInput') || cell.starts.length === 0) return null
+  // the server binds a re-read to the PR the run is a run of, so a stack review from another PR is never offered one here: rereadElsewhere says where it is
+  if (cell.runId === null || !rereadable(cell) || cell.starts.length === 0 || stackReviewOf(cell) !== null) return null
   return { button: 'Re-read result', disabled: !open, reason: open ? null : `Re-reading is off: ${goneText(number)}.`, runId: cell.runId }
+}
+
+// the line in the button's place on a stack review from another PR: where its result can be read again
+export const rereadElsewhere = (cell: AgentCell): string | null => {
+  const review = stackReviewOf(cell)
+  return review === null || !rereadable(cell) ? null : `To read its result again, open #${review.from}, the PR this review was started from.`
 }
 
 // the confirmation: what is read, what it can replace, and the commit and base it is bound to
@@ -1242,7 +1259,8 @@ export type RetryOffer = { runId: number, text: string, effect: string, disabled
 
 export const retryOffer = (cell: AgentCell, headOid: string): RetryOffer | null => {
   const models = cell.recorded
-  if (!cell.tandem || cell.status !== 'done' || cell.runId === null || models?.degraded !== true || !conducted(models)) return null
+  // a stack review from another PR is retried from that PR, as it is read again there
+  if (stackReviewOf(cell) !== null || !cell.tandem || cell.status !== 'done' || cell.runId === null || models?.degraded !== true || !conducted(models)) return null
   const reviewers = models.roles.filter((role) => role.role === 'reviewer' && typeof role.slot === 'number')
   const missing = [...new Set(reviewers.map((role) => role.slot as number))].filter((slot) => !reviewers.some((role) => role.slot === slot && role.outcome === 'done'))
   if (missing.length === 0) return null
@@ -1629,8 +1647,10 @@ export type DrawerInput = {
   asked?: AskedRun | null
   // set for the read-only form on a Closed row
   closed?: ClosedInput | null
-  // true while the card shows a run the auto-review log asked for that is not the PR's newest, whose state says nothing of the PR's next step
+  // true while the card shows a run the auto-review log asked for that is not the PR's newest, or a stack review that was stopped from here and no longer covers the PR, whose state says nothing of the PR's next step
   olderRun?: boolean
+  // whether the runs of the PR a stack review was started from have been read, for a card that follows that review
+  reviewRead?: boolean
 }
 
 export type DrawerModel = {
@@ -1656,6 +1676,8 @@ export type DrawerModel = {
   stop: StopModel | null
   // the latest-run card's Re-read result, and its confirmation while asked
   reread: RereadOffer | null
+  // where a stack review from another PR can be read again, in the button's place; null for every other card
+  rereadElsewhere: string | null
   rereadAsk: RereadAskModel | null
   // the latest-run card's Post it, and its confirmation while asked
   postIt: PostOfferModel | null
@@ -1665,8 +1687,8 @@ export type DrawerModel = {
   // the latest-run card's Clear mark, and its confirmation while asked
   clearMark: ClearMarkModel | null
   clearMarkAsk: ClearMarkAskModel | null
-  // false for a PR that left the open tables until its latest run has been read again: a
-  // running card there may be stale, and Stop must not be offered on a guess
+  // false for a PR that left the open tables until the run on its card has been read again (its own
+  // latest, or the stack review it follows): a running card there may be stale, and Stop must not be offered on a guess
   stopsEnabled: boolean
   waiting: WaitingModel | null
   result: ResultModel | null
@@ -1708,13 +1730,14 @@ export const drawerModel = (input: DrawerInput): DrawerModel => {
     running: cell !== null && card === 'running' ? runningModel(row, cell) : null,
     stop: cell === null ? null : card === 'running' ? stopModel(row.number, cell, confirm?.type === 'stop' && confirm.andOpen) : card === 'queued' ? queuedStopModel(row.number, cell) : null,
     reread: act && cell !== null && (card === 'result' || card === 'waiting') ? rereadOffer(cell, input.open, row.number) : null,
+    rereadElsewhere: act && cell !== null && (card === 'result' || card === 'waiting') ? rereadElsewhere(cell) : null,
     rereadAsk: act && cell !== null && confirm?.type === 'reread' && (card === 'result' || card === 'waiting') && rereadOffer(cell, input.open, row.number)?.disabled === false ? rereadAskModel(row, cell, confirm) : null,
     postIt: act && cell !== null && card === 'result' ? postItOffer(cell, input.open, row.number) : null,
     postAsk: act && cell !== null && card === 'result' && confirm?.type === 'post' && input.open && cell.postOffer !== null ? postAskModel(row, cell.postOffer) : null,
     storedAsk: act && cell !== null && confirm?.type === 'storedPost' ? storedAskModel(row, cell, confirm, input.open) : null,
     clearMark: act && cell !== null && card === 'result' ? clearMarkOffer(cell, input.open, row.number) : null,
     clearMarkAsk: act && cell !== null && card === 'result' && confirm?.type === 'clearMark' && cell.clearMark != null && confirmHolds(confirm, cell, input.open) ? clearMarkAskModel(row, cell.clearMark) : null,
-    stopsEnabled: act && (input.open || input.runs.state === 'ready'),
+    stopsEnabled: act && (input.open || (cell === null || stackReviewOf(cell) === null ? input.runs.state === 'ready' : input.reviewRead === true)),
     waiting: cell !== null && card === 'waiting' ? waitingModel(cell, row.number, record) : null,
     result: cell !== null && card === 'result' ? { ...resultModel(cell, row.number, row.headOid, actionOffers(row, input.open), row.baseRef, record), retry: act && input.open ? retryOffer(cell, row.headOid) : null } : null,
     runs: {
@@ -1882,6 +1905,62 @@ export const latestCell = (cell: AgentCell | null, runs: Loadable<RunView>): Age
   return cellFromRun(cell, newest)
 }
 
+// a stack review started from another PR that the drawer follows by its id in that PR's runs, because this PR's own row and runs cannot say what became of it: the PR has left the open tables, or Stop and open asked for this review's resume command (stopped), which its layers' cells drop as it ends. held is the card as it was last known, shown until the review has been read
+export type Followed = { runId: number, from: number, stopped: boolean, held: AgentCell }
+
+// the stack review a cell shows, as the drawer would follow it; null for a cell that shows none
+export const followedOf = (cell: AgentCell | null, stopped: boolean): Followed | null => {
+  const review = cell === null ? null : stackReviewOf(cell)
+  return cell === null || review === null ? null : { runId: review.runId, from: review.from, stopped, held: cell }
+}
+
+// the followed review among the runs read of the PR it was started from; undefined until they are read, and when it is not among them
+export const followedRun = (followed: Followed, review: Loadable<RunView>): RunView | undefined =>
+  review.state === 'ready' ? review.items.find((run) => run.id === followed.runId) : undefined
+
+// whether a stack review still shows on the layers it covers, as the server's stackRunCover has it
+export const reviewCovers = (run: Pick<RunView, 'status'>): boolean => ['queued', 'running', 'needsInput'].includes(run.status)
+
+// a newer run on the PR's cell than the one followed takes the card, as it takes the cell in the tables
+export const followSuperseded = (cell: AgentCell | null, followed: Followed): boolean =>
+  cell !== null && cell.runId !== null && cell.runId > followed.runId
+
+// a stack review's card on another layer, from the review's own run: the run's fields are all its own, and what the PR can start stays the PR's. The label and the words are the server's for a covered layer (agentCell)
+const cellOfReview = (cell: AgentCell, followed: Followed, run: RunView): AgentCell => {
+  const shown = cellFromRun(cell, run)
+  const from = `Stack review from #${followed.from}`
+  return {
+    ...shown,
+    label: from,
+    text: shown.text === null ? null : `${from} · ${shown.text}`,
+    keyWarnings: run.keyWarnings ?? [],
+    jumped: run.jumped,
+    sessionStart: run.sessionStart,
+    origin: run.origin,
+    queuedAt: run.queuedAt,
+    posted: null,
+    stackRun: { from: followed.from, runId: run.id, ownStatus: cell.stackRun == null ? cell.status : cell.stackRun.ownStatus, headSha: followed.held.stackRun?.headSha ?? null },
+  }
+}
+
+// the cell with no run on it: what the PR can start stays
+const withoutRun = (cell: AgentCell): AgentCell => {
+  const idle = goneRow(0, null, '').agent as AgentCell
+  return { ...idle, label: cell.action.label, action: cell.action, starts: cell.starts, models: cell.models, lastReviewAt: cell.lastReviewAt }
+}
+
+// the cell to show while a stack review is followed. cell is the PR's own row's. On a PR still in the tables that row is the authority for as long as it shows the review itself; after that the review's own run is, for a review Stop and open stopped. On a PR that left the tables the review shows while it would cover the PR (queued, running, or waiting), or once Stop and open stopped it, and the PR's own latest run shows after it. A newer run of the PR's own takes the card in every case
+export const followedCell = (cell: AgentCell | null, open: boolean, runs: Loadable<RunView>, followed: Followed | null, review: Loadable<RunView>): AgentCell | null => {
+  const own = open ? cell : latestCell(cell, runs)
+  if (own === null || followed === null || followSuperseded(own, followed)) return own
+  if (open && own.runId === followed.runId) return own
+  const run = followedRun(followed, review)
+  if (run !== undefined && (followed.stopped || reviewCovers(run))) return cellOfReview(own, followed, run)
+  // not read yet, or the read failed: the card as last known, beside what the PR can start now
+  if (review.state !== 'ready') return { ...followed.held, action: own.action, starts: own.starts, models: own.models, lastReviewAt: own.lastReviewAt }
+  return own.runId === followed.runId ? latestCell(withoutRun(own), runs) : own
+}
+
 // a confirmation outlives nothing: a stop is about one run that must still be running, a start
 // about a start the PR still offers and can run now; otherwise it is dropped
 export const confirmHolds = (confirm: Confirm, cell: AgentCell | null, open: boolean): boolean => {
@@ -1930,6 +2009,10 @@ export const refetchKeys = (cell: AgentCell | null): { runs: string, reports: st
   }
 }
 
+// when to read a followed stack review again: this PR's row or the row of the PR it was started from says a run moved. The second says so of a waiting review, which is not read on a timer
+export const refetchReviewKey = (cell: AgentCell | null, starter: AgentCell | null): string =>
+  `${refetchKeys(cell).runs}/${refetchKeys(starter).runs}`
+
 // when to ask for the reports list alone again: the head moved, which changes whether each report is at it; the latest run's report was posted; the row was read from GitHub again, which imports the reports folder and may bring a post; or another self-review is the latest
 export const reportListKey = (row: Pick<OpenRow, 'headSha' | 'agent'> & { freshness?: { fetchedAt: string }, selfReview?: { id: number | null } }): string =>
   [row.headSha, row.freshness?.fetchedAt ?? null, row.agent?.posted ?? null, row.selfReview?.id ?? null].join('|')
@@ -1961,34 +2044,15 @@ export const focusKeySelector = (key: string): string => `[data-focus-key="${quo
 // in elsewhere keeps it
 export const mayMoveFocus = (where: { insideDrawer: boolean, onBody: boolean }): boolean => where.insideDrawer || where.onBody
 
-// whether the page's Escape handler acts on a key event: always inside the panels (a radio in the
-// confirmation is still the drawer's), never in a text field of the page behind, whose Escape
-// clears or reverts it
+// whether the shared Escape handler (public/slideout.ts) acts on a key event: always inside the panels (a radio in the confirmation is still the drawer's), never in a text field of the page behind, whose Escape clears or reverts it
 export const escapeApplies = (target: { tag: string, editable: boolean, inPanel: boolean }): boolean => {
   if (target.inPanel) return true
   const tag = target.tag.toLowerCase()
   return !(target.editable || tag === 'input' || tag === 'textarea' || tag === 'select')
 }
 
-// what Escape closes, topmost first: the report panel, then a confirmation waiting in the
-// drawer (never while its request is on its way), then the drawer itself
-export type EscapeState = { report: boolean, confirm: boolean, busy: boolean, drawer: boolean }
-
-export const escapeTarget = (state: EscapeState): 'report' | 'confirm' | 'drawer' | null => {
-  if (state.report) return 'report'
-  if (state.busy) return null
-  if (state.confirm) return 'confirm'
-  return state.drawer ? 'drawer' : null
-}
-
-// a press outside the drawer closes it, as Escape's last step does. A press inside the drawer or its report panel is the drawer's own, and a press on a control that opens a drawer switches this one to that row instead of closing and reopening it. Nothing closes while a request is on its way, as for Escape, so a Start in progress keeps its confirmation on screen
-export type OutsidePressState = { inPanel: boolean, opener: boolean, busy: boolean }
-
-export const outsidePressCloses = (press: OutsidePressState): boolean => !press.inPanel && !press.opener && !press.busy
-
-// the one page-level handler for a press outside a drawer, shared by the PR drawer and the sweep drawer: it asks whichever drawer is open and returns whether one closed. The panel selector names every surface whose press is a drawer's own, so a press in either drawer, a confirmation included, or in the report panel closes nothing
+// what a press or a click landed on, as far as these ask of it
 export type PressTarget = { closest: (selector: string) => unknown }
-export type OutsideDrawer = { isOpen: () => boolean, outside: (where: { inPanel: boolean, opener: boolean }) => boolean }
 
 // a PR's row in one of the tables, and what inside a row keeps its own click
 export const prRowSelector = 'tr[data-pr][data-table]'
@@ -1998,17 +2062,10 @@ export const rowControlSelector = 'a[href], button, input, select, textarea, lab
 export const plainRowOf = <E = unknown>(target: PressTarget): E | null =>
   target.closest(rowControlSelector) === null ? target.closest(prRowSelector) as E | null : null
 
-export const drawerPanelSelector = '#drawer, #sweep-drawer, #report-panel'
+// a Board card off its links, buttons, and Verify form: a click on it opens its plan drawer, as a row's does
+export const boardCardSelector = 'article.board-card[data-work]'
+export const plainCardOf = <E = unknown>(target: PressTarget): E | null =>
+  target.closest(`${rowControlSelector}, form`) === null ? target.closest(boardCardSelector) as E | null : null
 
-export const closeOnOutsidePress = (drawers: readonly OutsideDrawer[], target: PressTarget | null): boolean => {
-  const where = {
-    inPanel: target !== null && target.closest(drawerPanelSelector) !== null,
-    opener: target !== null && (target.closest(drawerOpenerSelector) !== null || plainRowOf(target) !== null),
-  }
-  let closed = false
-  for (const open of drawers) if (open.isOpen() && open.outside(where)) closed = true
-  return closed
-}
-
-// the page's controls whose click opens a drawer: another row's Agent cell, the changes-requested banner's Open agent and Fix session buttons, a sweep's broom or status, a notification's button in the panel, and anything in a toast, so dismissing one leaves the drawer open
-export const drawerOpenerSelector = 'button[data-agent="open"][data-pr], button[data-open-agent], button[data-fix-session], button[data-sweep], button[data-notice-open], #toasts'
+// the page's controls whose click opens a slide-out: another row's Agent cell, the changes-requested banner's Open agent and Fix session buttons, a sweep's broom or status, a PR on the Board or a work item's page, a Board card's Plan lines, a report's Open, a notification's button in the panel, and anything in a toast, so dismissing one leaves the drawer open
+export const drawerOpenerSelector = 'button[data-agent="open"][data-pr], button[data-open-agent], button[data-fix-session], button[data-sweep], button[data-open-pr], button[data-open-plan], button[data-open-report], button[data-notice-open], #toasts'

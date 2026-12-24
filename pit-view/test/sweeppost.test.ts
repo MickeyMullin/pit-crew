@@ -19,7 +19,7 @@ import type { View } from '../src/poller.ts'
 import type { StartRequest, SweepOffer } from '../src/launcher.ts'
 import type { SweepsView } from '../src/sweeps.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { fakeLaunch, fakeRunner, fakeTime, fixtureRunner, ok, failed, openPage1, openPage2, sweepResult, sweepRow, tempDir } from './helpers.ts'
+import { autoReviewOn, fakeLaunch, fakeRunner, fakeTime, fixtureRunner, ok, failed, openPage1, openPage2, sweepResult, sweepRow, tempDir } from './helpers.ts'
 import type { Call, FakeLaunch, FakeRunner } from './helpers.ts'
 
 const repo = scenario.repo
@@ -226,7 +226,7 @@ const setup = async (behavior: Behavior = {}, extra: Record<string, unknown> = {
   const { dir: home, cleanup: removeHome } = await tempDir()
   const configPath = join(home, '.config', 'pit-view', 'config.json')
   await mkdir(join(configPath, '..'), { recursive: true })
-  await writeFile(configPath, JSON.stringify({ repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit', ...extra }), 'utf8')
+  await writeFile(configPath, JSON.stringify({ repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit', autoReview: autoReviewOn(), ...extra }), 'utf8')
   const time = fakeTime()
   const launch = fakeLaunch()
   const runner = ghWorld(behavior)

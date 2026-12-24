@@ -106,7 +106,7 @@ export const slugOf = (text: string): string => {
 }
 
 // a header as it is matched: trimmed, its inner spaces made one, and in any case
-const headerKey = (name: string): string => name.trim().replace(/\s+/g, ' ').toLowerCase()
+export const headerKey = (name: string): string => name.trim().replace(/\s+/g, ' ').toLowerCase()
 
 // a cell as stored: line breaks kept, the space around it dropped, and an empty cell nothing
 const cellText = (value: string | undefined): string | null => {

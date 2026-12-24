@@ -2,6 +2,7 @@
 // Create work item and Attach for one PR (section 13 of DESIGN.md, The pages): a small panel opened from a PR row on the PR page or from the Work tab's Unlinked PRs, with the two forms behind a switch. Create makes the Dispatch task with the title and ticket shown, both editable, then attaches the PR; Attach links the PR to a work item chosen from the list. Nothing is sent before its button is pressed
 import type { WorkItemView } from '../src/work.ts'
 import { h } from './dom.ts'
+import { editedFrom } from './slideout.ts'
 import { attachPr, createFromPr, failText } from './workapi.ts'
 
 export type PrChoice = { number: number, title: string, tickets: readonly string[] }
@@ -100,8 +101,10 @@ export const workForm = (options: WorkFormOptions): HTMLElement => {
     if (made !== null) return retryForm(made)
     const title = h('input', { id: idOf('title'), class: 'input', type: 'text', maxlength: 300, autocomplete: 'off', required: true })
     title.value = pr.title
+    title.dataset.prefill = title.value
     const ticket = h('input', { id: idOf('ticket'), class: 'input mono', type: 'text', maxlength: 40, autocomplete: 'off', placeholder: 'none', spellcheck: 'false' })
     ticket.value = offeredTicket(pr, items)
+    ticket.dataset.prefill = ticket.value
     const form = h('form', { class: 'work-form-body', 'data-form': 'create', novalidate: true },
       h('label', { class: 'work-form-label', for: idOf('title') }, 'Title'), title,
       h('label', { class: 'work-form-label', for: idOf('ticket') }, 'Ticket key'), ticket,
@@ -172,7 +175,7 @@ export const workForm = (options: WorkFormOptions): HTMLElement => {
   return root
 }
 
-// the panel itself: one at a time, placed under the control that opened it, closed by Cancel, Escape, a press outside it, or a success. While a request is on its way nothing closes it, so what the request ends with is always seen; and an item a Create made whose attach failed is kept by PR, so the panel opened again for that PR offers only the attach to it, never a second task
+// the panel itself: one at a time, placed under the control that opened it, closed by Cancel, Escape, a press outside it, or a success. Text typed in it and not sent keeps it open against Escape, a press outside, and another PR's button, and it says so; Cancel discards the text. While a request is on its way nothing closes it, so what the request ends with is always seen; and an item a Create made whose attach failed is kept by PR, so the panel opened again for that PR offers only the attach to it, never a second task
 export type WorkPopover = { open: (anchor: HTMLElement, options: Omit<WorkFormOptions, 'cancel' | 'made' | 'onMade' | 'onBusy'>) => void, close: () => void, isOpen: () => boolean, busy: () => boolean }
 
 export const createWorkPopover = (doc: Document): WorkPopover => {
@@ -188,21 +191,32 @@ export const createWorkPopover = (doc: Document): WorkPopover => {
     opener?.focus()
     opener = null
   }
+  // true when the panel holds an edit of what its fields were offered with (editedFrom), which it then says
+  const held = (): boolean => {
+    if (panel === null || busy) return false
+    if (![...panel.querySelectorAll<HTMLInputElement>('input[data-prefill]')].some((field) => editedFrom(field.dataset.prefill ?? '', field.value))) return false
+    const status = panel.querySelector<HTMLElement>('.work-form-status')
+    if (status !== null) {
+      status.textContent = 'Not closed: the text you typed has not been sent. Cancel discards it.'
+      status.dataset.tone = 'red'
+    }
+    return true
+  }
   doc.addEventListener('keydown', (event) => {
     if (panel !== null && event.key === 'Escape') {
       event.preventDefault()
-      close()
+      if (!held()) close()
     }
   })
   doc.addEventListener('pointerdown', (event) => {
     if (panel === null) return
     const target = event.target as Node | null
     if (target !== null && (panel.contains(target) || opener?.contains(target) === true)) return
-    close()
+    if (!held()) close()
   })
   return {
     open: (anchor, options) => {
-      if (busy) return
+      if (busy || held()) return
       close()
       opener = anchor
       const number = options.pr.number

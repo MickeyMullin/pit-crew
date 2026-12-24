@@ -7,12 +7,12 @@ import { basename, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Cache, KeyWarning, MarkCleared, NewRun, NewSweep, Origin, PostRecord, QueueReason, Run, RunChanges, RunStatus, Session, SessionStart, Sweep, SweepChanges, SweepRowReport, UnprovedExit } from './cache.ts'
 import { defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, registryRunners, resumeLimitBytes, tildePath } from './config.ts'
-import type { AgentSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
+import type { AgentSettings, AutoReviewSettings, Clock, Config, ExtraInstructions, RunnerName, RunRunner } from './config.ts'
 import { listVerdict, structuredFindingsProblem, unlistedFindings, unlistedWords, withRenderedFindings } from './findings.ts'
 import type { StructuredFinding } from './findings.ts'
 import { findingsCheckFile, findingsCheckSchema, findingsCheckScript, findingsCheckScriptText, sha256Of } from './findingscheck.ts'
 import type { FindingsCheckRecord } from './findingscheck.ts'
-import { ciStateOf, failingChecksOf, hasStandingChangeRequest, isBotLogin, isMine, markedStack, markedStackMembers, viewerReview } from './derive.ts'
+import { ciStateOf, failingChecksOf, hasStandingChangeRequest, isBotLogin, isMine, markedStack, markedStackMembers, markedStackTop, viewerReview } from './derive.ts'
 import type { CiReading } from './derive.ts'
 import type { Stack } from './derive.ts'
 import { fetchViewerLogin, refusedByGitHubWords, viewerPosts } from './github.ts'
@@ -940,6 +940,14 @@ const registryReviews: readonly string[] = ['review-pr', 'review-stack', 'review
 export const postSwitchOn = (reason: QueueReason | null, config: Config): boolean =>
   (reason === 'dependabot' ? config.autoReview?.post.dependabot : config.autoReview?.post.others) === true
 
+// whether auto-review's settings opt in to a scheduled run's kind: dependabot for a sweep or a Dependabot run, own for a self-review, and others for any other
+export const optedIn = (reason: QueueReason | null, auto: AutoReviewSettings): boolean =>
+  reason === 'dependabot' ? auto.dependabot : reason === 'selfReview' ? auto.own : auto.others
+
+// whether this config still lets a scheduled run of this kind start: auto-review is on, and so is the kind's opt-in. A config with no autoReview key is off
+export const autoReviewStarts = (reason: QueueReason | null, config: Config): boolean =>
+  config.autoReview?.enabled === true && optedIn(reason, config.autoReview)
+
 export const claudeInvocation = (spec: LaunchSpec): Invocation => ({
   command: 'claude',
   args: [
@@ -1788,6 +1796,8 @@ export type AgentCell = {
   sessionRunner?: 'codex'
   // only while neither Claude nor Codex can run update-pr (not installed, not signed in, or Claude's command file missing): why Update branch and Resolve conflicts cannot start
   updateRefusal?: string
+  // only while Claude's update-pr command file is missing: Update branch and Resolve conflicts then run on Codex, and their confirmations name its model
+  updateCommandMissing?: string
   // the model each runner will start with, named for the confirmations that ask before a click starts a run; the same configuration the command line is built from
   models: RunnerModels
   // own PRs: the self-review report's time; others': the viewer's latest review
@@ -1842,8 +1852,8 @@ export type AgentCell = {
   clearMark: ClearMarkOffer | null
   // how the mark of the run on show was last cleared, by hand or by a refresh, for the drawer's one line about it; null while none was
   markCleared: MarkCleared | null
-  // set while the run on show is a stack review started from another PR: that PR's number, and the status of this PR's own latest run behind it, null with none. Null on the PR it started from, and on every other cell
-  stackRun: { from: number, ownStatus: RunStatus | null } | null
+  // set while the run on show is a stack review started from another PR: that PR's number, the run's id, which tells it from another run a page builds a card for from the same row, the status of this PR's own latest run behind it, null with none, and the full head SHA of the stack's top layer, which is what the review reads, null when the top layer cannot be told. Null on the PR it started from, and on every other cell
+  stackRun: { from: number, runId: number, ownStatus: RunStatus | null, headSha: string | null } | null
 }
 
 export type FailureKind = 'noResult' | 'noReport' | 'badResult' | 'permissionDenied' | 'serverRestarted' | 'spawnFailed' | 'worktreeFailed' | 'providerLimit' | 'modelUnavailable'
@@ -2231,6 +2241,13 @@ const stackRunMembers = (run: Run, prs: readonly RawOpenPr[]): number[] => {
   })
 }
 
+// the head of the layer a review-stack run reads, the top one: the top its result names, or before the first result the top of the stack GitHub marks for the PR it started from; null when that PR is not among the open ones or GitHub's marks do not say which is the top
+export const stackRunHead = (run: Run, prs: readonly RawOpenPr[]): string | null => {
+  const target = run.result?.schema === 'pit-crew/review-result@1' ? run.result.target : null
+  const top = target !== null && 'top' in target ? target.top : markedStackTop(prs, run.number)
+  return prs.find((pr) => pr.number === top)?.headRefOid ?? null
+}
+
 // each PR's newest review-stack run that covers it, while that run is queued, running, or waiting for an answer. runs holds each PR's latest run, so a stack run its own PR has moved on from covers nothing; prs holds every open PR, hidden ones included, since a hidden layer still joins the layers around it. The PR a run started from is covered by that run too, which changes nothing there: agentCell takes a cover only when it is newer than the PR's own latest run
 export const stackRunCover = (runs: Iterable<Run>, prs: readonly RawOpenPr[]): Map<number, Run> => {
   const cover = new Map<number, Run>()
@@ -2343,7 +2360,7 @@ export const markReading = (run: Run, pr: RawOpenPr, viewer: string, readStarted
   return readStartedMs - attempted >= unknownMarkSettleMs ? { kind: 'none' } : null
 }
 
-export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: Pick<StoredReview, 'at'> | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing, available: RunnerAvailability = runnersUnread): AgentCell => {
+export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: Pick<StoredReview, 'at'> | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing, available: RunnerAvailability = runnersUnread, coverHead: string | null = null): AgentCell => {
   const mine = isMine(pr, config)
   const plan = defaultRun(pr, config)
   // the button's text; the run's own label is unchanged
@@ -2377,7 +2394,7 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
   return {
     ...idle,
     state,
-    stackRun: covered ? { from: run.number, ownStatus: ownRun?.status ?? null } : null,
+    stackRun: covered ? { from: run.number, runId: run.id, ownStatus: ownRun?.status ?? null, headSha: coverHead } : null,
     label: state === 'idle' ? plan.label : covered ? from : run.label,
     runId: run.id,
     runner: run.runner,
@@ -2414,10 +2431,14 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
   }
 }
 
-// the Update session runs on Claude or Codex, so it is refused only while neither can run it, with both reasons
-const updateRefusalOf = (missing: MissingCommands, available: RunnerAvailability): Pick<AgentCell, 'updateRefusal'> => {
-  const claude = available.claude ?? commandRefusal(missing, 'update-pr', 'claude')
-  return claude === null || available.codex === undefined ? {} : { updateRefusal: `${claude}; ${available.codex}` }
+// the Update session runs on Claude or Codex, so it is refused only while neither can run it, with both reasons. A missing Claude command alone is carried too, since the session then runs on Codex
+const updateRefusalOf = (missing: MissingCommands, available: RunnerAvailability): Pick<AgentCell, 'updateRefusal' | 'updateCommandMissing'> => {
+  const command = commandRefusal(missing, 'update-pr', 'claude')
+  const claude = available.claude ?? command
+  return {
+    ...(command === null ? {} : { updateCommandMissing: command }),
+    ...(claude === null || available.codex === undefined ? {} : { updateRefusal: `${claude}; ${available.codex}` }),
+  }
 }
 
 // a run as the API serves it: the row, with its five step slots always present and whether it was a tandem review
@@ -3667,7 +3688,7 @@ export type Launcher<T extends Session = Run> = {
   close: () => Promise<void>
   // scheduled starts (section 10 of DESIGN.md, One review cap): the row, queued in its own table and never in the line
   queueScheduled: (request: StartRequest, cwd: string, fields: ScheduledFields) => T
-  // starts a queued scheduled row through the same checks, turn, slot, and launch as any start, or leaves it queued when a new review would wait or gh cannot confirm the viewer. The slot is held before prepare runs, which makes the worktree and answers with its path; a failure there fails the run as worktreeFailed and gives the slot back. The arguments in changes are what the run was built with; the launch adds --no-post if the run's posting switch is off by its spawn, and settles the flag and the text on the standing instructions in effect then
+  // starts a queued scheduled row through the same checks, turn, slot, and launch as any start, or leaves it queued when a new review would wait, auto-review or the run's opt-in is off, or gh cannot confirm the viewer. The slot is held before prepare runs, which makes the worktree and answers with its path; a failure there fails the run as worktreeFailed and gives the slot back. The arguments in changes are what the run was built with; the launch puts the row back in the queue if auto-review or the run's opt-in is off by its spawn, adds --no-post if its posting switch is, and settles the flag and the text on the standing instructions in effect then
   startScheduled: (id: number, request: StartRequest, changes: RunChanges, prepare: (run: T) => Promise<string>) => Promise<T | null>
   // drops a queued scheduled row that will not start
   skipQueued: (id: number, note: string) => T
@@ -4582,8 +4603,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const conducted = unproved === undefined && store.schema === null && store.recordsModels && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args) ? await conductedModels(entry) : null
     if (unproved === undefined && store.schema === null && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args)) advisories.push(...await conductedAdvisories(entry))
     if (conducted !== null) {
-      const requestText = await ownText(join(entry.dir, 'request.json'))
-      const requestRecord = requestText === null ? null : JSON.parse(requestText) as Record<string, unknown>
+      // a request.json that holds no record is left as it is, and the row alone takes the outcomes
+      const requestRecord = await readRequest(entry.dir)
       if (requestRecord !== null) await writeRequest(entry.id, entry.dir, { ...requestRecord, models: conducted })
     }
     // from when a scheduled run's outcome is recorded as done or stopped, its resume command names the clone, whether or not its worktree then goes
@@ -4998,10 +5019,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }, (id) => tildePath(join(runsDir, String(id)), home))
   }
 
-  // request.json written whole once its process exists, through a temp file and a rename, so a link the child put at its name is replaced and never written through: a write refused, at once or later, is logged and answered with false rather than thrown, since nothing may throw while a process is not yet watched
-  const writeRequest = (id: number, dir: string, contents: Record<string, unknown>): Promise<boolean> => {
+  // the one way request.json is written, before the spawn and after it: whole, through a temp file and a rename, so a reader sees the old file or the new one and never an empty or partial one, and a link the child put at its name is replaced and never written through. A write refused, at once or later, is logged and answered with false rather than thrown, since nothing may throw while a process is not yet watched; onRefused is handed the error, for the write before the spawn, whose refusal fails the start
+  const writeRequest = (id: number, dir: string, contents: Record<string, unknown>, onRefused: (error: unknown) => void = () => {}): Promise<boolean> => {
     const refused = (error: unknown): boolean => {
-      log(`${noun} ${id}: cannot update request.json: ${messageOf(error)}`)
+      log(`${noun} ${id}: cannot write request.json: ${messageOf(error)}`)
+      onRefused(error)
       return false
     }
     try {
@@ -5011,15 +5033,27 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }
   }
 
-  // a launch that no longer fits at the last moment before its spawn: nothing has started, so a stop asked meanwhile ends it here, and otherwise its row reads queued again, since when it first waited, and it stands at the head of the line. A write the database refuses throws, for the launch to fail it. Either way the end of the launch releases its slot and reads the queue again
-  const notStarted = (run: T, request: StartRequest, admitted: Admitted, waitingSince: string): T => {
+  // the one way request.json is read back: null when it is missing, a link, unreadable, empty, or not one JSON object, so no reader throws over a file the child, or a crash, left broken
+  const readRequest = async (dir: string): Promise<Record<string, unknown> | null> => {
+    const text = await ownText(join(dir, 'request.json'))
+    if (text === null) return null
+    try {
+      const value: unknown = JSON.parse(text)
+      return isObject(value) ? value : null
+    } catch {
+      return null
+    }
+  }
+
+  // a launch that no longer fits, or a scheduled one turned off, at the last moment before its spawn: nothing has started, so a stop asked meanwhile ends it here, and otherwise its row reads queued again, since when it first waited, and it stands at the head of the line. A write the database refuses throws, for the launch to fail it. Either way the end of the launch releases its slot and reads the queue again
+  const notStarted = (run: T, request: StartRequest, admitted: Admitted, waitingSince: string, why: string): T => {
     const stopAsked = launching.get(run.id) === true
     launching.delete(run.id)
     if (stopAsked) return end(run, { status: 'stopped', finishedAt: now() }, 'stopped before it started')
     const back = store.update(run.id, { status: 'queued', startedAt: waitingSince })
     // a scheduled row waits in its own table, never in the line
     if (back.origin === 'manual') line.putBack(lineEntry(back, request, admitted.viewer))
-    log(`${noun} ${run.id}: not started, the cap is now lower; it waits again ${back.origin === 'manual' ? 'at the head of the queue' : 'in its own table'}`)
+    log(`${noun} ${run.id}: not started, ${why}; it waits again ${back.origin === 'manual' ? 'at the head of the queue' : 'in its own table'}`)
     changed(back)
     return back
   }
@@ -5284,7 +5318,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         if (planned !== null) await fs.writeFile(join(dir, 'plan.json'), `${JSON.stringify(planned.plan, null, 2)}\n`)
         // a single review checks its findings list with Pit View before any post, through this script (section 8 of DESIGN.md, Structured findings, The check before a single run posts); a review in tandem's parts never post their own text
         if (planned === null && run.command === 'review-pr') await fs.writeFile(join(dir, findingsCheckScript), findingsCheckScriptText(process.execPath, dir))
-        await fs.writeFile(join(dir, 'request.json'), `${JSON.stringify({ ...record, pid: null, pidStartedAt: null }, null, 2)}\n`)
+        let refusal: unknown = null
+        const written = await writeRequest(run.id, dir, { ...record, pid: null, pidStartedAt: null }, (error) => {
+          refusal = error
+        })
+        if (!written) throw refusal
       } while (fileTextOf(textNow()) !== fileTextOf(extra))
       // a review in tandem with a hermes reviewer, fallback, or consolidator clears their files with the keys read now as well, as a hermes run does
       if (tandemHermes) {
@@ -5302,10 +5340,12 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         const current = options.config()
         const why = unbound(request.repo, admitted.viewer, current)
         if (why !== null) throw new Error(`not started: ${why}`)
+        // off means no new runs: a scheduled run whose auto-review or opt-in was turned off during its start goes back to its own table, as one whose opt-in went off while it waited stays there. Read ahead of the pair, so a run that is not to start does not fail over it
+        if (run.origin === 'auto' && !autoReviewStarts(run.reason, current)) return notStarted(run, request, admitted, queuedSince ?? run.startedAt, 'auto-review or its opt-in is now off')
         const pairNote = tandemRefusal(run, request, current)
         if (pairNote !== null) throw new LaunchError('tandemPair', pairNote.slice('tandemPair: '.length))
         // the owner's jump goes past the cap by choice, so the cap never sends it back
-        if (admitted.jump !== true && !line.fitsAtSpawn(admitted.attempt, admitted.slot, current)) return notStarted(run, request, admitted, queuedSince ?? run.startedAt)
+        if (admitted.jump !== true && !line.fitsAtSpawn(admitted.attempt, admitted.slot, current)) return notStarted(run, request, admitted, queuedSince ?? run.startedAt, 'the cap is now lower')
         // the row says what the process is about to be told, and a start the cap took back above leaves its row as it was
         if (scheduledText) run = store.update(run.id, { args: argsUnderText(run.args, extra), extraInstructions: extra })
         // a scheduled run built to post keeps that leave only while its switch is still on, and otherwise takes --no-post here. This only ever adds the flag: a switch turned on since never takes it away, so a run built without leave to post stays without it. A manual run answers to no switch
@@ -5727,12 +5767,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       if (closed) return
       if (live.has(run.id)) continue
       const dir = expandHome(run.dir, home)
-      let request: RequestFile = {}
-      try {
-        request = JSON.parse(await ownText(join(dir, 'request.json')) ?? '{}') as RequestFile
-      } catch {
-        request = {}
-      }
+      // a request.json that holds no record says nothing, and the row alone is gone by
+      const request: RequestFile = await readRequest(dir) ?? {}
       // the pid and its start time are each written to both request.json and the row from the same values, and either write may have been refused, so each is taken from whichever record kept it; two records that kept different values cannot both describe the run's process, and neither is trusted
       const pids = new Set([request.pid, run.pid].filter((value) => typeof value === 'number'))
       const startTimes = new Set([request.pidStartedAt, run.pidStartedAt].filter((value) => typeof value === 'string'))
@@ -6054,7 +6090,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       const fresh = store.get(id)
       if (fresh === null || fresh.status !== 'queued') return fresh
       line.admit()
-      if (waited || line.waits('review', current) || unbound(request.repo, config.viewer, current) !== null || postHeld(request) !== null || heldReason(request) !== null) return fresh
+      if (waited || line.waits('review', current) || !autoReviewStarts(fresh.reason, current) || unbound(request.repo, config.viewer, current) !== null || postHeld(request) !== null || heldReason(request) !== null) return fresh
       const attempt = line.reserve('review')
       line.opened(1)
       turn.decided()

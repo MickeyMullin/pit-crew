@@ -16,7 +16,7 @@ import { tokenHeader } from './agent.ts'
 import { byId, h, setText, svg } from './dom.ts'
 import type { Shape } from './dom.ts'
 import { browserTimeZone, formatClock, parseTimeFormat, setTimeFormat } from './format.ts'
-import { loadInstance, loginAgentText, showInstance, showSignOut, showVersion } from './instance.ts'
+import { loginAgentText } from './instance.ts'
 import {
   atPaneDefaults, autoCapError, avatarChoices, changeKind, configChannel, configPathText, dayNames, densityChoices, errorId, fieldId, inertPostKinds, inertPostNote, instructionsLine, intervalLegacyNote, intervalOptions, isDirty, keepQueueSwitch,
   kindChoices, needsRefresh, nowLine, nowUnsavedNote, postingAsLine, resetPane, scheduleSummary,
@@ -29,8 +29,8 @@ import type { PaneName, Route, SettingEntry } from './settings-nav.ts'
 import { keyLines, keyRoute } from './openrouterkey.ts'
 import type { KeyView } from './openrouterkey.ts'
 import { readToken } from './runapi.ts'
+import { mountSidebar } from './sidebar.ts'
 import { mountStickyHeader, trackHeight } from './sticky.ts'
-import { mountThemeToggle } from './theme.ts'
 
 const removeIcon: Shape[] = [['path', { d: 'M6 6l12 12' }], ['path', { d: 'M18 6L6 18' }]]
 
@@ -39,6 +39,8 @@ const makeId = (): string => {
   idCount += 1
   return `r${idCount}`
 }
+
+const sidebar = mountSidebar(document, 'settings')
 
 type Tone = 'normal' | 'ok' | 'error'
 
@@ -255,6 +257,14 @@ const mountPanes = (): void => {
       more.hidden = !open
     })
   }
+  // Maintenance's cleanup item (section 6 of DESIGN.md, Settings page): Preview only shows or hides what is still to be decided. Clean up has no handler and stays disabled until the owner says what stale means
+  const preview = byId('maintenance-clean')
+  preview.addEventListener('click', () => {
+    const open = preview.getAttribute('aria-expanded') !== 'true'
+    preview.setAttribute('aria-expanded', String(open))
+    setText(preview, open ? 'Hide' : 'Preview')
+    byId('maintenance-clean-preview').hidden = !open
+  })
   const find = byId<HTMLInputElement>('settings-find')
   find.addEventListener('input', () => showFound(find.value))
   find.addEventListener('keydown', (event) => {
@@ -331,6 +341,12 @@ const personRow = (person: PersonForm, index: number): HTMLFieldSetElement => {
     person.color = color.value.toUpperCase()
     edited()
   })
+  const jiraNames = h('textarea', { id: fieldId(at('jiraNames')), class: 'input', rows: '2', autocomplete: 'off', spellcheck: 'false', 'aria-describedby': 'people-jira-hint' })
+  jiraNames.value = person.jiraNames
+  jiraNames.addEventListener('input', () => {
+    person.jiraNames = jiraNames.value
+    edited()
+  })
   return h('fieldset', { class: 'row person-grid', 'data-row': person.id },
     legend,
     cell(at('login'), 'login', 'GitHub login', textInput(at('login'), person.login, (value) => {
@@ -354,6 +370,7 @@ const personRow = (person: PersonForm, index: number): HTMLFieldSetElement => {
     cell(at('color'), 'color', 'Color', color),
     h('div', { class: 'cell cell-preview' }, h('span', { class: 'row-label', 'aria-hidden': 'true' }, 'Preview'), preview),
     h('div', { class: 'cell cell-remove' }, remove),
+    cell(at('jiraNames'), 'jira', 'Jira names (optional)', jiraNames),
   )
 }
 
@@ -1091,6 +1108,8 @@ const save = async (): Promise<void> => {
     if (!response.ok) throw new Error(`PUT /api/config answered ${response.status}`)
     const before = current.saved
     current.saved = body as Config
+    // the repository and the viewer may be new
+    void sidebar.refresh()
     setTimeFormat(parseTimeFormat(current.saved.timeFormat))
     current.form = toForm(current.saved, makeId)
     current.errors = []
@@ -1357,25 +1376,21 @@ const load = async (): Promise<void> => {
   renderAll()
   state.hidden = true
   byId('settings-form').hidden = false
-  // the address opens its pane, and its field when it names one: the header's repo button links to #general/f-repo, and an old card anchor such as #repository still lands where that card's settings now are
+  // the address opens its pane, and its field when it names one: the left panel's repo button links to #general/f-repo, and an old card anchor such as #repository still lands where that card's settings now are
   openRoute(window.location.hash, false)
   await loadExtras()
 }
 
 setText(byId('config-path'), configPathText)
 setText(byId('status-config-path'), configPathText)
-void loadInstance().then((info) => {
+void sidebar.instance.then((info) => {
   if (info === null) return
-  showInstance(info)
   setText(byId('config-path'), info.configPath)
   setText(byId('status-config-path'), info.configPath)
   setText(byId('login-agent-status'), loginAgentText(info.loginAgent))
 })
 mountStickyHeader(byId('site-header'))
 trackHeight(byId('save-bar'), '--save-bar-height')
-mountThemeToggle(byId<HTMLButtonElement>('theme'))
-showSignOut(document)
-showVersion(document)
 bindStatic()
 
 byId('settings-form').addEventListener('submit', (event) => {

@@ -10,23 +10,23 @@ import type { ReportEntry } from '../src/reportlist.ts'
 import type { RouterView } from '../src/router.ts'
 import { actionBound, actionDoneText, actionOffers, actionRefusalText, actionRequest, closeAsk, p3Ask } from './actionsview.ts'
 import type { ActionConfirmModel, ActionKind, P3Model, PersonChoice } from './actionsview.ts'
-import { clearMarkRequest, postAllowOf, postRequest, refusalText, rereadRequest, retryRequest, startRequest, stopRequest } from './agent.ts'
-import { answeredContext, contextFresh, contextLine, followsContext, isWaiting, providerDetail, providerPicks, stopWaitRequest, waitNotice, withContexts, withProvider } from './contextview.ts'
+import { clearMarkRequest, postAllowOf, postRequest, refusalText, rereadRequest, retryRequest, sentence, startRequest, stopRequest } from './agent.ts'
+import { answeredContext, contextFor, contextFresh, contextLine, followsContext, isWaiting, providerDetail, providerPicks, stopWaitRequest, waitNotice, withContexts, withProvider } from './contextview.ts'
 import type { ProviderPick } from './contextview.ts'
 import type { ContextAnswer, ContextState } from './contextview.ts'
 import type { AgentCell, FixPromptAsk, PostForm, RunView, StartKind } from './agent.ts'
 import { copyText, tickTimers, timerLine } from './agentcell.ts'
-import { copyPromptButton } from './copyreport.ts'
+import { copyPromptButton, copyTextButton, listText } from './copyreport.ts'
 import { drawerBackButton } from './drawerback.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import {
-  runnerBlocked, secondaryBlocked, askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, escapeTarget, focusKeySelector, goneRow, latestCell, loadErrorText, mayMoveFocus, optionOf, outsidePressCloses, pickModel, primaryRunnerPick, refetchKeys, reportListKey, secondaryPick, settledSecondary, settledStart,
-  nextKey, rereadBound, resumeReadyText, returnSelector,
+  runnerBlocked, secondaryBlocked, askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, focusKeySelector, goneRow, goneText, loadErrorText, mayMoveFocus, optionOf, pickModel, primaryRunnerPick, refetchKeys, reportListKey, secondaryPick, settledSecondary, settledStart,
+  followedCell, followedOf, followedRun, followSuperseded, nextKey, refetchReviewKey, rereadBound, resumeReadyText, returnSelector, reviewCovers,
 } from './drawerview.ts'
 import type { PostAllow } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
-import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, LastState, Loadable, ModelsLine, NextAction, Opener, RecordView, RelevancyModel, ReviewerPicker, RetryOffer, StartConfirmModel, StopModel, StoredAskModel, StoredButtonsModel } from './drawerview.ts'
+import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, Followed, LastState, Loadable, ModelsLine, NextAction, Opener, RecordView, RelevancyModel, ReviewerPicker, RetryOffer, StartConfirmModel, StopModel, StoredAskModel, StoredButtonsModel } from './drawerview.ts'
 import { formatSince } from './format.ts'
 import { handoffRows, writeAnswerText, writeHandoffRequest, writeModel } from './handoffview.ts'
 import type { HandoffList } from './handoffview.ts'
@@ -40,6 +40,7 @@ import { safeHref } from './safeurl.ts'
 import { owningLine, sessionsOfPrRoute } from './sessionline.ts'
 import type { SessionListing } from '../src/sessionlines.ts'
 import { keepFocusClear, trackBarHeight } from './sticky.ts'
+import { editedFrom, slideOutsOf } from './slideout.ts'
 import type { SweepLink } from './sweepview.ts'
 
 export type DrawerOptions = {
@@ -60,17 +61,21 @@ export type DrawerOptions = {
   reports: ReportPanel
   // the Dependabot sweep this PR is in at its current head, read from the sweeps' rows; null for a PR in none, which shows no link
   sweepLink: (number: number) => SweepLink | null
-  // opens the sweep drawer on that sweep, at this PR's card; this drawer closes
+  // opens the sweep drawer on that sweep, at this PR's card, over this drawer
   openSweep: (link: SweepLink) => void
   // the fix router as the page shows it, whose records for this PR are cards in Next Action; without it there are none
   router?: () => RouterView | null
+  // a part of the page's own at the top of the drawer for this PR, such as the Sessions tab's switcher between a session's PRs; rebuilt only when sig changes
+  switcher?: (number: number) => { sig: string, build: () => HTMLElement } | null
+  // the drawer has closed, by any way
+  closed?: () => void
 }
 
 export type Drawer = {
   // ask, when given, opens that start's confirmation at once (the banner's Fix session), if the
   // PR offers it and it can run now; otherwise the drawer opens as usual and says why. 'merge' (the Agent cell's Merge button) asks the Squash and merge confirmation the same way, when the row offers it
-  // show, when given, opens the card of that run, whether or not it is the PR's newest, and opens a PR that is no longer open on it, under the title given (the auto-review log's run links). With back, the drawer shows a back button left of its heading, a link to that anchor in the log, which closes the drawer and calls go; a drawer opened any other way has none
-  open: (number: number, opener: Opener, ask?: StartKind | 'merge', show?: { runId: number, title: string | null, back?: { anchor: string, go: () => void } }) => void
+  // show, when given, opens a PR that is no longer open, under the title given, and, with a runId, the card of that run, whether or not it is the PR's newest (the auto-review log's run links). With back, the drawer shows a back button left of its heading, a link to that anchor in the log, which closes the drawer and calls go; a drawer opened any other way has none
+  open: (number: number, opener: Opener, ask?: StartKind | 'merge', show?: { runId?: number, title: string | null, back?: { anchor: string, go: () => void } }) => void
   close: () => void
   // after every draw: take the live row, refetch what changed, bring the elements up to date
   update: () => void
@@ -78,16 +83,26 @@ export type Drawer = {
   number: () => number | null
   // what it shows: an open PR, a PR that left the open tables while the drawer was on it or that the log named, or the read-only form of a Closed row; null when it is closed
   form: () => 'open' | 'gone' | 'closed' | null
-  // Escape: closes what is topmost; false when there is nothing to close
-  escape: () => boolean
-  // a press on the page: closes the drawer when the press starts outside it and its report panel, off the controls that open a drawer, and with no request on its way; false otherwise
-  outside: (where: { inPanel: boolean, opener: boolean }) => boolean
   // whether a request of this drawer's is on its way
   busy: () => boolean
+  // whether a confirmation or a dialog is open in it
+  asking: () => boolean
   // focus the control with this data-focus-key, or the heading when it is gone; without force
   // only while focus is inside the drawer or on nothing, so a page's field in use keeps it
   focusKey: (key: string | null, force?: boolean) => void
 }
+
+// what a box of a confirmation holds: a review's special instructions, or Close PR's comment
+type KeptKind = 'special' | 'comment'
+// offered is what the box opened with, so an edit is told from it
+type Kept = { offered: string, text: string, why: string }
+const keptWords: Readonly<Record<KeptKind, { heading: string, label: string, name: string, key: string }>> = {
+  special: { heading: 'Special instructions kept', label: 'Special instructions', name: 'special instructions', key: 'confirm-extra' },
+  comment: { heading: 'Closing comment kept', label: 'Closing comment', name: 'closing comment', key: 'confirm-close-comment' },
+}
+
+// why Escape or a press outside left a confirmation open
+const keptText = 'Not closed: the text you typed has not been sent. Cancel discards it.'
 
 const ageSpan = (iso: string, prefix: string, nowMs: number): HTMLSpanElement =>
   h('span', { class: 'drawer-age', 'data-age': iso, 'data-age-prefix': prefix }, `${prefix}${formatSince(iso, nowMs)}`)
@@ -116,7 +131,6 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   let number: number | null = null
   let last: OpenRow | null = null
-  let opener: Opener | null = null
   let runs: Loadable<RunView> = { state: 'loading' }
   // the run the auto-review log asked to see, or null for the PR's newest
   let shown: number | null = null
@@ -158,6 +172,14 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   let actionNote = ''
   // a direct action that could not even be asked (the people could not be read)
   let actionFail = ''
+  // the closing comment as its box opened, so an edit of it is told from the check's own words
+  let commentWas = ''
+  // text the owner typed in a confirmation that a live update then ended, with why: it stays in the drawer, where nothing can send it, until the same box is asked for again, which takes it, or its Cancel
+  const kept = new Map<KeptKind, Kept>()
+  // Escape, a press outside, or a control of the page was just held by that text
+  let keptSaid = false
+  // the block of kept text is still to be brought into view
+  let keptScroll = false
   // the control to give focus back to when a confirmation is canceled
   let confirmFrom: string | null = null
   // a stop was accepted and the run has not settled yet; and whether to show the session then
@@ -169,6 +191,14 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   let goneRunning = false
   let runsRequest = 0
   let reportsRequest = 0
+  // the stack review from another PR this drawer follows by its id, the runs of that PR it is read from, and what of the page's rows they were last read for
+  let followed: Followed | null = null
+  let review: Loadable<RunView> = { state: 'loading' }
+  let reviewSeen = ''
+  let reviewRequest = 0
+  let reviewPoll: ReturnType<typeof setTimeout> | undefined
+  // the followed review was last read still covering its layers, so its end is worth reading the reports for
+  let reviewGoing = false
   let lastRequest = 0
 
   const heading = h('h2', { id: 'drawer-heading', class: 'drawer-heading', tabindex: '-1' })
@@ -272,8 +302,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       paintConfirm()
     })
     return h('span', {},
-      h('span', { class: 'confirm-detail', 'data-confirm': 'context' }, contextLine(context, contextIsFresh(), contextProvider()).text),
-      h('span', { class: 'muted confirm-detail', 'data-confirm': 'context-passed' }, contextLine(context, contextIsFresh(), contextProvider()).passed.join(' ')),
+      h('span', { class: 'confirm-detail', 'data-confirm': 'context' }, sessionPreview().text),
+      h('span', { class: 'muted confirm-detail', 'data-confirm': 'context-passed' }, sessionPreview().passed.join(' ')),
       h('label', { class: 'confirm-runner' }, input, contextFresh.label),
       h('span', { id: 'drawer-context-detail', class: 'muted confirm-detail' }, contextFresh.detail))
   }
@@ -292,6 +322,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       })),
     h('span', { id: 'drawer-provider-detail', class: 'muted confirm-detail' }, providerDetail))
   const contextProvider = (): ProviderPick | undefined => confirm?.type === 'start' || confirm?.type === 'action' ? confirm.provider : undefined
+  const sessionPreview = (): ReturnType<typeof contextLine> => contextLine(contextFor(context, confirm, latest()), contextIsFresh(), contextProvider())
   const contextIsFresh = (): boolean => (confirm?.type === 'start' || confirm?.type === 'action') && confirm.freshSession === true
 
   // a review's standing instructions: the note that they are set, their text as written, and the checkbox that leaves them out of this start alone. Ticking it only repaints the command, as the Comments box does
@@ -303,7 +334,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       paintConfirm()
     })
     return h('span', { 'data-confirm': 'standing' },
-      h('span', { class: 'confirm-detail' }, standing.note),
+      h('span', { class: 'confirm-detail' }, standing.note, copyTextButton('standing instructions', standing.text, 'copy-standing', options.say)),
       h('pre', { class: 'drawer-prompt mono', 'data-confirm': 'standing-text', tabindex: '0', 'aria-label': standing.label }, standing.text),
       h('label', { class: 'confirm-runner' }, omit, standing.omit.label),
       h('span', { id: 'drawer-standing-detail', class: 'muted confirm-detail' }, standing.omit.detail))
@@ -324,14 +355,21 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     input.addEventListener('input', () => {
       if (confirm?.type !== 'start') return
       confirm = { ...confirm, extraText: input.value }
+      if (error === keptText) error = ''
       paintConfirm()
     })
     return h('span', {}, label, input, h('span', { id: 'drawer-extra-detail', class: 'muted confirm-detail' }, box.detail))
   }
 
+  // the command a post's confirmation names, with its copy control
+  const commandFact = (command: string): HTMLElement => h('span', {}, command, copyTextButton('command', command, 'copy-command', options.say))
+
+  const extraNames: Readonly<Record<ExtraLine['kind'], string>> = { standing: 'standing instructions', special: 'special instructions', relevancy: 'prompt', p3: 'P3 findings' }
+
   // the instructions a run used, a line for each of its standing and its special instructions, kept as written with their line breaks
-  const extraDetail = (extra: ExtraLine[]): HTMLElement | null =>
-    extra.length === 0 ? null : h('div', { 'data-extra-instructions': '' }, extra.map((line) => h('p', { class: 'drawer-extra', 'data-extra-kind': line.kind }, h('span', { class: 'drawer-label' }, `${line.term}: `), line.text)))
+  // each line's text has its copy control; `at` is where the lines are, for its focus key, and `of` names the run in a list of runs, so no two controls there read the same
+  const extraDetail = (extra: ExtraLine[], at: string, of = ''): HTMLElement | null =>
+    extra.length === 0 ? null : h('div', { 'data-extra-instructions': '' }, extra.map((line) => h('p', { class: 'drawer-extra', 'data-extra-kind': line.kind }, h('span', { class: 'drawer-label' }, `${line.term}: `), line.text, copyTextButton(`${extraNames[line.kind]}${of}`, line.text, `copy-extra:${at}:${line.kind}`, options.say))))
 
   // the roles and models a run recorded, with a flag for a fallback or a degraded review
   const modelsDetail = (line: ModelsLine): HTMLElement =>
@@ -352,16 +390,16 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     line === null ? [] : [{ key: 'jumped', sig: line, build: () => jumpedDetail(line) as HTMLElement }]
 
   // a review in tandem's consolidation record: a line per reviewer, then each dropped or lowered finding with its reason; nothing for a run without one
-  const recordDetail = (view: RecordView | null): HTMLElement | null =>
+  const recordDetail = (view: RecordView | null, at: string, of = ''): HTMLElement | null =>
     view === null ? null : h('div', { class: 'drawer-extra', 'data-record': '' },
-      h('p', {}, h('span', { class: 'drawer-label' }, 'Consolidation: '), view.summary.join(' · ')),
+      h('p', {}, h('span', { class: 'drawer-label' }, 'Consolidation: '), view.summary.join(' · '), copyTextButton(`consolidation${of}`, [view.summary.join(' · '), ...view.details.length === 0 ? [] : [listText(view.details)]].join('\n'), `copy-record:${at}`, options.say)),
       view.details.length === 0 ? null : h('ul', { class: 'drawer-record-details' }, view.details.map((line) => h('li', {}, line))))
 
   const modelsParts = (line: ModelsLine): Part[] =>
     [{ key: 'models', sig: JSON.stringify(line), build: () => modelsDetail(line) }]
 
-  const extraParts = (extra: ExtraLine[]): Part[] =>
-    extra.length === 0 ? [] : [{ key: 'extra', sig: JSON.stringify(extra), build: () => extraDetail(extra) as HTMLElement }]
+  const extraParts = (extra: ExtraLine[], at: string): Part[] =>
+    extra.length === 0 ? [] : [{ key: 'extra', sig: JSON.stringify(extra), build: () => extraDetail(extra, at) as HTMLElement }]
 
   const startConfirmBlock = (ask: StartConfirmModel): HTMLElement => {
     const command = h('code', { class: 'confirm-command mono', 'data-confirm': 'command' }, ask.command)
@@ -421,7 +459,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       ['Secondary reviewer', reviewerPicker('secondary', 'Secondary reviewer', ask.reviewers.secondary)],
     ]
     const modelFact: Node = ask.secondary === null ? h('span', { 'data-confirm': 'model' }, ask.model) : h('span', {}, h('span', { 'data-confirm': 'model' }, ask.model), h('br'), h('span', { 'data-confirm': 'secondary' }, ask.secondary))
-    const list = facts([['Command', command], ...(ask.reviewers === null ? [['Runner', runner] as [string, Node]] : []), ['Model', modelFact], ...(ask.reviewers !== null ? reviewerRows : picker === null ? [] : [['Pick a model', picker] as [string, Node]]), ...(ask.freshBox === null || ask.session === null ? [] : [['Session', freshBlock(ask.session, ask.freshBox)] as [string, Node]]), ...(confirm?.type === 'start' && followsContext(confirm.kind) ? [['Session', contextBlock()] as [string, Node]] : []), ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.standing === null ? [] : [[ask.standing.label, standingBlock(ask.standing)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
+    const list = facts([['Command', h('span', {}, command, copyTextButton('command', () => command.textContent ?? '', 'copy-command', options.say))], ...(ask.reviewers === null ? [['Runner', runner] as [string, Node]] : []), ['Model', modelFact], ...(ask.reviewers !== null ? reviewerRows : picker === null ? [] : [['Pick a model', picker] as [string, Node]]), ...(ask.freshBox === null || ask.session === null ? [] : [['Session', freshBlock(ask.session, ask.freshBox)] as [string, Node]]), ...(confirm?.type === 'start' && followsContext(confirm.kind) ? [['Session', contextBlock()] as [string, Node]] : []), ...(ask.commentsCheck === null ? [] : [['Comments', commentsBox(ask.commentsCheck)] as [string, Node]]), ...(ask.standing === null ? [] : [[ask.standing.label, standingBlock(ask.standing)] as [string, Node]]), ...(ask.extraBox === null ? [] : [[ask.extraBox.label, extraBox(ask.extraBox)] as [string, Node]]), ['On GitHub', h('span', { 'data-confirm': 'start-effect' }, ask.effect)]])
     if (ask.reviewers === null) list.querySelector('dt:nth-of-type(2)')?.setAttribute('id', 'drawer-runner-term')
     // a start that pushes is told apart from a review's by its caution treatment, a plain line
     // about the push, and a Start that names the session
@@ -445,6 +483,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       ask.secondaryNotice === null ? null : h('p', { class: 'confirm-sources warn-text', 'data-confirm': 'secondary-notice' }, ask.secondaryNotice),
       ask.sameModel === null ? null : h('p', { class: 'confirm-sources', 'data-confirm': 'same-model' }, ask.sameModel),
       ask.sources === null ? null : h('p', { class: 'confirm-sources' }, ask.sources),
+      ask.prompt === null ? null : h('p', { class: 'drawer-label' }, 'Fix prompt', copyPromptButton(ask.prompt, 'copy-confirm-prompt', options.say)),
       ask.prompt === null ? null : h('pre', { class: 'drawer-prompt mono', 'data-confirm': 'prompt' }, ask.prompt),
       caution ? h('p', { id: 'drawer-confirm-caution', class: 'confirm-caution-line' }, ask.caution) : null,
       ask.replaces === null ? null : h('p', { class: 'confirm-sources', 'data-confirm': 'replaces' }, ask.replaces),
@@ -486,6 +525,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     input.addEventListener('input', () => {
       if (confirm?.type !== 'action') return
       confirm = { ...confirm, comment: input.value }
+      if (error !== keptText) return
+      error = ''
+      paintConfirm()
     })
     return h('span', {}, input, h('span', { id: 'drawer-close-comment-detail', class: 'muted confirm-detail' }, box.detail))
   }
@@ -504,7 +546,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       ...(ask.p3 === null ? [] : [
         ['New branch', h('code', { class: 'mono' }, ask.p3.branch)] as [string, Node],
         ['New PR targets', h('code', { class: 'mono' }, ask.p3.base)] as [string, Node],
-        ['P3 findings', h('ol', { class: 'drawer-p3-findings' }, ask.p3.findings.map((finding) => h('li', {}, finding)))] as [string, Node],
+        ['P3 findings', h('span', {}, h('ol', { class: 'drawer-p3-findings' }, ask.p3.findings.map((finding) => h('li', {}, finding))), copyTextButton('P3 findings', listText(ask.p3.findings, true), 'copy-p3-findings', options.say))] as [string, Node],
       ]),
       ...(ask.session === null ? [] : [['Runner', followsContext(ask.action) ? providerBlock() : ask.session.runner] as [string, Node | string], ['Model', h('span', { 'data-confirm': 'action-model' }, ask.session.model)] as [string, Node]]),
       ...(followsContext(ask.action) ? [['Session', contextBlock()] as [string, Node]] : []),
@@ -514,6 +556,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     picker?.setAttribute('aria-labelledby', 'drawer-reviewer-term')
     // an action that rewrites the branch gets the Fix session's caution treatment and a plain line about it
     const caution = ask.caution !== null
+    const actions = confirmActions(ask.confirm, caution ? 'caution' : 'primary', () => void doAction())
+    if (ask.refusal !== null) actions.querySelector(focusKeySelector('confirm-go'))?.setAttribute('aria-describedby', 'drawer-error drawer-confirm-refusal')
     return h('div', {
       class: caution ? 'confirm confirm-caution' : 'confirm',
       role: 'group',
@@ -526,8 +570,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       h('p', { class: 'confirm-title' }, ask.title),
       list,
       caution ? h('p', { id: 'drawer-confirm-caution', class: 'confirm-caution-line' }, ask.caution) : null,
+      ask.refusal === null ? null : h('p', { id: 'drawer-confirm-refusal', class: 'confirm-sources warn-text', 'data-confirm': 'refusal' }, ask.refusal),
       errorLine(),
-      confirmActions(ask.confirm, caution ? 'caution' : 'primary', () => void doAction()))
+      actions)
   }
 
   // a start's confirmation keeps the start settled against the options as they are now (settledStart): a pick the start stopped offering, and a runner only that pick gave, are dropped from what it holds, so the radios, the model select, and a later pick or runner change all start from what Start sends, and a pick offered again later is not taken back silently. It is replaced only when the settled start differs, while no request is on its way
@@ -588,7 +633,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const contextBox = root.querySelector<HTMLInputElement>('input[name="drawer-context-fresh"]')
     if (contextText !== null && contextBox !== null) {
       const fresh = contextIsFresh()
-      const line = contextLine(context, fresh, contextProvider())
+      const line = sessionPreview()
       setText(contextText, line.text)
       const passed = root.querySelector<HTMLElement>('[data-confirm="context-passed"]')
       if (passed !== null) setText(passed, line.passed.join(' '))
@@ -635,6 +680,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     }
     const line = root.querySelector<HTMLElement>('#drawer-error')
     if (line !== null) setText(line, error)
+    for (const each of root.querySelectorAll<HTMLElement>('[data-kept-line]')) setText(each, keptSaid ? keptText : '')
     const cancel = byKey('confirm-cancel')
     const go = byKey('confirm-go') as HTMLButtonElement | null
     if (picker !== null) picker.disabled = busy || (model?.actionAsk?.reviewers?.length ?? 0) === 0
@@ -671,7 +717,13 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (cell === null) return
     const option = optionOf(cell, kind)
     if (option === undefined || option.unavailable !== null || options.rowOf(number ?? 0) === undefined) return
+    // text kept from an earlier confirmation goes into this one's box, where it is seen before it is sent
+    const special = option.extraInstructions === undefined ? undefined : kept.get('special')
     confirm = { type: 'start', kind, runner: defaultRunner(option, cell.action.runner), ...(fixPrompt === undefined ? {} : { fixPrompt }) }
+    if (special !== undefined) {
+      kept.delete('special')
+      confirm = { ...confirm, extraOn: true, extraText: special.text }
+    }
     confirmFrom = from ?? (fixPrompt === undefined ? `start:${kind}` : 'relevancy-fix')
     if (followsContext(kind)) void loadContext()
     error = ''
@@ -703,7 +755,10 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (action === 'close') {
       const ask = closeAsk(row, options.repo(), options.viewer())
       if (ask === null) return
-      confirm = ask
+      const comment = kept.get('comment')
+      kept.delete('comment')
+      confirm = comment === undefined ? ask : { ...ask, comment: comment.text }
+      commentWas = ask.comment ?? ''
     } else if (action === 'resolveP3') {
       const ask = p3Ask(row, options.repo(), options.viewer())
       if (ask === null) return
@@ -723,6 +778,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const from = confirmFrom
     // the reviewer shown is the one sent: a stale choice falls back to the first listed
     const ask = current()?.actionAsk
+    // an action its confirmation refuses is never sent, whatever reached its button
+    if (ask?.canConfirm === false) return
     const sent = { ...asked, reviewer: asked.action === 'requestReview' ? ask?.reviewer ?? '' : '' }
     if (asked.action === 'requestReview' && sent.reviewer === '') return
     busy = true
@@ -745,6 +802,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       return
     }
     error = actionRefusalText(answer.status, answer.error)
+    if (keepsRefused()) return
     paintConfirm()
     byKey('confirm-go')?.focus({ preventScroll: true })
   }
@@ -861,6 +919,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       return
     }
     error = refusalText('start', answer.status, answer.error)
+    if (keepsRefused()) return
     paintConfirm()
     byKey('confirm-go')?.focus({ preventScroll: true })
   }
@@ -1022,6 +1081,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const asked = confirm
     const n = number
     const runId = asked.runId
+    // the card as it is asked to stop: the layers of a stack review drop it as it ends, which may be before the answer
+    const card = latest()
     busy = true
     error = ''
     paintConfirm()
@@ -1034,6 +1095,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       error = ''
       stopping = runId
       openAfterStop = asked.andOpen
+      const covering = asked.andOpen && card?.runId === runId ? followedOf(card, true) : null
+      if (covering !== null) follow(covering)
       render()
       focusKey(null)
       return
@@ -1107,8 +1170,15 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         const question = model.nextQuestion
         parts.push({
           key: 'next-question',
-          create: () => h('p', { class: 'drawer-question', 'data-next-question': '' }),
-          update: (node) => setText(node, question),
+          // the words change in place, so the control beside them copies what they say at the click
+          create: () => {
+            const words = h('span', { 'data-next-question': '' })
+            return h('p', { class: 'drawer-question' }, words, copyTextButton('question', () => words.textContent ?? '', 'copy-next-question', options.say))
+          },
+          update: (node) => {
+            const words = node.querySelector<HTMLElement>('[data-next-question]')
+            if (words !== null) setText(words, question)
+          },
         })
       }
       if (model.next.length > 0) parts.push({
@@ -1146,6 +1216,38 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   // Resolve P3s is offered and confirmed in the P3 findings section, beside the prompt it acts on, so the Actions section leaves it out, and its note after it started shows there too
   const p3Asked = (model: DrawerModel): boolean => model.actionAsk?.action === 'resolveP3'
   const p3Note = (): boolean => actionNote.includes(': Resolve P3s session started')
+
+  // text a live update left without its confirmation: why it can no longer be sent, the text, still editable, a copy control, and Cancel, which discards it. Its box has the focus key the confirmation's had, so typing goes on where it was
+  const keptPart = (kind: KeptKind, held: Kept): Part => ({
+    key: `kept-${kind}`,
+    sig: held.why,
+    build: () => {
+      const words = keptWords[kind]
+      const box = h('textarea', { id: `drawer-kept-${kind}`, class: 'input confirm-extra', rows: '3', 'data-focus-key': words.key, 'aria-label': words.label, 'aria-describedby': `drawer-kept-${kind}-why` })
+      box.value = held.text
+      box.addEventListener('input', () => {
+        const now = kept.get(kind)
+        if (now === undefined) return
+        kept.set(kind, { ...now, text: box.value })
+        if (!keptSaid) return
+        keptSaid = false
+        paintConfirm()
+      })
+      const cancel = h('button', { type: 'button', class: 'button', 'data-focus-key': `kept-cancel:${kind}`, 'aria-label': `Cancel: discard the ${words.name}` }, 'Cancel')
+      cancel.addEventListener('click', () => {
+        kept.delete(kind)
+        keptSaid = false
+        render()
+        focusKey(null)
+      })
+      return h('section', { class: 'drawer-section', 'aria-labelledby': `drawer-kept-${kind}-heading`, 'data-kept': kind },
+        h('h3', { id: `drawer-kept-${kind}-heading`, class: 'drawer-section-title' }, words.heading, copyTextButton(words.name, () => box.value, `copy-kept:${kind}`, options.say)),
+        h('p', { id: `drawer-kept-${kind}-why`, class: 'drawer-notice', role: 'alert' }, held.why),
+        box,
+        h('p', { class: 'confirm-error', role: 'alert', 'data-kept-line': '' }),
+        h('div', { class: 'confirm-actions' }, cancel))
+    },
+  })
 
   const actionsPart = (model: DrawerModel): Part | null => {
     const offers = model.actions.filter((offer) => offer.action !== 'resolveP3')
@@ -1189,7 +1291,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         const start = resolve === null ? null : h('button', { type: 'button', class: 'button', disabled: resolve.reason !== undefined, 'aria-describedby': resolve.reason === undefined ? null : reasonId, 'data-focus-key': 'action:resolveP3' }, resolve.text)
         start?.addEventListener('click', () => void askAction('resolveP3'))
         return section('p3', 'P3 findings',
-          h('p', { class: 'drawer-label' }, p3.line),
+          h('p', { class: 'drawer-label' }, p3.line, copyTextButton('P3 findings', listText(p3.findings, true), 'copy-p3-findings', options.say)),
           h('ol', { class: 'drawer-p3-findings' }, p3.findings.map((finding) => h('li', {}, finding))),
           p3.omitted === null ? null : h('p', { class: 'drawer-reason', 'data-p3-omitted': '' }, p3.omitted),
           href === null ? null : h('p', { class: 'drawer-reason' }, h('a', { ...newTab, href }, p3.linkText)),
@@ -1252,7 +1354,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         parts.push({
           key: 'note',
           sig: JSON.stringify(note),
-          build: () => h('p', { class: 'drawer-run-note' }, h('span', { class: 'drawer-label' }, `${note.label}: `), note.note),
+          build: () => h('p', { class: 'drawer-run-note' }, h('span', { class: 'drawer-label' }, `${note.label}: `), note.note, copyTextButton('note', note.note, 'copy-run-note', options.say)),
         })
       }
       // a hermes run whose two copies of the OpenRouter key differed at its launch says so while it runs
@@ -1261,7 +1363,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         sig: warning,
         build: () => h('p', { class: 'drawer-notice', 'data-key-warning': '' }, h('span', { class: 'drawer-label' }, 'Key warning: '), warning),
       }))
-      parts.push(...jumpedParts(running.jumped), ...extraParts(running.extra), ...modelsParts(running.models), ...sessionParts(running.session))
+      parts.push(...jumpedParts(running.jumped), ...extraParts(running.extra, 'running'), ...modelsParts(running.models), ...sessionParts(running.session))
       parts.push({
         key: 'actions',
         sig: JSON.stringify([stopConfirmAsk ? ['confirm', model.stop] : settling ? 'settling' : 'buttons', cell.runId, model.stopsEnabled]),
@@ -1312,7 +1414,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
             h('p', { class: 'drawer-run-line' }, cell.startedAt === null ? 'queued' : ageSpan(cell.startedAt, 'queued ', options.nowMs()), ` · ${queued.runnerLabel}`)),
         },
         { key: 'note', sig: JSON.stringify(queued.note), build: () => h('p', { class: 'drawer-run-note' }, queued.note) },
-        ...extraParts(queued.extra),
+        ...extraParts(queued.extra, 'queued'),
         {
           key: 'actions',
           sig: JSON.stringify([asking ? ['confirm', model.stop] : 'button', cell.runId, model.stopsEnabled]),
@@ -1339,7 +1441,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         confirmActions(ask.confirm, 'primary', () => void doReread()))
     }
     const offer = model.reread
-    if (offer === null) return null
+    if (offer === null) return model.rereadElsewhere === null ? null : h('p', { class: 'drawer-note', 'data-reread-elsewhere': '' }, model.rereadElsewhere)
     const button = h('button', { type: 'button', class: 'button', disabled: offer.disabled, 'data-focus-key': 'reread' }, offer.button)
     button.addEventListener('click', () => askReread())
     return h('div', { class: 'drawer-run-actions' }, button, offer.reason === null ? null : h('p', { class: 'drawer-note' }, offer.reason))
@@ -1352,7 +1454,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       return h('div', { class: 'confirm', role: 'group', 'aria-labelledby': 'drawer-confirm-heading' },
         h('h4', { id: 'drawer-confirm-heading', class: 'confirm-heading' }, ask.heading),
         h('p', { class: 'confirm-title' }, ask.title),
-        facts([['Report', ask.report], ['Command', ask.command], ['On GitHub', ask.effect], ['Bound to', ask.bound]]),
+        facts([['Report', ask.report], ['Command', commandFact(ask.command)], ['On GitHub', ask.effect], ['Bound to', ask.bound]]),
         errorLine(),
         confirmActions(ask.confirm, 'primary', () => void doPost()))
     }
@@ -1383,16 +1485,16 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   const waitingCard = (model: DrawerModel, n: number): Part => ({
     key: 'waiting',
-    sig: JSON.stringify([model.waiting, model.reread, model.rereadAsk]),
+    sig: JSON.stringify([model.waiting, model.reread, model.rereadElsewhere, model.rereadAsk]),
     build: () => {
       const waiting = model.waiting
       return h('section', { class: 'drawer-section drawer-card drawer-waiting', 'aria-labelledby': 'drawer-waiting-title' },
         h('h3', { id: 'drawer-waiting-title', class: 'drawer-section-title' }, 'Waiting for your answer'),
-        h('p', { class: 'drawer-question' }, waiting?.question ?? ''),
+        waiting === null ? null : h('p', { class: 'drawer-question' }, waiting.question, copyTextButton('question', waiting.question, 'copy-question', options.say)),
         waiting === null ? null : jumpedDetail(waiting.jumped),
-        waiting === null ? null : extraDetail(waiting.extra),
+        waiting === null ? null : extraDetail(waiting.extra, 'waiting'),
         waiting === null ? null : modelsDetail(waiting.models),
-        waiting === null ? null : recordDetail(waiting.record),
+        waiting === null ? null : recordDetail(waiting.record, 'waiting'),
         waiting === null ? null : sessionDetail(waiting.session),
         waiting === null ? null : resumeBlock(waiting.resume, waiting.copyName, n),
         rereadBlock(model))
@@ -1416,14 +1518,14 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   // a relevancy check's verdict and reason, then the next step it points at
   const relevancyBlock = (relevancy: RelevancyModel, cell: AgentCell | null): HTMLElement =>
     h('div', { class: 'drawer-relevancy', 'data-relevancy': relevancy.verdict.toLowerCase() },
-      h('p', { class: 'drawer-relevancy-reason' }, h('span', { class: 'drawer-label' }, `${relevancy.verdict}: `), relevancy.reason),
+      h('p', { class: 'drawer-relevancy-reason' }, h('span', { class: 'drawer-label' }, `${relevancy.verdict}: `), relevancy.reason, relevancy.reason === '' ? null : copyTextButton('reason', relevancy.reason, 'copy-relevancy-reason', options.say)),
       relevancy.updates === null ? null : h('p', { class: 'drawer-note' }, relevancy.updates),
       relevancy.close === null ? null : h('p', { class: 'drawer-note', 'data-close-pointer': '' }, relevancy.close),
       relevancy.prompt === null ? null : promptBlock({ prompt: relevancy.prompt }, cell))
 
   const resultCard = (model: DrawerModel, n: number): Part => ({
     key: 'result',
-    sig: JSON.stringify([model.result === null ? null : { ...model.result, finishedAt: model.result.finishedAt !== null }, model.reread, model.rereadAsk, model.postIt, model.postAsk, model.clearMark, model.clearMarkAsk]),
+    sig: JSON.stringify([model.result === null ? null : { ...model.result, finishedAt: model.result.finishedAt !== null }, model.reread, model.rereadElsewhere, model.rereadAsk, model.postIt, model.postAsk, model.clearMark, model.clearMarkAsk]),
     build: () => {
       const result = model.result
       if (result === null) return h('section')
@@ -1438,11 +1540,11 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         if (fix.outcomes !== null) parts.push(h('div', { class: 'drawer-fact' }, h('dt', {}, 'Outcome'), h('dd', {}, fix.outcomes)))
         if (ci?.addressed != null) parts.push(h('div', { class: 'drawer-fact' }, h('dt', {}, 'Fixed'), h('dd', {}, ci.addressed)))
         if (ci != null && ci.flaky.length > 0) {
-          parts.push(h('div', { class: 'drawer-fact', 'data-fix-ci': 'flaky' }, h('dt', {}, 'Flaky or infrastructure, not re-run'), h('dd', {},
+          parts.push(h('div', { class: 'drawer-fact', 'data-fix-ci': 'flaky' }, h('dt', {}, 'Flaky or infrastructure, not re-run', copyTextButton('flaky checks', listText(ci.flaky), 'copy-flaky', options.say)), h('dd', {},
             h('ul', { class: 'drawer-checks' }, ci.flaky.map((line) => h('li', {}, line))))))
         }
         if (ci != null && ci.tooling.length > 0) {
-          parts.push(h('div', { class: 'drawer-fact', 'data-fix-ci': 'tooling' }, h('dt', {}, 'Tooling fixes needed'), h('dd', {},
+          parts.push(h('div', { class: 'drawer-fact', 'data-fix-ci': 'tooling' }, h('dt', {}, 'Tooling fixes needed', copyTextButton('tooling fixes', listText(ci.tooling), 'copy-tooling', options.say)), h('dd', {},
             h('ul', { class: 'drawer-checks' }, ci.tooling.map((line) => h('li', {}, line))))))
         }
         if (fix.checks.length > 0) {
@@ -1462,12 +1564,12 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           result.commit.moved && result.stale === null ? ' (head has moved)' : null),
           h('span', { class: 'drawer-meta' }, ` · ${result.runnerLabel}`),
           result.cost === null ? null : h('span', { class: 'drawer-meta' }, ` · ${result.cost}`)),
-        result.note === null ? null : h('p', { class: 'drawer-note' }, result.note),
+        result.note === null ? null : h('p', { class: 'drawer-note' }, result.note, copyTextButton('note', result.note, 'copy-result-note', options.say)),
         result.keyWarnings.map((warning) => h('p', { class: 'drawer-notice', 'data-key-warning': '' }, h('span', { class: 'drawer-label' }, 'Key warning: '), warning)),
         jumpedDetail(result.jumped),
-        extraDetail(result.extra),
+        extraDetail(result.extra, 'result'),
         modelsDetail(result.models),
-        recordDetail(result.record),
+        recordDetail(result.record, 'result'),
         sessionDetail(result.session),
         result.retry === null ? null : retryBlock(result.retry),
         result.notPosted === null ? null : h('p', { class: 'drawer-notice', 'data-post-not-made': '' }, result.notPosted),
@@ -1476,7 +1578,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         result.ready === null ? null : h('p', { class: 'drawer-note', 'data-ready-pointer': '' }, result.ready),
         result.relevancy === null ? null : relevancyBlock(result.relevancy, latest()),
         fix?.pushed == null ? null : h('div', { class: 'drawer-pushed' },
-          h('p', { class: 'drawer-label' }, 'Pushed to ', h('code', { class: 'mono' }, fix.pushed.branch)),
+          h('p', { class: 'drawer-label' }, 'Pushed to ', h('code', { class: 'mono' }, fix.pushed.branch), fix.pushed.commits.length === 0 ? null : copyTextButton('commits', fix.pushed.commits.map((commit) => `${commit.sha} ${commit.subject}`).join('\n'), 'copy-commits', options.say)),
           h('ul', { class: 'drawer-commits' }, fix.pushed.commits.map((commit) => h('li', {},
             h('code', { class: 'mono drawer-commit-sha' }, commit.sha), ' ', h('span', {}, commit.subject))))),
         fix?.newPr == null ? null : h('p', { class: 'drawer-label', 'data-new-pr': '' }, safeHref(fix.newPr.url) === null
@@ -1539,9 +1641,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           h('span', { class: 'drawer-item-meta' },
             `${row.runner} · `, ageSpan(row.startedAt, 'started ', options.nowMs()), row.cost === null ? '' : ` · ${row.cost}`),
           jumpedDetail(row.jumped),
-          extraDetail(row.extra),
+          extraDetail(row.extra, `run-${row.id}`, ` of run ${row.id}`),
           modelsDetail(row.models),
-          recordDetail(row.record),
+          recordDetail(row.record, `run-${row.id}`, ` of run ${row.id}`),
           sessionDetail(row.session))))),
   })
 
@@ -1552,7 +1654,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       h('h4', { id: 'drawer-confirm-heading', class: 'confirm-heading' }, ask.heading),
       h('p', { class: 'confirm-title' }, ask.title),
       ask.headMoved === null ? null : h('p', { class: 'confirm-moved', 'data-stored-moved': '' }, ask.headMoved),
-      facts([['Report', ask.report], ['Command', ask.command], ['On GitHub', ask.effect], ['CI', ask.ci], ['Bound to', ask.bound]]),
+      facts([['Report', ask.report], ['Command', commandFact(ask.command)], ['On GitHub', ask.effect], ['CI', ask.ci], ['Bound to', ask.bound]]),
       errorLine(),
       confirmActions(ask.confirm, 'primary', () => void doStoredPost(), ask.fresh))
 
@@ -1684,10 +1786,10 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   // ---- drawing ----
 
-  // the row's cell, or for a PR that left the open tables the newest run read from the server
+  // the row's cell, or for a PR that left the open tables the newest run read from the server; or the stack review the drawer follows, in either
   const shownCell = (): AgentCell | null => {
     if (number === null || last === null) return null
-    return options.rowOf(number) === undefined ? latestCell(last.agent, runs) : last.agent
+    return followedCell(last.agent, options.rowOf(number) !== undefined, runs, followed, review)
   }
 
   const latest = (): AgentCell | null => cellOfRun(shownCell(), runs, shown)
@@ -1695,7 +1797,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const current = (): DrawerModel | null => {
     if (number === null || last === null) return null
     const cell = latest()
-    return withContexts(withProvider(drawerModel({ row: cell === last.agent ? last : { ...last, agent: cell }, open: options.rowOf(number) !== undefined, runs, reports, confirm, people: people ?? [], asked: askedRun(shownCell(), runs, shown, number), closed: closed === null ? null : { row: closed, last: held, nowMs: options.nowMs() }, olderRun: cell !== shownCell() }), context, confirm, cell), context, cell?.runId ?? null)
+    return withContexts(withProvider(drawerModel({ row: cell === last.agent ? last : { ...last, agent: cell }, open: options.rowOf(number) !== undefined, runs, reports, confirm, people: people ?? [], asked: askedRun(shownCell(), runs, shown, number), closed: closed === null ? null : { row: closed, last: held, nowMs: options.nowMs() }, olderRun: options.rowOf(number) !== undefined && cell !== last.agent, reviewRead: review.state === 'ready' }), context, confirm, cell), context, cell?.runId ?? null)
   }
 
   const render = (): void => {
@@ -1720,6 +1822,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     setText(refsLine, model.header.refs)
 
     const items: (Part | Keyed)[] = []
+    const switcher = options.switcher?.(number) ?? null
+    if (switcher !== null) items.push({ key: 'switcher', sig: switcher.sig, build: switcher.build })
+    items.push(...[...kept].map(([kind, held]) => keptPart(kind, held)))
     const next = nextPart(model, number)
     if (next !== null) items.push(next)
     if (model.gone !== null) items.push(goneNote(model.gone))
@@ -1752,6 +1857,10 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     if (focusedKey !== null && (document.activeElement === null || document.activeElement === document.body)) {
       focusKey(focusedKey === 'heading' ? null : focusedKey)
       if (caret !== null && document.activeElement instanceof HTMLTextAreaElement) document.activeElement.setSelectionRange(caret[0], caret[1])
+    }
+    if (keptScroll) {
+      keptScroll = false
+      root.querySelector<HTMLElement>('[data-kept]')?.scrollIntoView({ block: 'nearest' })
     }
   }
 
@@ -1790,6 +1899,67 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       goneRunning = false
       void loadReports()
     }
+  }
+
+  const unfollow = (): void => {
+    followed = null
+    review = { state: 'loading' }
+    reviewSeen = ''
+    reviewRequest += 1
+    reviewGoing = false
+    clearTimeout(reviewPoll)
+  }
+
+  const reviewKey = (of: Followed): string => refetchReviewKey(last?.agent ?? null, options.rowOf(of.from)?.agent ?? null)
+
+  const follow = (next: Followed): void => {
+    unfollow()
+    followed = next
+    reviewSeen = reviewKey(next)
+    void loadReview()
+  }
+
+  // the followed stack review, read from the runs of the PR it was started from. A read that a later one, another review, or another PR overtook changes nothing
+  const loadReview = async (): Promise<void> => {
+    if (followed === null) return
+    reviewRequest += 1
+    const mine = reviewRequest
+    const answer = await getJson<RunView[]>(`/api/prs/${followed.from}/runs`)
+    if (mine !== reviewRequest || followed === null || number === null) return
+    review = answer.ok && Array.isArray(answer.value)
+      ? { state: 'ready', items: answer.value }
+      : { state: 'error', message: loadErrorText('runs', answer.status, answer.ok ? null : answer.error) }
+    clearTimeout(reviewPoll)
+    const run = followedRun(followed, review)
+    // no patch of this PR's says the review moved, so it is read again while it is going, and after a read that failed. A waiting one is read when the page's row of the PR it was started from changes, and on the timer too once that PR has no row to say so
+    const unwatched = run?.status === 'needsInput' && options.rowOf(followed.from) === undefined
+    if (review.state === 'error' || run?.status === 'running' || run?.status === 'queued' || unwatched) reviewPoll = setTimeout(() => void loadReview(), 3_000)
+    if (run !== undefined && reviewCovers(run)) reviewGoing = true
+    else if (review.state === 'ready' && reviewGoing) {
+      reviewGoing = false
+      void loadReports()
+    }
+    const cell = shownCell()
+    // a later read that fails shows the card as this one left it
+    if (run !== undefined && cell?.runId === run.id) followed = { ...followed, held: cell }
+    // the review is no longer among them (the page shows another repository, say): there is nothing to show of it
+    else if (run === undefined && review.state === 'ready' && followed.stopped) unfollow()
+    settleStop(latest())
+    dropStaleConfirm()
+    render()
+  }
+
+  // which stack review to follow, if any: the one a PR's cell held as it left the open tables, or the one Stop and open stopped, until a newer run takes the cell
+  const settleFollowed = (gone: boolean): void => {
+    if (last === null) return
+    if (followed !== null && (followSuperseded(last.agent, followed) || (!gone && !followed.stopped))) unfollow()
+    const covering = gone && followed === null ? followedOf(last.agent, false) : null
+    if (covering !== null) follow(covering)
+    if (followed === null) return
+    const key = reviewKey(followed)
+    if (key === reviewSeen) return
+    reviewSeen = key
+    void loadReview()
   }
 
   const loadOwner = async (): Promise<void> => {
@@ -1905,6 +2075,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     closed = row
     last = closedDrawerRow(row, null)
     shown = null
+    unfollow()
     back = null
     confirm = null
     confirmFrom = null
@@ -1918,29 +2089,126 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const settleStop = (cell: AgentCell | null): void => {
     if (stopping === null || number === null) return
     if (cell !== null && cell.runId === stopping && cell.status === 'running') return
+    const stopped = stopping
     stopping = null
-    const wanted = openAfterStop
+    const wanted = openAfterStop && cell?.runId === stopped
     openAfterStop = false
+    // a newer run took the card meanwhile: its resume command is not the stopped run's
     if (!wanted) return
     options.say(resumeReadyText(number, cell?.resume != null))
     render()
     if (byKey('copy-resume') !== null) focusKey('copy-resume')
   }
 
-  // a confirmation that can no longer be built (its run ended, its start vanished, the PR left)
-  // is dropped, so a later Escape is not swallowed and a later run shows nothing nobody asked for
+  // what the owner typed in the open confirmation and has not sent: special instructions, hidden box or not, or an edited closing comment, one cleared included; null when it holds none
+  const typedBox = (): { kind: KeptKind, offered: string, text: string } | null => {
+    const box = confirm?.type === 'start' ? { kind: 'special' as const, offered: '', text: confirm.extraText ?? '' }
+      : confirm?.type === 'action' && confirm.action === 'close' ? { kind: 'comment' as const, offered: commentWas, text: confirm.comment ?? '' } : null
+    return box !== null && editedFrom(box.offered, box.text) ? box : null
+  }
+  const unsent = (): boolean => typedBox() !== null || [...kept.values()].some((held) => editedFrom(held.offered, held.text))
+
+  // the start of the open confirmation as it is offered now
+  const askedOption = () => {
+    const cell = latest()
+    return cell === null || confirm?.type !== 'start' ? undefined : optionOf(cell, confirm.kind)
+  }
+  // the open confirmation holds instructions for a box its start no longer has, so Start would leave them out without a word
+  const boxGone = (): boolean => {
+    const option = askedOption()
+    return typedBox()?.kind === 'special' && option !== undefined && option.extraInstructions === undefined
+  }
+
+  // why a confirmation with typed text ended
+  const whyDropped = (asked: Confirm): string => {
+    if (number !== null && options.rowOf(number) === undefined) return `${goneText(number)}, so this can no longer be sent.`
+    if (asked.type === 'action') return 'Close PR no longer stands as it was asked: the PR or its relevancy check has changed.'
+    const option = askedOption()
+    if (option === undefined) return 'This start is no longer offered.'
+    if (option.unavailable !== null) return `${option.label} cannot be started now. ${sentence(option.unavailable)}`
+    return option.extraInstructions === undefined ? `${option.label} no longer takes special instructions.` : `${option.label} no longer stands as it was asked.`
+  }
+
+  // a confirmation that can no longer be built (its run ended, its start vanished or no longer takes the instructions typed for it, the PR left)
+  // is dropped, so a later Escape is not swallowed and a later run shows nothing nobody asked for. Text typed in it is kept, with why it was not sent
   const dropStaleConfirm = (): void => {
     if (confirm === null || busy) return
     const live = number === null ? undefined : options.rowOf(number)
     if (confirm.type === 'action') {
       if (last !== null && actionBound(confirm, last, live !== undefined, options.repo(), options.viewer())) return
-    } else if (confirmHolds(confirm, latest(), live !== undefined) && (confirm.type !== 'reread' || (last !== null && rereadBound(confirm, last, options.repo())))) {
+    } else if (!boxGone() && confirmHolds(confirm, latest(), live !== undefined) && (confirm.type !== 'reread' || (last !== null && rereadBound(confirm, last, options.repo())))) {
       return
+    }
+    const box = typedBox()
+    if (box !== null) {
+      const refusal = error === '' || error === keptText ? '' : `${error} `
+      kept.set(box.kind, { offered: box.offered, text: box.text, why: `${refusal}${whyDropped(confirm)}` })
+      keptScroll = true
     }
     confirm = null
     confirmFrom = null
     error = ''
   }
+
+  // a refusal of a confirmation that ended while its request was on its way: with text typed in it, the text is kept with the refusal
+  const keepsRefused = (): boolean => {
+    if (typedBox() === null) return false
+    dropStaleConfirm()
+    if (confirm !== null) return false
+    render()
+    return true
+  }
+
+
+  const asking = (): boolean => p3Dialog.isOpen() || confirm !== null
+
+  const slideOut = slideOutsOf(document).create({
+    root,
+    heading,
+    closed: () => {
+      p3Dialog.close()
+      clearTimeout(contextPoll)
+      clearTimeout(handoffPoll)
+      handoffsRequest += 1
+      number = null
+      last = null
+      closed = null
+      lastRequest += 1
+      shown = null
+      back = null
+      backButton.show(null)
+      confirm = null
+      kept.clear()
+      keptSaid = false
+      busy = false
+      actionNote = ''
+      actionFail = ''
+      stopping = null
+      openAfterStop = false
+      unfollow()
+      clearTimeout(poll)
+      goneRunning = false
+      runsRequest += 1
+      reportsRequest += 1
+      options.closed?.()
+    },
+    // the prompt dialog is topmost while it is open, then a confirmation, which goes only when nothing in it would be lost
+    escape: () => {
+      if (p3Dialog.isOpen()) p3Dialog.close()
+      else if (confirm !== null && !busy && typedBox() === null) cancelConfirm()
+      else return false
+      return true
+    },
+    asking,
+    busy: () => number !== null && busy,
+    unsent,
+    keep: () => {
+      if (typedBox() !== null) error = keptText
+      else keptSaid = true
+      paintConfirm()
+    },
+  })
+  const close = (): void => slideOut.close()
 
   const update = (): void => {
     if (number === null) return
@@ -1956,6 +2224,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     }
     if (last === null) return
     const gone = live === undefined
+    settleFollowed(gone)
     if (gone !== seen.gone) {
       seen = { ...seen, gone }
       // the feed can no longer say what the run did: read the newest run and the reports now
@@ -1987,7 +2256,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     render()
   }
 
-  const open = (n: number, from: Opener, ask?: StartKind | 'merge', show?: { runId: number, title: string | null, back?: { anchor: string, go: () => void } }): void => {
+  const open = (n: number, from: Opener, ask?: StartKind | 'merge', show?: { runId?: number, title: string | null, back?: { anchor: string, go: () => void } }): void => {
     // a PR that is no longer open opens for a run the log named, or read-only from its Closed row
     const live = options.rowOf(n)
     const shut = live === undefined && show === undefined ? options.closedOf?.(n) : undefined
@@ -1995,17 +2264,19 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const row = live ?? (shut === undefined ? named : closedDrawerRow(shut, null))
     if (row === undefined) return
     p3Dialog.close()
-    opener = from
     shown = show?.runId ?? null
     back = show?.back ?? null
+    // opened again it shows what the tables show, except while Stop and open is still on its way; a PR that left them picks its review up again in the update below
+    if (number !== n || stopping === null) unfollow()
     if (number !== n) {
-      if (number !== null) options.reports.close()
       number = n
       last = row
       runs = { state: 'loading' }
       reports = { state: 'loading' }
       confirm = null
       confirmFrom = null
+      kept.clear()
+      keptSaid = false
       busy = false
       error = ''
       actionNote = ''
@@ -2041,45 +2312,14 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       lastRequest += 1
       last = row
     }
-    root.hidden = false
-    update()
-    heading.focus({ preventScroll: true })
+    slideOut.open((scope) => {
+      const selector = returnSelector(from, n, (candidate) => scope.querySelector(candidate) !== null)
+      return selector === null ? null : scope.querySelector<HTMLElement>(selector)
+    }, update)
     // a start that cannot run now opens no confirmation: the drawer shows its reason instead
     if (ask === 'merge') {
       if (!busy && actionOffers(row, true).some((offer) => offer.action === 'merge')) void askAction('merge')
     } else if (ask !== undefined && !busy) askStart(ask)
-  }
-
-  const close = (): void => {
-    const n = number
-    if (n === null) return
-    p3Dialog.close()
-    clearTimeout(contextPoll)
-    clearTimeout(handoffPoll)
-    handoffsRequest += 1
-    number = null
-    last = null
-    closed = null
-    lastRequest += 1
-    shown = null
-    back = null
-    backButton.show(null)
-    confirm = null
-    busy = false
-    actionNote = ''
-    actionFail = ''
-    stopping = null
-    openAfterStop = false
-    clearTimeout(poll)
-    goneRunning = false
-    runsRequest += 1
-    reportsRequest += 1
-    // the report panel closes with the drawer; its own focus return is not wanted
-    root.hidden = true
-    options.reports.close()
-    const selector = returnSelector(opener, n, (candidate) => document.querySelector(candidate) !== null)
-    opener = null
-    if (selector !== null) document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })
   }
 
   closeButton.addEventListener('click', close)
@@ -2091,25 +2331,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     isOpen: () => number !== null,
     number: () => number,
     form: () => number === null ? null : closed !== null ? 'closed' : options.rowOf(number) === undefined ? 'gone' : 'open',
-    escape: () => {
-      // the prompt dialog is topmost while it is open
-      if (p3Dialog.isOpen()) {
-        p3Dialog.close()
-        return true
-      }
-      const target = escapeTarget({ report: options.reports.isOpen(), confirm: confirm !== null, busy, drawer: number !== null })
-      if (target === 'report') options.reports.close()
-      else if (target === 'confirm') cancelConfirm()
-      else if (target === 'drawer') close()
-      else return false
-      return true
-    },
-    outside: (where) => {
-      if (number === null || !outsidePressCloses({ ...where, busy })) return false
-      close()
-      return true
-    },
     busy: () => number !== null && busy,
+    asking,
     focusKey,
   }
 }

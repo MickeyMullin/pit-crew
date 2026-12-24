@@ -64,7 +64,7 @@ test('every link into Settings the app writes uses a pane route, never an old ca
       for (const match of text.matchAll(/settings\.html#([A-Za-z0-9/_-]+)/g)) found.push(`${name}#${match[1] ?? ''}`)
     }
   }
-  assert.deepEqual(found.sort(), ['autoreviewmenu.ts#auto-review', 'index.html#general/f-repo', 'queuemenu.ts#work-queue', 'routermenu.ts#fix-router', 'workflowsection.ts#dashboard/f-actionsWorkflows'])
+  assert.deepEqual(found.sort(), ['autoreviewmenu.ts#auto-review', 'queuemenu.ts#work-queue', 'routermenu.ts#fix-router', 'sidebar.ts#general/f-repo', 'workflowsection.ts#dashboard/f-actionsWorkflows'])
   for (const link of found) {
     const hash = link.slice(link.indexOf('#'))
     // a route that reads back as written is a pane route; an old anchor reads back as the pane it maps to
@@ -188,10 +188,11 @@ type Page = {
 }
 
 let imports = 0
-const withPage = async (stored: Record<string, unknown>, check: (page: Page) => Promise<void>, options: { hash?: string, put?: { status: number, body: unknown } } = {}): Promise<void> => {
+const withPage = async (stored: Record<string, unknown>, check: (page: Page) => Promise<void>, options: { hash?: string, put?: { status: number, body: unknown }, requests?: string[] } = {}): Promise<void> => {
   const puts: Record<string, unknown>[] = []
   const fake = installFakeBrowser((async (input: string, init?: RequestInit) => {
     const url = String(input)
+    options.requests?.push(url)
     if (url === '/api/config' && init?.method === 'PUT') {
       puts.push(JSON.parse(String(init.body)) as Record<string, unknown>)
       const put = options.put ?? { status: 200, body: JSON.parse(String(init.body)) }
@@ -463,6 +464,48 @@ test('each pane\'s Reset to defaults is disabled at its defaults and named by it
   for (const pane of ['people', 'dashboard', 'status', 'maintenance']) assert.doesNotMatch(settingsHtml, new RegExp(`id="reset-${pane}"`), pane)
 })
 
+test('Maintenance\'s cleanup item is preview-only: Preview shows and hides what is still to be decided, Clean up is disabled with its reason, and neither asks the server for anything or marks the pane', async () => {
+  const requests: string[] = []
+  await withPage(stored(), async (page) => {
+    assert.deepEqual(page.shown(), ['maintenance'])
+    assert.equal(page.by('maintenance-clean-heading').textContent, 'Clean stale reviews, branches, worktrees and sessions')
+    const [preview, run, panel] = [page.by('maintenance-clean'), page.by('maintenance-clean-run'), page.by('maintenance-clean-preview')]
+    assert.equal(run.disabled, true)
+    assert.equal(run.getAttribute('aria-describedby'), 'maintenance-clean-hint')
+    assert.match(page.by('maintenance-clean-hint').textContent, /^Not available yet: what counts as stale is still to be decided/)
+    assert.equal(panel.hidden, true)
+    assert.equal(preview.getAttribute('aria-expanded'), 'false')
+    assert.equal(preview.getAttribute('aria-controls'), 'maintenance-clean-preview')
+    const before = requests.length
+    press(preview)
+    assert.equal(panel.hidden, false)
+    assert.equal(preview.getAttribute('aria-expanded'), 'true')
+    assert.equal(preview.textContent, 'Hide')
+    press(preview)
+    assert.equal(panel.hidden, true)
+    assert.equal(preview.getAttribute('aria-expanded'), 'false')
+    assert.equal(preview.textContent, 'Preview')
+    press(run)
+    await settle()
+    assert.deepEqual(requests.slice(before), [])
+    assert.equal(page.by('save-bar').hidden, true)
+  }, { hash: '#maintenance', requests })
+  assert.match(settingsHtml, /<div id="maintenance-clean-preview" class="maint-preview" hidden>\s*<p><strong>Nothing to preview yet\.<\/strong>[^]*?unpushed or ambiguous[^]*?<\/ul>/)
+  // both are plain buttons, so neither submits the form
+  for (const id of ['maintenance-clean', 'maintenance-clean-run']) assert.match(settingsHtml, new RegExp(`<button id="${id}" type="button"`))
+})
+
+test('Find a setting opens the cleanup item in Maintenance with focus on Preview', async () => {
+  assert.deepEqual(findSettings(settingEntries, 'stale worktrees', noHints).map((entry) => entry.target), ['maintenance-clean'])
+  await withPage(stored(), async (page) => {
+    typeInto(page.by('settings-find'), 'stale worktrees')
+    page.key(page.by('settings-find'), 'Enter')
+    assert.deepEqual(page.shown(), ['maintenance'])
+    assert.equal(page.hash(), 'maintenance/maintenance-clean')
+    assert.equal(page.focused(), 'maintenance-clean')
+  })
+})
+
 test('the resume size limit, which has no field, is shown read-only in Keys and status under This instance, is found by Find a setting, marks no pane, and a save from any pane carries it over unchanged', async () => {
   assert.deepEqual(settingEntries.find((entry) => entry.label === 'Resume size limit'), { pane: 'status', label: 'Resume size limit', target: 'status-resume-limit' })
   assert.deepEqual(findSettings(settingEntries, 'resume', noHints).map((entry) => entry.label), ['Resume size limit'])
@@ -538,4 +581,21 @@ test('the page\'s copies of the default reviewer timeout and conductor wake are 
   const { defaultTimeoutMinutes, defaultWakeSeconds } = await import('../public/settings-form.ts')
   assert.equal(defaultTimeoutMinutes, defaultReviewerTimeoutMinutes)
   assert.equal(defaultWakeSeconds, defaultConductorWakeSeconds)
+})
+
+test('a person\'s Jira names are typed in their row and saved with it, and may stay empty', async () => {
+  const person = { login: 'sam-tran', alias: 'Sam', initials: 'ST', color: '#B4410C', avatar: 'github' }
+  await withPage({ ...stored(), people: [person, { ...person, login: 'pat-example', jiraNames: ['Pat Example'] }] }, async (page) => {
+    const names = page.by('f-people-0-jiraNames')
+    assert.equal(names.value, '')
+    assert.equal(page.by('f-people-1-jiraNames').value, 'Pat Example')
+    assert.equal(page.q('label[for="f-people-0-jiraNames"]')?.textContent, 'Jira names (optional)')
+    assert.equal(names.getAttribute('aria-describedby'), 'people-jira-hint')
+    assert.match(page.by('people-jira-hint').textContent, /one a line/)
+    assert.deepEqual(findSettings(settingEntries, 'jira names', () => '').map((entry) => entry.pane), ['people'])
+    names.value = 'Sam Example\nExample, Sam'
+    names.dispatch('input')
+    await page.save()
+    assert.deepEqual((page.puts[0] as { people: unknown }).people, [{ ...person, jiraNames: ['Sam Example', 'Example, Sam'] }, { ...person, login: 'pat-example', jiraNames: ['Pat Example'] }])
+  })
 })

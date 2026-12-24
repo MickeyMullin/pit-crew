@@ -18,8 +18,9 @@ const head101 = 'e37eacd2ed3b5053796e287306e816198192777d'
 const minute = 60_000
 const sessionId = 'c0000000-0000-4000-8000-000000000101'
 
-const start = async (t: TestContext, { files = {}, broken = false, conflicting = false, failing = false }: { files?: Record<string, string>, broken?: boolean, conflicting?: boolean, failing?: boolean } = {}) => {
+const start = async (t: TestContext, { files = {}, broken = false, conflicting = false, failing = false, missing = [] }: { files?: Record<string, string>, broken?: boolean, conflicting?: boolean, failing?: boolean, missing?: string[] } = {}) => {
   const launch = fakeLaunch()
+  launch.deps.missingCommands = () => new Set(missing)
   let ids = 0
   launch.deps.newSessionId = () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`
   const time = fakeTime()
@@ -101,6 +102,19 @@ test('the preview says what a start would do, in the plan\'s words, and starts a
   assert.ok(args.includes('--fork-session'))
   const after = await r.context()
   assert.deepEqual(after.starts.map((entry) => [entry.runId, entry.mode, entry.parentKey]), [[started.body.id, 'fork', `claude:${sessionId}`]])
+})
+
+test('while Claude lacks update-pr, the row says so and Update branch runs on Codex, as the preview held to Codex says, though a Claude session knows the PR', async (t) => {
+  const r = await start(t, { missing: ['update-pr'] })
+  await r.session(10 * minute)
+  const text = JSON.stringify((await r.send('GET', '/api/view')).body)
+  assert.ok(text.includes('"updateCommandMissing":"the Claude command /update-pr is not installed'))
+  const { choice, on } = await r.context()
+  assert.deepEqual([choice.runner, on.codex.choice.runner, on.codex.choice.mode], ['claude', 'codex', 'fresh'])
+  const { status, body } = await r.send('POST', '/api/prs/101/actions', update())
+  assert.equal(status, 200, JSON.stringify(body))
+  assert.equal((body.run as RunView).runner, on.codex.choice.runner)
+  assert.equal((body.context as { mode: string }).mode, on.codex.choice.mode)
 })
 
 test('Update branch in a fresh session forks nothing; the action answers with what it started in', async (t) => {

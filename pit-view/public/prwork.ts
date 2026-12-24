@@ -1,8 +1,8 @@
 // public/prwork.ts
-// work items on the PR page (section 13 of DESIGN.md, The pages): the header's nav row, and on each row of Mine and Others' a tag naming the PR's work item, linking to its page, or for a PR on none a Work item button that opens Create work item and Attach. All of it appears only while work items are on: with them off, GET /api/work says so and the page is left exactly as it was. The list is read at load, every 30 seconds while the page is in view, and after a change made here; the tags are put back after every draw, since a redraw of a title cell drops them
+// work items on the PR page (section 13 of DESIGN.md, The pages): the count beside Work in the left panel, and on each row of Mine and Others' a tag naming the PR's work item, linking to its page, or for a PR on none a Work item button that opens Create work item and Attach. All of it appears only while work items are on: with them off, GET /api/work says so and the page is left exactly as it was. The list is read at load, every 30 seconds while the page is in view, and after a change made here; the tags are put back after every draw, since a redraw of a title cell drops them
 import type { WorkList } from '../src/work.ts'
 import { h } from './dom.ts'
-import { drawNav, navShown } from './nav.ts'
+import { drawWorkCount, workOn } from './nav.ts'
 import { readWorkList } from './workapi.ts'
 import { createWorkPopover } from './workform.ts'
 
@@ -13,7 +13,7 @@ export type RowMark = { kind: 'item', id: number, title: string, stageLabel: str
 
 export const rowMarks = (list: WorkList | null): Map<number, RowMark> => {
   const marks = new Map<number, RowMark>()
-  if (!navShown(list) || list === null) return marks
+  if (!workOn(list)) return marks
   for (const item of list.items) {
     for (const pr of item.prs) if (pr.state === 'open' || pr.state === 'draft') marks.set(pr.number, { kind: 'item', id: item.id, title: item.title, stageLabel: item.stageLabel })
   }
@@ -49,7 +49,6 @@ export const decorateRows = (root: ParentNode, marks: ReadonlyMap<number, RowMar
 export type PrWork = { decorate: () => void, load: () => Promise<void>, stop: () => void }
 
 export const mountPrWork = ({ doc, token, say, title }: { doc: Document, token: string, say: (text: string) => void, title: (number: number) => { title: string, tickets: string[] } | null }): PrWork => {
-  const nav = doc.getElementById('site-nav')
   let list: WorkList | null = null
   let marks = new Map<number, RowMark>()
   const popover = createWorkPopover(doc)
@@ -60,7 +59,7 @@ export const mountPrWork = ({ doc, token, say, title }: { doc: Document, token: 
     if (answer.ok) list = answer.value
     else if (answer.status === 503 || answer.status === 404) list = null
     marks = rowMarks(list)
-    if (nav !== null) drawNav(nav, 'prs', list)
+    drawWorkCount(doc, list)
     decorate()
   }
   doc.addEventListener('click', (event) => {

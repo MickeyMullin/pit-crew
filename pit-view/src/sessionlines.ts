@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { shellPath, shellWord } from './launcher.ts'
 import { systemScanIo } from './sessions.ts'
-import type { Provider, SessionView } from './sessions.ts'
+import type { Provider, SessionOrigin, SessionView } from './sessions.ts'
 import type { Stage, WorkItemView } from './work.ts'
 
 // the last thing a session's agent said, as one line, and when it said it (null when its record carries no time)
@@ -14,7 +14,10 @@ export type LastLine = { text: string, at: string | null }
 export type SessionWorkItem = { id: number, title: string, ticketKey: string | null, stage: Stage, stageLabel: string }
 
 // a session as GET /api/sessions answers it: its row, and what this module adds
-export type SessionListing = SessionView & { startedIn: string, resume: string | null, workItem: SessionWorkItem | null, lastLine: LastLine | null }
+export type SessionListing = SessionView & { startedIn: string, resume: string | null, workItem: SessionWorkItem | null, lastLine: LastLine | null, heldPrs: HeldPr[] }
+
+// one of a session's PRs that Pit View holds details of, so a drawer can open on it
+export type HeldPr = { number: number, title: string }
 
 // the owning session of a work item or a PR, as its card, page, and drawer show it
 export type OwningSession = { key: string, provider: Provider, title: string | null, startedIn: string, lastAt: string | null, lastLine: LastLine | null }
@@ -245,16 +248,22 @@ const lastMs = (session: Pick<SessionView, 'lastAt'>): number => session.lastAt 
 export const newestOf = <T extends Pick<SessionView, 'lastAt'>>(sessions: readonly T[]): T | null =>
   sessions.reduce<T | null>((best, session) => best === null || lastMs(session) > lastMs(best) ? session : best, null)
 
-// the filters of GET /api/sessions; each one given narrows the list
-export type SessionFilters = { days?: number, pr?: number, work?: number, unlinked?: boolean }
+// how many sessions a page holds unless size says otherwise, and the most it may hold
+export const sessionPageSize = 50
+export const maxSessionPageSize = 200
 
-const filterNames: readonly string[] = ['days', 'pr', 'work', 'unlinked']
+// the filters of GET /api/sessions; each one given narrows the list. words are the search's, each in the title, the last line, or the branch. With a page, only that page of the matches is answered; without one, every match
+export type SessionFilters = { days?: number, pr?: number, work?: number, unlinked?: boolean, provider?: Provider, origin?: SessionOrigin, words?: string[], page?: number, size?: number }
+
+const filterNames: readonly string[] = ['days', 'pr', 'work', 'unlinked', 'provider', 'origin', 'q', 'page', 'size']
+const providers: readonly Provider[] = ['claude', 'codex', 'hermes']
+const origins: readonly SessionOrigin[] = ['pitview', 'discovered']
 
 // the query's filters, or why one is not sound: an unknown name or a repeated one is refused, so a misspelled filter never answers the whole list
 export const sessionFiltersOf = (query: URLSearchParams): SessionFilters | { error: string } => {
   const names = [...query.keys()]
   const unknown = names.find((name) => !filterNames.includes(name))
-  if (unknown !== undefined) return { error: `${unknown} is not a filter; the filters are days, pr, work, and unlinked` }
+  if (unknown !== undefined) return { error: `${unknown} is not a filter; the filters are days, pr, work, unlinked, provider, origin, and q, with page and size` }
   const repeated = names.find((name, index) => names.indexOf(name) !== index)
   if (repeated !== undefined) return { error: `${repeated} is given more than once` }
   const filters: SessionFilters = {}
@@ -278,6 +287,21 @@ export const sessionFiltersOf = (query: URLSearchParams): SessionFilters | { err
     if (unlinked !== 'true' && unlinked !== 'false') return { error: 'unlinked must be true or false' }
     filters.unlinked = unlinked === 'true'
   }
+  const provider = providers.find((value) => value === query.get('provider'))
+  if (provider !== undefined) filters.provider = provider
+  else if (query.has('provider')) return { error: 'provider must be claude, codex, or hermes' }
+  const origin = origins.find((value) => value === query.get('origin'))
+  if (origin !== undefined) filters.origin = origin
+  else if (query.has('origin')) return { error: 'origin must be pitview or discovered' }
+  const words = (query.get('q') ?? '').toLowerCase().split(/\s+/).filter((word) => word !== '')
+  if (words.length > 0) filters.words = words
+  const page = query.get('page')
+  const size = query.get('size')
+  if (page === null) return size === null ? filters : { error: 'size is given only with page' }
+  if (!/^[1-9]\d{0,5}$/.test(page)) return { error: 'page must be a whole number from 1 to 999999' }
+  if (size !== null && (!/^[1-9]\d{0,2}$/.test(size) || Number(size) > maxSessionPageSize)) return { error: `size must be a whole number from 1 to ${maxSessionPageSize}` }
+  filters.page = Number(page)
+  filters.size = size === null ? sessionPageSize : Number(size)
   return filters
 }
 
@@ -286,8 +310,8 @@ const dayMs = 24 * 60 * 60_000
 // a session is unlinked when it has no PR and no work item
 export const isUnlinked = (session: Pick<SessionListing, 'prNumbers' | 'workItem'>): boolean => session.prNumbers.length === 0 && session.workItem === null
 
-// the sessions the filters keep, in the order given: active within the last days (a session with no activity recorded is never within them), linked to the PR, on the work item, and unlinked or not
-export const filterSessions = <T extends SessionListing>(sessions: readonly T[], filters: SessionFilters, items: readonly ItemLinks[], nowMs: number): T[] => sessions.filter((session) => {
+// the sessions the filters keep, in the order given: active within the last days (a session with no activity recorded is never within them), linked to the PR, on the work item, unlinked or not, of the provider, and started by Pit View or found on disk. The search is searchSessions's, since it reads last lines
+export const filterSessions = <T extends SessionView & Pick<SessionListing, 'workItem'>>(sessions: readonly T[], filters: SessionFilters, items: readonly ItemLinks[], nowMs: number): T[] => sessions.filter((session) => {
   if (filters.days !== undefined && !(nowMs - lastMs(session) <= filters.days * dayMs)) return false
   if (filters.pr !== undefined && !session.prNumbers.includes(filters.pr)) return false
   if (filters.work !== undefined) {
@@ -295,16 +319,44 @@ export const filterSessions = <T extends SessionListing>(sessions: readonly T[],
     if (item === undefined || !sessionOnItem(session, item)) return false
   }
   if (filters.unlinked !== undefined && isUnlinked(session) !== filters.unlinked) return false
+  if (filters.provider !== undefined && session.provider !== filters.provider) return false
+  if (filters.origin !== undefined && session.origin !== filters.origin) return false
   return true
 })
 
-// one session's listing: its row with where it started, its resume command, its work item, and its last line
-export const listingOf = async (session: SessionView, { items, lines, runResume }: { items: readonly ItemLinks[], lines: SessionLines, runResume: (runId: number) => string | null }): Promise<SessionListing> => ({
+// the sessions with every word, already in lowercase, somewhere in their title, last line, or branch, in the order given. It reads the last line of each session given, so the other filters come first
+export const searchSessions = async <T extends SessionView>(sessions: readonly T[], words: readonly string[], lines: SessionLines): Promise<T[]> => {
+  if (words.length === 0) return [...sessions]
+  const matches = await Promise.all(sessions.map(async (session) => {
+    const texts = [session.title, session.branch, (await lines.lineOf(session))?.text].map((part) => (part ?? '').toLowerCase())
+    return words.every((word) => texts.some((part) => part.includes(word)))
+  }))
+  return sessions.filter((_, index) => matches[index])
+}
+
+// one page of the matches: page is the one answered, the last when the one asked for is past it
+export type PageOfSessions<T> = { total: number, page: number, pages: number, size: number, sessions: T[] }
+
+// what GET /api/sessions answers when it is asked for a page
+export type SessionListPage = { repo: string, scannedAt: string | null } & PageOfSessions<SessionListing>
+
+export const pageOfSessions = <T>(sessions: readonly T[], asked: number, size: number): PageOfSessions<T> => {
+  const pages = Math.max(1, Math.ceil(sessions.length / size))
+  const page = Math.min(asked, pages)
+  return { total: sessions.length, page, pages, size, sessions: sessions.slice((page - 1) * size, page * size) }
+}
+
+// one session's listing: its row with where it started, its resume command, its work item, its last line, and those of its PRs heldTitle knows
+export const listingOf = async (session: SessionView, { items, lines, runResume, heldTitle }: { items: readonly ItemLinks[], lines: SessionLines, runResume: (runId: number) => string | null, heldTitle: (number: number) => string | null }): Promise<SessionListing> => ({
   ...session,
   startedIn: startedInOf(session),
   resume: resumeOf(session, session.runId === null ? null : runResume(session.runId)),
   workItem: workItemOf(session, items),
   lastLine: await lines.lineOf(session),
+  heldPrs: session.prNumbers.flatMap((number) => {
+    const title = heldTitle(number)
+    return title === null ? [] : [{ number, title }]
+  }),
 })
 
 // a work item's owning session as its card and page show it: the newest of the sessions on it

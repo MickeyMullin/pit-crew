@@ -1,8 +1,9 @@
 // test/resume-session.test.ts
 // a re-review resumes the PR's latest review session (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): the lookup, the runner and model it keeps, the message it sends, every reason it starts fresh instead, and what it records. Fake runners and spawns only, invented data only, and no real session file is ever read
 import assert from 'node:assert/strict'
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { closeSync, openSync, readFileSync } from 'node:fs'
+import { mkdir, open, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { openCache } from '../src/cache.ts'
 import type { NewRun, Run } from '../src/cache.ts'
@@ -10,12 +11,12 @@ import { defaultConfig, defaultResumeSessionLimitMb, resumeLimitBytes, validateC
 import type { Config, RunRunner } from '../src/config.ts'
 import { createGh } from '../src/github.ts'
 import { answerRequest } from '../src/answers.ts'
-import { conductorFile, createLauncher, createReviewLine, earlierSessionOf, resumeMessage } from '../src/launcher.ts'
+import { conductorFile, createLauncher, createReviewLine, earlierSessionOf, resumeMessage, systemFs } from '../src/launcher.ts'
 import type { LauncherFs, SessionFile, StartRequest } from '../src/launcher.ts'
 import type { HermesState } from '../src/openrouter.ts'
 import { toConfig, toForm } from '../public/settings-form.ts'
 import { scenario } from './fixtures/scenario.ts'
-import { fakeLaunch, fakeTime, fixtureRunner, reviewResult, tempDir } from './helpers.ts'
+import { autoReviewOn, fakeLaunch, fakeTime, fixtureRunner, reviewResult, tempDir } from './helpers.ts'
 import type { FakeChild, FakeLaunch } from './helpers.ts'
 
 const megabyte = 1024 * 1024
@@ -23,7 +24,7 @@ const earlierSession = '11111111-2222-4333-8444-555555555555'
 const newSession = '00000000-0000-4000-8000-000000000001'
 const earlierHead = 'abcdef0123456789abcdef0123456789abcdef01'
 
-const baseConfig = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit', maxConcurrentReviews: 5 })
+const baseConfig = (): Config => ({ ...defaultConfig(), repo: scenario.repo, viewer: scenario.viewer, cloneDir: '~/dev/orbit', maxConcurrentReviews: 5, autoReview: autoReviewOn() })
 
 type Lookup = { runner: RunRunner, run: Pick<Run, 'id' | 'sessionId' | 'cwd'> }
 
@@ -315,6 +316,62 @@ test('an earlier runner or model that is no longer available starts fresh and sa
     } finally {
       await h.cleanup()
     }
+  }
+})
+
+test('a reader of request.json while a retry in the same folder rewrites it sees the old file or the new one whole, at every write, the one before the spawn included', async () => {
+  let calls = 0
+  let held: { fd: number, text: string } | null = null
+  const during: string[] = []
+  const after: { pid: unknown, pidStartedAt: unknown }[] = []
+  const requestOf = (path: string): boolean => basename(path) === 'request.json'
+  const h = await harness({
+    files: new Map([['codex-thread-3', 100]]),
+    // as the resume's spawn fails, a reader opens the file that launch wrote, and holds it open across every later write
+    wrapSpawn: (spawn) => (asked) => {
+      calls += 1
+      if (calls > 1) return spawn(asked)
+      const path = join(dirname(asked.stdoutPath), 'request.json')
+      held = { fd: openSync(path, 'r'), text: readFileSync(path, 'utf8') }
+      throw Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' })
+    },
+    fs: {
+      // an ordinary write in its two steps, the truncate and then the text, with a read of request.json between them
+      writeFile: async (path, text) => {
+        const handle = await open(path, 'w')
+        try {
+          if (requestOf(path)) during.push(await readFile(path, 'utf8'))
+          await handle.writeFile(text, 'utf8')
+        } finally {
+          await handle.close()
+        }
+      },
+      writeOwn: async (path, text) => {
+        await systemFs.writeOwn(path, text)
+        if (requestOf(path)) after.push(JSON.parse(await readFile(path, 'utf8')) as { pid: unknown, pidStartedAt: unknown })
+      },
+    },
+  })
+  try {
+    seed(h, { runner: 'codex', args: ['106'], sessionId: 'codex-thread-3' })
+    const run = await h.runs.start(review(106, { args: ['106'], label: 'Re-review', runner: 'claude' }))
+    assert.equal(calls, 2)
+    assert.equal(run.status, 'running')
+    // no write of it is ever found between a truncate and its text
+    assert.deepEqual(during, [])
+    // the reader that opened the first launch's file still reads that whole file, the resume's own record
+    assert.ok(held !== null)
+    const { fd, text } = held as { fd: number, text: string }
+    assert.equal(readFileSync(fd, 'utf8'), text)
+    assert.equal((JSON.parse(text) as { runner: unknown }).runner, 'codex')
+    // the resume's write before its spawn, then the retry's three: before its spawn, with the pid, and with the start time
+    const { pid } = h.launch.children[0]!
+    assert.deepEqual(after.map((written) => [written.pid, written.pidStartedAt]), [[null, null], [null, null], [pid, null], [pid, `start-${pid}`]])
+    assert.equal((await h.requestFile(run.id)).runner, 'claude')
+    assert.deepEqual((await readdir(join(h.stateDir, 'runs', String(run.id)))).filter((name) => name.startsWith('request.json')), ['request.json'])
+  } finally {
+    if (held !== null) closeSync((held as { fd: number }).fd)
+    await h.cleanup()
   }
 })
 
@@ -622,12 +679,12 @@ test('a stop asked while the fresh retry after a failed resume spawn writes its 
     },
     // the retry's write of request.json waits until the test lets it go, so the stop lands between the failed spawn and the retry's spawn
     fs: {
-      writeFile: async (path: string, text: string) => {
+      writeOwn: async (path: string, text: string) => {
         if (calls === 1 && path.endsWith('request.json')) {
           reached()
           await held
         }
-        await writeFile(path, text, 'utf8')
+        await systemFs.writeOwn(path, text)
       },
     },
   })
@@ -667,12 +724,12 @@ for (const stop of [true, false]) {
         throw Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' })
       },
       fs: {
-        writeFile: async (path: string, text: string) => {
+        writeOwn: async (path: string, text: string) => {
           if (calls === 1 && path.endsWith('request.json')) {
             onWrite()
             throw new Error('invented: ENOSPC')
           }
-          await writeFile(path, text, 'utf8')
+          await systemFs.writeOwn(path, text)
         },
       },
     })

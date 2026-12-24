@@ -43,7 +43,7 @@ const sample = (): Config => ({
   // not on the page, so a save must carry it over
   allowedHosts: ['pit.example.test'],
   people: [
-    { login: 'alex-mendez', alias: 'Alex', initials: 'AM', color: '#0F766E', avatar: 'initials' },
+    { login: 'alex-mendez', alias: 'Alex', initials: 'AM', color: '#0F766E', avatar: 'initials', jiraNames: ['Alex Example', 'Example, Alex'] },
     { login: 'sam-tran', alias: 'Sam', initials: 'ST', color: '#B4410C', avatar: 'github' },
     { login: 'priya-k', alias: 'Priya', initials: 'PK', color: '#5B21B6', avatar: '~/Pictures/priya.png' },
   ],
@@ -251,6 +251,21 @@ test('the checks name the field each problem belongs to', () => {
   assert.ok(fields(form).includes('people.2.avatarPath'))
 })
 
+test('Jira names are one a line, may be empty, and are refused when too long or another person\'s, as the server refuses them', () => {
+  const form = formOf()
+  assert.deepEqual(form.people.map((person) => person.jiraNames), ['Alex Example\nExample, Alex', '', ''])
+  form.people[1]!.jiraNames = ' Sam Example \r\n\n sam example\nTran; Sam'
+  assert.deepEqual(validateForm(form), [])
+  assert.deepEqual(toConfig(form, sample()).people.map((person) => person.jiraNames), [['Alex Example', 'Example, Alex'], ['Sam Example', 'Tran; Sam'], undefined])
+  assert.equal('jiraNames' in toConfig(form, sample()).people[2]!, false)
+  form.people[1]!.jiraNames = 'alex example'
+  form.people[2]!.jiraNames = 'x'.repeat(201)
+  assert.deepEqual(validateForm(form), [{ field: 'people.1.jiraNames', message: 'alex example is already person 1\u2019s name.' }, { field: 'people.2.jiraNames', message: 'Name 1 is longer than 200 characters.' }])
+  assert.equal(serverError(refusal(toConfig(form, sample())), form).field, 'people.2.jiraNames')
+  form.people[2]!.jiraNames = ''
+  assert.equal(serverError(refusal(toConfig(form, sample())), form).field, 'people.1.jiraNames')
+})
+
 test('ticket checks: a pattern only where one is used, and well-formed URLs and placeholders', () => {
   const form = formOf()
   form.tickets[0]!.pattern = '([a-z]+'
@@ -321,7 +336,7 @@ test('suggestions leave out anyone already listed, saved or not, and fill a row 
   ]
   assert.deepEqual(openSuggestions(suggestions, form).map((entry) => entry.login), ['dependabot'])
   const added = newPerson('t100', 'dependabot')
-  assert.deepEqual({ ...added, color: '' }, { id: 't100', login: 'dependabot', alias: 'Dependabot', initials: 'DE', color: '', avatarMode: 'github', avatarPath: '' })
+  assert.deepEqual({ ...added, color: '' }, { id: 't100', login: 'dependabot', alias: 'Dependabot', initials: 'DE', color: '', avatarMode: 'github', avatarPath: '', jiraNames: '' })
   assert.equal(newPerson('t101').login, '')
 })
 
@@ -1184,7 +1199,7 @@ test('the stylesheet styles the panes, their groups and rows, the sidebar\'s mar
   for (const name of [
     'settings-shell', 'settings-nav', 'settings-find', 'find-key', 'find-results', 'nav-list', 'nav-link', 'nav-group', 'nav-sep', 'nav-dirty', 'nav-count', 'settings-pick', 'settings-panes',
     'pane', 'pane-head', 'pane-title', 'pane-lede', 'pane-reset', 'readonly-tag', 'group', 'group-heading', 'group-sub', 'setting', 'setting-control', 'more-btn', 'more-text', 'inline-unit', 'unit',
-    'slots-table', 'slot-name', 'slot-runs', 'review-post-table', 'cell-check', 'pill', 'pill-off', 'status-box', 'status-list', 'disclose', 'disclose-sum', 'save-errors',
+    'slots-table', 'slot-name', 'slot-runs', 'review-post-table', 'cell-check', 'pill', 'pill-off', 'status-box', 'status-list', 'maint-item', 'maint-title', 'maint-actions', 'maint-preview', 'disclose', 'disclose-sum', 'save-errors',
     'auto-now', 'auto-now-label', 'check', 'day-chips', 'day-chip', 'time-range', 'notice', 'posting-as', 'hint-lines', 'warn-text',
   ]) {
     assert.ok(html.includes(name), `${name} is used by the page`)
@@ -1196,10 +1211,10 @@ test('the stylesheet styles the panes, their groups and rows, the sidebar\'s mar
   assert.match(css, /\.auto-now\[data-tone='warn'\]/)
   assert.match(css, /\.notice\[data-tone='warn'\]/)
   assert.match(css, /\.notice\[hidden\]/)
-  for (const hidden of ['pane', 'save-bar', 'nav-count', 'nav-dirty', 'more-text', 'find-results']) assert.match(css, new RegExp(`\\.${hidden}\\[hidden\\]`), hidden)
+  for (const hidden of ['pane', 'save-bar', 'nav-count', 'nav-dirty', 'more-text', 'find-results', 'maint-preview']) assert.match(css, new RegExp(`\\.${hidden}\\[hidden\\]`), hidden)
   assert.match(css, /\.nav-link\[aria-current='page'\]/)
   // at the narrow width the pane list gives way to the select, but Find a setting stays, so / still has somewhere to go
-  const narrow = css.slice(css.lastIndexOf('@media (max-width: 820px)'))
+  const narrow = css.slice(css.lastIndexOf('@media (max-width: 1044px)'))
   assert.match(narrow, /\.settings-nav \.nav-list \{\s*display: none;/)
   assert.doesNotMatch(narrow, /\.settings-nav \{\s*display: none;/)
   assert.doesNotMatch(narrow, /\.settings-find \{\s*display: none;/)

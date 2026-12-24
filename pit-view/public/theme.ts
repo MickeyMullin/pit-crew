@@ -1,8 +1,5 @@
 // public/theme.ts
-// the header's theme toggle: System, Light or Dark, kept per browser in localStorage. Every color
-// is a light-dark() token, so a theme is only the root's color-scheme. The inline script at the
-// top of each page applies the stored theme before first paint, with this file's key and values
-// (test/ui-theme.test.ts runs it against these functions)
+// the left panel's theme toggle: System, Light, or Dark, kept per browser in localStorage. Every color is a light-dark() token, so a theme is only the root's color-scheme. The inline script at the top of each page applies the stored theme before first paint, with this file's key and values (test/ui-theme.test.ts runs it against these functions)
 
 export type Theme = 'system' | 'light' | 'dark'
 
@@ -59,6 +56,9 @@ export const mountThemeToggle = (button: HTMLButtonElement): void => {
     const label = themeLabel(theme)
     button.setAttribute('aria-label', label)
     button.title = label
+    // the state's name beside the icon, where the panel has room for it
+    const text = button.querySelector('.theme-text')
+    if (text !== null) text.textContent = names[theme]
   }
   button.addEventListener('click', () => {
     theme = nextTheme(theme)

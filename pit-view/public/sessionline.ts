@@ -56,11 +56,11 @@ export const resumeCommand = (command: string, focusKey: string, label = 'Copy')
 export const focusedKey = (root: Element, active: Element | null): string | null =>
   active !== null && root.contains(active) ? active.closest('[data-focus-key]')?.getAttribute('data-focus-key') ?? null : null
 
-// focus back on the control with this key after a redraw; when it is gone, focus stays where the redraw left it
+// focus back on the control with this key after a redraw, without scrolling to it, so the reader's place stays; when it is gone, focus stays where the redraw left it
 export const refocus = (root: Element, key: string | null): void => {
   if (key === null) return
   const found = [...root.querySelectorAll<HTMLElement>('[data-focus-key]')].find((element) => element.getAttribute('data-focus-key') === key)
-  found?.focus()
+  found?.focus({ preventScroll: true })
 }
 
 // a press on a Copy button puts its command on the clipboard and says so; true when the press was on one

@@ -1,5 +1,5 @@
 // test/ui-plans.test.ts
-// the Plans tab on the fake document (section 16 of DESIGN.md, The Plans tab): the statement of work opens on the owner's group with the rest one click away, each row shows the work items behind it with their stages and what the sheet states beside them, a row with nothing behind it is marked, a link out is made only through the URL check, and the milestone view lists the items under each milestone. Every deliverable, key, and link is invented, and this is the fake document, not a browser
+// the Plans tab on the fake document (section 16 of DESIGN.md, The Plans tab): the statement of work opens on the owner's group with the rest one click away, each row shows the work items behind it with their stages and what the sheet states beside them, a row with nothing behind it is marked, a link out is made only through the URL check, a ticket key links to Jira in the Tickets column and inside the stated text, and the milestone view lists the items under each milestone. Every deliverable, key, and link is invented, and this is the fake document, not a browser
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { PlanDocument, PlanRow, PlansAnswer } from '../src/plans.ts'
@@ -13,7 +13,7 @@ const now = Date.parse('2026-12-16T12:00:00.000Z')
 
 const row = (number: number, over: Partial<PlanRow> = {}): PlanRow => ({
   number, key: `invented-${number}`, text: `Invented deliverable ${number}`, group: 'A', detail: null, weeks: null, tickets: [], prs: [], sourceUrl: null,
-  stated: { status: 'To Do', evidence: null }, items: [], coverage: 'uncovered', dismissedWhy: null, current: true, ...over,
+  stated: { status: 'To Do', evidence: null }, items: [], coverage: 'uncovered', dismissedWhy: null, current: true, links: { tickets: {}, status: [], evidence: [] }, ...over,
 })
 
 const sow: PlanDocument = {
@@ -69,7 +69,6 @@ test('each row shows its work items with their stages, what the sheet states bes
   try {
     const root = browser.document.createElement('main')
     root.append(...plansPage(answer, { view: 'sources', groups: {} }, now) as unknown as FakeElement[])
-    assert.equal(root.querySelector('h1')!.textContent, 'Plans')
     const docs = root.querySelectorAll('section[data-doc]')
     assert.deepEqual(docs.map((doc) => doc.getAttribute('data-doc')), ['sow:invented-sow', 'meeting:standup-16'])
     const sheet = docs[0]!
@@ -128,6 +127,35 @@ test('the milestone view lists the items under each milestone with its programs,
     empty.append(...plansPage({ ...answer, work: 'off', note: 'Work items are off, so no row can say what is behind it.', documents: [], milestones: [] }, { view: 'sources', groups: {} }, now) as unknown as FakeElement[])
     assert.equal(empty.querySelector('.work-note')!.textContent, 'Work items are off, so no row can say what is behind it.')
     assert.match(empty.textContent, /No source document has arrived yet\. pnpm intake:sheet <file\.csv> brings the statement of work/)
+  } finally {
+    browser.restore()
+  }
+})
+
+test('a ticket key links to Jira in a new tab, in the Tickets column and inside the stated text, whose other words stay as written; a key with no address, or one the URL check refuses, stays plain', () => {
+  const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
+  try {
+    const url = 'https://example.atlassian.net/jira/browse/ABC-12'
+    const evidence = '<b>ABC-12</b> done,\nABC-12 and ABC-34'
+    const linkedRow = row(1, {
+      tickets: ['ABC-12', 'ABC-34', 'ABC-56'], stated: { status: 'After ABC-12', evidence },
+      links: { tickets: { 'ABC-12': url, 'ABC-34': 'javascript:alert(1)' }, status: [{ at: 6, length: 6, url }], evidence: [{ at: 3, length: 6, url }, { at: 20, length: 6, url }, { at: 31, length: 6, url: 'javascript:alert(1)' }] },
+    })
+    const root = browser.document.createElement('main')
+    root.append(...plansPage({ ...answer, documents: [{ ...sow, rows: [linkedRow] }] }, { view: 'sources', groups: {} }, now) as unknown as FakeElement[])
+    const chips = root.querySelectorAll('[data-ticket]')
+    assert.deepEqual(chips.map((chip) => [chip.tagName.toLowerCase(), chip.textContent, chip.getAttribute('href')]), [['a', 'ABC-12', url], ['span', 'ABC-34', null], ['span', 'ABC-56', null]])
+    assert.deepEqual([chips[0]!.getAttribute('target'), chips[0]!.getAttribute('rel')], ['_blank', 'noopener'])
+    const stated = root.querySelector('.plans-stated')!
+    assert.equal(stated.querySelector('.plans-stated-status')!.textContent, 'After ABC-12')
+    assert.equal(stated.querySelector('.plans-stated-evidence')!.textContent, evidence)
+    const anchors = stated.querySelectorAll('a')
+    assert.deepEqual(anchors.map((a) => [a.textContent, a.getAttribute('href'), a.getAttribute('target'), a.getAttribute('rel')]), [1, 2, 3].map(() => ['ABC-12', url, '_blank', 'noopener']))
+    // every link has a focus key of its own, so a redraw gives focus back to the one that had it
+    const keys = root.querySelectorAll('tr[data-line] a').map((a) => a.getAttribute('data-focus-key'))
+    assert.equal(keys.length, 4)
+    assert.ok(keys.every((key) => key !== null))
+    assert.equal(new Set(keys).size, keys.length)
   } finally {
     browser.restore()
   }

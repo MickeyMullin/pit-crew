@@ -14,6 +14,8 @@ export type Person = {
   color: string
   // 'initials', 'github', or an image path under ~
   avatar: string
+  // the Jira display names this person's tickets are assigned to (section 16 of DESIGN.md, Names mapped in Settings); left out when none is set, since not everyone has one
+  jiraNames?: string[]
 }
 
 export type TicketSystem = {
@@ -148,6 +150,8 @@ export type Config = {
   autoReview?: AutoReviewSettings
   // how many days the auto-review log keeps; absent means autoReviewLogDays in src/autoreviewlog.ts
   autoReviewLogDays?: number
+  // when the worktree of a failed auto-review run no one uses is removed (section 10 of DESIGN.md, Worktrees, Unused worktrees); absent, as it is until the owner decides, means never by age
+  autoReviewUnusedWorktrees?: UnusedWorktrees
   // a review in tandem's reviewer timeout and how often its conductor wakes (section 8 of DESIGN.md, Launching runs, Tandem); absent means the defaults in src/tandem.ts
   reviewerTimeoutMinutes?: number
   conductorWakeSeconds?: number
@@ -378,11 +382,11 @@ const onlyKeys = (obj: Record<string, unknown>, allowed: readonly string[], wher
   if (extra !== undefined) fail(`${where}.${extra} is not a known setting`)
 }
 
-const personKeys = ['login', 'alias', 'initials', 'color', 'avatar'] as const
+const personKeys = ['login', 'alias', 'initials', 'color', 'avatar', 'jiraNames'] as const
 const ticketKeys = ['enabled', 'kind', 'name', 'source', 'pattern', 'baseUrl', 'linkTemplate'] as const
 const configKeys = [
   'repo', 'viewer', 'people', 'tickets', 'refreshSeconds', 'idleMinutes', 'todayStartsAt',
-  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'sheet', 'research', 'context', 'router', 'queue',
+  'bots', 'reportsDir', 'density', 'timeFormat', 'actionsWorkflows', 'showAgentColumn', 'maxConcurrentReviews', 'selfReviewOverCap', 'extraReviewInstructions', 'allowedHosts', 'cloneDir', 'agent', 'models', 'decision', 'notifications', 'autoReview', 'autoReviewLogDays', 'autoReviewUnusedWorktrees', 'resumeSessionLimitMb', 'reviewerTimeoutMinutes', 'conductorWakeSeconds', 'dispatchUrl', 'work', 'homePage', 'sheet', 'research', 'context', 'router', 'queue',
 ] as const
 
 // the decision setting: an object of confidence, a number above 0 and at most 1, and shadow, true or false, either left out for its default
@@ -406,6 +410,19 @@ const toLogDays = (value: unknown): number =>
   Number.isInteger(value) && (value as number) >= logDaysRange.min && (value as number) <= logDaysRange.max
     ? value as number
     : fail(`config.autoReviewLogDays must be a whole number of days from ${logDaysRange.min} to ${logDaysRange.max}`)
+
+// the cleanup of unused worktrees: after how many days unused one goes, and whether that runs while auto-review is off. Both are the owner's to decide, so neither has a default and the key takes both or is left out
+export type UnusedWorktrees = { days: number, whenOff: boolean }
+export const unusedDaysRange = { min: 1, max: 365 } as const
+
+const toUnusedWorktrees = (value: unknown): UnusedWorktrees => {
+  const path = 'config.autoReviewUnusedWorktrees'
+  if (!isObject(value)) return fail(`${path} must be an object with days and whenOff`)
+  onlyKeys(value, ['days', 'whenOff'], path)
+  const days = wholeIn(value.days, unusedDaysRange, `${path}.days must be a whole number of days from ${unusedDaysRange.min} to ${unusedDaysRange.max}`)
+  if (typeof value.whenOff !== 'boolean') return fail(`${path}.whenOff must be true or false`)
+  return { days, whenOff: value.whenOff }
+}
 
 // the largest session file a re-review resumes, in megabytes (section 8 of DESIGN.md, Launching runs, Resuming a re-review's session): a whole number from 1 to 1024, and 6 when the key is absent
 export const defaultResumeSessionLimitMb = 6
@@ -641,6 +658,36 @@ const toAllowedHosts = (values: unknown[]): string[] => {
   return hosts
 }
 
+// a person's Jira display names, trimmed and once each in any case
+const toJiraNames = (value: unknown, where: string): string[] => {
+  if (!Array.isArray(value)) return fail(`${where} must be a list of names`)
+  const names: string[] = []
+  for (const entry of value) {
+    const name = plainSetting(entry, where)
+    if (!names.some((known) => known.toLowerCase() === name.toLowerCase())) names.push(name)
+  }
+  return names
+}
+
+// a Jira display name stands for one person, so a name two of them hold is refused
+const toPeople = (values: unknown[]): Person[] => {
+  const people = values.map(toPerson)
+  const logins = people.map((person) => person.login.toLowerCase())
+  logins.forEach((login, index) => {
+    const first = logins.indexOf(login)
+    if (first !== index) fail(`people[${index}].login repeats people[${first}]`)
+  })
+  const holders = new Map<string, number>()
+  people.forEach((person, index) => {
+    for (const name of person.jiraNames ?? []) {
+      const holder = holders.get(name.toLowerCase())
+      if (holder !== undefined) fail(`people[${index}].jiraNames must not hold ${name}, which people[${holder}] has`)
+      holders.set(name.toLowerCase(), index)
+    }
+  })
+  return people
+}
+
 const toPerson = (value: unknown, index: number): Person => {
   const where = `people[${index}]`
   if (!isObject(value)) return fail(`${where} must be an object`)
@@ -649,12 +696,14 @@ const toPerson = (value: unknown, index: number): Person => {
   if (avatar !== 'initials' && avatar !== 'github' && !avatar.startsWith('~/')) {
     fail(`${where}.avatar must be initials, github, or a path under ~`)
   }
+  const jiraNames = value.jiraNames === undefined ? [] : toJiraNames(value.jiraNames, `${where}.jiraNames`)
   return {
     login: str(value, 'login', where),
     alias: str(value, 'alias', where),
     initials: str(value, 'initials', where),
     color: str(value, 'color', where),
     avatar,
+    ...(jiraNames.length === 0 ? {} : { jiraNames }),
   }
 }
 
@@ -821,7 +870,7 @@ export const validateConfig = (input: unknown): Config => {
   const config: Config = {
     repo,
     viewer: str(input, 'viewer', 'config').trim(),
-    people: list(input, 'people', 'config').map(toPerson),
+    people: toPeople(list(input, 'people', 'config')),
     tickets: list(input, 'tickets', 'config').map(toTicketSystem),
     refreshSeconds: oneOf(input, 'refreshSeconds', [60, 120, 300, 900], 'config'),
     idleMinutes: idleMinutes(input, 'config'),
@@ -845,6 +894,7 @@ export const validateConfig = (input: unknown): Config => {
   if (input.notifications !== undefined) config.notifications = toNotifications(input.notifications)
   if (input.autoReview !== undefined) config.autoReview = toAutoReview(input.autoReview)
   if (input.autoReviewLogDays !== undefined) config.autoReviewLogDays = toLogDays(input.autoReviewLogDays)
+  if (input.autoReviewUnusedWorktrees !== undefined) config.autoReviewUnusedWorktrees = toUnusedWorktrees(input.autoReviewUnusedWorktrees)
   if (input.resumeSessionLimitMb !== undefined) config.resumeSessionLimitMb = toResumeLimit(input.resumeSessionLimitMb)
   if (input.work !== undefined) config.work = toWork(input.work)
   if (input.homePage !== undefined) config.homePage = oneOf(input, 'homePage', homePages, 'config')

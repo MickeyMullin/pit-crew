@@ -10,6 +10,7 @@ import { cacheFile, stateDir } from '../src/config.ts'
 import { migrationList, openWorkStore, schemaVersion, workStoreFile, WorkStoreError } from '../src/workstore.ts'
 import type { Migration } from '../src/workstore.ts'
 import { openIntake } from '../src/intake.ts'
+import { createTriage } from '../src/triage.ts'
 import { tempDir } from './helpers.ts'
 
 const at = '2026-03-02T09:00:00.000Z'
@@ -44,6 +45,10 @@ const laterColumns: Record<string, string[]> = {
   sheet_reads: ['source_id', 'read_at'],
   // version 16's: the queue log
   queue_log: ['id', 'repo', 'dispatch_id', 'title', 'decision', 'reason', 'note', 'runner', 'model', 'build_id', 'at', 'last_at', 'count'],
+  // version 17's: the CSV imports of Jira exports, with version 18's assignee
+  csv_imports: ['id', 'imported_at', 'actor', 'tickets'],
+  csv_tickets: ['key', 'import_id', 'assignee'],
+  csv_viewer: ['id', 'name'],
   router_log: ['id', 'repo', 'number', 'title', 'kind', 'decision', 'reason', 'note', 'head', 'mode', 'run_id', 'round', 'at', 'last_at', 'count'],
 }
 
@@ -125,9 +130,9 @@ const addColumn: Migration = { from: 1, to: 2, sql: 'ALTER TABLE register ADD CO
 
 test('a new store is at the current version with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
   const store = openWorkStore({ stateDir: dir })
-  assert.equal(schemaVersion, 17)
+  assert.equal(schemaVersion, 19)
   assert.equal(store.path, join(dir, 'work.sqlite'))
-  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 17)
+  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 19)
   const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
   assert.deepEqual(names, Object.keys(currentColumns).sort())
   for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
@@ -141,12 +146,12 @@ test('a new store is at the current version with exactly the planned tables and 
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
 }))
 
-test('the intake, decision log, usage, session, work-item, handoff, Inbox, research, delivery, router, build, sheet, queue, and evidence migrations take a version 1 store to version 17: every row kept, the new columns empty but for the evidence already there, and a backup before each step', () => withDir((dir) => {
+test('the intake, decision log, usage, session, work-item, handoff, Inbox, research, delivery, router, build, sheet, queue, CSV import, export assignee, and evidence migrations take a version 1 store to version 19: every row kept, the new columns empty but for the evidence already there, and a backup before each step', () => withDir((dir) => {
   seed(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 17)
+  assert.equal(userVersion(path), 19)
   assert.deepEqual(dump(path), before)
   assert.equal(userVersion(`${path}.pre-v1.bak`), 1)
   assert.equal(userVersion(`${path}.pre-v2.bak`), 2)
@@ -164,6 +169,8 @@ test('the intake, decision log, usage, session, work-item, handoff, Inbox, resea
   assert.equal(userVersion(`${path}.pre-v14.bak`), 14)
   assert.equal(userVersion(`${path}.pre-v15.bak`), 15)
   assert.equal(userVersion(`${path}.pre-v16.bak`), 16)
+  assert.equal(userVersion(`${path}.pre-v17.bak`), 17)
+  assert.equal(userVersion(`${path}.pre-v18.bak`), 18)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM decisions').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM session_files').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM pr_states').get()?.n)), 0)
@@ -191,9 +198,9 @@ test('a version 10 store, the one before deliveries, gains the later tables a st
   assert.equal(userVersion(path), 10)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 17)
+  assert.equal(userVersion(path), 19)
   assert.deepEqual(dump(path), before)
-  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v10.bak', 'work.sqlite.pre-v11.bak', 'work.sqlite.pre-v12.bak', 'work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak'])
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v10.bak', 'work.sqlite.pre-v11.bak', 'work.sqlite.pre-v12.bak', 'work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak', 'work.sqlite.pre-v17.bak', 'work.sqlite.pre-v18.bak'])
 }))
 
 test('a version 11 store, the one before the fix router, gains its columns and tables, and then the deliveries columns, with its attention rows kept and a backup of each version', () => withDir((dir) => {
@@ -204,10 +211,10 @@ test('a version 11 store, the one before the fix router, gains its columns and t
   assert.equal(userVersion(path), 11)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 17)
+  assert.equal(userVersion(path), 19)
   assert.deepEqual(dump(path), before)
   for (const table of ['attention', 'router_prs', 'router_log']) assert.deepEqual(raw(path, (db) => db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name))), currentColumns[table], table)
-  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v11.bak', 'work.sqlite.pre-v12.bak', 'work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak'])
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v11.bak', 'work.sqlite.pre-v12.bak', 'work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak', 'work.sqlite.pre-v17.bak', 'work.sqlite.pre-v18.bak'])
 }))
 
 test('a version 13 store, the one before builds, gains the builds table and then the sheets\' read times, with its rows kept and a backup before each', () => withDir((dir) => {
@@ -218,14 +225,26 @@ test('a version 13 store, the one before builds, gains the builds table and then
   assert.equal(userVersion(path), 13)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 17)
+  assert.equal(userVersion(path), 19)
   assert.deepEqual(dump(path), before)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM builds').get()?.n)), 0)
-  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak'])
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak', 'work.sqlite.pre-v17.bak', 'work.sqlite.pre-v18.bak'])
 }))
 
-test('a version 16 store\'s verdicts and evidence are split from its stored batches into what each line\'s source stated and what research found, whichever was written last, with merges replayed when they were made', () => withDir((dir) => {
-  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 15) }).close()
+test('a version 17 store gains the exports\' own assignees, filled in from the tickets an import still holds and left empty for the rest', () => withDir((dir) => {
+  seed(dir)
+  const store = openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 16) })
+  store.db.exec(`INSERT INTO tickets (key, assignee, source) VALUES ('ABC-3', 'Alex Example', 'jira-csv'), ('ABC-4', 'Pat Example', 'meeting'), ('ABC-5', NULL, 'jira-csv')`)
+  store.db.exec('INSERT INTO csv_tickets (key, import_id) VALUES (\'ABC-3\', 1), (\'ABC-4\', 1), (\'ABC-5\', 1)')
+  store.close()
+  const path = workStoreFile(dir)
+  assert.equal(userVersion(path), 17)
+  openWorkStore({ stateDir: dir }).close()
+  assert.deepEqual(raw(path, (db) => db.prepare('SELECT key, import_id, assignee FROM csv_tickets ORDER BY key').all().map((row) => Object.values(row))), [['ABC-3', 1, 'Alex Example'], ['ABC-4', 1, null], ['ABC-5', 1, null]])
+}))
+
+test('a version 18 store\'s verdicts and evidence are split from its stored batches into what each line\'s source stated and what research found, whichever was written last, with merges replayed when they were made', () => withDir((dir) => {
+  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 17) }).close()
   const path = workStoreFile(dir)
   raw(path, (db) => {
     const insert = db.prepare('INSERT INTO intake_batches (id, source_kind, source_id, received_at, payload_sha, payload, result) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -256,7 +275,7 @@ test('a version 16 store\'s verdicts and evidence are split from its stored batc
   })
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 17)
+  assert.equal(userVersion(path), 19)
   assert.deepEqual(dump(path), before)
   assert.deepEqual(raw(path, (db) => db.prepare('SELECT number, stated_verdict, stated_evidence, research_verdict, research_evidence FROM register ORDER BY number').all().map((row) => Object.values(row))), [
     [1, null, 'sheet a, changed', 'Done', 'found 1'],
@@ -285,7 +304,7 @@ test('a batch stored before version 2, which kept no answer, still gives its lin
     line.run(3, 'sow', 'copy', null, 'sheet copy', 1, 1)
     line.run(4, 'meeting', 'a', null, 'the meeting', 2, 2)
   })
-  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 15) }).close()
+  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 17) }).close()
   // the Inbox then merges line 3 into line 2, which takes its key and its evidence
   raw(path, (db) => db.exec(`UPDATE register SET ext_key = 'merged:3:copy', merged_into = 2, dismissed_at = '2026-12-20T12:30:00.000Z' WHERE number = 3;
     UPDATE register SET ext_key = 'copy', evidence = 'sheet copy' WHERE number = 2;
@@ -300,7 +319,7 @@ test('a batch stored before version 2, which kept no answer, still gives its lin
 }))
 
 test('a version 1 batch\'s key names the line that first held it, though that line took another key in one merge and was then merged itself', () => withDir((dir) => {
-  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 15) }).close()
+  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 17) }).close()
   const path = workStoreFile(dir)
   raw(path, (db) => {
     const insert = db.prepare('INSERT INTO intake_batches (id, source_kind, source_id, received_at, payload_sha, payload, result) VALUES (?, \'sow\', \'invented-sow\', ?, ?, ?, ?)')
@@ -316,6 +335,87 @@ test('a version 1 batch\'s key names the line that first held it, though that li
   openWorkStore({ stateDir: dir }).close()
   assert.deepEqual(raw(path, (db) => db.prepare('SELECT number, stated_evidence FROM register ORDER BY number').all().map((row) => Object.values(row))), [[1, 'sheet m'], [2, 'sheet m'], [3, null]])
 }))
+
+test('first merges of one time under one line are told apart by the batch that named their keys, and merges into one line of one time are replayed in the order they were made', () => withDir((dir) => {
+  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 17) }).close()
+  const path = workStoreFile(dir)
+  raw(path, (db) => {
+    db.prepare('INSERT INTO intake_batches (id, source_kind, source_id, received_at, payload_sha, payload) VALUES (1, \'sow\', \'invented-sow\', \'2026-12-10T10:00:00.000Z\', \'sha-1\', ?)')
+      .run(JSON.stringify({ items: ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((key) => ({ key, evidence: key === 'c' || key === 'd' ? null : `sheet ${key}` })) }))
+    const line = db.prepare('INSERT INTO register (number, source_kind, ext_key, evidence, first_batch, last_batch, dismissed_at, merged_into) VALUES (?, \'sow\', ?, ?, 1, 1, ?, ?)')
+    const key = db.prepare('INSERT INTO register_keys VALUES (\'sow\', ?, ?, ?)')
+    const time = '2026-12-20T12:00:00.000Z'
+    // all at one time: 4 into 2, 3 into 1, and 2 into 1; and into 5, 6 and then 7
+    line.run(1, 'd', 'sheet b', null, null)
+    line.run(2, 'merged:2:d', 'sheet b', time, 1)
+    line.run(3, 'merged:3:c', null, time, 1)
+    line.run(4, 'merged:4:d', null, time, 2)
+    line.run(5, 'g', 'sheet g', null, null)
+    line.run(6, 'merged:6:f', 'sheet f', time, 5)
+    line.run(7, 'merged:7:g', 'sheet g', time, 5)
+    for (const [former, number] of [['b', 1], ['a', 1], ['c', 1], ['e', 5], ['f', 5]] as const) key.run(former, number, time)
+  })
+  openWorkStore({ stateDir: dir }).close()
+  assert.deepEqual(raw(path, (db) => db.prepare('SELECT stated_evidence FROM register ORDER BY number').all().map((row) => row.stated_evidence)), ['sheet b', 'sheet b', null, null, 'sheet g', 'sheet f', 'sheet g'])
+}))
+
+test('whatever merges the Inbox made, several in one millisecond too, the split of a version 18 store ends with what a store that kept the two apart all along holds', async () => {
+  // a fixed sequence, so a failure repeats
+  let state = 1275
+  const upTo = (count: number): number => {
+    state = (state * 48271) % 2147483647
+    return state % count
+  }
+  for (let round = 0; round < 40; round++) {
+    await withDir((dir) => {
+      let now = Date.parse(at)
+      const moving = { now: () => now }
+      const store = openWorkStore({ stateDir: dir })
+      const intake = openIntake({ db: store.db, clock: moving, timeZone: 'UTC' })
+      const triage = createTriage({ db: store.db, intake, work: () => null, clock: moving, log: () => {} })
+      let keys = 0
+      let sent = 0
+      const send = (kind: string, items: Record<string, unknown>[]): void => {
+        now += 1
+        sent += 1
+        intake.importBatch({ schema: 'pit-view/intake@1', source: { kind, id: `invented-${kind}-${sent}` }, items }, 'tester')
+      }
+      const itemOf = (key: string): Record<string, unknown> => ({ key, ...[{ evidence: `${key} in ${sent}` }, { evidence: `${key} in ${sent}` }, { evidence: null }, {}][upTo(4)] })
+      const added = (count: number): Record<string, unknown>[] => Array.from({ length: count }, () => itemOf(`k${keys++}`))
+      // two batches as version 1 stored them, their answers taken away below, then merges, a batch, and a research run by turns
+      send('meeting', added(4))
+      send('meeting', [itemOf('k1'), ...added(4)])
+      for (let turn = 0; turn < 3; turn++) {
+        now += 1
+        for (let count = upTo(5); count > 0; count--) {
+          const open = intake.register({}).lines.filter((line) => line.mergedInto === null).map((line) => line.number)
+          if (open.length < 2) break
+          const [copy] = open.splice(upTo(open.length), 1)
+          triage.merge(copy!, { into: open[upTo(open.length)]! }, 'viewer')
+        }
+        send('meeting', [...added(upTo(3)), itemOf(`k${upTo(4)}`), itemOf(`k${4 + upTo(4)}`)])
+        const number = 1 + upTo(8)
+        send('research', [{ key: `research/${number}`, number, verdict: 'Done', evidence: `found in ${sent}` }])
+      }
+      const pairs = 'SELECT number, stated_verdict, stated_evidence, research_verdict, research_evidence FROM register ORDER BY number'
+      const apart = store.db.prepare(pairs).all()
+      store.db.exec('UPDATE intake_batches SET result = NULL WHERE id <= 2')
+      const tables = ['intake_batches', 'register', 'register_keys'].map((table) => ({ table, rows: store.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() }))
+      store.close()
+
+      const old = join(dir, 'old')
+      const before = openWorkStore({ stateDir: old, migrations: migrationList.slice(0, 17) })
+      for (const { table, rows } of tables) {
+        const columns = before.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name))
+        const insert = before.db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
+        for (const row of rows) insert.run(...columns.map((column) => row[column]!))
+      }
+      before.close()
+      openWorkStore({ stateDir: old }).close()
+      assert.deepEqual(raw(workStoreFile(old), (db) => db.prepare(pairs).all()), apart, `round ${round}`)
+    })
+  }
+})
 
 test('the planned unique constraints refuse a second row', () => withDir((dir) => {
   seed(dir)
@@ -597,7 +697,7 @@ for (const [name, sql] of Object.entries(version8Shapes)) {
     // rows that were there read the same, with merged_into empty where the column is new, and the verdict and evidence they had, which no batch's payload explains, as what their source states
     const expected = (JSON.parse(before) as Record<string, unknown>[][]).map((rows, index) => index === 0 ? rows.map((row) => ({ ...row, merged_into: row.merged_into ?? null, stated_verdict: row.verdict, stated_evidence: row.evidence, research_verdict: null, research_evidence: null })) : rows)
     assert.deepEqual(after, expected)
-    openIntake({ db: store.db, clock })
+    openIntake({ db: store.db, clock, timeZone: 'America/New_York' })
     store.close()
     assert.equal(userVersion(`${path}.pre-v8.bak`), 8)
   }))

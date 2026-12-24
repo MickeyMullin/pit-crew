@@ -1363,7 +1363,7 @@ test('a hard link inside the reports folder to a file outside it is no report: i
   }
 })
 
-// every write of request.json after the first (the ones after the spawn) waits until the fake has planted its link, so the child's replacement is certain to come first; it wraps both the ordinary write and the link-safe one
+// every write of request.json after the first (the ones after the spawn) waits until the fake has planted its link, so the child's replacement is certain to come first
 const afterPlanting = (home: () => string): Partial<LauncherFs> => {
   let writes = 0
   const wait = async (): Promise<void> => {
@@ -1371,11 +1371,12 @@ const afterPlanting = (home: () => string): Partial<LauncherFs> => {
     if (writes < 2) return
     for (let tries = 0; tries < 400 && !await systemFs.exists(join(home(), 'planted.txt')); tries += 1) await new Promise((resolve) => setTimeout(resolve, 10))
   }
-  const gated = (name: 'writeFile' | 'writeOwn') => async (path: string, text: string): Promise<void> => {
-    if (path.endsWith('request.json')) await wait()
-    await (systemFs[name] as (path: string, text: string) => Promise<void>)(path, text)
+  return {
+    writeOwn: async (path, text) => {
+      if (path.endsWith('request.json')) await wait()
+      await systemFs.writeOwn(path, text)
+    },
   }
-  return { writeFile: gated('writeFile'), writeOwn: gated('writeOwn') } as Partial<LauncherFs>
 }
 
 for (const kind of ['symlink', 'hardlink']) {
