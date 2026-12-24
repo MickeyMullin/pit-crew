@@ -27,7 +27,8 @@ import { readRunnerAvailability, runnersUnread, systemRunnerProbe } from './runn
 import type { RunnerAvailability } from './runners.ts'
 import { sessionFiles } from './sessionfiles.ts'
 import { startSessions } from './sessions.ts'
-import { createSessionLines, filterSessions, listingOf, owningSessionOf, pageOfSessions, searchSessions, sessionFiltersOf, sessionPageSize, workItemOf } from './sessionlines.ts'
+import type { SessionView } from './sessions.ts'
+import { createSessionLines, createSessionLists, filterSessions, heldQueryOf, listingOf, owningSessionOf, pageOfSessions, searchSessions, sessionFiltersOf, sessionPageSize, workItemOf } from './sessionlines.ts'
 import type { ItemLinks } from './sessionlines.ts'
 import type { MissingCommands } from './commands.ts'
 import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHermesProfile, expandHome, extraInstructionsProblem, isRegistryRunner, normalizeExtraInstructions, readConfig, registryRunners, runnerNames, saveConfig, stateDir, tildePath, validateConfig } from './config.ts'
@@ -694,6 +695,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   })
   // the last lines of the sessions, read from the end of each one's file when asked, and kept while it is unchanged (section 14 of DESIGN.md, The Sessions tab and session lines)
   const sessionLines = createSessionLines({ home })
+  const sessionLists = createSessionLists()
   // the inbox folder, imported at server start and at the start of every refresh cycle; one pass at a time, and a failure is logged and stops nothing
   let inboxPass: Promise<void> | null = null
   const importInboxNow = async (): Promise<void> => {
@@ -2332,17 +2334,28 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const facts = entryPrs(effective().repo)
     return (number) => facts(number).title
   }
-  // GET /api/sessions: the sessions, each with where it started, its resume command, its work item, its last line, and those of its PRs the cache holds, narrowed by the query's filters and search, and one page of them when a page is asked for
+  // GET /api/sessions: the sessions, each with where it started, its resume command, its work item, its last line, and those of its PRs the cache holds, narrowed by the query's filters and search, and one page of them when a page is asked for. A page that names a held list is cut from it, so activity since moves no row between its pages
   const listSessions = async (res: ServerResponse, url: URL): Promise<void> => {
     const filters = sessionFiltersOf(url.searchParams)
     if ('error' in filters) throw new HttpError(400, filters.error)
     const listed = await sessionsAnswer(() => sessions.list(effective().repo))
     const items = sessionItems()
     // the filters narrow before any last line is read, so a line is read only for a session answered or searched
-    const kept = filterSessions(listed.sessions.map((session) => ({ ...session, workItem: workItemOf(session, items) })), filters, items, clock.now())
-    const found = await searchSessions(kept, filters.words ?? [], sessionLines)
+    const matches = async (): Promise<SessionView[]> => {
+      const kept = filterSessions(listed.sessions.map((session) => ({ ...session, workItem: workItemOf(session, items) })), filters, items, clock.now())
+      return searchSessions(kept, filters.words ?? [], sessionLines)
+    }
+    const pageOf = async (asked: number) => {
+      const query = heldQueryOf(listed.repo, filters)
+      const held = filters.list === undefined ? null : sessionLists.find(filters.list, query)
+      const keys = held ?? (await matches()).map((session) => session.key)
+      const page = pageOfSessions(keys, asked, filters.size ?? sessionPageSize)
+      // the list settles which sessions and their order; each row is the session as it is now
+      const rows = new Map(listed.sessions.map((session) => [session.key, session]))
+      return { ...page, list: held !== null && filters.list !== undefined ? filters.list : sessionLists.hold(query, keys), sessions: page.sessions.flatMap((key) => rows.get(key) ?? []) }
+    }
     // a caller that asks for no page gets every match
-    const answered = filters.page === undefined ? { sessions: found } : pageOfSessions(found, filters.page, filters.size ?? sessionPageSize)
+    const answered = filters.page === undefined ? { sessions: await matches() } : await pageOf(filters.page)
     const heldTitle = heldTitles()
     const listings = await Promise.all(answered.sessions.map((session) => listingOf(session, { items, lines: sessionLines, runResume, heldTitle })))
     json(res, 200, { ...listed, ...answered, sessions: listings })

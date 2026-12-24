@@ -38,7 +38,8 @@ const sessions: SessionListing[] = [
   listing('claude:invented-standup', { title: 'Invented standup summary', branch: 'main', startedIn: 'Claude Code', lastAt: '2026-11-13T12:00:00.000Z', lastLine: { text: 'Invented summary sent.', at: null } }),
   listing('hermes:invented-order', { provider: 'hermes', startedIn: 'Hermes desktop', title: null, resume: 'cd ~/dev/orbit && hermes chat --resume invented-order', lastAt: null }),
 ]
-const answer: SessionListPage = { repo, scannedAt: '2026-11-15T12:00:00.000Z', total: 4, page: 1, pages: 1, size: 50, sessions }
+// it names no held list, so a page asked for after it names none either; the test of the held list gives one
+const answer: SessionListPage = { repo, scannedAt: '2026-11-15T12:00:00.000Z', list: '', total: 4, page: 1, pages: 1, size: 50, sessions }
 
 const rowsOf = (root: FakeElement): FakeElement[] => root.querySelectorAll('tr[data-session]')
 
@@ -79,6 +80,7 @@ test('the route and the address carry only the filters set, the address reads ba
   assert.equal(sessionsRoute(noFilter(), 1, 25), '/api/sessions?days=14&page=1&size=25')
   const filter = { ...noFilter(), q: ' retry & back ', provider: 'codex', origin: 'pitview', pr: '#101', work: '#1301', unlinked: 'true' }
   assert.equal(sessionsRoute(filter, 3, 100), '/api/sessions?days=14&q=retry+%26+back&provider=codex&origin=pitview&pr=101&work=1301&unlinked=true&page=3&size=100')
+  assert.equal(sessionsRoute(noFilter(), 2, 25, '0123456789abcdef'), '/api/sessions?days=14&page=2&size=25&list=0123456789abcdef')
   assert.equal(sessionsAddress(noFilter(), 1), '/sessions')
   assert.equal(sessionsAddress(filter, 3), '/sessions?q=retry+%26+back&provider=codex&origin=pitview&pr=101&work=1301&unlinked=true&page=3')
   assert.deepEqual(addressFilter('?q=retry+%26+back&provider=codex&origin=pitview&pr=101&work=1301&unlinked=true&page=3'), { filter: { q: 'retry & back', provider: 'codex', origin: 'pitview', pr: '101', work: '1301', unlinked: 'true' }, page: 3 })
@@ -419,6 +421,57 @@ test('the page opens at the filters and page its address names, the 30 second re
   await withPage('?page=9', threePages, async (page) => {
     assert.deepEqual([page.asked, page.address()], [['?days=14&page=9&size=25'], '/sessions?page=3'])
     assert.match(page.by('.pager').textContent, /Page 3 of 3/)
+  })
+})
+
+test('Previous, Next, a new size, and the timed read past page 1 ask by the list on screen; the timed read of page 1 and a changed filter begin a new one', async () => {
+  let made = 0
+  // a read that names no list is answered with a new one, as the server does
+  const serve = (url: URL): Response => {
+    const size = Number(url.searchParams.get('size'))
+    return respond(200, { ...answer, total: 120, size, pages: Math.ceil(120 / size), page: Number(url.searchParams.get('page')), list: url.searchParams.get('list') ?? `list-${made += 1}` })
+  }
+  await withPage('', serve, async (page) => {
+    const step = async (act: () => void): Promise<string | undefined> => {
+      act()
+      await settle()
+      return page.asked.at(-1)
+    }
+    const next = (): void => press(page.by('[data-focus-key="sessions-next"]'))
+    assert.deepEqual(page.asked, ['?days=14&page=1&size=25'])
+    assert.equal(await step(page.poll), '?days=14&page=1&size=25')
+    assert.equal(await step(next), '?days=14&page=2&size=25&list=list-2')
+    assert.equal(await step(page.poll), '?days=14&page=2&size=25&list=list-2')
+    assert.equal(page.address(), '/sessions?page=2', 'the list is no part of the address')
+    assert.equal(await step(() => press(page.by('[data-focus-key="sessions-previous"]'))), '?days=14&page=1&size=25&list=list-2')
+    assert.equal(await step(page.poll), '?days=14&page=1&size=25')
+    assert.equal(await step(next), '?days=14&page=2&size=25&list=list-3')
+    assert.equal(await step(() => {
+      const size = page.by('[data-focus-key="sessions-size"]')
+      size.value = '10'
+      size.dispatch('change')
+    }), '?days=14&page=3&size=10&list=list-3')
+    assert.equal(await step(() => { page.set('provider', 'codex'); page.runTimers() }), '?days=14&provider=codex&page=1&size=10')
+    assert.equal(await step(next), '?days=14&provider=codex&page=2&size=10&list=list-4')
+  })
+})
+
+test('a timed read of page 1 still on its way when Next is pressed is dropped, so the page shown is cut from the list Next was pressed on', async () => {
+  const waiting: ((response: Response) => void)[] = []
+  let hold = false
+  const page1 = { ...answer, total: 120, size: 25, pages: 5, list: 'list-1' }
+  await withPage('', () => hold ? new Promise<Response>((resolve) => waiting.push(resolve)) : respond(200, page1), async (page) => {
+    hold = true
+    page.poll()
+    press(page.by('[data-focus-key="sessions-next"]'))
+    assert.equal(page.asked.at(-1), '?days=14&page=2&size=25&list=list-1')
+    waiting[1]!(respond(200, { ...page1, page: 2 }))
+    await settle()
+    waiting[0]!(respond(200, { ...page1, list: 'list-2' }))
+    await settle()
+    assert.match(page.by('.pager').textContent, /Page 2 of 5/)
+    press(page.by('[data-focus-key="sessions-next"]'))
+    assert.equal(page.asked.at(-1), '?days=14&page=3&size=25&list=list-1')
   })
 })
 

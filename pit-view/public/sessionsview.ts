@@ -40,8 +40,9 @@ const queryOf = (filter: SessionsFilter): [string, string][] => Object.entries(f
   return text === '' ? [] : [[name, text]]
 })
 
-export const sessionsRoute = (filter: SessionsFilter, page: number, size: number): string =>
-  `/api/sessions?${new URLSearchParams([['days', String(sessionWindowDays)], ...queryOf(filter), ['page', String(page)], ['size', String(size)]])}`
+// list is the held list the page is cut from, or empty for the sessions as they stand
+export const sessionsRoute = (filter: SessionsFilter, page: number, size: number, list = ''): string =>
+  `/api/sessions?${new URLSearchParams([['days', String(sessionWindowDays)], ...queryOf(filter), ['page', String(page)], ['size', String(size)], ...list === '' ? [] : [['list', list]]])}`
 
 // the drawer that is open: its PR, and the session it was opened from, empty when none
 export type OpenDrawer = { number: number, session: string }

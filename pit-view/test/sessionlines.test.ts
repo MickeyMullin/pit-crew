@@ -1,13 +1,13 @@
 // test/sessionlines.test.ts
 // what the Sessions tab and the session lines add to a session (section 14 of DESIGN.md, The Sessions tab and session lines): the last lines of invented Claude, Codex, and Hermes sessions, read from the end of each file and kept while it is unchanged; where a session started; its resume command; its work item and a work item's owning session; and, on a started server with an invented Dispatch, GET /api/sessions's filters and GET /api/work's session lines
 import assert from 'node:assert/strict'
-import { mkdir, stat, utimes, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { startServer } from '../src/server.ts'
 import { claudeProjectName } from '../src/sessionfiles.ts'
-import { createSessionLines, filterSessions, lastLineOf, lineLimit, owningSessionOf, pageOfSessions, readLastLine, resumeOf, searchSessions, sessionFiltersOf, startedInOf, systemLineIo, workItemOf } from '../src/sessionlines.ts'
+import { createSessionLines, createSessionLists, filterSessions, heldQueryOf, lastLineOf, lineLimit, owningSessionOf, pageOfSessions, readLastLine, resumeOf, searchSessions, sessionFiltersOf, startedInOf, systemLineIo, workItemOf } from '../src/sessionlines.ts'
 import type { ItemLinks, LineIo, SessionListing, SessionListPage } from '../src/sessionlines.ts'
 import type { SessionView } from '../src/sessions.ts'
 import type { WorkItemDetail, WorkList } from '../src/work.ts'
@@ -274,9 +274,10 @@ test('the provider and started by filters narrow with the others, and the query 
   assert.deepEqual(keys('origin=pitview&provider=claude&days=14'), ['c-own'])
   assert.deepEqual(sessionFiltersOf(new URLSearchParams('q=+Invented++RETRY+&provider=codex&origin=pitview&page=3')), { words: ['invented', 'retry'], provider: 'codex', origin: 'pitview', page: 3, size: 50 })
   assert.deepEqual(sessionFiltersOf(new URLSearchParams('page=1&size=200')), { page: 1, size: 200 })
+  assert.deepEqual(sessionFiltersOf(new URLSearchParams('page=2&list=0123456789abcdef')), { page: 2, size: 50, list: '0123456789abcdef' })
   // an empty search is none, and no page asked for is none answered
   assert.deepEqual(sessionFiltersOf(new URLSearchParams('q=+')), {})
-  for (const bad of ['provider=agy', 'provider=', 'origin=disk', 'page=0', 'page=x', 'page=1.5', 'page=1&size=0', 'page=1&size=201', 'size=20', 'q=a&q=b']) assert.ok('error' in sessionFiltersOf(new URLSearchParams(bad)), bad)
+  for (const bad of ['provider=agy', 'provider=', 'origin=disk', 'page=0', 'page=x', 'page=1.5', 'page=1&size=0', 'page=1&size=201', 'size=20', 'q=a&q=b', 'list=0123456789abcdef', 'page=1&list=', 'page=1&list=x']) assert.ok('error' in sessionFiltersOf(new URLSearchParams(bad)), bad)
 })
 
 test('the search keeps a session with every word in its title, last line, or branch, in any case, and in nothing else of it', async () => {
@@ -309,6 +310,25 @@ test('a page holds its share of the matches in order, and one past the last answ
   assert.deepEqual([pageOfSessions(all, 2, 50).sessions[0], pageOfSessions(all, 3, 50).sessions], [50, all.slice(100)])
   assert.deepEqual([pageOfSessions(all, 9, 50).page, pageOfSessions(all, 9, 50).sessions.length], [3, 20])
   assert.deepEqual(pageOfSessions([], 4, 50), { total: 0, page: 1, pages: 1, size: 50, sessions: [] })
+})
+
+test('a held list keeps its sessions and their order under one name, answers only the query it was made for, and the one least recently asked for is dropped first', () => {
+  const lists = createSessionLists(2)
+  const query = heldQueryOf('example/orbit', { days: 14, page: 1, size: 25 })
+  // the page, its size, and the list asked by are no part of what the list was made for; the repository and a filter are
+  assert.equal(heldQueryOf('example/orbit', { days: 14, page: 3, size: 10, list: '0123456789abcdef' }), query)
+  assert.notEqual(heldQueryOf('example/crane', { days: 14 }), query)
+  const other = heldQueryOf('example/orbit', { days: 14, provider: 'codex' })
+  assert.notEqual(other, query)
+  const first = lists.hold(query, ['a', 'b', 'c'])
+  assert.match(first, /^[0-9a-f]{16}$/)
+  assert.equal(lists.hold(query, ['a', 'b', 'c']), first)
+  const second = lists.hold(query, ['c', 'a', 'b'])
+  assert.notEqual(second, first)
+  assert.deepEqual([lists.find(first, query), lists.find(first, other), lists.find('0123456789abcdef', query)], [['a', 'b', 'c'], null, null])
+  // the first was asked for since, so the second goes
+  const third = lists.hold(other, ['a'])
+  assert.deepEqual([lists.find(second, query), lists.find(first, query), lists.find(third, other)], [null, ['a', 'b', 'c'], ['a']])
 })
 
 // a throwaway home with a clone of the scenario's repository and three invented Claude sessions in it: one on PR #101's branch, one on the primary branch, and one older than 14 days
@@ -394,12 +414,30 @@ test('on a started server: the Sessions tab\'s read lists the last 14 days with 
     // the search finds a session that is not on the page asked for, and the page past the last is the last
     const found = await paged('q=answer&page=3&size=1')
     assert.deepEqual([found.total, found.page, found.pages, found.sessions.map((session) => session.key)], [1, 1, 1, [`claude:${ids.old}`]])
+    // a session that becomes active between two pages moves no row across them: the pages of the list first read hold every session once, each as it is now, and a read naming no list begins a new one
+    const oldFile = join(home, '.claude', 'projects', claudeProjectName(clone), `${ids.old}.jsonl`)
+    const opening = await paged('page=1&size=1')
+    assert.deepEqual(opening.sessions.map((session) => session.key), [`claude:${ids.onPr}`])
+    await appendFile(oldFile, jsonl({ type: 'assistant', cwd: clone, gitBranch: 'main', sessionId: ids.old, timestamp: '2026-10-26T14:00:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'Invented new answer.' }] } }))
+    await utimes(oldFile, new Date('2026-10-26T14:00:00.000Z'), new Date('2026-10-26T14:00:00.000Z'))
+    time.advance(16_000)
+    const next = await paged(`page=2&size=1&list=${opening.list}`)
+    const last = await paged(`page=3&size=1&list=${opening.list}`)
+    assert.deepEqual([next, last].map((page) => [page.total, page.page, page.list, page.sessions.map((session) => session.key)]), [[3, 2, opening.list, [`claude:${ids.free}`]], [3, 3, opening.list, [`claude:${ids.old}`]]])
+    assert.deepEqual([last.sessions[0]?.lastAt, last.sessions[0]?.lastLine?.text], ['2026-10-26T14:00:00.000Z', 'Invented new answer.'])
+    const anew = await paged('page=1&size=3')
+    assert.deepEqual(anew.sessions.map((session) => session.key), [`claude:${ids.old}`, `claude:${ids.onPr}`, `claude:${ids.free}`])
+    assert.notEqual(anew.list, opening.list)
+    // a list held for other filters, or no longer held, is not used: the page is cut from the matches as they stand
+    assert.deepEqual((await paged(`page=1&size=3&unlinked=true&list=${opening.list}`)).sessions.map((session) => session.key), [`claude:${ids.old}`, `claude:${ids.free}`])
+    const forgotten = await paged('page=1&size=3&list=0123456789abcdef')
+    assert.deepEqual([forgotten.list, forgotten.sessions], [anew.list, anew.sessions])
     // a caller that asks for no page gets every match, and no page fields
     assert.deepEqual(Object.keys(listed).sort(), ['repo', 'scannedAt', 'sessions'])
     assert.equal((await ask(server.port, 'GET', '/api/sessions?provider=agy')).status, 400)
     // the catalog names every filter a caller may give
     const catalog = (JSON.parse((await ask(server.port, 'GET', '/api/routes')).body) as { routes: { path: string, description: string }[] }).routes.find((route) => route.path === '/api/sessions')
-    for (const name of ['days', 'pr', 'work', 'unlinked', 'provider', 'origin', 'q', 'page', 'size']) assert.match(catalog?.description ?? '', new RegExp(`\\b${name}\\b`))
+    for (const name of ['days', 'pr', 'work', 'unlinked', 'provider', 'origin', 'q', 'page', 'size', 'list']) assert.match(catalog?.description ?? '', new RegExp(`\\b${name}\\b`))
     // one session by its key answers as the list does
     assert.deepEqual(JSON.parse((await ask(server.port, 'GET', `/api/sessions/claude:${ids.onPr}`)).body), onPr)
     // the work item carries its owning session's line, on the list and on its own

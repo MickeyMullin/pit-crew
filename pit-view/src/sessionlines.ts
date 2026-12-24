@@ -1,5 +1,6 @@
 // src/sessionlines.ts
 // what the Sessions tab and the session lines show of a session beyond its row (section 14 of DESIGN.md, The Sessions tab and session lines): its last line, read from the end of its own file or Hermes's database when asked and kept while the file is unchanged; where it started, in words; the command that resumes it; and the work item it belongs to. Nothing here writes to an agent's files, and nothing asks GitHub
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { shellPath, shellWord } from './launcher.ts'
@@ -252,10 +253,10 @@ export const newestOf = <T extends Pick<SessionView, 'lastAt'>>(sessions: readon
 export const sessionPageSize = 50
 export const maxSessionPageSize = 200
 
-// the filters of GET /api/sessions; each one given narrows the list. words are the search's, each in the title, the last line, or the branch. With a page, only that page of the matches is answered; without one, every match
-export type SessionFilters = { days?: number, pr?: number, work?: number, unlinked?: boolean, provider?: Provider, origin?: SessionOrigin, words?: string[], page?: number, size?: number }
+// the filters of GET /api/sessions; each one given narrows the list. words are the search's, each in the title, the last line, or the branch. With a page, only that page of the matches is answered, cut from the held list named by list when there is one; without a page, every match
+export type SessionFilters = { days?: number, pr?: number, work?: number, unlinked?: boolean, provider?: Provider, origin?: SessionOrigin, words?: string[], page?: number, size?: number, list?: string }
 
-const filterNames: readonly string[] = ['days', 'pr', 'work', 'unlinked', 'provider', 'origin', 'q', 'page', 'size']
+const filterNames: readonly string[] = ['days', 'pr', 'work', 'unlinked', 'provider', 'origin', 'q', 'page', 'size', 'list']
 const providers: readonly Provider[] = ['claude', 'codex', 'hermes']
 const origins: readonly SessionOrigin[] = ['pitview', 'discovered']
 
@@ -263,7 +264,7 @@ const origins: readonly SessionOrigin[] = ['pitview', 'discovered']
 export const sessionFiltersOf = (query: URLSearchParams): SessionFilters | { error: string } => {
   const names = [...query.keys()]
   const unknown = names.find((name) => !filterNames.includes(name))
-  if (unknown !== undefined) return { error: `${unknown} is not a filter; the filters are days, pr, work, unlinked, provider, origin, and q, with page and size` }
+  if (unknown !== undefined) return { error: `${unknown} is not a filter; the filters are days, pr, work, unlinked, provider, origin, and q, with page, size, and list` }
   const repeated = names.find((name, index) => names.indexOf(name) !== index)
   if (repeated !== undefined) return { error: `${repeated} is given more than once` }
   const filters: SessionFilters = {}
@@ -297,9 +298,12 @@ export const sessionFiltersOf = (query: URLSearchParams): SessionFilters | { err
   if (words.length > 0) filters.words = words
   const page = query.get('page')
   const size = query.get('size')
-  if (page === null) return size === null ? filters : { error: 'size is given only with page' }
+  const list = query.get('list')
+  if (page === null) return size !== null ? { error: 'size is given only with page' } : list !== null ? { error: 'list is given only with page' } : filters
   if (!/^[1-9]\d{0,5}$/.test(page)) return { error: 'page must be a whole number from 1 to 999999' }
   if (size !== null && (!/^[1-9]\d{0,2}$/.test(size) || Number(size) > maxSessionPageSize)) return { error: `size must be a whole number from 1 to ${maxSessionPageSize}` }
+  if (list !== null && !/^[0-9a-f]{16}$/.test(list)) return { error: 'list must be the list an earlier page answered' }
+  if (list !== null) filters.list = list
   filters.page = Number(page)
   filters.size = size === null ? sessionPageSize : Number(size)
   return filters
@@ -337,14 +341,53 @@ export const searchSessions = async <T extends SessionView>(sessions: readonly T
 // one page of the matches: page is the one answered, the last when the one asked for is past it
 export type PageOfSessions<T> = { total: number, page: number, pages: number, size: number, sessions: T[] }
 
-// what GET /api/sessions answers when it is asked for a page
-export type SessionListPage = { repo: string, scannedAt: string | null } & PageOfSessions<SessionListing>
+// what GET /api/sessions answers when it is asked for a page; list names the held list the page was cut from
+export type SessionListPage = { repo: string, scannedAt: string | null, list: string } & PageOfSessions<SessionListing>
 
 export const pageOfSessions = <T>(sessions: readonly T[], asked: number, size: number): PageOfSessions<T> => {
   const pages = Math.max(1, Math.ceil(sessions.length / size))
   const page = Math.min(asked, pages)
   return { total: sessions.length, page, pages, size, sessions: sessions.slice((page - 1) * size, page * size) }
 }
+
+// how many held lists are kept, the one least recently asked for dropped first
+export const maxHeldLists = 100
+
+// the matches of a paged read as they stood when it was made: which sessions, in what order. The sessions table keeps only each session's latest activity, so an earlier order cannot be read again from it, and pages cut from a list made anew each time would repeat or skip a row whenever a session became active between them
+export type SessionLists = {
+  // holds the keys and answers the name to ask for them by, which is the same for the same matches of the same query
+  hold: (query: string, keys: readonly string[]) => string
+  // the keys held under the name, or null when they are not held, or were held for another query
+  find: (name: string, query: string) => readonly string[] | null
+}
+
+// the held lists, in memory only: a restart forgets them, and a page asked of a forgotten one is cut from the list as it stands
+export const createSessionLists = (limit = maxHeldLists): SessionLists => {
+  const held = new Map<string, { query: string, keys: readonly string[] }>()
+  // the map's order is the order last asked for
+  const keep = (name: string, list: { query: string, keys: readonly string[] }): void => {
+    held.delete(name)
+    held.set(name, list)
+    const oldest = held.keys().next().value
+    if (held.size > limit && oldest !== undefined) held.delete(oldest)
+  }
+  return {
+    hold: (query, keys) => {
+      const name = createHash('sha256').update(JSON.stringify([query, keys])).digest('hex').slice(0, 16)
+      keep(name, { query, keys })
+      return name
+    },
+    find: (name, query) => {
+      const list = held.get(name)
+      if (list === undefined || list.query !== query) return null
+      keep(name, list)
+      return list.keys
+    },
+  }
+}
+
+// what a held list was made for: the repository and every filter, but not which page of it was asked for
+export const heldQueryOf = (repo: string, { page: _page, size: _size, list: _list, ...filters }: SessionFilters): string => JSON.stringify([repo, filters])
 
 // one session's listing: its row with where it started, its resume command, its work item, its last line, and those of its PRs heldTitle knows
 export const listingOf = async (session: SessionView, { items, lines, runResume, heldTitle }: { items: readonly ItemLinks[], lines: SessionLines, runResume: (runId: number) => string | null, heldTitle: (number: number) => string | null }): Promise<SessionListing> => ({
