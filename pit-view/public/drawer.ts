@@ -21,12 +21,12 @@ import { drawerBackButton } from './drawerback.ts'
 import { h, newTab, setText, svg, sync } from './dom.ts'
 import type { Keyed, Part } from './dom.ts'
 import {
-  runnerBlocked, secondaryBlocked, askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, focusKeySelector, goneRow, goneText, latestCell, loadErrorText, mayMoveFocus, optionOf, pickModel, primaryRunnerPick, refetchKeys, reportListKey, secondaryPick, settledSecondary, settledStart,
-  nextKey, rereadBound, resumeReadyText, returnSelector,
+  runnerBlocked, secondaryBlocked, askedRun, cellOfRun, closedDrawerRow, commentsCheckOn, confirmHolds, specialInstructionsSent, standingInstructionsSent, defaultRunner, drawerModel, focusKeySelector, goneRow, goneText, loadErrorText, mayMoveFocus, optionOf, pickModel, primaryRunnerPick, refetchKeys, reportListKey, secondaryPick, settledSecondary, settledStart,
+  followedCell, followedOf, followedRun, followSuperseded, nextKey, refetchReviewKey, rereadBound, resumeReadyText, returnSelector, reviewCovers,
 } from './drawerview.ts'
 import type { PostAllow } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
-import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, LastState, Loadable, ModelsLine, NextAction, Opener, RecordView, RelevancyModel, ReviewerPicker, RetryOffer, StartConfirmModel, StopModel, StoredAskModel, StoredButtonsModel } from './drawerview.ts'
+import type { AskedRun, ClosedModel, Confirm, DrawerModel, ExtraLine, Followed, LastState, Loadable, ModelsLine, NextAction, Opener, RecordView, RelevancyModel, ReviewerPicker, RetryOffer, StartConfirmModel, StopModel, StoredAskModel, StoredButtonsModel } from './drawerview.ts'
 import { formatSince } from './format.ts'
 import { handoffRows, writeAnswerText, writeHandoffRequest, writeModel } from './handoffview.ts'
 import type { HandoffList } from './handoffview.ts'
@@ -191,6 +191,14 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   let goneRunning = false
   let runsRequest = 0
   let reportsRequest = 0
+  // the stack review from another PR this drawer follows by its id, the runs of that PR it is read from, and what of the page's rows they were last read for
+  let followed: Followed | null = null
+  let review: Loadable<RunView> = { state: 'loading' }
+  let reviewSeen = ''
+  let reviewRequest = 0
+  let reviewPoll: ReturnType<typeof setTimeout> | undefined
+  // the followed review was last read still covering its layers, so its end is worth reading the reports for
+  let reviewGoing = false
   let lastRequest = 0
 
   const heading = h('h2', { id: 'drawer-heading', class: 'drawer-heading', tabindex: '-1' })
@@ -1073,6 +1081,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const asked = confirm
     const n = number
     const runId = asked.runId
+    // the card as it is asked to stop: the layers of a stack review drop it as it ends, which may be before the answer
+    const card = latest()
     busy = true
     error = ''
     paintConfirm()
@@ -1085,6 +1095,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       error = ''
       stopping = runId
       openAfterStop = asked.andOpen
+      const covering = asked.andOpen && card?.runId === runId ? followedOf(card, true) : null
+      if (covering !== null) follow(covering)
       render()
       focusKey(null)
       return
@@ -1429,7 +1441,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
         confirmActions(ask.confirm, 'primary', () => void doReread()))
     }
     const offer = model.reread
-    if (offer === null) return null
+    if (offer === null) return model.rereadElsewhere === null ? null : h('p', { class: 'drawer-note', 'data-reread-elsewhere': '' }, model.rereadElsewhere)
     const button = h('button', { type: 'button', class: 'button', disabled: offer.disabled, 'data-focus-key': 'reread' }, offer.button)
     button.addEventListener('click', () => askReread())
     return h('div', { class: 'drawer-run-actions' }, button, offer.reason === null ? null : h('p', { class: 'drawer-note' }, offer.reason))
@@ -1473,7 +1485,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   const waitingCard = (model: DrawerModel, n: number): Part => ({
     key: 'waiting',
-    sig: JSON.stringify([model.waiting, model.reread, model.rereadAsk]),
+    sig: JSON.stringify([model.waiting, model.reread, model.rereadElsewhere, model.rereadAsk]),
     build: () => {
       const waiting = model.waiting
       return h('section', { class: 'drawer-section drawer-card drawer-waiting', 'aria-labelledby': 'drawer-waiting-title' },
@@ -1513,7 +1525,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   const resultCard = (model: DrawerModel, n: number): Part => ({
     key: 'result',
-    sig: JSON.stringify([model.result === null ? null : { ...model.result, finishedAt: model.result.finishedAt !== null }, model.reread, model.rereadAsk, model.postIt, model.postAsk, model.clearMark, model.clearMarkAsk]),
+    sig: JSON.stringify([model.result === null ? null : { ...model.result, finishedAt: model.result.finishedAt !== null }, model.reread, model.rereadElsewhere, model.rereadAsk, model.postIt, model.postAsk, model.clearMark, model.clearMarkAsk]),
     build: () => {
       const result = model.result
       if (result === null) return h('section')
@@ -1774,10 +1786,10 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
 
   // ---- drawing ----
 
-  // the row's cell, or for a PR that left the open tables the newest run read from the server
+  // the row's cell, or for a PR that left the open tables the newest run read from the server; or the stack review the drawer follows, in either
   const shownCell = (): AgentCell | null => {
     if (number === null || last === null) return null
-    return options.rowOf(number) === undefined ? latestCell(last.agent, runs) : last.agent
+    return followedCell(last.agent, options.rowOf(number) !== undefined, runs, followed, review)
   }
 
   const latest = (): AgentCell | null => cellOfRun(shownCell(), runs, shown)
@@ -1785,7 +1797,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const current = (): DrawerModel | null => {
     if (number === null || last === null) return null
     const cell = latest()
-    return withContexts(withProvider(drawerModel({ row: cell === last.agent ? last : { ...last, agent: cell }, open: options.rowOf(number) !== undefined, runs, reports, confirm, people: people ?? [], asked: askedRun(shownCell(), runs, shown, number), closed: closed === null ? null : { row: closed, last: held, nowMs: options.nowMs() }, olderRun: cell !== shownCell() }), context, confirm, cell), context, cell?.runId ?? null)
+    return withContexts(withProvider(drawerModel({ row: cell === last.agent ? last : { ...last, agent: cell }, open: options.rowOf(number) !== undefined, runs, reports, confirm, people: people ?? [], asked: askedRun(shownCell(), runs, shown, number), closed: closed === null ? null : { row: closed, last: held, nowMs: options.nowMs() }, olderRun: options.rowOf(number) !== undefined && cell !== last.agent, reviewRead: review.state === 'ready' }), context, confirm, cell), context, cell?.runId ?? null)
   }
 
   const render = (): void => {
@@ -1887,6 +1899,66 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       goneRunning = false
       void loadReports()
     }
+  }
+
+  const unfollow = (): void => {
+    followed = null
+    review = { state: 'loading' }
+    reviewSeen = ''
+    reviewRequest += 1
+    reviewGoing = false
+    clearTimeout(reviewPoll)
+  }
+
+  const reviewKey = (of: Followed): string => refetchReviewKey(last?.agent ?? null, options.rowOf(of.from)?.agent ?? null)
+
+  const follow = (next: Followed): void => {
+    unfollow()
+    followed = next
+    reviewSeen = reviewKey(next)
+    void loadReview()
+  }
+
+  // the followed stack review, read from the runs of the PR it was started from. A read that a later one, another review, or another PR overtook changes nothing
+  const loadReview = async (): Promise<void> => {
+    if (followed === null) return
+    reviewRequest += 1
+    const mine = reviewRequest
+    const answer = await getJson<RunView[]>(`/api/prs/${followed.from}/runs`)
+    if (mine !== reviewRequest || followed === null || number === null) return
+    review = answer.ok && Array.isArray(answer.value)
+      ? { state: 'ready', items: answer.value }
+      : { state: 'error', message: loadErrorText('runs', answer.status, answer.ok ? null : answer.error) }
+    clearTimeout(reviewPoll)
+    const run = followedRun(followed, review)
+    // no patch of this PR's says the review moved, so it is read again while it is going, and after a read that failed; a waiting one only when the page's row of the PR it was started from changes
+    if (review.state === 'error' || run?.status === 'running' || run?.status === 'queued') reviewPoll = setTimeout(() => void loadReview(), 3_000)
+    if (run !== undefined && reviewCovers(run)) reviewGoing = true
+    else if (review.state === 'ready' && reviewGoing) {
+      reviewGoing = false
+      void loadReports()
+    }
+    const cell = shownCell()
+    // a later read that fails shows the card as this one left it
+    if (run !== undefined && cell?.runId === run.id) followed = { ...followed, held: cell }
+    // the review is no longer among them (the page shows another repository, say): there is nothing to show of it
+    else if (run === undefined && review.state === 'ready' && followed.stopped) unfollow()
+    settleStop(latest())
+    dropStaleConfirm()
+    render()
+  }
+
+  // which stack review to follow, if any: the one a PR's cell held as it left the open tables, or the one Stop and open stopped, until a newer run takes the cell
+  const settleFollowed = (gone: boolean): void => {
+    if (last === null) return
+    if (followed !== null && (followSuperseded(last.agent, followed) || (!gone && !followed.stopped))) unfollow()
+    const covering = gone && followed === null ? followedOf(last.agent, false) : null
+    if (covering !== null) follow(covering)
+    if (followed === null) return
+    const key = reviewKey(followed)
+    if (key === reviewSeen) return
+    reviewSeen = key
+    void loadReview()
   }
 
   const loadOwner = async (): Promise<void> => {
@@ -2002,6 +2074,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     closed = row
     last = closedDrawerRow(row, null)
     shown = null
+    unfollow()
     back = null
     confirm = null
     confirmFrom = null
@@ -2015,9 +2088,11 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   const settleStop = (cell: AgentCell | null): void => {
     if (stopping === null || number === null) return
     if (cell !== null && cell.runId === stopping && cell.status === 'running') return
+    const stopped = stopping
     stopping = null
-    const wanted = openAfterStop
+    const wanted = openAfterStop && cell?.runId === stopped
     openAfterStop = false
+    // a newer run took the card meanwhile: its resume command is not the stopped run's
     if (!wanted) return
     options.say(resumeReadyText(number, cell?.resume != null))
     render()
@@ -2109,6 +2184,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       actionFail = ''
       stopping = null
       openAfterStop = false
+      unfollow()
       clearTimeout(poll)
       goneRunning = false
       runsRequest += 1
@@ -2147,6 +2223,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     }
     if (last === null) return
     const gone = live === undefined
+    settleFollowed(gone)
     if (gone !== seen.gone) {
       seen = { ...seen, gone }
       // the feed can no longer say what the run did: read the newest run and the reports now
@@ -2188,6 +2265,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     p3Dialog.close()
     shown = show?.runId ?? null
     back = show?.back ?? null
+    // opened again it shows what the tables show, except while Stop and open is still on its way; a PR that left them picks its review up again in the update below
+    if (number !== n || stopping === null) unfollow()
     if (number !== n) {
       number = n
       last = row

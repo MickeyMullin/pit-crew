@@ -213,6 +213,10 @@ const seed = (cache: ReturnType<typeof openCache>, number: number, command: stri
 
 const finished = (patch: RunChanges = {}): RunChanges => ({ status: 'done', finishedAt: scenario.now, ...patch })
 
+// a PR's head as the cache holds it
+const headOf = (h: { cache: ReturnType<typeof openCache> }, number: number): string =>
+  h.cache.readView(scenario.repo).open.find((entry) => entry.number === number)!.pr.headRefOid
+
 // the row through the real Agent column of its own table: what a draw compares and what it builds
 const column = (row: OpenRow, view: View, nowMs: number) => {
   const agent = (row.section === 'mine' ? mineColumns(true) : othersColumns(true)).find((entry) => entry.key === 'agent')!
@@ -264,7 +268,7 @@ test('a stack run shows on every other layer while it is queued, running, or wai
           assert.equal(row.agent?.status, status)
           assert.equal(row.agent?.label, 'Stack review from #110')
           assert.equal(row.agent?.runId, run.id)
-          assert.deepEqual(row.agent?.stackRun, { from: 110, ownStatus: null })
+          assert.deepEqual(row.agent?.stackRun, { from: 110, runId: run.id, ownStatus: null, headSha: headOf(h, top) })
         }
       }
       h.cache.updateRun(run.id, { status: 'needsInput', finishedAt: scenario.now, result: waitingResult() as unknown as RunResultJson })
@@ -353,6 +357,57 @@ test('every state through the real column, both ways: the signature moves, so th
     } finally {
       await h.cleanup()
     }
+  }
+})
+
+test('the top of a marked stack is the member no other is based on, whichever end GitHub numbers 1, and is not guessed at when a layer above it is missing', () => {
+  const pr = (number: number, head: string, base: string, position: number, size = 3) => ({ number, headRefName: head, baseRefName: base, stack: { size }, stackEntry: { position } })
+  const up = [pr(1, 'a', 'main', 1), pr(2, 'b', 'a', 2), pr(3, 'c', 'b', 3)]
+  const down = [pr(1, 'a', 'main', 3), pr(2, 'b', 'a', 2), pr(3, 'c', 'b', 1)]
+  for (const prs of [up, down]) {
+    for (const number of [1, 2, 3]) assert.equal(derive.markedStackTop(prs, number), 3)
+    assert.equal(derive.markedStackTop(prs.slice(0, 2), 1), null, 'the top layer is not among the open PRs')
+    assert.equal(derive.markedStackTop(prs.slice(1), 2), 3, 'a merged bottom layer changes nothing')
+    assert.equal(derive.markedStackTop(prs.slice(2), 3), null, 'one PR alone does not say which end it is')
+  }
+  assert.equal(derive.markedStackTop(up, 99), null)
+})
+
+test('a covered layer\'s Running card shows the head the review reads, the top layer\'s, follows a push to it, takes the top the run names over GitHub\'s, and shows none when the top is unknown', async () => {
+  const h = await setup()
+  try {
+    const run = seed(h.cache, 110, 'review-stack')
+    const shaOn = async (number: number): Promise<string | undefined> => {
+      const row = (await h.rowOf(number))!
+      return drawerModel({ row, open: true, runs: { state: 'ready', items: [] }, reports: { state: 'ready', items: [] }, confirm: null }).running?.sha
+    }
+    assert.notEqual(headOf(h, 111), headOf(h, top))
+    assert.equal(await shaOn(111), headOf(h, top).slice(0, 7))
+    assert.equal(await shaOn(110), headOf(h, 110).slice(0, 7), 'the PR it was started from reads as it did')
+    // a push to the top layer, read by a refresh of that PR alone, reaches the layer under it
+    const page = await h.openPage()
+    const pushed = '7'.repeat(40)
+    h.answers.set(top, { headRefOid: pushed })
+    h.poller.refreshPr(top)
+    await waitFor(() => headOf(h, top) === pushed)
+    await h.poller.idle()
+    assert.equal(await shaOn(111), '7777777')
+    assert.equal(h.sent(111)?.agent?.stackRun?.headSha, pushed)
+    await page()
+    // the run names its own top once it has a result
+    h.cache.updateRun(run.id, { result: waitingResult({ target: { repo: scenario.repo, stack: [110, 111, 112], top: 110 } }) as unknown as RunResultJson })
+    assert.equal(await shaOn(111), headOf(h, 110).slice(0, 7))
+  } finally {
+    await h.cleanup()
+  }
+  const missing = await setup({ absent: [top] })
+  try {
+    seed(missing.cache, 110, 'review-stack')
+    const row = (await missing.rowOf(111))!
+    assert.equal(row.agent?.stackRun?.headSha, null)
+    assert.equal(drawerModel({ row, open: true, runs: { state: 'ready', items: [] }, reports: { state: 'ready', items: [] }, confirm: null }).running?.sha, '')
+  } finally {
+    await missing.cleanup()
   }
 })
 
@@ -638,7 +693,7 @@ test('the newer of a layer\'s own run and the stack run wins, in whichever order
       const run = seed(h.cache, 110, 'review-stack')
       const agent = (await h.rowOf(111))!.agent!
       assert.equal(agent.runId, run.id, order)
-      assert.deepEqual(agent.stackRun, { from: 110, ownStatus: 'running' })
+      assert.deepEqual(agent.stackRun, { from: 110, runId: run.id, ownStatus: 'running', headSha: headOf(h, top) })
       if (order === 'stack first') {
         h.cache.updateRun(run.id, finished())
         assert.deepEqual([(await h.rowOf(111))!.agent?.runId, (await h.rowOf(111))!.agent?.state], [own.id, 'running'])

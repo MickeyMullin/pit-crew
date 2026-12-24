@@ -12,7 +12,7 @@ import { listVerdict, structuredFindingsProblem, unlistedFindings, unlistedWords
 import type { StructuredFinding } from './findings.ts'
 import { findingsCheckFile, findingsCheckSchema, findingsCheckScript, findingsCheckScriptText, sha256Of } from './findingscheck.ts'
 import type { FindingsCheckRecord } from './findingscheck.ts'
-import { ciStateOf, failingChecksOf, hasStandingChangeRequest, isBotLogin, isMine, markedStack, markedStackMembers, viewerReview } from './derive.ts'
+import { ciStateOf, failingChecksOf, hasStandingChangeRequest, isBotLogin, isMine, markedStack, markedStackMembers, markedStackTop, viewerReview } from './derive.ts'
 import type { CiReading } from './derive.ts'
 import type { Stack } from './derive.ts'
 import { fetchViewerLogin, refusedByGitHubWords, viewerPosts } from './github.ts'
@@ -1844,8 +1844,8 @@ export type AgentCell = {
   clearMark: ClearMarkOffer | null
   // how the mark of the run on show was last cleared, by hand or by a refresh, for the drawer's one line about it; null while none was
   markCleared: MarkCleared | null
-  // set while the run on show is a stack review started from another PR: that PR's number, and the status of this PR's own latest run behind it, null with none. Null on the PR it started from, and on every other cell
-  stackRun: { from: number, ownStatus: RunStatus | null } | null
+  // set while the run on show is a stack review started from another PR: that PR's number, the run's id, which tells it from another run a page builds a card for from the same row, the status of this PR's own latest run behind it, null with none, and the full head SHA of the stack's top layer, which is what the review reads, null when the top layer cannot be told. Null on the PR it started from, and on every other cell
+  stackRun: { from: number, runId: number, ownStatus: RunStatus | null, headSha: string | null } | null
 }
 
 export type FailureKind = 'noResult' | 'noReport' | 'badResult' | 'permissionDenied' | 'serverRestarted' | 'spawnFailed' | 'worktreeFailed' | 'providerLimit' | 'modelUnavailable'
@@ -2233,6 +2233,13 @@ const stackRunMembers = (run: Run, prs: readonly RawOpenPr[]): number[] => {
   })
 }
 
+// the head of the layer a review-stack run reads, the top one: the top its result names, or before the first result the top of the stack GitHub marks for the PR it started from; null when that PR is not among the open ones or GitHub's marks do not say which is the top
+export const stackRunHead = (run: Run, prs: readonly RawOpenPr[]): string | null => {
+  const target = run.result?.schema === 'pit-crew/review-result@1' ? run.result.target : null
+  const top = target !== null && 'top' in target ? target.top : markedStackTop(prs, run.number)
+  return prs.find((pr) => pr.number === top)?.headRefOid ?? null
+}
+
 // each PR's newest review-stack run that covers it, while that run is queued, running, or waiting for an answer. runs holds each PR's latest run, so a stack run its own PR has moved on from covers nothing; prs holds every open PR, hidden ones included, since a hidden layer still joins the layers around it. The PR a run started from is covered by that run too, which changes nothing there: agentCell takes a cover only when it is newer than the PR's own latest run
 export const stackRunCover = (runs: Iterable<Run>, prs: readonly RawOpenPr[]): Map<number, Run> => {
   const cover = new Map<number, Run>()
@@ -2345,7 +2352,7 @@ export const markReading = (run: Run, pr: RawOpenPr, viewer: string, readStarted
   return readStartedMs - attempted >= unknownMarkSettleMs ? { kind: 'none' } : null
 }
 
-export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: Pick<StoredReview, 'at'> | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing, available: RunnerAvailability = runnersUnread): AgentCell => {
+export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined, report: Pick<StoredReview, 'at'> | undefined, stack: Stack | null = null, queueing: Queueing | null = null, cover: Run | undefined = undefined, history: readonly Run[] = [], posts: PostRecord = noPosts, hermes: HermesState = hermesUnread, missing: MissingCommands = noneMissing, available: RunnerAvailability = runnersUnread, coverHead: string | null = null): AgentCell => {
   const mine = isMine(pr, config)
   const plan = defaultRun(pr, config)
   // the button's text; the run's own label is unchanged
@@ -2379,7 +2386,7 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
   return {
     ...idle,
     state,
-    stackRun: covered ? { from: run.number, ownStatus: ownRun?.status ?? null } : null,
+    stackRun: covered ? { from: run.number, runId: run.id, ownStatus: ownRun?.status ?? null, headSha: coverHead } : null,
     label: state === 'idle' ? plan.label : covered ? from : run.label,
     runId: run.id,
     runner: run.runner,
