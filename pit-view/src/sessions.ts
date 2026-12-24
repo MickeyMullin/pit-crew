@@ -46,9 +46,9 @@ export type PrRefs = { defaultBranch: string | null, prs: readonly { number: num
 export type FileStat = { size: number, mtimeMs: number }
 export type HermesRow = { id: string, source: string | null, cwd: string | null, gitBranch: string | null, gitRepoRoot: string | null, title: string | null, startedAt: number | null, lastActivityAt: number | null, parentId: string | null }
 
-// the file system as a scan uses it; tests count the bytes read through it
+// the file system as a scan uses it; tests count the bytes read through it. Each answers with nothing only for what is not there, and throws for what is there and cannot be read, which a scan goes on past and reports (ScanStats, unread)
 export type ScanIo = {
-  // a folder's entries, none when it is missing or cannot be read
+  // a folder's entries, none when it is missing
   list: (dir: string) => Promise<string[]>
   // a regular file's size and modification time, null for anything else
   stat: (path: string) => Promise<FileStat | null>
@@ -60,11 +60,12 @@ export type ScanIo = {
   realpath: (path: string) => Promise<string | null>
   // what is at the path itself, a link never followed: a link, something else, or null for nothing there
   kind: (path: string) => Promise<'link' | 'other' | null>
-  // the sessions of a Hermes state.db, opened read only, or null when it cannot be read
+  // the sessions of a Hermes state.db, opened read only, or null when it has no sessions table
   hermes: (path: string) => HermesRow[] | null
 }
 
-export type ScanStats = { files: number, bytesRead: number, kept: number, other: number, hermesReads: number }
+// unread is what was there and could not be read, so a session it holds may be missing, or shown as an earlier scan found it
+export type ScanStats = { files: number, bytesRead: number, kept: number, other: number, hermesReads: number, unread: { path: string, why: string }[] }
 
 export type SessionScannerOptions = {
   db: DatabaseSync
@@ -122,7 +123,8 @@ const readHermes = (path: string): HermesRow[] | null => {
   try {
     db = new DatabaseSync(path, { readOnly: true })
     const present = new Set(db.prepare('PRAGMA table_info(sessions)').all().map((column) => String(column.name)))
-    if (!present.has('id')) return null
+    if (present.size === 0) return null
+    if (!present.has('id')) throw new Error('its sessions table has no id')
     const picked = Object.entries(hermesColumns).map(([as, column]) => present.has(column) ? `${column} AS ${as}` : `NULL AS ${as}`)
     return db.prepare(`SELECT ${picked.join(', ')} FROM sessions`).all().map((row) => ({
       id: String(row.id),
@@ -135,28 +137,25 @@ const readHermes = (path: string): HermesRow[] | null => {
       lastActivityAt: typeof row.lastActivityAt === 'number' ? row.lastActivityAt : null,
       parentId: typeof row.parentId === 'string' ? row.parentId : null,
     }))
-  } catch {
-    return null
   } finally {
     db?.close()
   }
 }
 
+// a read of what may not be there: none when nothing is at the path, or for the further codes a caller names, and the error itself for anything else
+const orAbsent = async <T>(ask: () => Promise<T>, none: T, ...codes: string[]): Promise<T> => {
+  try {
+    return await ask()
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code !== undefined && ['ENOENT', 'ENOTDIR', ...codes].includes(code)) return none
+    throw error
+  }
+}
+
 export const systemScanIo: ScanIo = {
-  list: async (dir) => {
-    try {
-      return await readdir(dir)
-    } catch {
-      return []
-    }
-  },
-  stat: async (path) => {
-    try {
-      return isFileStats(await stat(path))
-    } catch {
-      return null
-    }
-  },
+  list: (dir) => orAbsent(() => readdir(dir), []),
+  stat: (path) => orAbsent(async () => isFileStats(await stat(path)), null),
   read: async (path, position, length) => {
     const handle = await open(path, 'r')
     try {
@@ -167,28 +166,39 @@ export const systemScanIo: ScanIo = {
       await handle.close()
     }
   },
-  readSmall: async (path) => {
-    try {
-      return await readFile(path, 'utf8')
-    } catch {
-      return null
-    }
-  },
-  realpath: async (path) => {
-    try {
-      return await realpath(path)
-    } catch {
-      return null
-    }
-  },
-  kind: async (path) => {
-    try {
-      return (await lstat(path)).isSymbolicLink() ? 'link' : 'other'
-    } catch {
-      return null
-    }
-  },
+  // a clone's .git is asked for as a file and is mostly a folder
+  readSmall: (path) => orAbsent(() => readFile(path, 'utf8'), null, 'EISDIR'),
+  realpath: (path) => orAbsent(() => realpath(path), null),
+  kind: (path) => orAbsent(async () => (await lstat(path)).isSymbolicLink() ? 'link' : 'other', null),
   hermes: readHermes,
+}
+
+// the same readers for one scan, which goes on past what cannot be read as if it were not there, each failure handed to unread. The contents of a session file still throw, and end the scan
+const reportingIo = (io: ScanIo, unread: (path: string, error: unknown) => void): ScanIo => {
+  const orReport = <T>(ask: (path: string) => Promise<T>, none: () => T) => async (path: string): Promise<T> => {
+    try {
+      return await ask(path)
+    } catch (error) {
+      unread(path, error)
+      return none()
+    }
+  }
+  return {
+    read: io.read,
+    list: orReport(io.list, () => []),
+    stat: orReport(io.stat, () => null),
+    readSmall: orReport(io.readSmall, () => null),
+    realpath: orReport(io.realpath, () => null),
+    kind: orReport(io.kind, () => null),
+    hermes: (path) => {
+      try {
+        return io.hermes(path)
+      } catch (error) {
+        unread(path, error)
+        return null
+      }
+    },
+  }
 }
 
 // a worktree of the tracked clone, the clone itself first, with the branch it has checked out (null when detached)
@@ -444,7 +454,7 @@ const blank = (provider: Provider, id: string, repo: string): SessionRecord => (
 
 export const createSessionScanner = (options: SessionScannerOptions): SessionScanner => {
   const { db, home, clock, log } = options
-  const io = options.io ?? systemScanIo
+  const files = options.io ?? systemScanIo
   const select = db.prepare('SELECT * FROM sessions WHERE key = ?')
   const upsert = db.prepare(`INSERT INTO sessions (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')}) ON CONFLICT (key) DO UPDATE SET ${columns.filter((column) => column !== 'key').map((column) => `${column} = excluded.${column}`).join(', ')}`)
   const fileSelect = db.prepare('SELECT * FROM session_files WHERE repo = ? AND path = ?')
@@ -474,7 +484,10 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
   let finishedAt: number | null = null
 
   const scanOnce = async (): Promise<ScanStats> => {
-    const stats: ScanStats = { files: 0, bytesRead: 0, kept: 0, other: 0, hermesReads: 0 }
+    const stats: ScanStats = { files: 0, bytesRead: 0, kept: 0, other: 0, hermesReads: 0, unread: [] }
+    const io = reportingIo(files, (path, error) => {
+      stats.unread.push({ path, why: messageOf(error) })
+    })
     const count = (bytes: number): void => {
       stats.bytesRead += bytes
     }
@@ -494,15 +507,18 @@ export const createSessionScanner = (options: SessionScannerOptions): SessionSca
     // whether a session that started in a directory is the repository's, judged by the nearest checkout at or above it: the configured clone or one of its worktrees, or any other checkout under the home folder whose own remote is the repository on github.com, a separate clone included. A checkout nested inside one of the clone's places, a clone of another repository or a submodule, is judged by its own remote, not by where it sits. When no checkout can be read above a directory inside a place (one outside the home folder, or a worktree whose folder has gone), the place decides. Judged once per directory per scan
     const verdicts = new Map<string, Promise<boolean>>()
     const guarded = guardedReader(io, home)
+    // a directory outside every place of the clone is judged too, wherever on the machine it is, and one that cannot be read there hides nothing of the clone's worktrees, so it is not reported
+    const elsewhere = guardedReader(reportingIo(files, () => {}), home)
     const judge = (dir: string): Promise<boolean> => {
       let verdict = verdicts.get(dir)
       if (verdict === undefined) {
         verdict = (async () => {
           const place = worktreeAt(places, dir)
-          const found = await checkoutAt(guarded, dir, home)
+          const reader = place === null ? elsewhere : guarded
+          const found = await checkoutAt(reader, dir, home)
           if (place !== null && (found === null || found.level === place.path || !inside(found.level, place.path))) return true
           if (found === null) return false
-          return (await configRemotes(guarded, found.gitDir)).some((url) => urlNamesRepo(url, repo))
+          return (await configRemotes(reader, found.gitDir)).some((url) => urlNamesRepo(url, repo))
         })()
         verdicts.set(dir, verdict)
       }
@@ -846,7 +862,7 @@ export type SessionService = {
   problem: string | null
   list: (repo: string) => Promise<{ repo: string, scannedAt: string | null, sessions: SessionView[] }>
   get: (repo: string, key: string) => Promise<SessionView | null>
-  // the sessions as a scan begun after the call finds them, for a caller about to act on one not having been used: it joins no scan already under way, and a scan that fails throws
+  // the sessions as a scan begun after the call finds them, for a caller about to act on one not having been used: it joins no scan already under way, and it throws when that scan fails or could not read something that was there, since a session's activity may be what it missed. A Hermes session whose database records no activity has its start as lastAt everywhere else, and null here, since that says nothing of a resume
   rescanned: (repo: string) => Promise<SessionView[]>
   close: () => Promise<void>
 }
@@ -886,8 +902,9 @@ export const startSessions = (options: Omit<SessionScannerOptions, 'db'> & { ope
     },
     rescanned: async (repo) => {
       await scanner.idle()
-      await scanner.scan()
-      return scanner.list(repo).map((record) => sessionView(record, home))
+      const { unread } = await scanner.scan()
+      if (unread[0] !== undefined) throw new Error(`the scan could not read ${tilde(unread[0].path, home)}${unread.length === 1 ? '' : ` and ${unread.length - 1} more`}: ${unread[0].why}`)
+      return scanner.list(repo).map((record) => sessionView(record.provider === 'hermes' && record.lastAt === record.firstAt ? { ...record, lastAt: null } : record, home))
     },
     close: async () => {
       await scanner.idle()

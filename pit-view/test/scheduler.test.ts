@@ -1,7 +1,7 @@
 // test/scheduler.test.ts
 // the auto-review scheduler's runtime (section 10 of DESIGN.md): its own clock, the tick's steps, the launch through the launcher's engine, the worktrees, recovery, and the endpoints, all against a fake gh, a fake git, a fake clock, and a fake runner
 import assert from 'node:assert/strict'
-import { mkdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { indicatorWords } from '../public/autoreviewbar.ts'
@@ -1701,6 +1701,28 @@ test('a run queued while the sessions are being read keeps its predecessor\'s wo
     assert.ok(reads >= 2)
     assert.deepEqual(removedNames(world), [])
     assert.equal(cache.getRun(run.id)?.worktree, run.worktree)
+  } finally {
+    await world.cleanup()
+  }
+})
+
+test('a resumed session in a folder that cannot be read keeps the worktree, though the scan itself ends', async () => {
+  const world = await setup({ auto: { enabled: false }, config: cleanup })
+  const folderOf = (run: Run): string => join(world.home, '.claude', 'projects', claudeProjectName(join(world.worktrees, `run-${run.id}`)))
+  try {
+    await listed(world)
+    const run = await seedKept(world, 111, 'failed')
+    await writeSession(world, run, Date.parse(run.finishedAt!))
+    await advanceDays(world, 5)
+    await writeSession(world, run, world.time.clock.now())
+    await chmod(folderOf(run), 0o000)
+    await advanceDays(world, 30)
+    assert.deepEqual(removedNames(world), [])
+    assert.equal(world.server.cache.getRun(run.id)?.worktree, run.worktree)
+    // readable again, its last activity is long past
+    await chmod(folderOf(run), 0o700)
+    await advanceDays(world, 1)
+    assert.deepEqual(removedNames(world), [`run-${run.id}`])
   } finally {
     await world.cleanup()
   }
