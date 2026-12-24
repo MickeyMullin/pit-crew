@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  buildQueue, defaultAutoReview, isActiveAt, isReviewedAtHead, nextActiveStart, parseWorktreeList, recheckQueued, retryDecision, sameHead,
-  selectOrphanWorktrees, startBudget, startedToday, unlistedDirectories, weekdayNames, worktreePath,
+  buildQueue, defaultAutoReview, isActiveAt, isReviewedAtHead, isWorktreeUnused, nextActiveStart, parseWorktreeList, recheckQueued, retryDecision, sameHead,
+  selectOrphanWorktrees, startBudget, startedToday, unlistedDirectories, unusedAfterMs, weekdayNames, worktreePath,
 } from '../src/autoreview.ts'
 import type { ActiveHours, AutoRun, AutoSweep, AutoReviewSettings, OrphanInput, QueueInput, Recheck } from '../src/autoreview.ts'
 import { defaultConfig } from '../src/config.ts'
@@ -1158,6 +1158,33 @@ test('the listed paths are compared as given, so a caller passes git\'s resolved
   assert.deepEqual([result.remove, result.keep], [[], []])
   // a trailing slash on the folder is the same folder
   assert.equal(orphans({ listed: [`${dir}/run-1`], dir: `${dir}/`, runs: [], sweeps: [], openPrs: [] }).remove.length, 1)
+})
+
+test('a kept worktree is unused seven days after the later of its finish and its last session\'s activity', () => {
+  const finished = Date.parse('2026-10-26T14:01:00Z')
+  const days = (count: number): string => new Date(finished + count * 24 * 60 * minuteMs).toISOString()
+  assert.equal(unusedAfterMs, 7 * 24 * 60 * minuteMs)
+  const paths = [`${dir}/run-1`, '/fixture/link/run-1']
+  const ended = { finishedAt: days(0), sessionId: 'own' }
+  const unused = (sessions: Parameters<typeof isWorktreeUnused>[2], after: number, patch: Partial<typeof ended> | { finishedAt: null } | { sessionId: null } = {}): boolean => isWorktreeUnused({ ...ended, ...patch }, paths, sessions, finished + after * 24 * 60 * minuteMs)
+  assert.equal(unused([], 6.99), false)
+  assert.equal(unused([], 7), true)
+  // the run's own last write is not a use
+  assert.equal(unused([{ sessionId: 'own', cwd: paths[0]!, lastAt: days(0) }], 7), true)
+  // its session resumed on day 5, wherever it is recorded as started, counts from there
+  for (const cwd of [paths[0]!, '/elsewhere', null]) {
+    assert.equal(unused([{ sessionId: 'own', cwd, lastAt: days(5) }], 11.9), false, `${cwd}`)
+    assert.equal(unused([{ sessionId: 'own', cwd, lastAt: days(5) }], 12), true, `${cwd}`)
+  }
+  // so does another session started in the worktree, by either spelling of its path, or below it
+  for (const cwd of [...paths, `${dir}/run-1/pit-view`]) assert.equal(unused([{ sessionId: 'fork', cwd, lastAt: days(5) }], 8), false, cwd)
+  // one elsewhere is nothing to it, the neighbor whose name begins the same included, nor is one with no directory for a run that names no session
+  assert.equal(unused([{ sessionId: 'other', cwd: `${dir}/run-12`, lastAt: days(5) }], 8), true)
+  assert.equal(unused([{ sessionId: 'other', cwd: null, lastAt: days(5) }], 8, { sessionId: null }), true)
+  // a time that is missing or cannot be read proves nothing
+  assert.equal(unused([], 100, { finishedAt: null }), false)
+  assert.equal(unused([], 100, { finishedAt: 'soon' }), false)
+  assert.equal(unused([{ sessionId: 'own', cwd: null, lastAt: null }], 100), false)
 })
 
 test('directories in the folder that git no longer lists are reported, never selected for removal', () => {
