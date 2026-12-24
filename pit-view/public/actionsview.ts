@@ -130,7 +130,7 @@ export type ActionConfirmModel = {
   // the choice of reviewer for a review request; null for the others
   reviewers: { login: string, label: string }[] | null
   reviewer: string
-  // the runner and model of the agent session an action starts (Update branch and Resolve conflicts, always Claude); null for an action that starts no agent, and for a row without an Agent cell, which has no model to name
+  // the runner and model of the agent session an action starts (Update branch, Resolve conflicts, and Resolve P3s); for the first two withProvider in contextview.ts puts the runner in the model's words, "Claude · Sonnet". null for an action that starts no agent, and for a row without an Agent cell, which has no model to name
   session: { runner: string, model: string } | null
   // false when no eligible reviewer exists, or an Update session cannot start because Claude's update-pr command is not installed, so the confirmation control must be disabled
   canConfirm: boolean

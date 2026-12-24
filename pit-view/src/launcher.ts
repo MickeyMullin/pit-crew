@@ -1788,6 +1788,8 @@ export type AgentCell = {
   sessionRunner?: 'codex'
   // only while neither Claude nor Codex can run update-pr (not installed, not signed in, or Claude's command file missing): why Update branch and Resolve conflicts cannot start
   updateRefusal?: string
+  // only while Claude's update-pr command file is missing: Update branch and Resolve conflicts then run on Codex, and their confirmations name its model
+  updateCommandMissing?: string
   // the model each runner will start with, named for the confirmations that ask before a click starts a run; the same configuration the command line is built from
   models: RunnerModels
   // own PRs: the self-review report's time; others': the viewer's latest review
@@ -2414,10 +2416,14 @@ export const agentCell = (pr: RawOpenPr, config: Config, ownRun: Run | undefined
   }
 }
 
-// the Update session runs on Claude or Codex, so it is refused only while neither can run it, with both reasons
-const updateRefusalOf = (missing: MissingCommands, available: RunnerAvailability): Pick<AgentCell, 'updateRefusal'> => {
-  const claude = available.claude ?? commandRefusal(missing, 'update-pr', 'claude')
-  return claude === null || available.codex === undefined ? {} : { updateRefusal: `${claude}; ${available.codex}` }
+// the Update session runs on Claude or Codex, so it is refused only while neither can run it, with both reasons. A missing Claude command alone is carried too, since the session then runs on Codex
+const updateRefusalOf = (missing: MissingCommands, available: RunnerAvailability): Pick<AgentCell, 'updateRefusal' | 'updateCommandMissing'> => {
+  const command = commandRefusal(missing, 'update-pr', 'claude')
+  const claude = available.claude ?? command
+  return {
+    ...(command === null ? {} : { updateCommandMissing: command }),
+    ...(claude === null || available.codex === undefined ? {} : { updateRefusal: `${claude}; ${available.codex}` }),
+  }
 }
 
 // a run as the API serves it: the row, with its five step slots always present and whether it was a tandem review

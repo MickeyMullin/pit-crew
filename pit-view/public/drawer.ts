@@ -11,7 +11,7 @@ import type { RouterView } from '../src/router.ts'
 import { actionBound, actionDoneText, actionOffers, actionRefusalText, actionRequest, closeAsk, p3Ask } from './actionsview.ts'
 import type { ActionConfirmModel, ActionKind, P3Model, PersonChoice } from './actionsview.ts'
 import { clearMarkRequest, postAllowOf, postRequest, refusalText, rereadRequest, retryRequest, sentence, startRequest, stopRequest } from './agent.ts'
-import { answeredContext, contextFresh, contextLine, followsContext, isWaiting, providerDetail, providerPicks, stopWaitRequest, waitNotice, withContexts, withProvider } from './contextview.ts'
+import { answeredContext, contextFor, contextFresh, contextLine, followsContext, isWaiting, providerDetail, providerPicks, stopWaitRequest, waitNotice, withContexts, withProvider } from './contextview.ts'
 import type { ProviderPick } from './contextview.ts'
 import type { ContextAnswer, ContextState } from './contextview.ts'
 import type { AgentCell, FixPromptAsk, PostForm, RunView, StartKind } from './agent.ts'
@@ -294,8 +294,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       paintConfirm()
     })
     return h('span', {},
-      h('span', { class: 'confirm-detail', 'data-confirm': 'context' }, contextLine(context, contextIsFresh(), contextProvider()).text),
-      h('span', { class: 'muted confirm-detail', 'data-confirm': 'context-passed' }, contextLine(context, contextIsFresh(), contextProvider()).passed.join(' ')),
+      h('span', { class: 'confirm-detail', 'data-confirm': 'context' }, sessionPreview().text),
+      h('span', { class: 'muted confirm-detail', 'data-confirm': 'context-passed' }, sessionPreview().passed.join(' ')),
       h('label', { class: 'confirm-runner' }, input, contextFresh.label),
       h('span', { id: 'drawer-context-detail', class: 'muted confirm-detail' }, contextFresh.detail))
   }
@@ -314,6 +314,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       })),
     h('span', { id: 'drawer-provider-detail', class: 'muted confirm-detail' }, providerDetail))
   const contextProvider = (): ProviderPick | undefined => confirm?.type === 'start' || confirm?.type === 'action' ? confirm.provider : undefined
+  const sessionPreview = (): ReturnType<typeof contextLine> => contextLine(contextFor(context, confirm, latest()), contextIsFresh(), contextProvider())
   const contextIsFresh = (): boolean => (confirm?.type === 'start' || confirm?.type === 'action') && confirm.freshSession === true
 
   // a review's standing instructions: the note that they are set, their text as written, and the checkbox that leaves them out of this start alone. Ticking it only repaints the command, as the Comments box does
@@ -621,7 +622,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const contextBox = root.querySelector<HTMLInputElement>('input[name="drawer-context-fresh"]')
     if (contextText !== null && contextBox !== null) {
       const fresh = contextIsFresh()
-      const line = contextLine(context, fresh, contextProvider())
+      const line = sessionPreview()
       setText(contextText, line.text)
       const passed = root.querySelector<HTMLElement>('[data-confirm="context-passed"]')
       if (passed !== null) setText(passed, line.passed.join(' '))

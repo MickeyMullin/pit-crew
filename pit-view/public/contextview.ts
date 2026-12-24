@@ -26,17 +26,36 @@ export const providerDetail = 'A session goes on only with the provider that wro
 const previewsOf = (state: ContextState, provider: ProviderPick | undefined): ContextPreviews | null =>
   state.state !== 'ready' ? null : provider === undefined ? state.answer : state.answer.on[provider]
 
-// the drawer's model with the confirmation of a start that follows the context rule on the provider it would run on: the one picked, else the one the preview names. Until the preview is read, a start held to neither says so
-export const withProvider = (model: DrawerModel, state: ContextState, confirm: Confirm | null, cell: Pick<AgentCell, 'models' | 'starts'> | null): DrawerModel => {
+type ProviderCell = Pick<AgentCell, 'models' | 'starts' | 'updateCommandMissing'>
+
+// why Claude cannot find the command this confirmation starts, or undefined when it can
+const claudeMissing = (confirm: Confirm | null, cell: ProviderCell | null): string | undefined => {
+  if (cell === null || (confirm?.type !== 'start' && confirm?.type !== 'action')) return undefined
+  const what = confirm.type === 'start' ? confirm.kind : confirm.action
+  return !followsContext(what) ? undefined : what === 'fix' ? cell.starts.find((option) => option.kind === 'fix')?.commandMissing : cell.updateCommandMissing
+}
+
+// the previews are read for the PR, not for one command, so they do not know when Claude lacks the command this confirmation starts. The start then passes Claude over, as one held to Codex does, and the preview shown is that one
+export const contextFor = (state: ContextState, confirm: Confirm | null, cell: ProviderCell | null): ContextState =>
+  state.state !== 'ready' || claudeMissing(confirm, cell) === undefined ? state : { state: 'ready', answer: { ...state.answer, ...state.answer.on.codex } }
+
+// the runner and the model a start would run on, as the Model line names them: "Claude · Sonnet"
+const providerModel = (runner: ProviderPick, models: AgentCell['models']): string => `${runner === 'claude' ? 'Claude' : 'Codex'} · ${models[runner]}`
+
+// the drawer's model with the confirmation of a start that follows the context rule on the provider it would run on: the one picked, else the one the preview names. While the preview is not read, or cannot be, a start held to neither names both, since it may run on either
+export const withProvider = (model: DrawerModel, state: ContextState, confirm: Confirm | null, cell: ProviderCell | null): DrawerModel => {
   if (cell === null || (confirm?.type !== 'start' && confirm?.type !== 'action') || !followsContext(confirm.type === 'start' ? confirm.kind : confirm.action)) return model
   const { provider } = confirm
-  const previews = previewsOf(state, provider)
+  const claudeGone = claudeMissing(confirm, cell)
+  const previews = previewsOf(contextFor(state, confirm, cell), provider)
   const preview = previews === null ? null : confirm.freshSession === true ? previews.fresh : previews.choice
-  const runner = provider ?? preview?.runner ?? null
+  const runner = provider ?? (preview !== null ? preview.runner : claudeGone === undefined ? null : 'codex')
   const label = runner === null ? 'Chosen when it starts' : runnerLabels[runner]
-  const text = runner === null ? 'The model of the provider it runs on' : cell.models[runner]
   const none = preview?.mode === 'none' ? preview.text : null
-  const missing = provider === 'claude' ? cell.starts.find((option) => option.kind === 'fix')?.commandMissing : undefined
+  const text = runner !== null
+    ? providerModel(runner, cell.models)
+    : none !== null ? 'None, since it cannot start now' : `${providerModel('claude', cell.models)} or ${providerModel('codex', cell.models)}, whichever knows the PR`
+  const missing = provider === 'claude' ? claudeGone : undefined
   return {
     ...model,
     confirm: model.confirm === null ? null : { ...model.confirm, runnerLabel: label, model: text, command: `${runner === 'codex' ? '$' : '/'}${model.confirm.command.slice(1)}`, refusal: confirm.type === 'start' && missing !== undefined ? sentence(missing) : none },
