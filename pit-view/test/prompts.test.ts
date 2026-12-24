@@ -620,6 +620,7 @@ test('emit-json gives each reviewer of a tandem review its own review lines by p
   assert.match(rule, /never where the step is/)
   assert.match(emit, /a line names a reviewer by its `part` alone, never by a model, provider, agent, or launcher entry id/)
   assert.match(emit, /It never names a model, provider, or agent\./)
+  assert.match(emit, /Until every one has ended, the part stays `started`/)
   assert.match(emit, /a secondary writes no JSON: its one file is its draft/)
   assert.match(await read('prompts/review/tandem.md'), /You alone write them; a secondary writes no JSON\./)
 })

@@ -240,10 +240,39 @@ test('a review of three reviewers starts three, and the consolidator reads three
     assert.equal((await w.settle(done)).status, 'done')
     assert.deepEqual(w.spawned.map((child) => child.label), ['Reviewer 1', 'Reviewer 2', 'Reviewer 3', 'Consolidator'])
     assert.equal(((await w.json('drafts.json')).drafts as unknown[]).length, 3)
-    // the third has no lane, and its end is not written as the step's
+    // no reviewer's end is written as the step's
     assert.deepEqual((await w.events()).filter((event) => event.step === 'review' && event.part === undefined).map((event) => [event.state, event.note]), [['started', '3 reviewers'], ['done', '3 of 3 drafts']])
+    // the second and third share the secondary lane, which starts once and is done only with the last of them
+    const secondary = (await w.events()).filter((event) => event.part === 'secondary').map((event) => [event.state, event.note])
+    assert.equal(secondary.length, 3)
+    assert.deepEqual([secondary[0], secondary[1]?.[0], secondary[2]], [['started', null], 'started', ['done', 'Reviewer 2 and Reviewer 3: drafts written']])
   } finally {
     await w.cleanup()
+  }
+})
+
+test('the secondary lane of three reviewers stays started while either secondary runs, and ends missing when one left no draft, whichever ended first', async () => {
+  const broken: Behavior = { exitAfterMs: minute, grows: true, files: {} }
+  const slow: Behavior = { exitAfterMs: 9 * minute, grows: true, files: { 'draft.md': draftText([]), 'result.json': reviewResult({ findings: [] }) } }
+  const slowBroken: Behavior = { ...broken, exitAfterMs: 9 * minute }
+  const missing = (slot: number): string => `Reviewer ${slot}: no draft, failed, then the pinned fallback failed`
+  const secondaryOf = async (behaviors: Record<string, Behavior>): Promise<(string | null)[][]> => {
+    const w = await world(healthy(behaviors), 3)
+    try {
+      await w.settle(runTandem(w.plan, w.deps))
+      return (await w.events()).filter((event) => event.part === 'secondary').map((event) => [event.state, event.note])
+    } finally {
+      await w.cleanup()
+    }
+  }
+  const [missingFirst, missingLast] = await Promise.all([
+    secondaryOf({ 'Reviewer 2': broken, 'Reviewer 2 fallback': broken, 'Reviewer 3': slow }),
+    secondaryOf({ 'Reviewer 3': slowBroken, 'Reviewer 3 fallback': slowBroken }),
+  ])
+  for (const [lines, ended, slot] of [[missingFirst, missing(2), 2], [missingLast, 'Reviewer 2: draft written', 3]] as const) {
+    assert.ok(lines.slice(0, -1).every(([state]) => state === 'started'), JSON.stringify(lines))
+    assert.ok(lines.slice(0, -1).some(([, note]) => note === ended), JSON.stringify(lines))
+    assert.deepEqual(lines.at(-1), ['skipped', missing(slot)])
   }
 })
 

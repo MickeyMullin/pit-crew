@@ -607,8 +607,8 @@ const reviewResultIn = async (fs: TandemFs, dir: string): Promise<{ value: Revie
   return parsed.value.schema === 'pit-crew/review-result@1' ? { value: parsed.value, problem: null } : { value: null, problem: `its result is a ${parsed.value.schema}, not a review result` }
 }
 
-// the lane a reviewer's lines go in, by its slot: a review in tandem pairs a primary with a secondary, and a reviewer past those has none
-const partOfSlot = (slot: number): ReviewPart | null => slot === 1 ? 'primary' : slot === 2 ? 'secondary' : null
+// the lane a reviewer's lines go in, by its slot: the first is the primary, and every other shares the secondary's
+const partOfSlot = (slot: number): ReviewPart => slot === 1 ? 'primary' : 'secondary'
 
 // how an attempt that left no draft ended, in the words a missing reviewer's lane says it in
 const missingEnd: Readonly<Record<AttemptEnd, string>> = { succeeded: 'ended', failed: 'failed', timedOut: 'timed out', stalled: 'stalled', invalid: 'wrote a draft that failed its checks', unavailable: 'could not start' }
@@ -622,11 +622,30 @@ export const runTandem = async (plan: TandemPlan, deps: TandemDeps): Promise<Tan
     writes = writes.then(() => fs.append(join(plan.runDir, 'events.jsonl'), `${JSON.stringify({ at: now(), step, state, note, ...(part === null ? {} : { part }) })}\n`)).catch((error: unknown) => deps.log(`cannot write events.jsonl: ${(error as Error).message}`))
     return writes
   }
-  // where one reviewer is: a line naming its part, which moves its lane and never the review step. A reviewer past the second has no part, so what is said of it goes on the step's note as it runs, and its end is only counted when the step ends
+  // how each reviewer ended, by its slot, and the lanes that have started
+  const ends = new Map<number, { state: StepState, note: string | null }>()
+  const begun = new Set<ReviewPart>()
+  // where one reviewer is: a line naming its part, which moves its lane and never the review step. Reviewers that share a lane start it once, and it ends only once every one of them has: done when each left a draft, and skipped, naming each that did not, otherwise. Until then one's end is only a note on the lane
   const reviewerEvent = (slot: number, state: StepState, note: string | null = null): void => {
     const part = partOfSlot(slot)
-    if (part !== null) void event('review', state, note, part)
-    else if (state === 'started' && note !== null) void event('review', 'started', note)
+    const say = (laneState: StepState, laneNote: string | null): void => {
+      begun.add(part)
+      void event('review', laneState, laneNote, part)
+    }
+    if (state === 'started') {
+      if (note !== null || !begun.has(part)) say(state, note)
+      return
+    }
+    ends.set(slot, { state, note })
+    const sharing = plan.reviewers.filter((reviewer) => partOfSlot(reviewer.slot) === part).map((reviewer) => reviewer.slot)
+    const ended = sharing.flatMap((one) => ends.get(one) ?? [])
+    if (ended.length < sharing.length) say('started', note)
+    else if (sharing.length === 1) say(state, note)
+    else {
+      const missing = ended.filter((one) => one.state === 'skipped')
+      if (missing.length === 0) say('done', `${listWords(sharing.map((one) => `Reviewer ${one}`))}: drafts written`)
+      else say('skipped', missing.map((one) => one.note).join('; '))
+    }
   }
   const roles: ConductorRole[] = []
   const statusChecks: StatusCheckLine[] = []
