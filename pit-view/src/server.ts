@@ -34,7 +34,7 @@ import { autoConcurrencyProblem, cacheFile, ConfigError, configFile, defaultHerm
 import type { Clock, Config, QueueSettings, RunnerName, RunRunner } from './config.ts'
 import { closedSearchLimited, commandRunner, createGh, fetchClosedRange, fetchViewerLogin, GhError, viewerPosts } from './github.ts'
 import type { RawClosedPr, RawOpenPr, Runner } from './github.ts'
-import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack, viewerView } from './derive.ts'
+import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack, stackReportTop, viewerView } from './derive.ts'
 import { createDispatchClient, fileDispatchToken, followDispatch } from './dispatch.ts'
 import type { DispatchClient, Fetch, SocketFactory } from './dispatch.ts'
 import type { ClosedAnswer } from './derive.ts'
@@ -1834,7 +1834,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const number = prNumber(raw)
     const { repo, viewer } = effective()
     await ingested(repo, number)
-    const files = await reportFolder.list(reportsFolder(), number)
+    // the report of the stack GitHub marks the PR as part of is listed on every open layer, by the top layer's number
+    const files = await reportFolder.list(reportsFolder(), number, stackReportTop(cache.readView(repo).open.map((row) => row.pr), number))
     const pr = entryPrs(repo)
     const held = cache.readPr(repo, number)
     const posts = held === null ? [] : viewerPosts(held.pr, viewer).posts

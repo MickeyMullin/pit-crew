@@ -371,6 +371,11 @@ test('the top of a marked stack is the member no other is based on, whichever en
     assert.equal(derive.markedStackTop(prs.slice(2), 3), null, 'one PR alone does not say which end it is')
   }
   assert.equal(derive.markedStackTop(up, 99), null)
+  // the stack's report is looked up by the same top, and a stack of one is its own
+  for (const number of [1, 2, 3]) assert.equal(derive.stackReportTop(down, number), 3)
+  assert.equal(derive.stackReportTop(up.slice(2), 3), null)
+  assert.equal(derive.stackReportTop([pr(4, 'd', 'main', 1, 1)], 4), 4)
+  assert.equal(derive.stackReportTop([{ ...pr(5, 'e', 'main', 1), stack: null, stackEntry: null }], 5), null)
 })
 
 test('a covered layer\'s Running card shows the head the review reads, the top layer\'s, follows a push to it, takes the top the run names over GitHub\'s, and shows none when the top is unknown', async () => {

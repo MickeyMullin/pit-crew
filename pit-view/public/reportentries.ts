@@ -64,8 +64,13 @@ const fallbackChip: Chip = { text: 'Fallback', tone: 'amber', tip: 'The pinned f
 const verdictChip = (verdict: ReportEntry['verdict']): Chip | null =>
   verdict === 'changesRequested' ? { text: 'Changes requested', tone: 'red' } : verdict === 'clean' ? { text: 'Clean', tone: 'green' } : null
 
+// review-stack's report, stored or still a file: STACK-<top layer's PR number>.md
+const isStackReport = (entry: ReportEntry): boolean => entry.name !== null && /^STACK-\d+\.md$/.test(entry.name)
+
 export const sourceTip = (entry: ReportEntry): string => {
   if (entry.source === 'github') return `On GitHub: ${githubTips[entry.posted?.form ?? ''] ?? 'your post'}`
+  // a layer's list cannot say the report is not stored: it is stored on the PR its review was started from, which may be another layer
+  if (entry.source === 'disk' && isStackReport(entry)) return `On disk: ${entry.name}, the stack's report in the reports folder, not stored for this PR`
   if (entry.source === 'disk') return `On disk: ${entry.name === null ? 'drafts' : `${entry.name}, a file`} in the reports folder, not stored in the database`
   if (entry.importedFrom !== null) return `In the database: imported from ${entry.importedFrom}`
   if (entry.runId !== null) return `In the database: stored from run ${entry.runId}`
@@ -109,7 +114,7 @@ export const entryRow = (entry: ReportEntry): EntryRow => {
     key: entry.key,
     source: entry.source,
     sourceTip: sourceTip(entry),
-    kind: draftsOnly ? `${kindWords[entry.kind]} drafts, no final report` : fixCi ? 'CI fix report' : kindWords[entry.kind],
+    kind: draftsOnly ? `${kindWords[entry.kind]} drafts, no final report` : fixCi ? 'CI fix report' : isStackReport(entry) ? 'Stack review' : kindWords[entry.kind],
     number: entry.prNumber,
     title: entry.title,
     prState: entry.prState === 'closed' ? { text: 'Closed', tone: 'gray', tip: 'This PR is closed; its stored reports are kept for at least 14 days after it closed' } : null,

@@ -57,6 +57,13 @@ test('each source has an icon of its own, whose tooltip and accessible name say 
   }
 })
 
+test('a stack\'s report reads Stack review, says it is not stored for this PR, and opens by its file name', () => {
+  const row = entryRow(entryOf({ key: 'disk:STACK-112.md', source: 'disk', id: null, runId: null, name: 'STACK-112.md', outcome: null }))
+  assert.deepEqual([row.kind, row.sourceTip, row.opens], ['Stack review', 'On disk: STACK-112.md, the stack\'s report in the reports folder, not stored for this PR', { name: 'STACK-112.md', storedId: null }])
+  const stored = entryRow(entryOf({ kind: 'self', name: 'STACK-112.md' }))
+  assert.deepEqual([stored.kind, stored.sourceTip, stored.opens], ['Stack review', 'In the database: stored from run 7', { name: 'STACK-112.md', storedId: 12 }])
+})
+
 test('an entry says its kind, commit, verdict, post, and model in words, and a report with no recorded model says so', () => {
   const row = entryRow(tandem)
   assert.deepEqual([row.kind, row.commit, row.verdict?.text, row.posted, row.model], ['Review', 'at 755b78b, the current head', 'Changes requested', { text: 'Posted as a change request', url: 'https://github.example/orbit/pull/101#pullrequestreview-1' }, { term: 'Consolidated by', text: 'opus (Claude Code) · Claude subscription' }])

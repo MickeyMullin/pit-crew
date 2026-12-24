@@ -787,6 +787,12 @@ export const markedStackTop = (prs: readonly (StackMark & Omit<BasePr, 'number'>
   return place.position === (place.position > under.position ? place.size : 1) ? top.number : null
 }
 
+// the PR number a stack's report is named for, as every layer looks it up: the stack's top layer, which for a stack of one is the PR itself; null when GitHub marks no stack, or the top is not among these PRs
+export const stackReportTop = (prs: readonly (StackMark & Omit<BasePr, 'number'>)[], number: number): number | null => {
+  const own = prs.find((pr) => pr.number === number)
+  return own !== undefined && markedStack(own)?.size === 1 ? number : markedStackTop(prs, number)
+}
+
 // the indication for a PR whose base ref is another open PR's head ref. Recomputed over every open PR, since a PR's base may live on another page; a PR whose head is the default branch (a fork's main) never counts as a base. For a PR GitHub does not mark, walk base links down to a PR whose base is not an open PR's branch: that PR is position 1, and the chain's size is the number of PRs that reach it. A PR GitHub marks (`marked` holds the stacks it marks) takes its position and size from its marker instead, and the page prints only the PR it is based on beside its stack chip
 export const deriveBasedOn = (prs: readonly BasePr[], defaultBranch: string | null, marked: ReadonlyMap<number, Stack>): Map<number, BasedOn> => {
   const byHead = new Map<string, BasePr>()

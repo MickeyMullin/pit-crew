@@ -1,7 +1,7 @@
 // test/reportlist.test.ts
 // the reports viewer's list (section 8 of DESIGN.md, Drawer, Reports, and section 14, The Reports page): how stored reports, files in the reports folder, and the viewer's GitHub posts become entries, and the two routes that answer them, GET /api/prs/{number}/reports and GET /api/reports. Every fixture is invented
 import assert from 'node:assert/strict'
-import { mkdir, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { DatabaseSync } from 'node:sqlite'
@@ -129,7 +129,7 @@ test('the files on disk are entries of their own, a draft under the report of it
   try {
     await w.put({
       'PR-103.md': reviewBody(103, 'feat/x', heads[103], ['P2']), 'PR-103-codex.md': reviewBody(103, 'feat/x', heads[103], []), 'PR-103-Claude.md': reviewBody(103, 'feat/x', heads[101], ['P1']),
-      'FIX-CI-103.md': fixBody(103, 'feat/x', heads[103]), 'STACK-103.md': 'not one', 'notes.md': 'not one',
+      'FIX-CI-103.md': fixBody(103, 'feat/x', heads[103]), 'STACK-103-codex.md': 'not one', 'notes.md': 'not one',
     })
     const entries = newestFirst(reportEntries([], await w.files.list(w.dir), () => openPr({ own: true, headOid: heads[103] })))
     // all written at one moment, so in their keys' order
@@ -254,6 +254,38 @@ test('the viewer\'s GitHub posts are entries with their form, commit, and link, 
     ['github', 'review', 'changesRequested', true, 'requestChanges', 'https://github.example/pull/106#pullrequestreview-1'], ['github', 'comment', null, null, 'comment', null], ['github', 'comment', null, null, 'comment', null],
   ])
   assert.equal(new Set(entries.map((entry) => entry.key)).size, 3)
+})
+
+// ---- a stack's report ----
+
+const stackBody = (sha: string): string => `Reviewed stack: \`90\` \u2014 \`feat/import-staging\` @ \`${sha.slice(0, 7)}\` (3 layers, #110\u2013#112)\n\n## Summary\n\n- **P2**\n  - Invented (a.ts) \u2014 #111\n`
+
+test('a stack\'s report is one entry at the top layer\'s head, takes no other review\'s draft, and is the stored row wherever that row is', () => {
+  const file = listing({ name: 'STACK-112.md', number: 112, draft: null, modifiedAt: '2026-10-26T12:00:00.000Z', hash: 'stack' })
+  const pr = (number: number): EntryPr => openPr({ headOid: number === 112 ? `abc1234${'0'.repeat(33)}` : 'f'.repeat(40) })
+  const list = (rows: ReportSummary[], files: ReportListing[]): unknown[] => reportEntries(rows, files, pr).map((entry) => [entry.key, entry.prNumber, entry.kind, entry.isCurrentHead, entry.tandem])
+  // on a lower layer, whose own head is another commit
+  assert.deepEqual(list([], [{ ...file, number: 110 }]), [['disk:STACK-112.md', 110, 'review', true, false]])
+  // a draft of the top layer's own review at the same commit is not the stack's
+  assert.deepEqual(list([], [file, listing({ name: 'PR-112-codex.md', number: 112 })]), [['disk:STACK-112.md', 112, 'review', true, false], ['disk:drafts:112@abc1234', 112, 'review', true, true]])
+  // stored on the PR the run was started from: the Reports page has it once, as that row
+  const row = summary({ id: 9, prNumber: 110, runId: 4, groupId: 'run-4', command: 'review-stack', ingest: 'result', fileName: 'STACK-112.md', fileMtime: file.modifiedAt, bodyHash: 'stack' })
+  assert.deepEqual(list([row], [file]), [['database:9', 110, 'review', true, false]])
+  assert.deepEqual(list([row], [{ ...file, modifiedAt: '2026-10-26T13:00:00.000Z', hash: 'newer' }]), [['database:9', 110, 'review', true, false], ['disk:STACK-112.md', 112, 'review', true, false]])
+  // the same text stored as one PR's review is not the stack's report
+  assert.equal(isImported(file, [summary({ prNumber: 112, bodyHash: 'stack' })]), false)
+  // an older report named for the stack's own number, which is no PR's, says nothing of the head
+  assert.deepEqual(reportEntries([{ ...row, fileName: 'STACK-90.md' }], [], (number) => number === 90 ? openPr({ state: 'unknown' }) : pr(number)).map((entry) => entry.isCurrentHead), [null])
+})
+
+test('a stack\'s report is never imported, even as the report of a branch with its name', async () => {
+  const w = await world([112])
+  try {
+    await w.put({ 'STACK-112.md': stackBody(heads[106]) })
+    assert.deepEqual(await w.store.importFiles({ ...w.context, ownBranches: [{ number: 112, headRef: 'STACK-112' }] }), [])
+  } finally {
+    await w.close()
+  }
 })
 
 // ---- the page's filters and pages ----
@@ -405,6 +437,36 @@ test('a list asked for as a run ends waits for that run\'s report to be stored, 
     for (const entries of [list.body, page.body.entries]) assert.deepEqual(entries.filter((entry) => entry.source !== 'github').map((entry) => [entry.source, entry.runId, entry.isCurrentHead, entry.notPostedReason]), [['database', run.id, true, 'ciPending']])
   } finally {
     await server.close()
+    await cleanup()
+  }
+})
+
+test('GET /api/prs/{number}/reports lists the stack\'s report on every layer GitHub marks and on no other PR, and each layer can open it', async () => {
+  const { server, home, cleanup } = await startPlain()
+  try {
+    await cycle(server)
+    const dir = join(home, 'agents', 'output')
+    await mkdir(dir, { recursive: true })
+    const top = server.cache.readView(repo).open.find((row) => row.number === 112)?.headOid ?? ''
+    await writeFile(join(dir, 'STACK-112.md'), stackBody(top), 'utf8')
+    await writeFile(join(dir, 'STACK-110.md'), stackBody(top), 'utf8')
+    const stacksOf = async (number: number): Promise<unknown[]> => (await read<ReportEntry[]>(server, `/api/prs/${number}/reports`)).body
+      .filter((entry) => entry.name?.startsWith('STACK-') === true).map((entry) => [entry.source, entry.name, entry.prNumber, entry.reviewedCommit, entry.isCurrentHead, entry.verdict])
+    for (const layer of [110, 111, 112]) assert.deepEqual(await stacksOf(layer), [['disk', 'STACK-112.md', layer, top.slice(0, 7), true, 'changesRequested']], `#${layer}`)
+    assert.deepEqual(await stacksOf(113), [])
+    const opened = await read<{ name: string, raw: string }>(server, '/api/reports/STACK-112.md')
+    assert.deepEqual([opened.status, opened.body.name, opened.body.raw], [200, 'STACK-112.md', stackBody(top)])
+    for (const [name, status] of [['STACK-999.md', 404], ['STACK-112-codex.md', 400], ['..%2FSTACK-112.md', 400]] as const) assert.equal((await read(server, `/api/reports/${name}`)).status, status, name)
+    // a run started from the bottom layer stores its row there; that layer shows the row, the others the file
+    const { mtimeMs } = await stat(join(dir, 'STACK-112.md'))
+    server.cache.db.prepare('INSERT INTO reports (repo, pr_number, group_id, kind, command, role, outcome, ingest, file_name, file_mtime, body_hash, reviewed_oid, body, created_at, ingested_at) VALUES ($repo, 110, \'run-9\', \'review\', \'review-stack\', \'consolidator\', \'done\', \'result\', \'STACK-112.md\', $at, $hash, $top, $body, $at, $at)')
+      .run({ repo, at: new Date(mtimeMs).toISOString(), hash: reportHash(stackBody(top)), top, body: stackBody(top) })
+    assert.deepEqual((await stacksOf(110)).map((entry) => (entry as unknown[]).slice(0, 5)), [['database', 'STACK-112.md', 110, top, true]])
+    for (const layer of [111, 112]) assert.deepEqual((await stacksOf(layer)).map((entry) => (entry as unknown[])[0]), ['disk'], `#${layer}`)
+    // the Reports page has it once
+    const page = (await read<ReportPage>(server, '/api/reports')).body.entries.filter((entry) => entry.name === 'STACK-112.md')
+    assert.deepEqual(page.map((entry) => [entry.source, entry.prNumber]), [['database', 110]])
+  } finally {
     await cleanup()
   }
 })
