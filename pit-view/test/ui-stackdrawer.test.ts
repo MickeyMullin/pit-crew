@@ -301,6 +301,31 @@ test('a covered layer that leaves the open tables follows the stack review to it
   })
 })
 
+test('a waiting review is read on the timer once the PR it was started from has left the open tables too, whether the two leave one after the other or at once, until it ends', async (t) => {
+  for (const together of [false, true]) {
+    await withDrawer(t, [runRow(5, 111, 'review-pr', ownDone()), runRow(9, 110, 'review-stack', waiting())], async (stage) => {
+      await stage.open(111)
+      stage.w.gone.add(111)
+      if (!together) await stage.patch()
+      stage.w.gone.add(110)
+      await stage.patch()
+      assert.match(stage.text(), /Post this report on the top layer\?/)
+      const reads = reviewReads(stage)
+      await stage.tick()
+      assert.equal(reviewReads(stage), reads + 1)
+      assert.match(stage.text(), /Post this report on the top layer\?/)
+      // addressed: nothing but the timer can say so
+      stage.w.set(9, { status: 'done' })
+      await stage.tick()
+      assert.doesNotMatch(stage.text(), /Stack review from #110/)
+      assert.equal(command(stage), resumeOf(5))
+      const after = reviewReads(stage)
+      await stage.tick()
+      assert.equal(reviewReads(stage), after)
+    })
+  }
+})
+
 test('Stop and open on a covered layer that left the open tables shows the review\'s command, and with no run of its own a review that ends leaves no card', async (t) => {
   await withDrawer(t, [runRow(9, 110, 'review-stack')], async (stage) => {
     await stage.open(111)

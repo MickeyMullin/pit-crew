@@ -1931,8 +1931,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       : { state: 'error', message: loadErrorText('runs', answer.status, answer.ok ? null : answer.error) }
     clearTimeout(reviewPoll)
     const run = followedRun(followed, review)
-    // no patch of this PR's says the review moved, so it is read again while it is going, and after a read that failed; a waiting one only when the page's row of the PR it was started from changes
-    if (review.state === 'error' || run?.status === 'running' || run?.status === 'queued') reviewPoll = setTimeout(() => void loadReview(), 3_000)
+    // no patch of this PR's says the review moved, so it is read again while it is going, and after a read that failed. A waiting one is read when the page's row of the PR it was started from changes, and on the timer too once that PR has no row to say so
+    const unwatched = run?.status === 'needsInput' && options.rowOf(followed.from) === undefined
+    if (review.state === 'error' || run?.status === 'running' || run?.status === 'queued' || unwatched) reviewPoll = setTimeout(() => void loadReview(), 3_000)
     if (run !== undefined && reviewCovers(run)) reviewGoing = true
     else if (review.state === 'ready' && reviewGoing) {
       reviewGoing = false
