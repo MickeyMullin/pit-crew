@@ -134,17 +134,23 @@ export const sourceBatches = (lines: readonly RegisterLine[], batches: readonly 
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
 
-// the ticket keys inside a text that have an address: every match of the pattern the sheet's keys are found by, then every place one of the line's own keys stands as a whole, in any case, that no match covers
+// the ticket keys inside a text that have an address: every match of the pattern the sheet's keys are found by, and every place one of the line's own keys stands as a whole, in any case. Where two overlap the longer is the key, so one that goes on past what the pattern takes, such as ABC-12-34, is never linked as its start
 export const textLinks = (text: string | null, keys: readonly string[], linkOf: (key: string) => string | null, pattern: string = defaultTicketPattern): TextLink[] => {
   if (text === null) return []
   const own = keys.filter((key) => key !== '').map((key) => new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(key)}(?![\\p{L}\\p{N}_])`, 'giu'))
-  const found: { at: number, key: string }[] = []
+  const candidates: { at: number, key: string }[] = []
   for (const regex of [new RegExp(pattern, 'gu'), ...own]) {
     for (const match of text.matchAll(regex)) {
       const key = match[0].trim()
       const at = match.index + match[0].length - match[0].trimStart().length
-      if (key !== '' && !found.some((one) => at < one.at + one.key.length && one.at < at + key.length)) found.push({ at, key })
+      if (key !== '') candidates.push({ at, key })
     }
+  }
+  // the sort is stable, so of two of one length the pattern's match is kept
+  candidates.sort((a, b) => b.key.length - a.key.length)
+  const found: { at: number, key: string }[] = []
+  for (const { at, key } of candidates) {
+    if (!found.some((one) => at < one.at + one.key.length && one.at < at + key.length)) found.push({ at, key })
   }
   return found.sort((a, b) => a.at - b.at).flatMap(({ at, key }) => {
     const url = linkOf(key.toUpperCase())

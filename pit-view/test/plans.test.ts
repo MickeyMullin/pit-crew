@@ -142,6 +142,11 @@ test('a key in a stated text is found by the sheet\'s ticket pattern, or as one 
   assert.deepEqual(linked(text, textLinks(text, ['ABC-12'], linkOf, 'ABC-\\d{3}')), [['ABC-12', `${site}/ABC-12`], ['abc-12', `${site}/ABC-12`], ['ABC-123', `${site}/ABC-123`]])
   // a pattern that takes the space around a key links the key alone
   assert.deepEqual(linked('see ABC-12 now', textLinks('see ABC-12 now', [], linkOf, '\\s[A-Z]+-\\d+\\s')), [['ABC-12', `${site}/ABC-12`]])
+  // where a match and one of the line's own keys overlap, or two of its keys do, the longer is linked, whichever is found first
+  const long = 'ABC-12-34, abc-12-34, and ABC-12'
+  const whole = [['ABC-12-34', `${site}/ABC-12-34`], ['abc-12-34', `${site}/ABC-12-34`], ['ABC-12', `${site}/ABC-12`]]
+  for (const keys of [['ABC-12-34'], ['ABC-12', 'ABC-12-34'], ['ABC-12-34', 'ABC-12']]) assert.deepEqual(linked(long, textLinks(long, keys, linkOf)), whole)
+  assert.deepEqual(linked('ABC-12-34', textLinks('ABC-12-34', ['ABC-12'], linkOf, '[A-Z]+-\\d+-\\d+')), [['ABC-12-34', `${site}/ABC-12-34`]])
   // a key is text, never a pattern of its own
   assert.deepEqual(textLinks('ABCx12', ['ABC.12'], linkOf), [])
   assert.deepEqual(textLinks(null, ['ABC-12'], linkOf), [])

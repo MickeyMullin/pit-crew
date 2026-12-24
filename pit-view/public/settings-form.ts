@@ -1038,7 +1038,7 @@ export type Sample =
 // the chip a system would show, from the first text its pattern finds a key in
 export const ticketSample = (system: TicketForm, repo: string, texts: readonly SampleText[]): Sample => {
   const linkFor = (key: string, n: string): string | null =>
-    fillTemplate(system.linkTemplate.trim(), { baseUrl: system.baseUrl.trim().replace(/\/+$/, ''), key, repo: repo.trim(), n })
+    fillTemplate(system.linkTemplate.trim(), { baseUrl: system.baseUrl.trim().replace(/\/+$/, ''), key: encodeURIComponent(key.toWellFormed()), repo: repo.trim(), n })
   if (system.source === 'linked-issues') return { label: '#42', url: linkFor('#42', '42'), where: 'an example linked issue' }
   const pattern = system.pattern.trim()
   if (pattern === '') return { label: null, reason: 'no pattern yet' }

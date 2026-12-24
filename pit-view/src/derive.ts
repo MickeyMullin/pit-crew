@@ -680,6 +680,9 @@ type TicketSource = {
   closingIssuesReferences: { nodes: RawIssueRef[] }
 }
 
+// a ticket key as one part of an address: a character that would end the part, such as # or /, is escaped, and half of a surrogate pair, which cannot be, is replaced
+export const keyInUrl = (key: string): string => encodeURIComponent(key.toWellFormed())
+
 const fillTemplate = (template: string, values: Record<string, string>): string | undefined => {
   if (template === '') return undefined
   if (template.includes('{baseUrl}') && (values.baseUrl ?? '') === '') return undefined
@@ -706,7 +709,7 @@ const systemTickets = (system: TicketSystem, source: TicketSource, config: Confi
   return keys.map((key) => {
     const ticket: Ticket = { system: system.name, label: key }
     const url = fillTemplate(system.linkTemplate, {
-      baseUrl: system.baseUrl.replace(/\/+$/, ''), key, repo: config.repo, n: /(\d+)$/.exec(key)?.[1] ?? '',
+      baseUrl: system.baseUrl.replace(/\/+$/, ''), key: keyInUrl(key), repo: config.repo, n: /(\d+)$/.exec(key)?.[1] ?? '',
     })
     if (url !== undefined) ticket.url = url
     return ticket

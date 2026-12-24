@@ -412,6 +412,7 @@ test('ticket samples: linked issues, no link without a base URL, and the reasons
   assert.deepEqual(ticketSample(github, 'octo-example/orbit', []), { label: '#42', url: 'https://github.com/octo-example/orbit/issues/42', where: 'an example linked issue' })
   assert.deepEqual(ticketSample(jira, 'octo-example/orbit', []), { label: 'ABC-123', url: null, where: 'an example key' })
   assert.deepEqual(ticketSample(jira, 'octo-example/orbit', [{ text: 'fix: ORB-7 tidy', where: 'the title of #1' }]), { label: 'ORB-7', url: null, where: 'the title of #1' })
+  assert.deepEqual(ticketSample({ ...jira, baseUrl: 'https://jira.example.test', pattern: '[a-z]+-\\d+#[a-z]+' }, 'x/y', [{ text: 'ORB-7#part tidy', where: 'the title of #1' }]), { label: 'ORB-7#PART', url: 'https://jira.example.test/browse/ORB-7%23PART', where: 'the title of #1' })
   assert.deepEqual(ticketSample({ ...jira, pattern: '(' }, 'x/y', []), { label: null, reason: 'invalid pattern' })
   assert.deepEqual(ticketSample({ ...jira, pattern: '' }, 'x/y', []), { label: null, reason: 'no pattern yet' })
   assert.deepEqual(ticketSample({ ...jira, pattern: 'zzz-\\d{9}' }, 'x/y', []), { label: null, reason: 'no match yet' })

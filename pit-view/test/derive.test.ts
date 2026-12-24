@@ -709,6 +709,8 @@ test('ticket links, distinct matches and the no-ticket marker', async () => {
   ])
   // a site whose tickets stand under another path names it in the template
   assert.deepEqual(deriveTickets(source('ABC-12 tidy'), false, { ...config, tickets: [{ ...jira, baseUrl: 'https://example.atlassian.net', linkTemplate: '{baseUrl}/jira/browse/{key}' }] }), [{ system: 'Jira', label: 'ABC-12', url: 'https://example.atlassian.net/jira/browse/ABC-12' }])
+  // a key is one part of the address, whatever it holds
+  assert.deepEqual(deriveTickets(source('ABC-12#part tidy'), false, { ...config, tickets: [{ ...jira, pattern: '[a-z]+-\\d+#[a-z]+' }] }), [{ system: 'Jira', label: 'ABC-12#PART', url: 'https://jira.example.test/browse/ABC-12%23PART' }])
   // a found ticket suppresses the marker
   assert.deepEqual(deriveTickets(source('ORB-3 tidy', 'x', 'no-ticket'), false, config), [{ system: 'Jira', label: 'ORB-3' }])
   assert.deepEqual(deriveTickets(source('tidy', 'x', 'NO-TICKET here'), false, config), [{ system: 'none', label: 'no-ticket' }])
