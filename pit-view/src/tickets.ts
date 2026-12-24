@@ -129,7 +129,7 @@ const prOrder = (a: TicketPr, b: TicketPr): number => a.number - b.number
 
 // every stored ticket with its PRs, work items, and flags, by key
 // an absolute http or https address, else null
-const webUrl = (value: string | null): string | null => {
+export const webUrl = (value: string | null): string | null => {
   if (value === null) return null
   try {
     const url = new URL(value)

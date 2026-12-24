@@ -38,7 +38,7 @@ const actionButton = (item: WorkItemView): HTMLElement => {
   return h('a', { class: 'button button-small', href: `/work/${item.id}`, 'data-focus-key': `board-action:${item.id}` }, 'Open')
 }
 
-// the ticket key, with its Jira status when one is known, linked to Jira when the key has an address
+// the ticket key, with its Jira status when one is known, linked to the ticket when it has an address
 const boardTicket = (item: WorkItemView): HTMLElement | null => {
   if (item.ticketKey === null) return null
   const label = item.ticketStatus === null ? item.ticketKey : `${item.ticketKey} · ${item.ticketStatus}`

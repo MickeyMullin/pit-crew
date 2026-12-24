@@ -10,6 +10,7 @@ import type { BuildFact } from './buildstore.ts'
 import { DispatchError } from './dispatch.ts'
 import type { ChecklistItem, DispatchBlocker, DispatchClient, DispatchNote, DispatchStatus, DispatchTask, Follower } from './dispatch.ts'
 import type { OwningSession } from './sessionlines.ts'
+import { webUrl } from './tickets.ts'
 
 // the stage table, in the order its rules are tried: the first that matches wins
 export const stages = ['done', 'verify', 'needsYou', 'agentsWorking', 'waitingOnReview', 'building', 'blocked', 'ready', 'planned'] as const
@@ -184,7 +185,7 @@ export const planLinks = ({ repo, items, prs, links }: { repo: string, items: re
 
 // the work store's rows
 
-type ItemRow = { dispatchId: number, title: string, ticketKey: string | null, status: DispatchStatus, kind: string | null, parentId: number | null, ready: boolean, blockers: DispatchBlocker[], updatedAt: string | null, fetchedAt: string | null, executionPolicy: string | null, priority: number | null }
+type ItemRow = { dispatchId: number, title: string, ticketKey: string | null, ticketUrl: string | null, status: DispatchStatus, kind: string | null, parentId: number | null, ready: boolean, blockers: DispatchBlocker[], updatedAt: string | null, fetchedAt: string | null, executionPolicy: string | null, priority: number | null }
 
 const parseBlockers = (text: unknown): DispatchBlocker[] => {
   try {
@@ -199,6 +200,7 @@ const itemOf = (row: Record<string, unknown>): ItemRow => ({
   dispatchId: Number(row.dispatch_id),
   title: String(row.title ?? ''),
   ticketKey: row.ticket_key === null ? null : String(row.ticket_key),
+  ticketUrl: row.ticket_url === null ? null : String(row.ticket_url),
   status: row.dispatch_status === 'done' ? 'done' : 'open',
   kind: row.kind === null ? null : String(row.kind),
   parentId: row.parent_id === null ? null : Number(row.parent_id),
@@ -247,7 +249,7 @@ export type WorkItemView = {
   action: CardAction
   // the ticket's status as the latest intake snapshot has it (the tickets table), or null when it has no ticket or none was sent
   ticketStatus: string | null
-  // the ticket key's address in Jira by the config's ticket settings, null with no ticket or no address; absent where the service is given none to build it with
+  // the ticket key's address by the config's ticket settings, else the one its Dispatch task carries, null with no ticket or no address
   ticketUrl?: string | null
   prs: WorkPr[]
   links: LinkView[]
@@ -391,9 +393,9 @@ export const createWork = (deps: WorkDeps): Work => {
   const linksOf = (id: number): LinkRow[] => db.prepare('SELECT * FROM links WHERE dispatch_id = ? ORDER BY id').all(id).map(linkOf)
 
   const writeTask = (task: DispatchTask, scope: Scope, at: string): void => {
-    db.prepare(`INSERT INTO work_items (dispatch_id, repo, title, ticket_key, dispatch_status, kind, parent_id, ready, blockers, updated_at, fetched_at, project, dispatch_url, execution_policy, priority) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (dispatch_id) DO UPDATE SET repo = excluded.repo, title = excluded.title, ticket_key = excluded.ticket_key, dispatch_status = excluded.dispatch_status, kind = excluded.kind, parent_id = excluded.parent_id, ready = excluded.ready, blockers = excluded.blockers, updated_at = excluded.updated_at, fetched_at = excluded.fetched_at, project = excluded.project, dispatch_url = excluded.dispatch_url, execution_policy = excluded.execution_policy, priority = excluded.priority`)
-      .run(task.id, scope.repo, task.title, ticketKeyOf(task), task.status, task.kind, task.parentId, task.readiness.ready ? 1 : 0, JSON.stringify(task.readiness.blockers), task.updatedAt, at, scope.project, scope.url, task.executionPolicy, task.priority ?? null)
+    db.prepare(`INSERT INTO work_items (dispatch_id, repo, title, ticket_key, dispatch_status, kind, parent_id, ready, blockers, updated_at, fetched_at, project, dispatch_url, execution_policy, priority, ticket_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (dispatch_id) DO UPDATE SET repo = excluded.repo, title = excluded.title, ticket_key = excluded.ticket_key, dispatch_status = excluded.dispatch_status, kind = excluded.kind, parent_id = excluded.parent_id, ready = excluded.ready, blockers = excluded.blockers, updated_at = excluded.updated_at, fetched_at = excluded.fetched_at, project = excluded.project, dispatch_url = excluded.dispatch_url, execution_policy = excluded.execution_policy, priority = excluded.priority, ticket_url = excluded.ticket_url`)
+      .run(task.id, scope.repo, task.title, ticketKeyOf(task), task.status, task.kind, task.parentId, task.readiness.ready ? 1 : 0, JSON.stringify(task.readiness.blockers), task.updatedAt, at, scope.project, scope.url, task.executionPolicy, task.priority ?? null, task.externalTicket?.url ?? null)
   }
   const dropTask = (id: number, scope: Scope): void => {
     db.prepare('DELETE FROM work_items WHERE dispatch_id = ? AND repo = ? AND dispatch_url = ? AND project = ?').run(id, scope.repo, scope.url, scope.project)
@@ -570,7 +572,8 @@ export const createWork = (deps: WorkDeps): Work => {
     return row === undefined || row.status === null ? null : String(row.status)
   }
 
-  const ticketUrlOf = (key: string | null): string | null => key === null ? null : deps.ticketLink?.(key) ?? null
+  // the address the ticket settings give the key, else the one Dispatch's task carries for its ticket when that is a web address
+  const ticketUrlOf = (key: string | null, own: string | null): string | null => key === null ? null : deps.ticketLink?.(key) ?? webUrl(own)
 
   const linkView = (link: LinkRow): LinkView => ({ id: link.id, kind: link.kind, ref: link.ref, origin: link.origin, actor: link.actor, createdAt: link.createdAt, removedAt: link.removedAt })
 
@@ -658,7 +661,7 @@ export const createWork = (deps: WorkDeps): Work => {
       reason: explained.reason,
       action: explained.action,
       ticketStatus: ticketStatusOf(item.ticketKey),
-      ticketUrl: ticketUrlOf(item.ticketKey),
+      ticketUrl: ticketUrlOf(item.ticketKey, item.ticketUrl),
       prs,
       links: active.map(linkView),
       updatedAt: item.updatedAt,
@@ -793,7 +796,7 @@ export const createWork = (deps: WorkDeps): Work => {
       reason: explained.reason,
       action: explained.action,
       ticketStatus: ticketStatusOf(ticketKeyOf(task)),
-      ticketUrl: ticketUrlOf(ticketKeyOf(task)),
+      ticketUrl: ticketUrlOf(ticketKeyOf(task), task.externalTicket?.url ?? null),
       prs: [],
       links: [],
       updatedAt: task.updatedAt,

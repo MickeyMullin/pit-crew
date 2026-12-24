@@ -385,6 +385,8 @@ export const migrationList: readonly Migration[] = [
   { from: 18, to: 19, run: (db) => splitEvidence(db) },
   // version 20 (section 13 of DESIGN.md, Builds, The estimate): the newest model size estimate of each work item, with the hash of the task text it read
   { from: 19, to: 20, sql: 'CREATE TABLE estimates (dispatch_url TEXT NOT NULL, dispatch_id INTEGER NOT NULL, size TEXT NOT NULL, reason TEXT, runner TEXT NOT NULL, model TEXT NOT NULL, estimated_at TEXT NOT NULL, actor TEXT NOT NULL, task_sha TEXT NOT NULL, PRIMARY KEY (dispatch_url, dispatch_id))' },
+  // version 21 (section 13 of DESIGN.md, The Work tab): the address each Dispatch task carries for its ticket, which links the key when the ticket settings give it none
+  { from: 20, to: 21, sql: 'ALTER TABLE work_items ADD COLUMN ticket_url TEXT' },
 ]
 
 export const schemaVersion = 1 + migrationList.length

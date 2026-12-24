@@ -29,10 +29,10 @@ const prStateTones: Readonly<Record<PrState, Tone>> = { open: 'blue', draft: 'gr
 
 const chip = (label: string, tone: Tone, attrs: Record<string, string> = {}): HTMLSpanElement => h('span', { ...attrs, class: `chip chip-small tone-${tone}` }, label)
 
-// a ticket key as a link to it in Jira, in a new tab, or null when it has no address or one the page's URL check refuses
+// a ticket key as a link to the ticket, in a new tab, or null when it has no address or one the page's URL check refuses
 export const ticketAnchor = (key: string, url: string | null | undefined, focusKey: string, cls: string | null = null, label: string = key): HTMLElement | null => {
   const href = safeHref(url)
-  return href === null ? null : h('a', { ...newTab, class: cls, href, 'data-focus-key': focusKey, title: `Open ${key.toUpperCase()} in Jira` }, label)
+  return href === null ? null : h('a', { ...newTab, class: cls, href, 'data-focus-key': focusKey, title: `Open ticket ${key.toUpperCase()}` }, label)
 }
 
 export const stageChip = (stage: Stage, label: string): HTMLSpanElement => chip(label, stageTones[stage], { 'data-stage': stage })

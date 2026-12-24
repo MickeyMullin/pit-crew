@@ -313,12 +313,36 @@ test('with a site in the config\'s Jira ticket system, GET /api/plans gives each
   assert.deepEqual(await linksWith({ ...jira, baseUrl: '' }), { tickets: {}, evidence: [] })
 })
 
+test('with no ticket settings that give an address, a work item\'s ticket links to the one its Dispatch task carries, in the list, on the item, and in its plan; only a web address, and only while the task carries it', async () => {
+  const world = fakeDispatch()
+  const own = 'https://tickets.example.test/browse/PLN-11'
+  const linked = world.add({ title: 'Invented planner build', externalTicket: { system: 'jira', key: 'PLN-11', url: own } })
+  world.add({ title: 'Invented unsafe address', externalTicket: { system: 'jira', key: 'PLN-12', url: 'javascript:alert(1)' } })
+  world.add({ title: 'Invented ticket with no address', externalTicket: { system: 'jira', key: 'PLN-13', url: null } })
+  const { server, cleanup } = await startPlain({ config: { work, tickets: [] }, extra: { dispatch: { fetch: world.fetch, socket: null } } })
+  try {
+    await server.poller.idle()
+    await server.work?.refresh()
+    const listed = async (): Promise<(string | null | undefined)[]> => body<WorkList>(await ask(server.port, 'GET', '/api/work')).items.map((item) => item.ticketUrl)
+    assert.deepEqual(await listed(), [own, null, null])
+    assert.equal(body<{ ticketUrl: string }>(await ask(server.port, 'GET', `/api/work/${linked.id}`)).ticketUrl, own)
+    assert.equal(body<PlanItemAnswer>(await ask(server.port, 'GET', `/api/work/${linked.id}/plan`)).ticketUrl, own)
+    linked.externalTicket!.url = null
+    await server.work?.refresh()
+    assert.deepEqual(await listed(), [null, null, null])
+  } finally {
+    await cleanup()
+  }
+})
+
 test('GET /api/work/{id}/plan gives one item\'s plan lines and milestone, and GET /api/work and the item carry the ticket\'s address from the ticket settings; an item that is not there is 404, and with work items off it is 409', async () => {
   const jira = { enabled: true, kind: 'jira', name: 'Jira', source: 'title-then-branch', pattern: '\\b[a-z]+-\\d+\\b', baseUrl: 'https://example.atlassian.net/', linkTemplate: '{baseUrl}/browse/{key}' }
   const world = fakeDispatch()
   const milestone = world.add({ title: 'Invented phase one', kind: 'milestone' })
   const planner = world.add({ title: 'Invented planner build', parentId: milestone.id, externalTicket: { system: 'jira', key: 'PLN-11', url: null } })
   const lone = world.add({ title: 'Invented lone task' })
+  // the settings' address wins over the one the task carries
+  world.tasks.get(planner.id)!.externalTicket!.url = 'https://tickets.example.test/PLN-11'
   const { server, home, cleanup } = await startPlain({ config: { work, sheet, tickets: [jira] }, files: { 'tokens.json': tokensFile }, extra: { dispatch: { fetch: world.fetch, socket: null } } })
   try {
     await server.poller.idle()
