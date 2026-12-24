@@ -29,27 +29,40 @@ const inboxShape = (db: DatabaseSync): void => {
 type Finding = { verdict: string | null, evidence: string | null }
 
 type MergeMade = { copy: number, into: number, at: string, kind: string, key: string }
-type StoredBatch = { id: number, kind: string, receivedAt: string | null, items: Record<string, unknown>[], numbers: Record<string, unknown> }
+// items: null when the payload cannot be read. numbers: the lines the batch's answer gave its keys, or null when no answer was kept
+type StoredBatch = { id: number, kind: string, receivedAt: string | null, items: Record<string, unknown>[] | null, numbers: Record<string, unknown> | null }
 
-// the stored batches whose payload can be read, in order
-const storedBatches = function* (db: DatabaseSync): Generator<StoredBatch> {
-  for (const row of db.prepare('SELECT id, source_kind, received_at, payload, result FROM intake_batches ORDER BY id').iterate()) {
-    let items: unknown
-    let numbers: Record<string, unknown>
-    try {
-      items = (JSON.parse(String(row.payload)) as { items?: unknown } | null)?.items
-      numbers = (JSON.parse(String(row.result ?? '{}')) as { numbers?: Record<string, unknown> } | null)?.numbers ?? {}
-    } catch {
-      continue
-    }
-    if (!Array.isArray(items)) continue
-    yield { id: Number(row.id), kind: String(row.source_kind), receivedAt: row.received_at === null ? null : String(row.received_at), items: items.filter((item) => typeof item === 'object' && item !== null), numbers }
+const parsed = (value: unknown): Record<string, unknown> | null => {
+  try {
+    const found: unknown = JSON.parse(String(value))
+    return typeof found === 'object' && found !== null ? found as Record<string, unknown> : null
+  } catch {
+    return null
   }
 }
 
+// the stored batches, in order
+const storedBatches = function* (db: DatabaseSync): Generator<StoredBatch> {
+  for (const row of db.prepare('SELECT id, source_kind, received_at, payload, result FROM intake_batches ORDER BY id').iterate()) {
+    const items = parsed(row.payload)?.items
+    const answer = row.result === null ? null : parsed(row.result)
+    const numbers = answer?.numbers
+    yield {
+      id: Number(row.id),
+      kind: String(row.source_kind),
+      receivedAt: row.received_at === null ? null : String(row.received_at),
+      // an answer that was kept and cannot be read leaves the lines of its items unknown too
+      items: Array.isArray(items) && (row.result === null || answer !== null) ? items.filter((item) => typeof item === 'object' && item !== null) : null,
+      numbers: typeof numbers === 'object' && numbers !== null ? numbers as Record<string, unknown> : null,
+    }
+  }
+}
+
+const answered = ({ numbers }: StoredBatch, key: string): unknown => numbers !== null && Object.hasOwn(numbers, key) ? numbers[key] : undefined
+
 // the line an item names by the batch's answer or by its own number, or null when it gave only a key and no answer was kept
-const numberNamed = ({ numbers }: StoredBatch, item: Record<string, unknown>): number | null => {
-  const named = Object.hasOwn(numbers, String(item.key)) ? numbers[String(item.key)] : item.number
+const numberNamed = (batch: StoredBatch, item: Record<string, unknown>): number | null => {
+  const named = answered(batch, String(item.key)) ?? item.number
   return typeof named === 'number' ? named : null
 }
 
@@ -94,7 +107,7 @@ const mergeHistory = (db: DatabaseSync): { merges: MergeMade[], above: (number: 
   const named = new Map<string, { batch: number, number: number | null }>()
   if (merges.length > 0) {
     for (const batch of storedBatches(db)) {
-      for (const item of batch.items) {
+      for (const item of batch.items ?? []) {
         const id = keyId(batch.kind, String(item.key))
         if (!named.has(id)) named.set(id, { batch: batch.id, number: numberNamed(batch, item) })
       }
@@ -129,47 +142,92 @@ const mergeHistory = (db: DatabaseSync): { merges: MergeMade[], above: (number: 
   return { merges, above, firstHolder }
 }
 
-// the register's two pairs of verdict and evidence, what its source states and what research found, filled in from the stored batches: each is replayed in order onto the lines it named, a research batch onto the research pair, which it replaces whole, and any other onto the stated pair, field by field. A merge is replayed at the time it was made, since the older line took what the copy then held. A batch stored before version 2 kept no answer, so its items with no number go to the line that first held their key, every merge having come later. A line no readable batch named has only what the register holds, which goes to the pair its last batch writes
+const findingFields = ['verdict', 'evidence'] as const
+type FindingField = typeof findingFields[number]
+// what a column both writers wrote holds by the batches replayed so far, and the batch that wrote it last
+type LastWrite = { value: string | null, kind: string, batch: number }
+type SplitLine = { stated: Finding, research: Finding, last: Partial<Record<FindingField, LastWrite>> }
+
+// the register's two pairs of verdict and evidence, what its source states and what research found, filled in from the stored batches: each is replayed in order onto the lines it named, a research batch onto the research pair, which it replaces whole, and any other onto the stated pair, field by field. A merge is replayed at the time it was made, since the older line took what the copy then held. A batch stored before version 2 kept no answer, so its items with no number go to the line that first held their key, every merge having come later.
+// A batch that cannot be read is made up for from the register: beside the pairs, the replay keeps what the one verdict and the one evidence column would hold, and where the register holds something else, a batch that cannot be read wrote it, so it goes to the pair that batch writes
 const splitEvidence = (db: DatabaseSync): void => {
   for (const column of ['stated_verdict', 'stated_evidence', 'research_verdict', 'research_evidence']) db.exec(`ALTER TABLE register ADD COLUMN ${column} TEXT`)
-  const empty = (): Finding => ({ verdict: null, evidence: null })
   const textOf = (value: unknown): string | null => typeof value === 'string' ? value : null
-  const rows = db.prepare('SELECT number, verdict, evidence, last_batch FROM register ORDER BY number').all()
-  const lines = new Map(rows.map((row) => [Number(row.number), { stated: empty(), research: empty(), named: false }]))
+  const rows = new Map(db.prepare('SELECT number, verdict, evidence, first_batch, last_batch FROM register ORDER BY number').all().map((row) => [Number(row.number), { verdict: textOf(row.verdict), evidence: textOf(row.evidence), firstBatch: Number(row.first_batch ?? 0), lastBatch: Number(row.last_batch ?? 0) }]))
+  const lines = new Map([...rows.keys()].map((number): [number, SplitLine] => [number, { stated: { verdict: null, evidence: null }, research: { verdict: null, evidence: null }, last: {} }]))
   const { merges, above, firstHolder } = mergeHistory(db)
-  const replayMerges = (count: number): void => {
+  // the first batch of each line or of any line merged into it, whose values it may hold
+  const firstBatch = new Map([...rows].map(([number, row]) => [number, row.firstBatch]))
+  for (const [number, row] of rows) for (const older of above(number)) firstBatch.set(older, Math.min(firstBatch.get(older) ?? row.firstBatch, row.firstBatch))
+  // the batches that cannot be read, each with the lines its answer named and those they were merged into, or null when no answer was kept
+  const kinds = new Map<number, string>()
+  const unread: { id: number, kind: string, named: Set<number> | null }[] = []
+  for (const { id, kind, items, numbers } of storedBatches(db)) {
+    kinds.set(id, kind)
+    if (items === null) unread.push({ id, kind, named: numbers === null ? null : new Set(Object.values(numbers).flatMap((number) => [Number(number), ...above(Number(number))])) })
+  }
+
+  // the kind of the batch that wrote a value the replay does not account for: the newest unreadable one that could have, after the last readable one that gave the field. A verdict goes to a research batch when one could have written it, since each of its items gives one and a sheet gives none. With no such batch, a value no readable batch gave is taken as the line's last batch's
+  const writerOf = (number: number, field: FindingField): { kind: string, batch: number } | null => {
+    const { lastBatch } = rows.get(number)!
+    const { last } = lines.get(number)!
+    const could = unread.filter(({ id, named }) => named === null ? id >= firstBatch.get(number)! && id <= lastBatch : named.has(number))
+    const later = could.filter(({ id }) => id > (last[field]?.batch ?? 0))
+    const among = later.length > 0 ? later : could
+    const writer = (field === 'verdict' ? among.findLast(({ kind }) => kind === 'research') : undefined) ?? among.at(-1)
+    if (writer !== undefined) return { kind: writer.kind, batch: writer.id }
+    return last[field] === undefined ? { kind: kinds.get(lastBatch) ?? '', batch: lastBatch } : null
+  }
+  const makeUp = (number: number): void => {
+    const held = rows.get(number)!
+    const line = lines.get(number)!
+    const found = findingFields.flatMap((field) => {
+      const writer = held[field] === (line.last[field]?.value ?? null) ? null : writerOf(number, field)
+      return writer === null ? [] : [{ field, ...writer }]
+    })
+    for (const { field, kind, batch } of found) {
+      line.last[field] = { value: held[field], kind, batch }
+      if (kind !== 'research') line.stated[field] = held[field]
+    }
+    // a run's verdict and evidence are one finding, so half of it never joins half of an earlier run's: the other half is what the register holds when research wrote that too, and is otherwise lost
+    if (found.some(({ kind }) => kind === 'research')) {
+      const half = (field: FindingField): string | null => line.last[field]?.kind === 'research' ? line.last[field].value : null
+      line.research = { verdict: half('verdict'), evidence: half('evidence') }
+    }
+  }
+
+  const replayMerges = (count: number, reached: number): void => {
     for (const { copy, into } of merges.splice(0, count)) {
       const from = lines.get(copy)
       const to = lines.get(into)
       if (from === undefined || to === undefined) continue
+      // the copy's row still says what it held at the merge unless a later batch named it by its number
+      if (rows.get(copy)!.lastBatch < reached) makeUp(copy)
       to.stated = { verdict: from.stated.verdict ?? to.stated.verdict, evidence: from.stated.evidence ?? to.stated.evidence }
       if (from.research.verdict !== null || from.research.evidence !== null) to.research = { ...from.research }
-      to.named ||= from.named
+      for (const field of findingFields) if ((from.last[field]?.value ?? null) !== null) to.last[field] = { ...from.last[field]! }
     }
   }
   for (const batch of storedBatches(db)) {
     // the merges made before the batch. One of the batch's own time came first when the batch's answer gives the copy's key to a line above the copy
-    const { receivedAt } = batch
-    if (receivedAt !== null) {
-      replayMerges(merges.findLastIndex(({ copy, at, kind, key }) => at < receivedAt || (at === receivedAt && kind === batch.kind && Object.hasOwn(batch.numbers, key) && above(copy).includes(Number(batch.numbers[key])))) + 1)
-    }
-    for (const item of batch.items) {
-      const line = lines.get(numberNamed(batch, item) ?? firstHolder.get(keyId(batch.kind, String(item.key))) ?? NaN)
+    const { id, kind, receivedAt } = batch
+    if (receivedAt !== null) replayMerges(merges.findLastIndex((merge) => merge.at < receivedAt || (merge.at === receivedAt && merge.kind === kind && above(merge.copy).includes(Number(answered(batch, merge.key))))) + 1, id)
+    for (const item of batch.items ?? []) {
+      const line = lines.get(numberNamed(batch, item) ?? firstHolder.get(keyId(kind, String(item.key))) ?? NaN)
       if (line === undefined) continue
-      line.named = true
-      if (batch.kind !== 'research') {
-        if ('verdict' in item) line.stated.verdict = textOf(item.verdict)
-        if ('evidence' in item) line.stated.evidence = textOf(item.evidence)
-      } else if ('verdict' in item || 'evidence' in item) line.research = { verdict: textOf(item.verdict), evidence: textOf(item.evidence) }
+      const given = findingFields.filter((field) => field in item)
+      for (const field of given) {
+        line.last[field] = { value: textOf(item[field]), kind, batch: id }
+        if (kind !== 'research') line.stated[field] = textOf(item[field])
+      }
+      if (kind === 'research' && given.length > 0) line.research = { verdict: textOf(item.verdict), evidence: textOf(item.evidence) }
     }
   }
-  replayMerges(merges.length)
-  const kinds = new Map(db.prepare('SELECT id, source_kind FROM intake_batches').all().map((row) => [Number(row.id), String(row.source_kind)]))
+  replayMerges(merges.length, Infinity)
   const fill = db.prepare('UPDATE register SET stated_verdict = ?, stated_evidence = ?, research_verdict = ?, research_evidence = ? WHERE number = ?')
-  for (const row of rows) {
-    const line = lines.get(Number(row.number))!
-    if (!line.named) line[kinds.get(Number(row.last_batch)) === 'research' ? 'research' : 'stated'] = { verdict: textOf(row.verdict), evidence: textOf(row.evidence) }
-    fill.run(line.stated.verdict, line.stated.evidence, line.research.verdict, line.research.evidence, Number(row.number))
+  for (const [number, line] of lines) {
+    makeUp(number)
+    fill.run(line.stated.verdict, line.stated.evidence, line.research.verdict, line.research.evidence, number)
   }
 }
 

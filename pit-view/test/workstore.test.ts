@@ -359,7 +359,39 @@ test('first merges of one time under one line are told apart by the batch that n
   assert.deepEqual(raw(path, (db) => db.prepare('SELECT stated_evidence FROM register ORDER BY number').all().map((row) => row.stated_evidence)), ['sheet b', 'sheet b', null, null, 'sheet g', 'sheet f', 'sheet g'])
 }))
 
-test('whatever merges the Inbox made, several in one millisecond too, the split of a version 18 store ends with what a store that kept the two apart all along holds', async () => {
+test('what only a batch that cannot be read said is kept from the register, field by field, though a later batch that can be read names the line', () => withDir((dir) => {
+  openWorkStore({ stateDir: dir, migrations: migrationList.slice(0, 17) }).close()
+  const path = workStoreFile(dir)
+  raw(path, (db) => {
+    const insert = db.prepare('INSERT INTO intake_batches (id, source_kind, source_id, received_at, payload_sha, payload, result) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    const addBatch = (id: number, kind: string, items: Record<string, unknown>[] | null, numbers: Record<string, number>): void => {
+      insert.run(id, kind, `invented-${kind}`, `2026-12-20T1${id}:00:00.000Z`, `sha-${id}`, items === null ? 'not JSON' : JSON.stringify({ items }), JSON.stringify({ numbers }))
+    }
+    addBatch(1, 'sow', null, { a: 1, b: 2, c: 3, d: 4, e: 5 })
+    addBatch(2, 'research', [{ key: 'research/4', number: 4, verdict: 'Not started', evidence: 'found first' }, { key: 'research/5', number: 5, verdict: 'Not started', evidence: 'found first' }], { 'research/4': 4, 'research/5': 5 })
+    addBatch(3, 'research', null, { 'research/2': 2, 'research/3': 3, 'research/4': 4, 'research/5': 5 })
+    // an ordinary update that gives neither field, but for c's and e's evidence
+    addBatch(4, 'sow', [{ key: 'a' }, { key: 'b' }, { key: 'c', evidence: 'sheet c' }, { key: 'd' }, { key: 'e', evidence: 'sheet e' }], { a: 1, b: 2, c: 3, d: 4, e: 5 })
+    const line = db.prepare('INSERT INTO register (number, source_kind, ext_key, verdict, evidence, first_batch, last_batch) VALUES (?, \'sow\', ?, ?, ?, 1, 4)')
+    line.run(1, 'a', null, 'sheet a')
+    line.run(2, 'b', 'Done', 'found b')
+    line.run(3, 'c', 'Done', 'sheet c')
+    line.run(4, 'd', 'Done', 'found again')
+    line.run(5, 'e', 'Done', 'sheet e')
+  })
+  openWorkStore({ stateDir: dir }).close()
+  assert.deepEqual(raw(path, (db) => db.prepare('SELECT number, stated_verdict, stated_evidence, research_verdict, research_evidence FROM register ORDER BY number').all().map((row) => Object.values(row))), [
+    [1, null, 'sheet a', null, null],
+    [2, null, null, 'Done', 'found b'],
+    // the run's evidence is lost, and the sheet's is not taken for it
+    [3, null, 'sheet c', 'Done', null],
+    [4, null, null, 'Done', 'found again'],
+    // nor is an earlier run's
+    [5, null, 'sheet e', 'Done', null],
+  ])
+}))
+
+test('whatever merges the Inbox made, several in one millisecond too, the split of a version 18 store ends with what a store that kept the two apart all along holds, and with a batch that cannot be read nothing the register held is lost', async () => {
   // a fixed sequence, so a failure repeats
   let state = 1275
   const upTo = (count: number): number => {
@@ -375,10 +407,13 @@ test('whatever merges the Inbox made, several in one millisecond too, the split 
       const triage = createTriage({ db: store.db, intake, work: () => null, clock: moving, log: () => {} })
       let keys = 0
       let sent = 0
+      // the one verdict and the one evidence column, as version 18 wrote them
+      const held = new Map<number, { verdict: unknown, evidence: unknown }>()
       const send = (kind: string, items: Record<string, unknown>[]): void => {
         now += 1
         sent += 1
-        intake.importBatch({ schema: 'pit-view/intake@1', source: { kind, id: `invented-${kind}-${sent}` }, items }, 'tester')
+        const { numbers } = intake.importBatch({ schema: 'pit-view/intake@1', source: { kind, id: `invented-${kind}-${sent}` }, items }, 'tester')
+        for (const item of items) held.set(numbers[String(item.key)]!, { ...held.get(numbers[String(item.key)]!) ?? { verdict: null, evidence: null }, ...'verdict' in item ? { verdict: item.verdict } : {}, ...'evidence' in item ? { evidence: item.evidence } : {} })
       }
       const itemOf = (key: string): Record<string, unknown> => ({ key, ...[{ evidence: `${key} in ${sent}` }, { evidence: `${key} in ${sent}` }, { evidence: null }, {}][upTo(4)] })
       const added = (count: number): Record<string, unknown>[] => Array.from({ length: count }, () => itemOf(`k${keys++}`))
@@ -391,7 +426,9 @@ test('whatever merges the Inbox made, several in one millisecond too, the split 
           const open = intake.register({}).lines.filter((line) => line.mergedInto === null).map((line) => line.number)
           if (open.length < 2) break
           const [copy] = open.splice(upTo(open.length), 1)
-          triage.merge(copy!, { into: open[upTo(open.length)]! }, 'viewer')
+          const into = open[upTo(open.length)]!
+          triage.merge(copy!, { into }, 'viewer')
+          held.set(into, { verdict: held.get(copy!)!.verdict ?? held.get(into)!.verdict, evidence: held.get(copy!)!.evidence ?? held.get(into)!.evidence })
         }
         send('meeting', [...added(upTo(3)), itemOf(`k${upTo(4)}`), itemOf(`k${4 + upTo(4)}`)])
         const number = 1 + upTo(8)
@@ -403,16 +440,26 @@ test('whatever merges the Inbox made, several in one millisecond too, the split 
       const tables = ['intake_batches', 'register', 'register_keys'].map((table) => ({ table, rows: store.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() }))
       store.close()
 
-      const old = join(dir, 'old')
-      const before = openWorkStore({ stateDir: old, migrations: migrationList.slice(0, 17) })
-      for (const { table, rows } of tables) {
-        const columns = before.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name))
-        const insert = before.db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
-        for (const row of rows) insert.run(...columns.map((column) => row[column]!))
+      const split = (name: string, unreadable: number | null): Record<string, unknown>[] => {
+        const old = join(dir, name)
+        const before = openWorkStore({ stateDir: old, migrations: migrationList.slice(0, 17) })
+        for (const { table, rows } of tables) {
+          const columns = before.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name))
+          const insert = before.db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
+          for (const row of rows) insert.run(...columns.map((column) => row[column]!))
+        }
+        for (const [number, { verdict, evidence }] of held) before.db.prepare('UPDATE register SET verdict = ?, evidence = ? WHERE number = ?').run(verdict as string | null, evidence as string | null, number)
+        if (unreadable !== null) before.db.prepare('UPDATE intake_batches SET payload = \'not JSON\' WHERE id = ?').run(unreadable)
+        before.close()
+        openWorkStore({ stateDir: old }).close()
+        return raw(workStoreFile(old), (db) => db.prepare(pairs).all())
       }
-      before.close()
-      openWorkStore({ stateDir: old }).close()
-      assert.deepEqual(raw(workStoreFile(old), (db) => db.prepare(pairs).all()), apart, `round ${round}`)
+      assert.deepEqual(split('readable', null), apart, `round ${round}`)
+      const lost = 1 + upTo(sent)
+      for (const row of split('unreadable', lost)) {
+        const was = held.get(Number(row.number))!
+        for (const field of ['verdict', 'evidence'] as const) assert.ok(was[field] === null || [row[`stated_${field}`], row[`research_${field}`]].includes(was[field] as string), `round ${round}, batch ${lost}, line ${row.number}: ${field} ${was[field]}`)
+      }
     })
   }
 })
