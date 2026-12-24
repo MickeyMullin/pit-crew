@@ -231,7 +231,7 @@ test('a start is refused with nothing claimed or started: held by someone else, 
   assert.equal((await itemOf(server)).stage, 'ready')
   task.claimedBy = null
   assert.match((await post(server, '/api/work/1001/start', { runner: 'codex' })).body, /codex is signed out/)
-  for (const bad of [{}, { runner: 'hermes' }, { runner: 'claude', model: 3 }, { runner: 'claude', force: true }]) assert.equal((await post(server, '/api/work/1001/start', bad)).status, 400)
+  for (const bad of [{}, { runner: 'openrouter' }, { runner: 'claude', model: 3 }, { runner: 'claude', force: true }]) assert.equal((await post(server, '/api/work/1001/start', bad)).status, 400)
   assert.equal((await post(server, '/api/work/1001/start', { runner: 'claude', model: 'gpt-6.1-sol' })).status, 422)
   assert.equal((await post(server, '/api/work/4242/start', claude)).status, 404)
   assert.equal((await ask(server.port, 'POST', '/api/work/1001/start', { Origin: server.url }, JSON.stringify(claude))).status, 403)

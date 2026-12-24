@@ -47,6 +47,7 @@ const pickWords = (view: StartView, provider: StartProvider, own: boolean): stri
   const { source } = provider.pick
   if (source === 'estimate') return `Picked from the estimate: ${view.estimate?.size ?? ''}.`
   if (source === 'size') return `Picked from the size Dispatch suggests: ${view.size ?? ''}.`
+  if (source === 'registry') return `The first ${provider.label} model of the model registry.`
   return source === 'slot' ? 'Picked from the build slot of the model settings.' : 'Picked from the agent settings.'
 }
 

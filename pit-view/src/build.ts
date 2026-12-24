@@ -1,13 +1,13 @@
 // src/build.ts
 // a build of a work item, the pure half (section 13 of DESIGN.md, Builds): the brief its session is handed, the branch it works on, the model it runs on, its command line, and the strict reading of the result.json it leaves. The runner is src/builds.ts and the rows are src/buildstore.ts
 import { defaultBranchTemplate } from './config.ts'
-import type { AgentSettings, Config, RunnerName, WorkSettings } from './config.ts'
+import type { AgentSettings, Config, RunnerName, RunRunner, WorkSettings } from './config.ts'
 import type { DispatchTask, SuggestedModel } from './dispatch.ts'
-import { contextInvocation, extraInstructionsFlag, isHttpUrl, runners } from './launcher.ts'
+import { agyDirArgs, contextInvocation, extraInstructionsFlag, hermesInvocation, isHttpUrl, requestText, resumeInvocation, runners } from './launcher.ts'
 import type { Invocation, LaunchSpec, Parsed } from './launcher.ts'
 import { resolveModels } from './models.ts'
 import type { ModelEntry } from './models.ts'
-import { otherProvider, providerLabels } from './providers.ts'
+import { buildLabels } from './providers.ts'
 import { localDateOf } from './time.ts'
 
 export const buildCommand = 'build-item'
@@ -109,10 +109,10 @@ export const branchFor = (settings: Pick<WorkSettings, 'branchTemplate'>, task: 
 
 // ---- the model ----
 
-// where a build's model came from: the start's own pick, the task's suggested size, the build slot, or the agent settings
-export type BuildModelSource = 'picked' | 'size' | 'slot' | 'agent'
-// model null is Codex's own configured model
-export type BuildModel = { model: string | null, source: BuildModelSource, notice: string | null }
+// where a build's model came from: the start's own pick, the task's suggested size, the build slot, the agent settings, or, for Gemini and OpenRouter, which the agent settings name no model for, the registry's first of the runner
+export type BuildModelSource = 'picked' | 'size' | 'slot' | 'agent' | 'registry'
+// model null is Codex's own configured model. provider is there for a Hermes model alone, which runs through the one its entry names
+export type BuildModel = { model: string | null, provider?: string, source: BuildModelSource, notice: string | null }
 
 // the model family each of Dispatch's sizes means on each provider, as Dispatch's own board labels them
 export const sizeFamilies: Readonly<Record<RunnerName, Readonly<Record<SuggestedModel, string>>>> = {
@@ -120,10 +120,14 @@ export const sizeFamilies: Readonly<Record<RunnerName, Readonly<Record<Suggested
   codex: { small: 'luna', medium: 'terra', large: 'sol', epic: 'astra' },
 }
 
+const isSized = (runner: RunRunner): runner is RunnerName => runner === 'claude' || runner === 'codex'
+// what a build runs of a registry entry
+const entryModel = (entry: ModelEntry): Pick<BuildModel, 'model' | 'provider'> => ({ model: entry.model, ...(entry.runner === 'hermes' ? { provider: entry.provider } : {}) })
+
 const agentModel = (agent: AgentSettings, runner: RunnerName): string | null => runner === 'claude' ? agent.claudeModel : agent.codexModel ?? null
 
-// the pick, a registry id or for Claude a family's name, wins, then the task's size, then the build slot, then the agent settings. A size is a family: the slot's own model when it is of it, else the registry's first of the provider; Claude takes the family's name as it is, and Codex, which has no such alias, goes on to the slot and says so. A slot on the other provider cannot name a model for this one, so the agent settings do
-export const chooseBuildModel = (config: Pick<Config, 'models' | 'agent'>, runner: RunnerName, size: SuggestedModel | null, picked: string | null = null): BuildModel | { problem: string } => {
+// the pick, a registry id or for Claude a family's name, wins, then the task's size, then the build slot, then the agent settings. A size is a family: the slot's own model when it is of it, else the registry's first of the provider; Claude takes the family's name as it is, and Codex, which has no such alias, goes on to the slot and says so. A slot on the other provider cannot name a model for this one, so the agent settings do. Gemini and OpenRouter have neither: a size names no model of theirs, and the agent settings none, so the slot is followed by the registry's first entry of the runner, and a registry with none has nothing to run
+export const chooseBuildModel = (config: Pick<Config, 'models' | 'agent'>, runner: RunRunner, size: SuggestedModel | null, picked: string | null = null): BuildModel | { problem: string } => {
   const { registry, slots } = resolveModels(config.models)
   const own = (entry: ModelEntry): boolean => entry.runner === runner
   if (picked !== null) {
@@ -131,7 +135,12 @@ export const chooseBuildModel = (config: Pick<Config, 'models' | 'agent'>, runne
     // Claude takes a family's name with no entry for it, so the page can offer the model a size means
     if (entry === undefined && runner === 'claude' && Object.values(sizeFamilies.claude).includes(picked)) return { model: picked, source: 'picked', notice: null }
     if (entry === undefined) return { problem: `${picked} is not in the model registry` }
-    return own(entry) ? { model: entry.model, source: 'picked', notice: null } : { problem: `${picked} runs on ${entry.runner}, not ${runner}` }
+    return own(entry) ? { ...entryModel(entry), source: 'picked', notice: null } : { problem: `${picked} runs on ${entry.runner}, not ${runner}` }
+  }
+  if (!isSized(runner)) {
+    const entry = [slots.build, ...registry].find(own)
+    if (entry === undefined) return { problem: `the model registry has no ${buildLabels[runner]} model` }
+    return { ...entryModel(entry), source: own(slots.build) ? 'slot' : 'registry', notice: size === null ? null : `Dispatch suggests a ${size} model, and a size names no ${buildLabels[runner]} model.` }
   }
   let notice: string | null = null
   if (size !== null) {
@@ -139,10 +148,10 @@ export const chooseBuildModel = (config: Pick<Config, 'models' | 'agent'>, runne
     const found = [slots.build, ...registry].find((entry) => own(entry) && entry.model.toLowerCase().split(/[^a-z]+/).includes(family))
     if (found !== undefined) return { model: found.model, source: 'size', notice: null }
     if (runner === 'claude') return { model: family, source: 'size', notice: null }
-    notice = `Dispatch suggests a ${size} model, and the registry has no ${providerLabels[runner]} model of that size (${family}).`
+    notice = `Dispatch suggests a ${size} model, and the registry has no ${buildLabels[runner]} model of that size (${family}).`
   }
   if (own(slots.build)) return { model: slots.build.model, source: 'slot', notice }
-  const slotNotice = `The build slot names a model of ${slots.build.runner === otherProvider(runner) ? providerLabels[slots.build.runner] : slots.build.runner}, so ${providerLabels[runner]} runs on the agent settings' model.`
+  const slotNotice = `The build slot names a model of ${buildLabels[slots.build.runner]}, so ${buildLabels[runner]} runs on the agent settings' model.`
   return { model: agentModel(config.agent, runner), source: 'agent', notice: notice === null ? slotNotice : `${notice} ${slotNotice}` }
 }
 
@@ -234,11 +243,44 @@ export const answerWords = (answer: string): string => `The owner has answered t
 
 export const buildArgs = (dispatchId: number): string[] => [String(dispatchId), extraInstructionsFlag]
 
+// a build takes far more tool turns than a review, and buildTimeoutMs ends one that goes on too long, so this only stops a session that never ends by itself
+export const buildHermesTurns = 600
+
+// what a Hermes session is asked. Its profile holds skills of its own, and no build-item among them, so the request names the prompt file where the others name the skill. Its shell turns git's hooks off and refuses every command with a force flag, create-only leases too, so it is told how to run the repository's hooks and how to make the first push
+export const hermesBuildRequest = (spec: Pick<LaunchSpec, 'command' | 'args' | 'runDir' | 'home'>): string => [
+  `Read ${spec.home}/agents/prompts/build/build-item.md in full and follow it exactly: it is the whole specification of the command below.`,
+  '',
+  'Two things about your shell that the file does not know:',
+  '',
+  '- Git hooks are turned off in it. Start every `git commit` and every `git push` with `GIT_CONFIG_COUNT=2`, as in `GIT_CONFIG_COUNT=2 git commit -F <file>`, so that the repository\'s own hooks run.',
+  '- It refuses any command with a force flag, the create-only lease of the first push included. For the first push, once `git ls-remote --heads origin <branch>` prints nothing, push plainly instead: `GIT_CONFIG_COUNT=2 git push origin HEAD:refs/heads/<branch>`. A plain push never rewrites a branch. When it is refused, stop as the file says.',
+  '',
+  'Run this invocation:',
+  '',
+  requestText('', spec.command, spec.args, spec.runDir),
+  '',
+].join('\n')
+
 // a new session, or the session that asked, resumed under its own id with the answer
-export const buildInvocation = (runner: RunnerName, spec: LaunchSpec, resumed: { sessionId: string, words: string } | null): Invocation =>
-  resumed === null
-    ? runners[runner].invocation(spec)
-    : contextInvocation(runner, spec, { session: { id: resumed.sessionId, fork: false }, words: () => resumed.words, file: null, record: {}, recheck: async () => null, gate: () => null, fallback: null })
+export const buildInvocation = (runner: RunRunner, spec: LaunchSpec, resumed: { sessionId: string, words: string } | null): Invocation => {
+  if (runner === 'hermes') {
+    const own = { ...spec, hermesMaxTurns: buildHermesTurns }
+    if (resumed !== null) {
+      const again = resumeInvocation('hermes', own, resumed.sessionId, `${resumed.words}\n${hermesBuildRequest(spec)}`)
+      // the folder the session ran in is the build's worktree, which it is to go on in, so it is never told to stay out of it; a Hermes that runs its command line through its gateway refuses that flag altogether
+      return { ...again, args: again.args.filter((arg) => arg !== '--no-restore-cwd') }
+    }
+    const fresh = hermesInvocation(own)
+    return { ...fresh, promptFile: { path: fresh.promptFile!.path, text: hermesBuildRequest(spec) } }
+  }
+  if (resumed === null) return runners[runner].invocation(spec)
+  if (runner === 'agy') {
+    if (spec.agyModel === undefined) throw new Error('an agy build needs an agy entry from the model registry')
+    // agy goes on with a conversation by its id, which holds the command's instructions already, but it keeps neither the model nor the added folders
+    return { command: 'agy', args: ['-p', `${resumed.words}\n${requestText('/', spec.command, spec.args, spec.runDir)}`, '--conversation', resumed.sessionId, '--model', spec.agyModel, '--output-format', 'stream-json', ...agyDirArgs(spec)], stdin: null }
+  }
+  return contextInvocation(runner, spec, { session: { id: resumed.sessionId, fork: false }, words: () => resumed.words, file: null, record: {}, recheck: async () => null, gate: () => null, fallback: null })
+}
 
 // ---- the notes ----
 
@@ -247,11 +289,11 @@ const durationWords = (ms: number): string => {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
 }
 
-export const startNote = (runner: RunnerName, model: string | null, branch: string, base: string): string =>
-  `Pit View started a build on ${providerLabels[runner]}${model === null ? '' : ` (${model})`}, on branch ${branch} off ${base}.`
-export const doneNote = (runner: RunnerName, pr: number, url: string | null, summary: string, ms: number, session: string | null): string =>
-  `The build on ${providerLabels[runner]} finished in ${durationWords(ms)} and opened draft PR #${pr}${url === null ? '' : ` (${url})`}.\n\n${summary}${session === null ? '' : `\n\nSession: ${session}`}`
-export const questionNote = (runner: RunnerName, question: string): string =>
-  `The build on ${providerLabels[runner]} stopped with a question. Answer it on the work item's page in Pit View.\n\n${question}`
-export const endedNote = (runner: RunnerName, why: string, branch: string | null, released: boolean): string =>
-  `The build on ${providerLabels[runner]} ${why}${branch === null ? '' : ` Its branch ${branch} and its worktree are kept.`}${released ? ' The task is released.' : ''}`
+export const startNote = (runner: RunRunner, model: string | null, branch: string, base: string): string =>
+  `Pit View started a build on ${buildLabels[runner]}${model === null ? '' : ` (${model})`}, on branch ${branch} off ${base}.`
+export const doneNote = (runner: RunRunner, pr: number, url: string | null, summary: string, ms: number, session: string | null): string =>
+  `The build on ${buildLabels[runner]} finished in ${durationWords(ms)} and opened draft PR #${pr}${url === null ? '' : ` (${url})`}.\n\n${summary}${session === null ? '' : `\n\nSession: ${session}`}`
+export const questionNote = (runner: RunRunner, question: string): string =>
+  `The build on ${buildLabels[runner]} stopped with a question. Answer it on the work item's page in Pit View.\n\n${question}`
+export const endedNote = (runner: RunRunner, why: string, branch: string | null, released: boolean): string =>
+  `The build on ${buildLabels[runner]} ${why}${branch === null ? '' : ` Its branch ${branch} and its worktree are kept.`}${released ? ' The task is released.' : ''}`

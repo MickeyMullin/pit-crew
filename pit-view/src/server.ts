@@ -42,6 +42,7 @@ import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
 import { awaitsCheckedPost, childEnv, chooseStartModel, chooseTandemSecondary, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, pushRunnerText, relevancyPromptOf, resolveP3Request, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
 import type { Kill, Launcher, LaunchErrorCode, LauncherFs, PostGuard, Procs, Queueing, SessionFile, Spawn, SecondaryChoice, StartChoice, StartKind, StartRequest } from './launcher.ts'
 import { modelsSaveProblem, modelsView, resolveModels } from './models.ts'
+import { createBuildKeys } from './keyfiles.ts'
 import { createKeyHolder } from './keyholder.ts'
 import type { KeyHolder } from './keyholder.ts'
 import { hermesUnread, keyStatus, openRouterFileName, profileEnvPath, readHermesState, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
@@ -96,7 +97,7 @@ import { handoffHandlers } from './handoffroutes.ts'
 import { createDeliverer, noStoreWords, startWithoutStore } from './context.ts'
 import { createProviderRetry } from './providerretry.ts'
 import { providerForNew, providerProblems, providers, sessionKeyOf } from './providers.ts'
-import type { ProviderProblems } from './providers.ts'
+import type { BuildProblems, ProviderProblems } from './providers.ts'
 import type { Delivered, Deliverer, DeliverRequest } from './context.ts'
 import { contextHandlers } from './contextroutes.ts'
 import type { DeliverBody } from './contextroutes.ts'
@@ -977,6 +978,11 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   // why Claude or Codex cannot run a command, read again when now asks for it, and from the copy the Agent cells read otherwise
   const providersNow = async (command: string | null, now: boolean): Promise<ProviderProblems> =>
     providerProblems(now ? await readRunners().catch(() => runnersNow) : runnersHeld(), options.launch.missingCommands?.() ?? noneMissing, command)
+  // the same for every runner a build of a work item can be started on: agy from its own status command, and Hermes from its profile, whose .env is one small file, so it is read each time
+  const buildersNow = async (command: string | null, now: boolean): Promise<BuildProblems> => {
+    const [problems, hermes] = await Promise.all([providersNow(command, now), readHermes()])
+    return { ...problems, ...(runnersNow.agy === undefined ? {} : { agy: runnersNow.agy }), ...(hermes.available ? {} : { hermes: `Hermes is unavailable: ${hermes.reason ?? 'unknown'}` }) }
+  }
   // the provider of a start the context rule does not choose for (Fix CI by hand, Resolve P3s): the one asked for, else the configured one, else the other when that one cannot run
   const providerFor = async (command: string, asked: RunnerName | undefined): Promise<RunnerName> => {
     const problems = await providersNow(command, true)
@@ -1630,6 +1636,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   }
   // what recovery settled may be started now
   retries.open()
+  // true once the server closes: a build that is settling then leaves its files for the next start
+  let buildsClosing = false
   // builds of work items: a session of build-item in a worktree of its own, whose PR then goes to a review and to the router
   if (workStore !== null && work !== null && handoffs !== null) {
     const cpu = options.launch.groupCpuTime
@@ -1640,7 +1648,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       work,
       config: effective,
       client,
-      problems: providersNow,
+      problems: buildersNow,
       buildCommand,
       runners: options.estimateRunners ?? { claude: commandRunner('claude'), codex: commandRunner('codex') },
       readKey,
@@ -1666,7 +1674,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
       stateDir: options.stateDir,
       env: options.launch.env,
       newSessionId: options.launch.newSessionId,
-      problems: () => providersNow(buildCommand, true),
+      problems: () => buildersNow(buildCommand, true),
+      keys: createBuildKeys({ fs: options.launch.fs, log, home, keyFile: openRouterKeyFile, profile: () => effective().agent.hermesProfile, holder: options.launch.keyHolder, timers, closed: () => buildsClosing }),
       login: () => fetchViewerLogin(gh),
       pr: async (repo, number) => {
         if ((await poller.refreshPr(number, repo)).outcome === 'failed') return null
@@ -2662,6 +2671,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     // nor does the queue; a build it is starting ends with the builds' close
     const queueClosing = queue?.close()
     // a build's session keeps going for the next start to find; what is being settled or told ends first
+    buildsClosing = true
     const building = builds?.close()
     const estimating = startPanel?.close()
     // both engines stop at once; the cache stays open until the launches and settles they had in flight have written their last

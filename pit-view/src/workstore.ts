@@ -387,6 +387,8 @@ export const migrationList: readonly Migration[] = [
   { from: 19, to: 20, sql: 'CREATE TABLE estimates (dispatch_url TEXT NOT NULL, dispatch_id INTEGER NOT NULL, size TEXT NOT NULL, reason TEXT, runner TEXT NOT NULL, model TEXT NOT NULL, estimated_at TEXT NOT NULL, actor TEXT NOT NULL, task_sha TEXT NOT NULL, PRIMARY KEY (dispatch_url, dispatch_id))' },
   // version 21 (section 13 of DESIGN.md, The Work tab): the address each Dispatch task carries for its ticket, which links the key when the ticket settings give it none
   { from: 20, to: 21, sql: 'ALTER TABLE work_items ADD COLUMN ticket_url TEXT' },
+  // version 22 (section 13 of DESIGN.md, Builds, The model): the provider a Hermes build's model runs through, which its command line names beside the model, so an answered question goes on with the same two
+  { from: 21, to: 22, sql: 'ALTER TABLE builds ADD COLUMN provider TEXT' },
 ]
 
 export const schemaVersion = 1 + migrationList.length

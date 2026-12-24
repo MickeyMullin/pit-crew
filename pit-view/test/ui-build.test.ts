@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { BuildView } from '../src/buildstore.ts'
-import { providerLabels, providers } from '../src/providers.ts'
+import { buildLabels, buildRunners as serverRunners } from '../src/providers.ts'
 import type { WorkItemDetail, WorkItemView, WorkList } from '../src/work.ts'
 import { boardPage } from '../public/boardview.ts'
 import type { BoardState } from '../public/boardview.ts'
@@ -22,8 +22,8 @@ const itemOf = (over: Partial<WorkItemView> = {}): WorkItemView => ({
   stage: 'ready', stageLabel: 'Ready', lane: 'readyToStart', reason: 'Dispatch marks it ready, and nothing is linked or started yet.', action: { kind: 'start' }, ...over,
 })
 const buildOf = (over: Partial<BuildView> = {}): BuildView => ({
-  id: 5, repo: 'octo-example/orbit', dispatchId: 1501, actor: 'owner', kind: 'start', continues: null, runner: 'claude', model: 'sonnet', modelSource: 'slot', modelNotice: null, size: null, status: 'running', branch: 'feat/invented-search', base: 'main', baseSha: 'a'.repeat(40), worktree: '~/agents/worktrees/orbit-feat-invented-search', dir: '~/runs/5',
-  sessionId: 's-1', startedAt: '2026-10-26T13:00:00.000Z', finishedAt: null, pr: null, summary: null, question: null, answer: null, note: null, costUsd: null, reviewWanted: false, reviewRun: null, reviewNote: null, untold: 0, ...over,
+  id: 5, repo: 'octo-example/orbit', dispatchId: 1501, actor: 'owner', kind: 'start', continues: null, runner: 'claude', model: 'sonnet', provider: null, modelSource: 'slot', modelNotice: null, size: null, status: 'running', branch: 'feat/invented-search', base: 'main', baseSha: 'a'.repeat(40), worktree: '~/agents/worktrees/orbit-feat-invented-search', dir: '~/runs/5',
+  sessionId: 's-1', startedAt: '2026-10-26T13:00:00.000Z', finishedAt: null, pr: null, summary: null, question: null, answer: null, note: null, costUsd: null, reviewWanted: false, reviewRun: null, reviewNote: null, untold: 0, resume: null, ...over,
 })
 
 const drawn = <T>(draw: () => (HTMLElement | null)[], look: (root: FakeElement) => T): T => {
@@ -41,8 +41,8 @@ const panelOf = <T>(item: Partial<WorkItemView>, state: Partial<BuildPanel>, loo
 const starts = (root: FakeElement): (string | null | boolean)[][] => root.querySelectorAll('[data-build-start]').map((button) => [button.textContent, button.getAttribute('data-build-start'), button.getAttribute('disabled') !== null])
 
 test('the page\'s provider names are the server\'s, in the plan\'s order', () => {
-  assert.deepEqual(buildRunners.map((each) => each.runner), [...providers])
-  for (const { runner, label } of buildRunners) assert.equal(label, providerLabels[runner])
+  assert.deepEqual(buildRunners.map((each) => each.runner), [...serverRunners])
+  for (const { runner, label } of buildRunners) assert.equal(label, buildLabels[runner])
 })
 
 test('a card that can start offers one Start, and no other card does; while one is on its way every Start waits, and a refusal stays on its own card', () => {
@@ -146,4 +146,15 @@ test('the page starts, reads, answers, and stops a build with the requests the r
   }
   assert.deepEqual(asked.map(({ method, url, token }) => [method, url, token]), [['POST', '/api/work/1501/start', 'page-token'], ['POST', '/api/work/1501/start', 'page-token'], ['GET', '/api/work/1501/builds', null], ['POST', '/api/builds/5/answer', 'page-token'], ['POST', '/api/builds/5/stop', 'page-token']])
   assert.deepEqual([asked[0]!.body, asked[1]!.body, asked[3]!.body], [{ runner: 'codex' }, { runner: 'claude', model: 'opus' }, { answer: 'Yes, below.' }])
+})
+
+test('a build on Gemini or OpenRouter is named so, and only a session nothing scans carries its resume command here', () => {
+  panelOf({ action: { kind: 'open' } }, { builds: [buildOf({ runner: 'agy', model: 'gem-a-high', resume: 'cd ~/w && agy --conversation c-1' })] }, (root) => {
+    assert.match(root.textContent, /Gemini · gem-a-high/)
+    assert.match(root.querySelector('[data-build-resume]')!.textContent, /agy --conversation c-1/)
+  })
+  panelOf({ action: { kind: 'open' } }, { builds: [buildOf({ runner: 'hermes', model: 'maker/model-a' })] }, (root) => {
+    assert.match(root.textContent, /OpenRouter · maker\/model-a/)
+    assert.equal(root.querySelector('[data-build-resume]'), null)
+  })
 })

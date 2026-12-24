@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { access, appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { defaultAutoReview } from '../src/autoreview.ts'
 import type { AutoReviewSettings, Clock } from '../src/config.ts'
 import type { RawClosedResponse, RawOpenPr, RawOpenResponse, RawPrState, RawSingleResponse, Runner, RunOptions, RunResult } from '../src/github.ts'
@@ -257,7 +257,7 @@ export type FakeLaunch = {
 export const fakeRemotes = (repo: string): string =>
   `origin\tgit@github.com:${repo}.git (fetch)\norigin\tgit@github.com:${repo}.git (push)\n`
 
-// the run folder a request names, from Claude's stdin line or Codex's prompt argument
+// the run folder a request names, from Claude's stdin line or the prompt argument of Codex or agy
 const runDirOf = (text: string): string => /--emit-json=(\S+?)(?:\\n|"|\s|$)/.exec(text)?.[1] ?? ''
 
 // what a single review that posted did before its post, as its prompt has it: wrote its findings list and passed Pit View's findings check, when the launcher gave it one. A list the check refuses leaves no record, as a run that ignored the check would
@@ -303,7 +303,7 @@ export const fakeLaunch = ({ remotes = fakeRemotes('octo-example/orbit'), fs = {
         writes,
         stdinEnded: false,
         // the conductor of a review in tandem names its run folder as its second argument, and a fake child stands in for it there
-        runDir: (request.args[0] ?? '').endsWith('conductmain.ts') ? request.args[1] ?? '' : runDirOf(request.stdin === 'pipe' ? '' : request.args.at(-1) ?? ''),
+        runDir: (request.args[0] ?? '').endsWith('conductmain.ts') ? request.args[1] ?? '' : request.command === 'hermes' ? dirname(request.args[request.args.indexOf('--query-file') + 1] ?? '') : runDirOf(request.stdin === 'pipe' ? '' : request.args.find((arg) => arg.includes('--emit-json=')) ?? ''),
         stream: (...events) => appendFile(request.stdoutPath, lines(events)),
         events: (...events) => appendFile(join(child.runDir, 'events.jsonl'), lines(events)),
         result: async (value) => {

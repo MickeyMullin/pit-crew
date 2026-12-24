@@ -1,9 +1,10 @@
 // src/buildstore.ts
 // the builds of work items in work.sqlite (section 13 of DESIGN.md, Builds): one row per session, each naming the row it continues, with what Dispatch has still to be told of it in its outbox
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
-import type { RunnerName } from './config.ts'
+import type { RunRunner } from './config.ts'
 import type { SuggestedModel } from './dispatch.ts'
 import type { BuildModelSource } from './build.ts'
+import { shellPath, shellWord } from './launcher.ts'
 
 // start: the owner's Start. retry: the one fresh session on the other provider after a provider limit. answer: the session an answer went to
 export type BuildKind = 'start' | 'retry' | 'answer'
@@ -23,9 +24,11 @@ export type Build = {
   actor: string
   kind: BuildKind
   continues: number | null
-  runner: RunnerName
+  runner: RunRunner
   // null is Codex's own configured model
   model: string | null
+  // the provider Hermes is told to run the model through; null for every other runner
+  provider: string | null
   modelSource: BuildModelSource
   modelNotice: string | null
   size: SuggestedModel | null
@@ -58,7 +61,7 @@ export type Build = {
 }
 
 const columns: Readonly<Record<keyof Build, string>> = {
-  id: 'id', repo: 'repo', dispatchUrl: 'dispatch_url', dispatchId: 'dispatch_id', actor: 'actor', kind: 'kind', continues: 'continues', runner: 'runner', model: 'model', modelSource: 'model_source', modelNotice: 'model_notice', size: 'size',
+  id: 'id', repo: 'repo', dispatchUrl: 'dispatch_url', dispatchId: 'dispatch_id', actor: 'actor', kind: 'kind', continues: 'continues', runner: 'runner', model: 'model', provider: 'provider', modelSource: 'model_source', modelNotice: 'model_notice', size: 'size',
   status: 'status', branch: 'branch', base: 'base', baseSha: 'base_sha', worktree: 'worktree', dir: 'dir', brief: 'brief', sessionId: 'session_id', pid: 'pid', pidStartedAt: 'pid_started_at', startedAt: 'started_at', finishedAt: 'finished_at',
   pr: 'pr_number', summary: 'summary', question: 'question', answer: 'answer', note: 'note', costUsd: 'cost_usd', outbox: 'outbox', reviewWanted: 'review_wanted', reviewRun: 'review_run', reviewNote: 'review_note',
 }
@@ -81,7 +84,7 @@ const toBuild = (row: Record<string, SQLOutputValue>): Build => {
 const stored = (key: keyof Build, value: Build[keyof Build]): string | number | null =>
   key === 'outbox' ? ((value as OutboxItem[]).length === 0 ? null : JSON.stringify(value)) : typeof value === 'boolean' ? Number(value) : value as string | number | null
 
-export type NewBuild = Pick<Build, 'repo' | 'dispatchUrl' | 'dispatchId' | 'actor' | 'kind' | 'continues' | 'runner' | 'model' | 'modelSource' | 'modelNotice' | 'size' | 'startedAt'> & Partial<Pick<Build, 'branch' | 'base' | 'baseSha' | 'worktree' | 'brief' | 'answer' | 'sessionId' | 'pr'>>
+export type NewBuild = Pick<Build, 'repo' | 'dispatchUrl' | 'dispatchId' | 'actor' | 'kind' | 'continues' | 'runner' | 'model' | 'modelSource' | 'modelNotice' | 'size' | 'startedAt'> & Partial<Pick<Build, 'branch' | 'base' | 'baseSha' | 'worktree' | 'brief' | 'answer' | 'sessionId' | 'pr' | 'provider'>>
 
 export type BuildStore = {
   create: (build: NewBuild) => Build
@@ -130,10 +133,17 @@ export const openBuildStore = (db: DatabaseSync): BuildStore => {
   }
 }
 
-// a build as the pages and the API show it: never its brief, its process, or what Dispatch has still to be told in full
-export type BuildView = Omit<Build, 'brief' | 'pid' | 'pidStartedAt' | 'outbox' | 'dispatchUrl'> & { untold: number }
+// the command that goes on with an agy conversation by hand, null for any other runner: the pages list Claude, Codex, and Hermes sessions with theirs already, from the session scanners, and nothing scans agy's
+const resumeOf = ({ runner, sessionId, worktree, model }: Build): string | null =>
+  runner !== 'agy' || sessionId === null || worktree === null ? null : `cd ${shellPath(worktree)} && agy --conversation ${shellWord(sessionId)}${model === null ? '' : ` --model ${shellWord(model)}`}`
 
-export const buildView = ({ brief: _brief, pid: _pid, pidStartedAt: _started, outbox, dispatchUrl: _url, ...shown }: Build): BuildView => ({ ...shown, untold: outbox.length })
+// a build as the pages and the API show it: never its brief, its process, or what Dispatch has still to be told in full
+export type BuildView = Omit<Build, 'brief' | 'pid' | 'pidStartedAt' | 'outbox' | 'dispatchUrl'> & { untold: number, resume: string | null }
+
+export const buildView = (build: Build): BuildView => {
+  const { brief: _brief, pid: _pid, pidStartedAt: _started, outbox, dispatchUrl: _url, ...shown } = build
+  return { ...shown, untold: outbox.length, resume: resumeOf(build) }
+}
 
 // what the stage, the reason, and the item's page need of the item's newest build
 export type BuildFact = Pick<Build, 'id' | 'runner' | 'model' | 'status' | 'question' | 'note' | 'branch' | 'pr' | 'startedAt'>

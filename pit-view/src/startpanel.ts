@@ -5,14 +5,14 @@ import { branchFor, chooseBuildModel, sizeFamilies } from './build.ts'
 import type { BuildModel, BuildModelSource } from './build.ts'
 import { taskBrief, taskUrlOf } from './buildbrief.ts'
 import { BuildRefused, dispatchRefusal } from './builds.ts'
-import type { Clock, Config, RunnerName, WorkSettings } from './config.ts'
+import type { Clock, Config, RunnerName, RunRunner, WorkSettings } from './config.ts'
 import type { DispatchClient, SuggestedModel, TaskDetail } from './dispatch.ts'
 import { chooseEstimator, estimatePrompt, estimateSha, openEstimateStore, runEstimate } from './estimate.ts'
 import type { Estimate, EstimateTask } from './estimate.ts'
 import type { Runner } from './github.ts'
 import { resolveModels } from './models.ts'
-import { providerForNew, providerLabels, providers } from './providers.ts'
-import type { ProviderProblems } from './providers.ts'
+import { buildLabels, buildRunners, providerForNew, providers } from './providers.ts'
+import type { BuildProblems } from './providers.ts'
 import { branchTaskId } from './work.ts'
 import type { Work } from './work.ts'
 
@@ -23,7 +23,7 @@ export const estimateTimeoutMs = 2 * 60_000
 export type StartModel = { value: string | null, label: string }
 // the model picked for a provider as the panel opens, and what picked it
 export type StartPick = { value: string | null, source: BuildModelSource | 'estimate', notice: string | null }
-export type StartProvider = { runner: RunnerName, label: string, problem: string | null, models: StartModel[], pick: StartPick }
+export type StartProvider = { runner: RunRunner, label: string, problem: string | null, models: StartModel[], pick: StartPick }
 // changed: the task's title, kind, description, or checklist is no longer what the estimate read
 export type EstimateView = Omit<Estimate, 'sha' | 'actor'> & { changed: boolean }
 export type StartView = {
@@ -32,7 +32,7 @@ export type StartView = {
   // the size Dispatch suggests, null with none
   size: SuggestedModel | null
   // the provider the panel opens on
-  runner: RunnerName
+  runner: RunRunner
   providers: StartProvider[]
   estimate: EstimateView | null
   prompt: string
@@ -40,7 +40,8 @@ export type StartView = {
 
 // ---- the choices ----
 
-const providerChoices = (config: Pick<Config, 'models' | 'agent'>, runner: RunnerName, size: SuggestedModel | null, estimate: SuggestedModel | null): Pick<StartProvider, 'models' | 'pick'> => {
+// null for a provider a build can run on that has no model to run: Gemini or OpenRouter with no entry of its own in the registry
+const providerChoices = (config: Pick<Config, 'models' | 'agent'>, runner: RunRunner, size: SuggestedModel | null, estimate: SuggestedModel | null): Pick<StartProvider, 'models' | 'pick'> | null => {
   const own = resolveModels(config.models).registry.filter((entry) => entry.runner === runner)
   const models: StartModel[] = own.map((entry) => ({ value: entry.id, label: entry.id === entry.model ? entry.id : `${entry.id} (${entry.model})` }))
   // what a start would have to be told to run this model: its registry id, else its name where that alone is taken as a model, else null
@@ -52,26 +53,28 @@ const providerChoices = (config: Pick<Config, 'models' | 'agent'>, runner: Runne
     return !('problem' in named) && named.model === model ? model : null
   }
   const offer = (value: string | null, model: string | null): void => {
-    if (!models.some((each) => each.value === value)) models.push({ value, label: model ?? `${providerLabels[runner]}'s own default` })
+    if (!models.some((each) => each.value === value)) models.push({ value, label: model ?? `${buildLabels[runner]}'s own default` })
   }
-  // a choice with no pick of the owner's never has a problem
-  const ruled = chooseBuildModel(config, runner, size) as BuildModel
+  const ruled = chooseBuildModel(config, runner, size)
+  if ('problem' in ruled) return null
   const value = valueOf(ruled.model)
   offer(value, ruled.model)
   const byRules: StartPick = { value, source: ruled.source, notice: ruled.notice }
   if (estimate === null) return { models, pick: byRules }
+  if (runner !== 'claude' && runner !== 'codex') return { models, pick: { ...byRules, notice: `The estimate is ${estimate}, and a size names no ${buildLabels[runner]} model, so the model is the one a start would choose without the estimate.` } }
   const sized = chooseBuildModel(config, runner, estimate) as BuildModel
   const sizedValue = sized.source === 'size' ? valueOf(sized.model) : null
-  if (sizedValue === null) return { models, pick: { ...byRules, notice: `The registry has no ${providerLabels[runner]} model of the estimated size (${estimate}: ${sizeFamilies[runner][estimate]}), so the model is the one a start would choose without the estimate.` } }
+  if (sizedValue === null) return { models, pick: { ...byRules, notice: `The registry has no ${buildLabels[runner]} model of the estimated size (${estimate}: ${sizeFamilies[runner][estimate]}), so the model is the one a start would choose without the estimate.` } }
   offer(sizedValue, sized.model)
   return { models, pick: { value: sizedValue, source: 'estimate', notice: null } }
 }
 
-// the provider the panel opens on: the one whose model the build slot names, when the owner has set that slot to a Claude or Codex model, else the agent settings' own; the other when that one cannot run now
-const openOn = (config: Pick<Config, 'models' | 'agent'>, problems: ProviderProblems): RunnerName => {
+// the provider the panel opens on: the one whose model the build slot names, when the owner has set that slot, else the agent settings' own; when that one cannot run now, the other of Claude and Codex, or for Gemini and OpenRouter the agent settings' own
+const openOn = (config: Pick<Config, 'models' | 'agent'>, problems: BuildProblems): RunRunner => {
   const slots = (config.models as { slots?: Record<string, unknown> } | undefined)?.slots
-  const named = typeof slots?.build === 'string' ? providers.find((each) => each === resolveModels(config.models).slots.build.runner) : undefined
-  const preferred = named ?? config.agent.runner
+  const named = typeof slots?.build === 'string' ? resolveModels(config.models).slots.build.runner : undefined
+  if (named !== undefined && !providers.some((each) => each === named) && problems[named] === undefined) return named
+  const preferred = providers.find((each) => each === named) ?? config.agent.runner
   const found = providerForNew(null, preferred, problems)
   return typeof found === 'string' ? found : preferred
 }
@@ -134,7 +137,7 @@ export type StartPanelDeps = {
   config: () => Config
   client: (dispatchUrl: string) => DispatchClient
   // why each provider cannot run a command, or with null cannot run at all: read again when now asks for it, else as last read
-  problems: (command: string | null, now: boolean) => Promise<ProviderProblems>
+  problems: (command: string | null, now: boolean) => Promise<BuildProblems>
   buildCommand: string
   // the claude and codex commands an estimate runs through
   runners: Readonly<Record<RunnerName, Runner>>
@@ -189,7 +192,10 @@ export const createStartPanel = (deps: StartPanelDeps): StartPanel => {
       title: task.title,
       size,
       runner: openOn(config, problems),
-      providers: providers.map((runner) => ({ runner, label: providerLabels[runner], problem: problems[runner] ?? null, ...providerChoices(config, runner, size, kept?.size ?? null) })),
+      providers: buildRunners.flatMap((runner) => {
+        const choices = providerChoices(config, runner, size, kept?.size ?? null)
+        return choices === null ? [] : [{ runner, label: buildLabels[runner], problem: problems[runner] ?? null, ...choices }]
+      }),
       estimate: kept === null ? null : { size: kept.size, reason: kept.reason, runner: kept.runner, model: kept.model, at: kept.at, changed: kept.sha !== estimateSha(taskOf(detail)) },
       prompt: promptText({
         id: task.id,

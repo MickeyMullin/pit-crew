@@ -27,9 +27,11 @@ import type { ModelEntry, ModelRole, ModelSource, RecordedRole, RequestModels, R
 import { commandRefusal, noneMissing } from './commands.ts'
 import type { MissingCommands } from './commands.ts'
 import { heldEventMargin, holdsKey, replaceKeys, shownEvent, shownEventLength, withoutKeys, withoutKeysDeep } from './keyclear.ts'
+import { createClearPath, readKeyCopies } from './keyfiles.ts'
+import type { KeyCopies } from './keyfiles.ts'
 import type { HeldKeys, KeyHolder } from './keyholder.ts'
-import { hermesUnread, keyPrefix, keyStatus, profileEnvPath, readOpenRouterKey, readProfileEnvKey } from './openrouter.ts'
-import type { HermesState, KeyRead } from './openrouter.ts'
+import { hermesUnread, keyPrefix, keyStatus } from './openrouter.ts'
+import type { HermesState } from './openrouter.ts'
 import type { Timers } from './poller.ts'
 import { parseVerdict, prReportName, reportHash } from './reports.ts'
 import type { StoredReview } from './reportstore.ts'
@@ -914,6 +916,8 @@ export type LaunchSpec = {
   // Hermes only: the registry entry's provider and model, and the Hermes profile the run starts under
   hermes?: { provider: string, model: string }
   hermesProfile?: string
+  // Hermes only: how many tool turns it may take, when not hermesMaxTurns
+  hermesMaxTurns?: number
   // agy only: the registry entry's model, passed to agy as it is written there
   agyModel?: string
 }
@@ -922,7 +926,7 @@ export type LaunchSpec = {
 export type Invocation = { command: string, args: string[], stdin: string | null, promptFile?: { path: string, text: string } }
 
 // a skill or slash command invocation with the run directory appended, as the prompts expect it
-export const requestText = (prefix: '/' | '$', command: string, args: readonly string[], runDir: string): string =>
+export const requestText = (prefix: '/' | '$' | '', command: string, args: readonly string[], runDir: string): string =>
   `${prefix}${[command, ...args].join(' ')} --emit-json=${runDir}`
 
 // Codex's file patches are refused through the reports symlink, so the request names the real folder
@@ -993,7 +997,7 @@ export const hermesInvocation = (spec: LaunchSpec): Invocation => {
     command: 'hermes',
     args: [
       '-p', spec.hermesProfile ?? defaultHermesProfile, 'chat', '--query-file', path, '--oneshot', '--provider', spec.hermes.provider, '--model', spec.hermes.model,
-      '-t', 'terminal,file', '--max-turns', String(hermesMaxTurns), '--format', 'stream-json',
+      '-t', 'terminal,file', '--max-turns', String(spec.hermesMaxTurns ?? hermesMaxTurns), '--format', 'stream-json',
     ],
     stdin: null,
     promptFile: { path, text: requestText('/', spec.command, spec.args, spec.runDir) },
@@ -1204,7 +1208,7 @@ export const resumeInvocation = (runner: RunRunner, spec: LaunchSpec, fromSessio
       command: 'hermes',
       args: [
         '-p', spec.hermesProfile ?? defaultHermesProfile, 'chat', '--resume', fromSession, '--no-restore-cwd', '--query-file', path, '--oneshot', '--provider', spec.hermes.provider, '--model', spec.hermes.model,
-        '-t', 'terminal,file', '--max-turns', String(hermesMaxTurns), '--format', 'stream-json',
+        '-t', 'terminal,file', '--max-turns', String(spec.hermesMaxTurns ?? hermesMaxTurns), '--format', 'stream-json',
       ],
       stdin: null,
       promptFile: { path, text: message },
@@ -2556,8 +2560,6 @@ const rawReportPath = (text: string | null): string | null => {
   const parsed = parseResult(text)
   return parsed.ok && (parsed.value.schema === 'pit-crew/review-result@1' || parsed.value.schema === 'pit-crew/sweep-result@1') ? reportPath(parsed.value) : null
 }
-
-const keyNotice = 'Pit View removed the contents of this file because it could not take a key out of it.\n'
 
 const clip = (text: string, length = 300): string => text.length > length ? `${text.slice(0, length)}…` : text
 
@@ -4354,7 +4356,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   const clearReport = async (value: RunResultJson, id: number, secrets: readonly string[], named: string | null = reportPath(value)): Promise<void> => {
     const path = named
     if (path === null || (value.schema !== 'pit-crew/review-result@1' && value.schema !== 'pit-crew/sweep-result@1') || secrets.length === 0 || !await inReports(expandHome(path, home))) return
-    await clearPath(expandHome(path, home), 'the report', id, secrets, false)
+    await clearPath(expandHome(path, home), 'the report', `${noun} ${id}`, secrets, false)
   }
 
   // a report read whole, with its modification time and size, only while neither changed during the read; null when it cannot be read or is not a regular file
@@ -4660,14 +4662,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   }
 
   // the two copies of Pit View's OpenRouter key, read from their files and held only while the caller needs them: openrouter.json and the .env of the Hermes profile the config names. Only read; nothing here or after it writes either
-  const readKeys = async (): Promise<{ file: KeyRead, env: KeyRead, shown: { file: string, env: string } }> => {
-    const keyFile = options.openRouterKeyFile
-    const envFile = profileEnvPath(home, options.config().agent.hermesProfile ?? defaultHermesProfile)
-    const shown = { file: keyFile === undefined ? '~/.config/pit-view/openrouter.json' : tildePath(keyFile, home), env: tildePath(envFile, home) }
-    const file: KeyRead = keyFile === undefined ? { missing: true } : await readOpenRouterKey(keyFile, shown.file).catch((): KeyRead => ({ missing: true }))
-    const env = await readProfileEnvKey(envFile, shown.env).catch((): KeyRead => ({ missing: true }))
-    return { file, env, shown }
-  }
+  const readKeys = (): Promise<KeyCopies> => readKeyCopies(home, options.openRouterKeyFile, options.config().agent.hermesProfile)
 
   // every key a hermes run's end clears: those read at its launch, and those in the two files now when they are readable; patient when the run settles, so a holder not yet listening is waited for
   const hermesSecrets = async (id: number, patient = false): Promise<string[]> => {
@@ -4729,7 +4724,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
 
   // the child writes its output straight into stderr.log and stream.jsonl, so a key it printed is in them as it was printed. When the run settles each is rewritten in place with every key replaced by [key] (a whole text, so a key split across two writes is found); a file that cannot be rewritten is replaced by a one-line notice, and one that cannot even be written is removed, so no key stays on disk
   const clearLogs = async (entry: Pick<Live, 'dir' | 'id'>, secrets: readonly string[], names: readonly string[] = ['stderr.log', 'stream.jsonl', 'result.json', 'events.jsonl']): Promise<void> => {
-    for (const name of names) await clearPath(join(entry.dir, name), name, entry.id, secrets)
+    for (const name of names) await clearPath(join(entry.dir, name), name, `${noun} ${entry.id}`, secrets)
   }
 
   // the text of a file in a run's folder, or the report, null when it is absent, a link, a file with more than one link, or unreadable: a link the child planted is never followed
@@ -4741,35 +4736,7 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
   // error text from the filesystem names the path it failed on, and the child may have put a key in that name, so every message written about a child's file has each known key replaced by [key] first
   const keyless = (text: string, secrets: readonly string[]): string => replaceKeys(text, secrets)
 
-  // a path the child may have made a link, or a link to a file outside, taken out of the way: the entry itself is removed, which never touches what it leads to, and a notice is made in its place as a new file. Each step that fails is logged once and not tried again
-  const replaceEntry = async (path: string, name: string, id: number, secrets: readonly string[]): Promise<void> => {
-    try {
-      await fs.rm(path)
-    } catch (failure) {
-      log(`${noun} ${id}: cannot remove ${name}: ${keyless(messageOf(failure), secrets)}`)
-      return
-    }
-    await fs.createFile(path, keyNotice).catch((failure: unknown) => log(`${noun} ${id}: cannot write a notice in place of ${name}: ${keyless(messageOf(failure), secrets)}`))
-  }
-
-  // one file rewritten in place with every whole key replaced, by the rule above; an absent file is left alone. A file that is a link, is not a regular file, or has more than one link is never read or written through: it is replaced by a notice. A rewrite that fails removes the entry first and then makes the notice exclusively, so nothing is written through an existing path
-  const clearPath = async (path: string, name: string, id: number, secrets: readonly string[], atEnd = true): Promise<void> => {
-    if (secrets.length === 0) return
-    try {
-      const read = await fs.readOwn(path)
-      if (read.kind === 'absent') return
-      if (read.kind === 'unsafe') {
-        log(`${noun} ${id}: ${name} is a link or has more than one link, so it is replaced without being read`)
-        await replaceEntry(path, name, id, secrets)
-        return
-      }
-      const kept = withoutKeys(read.text, secrets, atEnd)
-      if (kept !== read.text) await fs.replaceFile(path, kept)
-    } catch (error) {
-      log(`${noun} ${id}: cannot take a key out of ${name}, so it is replaced: ${keyless(messageOf(error), secrets)}`)
-      await replaceEntry(path, name, id, secrets)
-    }
-  }
+  const clearPath = createClearPath({ fs, log })
 
   // runs let go unproved whose process may still run, by id: the process each waits on, and the timer of its next check. The row's unprovedExit says the same across a restart
   const lingering = new Map<number, { owed: UnprovedExit, timer: unknown }>()

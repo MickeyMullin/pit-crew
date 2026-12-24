@@ -1,6 +1,6 @@
 // src/providers.ts
 // which provider a Fix session, Update branch, Resolve conflicts, or Fix CI runs on (section 14 of DESIGN.md, The context rule): a session is only ever continued on the provider that wrote it, and a new one starts on the provider asked for, else on the one it is preferred on, else on the other when that one cannot run. Pure
-import type { RunnerName } from './config.ts'
+import type { RunnerName, RunRunner } from './config.ts'
 import type { MissingCommands } from './commands.ts'
 import { commandRefusal } from './commands.ts'
 import type { RunnerAvailability } from './runners.ts'
@@ -8,10 +8,16 @@ import type { Provider } from './sessions.ts'
 
 export const providers: readonly RunnerName[] = ['claude', 'codex']
 export const providerLabels: Readonly<Record<RunnerName, string>> = { claude: 'Claude', codex: 'Codex' }
+// every runner a build of a work item can be started on (section 13, Builds), each once a real build on it has been seen to finish, and the name the pages and Dispatch's notes give it. Gemini runs through agy, and OpenRouter's models through Hermes
+export const buildRunners: readonly RunRunner[] = ['claude', 'codex', 'agy', 'hermes']
+export const buildLabels: Readonly<Record<RunRunner, string>> = { ...providerLabels, agy: 'Gemini', hermes: 'OpenRouter' }
 export const otherProvider = (runner: RunnerName): RunnerName => runner === 'claude' ? 'codex' : 'claude'
 
 // why a provider cannot run the command now; one that is not named can
 export type ProviderProblems = Readonly<Partial<Record<RunnerName, string>>>
+
+// the same for every runner a build can be started on
+export type BuildProblems = Readonly<Partial<Record<RunRunner, string>>>
 
 // from what the status commands and Claude's command folder say; command is null while it is not known which one would run
 export const providerProblems = (available: RunnerAvailability, missing: MissingCommands, command: string | null): ProviderProblems => {

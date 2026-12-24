@@ -7,9 +7,9 @@ import { h } from './dom.ts'
 import { formatDayClock } from './format.ts'
 
 export type BuildRunner = BuildView['runner']
-// the same names as providerLabels in src/providers.ts, which a test keeps in step (the page cannot import that module's code)
-export const buildRunners: readonly { runner: BuildRunner, label: string }[] = [{ runner: 'claude', label: 'Claude' }, { runner: 'codex', label: 'Codex' }]
-const labelOf = (runner: BuildRunner): string => buildRunners.find((each) => each.runner === runner)?.label ?? runner
+// every provider a build can run on and its name, the same as buildRunners and buildLabels in src/providers.ts, which a test keeps in step (the page cannot import that module's code)
+export const buildRunners: readonly { runner: BuildRunner, label: string }[] = [{ runner: 'claude', label: 'Claude' }, { runner: 'codex', label: 'Codex' }, { runner: 'agy', label: 'Gemini' }, { runner: 'hermes', label: 'OpenRouter' }]
+export const labelOf = (runner: BuildRunner): string => buildRunners.find((each) => each.runner === runner)?.label ?? runner
 
 // the Start button's focus key, which the Start panel finds it by when it closes
 export const startFocusKey = (id: number): string => `build-start:${id}`
@@ -60,6 +60,7 @@ const newest = (build: BuildView, state: BuildPanel, nowMs: number): (HTMLElemen
   build.modelNotice === null ? null : h('p', { class: 'hint' }, build.modelNotice),
   line('Branch', build.branch, { 'data-build-branch': '' }),
   line('Worktree', build.worktree),
+  line('Resume', build.resume, { 'data-build-resume': '' }),
   build.summary === null ? null : h('div', { class: 'work-body' }, build.summary),
   build.note === null ? null : h('p', { class: build.status === 'failed' ? 'work-problem' : 'hint', 'data-build-note': '' }, build.note),
   build.status !== 'done' || reviewWords(build) === null ? null : h('p', { class: 'hint' }, reviewWords(build)),

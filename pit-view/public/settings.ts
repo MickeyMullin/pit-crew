@@ -1276,7 +1276,7 @@ const slotRows: readonly { slot: SlotControl['slot'], name: string, usedBy: stri
   { slot: 'sweep', name: 'Sweep', usedBy: 'A Dependabot sweep you start.' },
   { slot: 'autoReviewHuman', name: 'Auto-review, people', usedBy: 'Scheduled reviews of people\'s PRs. Needs two different models, or the run is refused.' },
   { slot: 'autoReviewBot', name: 'Auto-review, bots', usedBy: 'Scheduled Dependabot sweeps.' },
-  { slot: 'build', name: 'Build', usedBy: 'A build of a work item, unless its Dispatch task suggests a model size. A start on the other provider runs on that one\'s agent model.' },
+  { slot: 'build', name: 'Build', usedBy: 'A build of a work item, unless its Dispatch task suggests a model size. A start on Claude or Codex, when the slot names neither\'s model, runs on its agent model, and one on Gemini or OpenRouter on the first model of its own in the registry.' },
 ]
 
 // the Runs on cell: the runner each of the slot's controls ends on, as the form now reads it

@@ -21,18 +21,24 @@ const viewOf = async ({ server }: Pick<BuildWorld, 'server'>, id = 1001): Promis
   assert.equal(answer.status, 200, answer.body)
   return body<StartView>(answer)
 }
-const of = (view: StartView, runner: 'claude' | 'codex'): StartProvider => view.providers.find((each) => each.runner === runner)!
+const of = (view: StartView, runner: StartProvider['runner']): StartProvider => view.providers.find((each) => each.runner === runner)!
 const luna = { registry: [{ id: 'sonnet', runner: 'claude', provider: 'anthropic', model: 'sonnet' }, { id: 'opus', runner: 'claude', provider: 'anthropic', model: 'opus' }, { id: 'terra', runner: 'codex', provider: 'openai', model: 'gpt-6.1-terra' }, { id: 'luna', runner: 'codex', provider: 'openai', model: 'gpt-6-luna' }], slots: { build: 'terra' } }
 
-test('the panel offers every registry model of Claude and Codex with the one the rules would run picked, and reading it writes nothing anywhere', () => withPanel({ task: { suggestedModel: 'small' } }, async (built) => {
+test('the panel offers every registry model of each provider with the one the rules would run picked, and reading it writes nothing anywhere', () => withPanel({ task: { suggestedModel: 'small' } }, async (built) => {
   const calls = built.world.calls.length
   const view = await viewOf(built)
   assert.deepEqual([view.id, view.size, view.runner, view.estimate], [1001, 'small', 'claude', null])
-  assert.deepEqual(view.providers.map((each) => [each.runner, each.label, each.problem]), [['claude', 'Claude', null], ['codex', 'Codex', null]])
+  assert.deepEqual(view.providers.map((each) => [each.runner, each.label, each.problem]), [
+    ['claude', 'Claude', null], ['codex', 'Codex', null], ['agy', 'Gemini', null],
+    // the temp home has no Hermes profile, and the panel says why
+    ['hermes', 'OpenRouter', 'Hermes is unavailable: the Hermes profile\'s .env, ~/.hermes/profiles/pitview/.env, does not set the OpenRouter credential'],
+  ])
   // the size's model is offered though the registry has no entry for it
   assert.deepEqual([of(view, 'claude').models.map((model) => model.value), of(view, 'claude').pick], [['sonnet', 'opus', 'haiku'], { value: 'haiku', source: 'size', notice: null }])
   assert.match(of(view, 'codex').pick.notice!, /the registry has no Codex model of that size/)
   assert.ok(of(view, 'codex').models.some((model) => model.value === of(view, 'codex').pick.value))
+  // a size names no model of theirs, so the first of the registry is picked and the notice says why
+  for (const runner of ['agy', 'hermes'] as const) assert.deepEqual([of(view, runner).pick.value, of(view, runner).pick.source, /a size names no/.test(of(view, runner).pick.notice!)], [of(view, runner).models[0]!.value, 'registry', true])
   assert.deepEqual(built.world.calls.slice(calls).filter((call) => call.method !== 'GET'), [])
   assert.deepEqual([built.world.tasks.get(1001)!.claimedBy, built.launch.children.length, built.estimates.runs.length], [null, 0, 0])
 }))
@@ -48,6 +54,22 @@ test('the panel opens on the provider of the build slot the owner set, and on th
   await withPanel({ config: { models: luna }, runners: { codex: 'codex is signed out' } }, async (built) => {
     const view = await viewOf(built)
     assert.deepEqual([view.runner, of(view, 'codex').problem], ['claude', 'codex is signed out'])
+  })
+})
+
+test('the panel opens on Gemini when the build slot names a model of it that can run, and else on the agent settings\' provider; a provider with no model in the registry is not offered, and an estimate picks nothing for one without sizes', async () => {
+  const gemini = { registry: [...luna.registry, { id: 'gem-a', runner: 'agy', provider: 'google', model: 'gem-a-high' }, { id: 'gem-b', runner: 'agy', provider: 'google', model: 'gem-b-high' }], slots: { build: 'gem-b' } }
+  await withPanel({ config: { models: gemini } }, async (built) => {
+    const view = await viewOf(built)
+    assert.deepEqual([view.runner, view.providers.map((each) => each.runner), of(view, 'agy').pick], ['agy', ['claude', 'codex', 'agy'], { value: 'gem-b', source: 'slot', notice: null }])
+    const estimated = body<StartView>(await post(built.server, '/api/work/1001/estimate'))
+    assert.deepEqual([of(estimated, 'agy').pick.value, of(estimated, 'agy').pick.source], ['gem-b', 'slot'])
+    assert.match(of(estimated, 'agy').pick.notice!, /The estimate is large, and a size names no Gemini model/)
+    assert.equal(of(estimated, 'claude').pick.source, 'estimate')
+  })
+  await withPanel({ config: { models: gemini }, runners: { agy: 'agy is not installed' } }, async (built) => {
+    const view = await viewOf(built)
+    assert.deepEqual([view.runner, of(view, 'agy').problem], ['claude', 'agy is not installed'])
   })
 })
 

@@ -107,6 +107,21 @@ test('the other provider has its own models, says why it could not run and any n
   assert.deepEqual(world.started, [[1501, 'codex', null]])
 }))
 
+test('Gemini and OpenRouter are offered beside the two, with why their model is the one picked, and Start sends the runner', () => withWorld(async (world) => {
+  world.open()
+  await world.asked[0]!.answer(200, view({ providers: [
+    ...view().providers,
+    { runner: 'agy', label: 'Gemini', problem: null, models: [{ value: 'gem-a', label: 'gem-a' }], pick: { value: 'gem-a', source: 'registry', notice: null } },
+    { runner: 'hermes', label: 'OpenRouter', problem: null, models: [{ value: 'router-a', label: 'router-a (maker/model-a)' }, { value: 'router-b', label: 'router-b (maker/model-b)' }], pick: { value: 'router-b', source: 'slot', notice: null } },
+  ] }))
+  press(world.one('[data-start-runner="agy"]'))
+  assert.equal(world.one('[data-start-why]').textContent, 'The first Gemini model of the model registry.')
+  press(world.one('[data-start-runner="hermes"]'))
+  assert.deepEqual([world.select().value, world.one('[data-start-why]').textContent], ['router-b', 'Picked from the build slot of the model settings.'])
+  press(world.one('[data-start-panel="start"]'))
+  assert.deepEqual(world.started, [[1501, 'hermes', 'router-b']])
+}))
+
 test('Estimate asks only when pressed, picks the model over an earlier choice, and shows the size, the reason as text, and when', () => withWorld(async (world) => {
   const root = world.open()
   await world.asked[0]!.answer(200, view())

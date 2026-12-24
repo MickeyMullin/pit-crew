@@ -43,8 +43,8 @@ export type BuildWorld = {
   asked: string[][]
   // set to have something happen just before a git command of the server's runs
   gitHook: { before: ((args: string[]) => Promise<void>) | null }
-  // the status checks made, and the word the next is answered with; never a real one
-  checks: { count: number, word: string }
+  // the status checks made, what each was sent, and the word the next is answered with; never a real one
+  checks: { count: number, word: string, sent: string[] }
   // the estimates run, by provider and arguments, and how the next is answered; never a real one
   estimates: { runs: { runner: RunnerName, args: string[] }[], answer: (runner: RunnerName, signal: AbortSignal | undefined) => Promise<{ code: number, stdout: string, stderr: string }> }
   // another server over the same home, as after a restart; the first must be closed
@@ -69,9 +69,10 @@ export const startBuilds = async ({ config = {}, work = {}, runner = fixtureRunn
   launch.deps.runners = async () => runners
   let session = 0
   launch.deps.newSessionId = () => `00000000-0000-4000-8000-${String(++session).padStart(12, '0')}`
-  const checks = { count: 0, word: 'working' }
-  const checkRunner = async () => {
+  const checks: BuildWorld['checks'] = { count: 0, word: 'working', sent: [] }
+  const checkRunner = async (...asked: unknown[]) => {
     checks.count += 1
+    checks.sent.push(JSON.stringify(asked))
     return { code: 0, stdout: `${checks.word}\n`, stderr: '' }
   }
   const estimates: BuildWorld['estimates'] = { runs: [], answer: async () => ({ code: 0, stdout: 'large: it touches every invented part\n', stderr: '' }) }

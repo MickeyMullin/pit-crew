@@ -2,11 +2,12 @@
 // the pure half of a build (section 13 of DESIGN.md, Builds): the strict reading of result.json, the branch the template makes, the model a start runs on, the brief and what a session that goes on is handed, its command line, and what the notes say. Everything named is invented
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { answerWords, branchNameOf, briefText, buildArgs, buildInvocation, chooseBuildModel, doneNote, endedNote, instructionsText, parseBuildResult, questionNote, sizeFamilies, slugOf, startNote } from '../src/build.ts'
+import { answerWords, branchNameOf, briefText, buildArgs, buildHermesTurns, buildInvocation, chooseBuildModel, doneNote, endedNote, instructionsText, parseBuildResult, questionNote, sizeFamilies, slugOf, startNote } from '../src/build.ts'
 import type { BriefInput, BuildPlace } from '../src/build.ts'
 import { defaultBranchTemplate, defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import { suggestedModels } from '../src/dispatch.ts'
+import { hermesMaxTurns } from '../src/launcher.ts'
 import type { LaunchSpec } from '../src/launcher.ts'
 
 const branch = 'feat/invented-search-0302'
@@ -88,6 +89,23 @@ test('the model: the start\'s own pick, then the size Dispatch suggests, then th
   for (const runner of ['claude', 'codex'] as const) assert.deepEqual(Object.keys(sizeFamilies[runner]).sort(), [...suggestedModels].sort())
 })
 
+test('Gemini and OpenRouter have neither sizes nor an agent model: the pick, then a build slot of theirs, then the registry\'s first of the runner, and OpenRouter\'s also names its provider', () => {
+  const registry = [{ id: 'sonnet', runner: 'claude', provider: 'anthropic', model: 'sonnet' }, { id: 'gem-a', runner: 'agy', provider: 'google', model: 'gem-a-high' }, { id: 'gem-b', runner: 'agy', provider: 'google', model: 'gem-b-high' }, { id: 'router-a', runner: 'hermes', provider: 'openrouter', model: 'maker/model-a' }, { id: 'router-b', runner: 'hermes', provider: 'openrouter', model: 'maker/model-b' }]
+  const withModels = (models: unknown): Config => ({ ...defaultConfig(), models } as Config)
+  const bare = withModels({ registry, slots: { build: 'sonnet' } })
+  assert.deepEqual(chooseBuildModel(bare, 'agy', null), { model: 'gem-a-high', source: 'registry', notice: null })
+  assert.deepEqual(chooseBuildModel(bare, 'hermes', null), { model: 'maker/model-a', provider: 'openrouter', source: 'registry', notice: null })
+  assert.deepEqual(chooseBuildModel(bare, 'agy', 'large', 'gem-b'), { model: 'gem-b-high', source: 'picked', notice: null })
+  assert.deepEqual(chooseBuildModel(bare, 'hermes', null, 'router-b'), { model: 'maker/model-b', provider: 'openrouter', source: 'picked', notice: null })
+  assert.deepEqual(chooseBuildModel(withModels({ registry, slots: { build: 'router-b' } }), 'hermes', null), { model: 'maker/model-b', provider: 'openrouter', source: 'slot', notice: null })
+  // a size is never guessed into a model of theirs, and the notice says so
+  assert.deepEqual(chooseBuildModel(bare, 'agy', 'large'), { model: 'gem-a-high', source: 'registry', notice: 'Dispatch suggests a large model, and a size names no Gemini model.' })
+  assert.deepEqual(chooseBuildModel(bare, 'hermes', null, 'gem-a'), { problem: 'gem-a runs on agy, not hermes' })
+  assert.deepEqual(chooseBuildModel(withModels({ registry: registry.slice(0, 1), slots: { build: 'sonnet' } }), 'hermes', null), { problem: 'the model registry has no OpenRouter model' })
+  // a slot of theirs names no model for Claude
+  assert.match((chooseBuildModel(withModels({ registry, slots: { build: 'gem-a' } }), 'claude', null) as { notice: string }).notice, /The build slot names a model of Gemini, so Claude runs/)
+})
+
 const input: BriefInput = {
   task: { id: 41, title: 'Invented search', kind: 'work', body: 'Find near misses.\n', url: 'https://board.example.test/tasks/41' },
   checklist: [{ text: 'Finds one', checked: false }, { text: 'Reads two', checked: true }],
@@ -166,10 +184,49 @@ test('both runners start build-item with the brief flag and the run folder, and 
   }
 })
 
+test('a Hermes build is asked in its prompt file alone, by the prompt file\'s path, and told how its shell differs; an answer resumes the session that asked', () => {
+  const spec: LaunchSpec = { command: 'build-item', args: buildArgs(41), cwd: '/w', runDir: '/runs/7', home: '/home/invented', sessionId: null, claudeModel: 'sonnet', reportsDir: '/out', worktreesDir: '/trees', hermes: { provider: 'openrouter', model: 'maker/model-a' }, hermesProfile: 'invented' }
+  const value = (args: readonly string[], name: string): string | undefined => args[args.indexOf(name) + 1]
+  const fresh = buildInvocation('hermes', spec, null)
+  assert.deepEqual([fresh.command, fresh.stdin, value(fresh.args, '-p'), value(fresh.args, '--provider'), value(fresh.args, '--model'), value(fresh.args, '--query-file')], ['hermes', null, 'invented', 'openrouter', 'maker/model-a', fresh.promptFile!.path])
+  // a build takes more turns than a review
+  assert.ok(buildHermesTurns > hermesMaxTurns)
+  assert.equal(value(fresh.args, '--max-turns'), String(buildHermesTurns))
+  const asked = fresh.promptFile!.text
+  assert.match(asked, /^Read \/home\/invented\/agents\/prompts\/build\/build-item\.md in full/)
+  assert.match(asked, /\nbuild-item 41 --extra-instructions --emit-json=\/runs\/7\n$/)
+  // its profile has no such skill, so the request is never the slash form
+  assert.doesNotMatch(asked, /\/build-item 41/)
+  for (const part of ['GIT_CONFIG_COUNT=2 git commit', 'GIT_CONFIG_COUNT=2 git push origin HEAD:refs/heads/<branch>', 'git ls-remote --heads origin <branch>']) assert.ok(asked.includes(part), part)
+  const resumed = buildInvocation('hermes', spec, { sessionId: 'h-1', words: answerWords('The first.') })
+  assert.deepEqual([value(resumed.args, '--resume'), value(resumed.args, '--max-turns')], ['h-1', String(buildHermesTurns)])
+  // a Hermes that runs through its gateway refuses the flag, and the session's folder is the one it goes on in
+  assert.ok(!resumed.args.includes('--no-restore-cwd'))
+  assert.ok(resumed.promptFile!.text.includes('The first.') && resumed.promptFile!.text.endsWith(asked))
+  assert.throws(() => buildInvocation('hermes', { ...spec, hermes: undefined } as unknown as LaunchSpec, null), /needs a hermes entry/)
+})
+
+test('an agy build is the slash form on its model with every folder it writes; an answer goes on with the conversation that asked, with the model and the folders again', () => {
+  const spec: LaunchSpec = { command: 'build-item', args: buildArgs(41), cwd: '/w', runDir: '/runs/7', home: '/home/invented', sessionId: null, claudeModel: 'sonnet', reportsDir: '/out', worktreesDir: '/trees', gitRoots: ['/clone/.git', '/clone/.git/worktrees/w'], agyModel: 'gem-a-high' }
+  const dirs = (args: readonly string[]): string[] => args.filter((_arg, index) => args[index - 1] === '--add-dir')
+  const fresh = buildInvocation('agy', spec, null)
+  assert.deepEqual([fresh.command, fresh.stdin, fresh.args[0], fresh.args[1]], ['agy', null, '-p', '/build-item 41 --extra-instructions --emit-json=/runs/7'])
+  assert.deepEqual(dirs(fresh.args), ['/clone/.git', '/clone/.git/worktrees/w', '/runs/7', '/out', '/trees'])
+  const resumed = buildInvocation('agy', spec, { sessionId: 'c-1', words: answerWords('The first.') })
+  assert.deepEqual([resumed.args[resumed.args.indexOf('--conversation') + 1], resumed.args[resumed.args.indexOf('--model') + 1]], ['c-1', 'gem-a-high'])
+  assert.ok(resumed.args[1]!.includes('The first.') && resumed.args[1]!.endsWith('/build-item 41 --extra-instructions --emit-json=/runs/7'))
+  assert.deepEqual(dirs(resumed.args), dirs(fresh.args))
+  // the owner's own permission settings decide, on both
+  for (const { args } of [fresh, resumed]) assert.ok(!args.some((arg) => /skip-permissions|^--mode$|--sandbox/.test(arg)))
+  for (const from of [null, { sessionId: 'c-1', words: 'x' }]) assert.throws(() => buildInvocation('agy', { ...spec, agyModel: undefined } as unknown as LaunchSpec, from), /needs an agy entry/)
+})
+
 test('the notes on the task say what happened, in words, with the PR\'s link, the session, and what was kept', () => {
   assert.equal(startNote('codex', null, branch, 'main'), `Pit View started a build on Codex, on branch ${branch} off main.`)
   assert.equal(doneNote('claude', 12, null, 'Built it.', 95 * 60_000, null), 'The build on Claude finished in 1 h 35 min and opened draft PR #12.\n\nBuilt it.')
   assert.equal(doneNote('claude', 12, 'https://github.example.test/12', 'Built it.', 1_000, 'claude:s-1'), 'The build on Claude finished in 1 min and opened draft PR #12 (https://github.example.test/12).\n\nBuilt it.\n\nSession: claude:s-1')
+  assert.match(startNote('agy', 'gem-a-high', branch, 'main'), /^Pit View started a build on Gemini \(gem-a-high\)/)
+  assert.match(startNote('hermes', 'maker/model-a', branch, 'main'), /^Pit View started a build on OpenRouter \(maker\/model-a\)/)
   assert.match(questionNote('codex', 'Which?'), /^The build on Codex stopped with a question\. .*\n\nWhich\?$/)
   assert.equal(endedNote('claude', 'failed: it broke.', branch, true), `The build on Claude failed: it broke. Its branch ${branch} and its worktree are kept. The task is released.`)
   assert.equal(endedNote('claude', 'failed: it broke.', null, false), 'The build on Claude failed: it broke.')

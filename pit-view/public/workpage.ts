@@ -13,7 +13,7 @@ import { findClosedRow, findOpenRow } from './state.ts'
 import { mountSidebar } from './sidebar.ts'
 import { mountSlideOuts, slideOutsOf } from './slideout.ts'
 import { mountStickyHeader } from './sticky.ts'
-import { emptyBuildPanel } from './buildview.ts'
+import { emptyBuildPanel, labelOf } from './buildview.ts'
 import type { BuildRunner } from './buildview.ts'
 import { createStartPanel } from './startpanel.ts'
 import { answerBuild, attachPr, checkItem, detachLink, failText, readBuilds, readWorkItem, readWorkList, readWorkTask, startBuild, stopBuild } from './workapi.ts'
@@ -240,7 +240,7 @@ const sendStart = async (id: number, runner: BuildRunner, model: string | null):
   const answer = await startBuild(token, id, runner, model)
   build.start = answer.ok ? null : { id, runner: null, error: failText(answer) }
   await reload()
-  if (answer.ok) say(`The build has started in ${runner === 'claude' ? 'Claude' : 'Codex'}`)
+  if (answer.ok) say(`The build has started in ${labelOf(runner)}`)
 }
 const sendToBuild = async (busy: 'answer' | 'stop', id: number): Promise<void> => {
   if (build.busy !== null) return

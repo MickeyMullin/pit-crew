@@ -21,6 +21,7 @@ import { findClosedRow, findOpenRow } from './state.ts'
 import { mountSidebar } from './sidebar.ts'
 import { mountSlideOuts, slideOutsOf } from './slideout.ts'
 import { mountStickyHeader } from './sticky.ts'
+import { labelOf } from './buildview.ts'
 import type { BuildRunner } from './buildview.ts'
 import { createStartPanel } from './startpanel.ts'
 import { failText, readWorkList, startBuild, verifyItem } from './workapi.ts'
@@ -207,7 +208,7 @@ const sendStart = async (id: number, runner: BuildRunner, model: string | null):
   const answer = await startBuild(token, id, runner, model)
   state.start = answer.ok ? null : { id, runner: null, error: failText(answer) }
   await reload()
-  if (answer.ok) say(`A build of work item #${id} has started in ${runner === 'claude' ? 'Claude' : 'Codex'}`)
+  if (answer.ok) say(`A build of work item #${id} has started in ${labelOf(runner)}`)
 }
 
 main.addEventListener('click', (event) => {

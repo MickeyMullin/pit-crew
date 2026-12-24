@@ -64,9 +64,12 @@ export const runActivity = async (dir: string, cpu: number | null): Promise<stri
   return `${sizes.reduce((sum, size) => sum + size, 0)}:${cpu ?? '-'}`
 }
 
-// the status check of a run that has gone quiet: the decision model when there is one, else the short check, on the end of what it wrote
-export const stallAnswer = async (deps: Pick<FixJobDeps, 'decide' | 'check'>, subject: string, dir: string, watch: AttemptWatch): Promise<string> => {
-  const tail = await readTail(join(dir, 'stream.jsonl'), 3000)
+const stallTailLength = 3000
+
+// the status check of a run that has gone quiet: the decision model when there is one, else the short check, on the end of what it wrote. clean, for a run whose output may hold a key, takes every key out of a longer end and cuts it to the length given, so what a model is sent holds none, and no piece of one
+export const stallAnswer = async (deps: Pick<FixJobDeps, 'decide' | 'check'>, subject: string, dir: string, watch: AttemptWatch, clean?: { margin: number, cut: (text: string, length: number) => Promise<string> }): Promise<string> => {
+  const path = join(dir, 'stream.jsonl')
+  const tail = clean === undefined ? await readTail(path, stallTailLength) : await clean.cut(await readTail(path, stallTailLength + clean.margin), stallTailLength)
   if (watch.settled()) return 'unknown'
   const state = tail === '' ? '(it has written no output at all)' : tail
   const existing = async (): Promise<string> => await deps.check(stallQuestion, state) ?? 'unknown'

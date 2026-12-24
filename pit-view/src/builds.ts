@@ -1,10 +1,10 @@
 // src/builds.ts
-// builds of work items (section 13 of DESIGN.md, Builds): a start in Claude or Codex, on the model picked in the Start panel (src/startpanel.ts), claims the item's Dispatch task, makes a worktree and a branch off the fetched primary branch, and starts pit-crew's build-item there with the task as its brief. The conductor watches the session as it watches a review in tandem's reviewers; its result links the PR and the session to the item, tells Dispatch, and hands the PR to a review, after which the fix router takes over. A question waits for the owner and starts nothing. Every dependency is an argument
+// builds of work items (section 13 of DESIGN.md, Builds): a start in Claude, Codex, Gemini (agy), or an OpenRouter model (Hermes), on the model picked in the Start panel (src/startpanel.ts), claims the item's Dispatch task, makes a worktree and a branch off the fetched primary branch, and starts pit-crew's build-item there with the task as its brief. The conductor watches the session as it watches a review in tandem's reviewers; its result links the PR and the session to the item, tells Dispatch, and hands the PR to a review, after which the fix router takes over. A question waits for the owner and starts nothing. Every dependency is an argument
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { mkdir } from 'node:fs/promises'
 import { buildActor, buildAnswerMax, buildArgs, buildCommand, buildHandoffFile, buildInvocation, branchFor, answerWords, chooseBuildModel, doneNote, endedNote, instructionsText, parseBuildResult, questionNote, startNote } from './build.ts'
-import type { BuildAnswer, BuildEarlier, BuildPlace, BuildResult } from './build.ts'
+import type { BuildAnswer, BuildEarlier, BuildModel, BuildPlace, BuildResult } from './build.ts'
 import { taskBrief } from './buildbrief.ts'
 import { buildFact, buildView, openBuildStore } from './buildstore.ts'
 import type { Build, BuildFact, BuildStatus, BuildView, OutboxItem, Unanswered } from './buildstore.ts'
@@ -12,19 +12,22 @@ import type { BuildReview } from './buildreview.ts'
 import { runStep } from './conductor.ts'
 import type { AttemptRecord, Child, ChildExit } from './conductor.ts'
 import { expandHome, tildePath } from './config.ts'
-import type { Clock, Config, RunnerName } from './config.ts'
+import type { Clock, Config, RunRunner } from './config.ts'
 import type { Decider, PointQuestion } from './decisions.ts'
 import { DispatchError } from './dispatch.ts'
 import type { DispatchClient, TaskDetail } from './dispatch.ts'
 import type { Runner } from './github.ts'
 import { documentHead, readPlainFile, sha256Of } from './handoffs.ts'
 import type { HandoffStore } from './handoffs.ts'
+import { shownEvent, withoutKeys } from './keyclear.ts'
+import { keyTailMargin } from './keyfiles.ts'
+import type { BuildKeys } from './keyfiles.ts'
 import { childEnv, descendantGroups, emptyStream, extraInstructionsFile, foldStream, gitConfigEnv, remoteNamesRepo } from './launcher.ts'
 import type { Kill, LauncherFs, LaunchSpec, Procs, Spawn, SpawnedProcess, StreamState } from './launcher.ts'
 import type { Timers } from './poller.ts'
 import { providerFailureKinds } from './providerfailure.ts'
-import { otherProvider, providerLabels, providers, sessionKeyOf } from './providers.ts'
-import type { ProviderProblems } from './providers.ts'
+import { buildLabels, buildRunners, otherProvider, providers, sessionKeyOf } from './providers.ts'
+import type { BuildProblems } from './providers.ts'
 import { fixStallMs, fixWakeMs, runActivity, stallAnswer } from './routerjob.ts'
 import { day } from './time.ts'
 import type { Work } from './work.ts'
@@ -39,6 +42,8 @@ const fetchRetryMs = 1_000
 export const unansweredWatchMs = day
 // how many names a taken branch is tried under
 const branchTries = 50
+// how much of what a session printed on stderr a failure note shows
+const stderrTailLength = 600
 
 // a refusal the routes answer with its status
 export class BuildRefused extends Error {
@@ -83,7 +88,9 @@ export type BuildsDeps = {
   env: Readonly<Record<string, string | undefined>>
   newSessionId: () => string
   // why each provider cannot run build-item now
-  problems: () => Promise<ProviderProblems>
+  problems: () => Promise<BuildProblems>
+  // the OpenRouter keys a Hermes session is started with, and taking them out of what it leaves
+  keys: BuildKeys
   // the login gh is signed in as, which must be the viewer: a build pushes and opens a PR as it
   login: () => Promise<string>
   // one PR read again from GitHub; null when it could not be read
@@ -370,6 +377,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
   const done = (id: number): void => {
     const row = store.get(id)!
     live.delete(id)
+    if (row.runner === 'hermes') deps.keys.forget(id)
     log(`builds: build ${id} of work item #${row.dispatchId} ${row.status}${row.note === null ? '' : `: ${row.note.slice(0, 300)}`}`)
     for (const waiter of waiters.get(id) ?? []) waiter(row)
     waiters.delete(id)
@@ -418,6 +426,14 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
     for (const { kind, ref } of linksOfRow(row)) work.launchLink(row.dispatchId, { repo: row.repo, kind, ref })
   }
 
+  // what a session on agy or Hermes said last, since neither tells Pit View why it stopped in a way it can read: the last event of its stream and the end of its stderr, with every key out of both
+  const lastWords = async (row: Build, watched: Live, secrets: readonly string[]): Promise<string> => {
+    if (row.runner !== 'agy' && row.runner !== 'hermes') return ''
+    const stderr = await deps.fs.readFrom(join(expandHome(row.dir!, home), 'stderr.log'), 0).catch(() => Buffer.alloc(0))
+    const tail = withoutKeys(stderr.toString('utf8'), secrets).trim().replace(/\s*\n\s*/g, ' | ').slice(-stderrTailLength)
+    return `; last event: ${shownEvent(watched.stream.lastEvent, secrets) ?? 'none'}${tail === '' ? '' : `; stderr: ${tail}`}`
+  }
+
   const howItEnded = (attempt: AttemptRecord | undefined, exit: ChildExit | null, watched: Live): string => {
     if (attempt?.end === 'timedOut') return `timedOut: it ran past ${Math.round(timeoutMs / minuteMs)} minutes and was stopped, with no result.json`
     if (attempt?.end === 'stalled') return `stalled: ${watched.verdict ?? 'it showed no sign of work'}, so it was stopped, with no result.json`
@@ -430,8 +446,12 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
     await pump(watched)
     let row = store.get(watched.id)
     if (closed || row === null || row.status !== 'running') return
+    const dir = expandHome(row.dir!, home)
+    // before anything it left is read: a Hermes session has no sandbox and may have written its key anywhere in its folder
+    const secrets = row.runner === 'hermes' ? await deps.keys.clear(row.id, dir) : []
+    if (closed || secrets === null) return
     const cost = costOf(watched.stream)
-    const read = await deps.fs.readOwn(join(expandHome(row.dir!, home), 'result.json'))
+    const read = await deps.fs.readOwn(join(dir, 'result.json'))
     const parsed = read.kind === 'file' ? parseBuildResult(read.text, row.branch!) : null
     const result: BuildResult | null = parsed?.ok === true ? parsed.value : null
     // a PR it opened is linked however it ended
@@ -455,7 +475,10 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
     const patch: Partial<Build> = { ...cost, ...(pr === null ? {} : { pr: pr.number }), summary: result?.summary ?? null }
     if (watched.stopping) return giveUp(row.id, 'stopped', 'stopped by you', patch)
     if (problem !== null) return giveUp(row.id, 'failed', problem, patch)
-    if (result === null) return endWithoutResult(watched, row, howItEnded(attempt, exit, watched), patch)
+    if (result === null) {
+      const said = await lastWords(row, watched, secrets)
+      return closed ? undefined : endWithoutResult(watched, row, `${howItEnded(attempt, exit, watched)}${said}`, patch)
+    }
     if (result.status === 'failed') return giveUp(row.id, 'failed', result.error!, patch)
     linkAll(row)
     if (result.status === 'needsInput') {
@@ -480,16 +503,18 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
   // a session its provider stopped leaves its work to one fresh session on the other provider, in the same worktree and on the same branch; any other end with no result is a failure
   const endWithoutResult = async (watched: Live, row: Build, why: string, patch: Partial<Build>): Promise<void> => {
     const failure = watched.stream.providerFailure
-    if (failure === null) return giveUp(row.id, 'failed', why, patch)
+    // only Claude and Codex say in their streams that they were stopped, so a build on another runner is never moved
+    const from = providers.find((runner) => runner === row.runner)
+    if (failure === null || from === undefined) return giveUp(row.id, 'failed', why, patch)
     const note = `${providerFailureKinds[failure.kind]}: ${failure.message}`
-    if (row.kind === 'retry') return giveUp(row.id, 'failed', `${note}; it was already moved from ${providerLabels[otherProvider(row.runner)]} once`, patch)
-    const other = otherProvider(row.runner)
-    const problem = (await deps.problems().catch((error: unknown): ProviderProblems => ({ [other]: messageOf(error) })))[other]
+    if (row.kind === 'retry') return giveUp(row.id, 'failed', `${note}; it was already moved from ${buildLabels[otherProvider(from)]} once`, patch)
+    const other = otherProvider(from)
+    const problem = (await deps.problems().catch((error: unknown): BuildProblems => ({ [other]: messageOf(error) })))[other]
     if (closed) return
-    if (problem !== undefined) return giveUp(row.id, 'failed', `${note}; ${providerLabels[other]} cannot take it over: ${problem}`, patch)
+    if (problem !== undefined) return giveUp(row.id, 'failed', `${note}; ${buildLabels[other]} cannot take it over: ${problem}`, patch)
     const model = chooseBuildModel(deps.config(), other, row.size)
     if ('problem' in model) return giveUp(row.id, 'failed', `${note}; ${model.problem}`, patch)
-    const earlier = await leftOff(row, `The last session of this build ran on ${providerLabels[row.runner]}, which stopped it: ${failure.message}. You go on with its work, on ${providerLabels[other]}.`)
+    const earlier = await leftOff(row, `The last session of this build ran on ${buildLabels[row.runner]}, which stopped it: ${failure.message}. You go on with its work, on ${buildLabels[other]}.`)
     if (closed) return
     if (watched.stopping) return giveUp(row.id, 'stopped', 'stopped by you', patch)
     const next = store.create({
@@ -499,16 +524,16 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       await launch(next.id, { resume: null, earlier, answer: row.answer === null ? null : { question: askedBefore(row), answer: row.answer } })
     } catch (error) {
       store.remove(next.id)
-      return giveUp(row.id, 'failed', `${note}; a session on ${providerLabels[other]} could not be started: ${messageOf(error)}`, patch)
+      return giveUp(row.id, 'failed', `${note}; a session on ${buildLabels[other]} could not be started: ${messageOf(error)}`, patch)
     }
-    store.update(row.id, { ...patch, status: 'failed', note: `${note}; its work went on in a ${providerLabels[other]} session`, finishedAt: iso() })
+    store.update(row.id, { ...patch, status: 'failed', note: `${note}; its work went on in a ${buildLabels[other]} session`, finishedAt: iso() })
     done(row.id)
-    told(next.id, { op: 'claim', ...(next.model === null ? {} : { model: next.model }), ...(store.get(next.id)!.sessionId === null ? {} : { session: store.get(next.id)!.sessionId! }) }, { op: 'note', text: `${providerLabels[row.runner]} stopped the build (${failure.message}), so its work goes on in a new session on ${providerLabels[other]}, on the same branch.` })
+    told(next.id, { op: 'claim', ...(next.model === null ? {} : { model: next.model }), ...(store.get(next.id)!.sessionId === null ? {} : { session: store.get(next.id)!.sessionId! }) }, { op: 'note', text: `${buildLabels[row.runner]} stopped the build (${failure.message}), so its work goes on in a new session on ${buildLabels[other]}, on the same branch.` })
     void flush()
   }
 
   // what a row that goes on from another keeps of it
-  const newSession = (runner: RunnerName): string | null => runner === 'claude' ? deps.newSessionId() : null
+  const newSession = (runner: RunRunner): string | null => runner === 'claude' ? deps.newSessionId() : null
   const continued = (row: Build): Pick<Build, 'repo' | 'dispatchUrl' | 'dispatchId' | 'actor' | 'continues' | 'size' | 'startedAt' | 'branch' | 'base' | 'baseSha' | 'worktree' | 'brief' | 'pr'> => ({
     repo: row.repo, dispatchUrl: row.dispatchUrl, dispatchId: row.dispatchId, actor: row.actor, continues: row.id, size: row.size, startedAt: iso(), branch: row.branch, base: row.base, baseSha: row.baseSha, worktree: row.worktree, brief: row.brief, pr: row.pr,
   })
@@ -528,7 +553,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
 
   // ---- the session ----
 
-  // reads what the stream has gained: the session a Codex run names, a provider's refusal, the cost, and the result after which Claude's stdin is closed. One read at a time for a session
+  // reads what the stream has gained: the session a run names (Claude's is chosen for it), a provider's refusal, the cost, and the result after which Claude's stdin is closed. One read at a time for a session
   const readNew = async (watched: Live): Promise<void> => {
     const row = store.get(watched.id)
     if (row === null || row.dir === null) return
@@ -547,7 +572,10 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
     }
     watched.carry = rest
     const named = watched.stream.sessionId
-    if (closed || row.sessionId !== null || named === null) return
+    // a resumed Hermes session may end under another id than it was resumed by, and its last event names the one to go on from
+    if (closed || named === null || named === row.sessionId || (row.sessionId !== null && row.runner !== 'hermes')) return
+    if (row.runner === 'hermes' && await deps.keys.holds(row.id, named)) return
+    if (closed) return
     const known = store.update(row.id, { sessionId: named })
     work.launchLink(row.dispatchId, { repo: row.repo, kind: 'session', ref: sessionKeyOf(known)! })
     told(row.id, { op: 'claim', ...(row.model === null ? {} : { model: row.model }), session: named })
@@ -615,7 +643,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
         exit = ended
         return { ok: true }
       },
-      statusCheck: (_step, _launch, attempt) => stallAnswer(deps, `${row.repo} build ${row.id}`, dir, attempt),
+      statusCheck: (_step, _launch, attempt) => stallAnswer(deps, `${row.repo} build ${row.id}`, dir, attempt, row.runner === 'hermes' ? { margin: keyTailMargin, cut: (text, length) => deps.keys.tail(row.id, text, length) } : undefined),
       onEvent: (event) => {
         if (event.kind !== 'statusChecked') return
         watched.verdict = event.answer === 'stuck' ? 'a status check found it stuck' : event.answer === 'asking' ? 'a status check found it waiting for an answer' : null
@@ -623,8 +651,9 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       },
       settings: { wakeMs: fixWakeMs, timeoutMs: Math.max(fixWakeMs, timeoutMs - spent), stallMs: fixStallMs, killGraceMs: buildStopGraceMs },
     }).then(([outcome]) => closed ? undefined : track(settle(watched, outcome?.attempts[0], exit)))
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         log(`builds: build ${row.id}: ${messageOf(error)}`)
+        if (row.runner === 'hermes' && !closed && await track(deps.keys.clear(row.id, dir)).catch(() => []) === null) return
         if (!closed && store.get(row.id)?.status === 'running') giveUp(row.id, 'failed', `badResult: ${messageOf(error)}`)
       })
     schedule()
@@ -664,16 +693,23 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       ...(row.runner === 'codex' && row.model !== null ? { codexModel: row.model } : {}),
       reportsDir: await resolved(join(home, 'agents', 'output')),
       worktreesDir: await resolved(join(home, 'agents', 'worktrees')),
+      ...(row.runner === 'agy' && row.model !== null ? { agyModel: row.model } : {}),
+      ...(row.runner === 'hermes' && row.model !== null && row.provider !== null ? { hermes: { provider: row.provider, model: row.model } } : {}),
+      ...(deps.config().agent.hermesProfile === undefined ? {} : { hermesProfile: deps.config().agent.hermesProfile }),
     }
-    if (row.runner === 'codex') {
+    // the two that write only the folders they are given
+    if (row.runner === 'codex' || row.runner === 'agy') {
       const roots = await git(['-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir'])
       if (roots.code !== 0) throw new Error(`the worktree's git folder cannot be found: ${firstLine(roots.stderr)}`)
       spec.gitRoots = [...new Set(roots.stdout.split('\n').map((line) => line.trim()).filter((line) => line !== ''))]
     }
-    if (closed) throw new Error('the server is closing')
     const invocation = buildInvocation(row.runner, spec, resume)
+    if (invocation.promptFile !== undefined) await deps.fs.createFile(invocation.promptFile.path, invocation.promptFile.text)
+    if (row.runner === 'hermes') await deps.keys.read(id)
+    if (closed) throw new Error('the server is closing')
     const child = deps.spawn({ command: invocation.command, args: invocation.args, cwd, env: childEnv(deps.env, home, buildCommand), stdoutPath: join(dir, 'stream.jsonl'), stderrPath: join(dir, 'stderr.log'), stdin: invocation.stdin === null ? 'ignore' : 'pipe' })
     if (invocation.stdin !== null) child.stdin?.write(invocation.stdin)
+    if (row.runner === 'hermes') deps.keys.hold(id, child.pid)
     const started = store.update(id, { dir: tildePath(dir, home), pid: child.pid, sessionId: spec.sessionId })
     let up = true
     const exited = child.exited.then((ended) => {
@@ -751,12 +787,12 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
 
   const start = async (dispatchId: number, input: unknown, actor: string, mayStart?: StartCheck): Promise<BuildView> => {
     open()
-    const usage = 'send { "runner": "claude" | "codex", "model"?: "a registry id of that runner, or for claude the name of a model family" }'
+    const usage = 'send { "runner": "claude" | "codex" | "agy" | "hermes", "model"?: "a registry id of that runner, or for claude the name of a model family" }'
     if (!isObject(input)) throw new BuildRefused(400, usage)
     const { runner: asked, model: picked, ...rest } = input
     if (Object.keys(rest).length > 0) throw new BuildRefused(400, `unknown field ${Object.keys(rest)[0]}; ${usage}`)
-    const runner = providers.find((name) => name === asked)
-    if (runner === undefined) throw new BuildRefused(400, `runner must be claude or codex; ${usage}`)
+    const runner = buildRunners.find((name) => name === asked)
+    if (runner === undefined) throw new BuildRefused(400, `runner must be claude, codex, agy, or hermes; ${usage}`)
     if (picked !== undefined && (typeof picked !== 'string' || picked === '')) throw new BuildRefused(400, `model must be a registry id; ${usage}`)
     const config = deps.config()
     const item = work.item(dispatchId)
@@ -797,7 +833,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       const { row, failure } = await inTurn(async () => {
         open()
         permitted()
-        const made = store.create({ repo: config.repo, dispatchUrl, dispatchId, actor, kind: 'start', continues: null, runner, model: model.model, modelSource: model.source, modelNotice: model.notice, size, startedAt: iso(), brief, sessionId: newSession(runner) })
+        const made = store.create({ repo: config.repo, dispatchUrl, dispatchId, actor, kind: 'start', continues: null, runner, model: model.model, provider: model.provider ?? null, modelSource: model.source, modelNotice: model.notice, size, startedAt: iso(), brief, sessionId: newSession(runner) })
         const failed = await sendClaim(made, { model: model.model, session: claimSession(made, made.sessionId), only: true }).then(() => null, (error: unknown) => ({ error }))
         return { row: made, failure: failed }
       })
@@ -850,9 +886,11 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       const config = deps.config()
       if (config.repo !== row.repo) throw new BuildRefused(409, `the repository is now ${config.repo}, and build ${buildId} is of ${row.repo}`)
       const problems = await deps.problems()
-      const other = otherProvider(row.runner)
-      const runner: RunnerName = problems[row.runner] === undefined ? row.runner : other
-      if (problems[runner] !== undefined) throw new BuildRefused(409, `${problems[row.runner]}; ${problems[other]}. Nothing was started`)
+      // the runner that asked; when it cannot run now, the other of Claude and Codex, and for a question from Gemini or OpenRouter the agent settings' own of the two first
+      const own = providers.find((name) => name === row.runner)
+      const tried: RunRunner[] = own !== undefined ? [own, otherProvider(own)] : [row.runner, config.agent.runner, otherProvider(config.agent.runner)]
+      const runner = tried.find((name) => problems[name] === undefined)
+      if (runner === undefined) throw new BuildRefused(409, `${tried.map((name) => problems[name]).join('; ')}. Nothing was started`)
       // a worktree removed while the question waited is made again from the build's branch
       if (!await deps.fs.exists(expandHome(row.worktree!, home))) {
         const clone = await cloneFor(config)
@@ -864,20 +902,21 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       // the session that asked, under its own id; with none to go on in, or its provider out, a new session with what it left
       const same = runner === row.runner
       const resume = same && row.sessionId !== null ? { sessionId: row.sessionId, words: answerWords(words) } : null
-      const model = same ? { model: row.model, source: row.modelSource, notice: row.modelNotice } : chooseBuildModel(config, runner, row.size)
+      const model: BuildModel | { problem: string } = same ? { model: row.model, ...(row.provider === null ? {} : { provider: row.provider }), source: row.modelSource, notice: row.modelNotice } : chooseBuildModel(config, runner, row.size)
       if ('problem' in model) throw new BuildRefused(422, model.problem)
-      const earlier = resume === null ? await leftOff(row, `The last session of this build ran on ${providerLabels[row.runner]} and stopped with a question, which the owner has answered. You go on with its work.`) : null
-      const next = store.create({ ...continued(row), kind: 'answer', actor, runner, sessionId: resume?.sessionId ?? newSession(runner), model: model.model, modelSource: model.source, modelNotice: model.notice, answer: words })
+      const earlier = resume === null ? await leftOff(row, `The last session of this build ran on ${buildLabels[row.runner]} and stopped with a question, which the owner has answered. You go on with its work.`) : null
+      const next = store.create({ ...continued(row), kind: 'answer', actor, runner, sessionId: resume?.sessionId ?? newSession(runner), model: model.model, provider: model.provider ?? null, modelSource: model.source, modelNotice: model.notice, answer: words })
       try {
         await launch(next.id, { resume, earlier, answer: { question: row.question, answer: words } })
       } catch (error) {
         // the question stands, to be answered again
         store.remove(next.id)
+        if (runner === 'hermes') deps.keys.forget(next.id)
         throw new BuildRefused(closed ? 503 : 500, `the answer could not be delivered: ${messageOf(error)}. The question still waits`)
       }
       store.update(row.id, { status: 'answered' })
       const session = store.get(next.id)!.sessionId
-      told(next.id, { op: 'claim', ...(model.model === null ? {} : { model: model.model }), ...(session === null ? {} : { session }) }, { op: 'note', text: `The question was answered, and the build goes on in ${resume === null ? 'a new' : 'the same'} session on ${providerLabels[runner]}.\n\n${words}` })
+      told(next.id, { op: 'claim', ...(model.model === null ? {} : { model: model.model }), ...(session === null ? {} : { session }) }, { op: 'note', text: `The question was answered, and the build goes on in ${resume === null ? 'a new' : 'the same'} session on ${buildLabels[runner]}.\n\n${words}` })
       void flush()
       return buildView(store.get(next.id)!)
     } finally {
